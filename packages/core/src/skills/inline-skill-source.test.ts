@@ -32,33 +32,20 @@ describe('InlineSkillSource', () => {
       expect(await source.exists('inline/simple-skill')).toBe(true);
     });
 
-    it('returns true for SKILL.md', async () => {
-      expect(await source.exists('inline/code-review/SKILL.md')).toBe(true);
-    });
-
-    it('returns true for references directory when skill has references', async () => {
-      expect(await source.exists('inline/code-review/references')).toBe(true);
-    });
-
-    it('returns false for references directory when skill has no references', async () => {
-      expect(await source.exists('inline/simple-skill/references')).toBe(false);
+    it.each([
+      ['returns true for SKILL.md', 'inline/code-review/SKILL.md', true],
+      ['returns true for references directory when skill has references', 'inline/code-review/references', true],
+      ['returns false for references directory when skill has no references', 'inline/simple-skill/references', false],
+      ['returns false for non-existent skills', 'inline/nonexistent', false],
+      ['returns false for non-inline paths', './local/path', false],
+      ['returns false for non-existent reference files', 'inline/code-review/references/nope.md', false],
+    ] as const)('%s', async (_title, input, expected) => {
+      expect(await source.exists(input)).toBe(expected);
     });
 
     it('returns true for specific reference files', async () => {
       expect(await source.exists('inline/code-review/references/checklist.md')).toBe(true);
       expect(await source.exists('inline/code-review/references/examples.md')).toBe(true);
-    });
-
-    it('returns false for non-existent skills', async () => {
-      expect(await source.exists('inline/nonexistent')).toBe(false);
-    });
-
-    it('returns false for non-inline paths', async () => {
-      expect(await source.exists('./local/path')).toBe(false);
-    });
-
-    it('returns false for non-existent reference files', async () => {
-      expect(await source.exists('inline/code-review/references/nope.md')).toBe(false);
     });
   });
 
@@ -144,6 +131,86 @@ describe('InlineSkillSource', () => {
     it('returns empty for non-existent skill', async () => {
       const entries = await source.readdir('inline/nonexistent');
       expect(entries).toEqual([]);
+    });
+  });
+
+  it('serves a skill object from a version before scripts and assets', async () => {
+    // Objects built by an earlier createSkill() carry only `__referenceContents`.
+    const {
+      __scriptContents: _scripts,
+      __assetContents: _assets,
+      ...previous
+    } = createSkill({
+      name: 'previous',
+      description: 'From an earlier version.',
+      instructions: 'Old instructions.',
+      references: { 'notes.md': 'Old notes.' },
+    });
+    const previousSource = new InlineSkillSource([previous]);
+
+    expect(await previousSource.readdir('inline/previous')).toEqual([
+      { name: 'references', type: 'directory' },
+      { name: 'SKILL.md', type: 'file' },
+    ]);
+    expect(await previousSource.readFile('inline/previous/references/notes.md')).toBe('Old notes.');
+    expect(await previousSource.exists('inline/previous/scripts')).toBe(false);
+  });
+
+  describe('scripts, assets, and nested paths', () => {
+    const logo = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+    const releaseSource = new InlineSkillSource([
+      createSkill({
+        name: 'release',
+        description: 'Publishes a release.',
+        instructions: 'Publish.',
+        references: { 'checks/preflight.md': '# Preflight', 'notes.md': '# Notes' },
+        scripts: { 'publish.sh': '#!/bin/sh\npnpm publish' },
+        assets: { 'brand/logo.png': logo },
+      }),
+    ]);
+
+    it('lists each subdirectory level like a real skill folder', async () => {
+      expect(await releaseSource.readdir('inline/release')).toEqual(
+        expect.arrayContaining([
+          { name: 'SKILL.md', type: 'file' },
+          { name: 'references', type: 'directory' },
+          { name: 'scripts', type: 'directory' },
+          { name: 'assets', type: 'directory' },
+        ]),
+      );
+      expect(await releaseSource.readdir('inline/release/references')).toEqual(
+        expect.arrayContaining([
+          { name: 'checks', type: 'directory' },
+          { name: 'notes.md', type: 'file' },
+        ]),
+      );
+      expect(await releaseSource.readdir('inline/release/references/checks')).toEqual([
+        { name: 'preflight.md', type: 'file' },
+      ]);
+      expect(await releaseSource.readdir('inline/release/assets/brand')).toEqual([{ name: 'logo.png', type: 'file' }]);
+    });
+
+    it('stats bundled files with their byte size', async () => {
+      expect(await releaseSource.stat('inline/release/assets/brand/logo.png')).toMatchObject({
+        name: 'logo.png',
+        type: 'file',
+        size: logo.byteLength,
+      });
+      expect(await releaseSource.stat('inline/release/references/checks')).toMatchObject({
+        name: 'checks',
+        type: 'directory',
+      });
+    });
+
+    it('reads scripts as text and binary assets as the original bytes', async () => {
+      expect(await releaseSource.readFile('inline/release/scripts/publish.sh')).toBe('#!/bin/sh\npnpm publish');
+      const asset = await releaseSource.readFile('inline/release/assets/brand/logo.png');
+      expect(Buffer.isBuffer(asset)).toBe(true);
+      expect([...(asset as Buffer)]).toEqual([...logo]);
+    });
+
+    it('does not serve a directory as a file', async () => {
+      await expect(releaseSource.readFile('inline/release/references/checks')).rejects.toThrow('ENOENT');
     });
   });
 });

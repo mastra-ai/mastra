@@ -4,6 +4,7 @@ import { APICallError } from '@internal/ai-sdk-v5';
 import type { IdGenerator, ToolChoice, ToolSet } from '@internal/ai-sdk-v5';
 import { prepareJsonSchemaForOpenAIStrictMode } from '@mastra/schema-compat';
 import type { StructuredOutputOptions } from '../../../agent/types';
+import { getErrorFromUnknown } from '../../../error';
 import { hasFreeFormObject } from '../../../llm/model/free-form-object';
 import { validateModelTimeoutSettings } from '../../../llm/model/model-settings';
 import type { ModelMethodType } from '../../../llm/model/model.loop.types';
@@ -22,6 +23,7 @@ import { DEFAULT_MAX_RETRY_AFTER_MS, getRetryAfterMs, waitDelay } from '../../..
 import { getResponseFormat } from '../../base/schema';
 import type { LanguageModelV2StreamResult, OnResult } from '../../types';
 import { attachModelStreamTransport, readModelStreamTransport } from '../../types';
+import { emitsCitationMarkup } from './citation-markup';
 import { prepareToolsAndToolChoice } from './compat';
 import type { ModelSpecVersion } from './compat';
 import { AISDKV5InputStream } from './input';
@@ -55,11 +57,17 @@ function isContentChunk(chunk: unknown): boolean {
   );
 }
 
+const normalizedNonErrorThrows = new WeakSet<object>();
+
 /**
  * Whether a failed model call will be retried. Used by both `onFailedAttempt` and
  * `shouldRetry` so a terminal error never waits out a provider delay it will not use.
  */
 function isRetryableModelError(error: unknown): boolean {
+  // Non-Error throws are normalized only to keep their fields; p-retry never retried them.
+  if (normalizedNonErrorThrows.has(error as object)) {
+    return false;
+  }
   // A step budget covers the whole attempt, so burning what is left of it on retries
   // against the same model would only delay the fallback to the next one.
   if (isMastraTimeoutError(error)) {
@@ -67,6 +75,12 @@ function isRetryableModelError(error: unknown): boolean {
   }
   if (APICallError.isInstance(error)) {
     return error.isRetryable;
+  }
+  // Errors outside APICallError (e.g. AI Gateway's GatewayAuthenticationError) can still
+  // declare their retryability; only retry by default when they don't.
+  const isRetryable = (error as { isRetryable?: unknown } | null)?.isRetryable;
+  if (typeof isRetryable === 'boolean') {
+    return isRetryable;
   }
   return true;
 }
@@ -144,6 +158,47 @@ export function usesOpenAIStrictJsonSchema(
   return true;
 }
 
+/**
+ * Azure rejects a strict json_schema that contains a free-form object (`z.record()`), and the AI SDK 6+
+ * Azure models send strict by default, so such a schema would go out strict and be rejected. Mastra cannot
+ * prepare it for strict mode (that would strip every free-form key), so the request falls back to non-strict
+ * through the record the model reads: an existing `azure` record on the gateway and AI SDK 6 Responses,
+ * otherwise `openai`.
+ *
+ * An explicit `strictJsonSchema` is left alone: the caller asked for strict, so the request is sent as asked,
+ * matching an explicit `strictJsonSchema: true` with a free-form schema on native OpenAI (#25235).
+ *
+ * Returns `providerOptions` unchanged when no fallback applies.
+ *
+ * @see https://github.com/mastra-ai/mastra/issues/29628
+ */
+function withAzureNonStrictFreeFormSchema(
+  model: { provider: string; specificationVersion?: unknown },
+  providerOptions: SharedProviderOptions | undefined,
+): SharedProviderOptions | undefined {
+  // AI SDK 5 Azure models already default to non-strict, and the flag also relaxes tool schemas there.
+  if (model.specificationVersion === 'v2') return providerOptions;
+
+  // Mirrors the lookup in azureSendsStrictJsonSchema: the gateway and AI SDK 6 Responses read `azure`
+  // (falling back to `openai` only when the `azure` record is absent); Chat models read `openai`.
+  const options = providerOptions as Record<string, unknown> | undefined;
+  const readsAzureKey = model.provider === 'azure-openai' || model.provider === 'azure.responses';
+  const explicit = readStrictJsonSchemaOption(readsAzureKey ? (options?.azure ?? options?.openai) : options?.openai);
+  if (explicit !== undefined) return providerOptions;
+
+  // Write into the record the model reads. Responses reads `openai` as a whole only while `azure` is
+  // absent, so creating an `azure` record would hide every option the caller set under `openai`.
+  return readsAzureKey && typeof options?.azure === 'object' && options.azure !== null
+    ? {
+        ...providerOptions,
+        azure: { ...providerOptions?.azure, strictJsonSchema: false },
+      }
+    : {
+        ...(providerOptions ?? {}),
+        openai: { ...(providerOptions?.openai ?? {}), strictJsonSchema: false },
+      };
+}
+
 export function resolveJsonPromptInjection(
   value: JsonPromptInjection,
   capability: boolean | undefined,
@@ -168,6 +223,62 @@ export function sendsNativeResponseFormat(
     jsonPromptInjection,
     jsonPromptInjection === 'auto' ? modelSupportsStructuredOutput(modelRoute) : undefined,
   );
+}
+
+function responseFormatFor(
+  schema: StructuredOutputOptions<unknown>['schema'] | undefined,
+  model: { provider: string; modelId: string },
+) {
+  return schema
+    ? getResponseFormat(schema, {
+        model: {
+          provider: model.provider,
+          modelId: model.modelId,
+          supportsStructuredOutputs: true,
+        },
+      })
+    : undefined;
+}
+
+/**
+ * How a request sends its response format. `strict` is true only when the schema goes out as
+ * strict json_schema (OpenAI, and OpenAI-compatible providers with native structured output),
+ * which requires all properties to be required, additionalProperties: false, and no unsupported keywords.
+ */
+function jsonSchemaSendMode(
+  model: Parameters<typeof usesOpenAIStrictJsonSchema>[0],
+  providerOptions: SharedProviderOptions | undefined,
+  responseFormat: ReturnType<typeof getResponseFormat> | undefined,
+  injected: boolean,
+) {
+  // OpenAI rejects free-form objects in strict mode, so send those schemas non-strict instead of
+  // rewriting them into objects that can hold no keys. Mastra still validates the result against the schema.
+  const hasFreeFormOutput = hasFreeFormObject(responseFormat?.type === 'json' ? responseFormat.schema : undefined);
+  const sendNonStrict =
+    isNativeOpenAIProvider(model.provider) && providerOptions?.openai?.strictJsonSchema !== true && hasFreeFormOutput;
+  // A free-form schema is sent unprepared for Azure, and falls back to non-strict (#29628):
+  // preparing it would remove every free-form key, and a strict Azure request carrying one is rejected.
+  const keepAzureFreeFormSchema = isAzureOpenAIProvider(model.provider) && hasFreeFormOutput;
+  const strict =
+    responseFormat?.type === 'json' &&
+    !injected &&
+    !sendNonStrict &&
+    !keepAzureFreeFormSchema &&
+    usesOpenAIStrictJsonSchema(model, providerOptions);
+  return { sendNonStrict, keepAzureFreeFormSchema, strict };
+}
+
+/**
+ * Whether `execute` sends this step's structured output to the model as strict json_schema,
+ * the mode in which OpenAI answers optional fields with `null`.
+ */
+export function sendsStrictJsonSchema(
+  structuredOutput: StructuredOutputOptions<unknown> | undefined,
+  model: Parameters<typeof usesOpenAIStrictJsonSchema>[0] & { modelId: string },
+  providerOptions: SharedProviderOptions | undefined,
+): boolean {
+  if (!sendsNativeResponseFormat(structuredOutput, model)) return false;
+  return jsonSchemaSendMode(model, providerOptions, responseFormatFor(structuredOutput?.schema, model), false).strict;
 }
 
 type InjectJsonInstructionArgs = Parameters<typeof injectJsonInstructionIntoMessagesV3>[0];
@@ -300,6 +411,7 @@ export function execute<OUTPUT = undefined>({
     component: 'LLM',
     name: model.modelId,
     generateId,
+    stripCitationMarkup: emitsCitationMarkup(model.provider),
   });
 
   // Determine target version based on model's specificationVersion
@@ -321,15 +433,7 @@ export function execute<OUTPUT = undefined>({
     stripToolsWhenNone: sendsNativeResponseFormat(structuredOutput, model),
   });
 
-  const responseFormat = structuredOutput?.schema
-    ? getResponseFormat(structuredOutput?.schema, {
-        model: {
-          provider: model.provider,
-          modelId: model.modelId,
-          supportsStructuredOutputs: true,
-        },
-      })
-    : undefined;
+  const responseFormat = responseFormatFor(structuredOutput?.schema, model);
 
   let prompt = inputMessages;
   const jsonPromptInjection = structuredOutput?.jsonPromptInjection;
@@ -387,39 +491,35 @@ export function execute<OUTPUT = undefined>({
    * @see https://platform.openai.com/docs/guides/structured-outputs#structured-outputs-vs-json-mode
    * @see https://ai-sdk.dev/docs/ai-sdk-core/generating-structured-data#accessing-reasoning
    */
-  // Strict json_schema (OpenAI, and OpenAI-compatible providers with native structured output)
-  // requires all properties to be required, additionalProperties: false, and no unsupported keywords.
   const isOpenAIProvider = isNativeOpenAIProvider(model.provider);
-  // OpenAI rejects free-form objects in strict mode, so send those schemas non-strict instead of
-  // rewriting them into objects that can hold no keys. Mastra still validates the result against the schema.
-  const hasFreeFormOutput = hasFreeFormObject(responseFormat?.type === 'json' ? responseFormat.schema : undefined);
-  const sendNonStrict = isOpenAIProvider && providerOptions?.openai?.strictJsonSchema !== true && hasFreeFormOutput;
-  // The Azure strict flag is sent as the user set it, so a free-form schema cannot fall back to non-strict.
-  // Preparing it would remove every free-form key, so send it unprepared.
-  const keepAzureFreeFormSchema = isAzureOpenAIProvider(model.provider) && hasFreeFormOutput;
-  const isStrictJsonSchemaMode =
-    responseFormat?.type === 'json' &&
-    !injectionMode &&
-    !sendNonStrict &&
-    !keepAzureFreeFormSchema &&
-    usesOpenAIStrictJsonSchema(model, providerOptions);
+  const {
+    sendNonStrict,
+    keepAzureFreeFormSchema,
+    strict: isStrictJsonSchemaMode,
+  } = jsonSchemaSendMode(model, providerOptions, responseFormat, !!injectionMode);
 
-  if (isStrictJsonSchemaMode && responseFormat?.schema) {
+  if (isStrictJsonSchemaMode && responseFormat?.type === 'json' && responseFormat.schema) {
     responseFormat.schema = prepareJsonSchemaForOpenAIStrictMode(responseFormat.schema);
   }
 
+  // Only relax Azure strictness for a request that carries a native response format; `responseFormat`
+  // exists in processor and prompt-injection modes too, where it is never sent to the model.
+  const azureNonStrictFreeForm = keepAzureFreeFormSchema && structuredOutputMode === 'direct' && !injectionMode;
+
   // Only OpenAI providers read `providerOptions.openai`; OpenAI-compatible providers send strict by default
   // and read their own provider key.
-  const providerOptionsToUse: SharedProviderOptions | undefined =
-    (isStrictJsonSchemaMode || sendNonStrict) && isOpenAIProvider
-      ? {
-          ...(providerOptions ?? {}),
-          openai: {
-            strictJsonSchema: isStrictJsonSchemaMode,
-            ...(providerOptions?.openai ?? {}),
-          },
-        }
-      : providerOptions;
+  let providerOptionsToUse: SharedProviderOptions | undefined = providerOptions;
+  if ((isStrictJsonSchemaMode || sendNonStrict) && isOpenAIProvider) {
+    providerOptionsToUse = {
+      ...(providerOptions ?? {}),
+      openai: {
+        strictJsonSchema: isStrictJsonSchemaMode,
+        ...(providerOptions?.openai ?? {}),
+      },
+    };
+  } else if (azureNonStrictFreeForm) {
+    providerOptionsToUse = withAzureNonStrictFreeFormSchema(model, providerOptions);
+  }
 
   const stream = v5.initialize({
     runId,
@@ -492,7 +592,12 @@ export function execute<OUTPUT = undefined>({
                 cleanupFirstChunkTimeout();
                 onRequestFailed?.();
                 abortSignal?.throwIfAborted();
-                throw error;
+                // p-retry rejects non-Error values as a TypeError containing String(error),
+                // discarding provider status and response fields needed downstream.
+                if (error instanceof Error) throw error;
+                const normalized = getErrorFromUnknown(error, { supportSerialization: false });
+                normalizedNonErrorThrows.add(normalized);
+                throw normalized;
               }
             },
             {

@@ -20,10 +20,10 @@ import type {
   AnyExportedSpan,
   ModelGenerationAttributes,
   ModelInferenceAttributes,
-  ModelStepAttributes,
   ObservabilityBridge,
   CreateSpanOptions,
   ScoreEvent,
+  FeedbackEvent,
   SpanType,
   SpanIds,
 } from '@mastra/core/observability';
@@ -34,7 +34,19 @@ import type { BaseExporterConfig } from '@mastra/observability';
 import tracer from 'dd-trace';
 import { isModelInferenceEnabled } from './features';
 import { formatUsageMetrics } from './metrics';
-import { ensureTracer, formatInput, formatOutput, kindFor, toDate, toDatadogLinks } from './utils';
+import {
+  ensureTracer,
+  formatInput,
+  formatOutput,
+  kindFor,
+  toDate,
+  toDatadogLinks,
+  toDatadogSpanId,
+  toFeedbackOptions,
+  toLlmObsTraceId,
+  toLlmObsTraceIdTag,
+  LLMOBS_TRACE_ID_TAG,
+} from './utils';
 import type { DatadogSpanKind } from './utils';
 
 // These types model dd-trace internals, not its public API surface.
@@ -256,7 +268,12 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
         }
       }
 
-      if (!apmParentDdSpan) {
+      // A scorer run with no Mastra parent is its own trace. A live scorer starts after the
+      // scored run, still inside that run's async context, so the active scope would put it
+      // in the scored run's trace as a second root span. It links to the scored span instead.
+      const startsOwnTrace = options.type === SpanTypeEnum.SCORER_RUN && !options.parent;
+
+      if (!apmParentDdSpan && !startsOwnTrace) {
         apmParentDdSpan = tracer.scope().active() ?? undefined;
         if (apmParentDdSpan) {
           parentSource = 'active-scope';
@@ -268,13 +285,17 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
       }
 
       const links = toDatadogLinks(options.links);
+      const scored = startsOwnTrace ? scoredSpanLink(options.metadata) : undefined;
+      if (scored) links.push({ context: scored.context });
       const ddSpan = tracer.startSpan(options.name, {
         ...(apmParentDdSpan ? { childOf: apmParentDdSpan } : {}),
         ...(options.startTime ? { startTime: toDate(options.startTime).getTime() } : {}),
         ...(links.length > 0 ? { links } : {}),
       });
-      if (options.links?.length) {
-        this.startLinkKeys.set(ddSpan, new Set(options.links.map(link => `${link.traceId}:${link.spanId}`)));
+      if (options.links?.length || scored) {
+        const keys = new Set(options.links?.map(link => `${link.traceId}:${link.spanId}`));
+        if (scored) keys.add(scored.key);
+        this.startLinkKeys.set(ddSpan, keys);
       }
 
       const ddContext = ddSpan.context?.() as
@@ -368,6 +389,32 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
     }
   }
 
+  /** Submit feedback recorded with `addFeedback()` to Datadog LLM Observability. */
+  async onFeedbackEvent(event: FeedbackEvent): Promise<void> {
+    if (this.isDisabled || !(tracer as any).llmobs?.submitFeedback) return;
+
+    const { feedback } = event;
+    const traceId = feedback.traceId ? toLlmObsTraceId(feedback.traceId) : undefined;
+    const target = feedback.spanId ? { spanId: toDatadogSpanId(feedback.spanId) } : traceId ? { traceId } : undefined;
+    if (!target) {
+      this.logger.debug('Datadog bridge: dropping feedback with no traceId/spanId', {
+        feedbackId: feedback.feedbackId,
+      });
+      return;
+    }
+
+    try {
+      this.pendingSend = true;
+      tracer.llmobs.submitFeedback({ ...target, ...toFeedbackOptions(feedback, this.config.mlApp) });
+    } catch (error) {
+      this.logger.error('Datadog bridge: Failed to submit feedback', {
+        error,
+        traceId: feedback.traceId,
+        feedbackId: feedback.feedbackId,
+      });
+    }
+  }
+
   private executeWithSpanContext<T>(spanId: string, fn: () => T): T {
     const ddSpan = this.ddSpanMap.get(spanId);
 
@@ -438,6 +485,15 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
           ? (options.parent.attributes as ModelGenerationAttributes | undefined)
           : undefined;
       const traceCtx = this.resolveTraceContext(traceId, options);
+
+      // The tag stays on the trace because the Mastra trace ID is the APM trace ID
+      // here, so LLM spans that dd-trace or a downstream service adds to this
+      // trace join the run. A value propagated from an upstream service is kept.
+      const traceTags = ddSpan.context?.()?._trace?.tags;
+      const llmObsTraceId = toLlmObsTraceId(traceId);
+      if (traceTags && llmObsTraceId && !traceTags[LLMOBS_TRACE_ID_TAG]) {
+        traceTags[LLMOBS_TRACE_ID_TAG] = toLlmObsTraceIdTag(llmObsTraceId);
+      }
 
       // `registerLLMObsSpan` comes from dd-trace internals. Keep it under
       // review because the bridge depends on experimental behavior here.
@@ -604,8 +660,8 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
     // the feature is enabled, MODEL_STEP on legacy paired packages.
     const usageSpanType = isModelInferenceEnabled() ? SpanTypeEnum.MODEL_INFERENCE : SpanTypeEnum.MODEL_STEP;
     if (span.type === usageSpanType) {
-      const usage = (span.attributes as ModelStepAttributes | ModelInferenceAttributes | undefined)?.usage;
-      const metrics = formatUsageMetrics(usage);
+      const attrs = span.attributes as ModelInferenceAttributes | undefined;
+      const metrics = formatUsageMetrics(attrs?.usage, attrs?.costContext);
       if (metrics) {
         annotations.metrics = metrics;
       }
@@ -766,6 +822,16 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
   }
 }
 
+function scoredSpanLink(metadata: Record<string, unknown> | undefined) {
+  const { targetTraceId: traceId, targetSpanId: spanId } = metadata ?? {};
+  if (typeof traceId !== 'string' || !/^(?!0{32})[0-9a-f]{32}$/.test(traceId)) return;
+  if (typeof spanId !== 'string' || !/^(?!0{16})[0-9a-f]{16}$/.test(spanId)) return;
+
+  // These are local IDs. The log format works even when the app doesn't extract W3C headers.
+  const context = tracer.extract('log', { dd: { trace_id: traceId, span_id: toDatadogSpanId(spanId) } });
+  return context ? { context, key: `${traceId}:${spanId}` } : undefined;
+}
+
 function firstString(...values: Array<unknown>): string | undefined {
   for (const value of values) {
     if (typeof value === 'string') {
@@ -788,13 +854,6 @@ function fillRandomBytes(bytes: Uint8Array): void {
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = Math.floor(Math.random() * 256);
   }
-}
-
-function toDatadogSpanId(spanId: string): string {
-  if (/^[0-9a-f]{16}$/i.test(spanId)) {
-    return BigInt(`0x${spanId}`).toString(10);
-  }
-  return spanId;
 }
 
 function generateSpanId(): string {

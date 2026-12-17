@@ -9,6 +9,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { MessageList } from '@mastra/core/agent';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The gateway constructs a module-level AuthStorage at import time, binding its
@@ -21,6 +22,7 @@ const { appDataDir } = vi.hoisted(() => {
   return { appDataDir: dir };
 });
 
+import { createAnthropicCacheProcessor } from '../providers/anthropic-prompt-cache.js';
 import { MastraCodeGateway, reloadAuthStorage } from './mastracode-gateway.js';
 
 mkdirSync(appDataDir, { recursive: true });
@@ -239,6 +241,125 @@ describe('MastraCodeGateway', () => {
 
       expect(requests.length).toBeGreaterThan(0);
       expect(requests.every(request => new URL(request.url).host !== 'custom.example.com')).toBe(true);
+    });
+  });
+
+  // The agent's cache processor marks the prompt before the gateway route's model sees it, as in the agent loop.
+  describe('Anthropic prompt caching through the Mastra gateway', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    async function captureGatewayRequest(
+      scope: 'conversation' | 'system' | 'no processor' = 'conversation',
+      gatewayApiKey = 'msk-gateway-test',
+      followUp: any[] = [],
+    ) {
+      const requests: Array<{ headers: Headers; body: any }> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: unknown, init?: RequestInit) => {
+          requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+          return new Response('{}', { status: 500 });
+        }),
+      );
+      const gateway = new MastraCodeGateway({
+        mastraGatewayBaseUrl: 'https://gateway.example.com',
+        mastraGatewayApiKey: gatewayApiKey,
+        routeThroughMastraGateway: true,
+        customProviders: [],
+        settingsPath: join(tmpdir(), 'nonexistent-settings.json'),
+      });
+      const model = gateway.resolveLanguageModel({
+        providerId: 'anthropic',
+        modelId: 'claude-opus-5.5',
+        apiKey: gatewayApiKey,
+        headers: { 'x-thread-id': 'thread-1' },
+      });
+      let prompt: any[] = [
+        { role: 'system', content: 'Instructions' },
+        { role: 'system', content: 'Memory' },
+        { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+        ...followUp,
+      ];
+      if (scope !== 'no processor') {
+        const marked = await createAnthropicCacheProcessor({ scope })!.processLLMRequest!({
+          prompt,
+          model,
+          apiProviderId: model.provider,
+          messageList: new MessageList(),
+          tools: {},
+          state: {},
+        } as any);
+        prompt = marked?.prompt ?? prompt;
+      }
+      await Promise.resolve(model.doGenerate({ prompt })).catch(() => undefined);
+
+      expect(requests).toHaveLength(1);
+      return requests[0]!;
+    }
+
+    it('marks the last system message and the latest message for the main agent', async () => {
+      const { headers, body } = await captureGatewayRequest();
+
+      expect(body.model).toBe('anthropic/claude-opus-5-5');
+      const marker = { type: 'ephemeral', ttl: '1h' };
+      expect(body.messages[0].content.at(-1).cache_control).toBeUndefined();
+      expect(body.messages[1].content.at(-1).cache_control).toEqual(marker);
+      expect(body.messages[2].content.at(-1).cache_control).toEqual(marker);
+      expect(headers.get('x-gateway-strict-capabilities')).toBe('false');
+      expect(headers.get('x-thread-id')).toBe('thread-1');
+      expect(headers.get('authorization')).toBe('Bearer msk-gateway-test');
+    });
+
+    it('recognizes the other organization key prefix', async () => {
+      const { headers, body } = await captureGatewayRequest('conversation', 'mskv2_test');
+
+      expect(body.messages[2].content.at(-1).cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+      expect(headers.get('x-gateway-strict-capabilities')).toBe('false');
+    });
+
+    it('marks a tool result when it is the latest message, as in an agent loop', async () => {
+      const { body } = await captureGatewayRequest('conversation', 'msk-gateway-test', [
+        {
+          role: 'assistant',
+          content: [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'view', input: { path: 'a.txt' } }],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'call-1',
+              toolName: 'view',
+              output: { type: 'text', value: 'contents' },
+            },
+          ],
+        },
+      ]);
+
+      const marked = body.messages.filter((message: unknown) => JSON.stringify(message).includes('cache_control'));
+      expect(marked.map((message: { role: string }) => message.role)).toEqual(['system', 'tool']);
+      expect(body.messages.at(-1).role).toBe('tool');
+    });
+
+    it('marks only the last system message for background calls', async () => {
+      const { body } = await captureGatewayRequest('system');
+
+      expect(body.messages[1].content.at(-1).cache_control).toEqual({ type: 'ephemeral', ttl: '5m' });
+      expect(body.messages[2].content.at(-1).cache_control).toBeUndefined();
+    });
+
+    it('adds no prompt marks of its own', async () => {
+      const { headers, body } = await captureGatewayRequest('no processor');
+
+      expect(JSON.stringify(body)).not.toContain('cache_control');
+      expect(headers.get('x-gateway-strict-capabilities')).toBe('false');
+    });
+
+    it('drops the processor marks for a project key, where the gateway manages memory', async () => {
+      const { headers, body } = await captureGatewayRequest('conversation', 'msk_project_test');
+
+      expect(JSON.stringify(body)).not.toContain('cache_control');
+      expect(headers.has('x-gateway-strict-capabilities')).toBe(false);
     });
   });
 

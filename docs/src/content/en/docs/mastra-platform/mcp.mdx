@@ -1,0 +1,200 @@
+---
+title: 'MCP server | Mastra platform'
+description: 'Connect Claude, Codex, or another MCP client to Mastra platform to query observability data and manage projects, deploys, and billing from chat.'
+---
+
+import Tabs from "@theme/Tabs";
+import TabItem from "@theme/TabItem";
+
+# MCP server on Mastra platform
+
+The Mastra platform MCP server lets an AI assistant read your organization's [Observability](/docs/mastra-platform/observability/overview) data and manage the organization through the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/docs/getting-started/intro). Connect it to Claude, Codex, or another MCP client, then ask about your traces, logs, and metrics, or manage projects, deploys, environment variables, members, and plans in chat.
+
+## Connect your MCP client
+
+Before you start, ensure that you have a Mastra platform account and belong to the organization whose data you want to query.
+
+<Tabs>
+  <TabItem value="claude-code" label="Claude Code">
+    1. Add the server:
+
+       ```bash
+       claude mcp add --transport http mastra-platform https://platform.mastra.ai/v1/mcp
+       ```
+
+    1. Start Claude Code and run `/mcp`.
+
+    1. Select **mastra-platform**, then select the option to authenticate.
+  </TabItem>
+
+  <TabItem value="claude-desktop" label="Claude Desktop">
+    1. Go to **Customize > Connectors**, select **+ Add**, then select **Add custom connector**.
+
+    1. Enter `mastra-platform` as the name and `https://platform.mastra.ai/v1/mcp` as the URL, then confirm to add the connector.
+
+    1. Keep the authentication settings Claude detects and follow the prompts to sign in.
+
+    On Team and Enterprise plans, an organization Owner may need to add the connector first. See [Get started with custom connectors using remote MCP](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) for details.
+  </TabItem>
+
+  <TabItem value="codex" label="Codex">
+    1. Add the server:
+
+       ```bash
+       codex mcp add mastra-platform --url https://platform.mastra.ai/v1/mcp
+       ```
+
+    1. Sign in:
+
+       ```bash
+       codex mcp login mastra-platform
+       ```
+  </TabItem>
+
+  <TabItem value="codex-desktop" label="Codex desktop">
+    1. Open **Plugins**, then select **Add plugin**.
+
+    1. Select **Custom MCP server**.
+
+    1. Enter `mastra-platform` as the name and `https://platform.mastra.ai/v1/mcp` as the URL, then save the server.
+
+    1. Follow the prompt to authenticate the **mastra-platform** server.
+  </TabItem>
+
+  <TabItem value="json" label="Other clients">
+    1. Add the server to your client's MCP configuration file. This example uses the `mcpServers` format that many clients accept. Some clients use a different format, such as VS Code, which expects a `servers` object in `.vscode/mcp.json`. Check your client's documentation for its file location and format.
+
+       ```json title="mcp.json"
+       {
+         "mcpServers": {
+           "mastra-platform": {
+             "type": "http",
+             "url": "https://platform.mastra.ai/v1/mcp"
+           }
+         }
+       }
+       ```
+
+    1. Restart the client and follow its prompt to authenticate the **mastra-platform** server.
+  </TabItem>
+</Tabs>
+
+When you authenticate, your browser opens the Mastra platform sign-in page. Sign in and select an organization. The connection then acts as you in that organization and can read only the data you can read. If you leave the organization or someone removes you from it, the connection loses access on its next request.
+
+To choose which toolsets the server exposes, add the `toolsets` query parameter to the URL with `platform`, `observability`, or both separated by a comma. Without it, the server exposes every toolset available to your connection. To make the connection read-only, add `readonly=true`. The server then hides every tool that changes data and lists only read tools. These parameters only narrow access. A connection can never do more than your role in the organization allows. For example, `https://platform.mastra.ai/v1/mcp?toolsets=platform,observability&readonly=true` exposes both toolsets without write tools.
+
+## Ask questions
+
+Ask in plain language. The assistant picks the tools and fills in their parameters. For example:
+
+- "How many traces failed in the last 24 hours, grouped by agent?"
+- "Which tool calls were slowest this week, and what did they return?"
+- "What was the token cost per model over the last 7 days?"
+
+## Query one project
+
+By default, tools read data from the whole organization. To query one project, name it in your request, for example "in the `checkout` project". The assistant looks up the project with `list_projects` and passes its ID or slug to each tool.
+
+`list_scores` and `analyze_scores` always need a project, so name one when you ask about scores.
+
+## Available tools
+
+Observability tools read data and can also edit dashboards and annotations. Platform tools can create projects, manage deploys, and change members, environment variables, and billing. A tool that changes your organization works only if your role holds the matching permission. For example, only admins can change billing.
+
+### Traces and spans
+
+| Tool | Toolset | Description |
+| - | - | - |
+| `query_traces` | observability | Search traces by entity, status, time range, metadata, and other fields. |
+| `aggregate_traces` | observability | Count traces and compute durations and error rates, optionally grouped and bucketed over time. |
+| `get_trace_query_fields` | observability | List the fields that `query_traces` can filter and group on. |
+| `get_trace_query_values` | observability | List the values recorded for one trace query field. |
+| `get_trace` | observability | Get the spans in a trace, with their parent, name, type, timing, and status. |
+| `get_span` | observability | Get one span, including its input, output, and attributes. |
+| `query_spans` | observability | Search individual spans, such as model calls, tool calls, and workflow steps, across traces. |
+| `aggregate_spans` | observability | Count spans and compute durations and token usage, optionally grouped and bucketed over time. |
+| `query_threads` | observability | Search conversation threads by the traces recorded in them. |
+
+The tools don't search span input, output, or error text. To find spans by their content, use [word search](/docs/mastra-platform/observability/overview#search-span-content) on the **Traces** and **Spans** pages or through the API.
+
+### Logs, metrics, scores, and feedback
+
+| Tool | Toolset | Description |
+| - | - | - |
+| `list_logs` | observability | List log records, filtered by level, trace, entity, or time range. |
+| `list_scores` | observability | List scorer results, filtered by scorer, trace, entity, or time range. Needs a project. |
+| `list_feedback` | observability | List user feedback, filtered by trace, entity, or time range. |
+| `analyze_metrics` | observability | Aggregate metrics such as tokens, cost, latency, and counts as a single value, a breakdown by label, a time series, or percentiles. |
+| `analyze_scores` | observability | Aggregate scorer results as a single value, a breakdown, a time series, or percentiles. Needs a project. |
+| `analyze_feedback` | observability | Aggregate user feedback as a single value, a breakdown, a time series, or percentiles. |
+| `list_metric_names` | observability | List metric names, a metric's label keys, or a label's values. |
+
+### Dashboards
+
+| Tool | Toolset | Description |
+| - | - | - |
+| `list_dashboards` | observability | List the organization's or a project's dashboards with their card counts, most recently updated first. |
+| `get_dashboard` | observability | Get one dashboard with all its cards. Read a dashboard before you edit it. |
+| `create_dashboard` | observability | Create an empty organization or project dashboard. Add cards with `add_dashboard_widget`. |
+| `add_dashboard_widget` | observability | Add a card to a dashboard. By default, the card goes on a new top row. |
+| `update_dashboard_widget` | observability | Replace one card or change its title. |
+| `remove_dashboard_widgets` | observability | Remove cards from a dashboard. |
+| `rename_dashboard` | observability | Change a dashboard's name or description. |
+
+### Annotations
+
+| Tool | Toolset | Description |
+| - | - | - |
+| `list_annotation_fields` | observability | List a project's annotation fields with their keys, types, and options. |
+| `query_annotations` | observability | Search the annotations on traces and spans. |
+| `aggregate_annotations` | observability | Aggregate annotations, optionally grouped and bucketed over time. |
+| `create_annotation_field` | observability | Create an annotation field for labeling traces or spans. Safe to retry. |
+| `update_annotation_field` | observability | Change an annotation field's wording, configuration, or reviewers. The key and type can't change. |
+| `annotate_traces` | observability | Annotate traces or spans in batches. Safe to retry. |
+| `delete_annotation` | observability | Delete one annotation by ID. |
+
+### Projects
+
+| Tool | Toolset | Description |
+| - | - | - |
+| `list_projects` | observability, platform | List the organization's projects with their environments and latest deploy. Other tools take a project's ID or slug as `project`. |
+| `list_templates` | platform | List the project templates the organization can create from. |
+| `create_project` | platform | Create a project. It's empty by default, or created from a template or a connected GitHub repository. |
+
+### Deploys and environments
+
+| Tool | Toolset | Description |
+| - | - | - |
+| `list_deploys` | platform | List the organization's deploys, newest first, optionally filtered by project or environment. |
+| `get_deploy` | platform | Get one deploy with its recent logs. |
+| `cancel_deploy` | platform | Cancel a deploy that's in progress. If the deploy has already finished, the tool returns its current status instead. |
+| `restart_environment` | platform | Replace the running deploy with a new deploy of the configured source. |
+
+### Members and environment variables
+
+| Tool | Toolset | Description |
+| - | - | - |
+| `manage_members` | platform | Invite a member to the organization. For other member changes, the tool returns a link to the members page. |
+| `manage_env_vars` | platform | Set or remove a project's production environment variables. The tool never returns variable values. To view variables, it returns a link instead. |
+
+### Plans and billing
+
+| Tool | Toolset | Description |
+| - | - | - |
+| `get_current_plan` | platform | Get the organization's active plans, billing cycle, and remaining gateway credit balances. |
+| `get_plan_usage` | platform | Get the organization's plan usage for the current billing cycle. |
+| `list_plans` | platform | List the self-serve plans the organization can switch to. |
+| `change_plan` | platform | Change the organization's plan. Paid changes return a checkout link. Nothing is charged directly. |
+| `add_credits` | platform | Buy gateway credits through a checkout link. Nothing is charged directly. |
+
+### Feedback
+
+| Tool | Toolset | Description |
+| - | - | - |
+| `submit_feedback` | platform | Send feedback about the MCP tools to the Mastra platform team. |
+
+## Related
+
+- [Observability on Mastra platform](/docs/mastra-platform/observability/overview)
+- [Trace Intelligence on Mastra platform](/docs/mastra-platform/observability/trace-intelligence)
+- [Metrics API](/docs/mastra-platform/api#metrics-api)

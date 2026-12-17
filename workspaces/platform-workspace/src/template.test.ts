@@ -164,7 +164,6 @@ describe('Template', () => {
         accessToken: 'sk_test',
         projectId: 'proj_123',
         environmentId: 'env_123',
-        sandboxProvider: 'e2b',
         fetch: fetchMock,
       });
 
@@ -180,6 +179,46 @@ describe('Template', () => {
         operations: [{ method: 'runCmd', args: ['pnpm install'] }],
       },
       templateBuildEnvs: { GH_TOKEN: 'ghs_build_only' },
+    });
+  });
+
+  it('reads a build status with its log from an offset, like E2B getBuildStatus', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const status = {
+      templateId: 'tpl 1',
+      status: 'failed',
+      updatedAt: '2026-11-30T20:00:00.000Z',
+      error: 'Template build failed',
+      logEntries: [{ timestamp: '2026-11-30T20:00:00.000Z', level: 'error', message: 'Step 3/9 pnpm install' }],
+    };
+    const json = (body: unknown, code = 200) =>
+      new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json' } });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json(status))
+      .mockResolvedValueOnce(json({ templateId: 'tpl 1', status: 'ready', updatedAt: '2026-11-30T20:00:00.000Z' }))
+      .mockResolvedValueOnce(json({ error: 'Template build not found' }, 404));
+    const options = {
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      sandboxProvider: 'e2b' as const,
+      fetch: fetchMock,
+    };
+
+    await expect(Template.getBuildStatus({ templateId: 'tpl 1' }, { ...options, logsOffset: 3 })).resolves.toEqual(
+      status,
+    );
+    const url = new URL(String(fetchMock.mock.calls[0]![0]));
+    expect(url.pathname).toBe('/v1/e2b/projects/proj_123/sandbox/templates/builds/tpl%201');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ environmentId: 'env_123', logsOffset: '3' });
+
+    await Template.getBuildStatus({ templateId: 'tpl 1' }, options);
+    expect(new URL(String(fetchMock.mock.calls[1]![0])).searchParams.has('logsOffset')).toBe(false);
+
+    await expect(Template.getBuildStatus({ templateId: 'tpl_gone' }, options)).rejects.toMatchObject({
+      name: 'PlatformApiError',
+      status: 404,
     });
   });
 

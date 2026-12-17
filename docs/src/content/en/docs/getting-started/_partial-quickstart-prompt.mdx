@@ -4,9 +4,20 @@ import { CopyPrompt } from "@site/src/components/copy-prompt";
   Create a new Mastra project. Mastra is a framework for AI applications and agents on a modern TypeScript stack. Before running the command, ask these questions one at a time and wait for each answer unless it was already provided:
 
   1. Project name? (required; for example "my-mastra-app")
-  1. Provider? (required; options: "openai", "anthropic", "google", "xai")
+  1. Provider? (required; options: "mastra" (Mastra Gateway, recommended), "openai", "anthropic", "google", "xai")
 
   If the provider isn't supported, ask again and list the supported values.
+
+  If the user already has a provider API key, for example `OPENAI_API_KEY` in the environment or a `.env` file, use that provider and don't suggest switching to Gateway. Otherwise, recommend Mastra Gateway for new projects: one API key works across providers, requests can fail over between providers, and you can set spend caps and see per-request cost. It needs a Mastra account and prepaid credit.
+
+  If the user chooses "mastra", tell them:
+
+  - The command opens the browser to sign in and writes `MASTRA_GATEWAY_API_KEY` to `.env`.
+  - Add credit before the first request. Without balance, Gateway returns `402 insufficient_credit`.
+  - Model IDs use the `mastra/` prefix, for example `mastra/openai/<model>`.
+  - To use an existing Gateway key without signing in, add `--llm-api-key <key>`.
+
+  If the user chooses another provider, tell them the model uses `provider/model` and the provider's API key goes in `.env` (for example `OPENAI_API_KEY`). Keep the selected provider.
 
   Run: `npm create mastra@latest <project-name> -- --llm <provider>`
 

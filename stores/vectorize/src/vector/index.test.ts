@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi, afterEach } from 'vitest';
 
 import type { VectorizeVectorFilter } from './filter';
-import { CloudflareVector } from './';
+import { CloudflareVector } from './index';
 
 dotenv.config();
 

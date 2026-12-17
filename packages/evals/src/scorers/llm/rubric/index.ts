@@ -5,7 +5,7 @@ import { z } from 'zod/v4';
 import { getAssistantMessageFromRunOutput, getUserMessageFromRunInput } from '../../utils';
 import type { ScorerRunInputForLLMJudge, ScorerRunOutputForLLMJudge } from '../../utils';
 import { RUBRIC_INSTRUCTIONS, createAnalyzePrompt, formatRubricReason } from './prompts';
-import type { RubricAnalysisResult, RubricCriterionInput } from './prompts';
+import type { RubricAnalysisCriterion, RubricAnalysisResult, RubricCriterionInput } from './prompts';
 
 /**
  * A single rubric criterion the agent's output is graded against.
@@ -53,9 +53,10 @@ const analyzeOutputSchema = compileSchema(
  * with common list markers stripped from the front.
  */
 function parseRubricString(rubric: string): RubricCriterion[] {
+  // `\u2022` is the bullet `•`, escaped so published code stays Latin-1 (minifiers do not escape regex literals).
   return rubric
     .split('\n')
-    .map(line => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+    .map(line => line.replace(/^\s*(?:[-*\u2022]|\d+[.)])\s*/, '').trim())
     .filter(line => line.length > 0)
     .map(description => ({ description, required: true }));
 }
@@ -108,6 +109,36 @@ function pickRubric(source: unknown): RubricInput | undefined {
 
 function toCriterionInputs(criteria: RubricCriterion[]): RubricCriterionInput[] {
   return criteria.map(c => ({ criterion: c.description, required: c.required !== false }));
+}
+
+/**
+ * Grade every configured criterion from the judge's analysis. Judge entries are matched by
+ * criterion text, or by position when the judge returned one entry per criterion and the entry at
+ * that position names no configured criterion. Each judge entry grades at most one criterion. A criterion the
+ * judge left out counts as not satisfied, and `required` always comes from the configured rubric,
+ * so text in the graded output cannot shrink or soften the rubric by steering the judge.
+ */
+function gradeRubric(rubric: RubricCriterion[], judged: RubricAnalysisCriterion[]): RubricAnalysisCriterion[] {
+  // The prompt renders criteria as "1. [required] text" and judges often echo that prefix back.
+  const text = (criterion: string) =>
+    criterion.replace(/^\s*(?:\d+[.)]\s+)?(?:\[(?:required|optional)\]\s*)?/i, '').trim();
+  const byPosition = judged.length === rubric.length;
+  const configured = new Set(rubric.map(c => text(c.description)));
+  const used = new Set<number>();
+
+  return rubric.map((c, i) => {
+    let at = judged.findIndex((j, k) => !used.has(k) && text(j.criterion) === text(c.description));
+    if (at === -1 && byPosition && !configured.has(text(judged[i]!.criterion))) at = i;
+    if (at !== -1) used.add(at);
+    const match = at === -1 ? undefined : judged[at];
+
+    return {
+      criterion: c.description,
+      required: c.required !== false,
+      satisfied: match?.satisfied ?? false,
+      reasoning: match?.reasoning ?? 'The judge did not grade this criterion.',
+    };
+  });
 }
 
 function getOutputText(run: { output?: unknown; input?: unknown }): string {
@@ -210,30 +241,40 @@ export function createRubricScorer({
         });
       },
     })
-    .generateScore(({ results }) => {
-      const analysis = results.analyzeStepResult as RubricAnalysisResult | undefined;
+    .generateScore(({ run, results }) => {
+      const rubric = resolveRubric({ staticRubric, run });
 
-      // No analysis or empty rubric → no-op pass. Return exactly 1 (not scaled) so the no-op
-      // never gates isTaskComplete, which requires score === 1.
-      if (!analysis || analysis.criteria.length === 0) {
+      // No rubric → no-op pass. Return exactly 1 (not scaled) so the no-op never gates
+      // isTaskComplete, which requires score === 1.
+      if (rubric.length === 0) {
         return 1;
       }
 
-      const requiredCriteria = analysis.criteria.filter(c => c.required);
+      const analysis = results.analyzeStepResult as RubricAnalysisResult | undefined;
+      const graded = gradeRubric(rubric, analysis?.criteria ?? []);
+      const requiredCriteria = graded.filter(c => c.required);
 
-      // If somehow nothing is marked required, treat all criteria as required.
-      const gating = requiredCriteria.length > 0 ? requiredCriteria : analysis.criteria;
+      // If nothing is marked required, treat all criteria as required.
+      const gating = requiredCriteria.length > 0 ? requiredCriteria : graded;
       const allSatisfied = gating.every(c => c.satisfied);
 
       return (allSatisfied ? 1 : 0) * scale;
     })
-    .generateReason(({ results, score }) => {
-      const analysis = results.analyzeStepResult as RubricAnalysisResult | undefined;
+    .generateReason(({ run, results, score }) => {
+      const rubric = resolveRubric({ staticRubric, run });
 
-      if (!analysis || analysis.criteria.length === 0) {
+      if (rubric.length === 0) {
         return 'No rubric was provided, so the rubric check passed by default.';
       }
 
-      return formatRubricReason({ score, analysis });
+      const analysis = results.analyzeStepResult as RubricAnalysisResult | undefined;
+
+      return formatRubricReason({
+        score,
+        analysis: {
+          criteria: gradeRubric(rubric, analysis?.criteria ?? []),
+          overallAssessment: analysis?.overallAssessment ?? '',
+        },
+      });
     });
 }

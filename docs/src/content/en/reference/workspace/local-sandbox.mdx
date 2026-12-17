@@ -31,7 +31,7 @@ const workspace = new Workspace({
 
 const agent = new Agent({
   id: 'dev-agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   workspace,
 })
 
@@ -79,7 +79,8 @@ const response = await agent.generate('Run npm install')
   {
     name: 'timeout',
     type: 'number',
-    description: 'Default timeout for operations in milliseconds',
+    description:
+      'Default timeout for `executeCommand` in milliseconds. Use `0` to disable. Does not apply to `processes.spawn`.',
     isOptional: true,
     defaultValue: '30000',
   },
@@ -131,6 +132,13 @@ Configuration options for native OS sandboxing (used with `isolation: 'seatbelt'
     name: 'readWritePaths',
     type: 'string[]',
     description: 'Additional paths to allow read-write access beyond the workspace directory.',
+    isOptional: true,
+  },
+  {
+    name: 'denyWritePaths',
+    type: 'string[]',
+    description:
+      "Paths that commands can read but never write, even when nested inside the workspace or a `readWritePaths` entry. Mounted filesystems with `readOnly: true` are added automatically. In a generated policy, a deny always wins: if the same directory is mounted both read-only and read-write, commands can't write to it through either mount. A custom `seatbeltProfilePath` file you wrote and non-empty `bwrapArgs` replace the generated policy, so neither applies `denyWritePaths` or read-only mount denials. A custom policy must deny those writes itself.",
     isOptional: true,
   },
   {

@@ -49,7 +49,7 @@ const FIELDS: PropertyFilterField[] = [
 ];
 
 const meta: Meta = {
-  title: 'Composite/PropertyFilter',
+  title: 'Design System/Composite/PropertyFilter',
   parameters: {
     layout: 'padded',
   },

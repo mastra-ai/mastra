@@ -1,6 +1,6 @@
 {
   "name": "@mastra/next",
-  "version": "0.2.43",
+  "version": "0.2.48",
   "description": "Mastra Next.js server adapter — drop your Mastra instance into a Next.js app",
   "type": "module",
   "main": "dist/index.js",
@@ -36,21 +36,23 @@
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
     "@mastra/server-adapters-test-suite": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "hono": "^4.13.13",
-    "tsdown": "0.23.1",
+    "hono-v5": "npm:hono@^5.0.0",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.83.0-0 <2.0.0-0",
-    "hono": "^4.13.5"
+    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
+    "hono": "^4.13.5 || ^5.0.0"
   },
   "engines": {
     "node": ">=22.13.0"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.d.*ts.map"
   ],
   "homepage": "https://mastra.ai",
   "repository": {

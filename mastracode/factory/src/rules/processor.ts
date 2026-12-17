@@ -1,7 +1,16 @@
+import { CREATE_CHANGE_REQUEST_TOOL, workItemSource } from '@internal/factory-contract';
+import type {
+  FactoryCommitDecision,
+  FactoryRuleDecision,
+  FactoryRuleJsonValue,
+  FactoryRuleStage,
+  FactoryToolResultRuleContext,
+} from '@internal/factory-contract';
 import { resolveRequestThinkingLevel } from '@mastra/code-sdk/agents/model';
 import type { ThinkingLevel } from '@mastra/code-sdk/providers/openai-codex';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import type { MastraDBMessage, MessageList } from '@mastra/core/agent/message-list';
+
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type {
   ComputeStateSignalArgs,
@@ -10,31 +19,33 @@ import type {
   ProcessInputStepArgs,
   Processor,
 } from '@mastra/core/processors';
-
+import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
-  boardFlow,
+  closingPhases,
+  pullRequestReviewPhase,
   boardForWorkItem,
   resolveBoardToolRule,
   reviewsPullRequest,
   workItemPhaseSemantics,
 } from '../boards/index.js';
-import type { BoardRegistry } from '../boards/index.js';
-import { workStageCarries } from '../boards/legacy-plan-role.js';
-import { exitToolSucceeded, PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
+import type { BoardPhaseOutcome, BoardRegistry } from '../boards/index.js';
+import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
+import {
+  exitResultOutcome,
+  pendingPhaseOutcome,
+  phaseOutcomes,
+  reportedPhaseOutcome,
+} from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
+import { grantsTool, roleWorksPhase } from '../boards/semantics.js';
+import { FactoryRunBindingRevokedError, WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { FactoryRunBindingRecord, WorkItemsStorage, Card } from '../storage/domains/work-items/base.js';
-import { findSessionRunBinding, getFactorySessionCoordinates } from './binding-context.js';
-import type { FactoryTransitionService } from './transition-service.js';
-import { workItemSource } from './types.js';
-import type {
-  FactoryCommitDecision,
-  FactoryRuleDecision,
-  FactoryRuleJsonValue,
-  FactoryRuleStage,
-  FactoryToolResultRuleContext,
-} from './types.js';
+import { findSessionRunBinding, getFactorySessionCoordinates, getFactoryToolsRole } from './binding-context.js';
+import { changeRequestFacts, changeRequestFactsText } from './change-request-facts.js';
+import { readExitResult } from './exit-result.js';
+import type { FactoryExitResult } from './exit-result.js';
+import { mirrorOnAuthoringCard, recordPhaseOutcome } from './outcome-writer.js';
 import {
   assertFactoryDecisionTarget,
   normalizeFactoryRuleJsonValue,
@@ -45,6 +56,12 @@ const STATE_ID = 'factory-phase';
 const RULE_TIMEOUT_MS = 5_000;
 const TRANSCRIPT_PAGE_SIZE = 50;
 const MAX_LINKED_ITEMS = 5;
+// Bindings read at once by a reconcile pass, which yields between them.
+const RECONCILE_CONCURRENCY = 4;
+// The full walk of every active binding behind the routine reconcile pass.
+const FULL_RECONCILE_INTERVAL_MS = 10 * 60_000;
+
+const yieldToEventLoop = () => new Promise<void>(resolve => setImmediate(resolve));
 function ruleStage(boards: BoardRegistry, item: Card | null | undefined): string | undefined {
   return item && workItemPhaseSemantics(boards, item) ? item.stages[0] : undefined;
 }
@@ -74,14 +91,6 @@ type CompletedToolResult = {
   value: FactoryRuleJsonValue;
 };
 
-function isApprovedPlanResult(result: CompletedToolResult): boolean {
-  if (result.toolName !== 'submit_plan' || result.status !== 'success') return false;
-  if (typeof result.value === 'string') return result.value.startsWith('Plan approved.');
-  if (!result.value || typeof result.value !== 'object' || Array.isArray(result.value)) return false;
-  const content = result.value.content;
-  return typeof content === 'string' && content.startsWith('Plan approved.');
-}
-
 const STAMP_ATTEMPTS = 3;
 
 /** When the card's current visit to `stage` began, if it is in `stage` alone. */
@@ -90,30 +99,38 @@ function openEntry(item: Card, stage: string): string | undefined {
   return item.stageHistory?.findLast(entry => entry.stage === stage && entry.exitedAt === undefined)?.enteredAt;
 }
 
+/** Whether an exit tool's result already ended this visit to `stage`: an approval, or an outcome it reported. */
+function exitRecordedThisVisit(item: Card, stage: string, entry: string | undefined): boolean {
+  if (reportedPhaseOutcome(item, stage)?.exitTool !== undefined) return true;
+  const stamp = item.metadata?.[PHASE_EXIT_METADATA_KEY] as { phase?: unknown; at?: unknown } | undefined;
+  return (
+    entry !== undefined &&
+    stamp?.phase === stage &&
+    typeof stamp.at === 'string' &&
+    Date.parse(stamp.at) >= Date.parse(entry)
+  );
+}
+
 /**
- * The phase this result finishes: the card's phase whose exit tool succeeded (for `submit_plan`,
- * with an approved plan) in the session that works the card there. Undefined otherwise.
+ * The phase this result ends, and how: the card's phase whose exit tool this call was, in the
+ * session that works the card there, with the call's approved or refused result. Undefined for any
+ * other call, and for an exit tool call that failed: that reports nothing.
  */
-function finishedPhase(
+function exitedPhase(
   boards: BoardRegistry,
   board: string,
   item: Card,
   role: string,
   toolResult: CompletedToolResult,
-): string | undefined {
+): { stage: string; result: FactoryExitResult } | undefined {
   const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
   const definition = boards.get(board);
   const phase = stage === undefined ? undefined : definition?.phases[stage];
   if (phase?.kind !== 'working' || phase.exitTool?.id !== toolResult.toolName) return undefined;
-  if (toolResult.status !== 'success') return undefined;
-  if (toolResult.toolName === 'submit_plan' && !isApprovedPlanResult(toolResult)) return undefined;
-  // Only the session that works the card in this phase finishes it: one in another context that
-  // still holds the card (a triage session, say) calling the same tool leaves the phase unfinished.
-  // A Work card planned before Planning ran in the `work` context still holds its `plan` session.
-  if (role !== phase.runner.context && workStageCarries(definition, stage!, role, undefined) !== true) {
-    return undefined;
-  }
-  return stage;
+  const result = readExitResult(toolResult.toolName, toolResult.status, toolResult.value);
+  // Only the session that works the card in this phase ends it: one in another context that
+  // still holds the card (a triage session, say) calling the same tool leaves the phase going.
+  return result && roleWorksPhase(definition, stage!, role) ? { stage: stage!, result } : undefined;
 }
 
 type RuntimeSnapshot = {
@@ -199,10 +216,13 @@ function completedStepToolCallIds(steps: unknown[]): Set<string> {
   return ids;
 }
 
-function completedToolResults(message: MastraDBMessage): CompletedToolResult[] {
-  if (message.role !== 'assistant') return [];
-  const createdAt = message.createdAt instanceof Date ? message.createdAt : new Date(message.createdAt);
-  const completed: CompletedToolResult[] = [];
+function* completedInvocations(message: MastraDBMessage): Generator<{
+  invocation: Record<string, unknown>;
+  state: 'result' | 'error';
+  toolCallId: string;
+  toolName: string;
+}> {
+  if (message.role !== 'assistant') return;
   for (const rawPart of messageParts(message)) {
     if (!rawPart || typeof rawPart !== 'object') continue;
     const part = rawPart as Record<string, unknown>;
@@ -215,6 +235,25 @@ function completedToolResults(message: MastraDBMessage): CompletedToolResult[] {
     const toolCallId = invocation.toolCallId;
     const toolName = invocation.toolName ?? invocation.name;
     if (typeof toolCallId !== 'string' || typeof toolName !== 'string') continue;
+    yield { invocation, state, toolCallId, toolName };
+  }
+}
+
+/** Which tool calls a message holds a result for, without serializing the results. */
+function completedToolCallsKey(message: MastraDBMessage): string {
+  const keys: string[] = [];
+  for (const { state, toolCallId } of completedInvocations(message)) keys.push(`${toolCallId}:${state}`);
+  return keys.join('\n');
+}
+
+function messageTime(message: MastraDBMessage): number {
+  return (message.createdAt instanceof Date ? message.createdAt : new Date(message.createdAt)).getTime();
+}
+
+function completedToolResults(message: MastraDBMessage): CompletedToolResult[] {
+  const createdAt = message.createdAt instanceof Date ? message.createdAt : new Date(message.createdAt);
+  const completed: CompletedToolResult[] = [];
+  for (const { invocation, state, toolCallId, toolName } of completedInvocations(message)) {
     completed.push({
       assistantMessageId: message.id,
       messageCreatedAt: createdAt,
@@ -253,10 +292,25 @@ function latestToolResultMessage(messages: MastraDBMessage[]): MastraDBMessage |
   return undefined;
 }
 
-async function phaseCacheKey(value: ActivePhaseSnapshotValue, linked: Card[]): Promise<string> {
+async function phaseCacheKey(
+  value: ActivePhaseSnapshotValue,
+  linked: Card[],
+  outcomes: readonly BoardPhaseOutcome<string>[],
+  changeRequest: unknown,
+  exitTool: { id: string; approved?: string; refused?: string } | undefined,
+  grants: readonly (readonly [string, readonly string[]])[],
+  grantingPhases: readonly (readonly [string, string | null, string | null])[],
+): Promise<string> {
   const serialized = JSON.stringify({
     ...value,
+    ...(changeRequest ? { changeRequest } : {}),
+    // A board edit can change how the phase ends, and what its exit tool's results report.
+    ...(exitTool ? { exitTool: [exitTool.id, exitTool.approved ?? null, exitTool.refused ?? null] } : {}),
+    // A board edit can grant tools to other phases, which this phase then loses.
+    ...(grants.length ? { grants, grantingPhases } : {}),
     linked: linked.map(item => [item.id, item.revision, item.stages[0]]),
+    // A board edit can change a phase's outcomes without writing the card.
+    ...(outcomes.length ? { outcomes: outcomes.map(({ key, label, to }) => [key, label, to]) } : {}),
   });
   return Buffer.from(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(serialized))).toString(
     'hex',
@@ -304,7 +358,11 @@ export function reportMemorySettingsUnavailable(
   requestContext: NonNullable<ProcessInputArgs['requestContext']>,
   reason: string,
 ): void {
-  requestContext.set('mastra__factoryMemorySettings', { status: 'unavailable', reason });
+  // Kept when it already records this failure, so a repeated failed load leaves the context unchanged.
+  const current = requestContext.get('mastra__factoryMemorySettings') as { status?: unknown; reason?: unknown } | null;
+  if (current?.status !== 'unavailable' || current.reason !== reason) {
+    requestContext.set('mastra__factoryMemorySettings', { status: 'unavailable', reason });
+  }
   console.warn('[Factory Memory Settings] Failed to load settings for run', { error: reason });
   if (reportedUnavailableMemorySettings.has(requestContext)) return;
   reportedUnavailableMemorySettings.add(requestContext);
@@ -321,12 +379,24 @@ export function reportMemorySettingsUnavailable(
   });
 }
 
+export type FactoryPhaseStateProcessorOptions = ConstructorParameters<typeof FactoryPhaseStateProcessor>[0];
+
 export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
   readonly id = STATE_ID;
   readonly stateId = STATE_ID;
   /** Request contexts whose caller row is already resolved for this request. */
   private readonly loadedMemorySettings = new WeakSet<object>();
   private readonly bindingReconciles = new Map<string, Promise<void>>();
+  /**
+   * Bindings a step ran on since they were last reconciled, or whose run was still
+   * going then. Only these can have tool results the step hook did not see, so a
+   * routine pass reads only them. `settled` marks one already read after its run
+   * stopped: it gets one trailing read, for results persisted after the run ended.
+   */
+  private readonly pendingReconciles = new Map<string, { binding: FactoryRunBindingRecord; settled: boolean }>();
+  /** Messages at each binding's cursor time already ingested, by id, with the tool calls they held results for. */
+  private readonly cursorBoundaries = new Map<string, { at: number; seen: Map<string, string> }>();
+  private lastFullReconcileAt: number | undefined;
   private readonly boards: ProjectBoardSource;
 
   constructor(
@@ -342,8 +412,12 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       defaultThinkingLevel?: (requestContext: ComputeStateSignalArgs['requestContext']) => Promise<ThinkingLevel>;
       /** Called on every step of a run on an active bound thread, so an idle dispatcher reconciles its tool results. */
       onBoundThreadRun?: () => void;
-      transitionService?: Pick<FactoryTransitionService, 'transition'>;
+      /** Whether a run is going on this thread in this process; its binding stays due for reconcile until it stops. */
+      isThreadRunning?: (threadId: string) => boolean;
+      boardEngine?: Pick<FactoryBoardEngine, 'requestMove'>;
       messageReader?: PersistedMessageReader;
+      /** Browser-facing UI origin for the session link on a change request card; none when unset. */
+      uiOrigin?: string | null;
       recordPullRequestProvenance?: (input: {
         binding: FactoryRunBindingRecord;
         item: Card;
@@ -391,6 +465,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     // recovered session reaches its project row from this hook too.
     await this.loadCallerMemorySettings(args.requestContext, binding);
     if (!binding || binding.status !== 'active') return;
+    this.pendingReconciles.set(binding.id, { binding, settled: false });
     this.options.onBoundThreadRun?.();
     const completedToolCallIds = completedStepToolCallIds(args.steps);
     const completedMessage = currentCompletedToolMessage(args.messages, completedToolCallIds);
@@ -479,6 +554,8 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     const boards = await this.boards.load(binding);
     const stage = ruleStage(boards, item);
     if (!item || !stage) return;
+    // A request keeps the role it was built with: see setFactoryToolsRole.
+    const runRole = getFactoryToolsRole(args.requestContext) ?? binding.role;
     const linked = await this.options.storage.listLinked({ item, limit: MAX_LINKED_ITEMS });
     const board = boardForWorkItem(item);
     const baseValue: ActivePhaseSnapshotBase = {
@@ -487,12 +564,11 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       itemId: item.id,
       revision: item.revision,
       stage,
-      role: binding.role,
+      role: runRole,
       configVersion: this.options.configVersion,
     };
-    const flow = boardFlow(boards.get(board));
     const value: ActivePhaseSnapshotValue = reviewsPullRequest({
-      flow,
+      pullRequestLoop: { pullRequestReview: pullRequestReviewPhase(boards.get(board)) },
       item: { source: workItemSource(item.externalSource), workItem: item.workItem },
     })
       ? {
@@ -504,15 +580,30 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
           ),
         }
       : { ...baseValue, board };
-    const cacheKey = await phaseCacheKey(value, linked);
+    const definition = boards.get(board);
+    const phase = definition?.phases[stage];
+    // Only the session working the card in its phase reports how that phase ended.
+    const outcomes = definition && roleWorksPhase(definition, stage, runRole) ? phaseOutcomes(definition, stage) : [];
+    // Source sync can fill a change request's facts without bumping the card's revision.
+    const facts = changeRequestFacts(item, { ...binding, uiOrigin: this.options.uiOrigin ?? null });
+    const exitTool = phase?.kind === 'working' ? phase.exitTool : undefined;
+    const grants = definition
+      ? Object.entries(definition.phases).flatMap(([key, candidate]) =>
+          candidate.kind === 'working' && candidate.tools?.length ? [[key, candidate.tools] as const] : [],
+        )
+      : [];
+    // The signal names each granting phase with its context, so renaming one or changing who works it rewrites it too.
+    const grantingPhases = grants.map(([key]) => {
+      const candidate = definition?.phases[key];
+      return [key, candidate?.name ?? null, candidate?.kind === 'working' ? candidate.runner.context : null] as const;
+    });
+    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool, grants, grantingPhases);
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
 
     const linkedText = linked.length
       ? `\nLinked items: ${linked.map(candidate => `${workItemSource(candidate.externalSource)} ${candidate.title}`).join('; ')}`
       : '';
-    const definition = boards.get(board);
-    const phase = definition?.phases[stage];
     const phaseLabel = phase?.name ?? stage;
     const nextText = phase
       ? `Next phases: ${
@@ -523,54 +614,116 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
             : 'none'
         }\n`
       : '';
-    const exitText =
-      phase?.kind === 'working' && phase.exitTool
-        ? `This phase ends when ${escapeText(phase.exitTool.id)} succeeds${phase.exitTool.id === 'submit_plan' ? ' with an approved plan' : ''}; until then the card stays here. ${
-            definition?.tools[phase.exitTool.id]
-              ? 'Its result moves the card on.'
-              : `Then move the card with factory_transition_work_item to one of: ${phase.nextPhases.map(escapeText).join(', ')}.`
-          }\n`
-        : '';
-    // Skills name phases by role in the pull request loop, never by key: this line maps them.
-    const flowPhase = (key: string | undefined) =>
-      key ? `${escapeText(definition?.phases[key]?.name ?? key)} (${escapeText(key)})` : undefined;
-    const completed = flow.completed?.phase;
-    const canceled = flow.canceled?.phase === completed ? undefined : flow.canceled?.phase;
-    const flowParts = [
-      definition ? `rest: ${flowPhase(definition.initialPhase)}` : undefined,
-      flow.triage ? `triage: ${flowPhase(flow.triage)}` : undefined,
-      flow.build ? `build: ${flowPhase(flow.build)}` : undefined,
-      flow.selfReview ? `self-review: ${flowPhase(flow.selfReview)}` : undefined,
-      flow.pullRequestReview ? `pull request review: ${flowPhase(flow.pullRequestReview)}` : undefined,
-      completed ? `completed: ${flowPhase(completed)}` : undefined,
-      canceled ? `canceled: ${flowPhase(canceled)}` : undefined,
-    ].filter(part => part !== undefined);
-    const flowText = flowParts.length ? `Board phases by part: ${flowParts.join('; ')}\n` : '';
+    const phaseName = (key: string) => escapeText(definition?.phases[key]?.name ?? key);
+    const approvedOutcome = definition && exitTool ? exitResultOutcome(definition, stage, 'approved') : undefined;
+    const refusedOutcome = definition && exitTool ? exitResultOutcome(definition, stage, 'refused') : undefined;
+    const exitText = exitTool
+      ? definition?.tools[exitTool.id]
+        ? `This phase ends when ${escapeText(exitTool.id)} succeeds; until then the card stays here. Its result moves the card on.\n`
+        : `This phase ends with ${escapeText(exitTool.id)}. ${
+            approvedOutcome
+              ? `An approved call reports ${escapeText(approvedOutcome.key)} (${escapeText(approvedOutcome.label)}) → ${phaseName(approvedOutcome.to)}; `
+              : 'Its call reports the outcome it names; an approved call that names none lets you report one with factory_report_outcome; '
+          }${
+            refusedOutcome
+              ? `a refused one reports ${escapeText(refusedOutcome.key)} (${escapeText(refusedOutcome.label)}) → ${phaseName(refusedOutcome.to)}.`
+              : 'a refused one keeps the card here: address the refusal and call it again.'
+          }${approvedOutcome || refusedOutcome ? ' Never report those outcomes with factory_report_outcome;' : ''} A call that fails reports nothing.\n`
+      : '';
+    const pending = definition && outcomes.length ? pendingPhaseOutcome(definition, item) : undefined;
+    // Skills route by where an outcome goes, never by phase key: each arrow names the phase's kind
+    // (with a working phase's context, so a review phase reads as one).
+    const closing = definition ? closingPhases(definition) : {};
+    // The pull request review phase is named, since a review-context phase before it may not be one.
+    const pullRequestReview = pullRequestReviewPhase(definition);
+    const kindOf = (key: string) => {
+      const target = definition?.phases[key];
+      if (target?.kind === 'working') {
+        return `working, ${escapeText(target.runner.context)} context${key === pullRequestReview ? ', pull request review' : ''}`;
+      }
+      if (target?.kind !== 'terminal') return target?.kind ?? 'unknown';
+      return key === closing.completed ? 'completed' : key === closing.canceled ? 'canceled' : 'terminal';
+    };
+    const target = (key: string) => `${phaseName(key)} (${escapeText(key)}, ${kindOf(key)})`;
+    const outcomeText = outcomes.length
+      ? `Outcomes: ${outcomes
+          .map(
+            outcome =>
+              `${escapeText(outcome.key)}: ${escapeText(outcome.label)} → ${target(outcome.to)}${
+                outcome.key === approvedOutcome?.key
+                  ? ` [${escapeText(exitTool!.id)} approved]`
+                  : outcome.key === refusedOutcome?.key
+                    ? ` [${escapeText(exitTool!.id)} refused]`
+                    : ''
+              }`,
+          )
+          .join('; ')}\n` +
+        (exitTool
+          ? `End this phase with ${escapeText(exitTool.id)}. Report another outcome with factory_report_outcome only when the skill says to. Factory moves the card once your run ends; you never move it yourself.\n`
+          : "Report one with factory_report_outcome when this phase's work ends. Factory moves the card once your run ends; you never move it yourself.\n") +
+        (pending
+          ? `Reported outcome: ${escapeText(pending.outcome)} (${escapeText(pending.label)}) → ${phaseName(pending.to)}. Report again to change it.\n`
+          : '')
+      : '';
+    // Where change requests may open from, once a phase of the board restricts opening them.
+    const granting = definition
+      ? Object.entries(definition.phases).flatMap(([key, candidate]) =>
+          grantsTool(candidate, CREATE_CHANGE_REQUEST_TOOL) ? [key] : [],
+        )
+      : [];
+    const others = granting.filter(key => key !== stage);
+    const gateText = !granting.length
+      ? ''
+      : granting.includes(stage)
+        ? `Opening change requests: this phase opens them with ${CREATE_CHANGE_REQUEST_TOOL}${
+            others.length ? `, and so does ${others.map(target).join('; ')}` : ''
+          }.\n`
+        : `Opening change requests: only ${granting.map(target).join('; ')} opens them; Factory refuses ${CREATE_CHANGE_REQUEST_TOOL} from this phase unless the card already has a change request or it targets another repository.\n`;
+    // Every other tool a phase grants: only the sessions working its granting phases may call it.
+    const scoped = new Map<string, string[]>();
+    for (const [key, tools] of grants) {
+      for (const tool of tools) {
+        if (tool === CREATE_CHANGE_REQUEST_TOOL || tool === exitTool?.id) continue;
+        scoped.set(tool, [...(scoped.get(tool) ?? []), key]);
+      }
+    }
+    const grantedHere = [...scoped].filter(([, keys]) => keys.includes(stage)).map(([tool]) => escapeText(tool));
+    const refusedHere = [...scoped].filter(([, keys]) => !keys.includes(stage));
+    const toolsText =
+      (grantedHere.length
+        ? `Phase tools: this phase grants ${grantedHere.join(', ')}; Factory refuses them to sessions working phases that don't.\n`
+        : '') +
+      (refusedHere.length
+        ? `Tools Factory refuses in this phase: ${refusedHere
+            .map(([tool, keys]) => `${escapeText(tool)} (only ${keys.map(target).join('; ')})`)
+            .join(', ')}.\n`
+        : '');
     // The card moved to a phase another context works; this session's tools for it are gone.
     const handedOnText =
-      phase?.kind === 'working' &&
-      phase.runner.context !== binding.role &&
-      // A Work card planned before Planning ran in `work` keeps its `plan` session there.
-      workStageCarries(definition, stage, binding.role, undefined) !== true
-        ? `This card is now in ${escapeText(phaseLabel)}, which runs in the ${escapeText(phase.runner.context)} context in another session. Your part is done: do not continue its work here. Answer questions, and move the card only if it must come back to you.\n`
+      phase?.kind === 'working' && !roleWorksPhase(definition, stage, runRole)
+        ? `This card is now in ${escapeText(phaseLabel)}, which runs in the ${escapeText(phase.runner.context)} context in another session. Your part is done: do not continue its work here. Answer questions only.\n`
         : '';
+    const changeRequestText = facts ? changeRequestFactsText(facts, escapeText) : '';
     const runtime =
       value.modelId && value.thinkingLevel ? { modelId: value.modelId, thinkingLevel: value.thinkingLevel } : null;
     const snapshotContents =
       `Factory ${board} phase: ${escapeText(phaseLabel)} (${escapeText(stage)})\n` +
       `Work item: ${escapeText(item.title)} (${item.id})\n` +
-      `Role: ${escapeText(binding.role)}\nRevision: ${item.revision}\nConfig: ${escapeText(this.options.configVersion)}\n` +
+      `Role: ${escapeText(runRole)}\nRevision: ${item.revision}\nConfig: ${escapeText(this.options.configVersion)}\n` +
       (runtime
         ? `Runtime: model=${escapeText(runtime.modelId)}, reasoning-setting=${escapeText(runtime.thinkingLevel)}\n`
         : '') +
       (phase?.kind === 'resting'
-        ? `This card rests in ${escapeText(phaseLabel)}: its work is paused. Answer questions without moving it; when the user asks to resume, request the transition into the working stage first, then continue the work in this session.\n`
+        ? `This card rests in ${escapeText(phaseLabel)}: its work is paused. Answer questions; a person moves it on from the Factory board when the work should resume.\n`
         : '') +
       nextText +
-      flowText +
+      gateText +
+      toolsText +
+      changeRequestText +
+      outcomeText +
       exitText +
       handedOnText +
-      `Use factory_transition_work_item with expectedRevision ${item.revision} to request a phase change.${escapeText(linkedText)}`;
+      escapeText(linkedText).replace(/^\n/, '');
     const isDelta = hasBase && prior?.status === 'active';
     return {
       id: STATE_ID,
@@ -584,7 +737,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         status: 'active',
         board,
         stage,
-        role: binding.role,
+        role: runRole,
         revision: item.revision,
         ...(runtime ?? {}),
       },
@@ -592,10 +745,91 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     };
   }
 
-  async reconcileAllBoundThreads(): Promise<void> {
+  /**
+   * The dispatcher's recurring pass. Tool results reach the card from the step hook;
+   * this catches the ones it cannot see (results persisted after a run's last step,
+   * or while no process was watching). Only bindings a step ran on since the last
+   * pass can have new ones, so a routine pass reads just those. The first pass, and
+   * one every {@link FULL_RECONCILE_INTERVAL_MS}, walks every active binding instead.
+   */
+  async reconcileBoundThreads(now = Date.now()): Promise<void> {
+    if (!this.options.messageReader) return;
+    if (this.lastFullReconcileAt === undefined || now - this.lastFullReconcileAt >= FULL_RECONCILE_INTERVAL_MS) {
+      await this.reconcileAllBoundThreads(now);
+      return;
+    }
+    const pending = [...this.pendingReconciles.values()];
+    this.pendingReconciles.clear();
+    await this.reconcileEntries(pending, true);
+  }
+
+  /** Walks every active binding: the boot catch-up and the safety net behind {@link reconcileBoundThreads}. */
+  async reconcileAllBoundThreads(now = Date.now()): Promise<void> {
     if (!this.options.messageReader) return;
     const bindings = await this.options.storage.listActiveRunBindings();
-    for (const binding of bindings) await this.reconcileBinding(binding);
+    this.lastFullReconcileAt = now;
+    const pending = new Map(this.pendingReconciles);
+    this.pendingReconciles.clear();
+    const active = new Set(bindings.map(binding => binding.id));
+    for (const id of this.cursorBoundaries.keys()) if (!active.has(id)) this.cursorBoundaries.delete(id);
+    await this.reconcileEntries(
+      bindings.map(binding => ({ binding, settled: pending.get(binding.id)?.settled ?? true })),
+      false,
+    );
+  }
+
+  /**
+   * A few bindings at a time, yielding between them: a pass is background work and
+   * must not hold the event loop or the database for the runs it follows. A binding
+   * that fails stays due for the next pass; the first failure is rethrown at the end.
+   */
+  private async reconcileEntries(
+    entries: Array<{ binding: FactoryRunBindingRecord; settled: boolean }>,
+    refresh: boolean,
+  ): Promise<void> {
+    let next = 0;
+    let failure: { error: unknown } | undefined;
+    const worker = async () => {
+      while (next < entries.length) {
+        const entry = entries[next++]!;
+        try {
+          await this.reconcileEntry(entry, refresh);
+        } catch (error) {
+          failure ??= { error };
+          if (!this.pendingReconciles.has(entry.binding.id)) this.pendingReconciles.set(entry.binding.id, entry);
+        }
+        await yieldToEventLoop();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(RECONCILE_CONCURRENCY, entries.length) }, worker));
+    if (failure) throw failure.error;
+  }
+
+  private async reconcileEntry(
+    entry: { binding: FactoryRunBindingRecord; settled: boolean },
+    refresh: boolean,
+  ): Promise<void> {
+    let binding = entry.binding;
+    if (refresh) {
+      // Noted at its last step; the card may have moved on and revoked it since.
+      const current = await this.options.storage.findRunBindingById({
+        orgId: binding.orgId,
+        factoryProjectId: binding.factoryProjectId,
+        id: binding.id,
+      });
+      if (current?.status !== 'active') {
+        this.cursorBoundaries.delete(binding.id);
+        return;
+      }
+      binding = current;
+    }
+    // Read before the transcript: a run that stops after this check gets its trailing read next pass.
+    const running = this.options.isThreadRunning?.(binding.threadId) ?? false;
+    await this.reconcileBinding(binding);
+    // A step that ran meanwhile already queued it again.
+    if (this.pendingReconciles.has(binding.id)) return;
+    if (running) this.pendingReconciles.set(binding.id, { binding, settled: false });
+    else if (!entry.settled) this.pendingReconciles.set(binding.id, { binding, settled: true });
   }
 
   async reconcileBinding(binding: FactoryRunBindingRecord): Promise<void> {
@@ -619,8 +853,21 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     // single rule stage would ingest nothing, so skip the cursor and message
     // reads entirely instead of paying them on every walk.
     const item = await this.options.storage.get({ orgId: binding.orgId, id: binding.workItemId });
-    if (!itemInRuleStage(await this.boards.load(binding), item)) return;
+    if (!itemInRuleStage(await this.boards.load(binding), item)) {
+      this.cursorBoundaries.delete(binding.id);
+      return;
+    }
     const cursor = await this.options.storage.getToolResultCursor(binding.orgId, binding.factoryProjectId, binding.id);
+    // The cursor start is inclusive: a message at the cursor time can be rewritten in
+    // place (a suspended tool call that later resumes with its result), and several
+    // messages can share a timestamp. Messages there that were already ingested and
+    // still hold the same results are skipped instead of ingested again every pass.
+    const startAt = cursor ? new Date(cursor.lastMessageCreatedAt).getTime() : undefined;
+    const previous = this.cursorBoundaries.get(binding.id);
+    const ingested = previous && previous.at === startAt ? previous.seen : new Map<string, string>();
+    let cursorAt = startAt;
+    let boundary = new Map<string, string>();
+    let read = false;
     let page = 0;
     while (true) {
       const result = await reader.listMessages({
@@ -631,20 +878,34 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         ...(cursor ? { filter: { dateRange: { start: cursor.lastMessageCreatedAt } } } : {}),
         orderBy: { field: 'createdAt', direction: 'ASC' },
       });
-      await this.ingestMessages(binding, result.messages, undefined, item);
+      const fresh = result.messages.filter(
+        message => messageTime(message) !== startAt || ingested.get(message.id) !== completedToolCallsKey(message),
+      );
+      if (fresh.length > 0) await this.ingestMessages(binding, fresh, undefined, item);
       const last = result.messages.at(-1);
       if (last) {
-        await this.options.storage.advanceToolResultCursor({
-          bindingId: binding.id,
-          orgId: binding.orgId,
-          factoryProjectId: binding.factoryProjectId,
-          lastMessageCreatedAt: last.createdAt instanceof Date ? last.createdAt : new Date(last.createdAt),
-          updatedAt: new Date(),
-        });
+        read = true;
+        const lastAt = messageTime(last);
+        if (lastAt !== cursorAt) {
+          await this.options.storage.advanceToolResultCursor({
+            bindingId: binding.id,
+            orgId: binding.orgId,
+            factoryProjectId: binding.factoryProjectId,
+            lastMessageCreatedAt: new Date(lastAt),
+            updatedAt: new Date(),
+          });
+          cursorAt = lastAt;
+          boundary = new Map();
+        }
+        for (const message of result.messages) {
+          if (messageTime(message) === lastAt) boundary.set(message.id, completedToolCallsKey(message));
+        }
       }
       if (!result.hasMore) break;
       page += 1;
+      await yieldToEventLoop();
     }
+    if (read && cursorAt !== undefined) this.cursorBoundaries.set(binding.id, { at: cursorAt, seen: boundary });
   }
 
   private async ingestMessages(
@@ -672,7 +933,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         } catch {
           // Provenance is supporting evidence and must not block authoritative rule ingress.
         }
-        await this.ingestToolResult(binding, item, toolResult);
+        await this.ingestToolResult(binding, item, toolResult, toolCallIds !== undefined);
       }
     }
   }
@@ -681,48 +942,91 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     binding: FactoryRunBindingRecord,
     loaded: Card,
     toolResult: CompletedToolResult,
+    thisStep = false,
   ): Promise<void> {
     let item = loaded;
     const board = boardForWorkItem(item);
     const boards = await this.boards.load(binding);
-    const finished = finishedPhase(boards, board, item, binding.role, toolResult);
-    // The exit tool finished the phase: the card may now leave it (the agent moves it). A result
-    // read again later (the step, then the thread) stamps once: the stamp names its tool call.
-    const at = new Date().toISOString();
-    const stampedCall = (item.metadata?.[PHASE_EXIT_METADATA_KEY] as { toolCallId?: unknown } | undefined)?.toolCallId;
-    if (
-      finished !== undefined &&
-      stampedCall !== toolResult.toolCallId &&
-      !exitToolSucceeded(item, finished, toolResult.toolName)
-    ) {
-      const entry = openEntry(item, finished);
+    const exited = exitedPhase(boards, board, item, binding.role, toolResult);
+    // The exit tool's result ends the phase with the outcome the board maps it to, recorded the
+    // way factory_report_outcome records one. A result read again later (the step, then the
+    // thread) records once: the record names its tool call.
+    const definition = boards.get(board);
+    const entry = exited ? openEntry(item, exited.stage) : undefined;
+    // A session keeps its thread across runs, so a later visit's run reads the results an earlier
+    // visit's runs left there (its transcript walk starts afresh, its first step sees the history).
+    // Only a call of this visit ends it; a call the current step just finished always is one.
+    const thisVisit = thisStep || entry === undefined || toolResult.messageCreatedAt.getTime() >= Date.parse(entry);
+    if (exited && definition && thisVisit) {
+      const { stage, result } = exited;
       for (let attempt = 1; ; attempt++) {
-        try {
-          const stamped = await this.options.storage.update({
-            orgId: binding.orgId,
-            id: item.id,
-            userId: `agent:${binding.id}`,
-            patch: {
-              metadata: {
+        const stampedCall = (item.metadata?.[PHASE_EXIT_METADATA_KEY] as { toolCallId?: unknown } | undefined)
+          ?.toolCallId;
+        if (reportedPhaseOutcome(item, stage)?.toolCallId === toolResult.toolCallId) {
+          // Recorded already; its copy onto the authoring card may not have been.
+          await mirrorOnAuthoringCard({ storage: this.options.storage, binding, item, stage });
+          break;
+        }
+        if (stampedCall === toolResult.toolCallId) break;
+        // Read back from the thread, an earlier call of this visit never replaces the result a
+        // later one already recorded: the walk can reach it after the step recorded the later one.
+        if (!thisStep && exitRecordedThisVisit(item, stage, entry)) break;
+        // A result naming its outcome reports that one, when the phase declares it; an approval or
+        // a refusal reports the outcome the board maps it to.
+        const outcome =
+          result.factoryExit === 'outcome'
+            ? phaseOutcomes(definition, stage).find(candidate => candidate.key === result.outcome)
+            : exitResultOutcome(definition, stage, result.factoryExit);
+        const at = new Date().toISOString();
+        const approval =
+          result.factoryExit === 'approved'
+            ? {
                 [PHASE_EXIT_METADATA_KEY]: {
-                  phase: finished,
+                  phase: stage,
                   tool: toolResult.toolName,
                   toolCallId: toolResult.toolCallId,
                   at,
                 },
                 ...(toolResult.toolName === 'submit_plan' ? { planApprovedAt: at } : {}),
-              },
-            },
-            expectedRevision: item.revision,
-          });
-          if (stamped) item = stamped.item;
+              }
+            : undefined;
+        // A refusal the board maps to no outcome keeps the card here: the agent goes on.
+        if (!outcome && !approval) break;
+        try {
+          if (outcome) {
+            await recordPhaseOutcome({
+              storage: this.options.storage,
+              binding,
+              item,
+              board: definition,
+              stage,
+              outcome,
+              reason: result.reason,
+              ...(result.details !== undefined ? { details: result.details } : {}),
+              ...(result.headSha !== undefined ? { headSha: result.headSha.toLowerCase() } : {}),
+              exit: { tool: toolResult.toolName, toolCallId: toolResult.toolCallId },
+              ...(approval ? { metadata: approval } : {}),
+            });
+          } else {
+            await this.options.storage.update({
+              orgId: binding.orgId,
+              id: item.id,
+              userId: `agent:${binding.id}`,
+              patch: { metadata: approval },
+              expectedRevision: item.revision,
+            });
+          }
+          const updated = await this.options.storage.get({ orgId: binding.orgId, id: item.id });
+          if (updated) item = updated;
           break;
         } catch (error) {
+          // A session whose binding was replaced no longer works the card: its result ends nothing.
+          if (error instanceof FactoryRunBindingRevokedError) return;
           if (!(error instanceof WorkItemUpdateConflictError)) throw error;
           // Another write landed first. While the card is still in the same visit to the phase,
-          // the result still finishes it; once the card moved on, it no longer needs finishing.
+          // the result still ends it; once the card moved on, it no longer needs ending.
           const current = await this.options.storage.get({ orgId: binding.orgId, id: item.id });
-          if (!current || attempt >= STAMP_ATTEMPTS || openEntry(current, finished) !== entry || entry === undefined) {
+          if (!current || attempt >= STAMP_ATTEMPTS || openEntry(current, stage) !== entry || entry === undefined) {
             return;
           }
           item = current;
@@ -809,10 +1113,11 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       // The bound agent's own tool call carries the same consent as its governed moves.
       consentedBy: `agent:${binding.id}`,
     });
-    if (committed.status !== 'committed' || !this.options.transitionService) return;
+    if (committed.status !== 'committed' || !this.options.boardEngine) return;
     for (const entry of decisions) {
       if (entry.type !== 'transition') continue;
-      await this.options.transitionService.transition({
+      const ingress = { type: 'rule' as const, identity: `decision:${entry.idempotencyKey}` };
+      const result = await this.options.boardEngine.requestMove({
         orgId: binding.orgId,
         factoryProjectId: binding.factoryProjectId,
         workItemId: item.id,
@@ -821,12 +1126,31 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         ...(entry.reenter ? { reenter: true } : {}),
         expectedRevision: item.revision,
         actor: { type: 'system', id: 'factory-tool-result-rule' },
-        ingress: { type: 'rule', identity: `decision:${entry.idempotencyKey}` },
+        ingress,
         cause: 'tool_result_rule',
         causalChain: [{ ingressId, decisionType: entry.type }],
-        ...(isApprovedPlanResult(toolResult) ? { planApproved: true } : {}),
+        ...(toolResult.toolName === 'submit_plan' &&
+        readExitResult(toolResult.toolName, toolResult.status, toolResult.value)?.factoryExit === 'approved'
+          ? { planApproved: true }
+          : {}),
         ...(toolResult.status === 'success' ? { completedTool: toolResult.toolName } : {}),
       });
+      // The dispatcher replays this same decision later. Record the engine's refusal under its
+      // ingress so the replay keeps it instead of asking again without this tool result's context.
+      // A lost revision race is not a refusal and stays unrecorded, like the transition service.
+      if (result.status === 'rejected' && result.code !== 'stale') {
+        await this.options.storage.commitTransition({
+          orgId: binding.orgId,
+          factoryProjectId: binding.factoryProjectId,
+          workItemId: item.id,
+          expectedRevision: item.revision,
+          destinationStage: entry.stage,
+          actorId: 'factory-tool-result-rule',
+          ingress: { identity: ingress.identity, transitionId: result.transitionId },
+          causalChain: [{ ingressId, decisionType: entry.type }],
+          evaluation: { outcome: 'rejected', code: result.code, reason: result.reason },
+        });
+      }
     }
   }
 }

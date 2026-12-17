@@ -34,6 +34,16 @@ import { resolveStorageAnnotation, updateStorageFeedbackReviewStatus } from './s
 import { StorageByteTracker, resolveStorageByteBatching } from './storage-byte-tracker';
 import type { StorageByteBatchingConfig, StorageByteBatchingStats } from './storage-byte-tracker';
 import { skipLocalStorageOnPlatform } from './storage-platform-policy';
+
+/**
+ * Copy of `canSharePendingPromises` from `@mastra/core/utils`, kept here so this package works with older cores.
+ * On Cloudflare Workers a pending promise belongs to the request that created it and can't be awaited from another.
+ */
+function canSharePendingPromises(): boolean {
+  if (typeof navigator !== 'undefined') return navigator.userAgent !== 'Cloudflare-Workers';
+  return !('WebSocketPair' in globalThis);
+}
+
 export type { StorageByteBatchingConfig, StorageByteBatchingStats } from './storage-byte-tracker';
 
 /** Configuration for the MastraStorageExporter's batching, retry, and strategy behavior. */
@@ -232,6 +242,12 @@ export class MastraStorageExporter extends BaseExporter {
 
   private async ensureInitialized(): Promise<void> {
     if (this.#observabilityStorage || !this.#storage) return;
+
+    // The promise is only kept while setup is pending, which Workers can't share across requests, so each caller runs its own.
+    if (!canSharePendingPromises()) {
+      await this.initializeStorage();
+      return;
+    }
 
     this.#initializationPromise ??= this.initializeStorage().finally(() => {
       this.#initializationPromise = undefined;

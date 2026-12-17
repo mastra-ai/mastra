@@ -8,7 +8,13 @@ This consumer installs published `@mastra/mcp@1.17.3` with this checkout's `@mas
 
 CI runs this in the `E2E MCP compatibility` job, against the snapshot built by the `Publish E2E registry` job. Locally, get a snapshot first:
 
-- Download the `e2e-verdaccio-registry` artifact from a recent CI run, for example `gh run download <run-id> -n e2e-verdaccio-registry -D /tmp/mastra-e2e-registry`.
+- Download the `e2e-verdaccio-registry` artifact from a recent CI run and extract the snapshot tar it contains:
+
+  ```sh
+  gh run download <run-id> -n e2e-verdaccio-registry -D /tmp/mastra-e2e-registry
+  tar -xf /tmp/mastra-e2e-registry/registry-snapshot.tar -C /tmp/mastra-e2e-registry
+  ```
+
 - Or build one: `pnpm build`, then `pnpm install --frozen-lockfile && pnpm run publish-ci-registry` in `e2e-tests/_local-registry-setup`. This commits a `SAVEPOINT` and runs `git clean -fd` in the repository while it publishes, so commit or stash your work first.
 
 Then run the consumers from the repository root:

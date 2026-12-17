@@ -66,11 +66,12 @@ import { mcpClient } from '../mcp/client'
 export const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
+  description: 'Answers questions using tools from connected MCP servers',
   instructions: `
     Use the available MCP tools to answer questions.
     Include the source of any information you retrieve.
   `,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: await mcpClient.listTools(),
 })
 ```
@@ -92,7 +93,13 @@ export const mcp = new MCPClient<MCPServers>({
 })
 ```
 
-Set `WEATHER_MCP_URL` and configure any required authentication before running the command from your project root:
+Set `WEATHER_MCP_URL` and configure any required authentication before running the command from your project root. The command needs `tsx` and `json-schema-to-typescript-lite`, which `@mastra/mcp` doesn't install for you. Add them as development dependencies first:
+
+```bash npm2yarn
+npm install --save-dev tsx@4 json-schema-to-typescript-lite@15
+```
+
+Then run the command:
 
 ```bash npm2yarn
 npx @mastra/mcp generate ./src/mcp/client.ts
@@ -226,8 +233,8 @@ Create an `MCPServer` to expose Mastra primitives to external MCP clients:
 ```typescript title="src/mastra/mcp/server.ts"
 import { MCPServer } from '@mastra/mcp'
 import { assistant } from '../agents/assistant'
-import { weatherTool } from '../tools/weather'
-import { weatherWorkflow } from '../workflows/weather'
+import { weatherTool } from '../tools/weather-tool'
+import { weatherWorkflow } from '../workflows/weather-workflow'
 
 export const mcpServer = new MCPServer({
   id: 'my-mcp-server',
@@ -238,6 +245,8 @@ export const mcpServer = new MCPServer({
   workflows: { weatherWorkflow },
 })
 ```
+
+Each agent becomes a tool named `ask_<key>` and each workflow becomes `run_<key>`. The tool description the client sees includes their `description`, so every agent and workflow you pass must set a non-empty `description`, or the `MCPServer` constructor throws. The weather workflow from the project scaffold has no `description`, so add one to its `createWorkflow()` call before passing it.
 
 Register the server on the main `Mastra` instance:
 
@@ -409,7 +418,7 @@ const agent = new Agent({
   id: 'remote-app-agent',
   name: 'Remote App Agent',
   instructions: 'Use the available remote tools.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools,
 })
 
@@ -425,7 +434,9 @@ Tools loaded through `listTools()` include a `serverId` in `_meta.ui`, allowing 
 
 Mastra Studio uses [`@mcp-ui/client`](https://www.npmjs.com/package/@mcp-ui/client) to load app HTML through a sandbox proxy and communicate over JSON-RPC with `postMessage`.
 
-App iframes allow scripts, forms, and popups. They can't access the parent page's DOM, cookies, or storage. The host controls all communication with the guest app.
+Guest HTML runs in an inner frame sandboxed with `allow-scripts` and `allow-forms`, and that sandbox doesn't include Studio's origin, so the frame can't read the parent page, cookies, or storage or send credentialed requests to Studio. When the proxy is a same-origin blob, Studio also removes `allow-same-origin` from the outer frame, ignores any sandbox attribute the app supplies, and applies a content security policy that blocks connections back to the Studio origin.
+
+If you replace the built-in proxy, host it on a separate registrable domain rather than the Studio host. The host still controls all communication with the guest app.
 
 ## MCP events
 

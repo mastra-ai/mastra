@@ -102,7 +102,7 @@ Mastra streams the tool call and returns `{ acknowledged: true }` as its result,
     name: 'strict',
     type: 'boolean',
     description:
-      'When true, Mastra enables strict tool input generation on model adapters that support it. This helps supported providers return arguments that match the tool schema more closely.',
+      'When true, Mastra enables strict tool input generation on model adapters that support it. This helps supported providers return arguments that match the tool schema more closely. When false, Mastra sends the input schema as written, without provider schema compat rewrites, and asks the provider not to make it strict. Use the agent option `toolSchemaCompat: false` to do this for every tool of an agent.',
     isOptional: true,
   },
   {
@@ -145,7 +145,7 @@ Mastra streams the tool call and returns `{ acknowledged: true }` as its result,
     name: 'requireApproval',
     type: 'boolean',
     description:
-      'When true, the tool requires explicit approval before execution. The agent will emit a `tool-call-approval` chunk and pause until approved or declined. Input is validated against `inputSchema` first: if it is invalid, the validation error is returned to the model and no approval is requested.',
+      'When true, the tool requires explicit approval before execution. The agent will emit a `tool-call-approval` chunk and pause until approved or declined. Input is validated against `inputSchema` first: if it is invalid, the validation error is returned to the model and no approval is requested. Approval applies only to calls the agent makes. Calling the tool directly, through `execute()`, the tool execute HTTP routes, the Client SDK, Studio, or the built-in MCP server, runs it without approval.',
     isOptional: true,
   },
   {
@@ -282,6 +282,13 @@ Mastra streams the tool call and returns `{ acknowledged: true }` as its result,
                         description: 'Resource ID for memory-enabled agents.',
                       },
                       {
+                        name: 'runId',
+                        type: 'string',
+                        isOptional: true,
+                        description:
+                          "ID of the agent run executing this tool. It matches the `runId` on the run's output chunks and stays the same when a durable or evented run moves to another process or resumes after an approval.",
+                      },
+                      {
                         name: 'writableStream',
                         type: 'WritableStream<any>',
                         isOptional: true,
@@ -321,6 +328,13 @@ Mastra streams the tool call and returns `{ acknowledged: true }` as its result,
                           'Emits a structured log event attached to the current span. No-op when tracing is inactive.',
                       },
                     ],
+                  },
+                  {
+                    name: 'metrics',
+                    type: 'MetricsContext',
+                    isOptional: true,
+                    description:
+                      "Emits custom metrics correlated with this tool call, such as `context.metrics?.emit('orders_processed', 1, { status: 'ok' })`. A no-op when observability isn't configured. See the [MetricsContext reference](/reference/observability/metrics/metrics-context).",
                   },
                 ],
               },

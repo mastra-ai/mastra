@@ -185,6 +185,10 @@ interface InstallOptions extends ArchitectureOptions {
 
 const PNPM_PATCHES_DIR = 'pnpm-patches';
 const BUN_PATCHES_DIR = 'bun-patches';
+// The fields Bun resolves a `$name` override reference from, highest precedence first.
+const BUN_DEPENDENCY_FIELDS = ['optionalDependencies', 'devDependencies', 'dependencies', 'peerDependencies'];
+// Bun installs a bare path like `vendor/pkg.tgz` as a local tarball, which the output directory doesn't have.
+const BUN_LOCAL_TARBALL_SPEC = /^(?![a-z][\w+.-]*:).*\.(?:tgz|tar|tar\.gz)$/i;
 
 const PNPM_CONFIG_KEYS_TO_COPY = new Set([
   'allowBuilds',
@@ -599,6 +603,24 @@ function retargetAppScopedOverrides(
   return retargeted;
 }
 
+/**
+ * Splits a Bun override key into its package names: `parent>name` selectors on `>` (trimmed, as Bun does)
+ * and `parent/name` paths on `/`, keeping `@scope/name` together. The last name is the overridden package.
+ */
+function parseBunOverrideKey(key: string): { target: string; versioned: boolean } {
+  const names: string[] = [];
+  if (key.includes('>')) {
+    names.push(...key.split('>').map(name => name.trim()));
+  } else {
+    for (const segment of key.split('/')) {
+      const last = names.at(-1);
+      if (last?.startsWith('@') && !last.includes('/')) names[names.length - 1] = `${last}/${segment}`;
+      else names.push(segment);
+    }
+  }
+  return { target: names.at(-1) ?? key, versioned: names.some(name => name.includes('@', 1)) };
+}
+
 // `catalog:` reads the top-level `catalog`, or `catalogs.default` when that is where it is declared.
 function resolveCatalogSpec(workspace: Record<string, unknown>, name: string, spec: string): unknown {
   const catalogName = spec.slice('catalog:'.length) || 'default';
@@ -729,7 +751,7 @@ export class Deps extends MastraBase {
     });
 
     let packCmd = 'pack';
-    let destinationFlag = `--pack-destination ${destination}`;
+    let destinationArgs = ['--pack-destination', destination];
     if (this.packageManager === 'yarn') {
       if (this.lockFile && (await isYarnClassicLockfile(this.lockFile.path))) {
         if (!SAFE_PACKAGE_VERSION.test(version)) {
@@ -742,23 +764,24 @@ export class Deps extends MastraBase {
           });
         }
         // Yarn classic has no --out/%v; --filename takes the full output path.
-        destinationFlag = `--filename ${destination}/${sanitizedName}-${version}.tgz`;
+        destinationArgs = ['--filename', `${destination}/${sanitizedName}-${version}.tgz`];
       } else {
         // %s includes an '@' at the start of packages names with an '@'
         // so we need to use our sanitizedName instead.
-        destinationFlag = `--out ${destination}/${sanitizedName}-%v.tgz`;
+        destinationArgs = ['--out', `${destination}/${sanitizedName}-%v.tgz`];
       }
     }
     if (this.packageManager === 'bun') {
       // bun uses `pm pack` instead of `pack`
       packCmd = 'pm pack';
       // bun uses --destination instead of --pack-destination
-      destinationFlag = `--destination ${destination}`;
+      destinationArgs = ['--destination', destination];
     }
 
     return cpLogger({
-      cmd: `${this.packageManager} ${packCmd} ${destinationFlag}`,
-      args: [],
+      // The destination goes in args so it is never parsed as part of the command.
+      cmd: `${this.packageManager} ${packCmd}`,
+      args: destinationArgs,
       env: {
         PATH: process.env.PATH!,
       },
@@ -1021,6 +1044,70 @@ export class Deps extends MastraBase {
     await writeJSON(outputPackageJsonPath, outputPkg, { spaces: 2 });
   }
 
+  /**
+   * Copies the top-level overrides of the source workspace root into the output package.json, so the
+   * output install keeps the versions the project pinned (#29311). Bun reads `overrides` when it is an
+   * object and `resolutions` otherwise. Packed workspace tarballs win over a source override for the same
+   * package, including a parent-scoped key (`parent>name` or `parent/name`) that targets a packed package.
+   * Other parent-scoped keys are copied. Object-form nested overrides and version-qualified selectors are not copied.
+   */
+  private async copyBunOverridesToOutput(dir: string): Promise<void> {
+    if (!this.lockFile) return;
+    const sourceRoot = path.resolve(path.dirname(this.lockFile.path));
+    if ([sourceRoot, path.resolve(this.rootDir)].includes(path.resolve(dir))) return;
+
+    const rootPkg: unknown = await readJSON(path.join(sourceRoot, 'package.json')).catch(() => undefined);
+    if (!isRecord(rootPkg)) return;
+    const field = isRecord(rootPkg.overrides) ? 'overrides' : 'resolutions';
+    const sourceOverrides = rootPkg[field];
+    if (!isRecord(sourceOverrides)) return;
+
+    const outputPackageJsonPath = path.join(dir, 'package.json');
+    const outputPkg: unknown = await readJSON(outputPackageJsonPath).catch(() => ({}));
+    if (!isRecord(outputPkg)) return;
+    const packed = isRecord(outputPkg.resolutions) ? outputPkg.resolutions : {};
+    const workspace = { ...rootPkg, ...(isRecord(rootPkg.workspaces) ? rootPkg.workspaces : {}) };
+
+    const copied: Record<string, string> = {};
+    for (const [key, value] of Object.entries(sourceOverrides)) {
+      const { target, versioned } = parseBunOverrideKey(key);
+      if (Object.hasOwn(packed, target)) {
+        if (target !== key) {
+          this.logger.debug(
+            `Not copying Bun override "${key}" into the build output: "${target}" is a packed workspace package.`,
+          );
+        }
+        continue;
+      }
+      if (typeof value !== 'string' || versioned) {
+        this.logger.debug(
+          `Not copying Bun override "${key}" into the build output: nested and version-qualified overrides are not copied.`,
+        );
+        continue;
+      }
+
+      const toSpec = (candidate: unknown) => (typeof candidate === 'string' ? candidate.trim() : undefined);
+      const referenced = value.startsWith('$') ? value.slice(1) : undefined;
+      let spec = toSpec(
+        referenced
+          ? BUN_DEPENDENCY_FIELDS.map(depField => rootPkg[depField])
+              .filter(isRecord)
+              .find(deps => Object.hasOwn(deps, referenced))?.[referenced]
+          : value,
+      );
+      if (spec?.startsWith('catalog:')) spec = toSpec(resolveCatalogSpec(workspace, target, spec));
+      if (!spec || SOURCE_WORKSPACE_SPEC.test(spec) || BUN_LOCAL_TARBALL_SPEC.test(spec)) {
+        this.logger.warn(`Skipping Bun override "${key}": "${value}" can't be resolved in the build output.`);
+        continue;
+      }
+      copied[key] = spec;
+    }
+    if (Object.keys(copied).length === 0) return;
+
+    outputPkg[field] = { ...copied, ...packed };
+    await writeJSON(outputPackageJsonPath, outputPkg, { spaces: 2 });
+  }
+
   private getNpmArgs(options: ArchitectureOptions): string[] {
     const args: string[] = [];
     if (options.cpu) args.push(`--cpu=${options.cpu.join(',')}`);
@@ -1111,6 +1198,7 @@ export class Deps extends MastraBase {
         await this.copyYarnPatches(dir);
         break;
       case 'bun':
+        await this.copyBunOverridesToOutput(dir);
         await this.copyBunPatchesToOutput(dir);
         break;
       case 'npm':

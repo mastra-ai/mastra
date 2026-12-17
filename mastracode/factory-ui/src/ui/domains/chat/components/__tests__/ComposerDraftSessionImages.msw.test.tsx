@@ -72,7 +72,6 @@ describe('Starting a user session with images attached', () => {
       await pickImage(user, screenshot());
 
       expect(await screen.findByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument();
-      expect(screen.queryByText('Images can be attached once the session is ready.')).not.toBeInTheDocument();
       expect(createBodies).toEqual([]);
     });
 
@@ -94,8 +93,6 @@ describe('Starting a user session with images attached', () => {
       await draftReadyForImages();
 
       await dropScreenshot(container);
-
-      expect(screen.queryByText('Images can be attached once the session is ready.')).not.toBeInTheDocument();
     });
   });
 
@@ -200,7 +197,10 @@ describe('Starting a user session with images attached', () => {
       await user.keyboard('{Enter}');
 
       expect(await screen.findByRole('button', { name: 'Send message' })).toHaveAttribute('title', 'Starting session…');
-      expect(message).toBeDisabled();
+      // The held prompt stays focusable but read-only: it goes out as held once the model is known.
+      message.focus();
+      expect(message).toHaveFocus();
+      expect(message).toHaveAttribute('readonly');
       expect(screen.getByRole('button', { name: 'Attach images' })).toBeDisabled();
       expect(createBodies).toEqual([]);
       expect(screen.getByTestId('pathname')).toHaveTextContent(DRAFT_URL);

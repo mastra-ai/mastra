@@ -1,182 +1,106 @@
-import * as React from 'react';
+import type * as React from 'react';
 
-import type { Rule, RuleGroup, RuleGroupDepth1 } from '../types';
-import { isRule, createDefaultRule, createDefaultRuleGroup } from '../utils';
+import type { RuleGroup } from '../types';
+import { createDefaultRule } from '../utils';
 
-import { RuleRow } from './rule-row';
-import type { RuleBuilderProps, RuleGroupViewProps } from './types';
-import { Button } from '@/ds/components/Button';
-import { Txt } from '@/ds/components/Txt';
-import { Icon } from '@/ds/icons';
-import { IconComponents } from '@/ds/icons/central/IconComponents';
-import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
-import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
-import { controlStateColorTransition } from '@/ds/primitives/transitions';
-import { quietTextHover } from '@/ds/primitives/typography';
+import { RuleBuilderEmpty } from './rule-builder-empty';
+import { RuleGroupView } from './rule-group-view';
+import { HistoryButtons } from './rule-history-buttons';
+import { MAX_RULE_DEPTH } from './rule-tree';
+import { ACTION_REDO, ACTION_UNDO, RuleTreeContext, fieldOf, gripOf } from './rule-tree-context';
+import type { RuleTreeContextValue } from './rule-tree-context';
+import type { RuleBuilderProps } from './types';
+import { useRuleFocus } from './use-rule-focus';
+import { historyShortcut, useRuleHistory } from './use-rule-history';
+import { useRuleMove } from './use-rule-move';
 import { cn } from '@/lib/utils';
 
-const DEFAULT_MAX_DEPTH = 3;
-
-/**
- * Internal recursive component that renders one level of a rule group.
- */
-const RuleGroupView: React.FC<RuleGroupViewProps> = ({ schema, group, onChange, onRemove, depth, maxDepth }) => {
-  const isRoot = depth === 0;
-
-  const handleToggleOperator = () => {
-    onChange({ ...group, operator: group.operator === 'AND' ? 'OR' : 'AND' });
-  };
-
-  const handleConditionChange = (index: number, condition: Rule | RuleGroup) => {
-    onChange({
-      ...group,
-      // oxlint-disable-next-line typescript/no-unnecessary-type-assertion -- Built core declarations distinguish the recursive group's depth from its children.
-      conditions: group.conditions.map((c, i) => (i === index ? (condition as Rule | RuleGroupDepth1) : c)),
-    });
-  };
-
-  const handleRemoveCondition = (index: number) => {
-    const newConditions = group.conditions.filter((_, i) => i !== index);
-    if (newConditions.length === 0 && onRemove) {
-      onRemove();
-    } else {
-      onChange({ ...group, conditions: newConditions });
-    }
-  };
-
-  const handleAddRule = () => {
-    onChange({ ...group, conditions: [...group.conditions, createDefaultRule()] });
-  };
-
-  const handleAddGroup = () => {
-    onChange({
-      ...group,
-      conditions: [
-        ...group.conditions,
-        createDefaultRuleGroup(group.operator === 'AND' ? 'OR' : 'AND') as RuleGroupDepth1,
-      ],
-    });
-  };
-
-  return (
-    <div className={cn(isRoot ? 'bg-background' : 'bg-card pl-6')}>
-      {/* Non-root group header */}
-      {!isRoot && (
-        <div className="flex items-center justify-between border-b border-dashed border-border py-1.5 pr-4 pl-3">
-          <Txt as="span" variant="meta" tone="muted">
-            Group
-          </Txt>
-          {onRemove && (
-            <Button type="button" onClick={onRemove} tooltip="Remove group" size="icon-sm" variant="ghost">
-              <IconCrossMedium />
-            </Button>
-          )}
-        </div>
-      )}
-
-      {group.conditions.map((condition, index) => (
-        <div key={index} className="border-b border-dashed border-border last:border-b-0">
-          <div className={cn('relative', isRule(condition) && 'border-l-4 border-border p-4')}>
-            {index > 0 && (
-              <button
-                type="button"
-                onClick={handleToggleOperator}
-                className={cn(
-                  'absolute top-0 left-1/2 z-10 -translate-1/2 cursor-pointer rounded-full px-3 py-0.5',
-                  group.operator === 'OR'
-                    ? 'bg-badge-amber-subtle text-badge-amber-foreground hover:bg-badge-amber-strong'
-                    : 'bg-badge-blue-subtle text-badge-blue-foreground hover:bg-badge-blue-strong',
-                )}
-              >
-                <Txt as="span" variant="meta" className="block">
-                  {group.operator.toLowerCase()}
-                </Txt>
-              </button>
-            )}
-
-            {isRule(condition) ? (
-              <RuleRow
-                schema={schema}
-                rule={condition}
-                onChange={updatedRule => handleConditionChange(index, updatedRule)}
-                onRemove={() => handleRemoveCondition(index)}
-              />
-            ) : (
-              <RuleGroupView
-                schema={schema}
-                group={condition}
-                onChange={updatedGroup => handleConditionChange(index, updatedGroup)}
-                onRemove={() => handleRemoveCondition(index)}
-                depth={depth + 1}
-                maxDepth={maxDepth}
-              />
-            )}
-          </div>
-        </div>
-      ))}
-
-      <div className="flex gap-1 p-2">
-        <Button type="button" onClick={handleAddRule} variant="ghost" size="sm" icon={<IconPlusMedium />}>
-          Add rule
-        </Button>
-        {depth < maxDepth - 1 && (
-          <Button type="button" onClick={handleAddGroup} variant="ghost" size="sm" icon={<IconComponents />}>
-            Add group
-          </Button>
-        )}
-      </div>
-    </div>
-  );
+type RuleBuilderBodyProps = {
+  ruleGroup: RuleGroup | undefined;
+  tree: Omit<RuleTreeContextValue, 'root'>;
+  history: React.ReactNode;
+  /** The empty state shows Undo and Redo only once there is something to undo or redo. */
+  hasHistory: boolean;
 };
+
+function RuleBuilderBody({ ruleGroup, tree, history, hasHistory }: RuleBuilderBodyProps) {
+  if (!ruleGroup || ruleGroup.conditions.length === 0) {
+    const addFirst = () => {
+      const rule = createDefaultRule();
+      tree.commit(
+        { operator: ruleGroup?.operator ?? 'AND', conditions: [rule] },
+        { focus: { selector: fieldOf([0]) } },
+      );
+    };
+    return <RuleBuilderEmpty history={hasHistory ? history : undefined} onAdd={addFirst} />;
+  }
+  return (
+    <RuleTreeContext.Provider value={{ ...tree, root: ruleGroup }}>
+      <RuleGroupView group={ruleGroup} path={[]} footerEnd={history} />
+    </RuleTreeContext.Provider>
+  );
+}
 
 /**
  * Rule builder component for creating and managing a recursive set of rules
  * based on a JSON Schema defining available fields.
  *
- * Supports nested rule groups with AND/OR operators at each level.
+ * Supports nested rule groups with AND/OR operators at each level, reordering, and undo.
  */
 export const RuleBuilder: React.FC<RuleBuilderProps> = ({
   schema,
   ruleGroup,
   onChange,
-  maxDepth = DEFAULT_MAX_DEPTH,
+  maxDepth = MAX_RULE_DEPTH,
   className,
 }) => {
-  const handleGroupChange = React.useCallback(
-    (group: RuleGroup) => {
-      onChange(group);
-    },
-    [onChange],
-  );
+  // A deeper limit would let people build rules the saved format can't hold.
+  const depth = Math.min(maxDepth, MAX_RULE_DEPTH);
+  const focus = useRuleFocus();
+  const history = useRuleHistory(ruleGroup, onChange);
 
-  const handleAddFirstRule = React.useCallback(() => {
-    onChange({ operator: 'AND', conditions: [createDefaultRule()] });
-  }, [onChange]);
+  const commit: RuleTreeContextValue['commit'] = (next, options) => {
+    focus.requestFocus(options?.focus);
+    history.record(next, options?.coalesce);
+  };
+  const undo = () => {
+    focus.requestFocus({ selector: ACTION_UNDO, ifLost: true });
+    history.undo();
+  };
+  const redo = () => {
+    focus.requestFocus({ selector: ACTION_REDO, ifLost: true });
+    history.redo();
+  };
+  // A drop into another group remounts the row, so focus follows it to its new grip; otherwise it falls to the page and
+  // the undo shortcut stops reaching the builder.
+  const move = useRuleMove({
+    root: ruleGroup,
+    maxDepth: depth,
+    onDrop: next => commit(next.root, { focus: { selector: gripOf(next.path) } }),
+  });
 
-  if (!ruleGroup) {
-    return (
-      <button
-        type="button"
-        onClick={handleAddFirstRule}
-        className={cn(
-          quietTextHover,
-          controlStateColorTransition,
-          'flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-border p-2',
-        )}
-      >
-        <Icon>
-          <IconPlusMedium />
-        </Icon>
-        <Txt as="span" variant="caption" className="block">
-          Add conditional rule
-        </Txt>
-      </button>
-    );
-  }
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = historyShortcut(event);
+    if (!step) return;
+    event.preventDefault();
+    if (step === 'undo') undo();
+    else redo();
+  };
 
   return (
-    <div className={className}>
-      <RuleGroupView schema={schema} group={ruleGroup} onChange={handleGroupChange} depth={0} maxDepth={maxDepth} />
+    <div
+      ref={focus.containerRef}
+      data-rule-builder=""
+      // The insertion lines sit above the rows; this keeps them from stacking over anything outside the builder.
+      className={cn('isolate', className)}
+      onKeyDown={onKeyDown}
+    >
+      <RuleBuilderBody
+        ruleGroup={ruleGroup}
+        tree={{ schema, maxDepth: depth, commit, takeMenuFocus: focus.takeMenuFocus, move }}
+        history={<HistoryButtons canUndo={history.canUndo} canRedo={history.canRedo} onUndo={undo} onRedo={redo} />}
+        hasHistory={history.canUndo || history.canRedo}
+      />
     </div>
   );
 };

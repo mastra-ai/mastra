@@ -41,6 +41,7 @@ import { executeStep as executeStepHandler } from './handlers/step';
 import { rebaseNestedState, withoutNestedRunStartState } from './nested-state';
 import { lazyStepResults, RunJournal } from './run-journal';
 import type { StateBase } from './run-journal';
+import { isOwnRunFenceConflict } from './run-ownership';
 import type { ConditionFunction, ConditionFunctionParams, Step } from './step';
 import { createMappingStep, createStepFromAgent, createStepFromClassifier, createStepFromTool } from './step-factories';
 import type {
@@ -93,6 +94,7 @@ export type ExecuteMappingParams = Omit<ExecuteStepParams, 'step'> & {
 const retryCountStorage = new AsyncLocalStorage<number>();
 /** The journal of the storage-v2 execution whose entries run in the current async context. */
 const executionJournal = new AsyncLocalStorage<RunJournal | undefined>();
+const FINISHED_STATUSES = new Set<WorkflowRunStatus>(['success', 'failed', 'canceled', 'tripwire']);
 
 /** A step result without the `nestedRunId` metadata kept to find its nested run. */
 function withoutNestedRunId(stepResult: any): any {
@@ -139,6 +141,19 @@ export class DefaultExecutionEngine extends ExecutionEngine {
   getRunJournal(runId: string): RunJournal | undefined {
     const journal = executionJournal.getStore();
     return journal?.runId === runId ? journal : undefined;
+  }
+
+  /**
+   * @internal Whether the last write of a storage v2 execution that ends with `status` prunes the run
+   * with `pruneSnapshot`. A v2 run prunes once, when it finished, and only for a workflow that sets
+   * `storageVersion: 2` itself. While the run can still continue, its steps read earlier results
+   * from storage, so pruning would change what they read. Runs on v2 through `autoStorageVersion` or
+   * their parent run don't prune.
+   */
+  prunesLastWrite(journal: RunJournal | undefined, status: WorkflowRunStatus): journal is RunJournal {
+    return (
+      !!journal && this.options.storageVersion === 2 && !!this.options.pruneSnapshot && FINISHED_STATUSES.has(status)
+    );
   }
 
   /** Returns the last status persisted for a given run in this process, if any. */
@@ -527,6 +542,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       stepSpan?: Span<SpanType>;
       workflowId: string;
       runId: string;
+      /** The run's abort signal: once it fires, a failed attempt is final and no retry starts. */
+      abortSignal?: AbortSignal;
     },
   ): Promise<
     | {
@@ -545,9 +562,6 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       }
   > {
     for (let i = 0; i < params.retries + 1; i++) {
-      if (i > 0 && params.delay) {
-        await new Promise(resolve => setTimeout(resolve, params.delay));
-      }
       try {
         const result = await retryCountStorage.run(i, () =>
           withSpanErrorAttempt(`${params.stepSpan?.id ?? stepId}:attempt:${i}`, async () => {
@@ -564,9 +578,17 @@ export class DefaultExecutionEngine extends ExecutionEngine {
         );
         return { ok: true, result };
       } catch (e) {
+        // Storage refused a save from the step body (a nested run's): another process owns the run,
+        // so neither a retry nor a failed step result may follow. Another run's conflict is a step error.
+        if (isOwnRunFenceConflict(e)) throw e;
         const isNonRetryable = e instanceof MastraNonRetryableError;
+        const willRetry = !isNonRetryable && i < params.retries;
+        if (willRetry && params.delay) {
+          await abortableSleep(params.delay, params.abortSignal);
+        }
 
-        if (isNonRetryable || i === params.retries) {
+        // A canceled run starts no more attempts: a retry would repeat the step's side effects.
+        if (!willRetry || params.abortSignal?.aborted) {
           // Use getErrorFromUnknown directly on the original error to preserve custom properties
           const errorInstance = getErrorFromUnknown(e, {
             serializeStack: false,
@@ -592,7 +614,12 @@ export class DefaultExecutionEngine extends ExecutionEngine {
             });
           } else {
             this.logger?.trackException(mastraError);
-            this.logger?.error(`Error executing step ${stepId}: ` + errorInstance?.stack);
+            // An expected refusal that is rethrown to the caller with a clear message, so don't log it as a crash
+            if ((e as { id?: string })?.id === 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED') {
+              this.logger?.debug(`Step ${stepId} failed: ${errorInstance.message}`);
+            } else {
+              this.logger?.error(`Error executing step ${stepId}: ` + errorInstance?.stack);
+            }
           }
 
           params.stepSpan?.error({
@@ -918,10 +945,7 @@ export class DefaultExecutionEngine extends ExecutionEngine {
     /** @internal */
     inheritedState?: StateBase;
     /** Trace IDs for creating child spans in durable execution */
-    tracingIds?: {
-      traceId: string;
-      workflowSpanId: string;
-    };
+    tracingIds?: ExecutionContext['tracingIds'];
   }): Promise<TOutput> {
     const {
       workflowId,
@@ -1133,6 +1157,7 @@ export class DefaultExecutionEngine extends ExecutionEngine {
             workflowStatus: 'canceled',
             requestContext: currentRequestContext,
             phase: 'canceled',
+            lastWrite: true,
           });
 
           workflowSpan?.end({
@@ -1346,6 +1371,13 @@ export class DefaultExecutionEngine extends ExecutionEngine {
             }
           }
 
+          // The result keeps the unpruned step results, as on storage v1. The persistence
+          // predicate keeps the stub view it is documented to see, from before the hydration.
+          let predicateStepResults: Record<string, StepResult<any, any, any, any>> | undefined;
+          if (this.prunesLastWrite(journal, lastOutput.result.status)) {
+            predicateStepResults = { ...lastOutput.stepResults };
+            await journal.hydrate(stepResults);
+          }
           let result = (await this.#fmtResult(
             journal,
             params.pubsub,
@@ -1382,6 +1414,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
             requestContext: currentRequestContext,
             tracingContext: persistTracingContext,
             phase: 'terminal',
+            lastWrite: true,
+            predicateStepResults,
           });
 
           if (this.writeRejectedByCancellation(runId, result.status)) {
@@ -1501,6 +1535,13 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       }
 
       // after all steps are successful, return result
+      // The result keeps the unpruned step results, as on storage v1. The persistence
+      // predicate keeps the stub view it is documented to see, from before the hydration.
+      let predicateStepResults: Record<string, StepResult<any, any, any, any>> | undefined;
+      if (this.prunesLastWrite(journal, lastOutput.result.status)) {
+        predicateStepResults = { ...lastOutput.stepResults };
+        await journal.hydrate(stepResults);
+      }
       let result = (await this.#fmtResult(
         journal,
         params.pubsub,
@@ -1522,6 +1563,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
         error: result.error,
         requestContext: currentRequestContext,
         phase: 'workflow-end',
+        lastWrite: true,
+        predicateStepResults,
       });
 
       if (this.writeRejectedByCancellation(runId, result.status)) {

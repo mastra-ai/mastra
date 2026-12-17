@@ -78,7 +78,21 @@ const subscribeToThreadMock = vi.fn(async (_params: any) => {
   }
   return subscription;
 });
-const generateMock = vi.fn(async () => ({
+const generateMock = vi.fn(
+  async (): Promise<{
+    response: { uiMessages: unknown[] };
+    finishReason: string;
+    suspendPayload?: { toolCallId: string; toolName: string; args: unknown };
+  }> => ({
+    response: { uiMessages: [] },
+    finishReason: 'stop',
+  }),
+);
+const approveToolCallGenerateMock = vi.fn(async () => ({
+  response: { uiMessages: [] },
+  finishReason: 'stop',
+}));
+const declineToolCallGenerateMock = vi.fn(async () => ({
   response: { uiMessages: [] },
   finishReason: 'stop',
 }));
@@ -114,6 +128,8 @@ vi.mock('@mastra/client-js', () => ({
         stream: streamMock,
         subscribeToThread: subscribeToThreadMock,
         generate: generateMock,
+        approveToolCallGenerate: approveToolCallGenerateMock,
+        declineToolCallGenerate: declineToolCallGenerateMock,
         network: networkMock,
         approveNetworkToolCall: approveNetworkToolCallMock,
         declineNetworkToolCall: declineNetworkToolCallMock,
@@ -293,6 +309,87 @@ describe('useChat forwards clientTools', () => {
     expect(result.current.isRunning).toBe(false);
   });
 
+  it('rolls back a failed generate approval so the chat is not stuck running', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+    const error = new Error('approve generate failed');
+    generateMock.mockResolvedValueOnce({
+      finishReason: 'suspended',
+      suspendPayload: { toolCallId: 'tool-call-generate-1', toolName: 'askUser', args: {} },
+      response: { uiMessages: [] },
+    });
+    let rejectApproval!: (error: Error) => void;
+    approveToolCallGenerateMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectApproval = reject;
+        }),
+    );
+
+    await act(async () => {
+      await result.current.sendMessage({
+        mode: 'generate',
+        message: 'hi',
+      });
+    });
+
+    const approval = result.current.approveToolCallGenerate('tool-call-generate-1');
+    await waitFor(() => {
+      expect(result.current.toolCallApprovals).toHaveProperty('tool-call-generate-1', { status: 'approved' });
+      expect(result.current.isRunning).toBe(true);
+    });
+
+    let rejection: unknown;
+    await act(async () => {
+      rejectApproval(error);
+      try {
+        await approval;
+      } catch (caught) {
+        rejection = caught;
+      }
+    });
+
+    expect(rejection).toBe(error);
+    expect(approveToolCallGenerateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ toolCallId: 'tool-call-generate-1' }),
+    );
+    expect(result.current.toolCallApprovals).not.toHaveProperty('tool-call-generate-1');
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('rolls back a failed generate decline so the chat is not stuck running', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+    const error = new Error('decline generate failed');
+    generateMock.mockResolvedValueOnce({
+      finishReason: 'suspended',
+      suspendPayload: { toolCallId: 'tool-call-generate-2', toolName: 'askUser', args: {} },
+      response: { uiMessages: [] },
+    });
+    declineToolCallGenerateMock.mockRejectedValueOnce(error);
+
+    await act(async () => {
+      await result.current.sendMessage({
+        mode: 'generate',
+        message: 'hi',
+      });
+    });
+
+    let rejection: unknown;
+    await act(async () => {
+      try {
+        await result.current.declineToolCallGenerate('tool-call-generate-2');
+      } catch (caught) {
+        rejection = caught;
+      }
+    });
+
+    expect(rejection).toBe(error);
+    expect(declineToolCallGenerateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ toolCallId: 'tool-call-generate-2' }),
+    );
+    expect(result.current.toolCallApprovals).not.toHaveProperty('tool-call-generate-2');
+    expect(result.current.isRunning).toBe(false);
+  });
+
   it('retains the model override for network approval', async () => {
     const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
 
@@ -362,6 +459,104 @@ describe('useChat forwards clientTools', () => {
     expect(result.current.isRunning).toBe(false);
     expect(result.current.isAwaitingToolApproval).toBe(true);
   });
+
+  it('reopens the thread subscription when the server ends the stream', async () => {
+    keepSubscriptionOpen = false;
+    nextSubscribeChunks = [];
+
+    const { unmount } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    // Only the reopened subscription asks for history, to reconcile the replayed run.
+    expect(subscribeToThreadMock.mock.calls[0]![0]).not.toHaveProperty('withInitialHistory');
+    expect(subscribeToThreadMock.mock.calls[1]![0]).toMatchObject({ withInitialHistory: true });
+    keepSubscriptionOpen = true;
+    unmount();
+  });
+
+  it('keeps retrying when a reconnect request fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    keepSubscriptionOpen = false;
+    nextSubscribeChunks = [];
+
+    const { unmount } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(1));
+    subscribeToThreadMock
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'))
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'));
+    keepSubscriptionOpen = true;
+
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(4), { timeout: 6000 });
+    unmount();
+    consoleError.mockRestore();
+  });
+
+  const defaultSubscribe = subscribeToThreadMock.getMockImplementation()!;
+  const scriptedSubscription = (chunks: Array<any>, end: 'open' | 'close' | Error) => ({
+    abort: threadSubscriptionAbortMock,
+    unsubscribe: threadSubscriptionUnsubscribeMock,
+    processDataStream: async ({ onChunk }: { onChunk: (chunk: any) => Promise<void> | void }) => {
+      for (const chunk of chunks) await onChunk(chunk);
+      if (end === 'open') await new Promise(() => {});
+      if (end instanceof Error) throw end;
+    },
+  });
+  const historyFor = (activeRunId?: string) => ({
+    type: 'thread-history',
+    runId: '',
+    from: 'AGENT',
+    payload: { hasMore: false, messages: [], ...(activeRunId ? { activeRunId } : {}) },
+  });
+
+  it('backs off when every reopened stream sends history and then closes', async () => {
+    subscribeToThreadMock.mockImplementation(async () => scriptedSubscription([historyFor()], 'close'));
+
+    const { unmount } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    // Backoff opens at ~0, 0.5s, 1.5s, 3.5s; resetting on history would retry every 0.5s.
+    await new Promise(resolve => setTimeout(resolve, 3200));
+    const calls = subscribeToThreadMock.mock.calls.length;
+    unmount();
+    subscribeToThreadMock.mockImplementation(defaultSubscribe);
+    expect(calls).toBeLessThanOrEqual(4);
+  }, 6000);
+
+  it('starts the backoff over when the chat moves to another thread', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    subscribeToThreadMock.mockImplementation(async () => {
+      throw new Error('503 Service Unavailable');
+    });
+
+    const { rerender, unmount } = renderHook(
+      ({ threadId }) =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId, enableThreadSignals: true }),
+      { wrapper, initialProps: { threadId: 'thread-1' } },
+    );
+
+    // Four failures on thread-1 push its next wait to 8s.
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(4), { timeout: 5000 });
+    const callsForThread2 = () =>
+      subscribeToThreadMock.mock.calls.filter(([params]) => params?.threadId === 'thread-2').length;
+    rerender({ threadId: 'thread-2' });
+    await waitFor(() => expect(callsForThread2()).toBe(1));
+    await waitFor(() => expect(callsForThread2()).toBe(2), { timeout: 1500 });
+    unmount();
+    subscribeToThreadMock.mockImplementation(defaultSubscribe);
+    consoleError.mockRestore();
+  }, 10000);
 
   it('hydrates messages from the thread-history chunk when withInitialHistory is set', async () => {
     keepSubscriptionOpen = true;
@@ -486,6 +681,55 @@ describe('useChat forwards clientTools', () => {
       expect(subscribeToThreadMock).toHaveBeenCalledTimes(1);
       expect(withoutSignals.result.current.initialHistoryPagination).toBeUndefined();
       withoutSignals.unmount();
+    });
+
+    it('reports a failed subscription for the open thread until the next attempt succeeds', async () => {
+      const failure = Object.assign(new Error('HTTP error! status: 500'), { status: 500 });
+      subscribeToThreadMock.mockRejectedValueOnce(failure);
+      const { result, rerender, unmount } = renderChat({ withInitialHistory: true });
+
+      await waitFor(() => expect(result.current.threadSubscriptionError).toBe(failure));
+      expect(result.current.initialHistoryPagination).toBeUndefined();
+
+      nextSubscribeChunks = [historyChunk(false)];
+      rerender({ withInitialHistory: true, threadId: 'thread-2' });
+      await waitFor(() => expect(result.current.initialHistoryPagination).toEqual({ hasMore: false }));
+      expect(result.current.threadSubscriptionError).toBeUndefined();
+      unmount();
+    });
+
+    it('stops retrying a failed subscription when the caller passes a new callback every render', async () => {
+      const failure = Object.assign(new Error('HTTP error! status: 500'), { status: 500 });
+      let attempts = 0;
+      subscribeToThreadMock.mockImplementation(() => {
+        attempts += 1;
+        // A runaway retry loop parks here instead of exhausting the heap.
+        return attempts <= 20 ? Promise.reject(failure) : new Promise(() => {});
+      });
+      const { result, unmount } = renderHook(
+        () =>
+          useChat({
+            agentId: 'test-agent',
+            resourceId: 'resource-1',
+            threadId: 'thread-1',
+            enableThreadSignals: true,
+            withInitialHistory: true,
+            // Studio's chat provider passes this inline, so its identity changes on every render.
+            onThreadSignalsUnsupported: () => {},
+          }),
+        { wrapper },
+      );
+
+      try {
+        await waitFor(() => expect(attempts).toBeGreaterThan(0));
+        for (let round = 0; round < 5; round += 1) await act(async () => {});
+        expect(attempts).toBeLessThanOrEqual(2);
+        expect(result.current.threadSubscriptionError).toBe(failure);
+      } finally {
+        unmount();
+        // Back to the shared implementation, so the rejection does not leak into later tests.
+        subscribeToThreadMock.mockReset();
+      }
     });
 
     it('uses the agent id as the default resource id', async () => {
@@ -980,7 +1224,8 @@ describe('useChat forwards clientTools', () => {
       await result.current.approveToolCall('tool-call-approval-2');
     });
 
-    expect(result.current.isRunning).toBe(false);
+    // The last decision resumes the run, which stays running until its stream settles it (#32954).
+    expect(result.current.isRunning).toBe(true);
     expect(result.current.isAwaitingToolApproval).toBe(false);
 
     unmount();
@@ -1043,7 +1288,7 @@ describe('useChat forwards clientTools', () => {
       await result.current.approveToolCall('tool-call-approval-2');
     });
 
-    expect(result.current.isRunning).toBe(false);
+    expect(result.current.isRunning).toBe(true);
     expect(result.current.isAwaitingToolApproval).toBe(false);
 
     unmount();
@@ -1705,6 +1950,61 @@ describe('useChat forwards clientTools', () => {
     expect(part.output).toEqual({ declined: true });
   });
 
+  // #33072: a rejected network approval left the optimistic decision in place and isRunning stuck true,
+  // so the approval buttons stayed hidden and the user could not retry.
+  it('rolls back a failed network approval so the user can retry', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'network', message: 'approve it' });
+    });
+
+    let rejectApproval: (error: Error) => void = () => {};
+    approveNetworkToolCallMock.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectApproval = reject;
+        }),
+    );
+
+    let approval!: Promise<void>;
+    act(() => {
+      approval = result.current.approveNetworkToolCall('sendEmail', 'run-net-1');
+    });
+
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+    expect(result.current.networkToolCallApprovals['run-net-1-sendEmail']).toEqual({ status: 'approved' });
+
+    let rejection: unknown;
+    await act(async () => {
+      rejectApproval(new Error('approve network failed'));
+      rejection = await approval.catch(error => error);
+    });
+
+    expect(rejection).toEqual(new Error('approve network failed'));
+    expect(result.current.networkToolCallApprovals).not.toHaveProperty('run-net-1-sendEmail');
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('rolls back a failed network decline so the user can retry', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'network', message: 'decline it' });
+    });
+
+    declineNetworkToolCallMock.mockRejectedValueOnce(new Error('decline network failed'));
+
+    let rejection: unknown;
+    await act(async () => {
+      rejection = await result.current.declineNetworkToolCall('askHuman').catch(error => error);
+    });
+
+    expect(rejection).toEqual(new Error('decline network failed'));
+    expect(result.current.networkToolCallApprovals).not.toHaveProperty('askHuman');
+    expect(result.current.isRunning).toBe(false);
+  });
+
   it('associates active network messages with their execution until completion', async () => {
     let complete = () => {};
     const gate = new Promise<void>(resolve => {
@@ -1817,6 +2117,38 @@ describe('useChat optimistic pending user message', () => {
       | { message?: { metadata?: Record<string, unknown> } }
       | undefined;
     expect(sendArgs?.message?.metadata?.[CLIENT_MESSAGE_ID_KEY]).toBe(optimisticMessageId);
+  });
+
+  it('keeps the correlation id the caller passes, so a message it already shows keeps its key', async () => {
+    const { result } = renderHook(
+      () =>
+        useChat({
+          agentId: 'test-agent',
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          enableThreadSignals: true,
+        }),
+      { wrapper },
+    );
+
+    await act(async () => {
+      await result.current.sendMessage({
+        mode: 'stream',
+        message: 'hello',
+        threadId: 'thread-1',
+        clientMessageId: 'local-1',
+      });
+    });
+
+    const pending = result.current.messages.find(m => m.role === 'user');
+    expect(pending?.content.metadata?.[CLIENT_MESSAGE_ID_KEY]).toBe('local-1');
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.objectContaining({
+          metadata: expect.objectContaining({ [CLIENT_MESSAGE_ID_KEY]: 'local-1' }),
+        }),
+      }),
+    );
   });
 
   it('merges a multi-message send (text + attachment) into a single pending bubble', async () => {

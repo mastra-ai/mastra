@@ -1,0 +1,68 @@
+import { useState } from 'react';
+import { DatasetTagBadges } from './dataset-tag-badges';
+import { Combobox } from '@/ds/components/Combobox';
+import type { ComboboxOption } from '@/ds/components/Combobox';
+import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
+import { usePendingAction } from '@/hooks/use-pending-action';
+import { toast } from '@/utils/toast';
+
+const CREATE_TAG_VALUE = '__create_tag__';
+
+export interface DatasetTagsEditorProps {
+  /** The dataset's tags. */
+  tags: string[];
+  /** Every tag known across datasets, offered by the picker (`getAllDatasetTags`). */
+  knownTags: string[];
+  /** Saves the dataset's new tags; the editor stays disabled until it settles. */
+  onTagsChange: (tags: string[]) => Promise<void>;
+}
+
+/**
+ * Inline tag editor for a dataset: current tags as removable badges plus an "Add tag" combobox listing every
+ * known tag (applied ones are checked), with a first-row `Create "<input>"` option for new ones. Every change
+ * is saved right away; removal is via the badge only.
+ */
+export function DatasetTagsEditor({ tags, knownTags, onTagsChange }: DatasetTagsEditorProps) {
+  const [search, setSearch] = useState('');
+  const saving = usePendingAction(onTagsChange, { onError: () => toast.error('Failed to update tags') });
+
+  const existing = knownTags.map(tag => ({
+    label: tag,
+    value: tag,
+    end: tags.includes(tag) ? <IconCheckmark2Medium data-testid="tag-applied" className="size-icon-sm" /> : undefined,
+  }));
+  const trimmed = search.trim();
+  const canCreate = trimmed.length > 0 && !knownTags.includes(trimmed) && !tags.includes(trimmed);
+  const options: ComboboxOption[] = canCreate
+    ? [{ label: `Create "${trimmed}"`, value: CREATE_TAG_VALUE }, ...existing]
+    : existing;
+
+  const handleAdd = (value: string) => {
+    const tag = value === CREATE_TAG_VALUE ? trimmed : value;
+    if (!tag || tags.includes(tag)) return;
+    void saving.run([...tags, tag]);
+  };
+
+  return (
+    <div data-testid="dataset-tags-editor" className="flex flex-wrap items-center gap-2">
+      <DatasetTagBadges
+        tags={tags}
+        disabled={saving.isRunning}
+        onRemove={tag => void saving.run(tags.filter(current => current !== tag))}
+      />
+      <Combobox
+        options={options}
+        value={undefined}
+        onValueChange={handleAdd}
+        onInputValueChange={setSearch}
+        placeholder="Add tag"
+        searchPlaceholder="Search or create tag"
+        emptyText="Type to create a tag"
+        variant="ghost"
+        size="sm"
+        className="w-auto min-w-0"
+        disabled={saving.isRunning}
+      />
+    </div>
+  );
+}

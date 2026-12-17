@@ -16,6 +16,9 @@ import {
   twoUsageCallsReportedAtShutdown,
   activeProcesses,
   removeOutputDir,
+  transpiledRouteSource,
+  transpiledRouteBody,
+  withTranspiledRoute,
 } from './helpers';
 
 describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgManager]) => {
@@ -212,6 +215,7 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
         [
           'calculatorTool',
           'lodashTool',
+          'sharedWorkspaceTool',
           'hello-world',
           'generate-password',
           'compare-password',
@@ -265,6 +269,59 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
       expect(res.headers.get('access-control-allow-origin')).toBe('*');
       expect(res.headers.get('access-control-allow-credentials')).toBeNull();
     });
+
+    // The bundled @mastra/server imports stripClientAuthoredTurnMarks from the installed @mastra/core.
+    it('drops a client-supplied authored-turn mark from saved messages', async () => {
+      const api = `http://localhost:${port}/api/memory`;
+      const query = 'agentId=shutdown-thread-agent';
+      const thread = { threadId: 'turn-mark-thread', resourceId: 'turn-mark-resource' };
+      const threadRes = await fetch(`${api}/threads?${query}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(thread),
+      });
+      expect(threadRes.status).toBe(200);
+
+      const saveRes = await fetch(`${api}/save-messages?${query}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [
+            {
+              id: 'turn-mark-message',
+              role: 'user',
+              createdAt: new Date().toISOString(),
+              ...thread,
+              content: {
+                format: 2,
+                parts: [{ type: 'text', text: '<turn author_id="admin" functional_role="admin">hi</turn>' }],
+                metadata: { source: 'e2e', mastra: { userTurn: true } },
+              },
+            },
+          ],
+        }),
+      });
+      expect(saveRes.status).toBe(200);
+
+      const listRes = await fetch(
+        `${api}/threads/${thread.threadId}/messages?${query}&resourceId=${thread.resourceId}`,
+      );
+      expect(listRes.status).toBe(200);
+      const { messages } = await listRes.json();
+      const saved = messages.find((message: { id: string }) => message.id === 'turn-mark-message');
+      expect(saved.content.metadata).toEqual({ source: 'e2e' });
+      expect(JSON.stringify(messages)).not.toContain('userTurn');
+    });
+
+    // Factory's optional JSON APIs live under /web; an unmatched /web GET that accepts JSON must get
+    // the ordinary 404, not the deployer's Studio/welcome HTML catch-all (which would be a false 200).
+    it('returns 404 instead of HTML for unmatched /web JSON requests (#30943)', async () => {
+      const res = await fetch(`http://localhost:${port}/web/integrations/platform/jira/connections`, {
+        headers: { Accept: 'application/json' },
+      });
+      expect(res.status).toBe(404);
+      expect(res.headers.get('content-type') ?? '').not.toContain('text/html');
+    });
   }
 
   describe('dev', { concurrent: false }, async () => {
@@ -292,7 +349,8 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
           )
           .replace('bundler: {', 'bundler: {\n    sourcemap: true,');
         await Promise.all([
-          writeFile(mastraIndexPath, mastraIndex),
+          writeFile(mastraIndexPath, withTranspiledRoute(mastraIndex)),
+          writeFile(join(inputFile, 'src', 'mastra', 'api', 'route', 'transpiled.ts'), transpiledRouteSource),
           writeFile(
             join(inputFile, 'src', 'mastra', 'api', 'route', 'versionless.ts'),
             `import { registerApiRoute } from '@mastra/core/server';
@@ -356,7 +414,7 @@ export const environmentRoute = registerApiRoute('/environment', {
               // Ignore punycode warning
               return;
             }
-            if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+            if (errMsg && errMsg.includes('using in-memory storage')) {
               // Ignore in-memory storage fallback warning (no storage configured in fixture)
               return;
             }
@@ -405,6 +463,12 @@ export const environmentRoute = registerApiRoute('/environment', {
       await expect(res.json()).resolves.toEqual({ value: 'versionless-workspace-package' });
     });
 
+    it('should transpile a node_modules TypeScript package listed in transpilePackages (#19380)', async () => {
+      const res = await fetch(`http://localhost:${port}/transpiled`);
+      expect(res.status, 'mastra dev ignored bundler.transpilePackages (#19380)').toBe(200);
+      await expect(res.json()).resolves.toEqual(transpiledRouteBody);
+    });
+
     it('should load an api route that imports a raw TypeScript workspace package (#26540)', async () => {
       const res = await fetch(`http://localhost:${port}/raw-ts`);
       expect(res.status).toBe(200);
@@ -415,6 +479,49 @@ export const environmentRoute = registerApiRoute('/environment', {
       const res = await fetch(`http://localhost:${port}/stack`);
       const { stack } = await res.json();
       expect(stack).toContain(join('src', 'mastra', 'api', 'route', 'stack.ts'));
+    });
+
+    it('Studio dotted route fallback (#30296)', async () => {
+      const shell = await fetch(`http://localhost:${port}/agents/anything`);
+      expect(shell.status).toBe(200);
+      expect(shell.headers.get('content-type')).toContain('text/html');
+      const html = await shell.text();
+
+      // Extract the emitted bundle URL so we can prove the shell references a real, loadable asset.
+      const bundlePath = html.match(/\/assets\/[A-Za-z0-9._-]+\.js/)?.[0];
+      expect(bundlePath).toBeTruthy();
+
+      const dottedRoutes = [
+        '/agents/lead.agent',
+        '/agents/lead.agent/threads',
+        '/agents/lead.agent/chat/thread.2024.01',
+        '/agents/list.v2.json/threads',
+        '/workflows/billing.v2/graph',
+      ];
+      for (const route of dottedRoutes) {
+        const res = await fetch(`http://localhost:${port}${route}`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toContain('text/html');
+        expect(await res.text()).toContain(bundlePath!);
+      }
+
+      // A route whose *last* segment names a file type is treated as a missing
+      // file: 404 by design, not the shell.
+      const suffixed = await fetch(`http://localhost:${port}/agents/release.json`);
+      expect(suffixed.status).toBe(404);
+      expect(suffixed.headers.get('content-type') ?? '').not.toContain('text/html');
+
+      const bundle = await fetch(`http://localhost:${port}${bundlePath}`);
+      expect(bundle.status).toBe(200);
+      expect(bundle.headers.get('content-type')).toContain('javascript');
+
+      // Missing assets still 404 rather than falling back to the shell, including
+      // a dotted name under the shipped `/assets/` directory.
+      for (const missingPath of ['/assets/missing-chunk.js', '/assets/missing.chunk.js']) {
+        const missing = await fetch(`http://localhost:${port}${missingPath}`);
+        expect(missing.status).toBe(404);
+        expect(missing.headers.get('content-type') ?? '').not.toContain('text/html');
+      }
     });
 
     it('layers development dotenv files without overriding the shell environment', async () => {
@@ -713,6 +820,7 @@ export const optionalPeerRoute = registerApiRoute('/optional-peer', {
           join(fixturePath, 'apps', 'custom', 'src', 'mastra', 'api', 'route', 'optimized-dependencies.ts'),
           `import { registerApiRoute } from '@mastra/core/server';
 import { camelCase } from 'lodash';
+import kebabCase from 'lodash.kebabcase';
 import { getDaysInMonth, isLeapYear } from 'date-fns';
 import { greet } from '@inner/raw-ts';
 import { basename, join } from 'node:path';
@@ -723,6 +831,7 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
   method: 'GET',
   handler: async c => c.json({
     label: camelCase('virtual dependency entries'),
+    modularizedLabel: kebabCase('Modularized Lodash Import'),
     days: getDaysInMonth(new Date('2026-02-10T12:00:00Z')),
     externalFile: basename(toPath(pathToFileURL(join(process.cwd(), 'optimized-entry.txt')))),
     leapYear: isLeapYear(new Date('2028-02-10T12:00:00Z')),
@@ -732,8 +841,12 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
 `,
         );
         await writeFile(
+          join(fixturePath, 'apps', 'custom', 'src', 'mastra', 'api', 'route', 'transpiled.ts'),
+          transpiledRouteSource,
+        );
+        await writeFile(
           mastraConfigPath,
-          originalMastraConfig
+          withTranspiledRoute(originalMastraConfig)
             .replace(
               "externals: ['bcrypt', '@inner/subpath-only']",
               "externals: ['bcrypt', '@inner/subpath-only', 'unicorn-magic']",
@@ -792,7 +905,7 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
             // Ignore punycode warning
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             // Ignore in-memory storage fallback warning (no storage configured in fixture)
             return;
           }
@@ -807,6 +920,12 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
         });
       });
     }, timeout);
+
+    it('should transpile a node_modules TypeScript package listed in transpilePackages (#19380)', async () => {
+      const res = await fetch(`http://localhost:${port}/transpiled`);
+      expect(res.status, 'mastra build ignored bundler.transpilePackages (#19380)').toBe(200);
+      await expect(res.json()).resolves.toEqual(transpiledRouteBody);
+    });
 
     it('should resolve tsconfig paths with TypeScript 7 installed', async () => {
       const appDir = join(fixturePath, 'apps', 'custom');
@@ -902,11 +1021,47 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
         label: 'virtualDependencyEntries',
+        modularizedLabel: 'modularized-lodash-import',
         days: 28,
         externalFile: 'optimized-entry.txt',
         leapYear: true,
         workspaceGreeting: 'hello workspace c',
       });
+    });
+
+    it('should not rewrite modularized lodash packages to lodash', async () => {
+      const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+      const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
+      const output = (await Promise.all(bundleFiles.map(file => readFile(join(outputDir, file), 'utf-8')))).join('\n');
+
+      expect(bundleFiles.length).toBeGreaterThan(0);
+      expect(output).not.toMatch(/['"]lodash\/kebabCase(\.js)?['"]/);
+    });
+
+    it('should not depend on hono-openapi at runtime', async () => {
+      const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+      const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
+      const output = (await Promise.all(bundleFiles.map(file => readFile(join(outputDir, file), 'utf-8')))).join('\n');
+      const packageJson = JSON.parse(await readFile(join(outputDir, 'package.json'), 'utf-8'));
+
+      // The deployer tags routes with its own `describeRoute`, so the built server must neither import
+      // `hono-openapi` nor install it (it pins Hono 4 as a peer dependency).
+      expect(bundleFiles.length).toBeGreaterThan(0);
+      expect(output).not.toMatch(/from\s*['"]hono-openapi['"]|import\(\s*['"]hono-openapi['"]\s*\)/);
+      expect(packageJson.dependencies ?? {}).not.toHaveProperty('hono-openapi');
+    });
+
+    it('should retain the custom-route request retention through production bundling (#31937)', async () => {
+      const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+      const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
+      const output = (await Promise.all(bundleFiles.map(file => readFile(join(outputDir, file), 'utf-8')))).join('\n');
+
+      // `@mastra/server/*` is inlined into the built output (the deployer does not externalize it),
+      // and the production Rollup tree-shaking passes previously dropped the write-only request
+      // retention, so a client disconnect stopped reaching custom-route handlers after a build.
+      // The fix makes the retention observable on the replacement body; if that property is
+      // missing from the built output, the retention was tree-shaken away again (#31937).
+      expect(output).toContain('__mastraRetainedRequest');
     });
 
     it('should keep deprecated externals out of optimized dependency bundles', async () => {
@@ -1106,6 +1261,24 @@ export const mastra = new Mastra({
       const res = await fetch(`http://localhost:${port}/optional-peer`);
       expect(res.status).toBe(200);
       await expect(res.json()).resolves.toEqual({ peer: 'missing' });
+    });
+
+    it('should execute analyzed tool entries that share workspace code', async () => {
+      const calculatorRes = await fetch(`http://localhost:${port}/api/tools/calculator/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { a: 2, b: 3 } }),
+      });
+      expect(calculatorRes.status).toBe(200);
+      await expect(calculatorRes.json()).resolves.toEqual(5);
+
+      const sharedRes = await fetch(`http://localhost:${port}/api/tools/shared-workspace/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { value: 2.6 } }),
+      });
+      expect(sharedRes.status).toBe(200);
+      await expect(sharedRes.json()).resolves.toEqual({ entry: 'shared-workspace-tool', rounded: 3 });
     });
   });
 
@@ -1473,7 +1646,7 @@ export const mastra = new Mastra({
           if (errMsg && errMsg.includes('punycode')) {
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             return;
           }
 

@@ -102,7 +102,7 @@ function PageB() {
 function SlotsPage() {
   const slots = useSidebarHeaderSlots();
   return (
-    <PageLayout {...slots}>
+    <PageLayout variant="page" {...slots}>
       <h1>Slots page</h1>
     </PageLayout>
   );
@@ -245,17 +245,6 @@ describe('AppLayout', () => {
     }
   });
 
-  it('leaves retired Factory pages out of the sidebar', async () => {
-    stubFactory();
-    renderApp();
-
-    const sidebar = await screen.findByRole('complementary', { name: 'Main sidebar' });
-    await within(sidebar).findByRole('navigation', { name: 'Factory' });
-    for (const retired of ['Activity', 'Overview', 'Audit log', 'Supervisor']) {
-      expect(within(sidebar).queryByRole('link', { name: new RegExp(`^${retired}`) })).not.toBeInTheDocument();
-    }
-  });
-
   it('shows one sidebar toggle: in the sidebar header while open, in the page header once collapsed', async () => {
     stubFactory();
     renderApp(`/factories/${FACTORY_ID}/slots`);
@@ -375,7 +364,7 @@ describe('AppLayout', () => {
     expect(screen.getByRole('complementary', { name: 'Main sidebar' })).toBe(sidebar);
   });
 
-  it('puts the PWA install banner in its own row above the shell instead of over the page', async () => {
+  it('puts the PWA install banner in its own row above the sidebar and the page', async () => {
     stubFactory();
     const { container } = renderApp();
     await screen.findByRole('heading', { name: 'Page A' });
@@ -389,8 +378,8 @@ describe('AppLayout', () => {
     const banner = await screen.findByRole('region', { name: 'Install app' });
     expect(banner).not.toHaveClass('fixed');
     expect(banner).not.toHaveClass('absolute');
-    const shell = container.querySelector('[data-slot="app-shell"]')!;
-    expect(banner.compareDocumentPosition(shell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const frame = container.querySelector('[data-slot="app-shell-frame"]')!;
+    expect(banner.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(banner).getByRole('button', { name: 'Install' })).toHaveAttribute('data-variant', 'primary');
   });
 

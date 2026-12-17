@@ -5,7 +5,6 @@ import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { IconArrowLeft } from '@mastra/playground-ui/icons/central/IconArrowLeft';
 import { IconCalendarClock4 } from '@mastra/playground-ui/icons/central/IconCalendarClock4';
 import { IconPause } from '@mastra/playground-ui/icons/central/IconPause';
@@ -17,6 +16,7 @@ import { toast } from '@mastra/playground-ui/utils/toast';
 import { useSchedule, useScheduleTriggers, useToggleSchedule } from '@mastra/react/hooks/schedules';
 import { Link, useParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { decodeRouteParam, navCrumb } from '@/domains/navigation/crumbs';
 import { ScheduleStatusText } from '@/domains/schedules/components/schedule-status-badge';
 import { ScheduleTriggersList } from '@/domains/schedules/components/schedule-triggers-list';
@@ -25,7 +25,7 @@ import { schedulesCrumb } from '@/domains/workflows/schedules-crumb';
 function MetaItem({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <Txt variant="meta" tone="muted" className="uppercase">
+      <Txt variant="eyebrow" tone="muted">
         {label}
       </Txt>
       <div>
@@ -58,16 +58,16 @@ export default function SchedulePage() {
 
   if (error && is401UnauthorizedError(error)) {
     return (
-      <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{scheduleId}</h1>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </PageLayout>
     );
   }
 
   if (error && is403ForbiddenError(error)) {
     return (
-      <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{scheduleId}</h1>
         <PermissionDenied variant="fill" resource="schedules" />
       </PageLayout>
@@ -76,7 +76,7 @@ export default function SchedulePage() {
 
   if (error) {
     return (
-      <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{scheduleId}</h1>
         <EmptyState tone="error" variant="fill" titleSlot="Failed to load schedule" descriptionSlot={error.message} />
       </PageLayout>
@@ -88,6 +88,7 @@ export default function SchedulePage() {
 
   return (
     <PageLayout
+      variant="page"
       breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
       actionRow={
         <ActionRow>
@@ -109,20 +110,11 @@ export default function SchedulePage() {
                     onError: error => toast.error(error.message),
                   });
                 }}
-                disabled={toggle.isPending}
+                icon={schedule.status === 'active' ? <IconPause /> : <IconPlay />}
+                loading={toggle.isPending}
                 data-testid="schedule-toggle-button"
               >
-                {schedule.status === 'active' ? (
-                  <>
-                    <IconPause />
-                    Pause
-                  </>
-                ) : (
-                  <>
-                    <IconPlay />
-                    Resume
-                  </>
-                )}
+                {schedule.status === 'active' ? 'Pause' : 'Resume'}
               </Button>
             ) : null}
           </ActionRow.End>

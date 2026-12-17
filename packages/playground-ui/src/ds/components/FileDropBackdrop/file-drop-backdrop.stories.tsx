@@ -12,7 +12,7 @@ import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
 import { IconPaperclip1 } from '@/ds/icons/central/IconPaperclip1';
 
 const meta: Meta<typeof FileDropBackdrop> = {
-  title: 'Elements/FileDropBackdrop',
+  title: 'Design System/Elements/FileDropBackdrop',
   component: FileDropBackdrop,
   parameters: {
     layout: 'padded',

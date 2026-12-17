@@ -78,13 +78,14 @@ export const FileTreeBadge = ({
         (summary || workspace?.filesystem) && (
           <>
             {summary && (
-              <Txt as="span" variant="meta" tone="muted" className="truncate">
+              <Txt as="span" variant="meta" tone="muted" truncate>
                 {summary}
               </Txt>
             )}
             {workspace?.filesystem && (
               <WorkspaceLink
-                href={workspace.id ? `/workspaces/${workspace.id}?path=${encodeURIComponent(path)}` : '/workspaces'}
+                workspaceId={workspace.id}
+                path={path}
                 icon={<IconStorage className="size-icon-xs shrink-0" aria-hidden />}
               >
                 {workspace.name || workspace.filesystem.name}

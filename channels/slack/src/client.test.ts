@@ -256,6 +256,37 @@ describe('SlackManifestClient', () => {
     });
   });
 
+  describe('SLACK_API_URL', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('sends manifest and token calls to SLACK_API_URL when set', async () => {
+      vi.stubEnv('SLACK_API_URL', 'http://localhost:4003/api/');
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
+        .mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+      await client.deleteApp('A123');
+
+      expect(mockFetch.mock.calls.map(call => call[0])).toEqual([
+        'http://localhost:4003/api/tooling.tokens.rotate',
+        'http://localhost:4003/api/apps.manifest.delete',
+      ]);
+    });
+
+    it('uses slack.com when SLACK_API_URL is unset', async () => {
+      vi.stubEnv('SLACK_API_URL', '');
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
+        .mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+      await client.deleteApp('A123');
+
+      expect(mockFetch.mock.calls[1]?.[0]).toBe('https://slack.com/api/apps.manifest.delete');
+    });
+  });
+
   describe('deleteApp', () => {
     it('rotates tokens then deletes an app', async () => {
       mockFetch
@@ -347,13 +378,20 @@ describe('SlackManifestClient', () => {
         .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
         .mockResolvedValueOnce(jsonResponse({ ok: true }));
 
-      const imageData = new ArrayBuffer(8);
+      const imageData = new Uint8Array([1, 2, 3]).buffer;
       await expect(client.setAppIcon('A123', imageData)).resolves.toBeUndefined();
 
-      expect(mockFetch.mock.calls[1]?.[0]).toContain('apps.icon.set');
+      const [url, init] = mockFetch.mock.calls[1]!;
+      expect(url).toContain('apps.icon.set');
+      // Slack reads the upload from `file`; any other field name fails with missing_arguments.
+      const form = await new Request(url, init).formData();
+      expect(form.get('app_id')).toBe('A123');
+      const file = form.get('file');
+      if (!(file instanceof Blob)) throw new Error('apps.icon.set sent no file');
+      expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([1, 2, 3]);
     });
 
-    it('does not throw on failure (non-fatal)', async () => {
+    it('does not throw on failure by default (non-fatal)', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       mockFetch
         .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
@@ -361,6 +399,14 @@ describe('SlackManifestClient', () => {
 
       await expect(client.setAppIcon('A123', new ArrayBuffer(8))).resolves.toBeUndefined();
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('too_large'));
+    });
+
+    it('throws with the Slack error when Slack rejects the icon and throwOnError is set', async () => {
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
+        .mockResolvedValueOnce(jsonResponse({ ok: false, error: 'too_large' }));
+
+      await expect(client.setAppIcon('A123', new ArrayBuffer(8), { throwOnError: true })).rejects.toThrow('too_large');
     });
   });
 

@@ -5,7 +5,7 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type * as ToolProviderModule from '@mastra/core/tool-provider';
 import type { ToolProvider } from '@mastra/core/tool-provider';
 
-import { MASTRA_USER_KEY } from '../constants';
+import { MASTRA_CLIENT_TYPE_HEADER, MASTRA_USER_KEY, isStudioClientTypeHeader } from '../constants';
 import { HTTPException } from '../http-exception';
 import {
   authorizeToolProviderBodySchema,
@@ -36,6 +36,7 @@ import {
 } from '../schemas/tool-providers';
 import { createRoute } from '../server-adapter/routes/route-builder';
 
+import { attachAuthor, prepareAuthorEnrichment } from './author-enrichment';
 import { hasAdminBypass } from './authorship';
 import { handleError } from './error';
 
@@ -432,6 +433,7 @@ export const LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE = createRoute({
     page,
     perPage,
     requestContext,
+    request,
   }) => {
     try {
       const editor = requireEditor(mastra.getEditor());
@@ -521,14 +523,30 @@ export const LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE = createRoute({
         return scope === queryScope;
       });
 
+      // Only per-author connections are owned by a user; shared and caller-supplied
+      // keys would just miss the lookup (and make some providers refetch).
+      const ownerIds = visibleItems
+        .filter(item => (rowByConnId.get(item.connectionId)?.scope ?? 'per-author') === 'per-author')
+        .map(item => item.authorId)
+        .filter((id): id is string => !!id && id !== SHARED_BUCKET_ID);
+      const authors = await prepareAuthorEnrichment(
+        mastra,
+        requestContext,
+        ownerIds,
+        isStudioClientTypeHeader(request?.headers.get(MASTRA_CLIENT_TYPE_HEADER) ?? undefined),
+      );
+
       return {
         items: visibleItems.map(item => {
           const row = rowByConnId.get(item.connectionId);
-          return {
-            ...item,
-            label: row?.label ?? null,
-            ...(row?.scope ? { scope: row.scope } : {}),
-          };
+          return attachAuthor(
+            {
+              ...item,
+              label: row?.label ?? null,
+              ...(row?.scope ? { scope: row.scope } : {}),
+            },
+            authors,
+          );
         }),
         pagination: adapterResult.pagination,
       };

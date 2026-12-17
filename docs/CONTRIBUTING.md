@@ -70,7 +70,6 @@ The Mastra documentation is organized into several sections:
 - **guides/**: Step-by-step guides (`src/content/en/guides/`)
 - **reference/**: API reference documentation (`src/content/en/reference/`)
 - **models/**: Model provider documentation (`src/content/en/models/`). These docs are auto-generated and should not be edited manually.
-- **course/**: Tutorial and course content (`src/course/`)
 
 All documentation should be written in English and placed in the appropriate section under `src/content/en/`. English is the only supported language and there are no plans to support other languages at this time.
 
@@ -102,6 +101,7 @@ Every listed package ships its own copy of the page, so list only the packages w
 - Add `@mastra/core` to broader framework guides, because every Mastra project installs it.
 - On overview pages that compare several adapters, list the shared interface package, not every adapter. Each adapter's own page lists the adapter package.
 - Keep the list to four packages or fewer. `pnpm check` warns above that.
+- Omit `packages` on Mastra platform pages that describe the hosted product, such as its UI, settings, or REST API. No npm package's users need those pages embedded. Add `packages` only when the page documents a package's API, such as `PlatformMemory` from `@mastra/platform`. `pnpm check` doesn't require `packages` under `docs/mastra-platform/`.
 
 ### Headings
 

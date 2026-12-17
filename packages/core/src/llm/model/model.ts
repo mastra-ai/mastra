@@ -1,7 +1,8 @@
-import { generateObject, generateText, Output, streamObject, streamText } from '@internal/ai-sdk-v4';
+import { generateObject, generateText, jsonSchema, Output, streamObject, streamText } from '@internal/ai-sdk-v4';
 import type {
   CoreMessage,
   LanguageModelV1 as LanguageModel,
+  Schema,
   StreamObjectOnFinishCallback,
   StreamTextOnFinishCallback,
 } from '@internal/ai-sdk-v4';
@@ -13,9 +14,8 @@ import {
   MetaSchemaCompatLayer,
   OpenAIReasoningSchemaCompatLayer,
   OpenAISchemaCompatLayer,
-  jsonSchema,
 } from '@mastra/schema-compat';
-import type { JSONSchema7, Schema } from '@mastra/schema-compat';
+import type { JSONSchema7 } from '@mastra/schema-compat';
 import type { z } from 'zod/v4';
 import type { MastraPrimitives } from '../../action';
 import { MastraBase } from '../../base';
@@ -111,11 +111,14 @@ export class MastraLLMV1 extends MastraBase {
     }
 
     // "Type instantiation is excessively deep" error from complex ZodSchema generic inference
-    return applyCompatLayer({
+    const compatSchema = applyCompatLayer({
       schema: schema as any,
       compatLayers: schemaCompatLayers,
       mode: 'aiSdkSchema',
     });
+    // schema-compat ships its own copy of the AI SDK v4 declarations, whose unique `Schema`
+    // symbol differs from the one generateObject/streamObject expect, so rebuild it here.
+    return jsonSchema(compatSchema.jsonSchema, { validate: compatSchema.validate });
   }
 
   async __text<Tools extends ToolSet, Z extends ZodSchema | JSONSchema7 | undefined>({
@@ -130,6 +133,7 @@ export class MastraLLMV1 extends MastraBase {
     threadId,
     resourceId,
     requestContext,
+    resultType,
     ...rest
   }: GenerateTextWithMessagesArgs<Tools, Z>): Promise<GenerateTextResult<Tools, Z>> {
     const model = this.#model;
@@ -163,7 +167,7 @@ export class MastraLLMV1 extends MastraBase {
 
         schema = jsonSchema<inferOutput<Z>>(jsonSchemaToUse);
       } else {
-        schema = jsonSchema<inferOutput<Z>>(experimental_output);
+        schema = jsonSchema<inferOutput<Z>>(experimental_output as JSONSchema7);
       }
     }
 
@@ -200,6 +204,7 @@ export class MastraLLMV1 extends MastraBase {
           presencePenalty: rest.presencePenalty,
         },
         streaming: false,
+        ...(resultType ? { resultType } : {}),
       },
       metadata: {
         runId,

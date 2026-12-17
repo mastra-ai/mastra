@@ -42,6 +42,11 @@ export const threadSpendBreakdownFixture: BreakdownResponse = {
   ],
 };
 
+/** Spend by model, as the Usage card's Models view asks for it. */
+export const modelSpendBreakdownFixture: BreakdownResponse = {
+  groups: [{ dimensions: { model: 'gpt-5' }, value: 2_000_000, estimatedCost: 12 }],
+};
+
 /** One bucket of one token metric (input, output or cache reads), with its estimated cost. */
 export function tokenSeriesFixture(value: number, estimatedCost: number): TimeSeriesResponse {
   return { series: [{ name: 'tokens', points: [{ timestamp: recent(), value, estimatedCost }] }] };

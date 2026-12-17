@@ -56,7 +56,7 @@ export const homeAgent = new Agent({
   id: 'home-agent',
   name: 'Home Agent',
   instructions: 'Watch the front door and say briefly whether each event needs attention.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory(),
   signals: [new RingSignals()],
 })
@@ -190,7 +190,7 @@ The agent gets two tools:
 
 ### Let the model see media
 
-`visibleToModel` controls whether a tool passes the media itself to the model. It defaults to `true` for `ring_snapshot` and `false` for `ring_clip`, because most models accept images but few accept video. Turn it on for clips when the agent uses a model that accepts video, for example `__GATEWAY_GOOGLE_MODEL_FLASH__`:
+`visibleToModel` controls whether a tool passes the media itself to the model. It defaults to `true` for `ring_snapshot` and `false` for `ring_clip`, because most models accept images but few accept video. Turn it on for clips when the agent uses a model that accepts video, for example `__ROUTER_GOOGLE_MODEL_FLASH__`:
 
 ```typescript
 new RingSignals({
@@ -273,7 +273,7 @@ export const homeAgent = new Agent({
   id: 'home-agent',
   name: 'Home Agent',
   instructions: 'Watch the front door and say briefly whether each event needs attention.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory(),
   channels: {
     resolveResourceId: ({ thread, message, defaultResourceId }) =>

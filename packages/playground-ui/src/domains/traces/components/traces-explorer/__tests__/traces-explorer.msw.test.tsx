@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import {
+  OBSERVABILITY_LIST_POLL_INTERVAL_MS,
+  OBSERVABILITY_LIST_REFETCH_INTERVAL_MS,
+} from '@mastra/react/hooks/observability';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
 import { Profiler, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ReactNode, ComponentProps } from 'react';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TRACE_DATE_PRESET_PARAM,
@@ -12,16 +16,16 @@ import {
 } from '../../../trace-filters';
 import { serializeTraceColumnPreferences } from '../../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../../trace-list-columns';
-import { TracesExplorer, useTracesConfig, useTracesFilterBar, useTracesFilterBarFields } from '../index';
-import type {
-  FeedbackOptions,
-  TracesExplorerLayoutProps,
-  TracesExplorerPanelProps,
-  TracesExplorerRootProps,
+import {
+  TracesExplorer,
+  useTracesConfig,
+  useTracesFilterBar,
+  useTracesFilterBarFields,
+  useTracesFilters,
 } from '../index';
+import type { FeedbackOptions, TracesExplorerFeatures, TracesExplorerRootProps } from '../index';
 import { DEFAULT_TRACES_FILTERS, DEFAULT_TRACES_SORT, EMPTY_TRACES_SELECTION } from '../traces-explorer-actions';
 import type { TracesExplorerState, TracesFilters, TracesSelection, TracesSort } from '../traces-explorer-actions';
-import type { TracesExplorerFeatures } from '../traces-explorer-context';
 import {
   emptyDatasets,
   emptyEntityNames,
@@ -47,18 +51,21 @@ import {
   streamedTracesPage,
   traceQueryCapabilities,
   twoTracesPage,
+  weatherRootScores,
   weatherRootSpan,
+  weatherToolSpan,
   weatherTraceSpans,
   weatherTraceUsage,
+  weatherTraceWithoutSpans,
   workflowTracesPage,
+  weatherThreadLightTraces,
+  weatherThreadTraceSpans,
 } from './fixtures/traces-explorer';
-import {
-  OBSERVABILITY_LIST_POLL_INTERVAL_MS,
-  OBSERVABILITY_LIST_REFETCH_INTERVAL_MS,
-} from '@/domains/observability/list-polling';
+import { StudioFilterBar, StudioPanel, StudioSavedViews, StudioTracesExplorer } from './studio-traces-explorer';
+import type { StudioPanelProps, StudioTracesExplorerProps } from './studio-traces-explorer';
 import { savedViewFromSearchParams } from '@/domains/observability/saved-view-state';
-import { SavedViewsProvider } from '@/domains/observability/saved-views';
 import { createInMemorySavedViewsSource } from '@/domains/observability/saved-views/__tests__/fixtures/in-memory-source';
+import { SavedViewsHost } from '@/domains/observability/saved-views/__tests__/fixtures/saved-views-host';
 import { FilterBar } from '@/ds/components/FilterBar';
 import type { FilterBarExpression, FilterBarField } from '@/ds/components/FilterBar';
 import { TestLinkProvider } from '@/test/link-provider';
@@ -107,9 +114,9 @@ function HostFilterBar() {
 const onFeedbackRequest = vi.fn<() => void>();
 const onLightListRequest = vi.fn<() => void>();
 
-type MetricsSupport = { supported: boolean; isLoading: boolean };
+type MetricsSupport = { supported: boolean };
 // Stable like the host's memoized value; an inline default would re-notify Config consumers on every harness render.
-const METRICS_SUPPORTED: MetricsSupport = { supported: true, isLoading: false };
+const METRICS_SUPPORTED: MetricsSupport = { supported: true };
 
 const setExplorerHandlers = (
   capabilities: GetObservabilityCapabilitiesResponse = traceQueryCapabilities,
@@ -168,9 +175,9 @@ type HarnessProps = {
   onChange?: (next: TracesExplorerState) => void;
   initialSort?: TracesSort;
   onSortChange?: (next: TracesSort) => void;
-  traceHref?: TracesExplorerPanelProps['traceHref'];
-  renderError?: TracesExplorerLayoutProps['renderError'];
-  panelProps?: Partial<TracesExplorerPanelProps>;
+  traceHref?: StudioTracesExplorerProps['traceHref'];
+  renderError?: StudioTracesExplorerProps['renderError'];
+  panelProps?: StudioPanelProps;
 };
 
 // Stands in for the host's view switch, which offers each view only when its query API is on.
@@ -194,7 +201,7 @@ function Harness({
   rootSource,
   feedbackOptions,
   baselineFilters,
-  filterBar = <TracesExplorer.FilterBar />,
+  filterBar,
   onChange,
   initialSort = DEFAULT_TRACES_SORT,
   onSortChange,
@@ -208,7 +215,7 @@ function Harness({
   const [sort, setSort] = useState<TracesSort>(initialSort);
 
   return (
-    <TracesExplorer
+    <StudioTracesExplorer
       selection={selection}
       filters={filters}
       onChange={next => {
@@ -227,32 +234,31 @@ function Harness({
       rootSource={rootSource}
       feedbackOptions={feedbackOptions}
       initialFilters={baselineFilters}
-    >
-      <TracesExplorer.Layout
-        renderError={renderError}
-        tabs={
+      traceHref={traceHref}
+      renderError={renderError}
+      frame={{
+        tabs: (
           <>
             <ViewLinks />
             {tabs}
           </>
-        }
-        actionRow={
+        ),
+        actionRow: (
           <div>
-            {filterBar}
+            {filterBar ?? <StudioFilterBar />}
             <TracesExplorer.ColumnsMenu />
           </div>
-        }
-      >
-        <TracesExplorer.List />
-        <TracesExplorer.Panel onOpenScore={() => {}} traceHref={traceHref} {...panelProps} />
-      </TracesExplorer.Layout>
-    </TracesExplorer>
+        ),
+      }}
+    >
+      <StudioPanel {...panelProps} />
+    </StudioTracesExplorer>
   );
 }
 
-const renderExplorer = (props: HarnessProps = {}) =>
+const renderExplorer = (props: HarnessProps = {}, navigate?: ComponentProps<typeof TestLinkProvider>['navigate']) =>
   renderWithProviders(
-    <TestLinkProvider>
+    <TestLinkProvider navigate={navigate}>
       <Harness {...props} />
     </TestLinkProvider>,
   );
@@ -265,7 +271,13 @@ const settle = async (queryClient: { isFetching: () => number }) => {
 };
 
 const getFilterChips = () => [...document.querySelectorAll<HTMLElement>('[data-slot="filter-bar-chip"]')];
-const getTimeRange = () => screen.getByRole('group', { name: 'Time range', hidden: true });
+// By its slot, not its accessible name: while the trace drawer is open, its modal `aria-hidden` can land on
+// the group itself, which then has no accessible name.
+const getTimeRange = () => {
+  const group = document.querySelector<HTMLElement>('[data-slot="filter-bar-time-range"]');
+  if (!group) throw new Error('The time range chip is not rendered');
+  return group;
+};
 const traceRow = (input: string) => screen.getByRole('button', { name: new RegExp(input) });
 const traceDialog = () => screen.queryByRole('dialog', { name: 'Trace details' });
 
@@ -363,7 +375,7 @@ describe('TracesExplorer', () => {
       return { release, listRequests: () => calls };
     };
 
-    const hostError: TracesExplorerLayoutProps['renderError'] = ({ error, refetch, isFetching }) => (
+    const hostError: StudioTracesExplorerProps['renderError'] = ({ error, refetch, isFetching }) => (
       <div role="alert">
         <p>Host error: {error.message}</p>
         <button type="button" disabled={isFetching} onClick={() => refetch()}>
@@ -416,30 +428,37 @@ describe('TracesExplorer', () => {
   });
 
   describe('when a trace is open', () => {
-    const openTrace = async (traceHref?: TracesExplorerPanelProps['traceHref']) => {
+    const openTrace = async (
+      traceHref?: StudioTracesExplorerProps['traceHref'],
+      navigate?: ComponentProps<typeof TestLinkProvider>['navigate'],
+    ) => {
       setExplorerHandlers();
-      const { queryClient } = renderExplorer({
-        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' },
-        traceHref,
-      });
+      const { queryClient } = renderExplorer(
+        {
+          initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' },
+          traceHref,
+        },
+        navigate,
+      );
       await settle(queryClient);
       const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
       await within(dialog).findByRole('button', { name: 'Download trace JSON' });
       return dialog;
     };
 
-    it('links to the host trace page of the selected trace', async () => {
-      const dialog = await openTrace(traceId => `/observe/traces/${traceId}`);
+    it('opens the host trace page of the selected trace', async () => {
+      const navigate = vi.fn();
+      const dialog = await openTrace(traceId => `/observe/traces/${traceId}`, navigate);
 
-      expect(within(dialog).getByRole('link', { name: 'Open trace page' }).getAttribute('href')).toBe(
-        '/observe/traces/trace-weather',
-      );
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Open trace page' }));
+
+      expect(navigate).toHaveBeenCalledWith('/observe/traces/trace-weather');
     });
 
-    it('offers no trace page link without traceHref', async () => {
+    it('offers no trace page without traceHref', async () => {
       const dialog = await openTrace();
 
-      expect(within(dialog).queryByRole('link', { name: 'Open trace page' })).toBeNull();
+      expect(within(dialog).queryByRole('button', { name: 'Open trace page' })).toBeNull();
     });
   });
 
@@ -497,8 +516,58 @@ describe('TracesExplorer', () => {
     });
   });
 
-  describe('when a trace opens, the drawer width follows its entity', () => {
-    const openDrawerSize = async (tracesPage: typeof twoTracesPage) => {
+  describe('when the reader opens the full thread of an agent trace', () => {
+    const openFullThread = async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => HttpResponse.json(weatherThreadLightTraces)),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () =>
+          HttpResponse.json(weatherThreadTraceSpans),
+        ),
+      );
+      const utils = renderExplorer();
+      await settle(utils.queryClient);
+
+      fireEvent.click(traceRow('What is the weather in Paris'));
+      fireEvent.click(await screen.findByRole('tab', { name: /Messages/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
+      const threadDialog = await screen.findByRole('dialog', { name: 'Thread weather-thread' });
+      return { ...utils, threadDialog };
+    };
+
+    it('stacks the thread in its own drawer above the trace drawer', async () => {
+      const { threadDialog } = await openFullThread();
+
+      expect(threadDialog.getAttribute('data-depth')).toBe('2');
+      expect(screen.getByRole('dialog', { name: 'Trace details', hidden: true })).toBeTruthy();
+    });
+
+    it('closes only the thread with "Back to trace"', async () => {
+      await openFullThread();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Back to trace' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Thread weather-thread' })).toBeNull());
+      expect(screen.getByRole('dialog', { name: 'Trace details' })).toBeTruthy();
+    });
+
+    it('closes only the thread on Escape', async () => {
+      const { threadDialog } = await openFullThread();
+
+      fireEvent.keyDown(threadDialog, { key: 'Escape' });
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Thread weather-thread' })).toBeNull());
+      expect(screen.getByRole('dialog', { name: 'Trace details' })).toBeTruthy();
+    });
+  });
+
+  // The width the header needs for the trace's metadata on one row, and half the page (at least that plus the
+  // span column) while a span is open.
+  const TRACE_WIDTH = '56rem';
+  const OPEN_SPAN_WIDTH = 'max(50%, 86rem)';
+
+  describe('when a trace opens, the drawer fits the trace header, whatever its entity', () => {
+    const openDrawerWidth = async (tracesPage: typeof twoTracesPage) => {
       setExplorerHandlers(traceQueryCapabilities, tracesPage);
       const { queryClient } = renderExplorer();
       await settle(queryClient);
@@ -506,20 +575,20 @@ describe('TracesExplorer', () => {
       fireEvent.click(traceRow('What is the weather in Paris'));
 
       const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
-      return dialog.closest('[data-slot="data-panel-popup"]')?.getAttribute('data-size');
+      return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]')?.style.width;
     };
 
-    it('opens an agent trace wide, to fit the Messages column', async () => {
-      expect(await openDrawerSize(twoTracesPage)).toBe('wide');
+    it('opens an agent trace at the header width: its messages sit in a tab of the main column', async () => {
+      expect(await openDrawerWidth(twoTracesPage)).toBe(TRACE_WIDTH);
     });
 
-    it('opens a workflow trace at half width', async () => {
-      expect(await openDrawerSize(workflowTracesPage)).toBe('half');
+    it('opens a workflow trace at the header width', async () => {
+      expect(await openDrawerWidth(workflowTracesPage)).toBe(TRACE_WIDTH);
     });
   });
 
-  describe('when a span opens, the drawer grows one size from its entity width', () => {
-    const openSpanDrawerSize = async (tracesPage: typeof twoTracesPage) => {
+  describe('when a span opens, the drawer grows to half the page, or enough for the span column', () => {
+    const openSpanDrawerWidth = async (tracesPage: typeof twoTracesPage) => {
       setExplorerHandlers(traceQueryCapabilities, tracesPage);
       const { queryClient } = renderExplorer({
         initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather', spanId: 'span-weather' },
@@ -527,15 +596,105 @@ describe('TracesExplorer', () => {
       await settle(queryClient);
 
       const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
-      return dialog.closest('[data-slot="data-panel-popup"]')?.getAttribute('data-size');
+      return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]')?.style.width;
     };
 
-    it('opens an agent trace full width', async () => {
-      expect(await openSpanDrawerSize(twoTracesPage)).toBe('full');
+    it('opens an agent trace at the open-span width', async () => {
+      expect(await openSpanDrawerWidth(twoTracesPage)).toBe(OPEN_SPAN_WIDTH);
     });
 
-    it('opens a workflow trace wide', async () => {
-      expect(await openSpanDrawerSize(workflowTracesPage)).toBe('wide');
+    it('opens a workflow trace at the open-span width', async () => {
+      expect(await openSpanDrawerWidth(workflowTracesPage)).toBe(OPEN_SPAN_WIDTH);
+    });
+  });
+
+  describe('when the host keeps the span column open, a trace opens at its open-span width with no span open', () => {
+    const openKeptDrawer = async (tracesPage: typeof twoTracesPage) => {
+      setExplorerHandlers(traceQueryCapabilities, tracesPage);
+      const { queryClient } = renderExplorer({ panelProps: { keepSpan: true } });
+      await settle(queryClient);
+
+      fireEvent.click(traceRow('What is the weather in Paris'));
+
+      const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
+      return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]');
+    };
+
+    it('opens an agent trace at the open-span width', async () => {
+      expect((await openKeptDrawer(twoTracesPage))?.style.width).toBe(OPEN_SPAN_WIDTH);
+    });
+
+    it('opens a workflow trace at the open-span width, with the span column open beside the spans', async () => {
+      const drawer = await openKeptDrawer(workflowTracesPage);
+      expect(drawer?.style.width).toBe(OPEN_SPAN_WIDTH);
+      const spanColumn = await waitFor(() => {
+        const column = drawer?.querySelector('[data-trace-column="span"]');
+        if (!column) throw new Error('no span column');
+        return column;
+      });
+      expect(spanColumn.hasAttribute('inert')).toBe(false);
+      expect(drawer?.querySelector('[data-trace-column="main"]')).toBeTruthy();
+    });
+  });
+
+  describe('when the host draws its own span view and the open trace has no spans yet', () => {
+    /** A host's own span view, e.g. one that pages the spans in: it is drawn whatever spans the trace holds so far. */
+    function PagedSpansView() {
+      return <p>Paged span view</p>;
+    }
+
+    it('draws the host view', async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/trace-weather`, () =>
+          HttpResponse.json(weatherTraceWithoutSpans),
+        ),
+      );
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' },
+        panelProps: { spans: <PagedSpansView /> },
+      });
+      await settle(queryClient);
+
+      const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
+      expect(within(dialog).getByText('Paged span view')).not.toBeNull();
+    });
+  });
+
+  describe('when the URL opens a span the loaded spans do not hold', () => {
+    it('shows the span from its own record', async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/trace-weather/spans/span-weather-tool`, () =>
+          HttpResponse.json(weatherToolSpan),
+        ),
+      );
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather', spanId: 'span-weather-tool' },
+      });
+      await settle(queryClient);
+
+      const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
+      expect(await within(dialog).findByRole('region', { name: 'get-weather' })).not.toBeNull();
+    });
+  });
+
+  describe('when the URL opens a span the trace does not have', () => {
+    it('says the span was not found', async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(
+          `${TEST_BASE_URL}/api/observability/traces/trace-weather/spans/span-gone`,
+          () => new HttpResponse(null, { status: 404 }),
+        ),
+      );
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather', spanId: 'span-gone' },
+      });
+      await settle(queryClient);
+
+      const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
+      expect(await within(dialog).findByText('Span not found.')).not.toBeNull();
     });
   });
 
@@ -681,6 +840,22 @@ describe('TracesExplorer', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
 
       expect(onChange.mock.calls.at(-1)?.[0].filters.tokens).toEqual(SCOPE_TOKENS);
+    });
+
+    it('does not count the scope tokens as applied filters', async () => {
+      function FiltersAppliedProbe() {
+        const { contentFiltersApplied } = useTracesFilters();
+        return <output aria-label="content filters applied">{String(contentFiltersApplied)}</output>;
+      }
+      setExplorerHandlers();
+      const result = renderExplorer({
+        scope: { entityId: 'weather-agent', entityType: 'agent' },
+        initialFilters: { ...DEFAULT_TRACES_FILTERS, tokens: SCOPE_TOKENS },
+        tabs: <FiltersAppliedProbe />,
+      });
+      await settle(result.queryClient);
+
+      expect(screen.getByLabelText('content filters applied').textContent).toBe('false');
     });
   });
 
@@ -853,7 +1028,7 @@ describe('TracesExplorer', () => {
   describe('when metricsSupport is unsupported', () => {
     const renderUnsupported = async () => {
       setExplorerHandlers();
-      const result = renderExplorer({ metricsSupport: { supported: false, isLoading: false } });
+      const result = renderExplorer({ metricsSupport: { supported: false } });
       await settle(result.queryClient);
       return result;
     };
@@ -876,29 +1051,6 @@ describe('TracesExplorer', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
       expect(await screen.findByText('This observability store does not support token and cost metrics.')).toBeTruthy();
-    });
-  });
-
-  describe('when metricsSupport is loading', () => {
-    const renderLoading = async () => {
-      setExplorerHandlers();
-      const result = renderExplorer({ metricsSupport: { supported: false, isLoading: true } });
-      await settle(result.queryClient);
-      return result;
-    };
-
-    it('tells the columns menu that usage support is being checked', async () => {
-      await renderLoading();
-
-      fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
-
-      expect(await screen.findByText('Checking whether this storage supports usage data.')).toBeTruthy();
-    });
-
-    it('does not request usage', async () => {
-      await renderLoading();
-
-      expect(onUsageRequest).not.toHaveBeenCalled();
     });
   });
 
@@ -1185,24 +1337,33 @@ describe('TracesExplorer', () => {
     });
   });
 
+  /** Opens the toolbar's Feedback popover once the trace has loaded, and returns its content. */
+  const openFeedback = async () => {
+    const trigger = await screen.findByRole('button', { name: /^Feedback/ });
+    await waitFor(() => expect(trigger.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(trigger);
+    return within(await screen.findByRole('dialog', { name: 'Trace feedback' }));
+  };
+
   it('does not carry a feedback draft into another selected trace', async () => {
     setExplorerHandlers();
     const { queryClient } = renderExplorer();
     await settle(queryClient);
     fireEvent.click(traceRow('What is the weather in Paris'));
     const panel = within(await screen.findByRole('dialog', { name: 'Trace details' }));
-    fireEvent.click(await panel.findByRole('tab', { name: /Feedback/ }));
     // Visit both traces first, so navigation reuses cached spans without a loading unmount.
-    fireEvent.click(panel.getByRole('button', { name: 'Go to next trace' }));
+    fireEvent.click(await panel.findByRole('button', { name: 'Go to next trace' }));
     await settle(queryClient);
     fireEvent.click(panel.getByRole('button', { name: 'Go to previous trace' }));
     await settle(queryClient);
-    fireEvent.click(await panel.findByRole('tab', { name: /Feedback/ }));
-    fireEvent.change(await panel.findByPlaceholderText('Leave feedback'), { target: { value: 'Weather draft' } });
+    const feedback = await openFeedback();
+    fireEvent.change(await feedback.findByPlaceholderText('Leave feedback'), { target: { value: 'Weather draft' } });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace feedback' })).toBeNull());
     fireEvent.click(panel.getByRole('button', { name: 'Go to next trace' }));
     await settle(queryClient);
-    fireEvent.click(await panel.findByRole('tab', { name: /Feedback/ }));
-    expect(panel.getByRole<HTMLInputElement>('textbox', { name: 'Leave feedback' }).value).toBe('');
+    const nextFeedback = await openFeedback();
+    expect((await nextFeedback.findByRole<HTMLInputElement>('textbox', { name: 'Leave feedback' })).value).toBe('');
   });
 
   it('forwards host feedback write options into the trace composer', async () => {
@@ -1218,10 +1379,11 @@ describe('TracesExplorer', () => {
       initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' },
       feedbackOptions: { contextMode: 'resolve', feedbackUserId: null, allowDelete: false, allowReview: false },
     });
-    const panel = within(await screen.findByRole('dialog', { name: 'Trace details' }));
-    fireEvent.click(await panel.findByRole('tab', { name: /Feedback/ }));
-    fireEvent.change(await panel.findByPlaceholderText('Leave feedback'), { target: { value: 'Explorer note' } });
-    fireEvent.click(panel.getByRole('button', { name: 'Send feedback' }));
+    await screen.findByRole('dialog', { name: 'Trace details' });
+    const feedback = await openFeedback();
+    await feedback.findByText('No feedback yet');
+    fireEvent.change(feedback.getByPlaceholderText('Leave feedback'), { target: { value: 'Explorer note' } });
+    fireEvent.click(feedback.getByRole('button', { name: 'Send feedback' }));
     await waitFor(() =>
       expect(onPost).toHaveBeenCalledWith({
         contextMode: 'resolve',
@@ -1242,6 +1404,39 @@ describe('TracesExplorer', () => {
       await screen.findByRole('dialog', { name: 'Trace details' });
 
       expect(onFeedbackRequest).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when a score is picked from the toolbar Scores popover', () => {
+    /** Opens the weather trace, its Scores popover, then its one score. */
+    const pickWeatherScore = async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+          HttpResponse.json(weatherRootScores),
+        ),
+      );
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' },
+      });
+      await settle(queryClient);
+      const trigger = await screen.findByRole('button', { name: /^Scores/ });
+      await waitFor(() => expect(trigger.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(trigger);
+      const scores = within(await screen.findByRole('dialog', { name: 'Trace scores' }));
+      fireEvent.click(await scores.findByRole('button', { name: 'Open Answer relevancy score' }));
+    };
+
+    it('closes the Scores popover', async () => {
+      await pickWeatherScore();
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace scores', hidden: true })).toBeNull());
+    });
+
+    it('opens the score in its drawer', async () => {
+      await pickWeatherScore();
+
+      expect(await screen.findByRole('dialog', { name: 'Score score-weather' })).toBeTruthy();
     });
   });
 
@@ -1393,7 +1588,7 @@ describe('TracesExplorer', () => {
   });
 
   describe('the trace header actions', () => {
-    const openTracePanel = async (panelProps?: Partial<TracesExplorerPanelProps>) => {
+    const openTracePanel = async (panelProps?: StudioPanelProps) => {
       setExplorerHandlers();
       const { queryClient } = renderExplorer({
         panelProps,
@@ -1410,8 +1605,8 @@ describe('TracesExplorer', () => {
       expect(within(dialog).getByRole('button', { name: 'Add to dataset' })).toBeTruthy();
     });
 
-    it('hides "Add to dataset" when the host turns it off', async () => {
-      const dialog = await openTracePanel({ withAddTraceToDataset: false });
+    it('hides "Add to dataset" when the host renders no dataset dialog', async () => {
+      const dialog = await openTracePanel({ withDatasetDialog: false });
 
       expect(within(dialog).queryByRole('button', { name: 'Add to dataset' })).toBeNull();
       expect(within(dialog).getByRole('button', { name: 'Download trace JSON' })).toBeTruthy();
@@ -1647,26 +1842,20 @@ describe('TracesExplorer.Layout', () => {
   const renderLayout = () =>
     renderWithProviders(
       <TestLinkProvider>
-        <TracesExplorer
+        <StudioTracesExplorer
           selection={EMPTY_TRACES_SELECTION}
           filters={DEFAULT_TRACES_FILTERS}
           onChange={() => {}}
           sort={DEFAULT_TRACES_SORT}
           onSortChange={() => {}}
           metricsSupport={METRICS_SUPPORTED}
-        >
-          <TracesExplorer.Layout
-            breadcrumbs={<span>Traces</span>}
-            tabs={<nav aria-label="Views">Tabs</nav>}
-            toolbar={
-              <div role="toolbar" aria-label="Trace filters">
-                <TracesExplorer.FilterBar />
-              </div>
-            }
-          >
-            <TracesExplorer.List />
-          </TracesExplorer.Layout>
-        </TracesExplorer>
+          frame={{ breadcrumbs: <span>Traces</span>, tabs: <nav aria-label="Views">Tabs</nav> }}
+          toolbar={
+            <div role="toolbar" aria-label="Trace filters">
+              <StudioFilterBar />
+            </div>
+          }
+        />
       </TestLinkProvider>,
     );
 
@@ -1708,8 +1897,8 @@ describe('TracesExplorer.Layout', () => {
 
       renderLayout();
 
-      expect(await screen.findByTestId('traces-page-skeleton')).toBeTruthy();
-      expect(screen.getByRole('navigation', { name: 'Views' })).toBeTruthy();
+      expect(await screen.findByRole('navigation', { name: 'Views' })).toBeTruthy();
+      expect(screen.getByTestId('traces-page-skeleton')).toBeTruthy();
       expect(screen.queryByRole('toolbar', { name: 'Trace filters' })).toBeNull();
     });
   });
@@ -1742,13 +1931,13 @@ describe('TracesExplorer.Layout', () => {
       });
       const source = createInMemorySavedViewsSource([{ name: 'Errors', state }]);
       renderWithProviders(
-        <SavedViewsProvider source={source} queryKeyScope={['test']}>
+        <SavedViewsHost source={source}>
           <TestLinkProvider>
             <SearchParamsHost initial="">
-              {urlState => <Harness tabs={<TracesExplorer.SavedViews {...urlState} />} />}
+              {urlState => <Harness tabs={<StudioSavedViews {...urlState} />} />}
             </SearchParamsHost>
           </TestLinkProvider>
-        </SavedViewsProvider>,
+        </SavedViewsHost>,
       );
       await screen.findByText('What is the weather in Paris?');
 
@@ -1768,7 +1957,7 @@ describe('TracesExplorer.Layout', () => {
       renderWithProviders(
         <TestLinkProvider>
           <SearchParamsHost initial="">
-            {urlState => <Harness tabs={<TracesExplorer.SavedViews {...urlState} />} />}
+            {urlState => <Harness tabs={<StudioSavedViews {...urlState} />} />}
           </SearchParamsHost>
         </TestLinkProvider>,
       );

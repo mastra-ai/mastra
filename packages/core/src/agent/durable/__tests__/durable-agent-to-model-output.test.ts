@@ -17,7 +17,7 @@ import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
-import { globalRunRegistry } from '../run-registry';
+import { getRunRegistryEntry } from '../run-registry';
 
 function createToolCallingModel(
   toolName: string,
@@ -449,7 +449,7 @@ describe('DurableAgent toModelOutput parity', () => {
 
       const durableAgent = createDurableAgent({ agent: baseAgent, pubsub, cleanupTimeoutMs: 0 });
 
-      new Mastra({
+      const mastra = new Mastra({
         agents: { 'text-agent': durableAgent as any },
         storage,
       });
@@ -466,7 +466,7 @@ describe('DurableAgent toModelOutput parity', () => {
 
       expect(toModelOutputSpy).toHaveBeenCalledTimes(1);
 
-      const entry = globalRunRegistry.get(result.runId);
+      const entry = getRunRegistryEntry(result.runId, mastra);
       const messageList = entry?.messageList;
       expect(messageList).toBeDefined();
       const messages = messageList!.get.all.db();

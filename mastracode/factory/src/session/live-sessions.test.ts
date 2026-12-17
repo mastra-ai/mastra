@@ -259,19 +259,32 @@ describe('LiveSessions on a real controller', () => {
   });
 
   // Leaving a thread ends the run this session started on it, and no `agent_end` reaches a session that has left.
-  it.each(['moves to another thread', 'starts a new thread', 'deletes its thread'] as const)(
+  it.each(['moves to another thread', 'starts a new thread'] as const)(
     'announces a session that %s mid-run, so boards drop its running marker',
     async leaves => {
-      const { registry, session, frames, idleThread, runThread } = await sessionMidRun();
+      const { registry, session, frames, idleThread } = await sessionMidRun();
 
       if (leaves === 'moves to another thread') await session.thread.switch({ threadId: idleThread.id });
-      else if (leaves === 'starts a new thread') await session.thread.create();
-      else await session.thread.delete({ threadId: runThread.id });
+      else await session.thread.create();
 
       expect(registry.isRunning('session-1')).toBe(false);
       await vi.waitFor(() => expect(frames).toEqual([1, 0]));
     },
   );
+
+  // Deleting the thread stops its run before leaving, so the run's end may add a frame. The running marker is
+  // dropped and does not come back.
+  it('announces a session that deletes its thread mid-run, so boards drop its running marker', async () => {
+    const { registry, session, frames, runThread } = await sessionMidRun();
+
+    await session.thread.delete({ threadId: runThread.id });
+
+    expect(registry.isRunning('session-1')).toBe(false);
+    await vi.waitFor(() => expect(frames.at(-1)).toBe(0));
+    expect(frames[0]).toBe(1);
+    expect(frames.slice(1).every(count => count === 0)).toBe(true);
+    expect(frames.length).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe('liveSessionsTouchingTheFeed', () => {

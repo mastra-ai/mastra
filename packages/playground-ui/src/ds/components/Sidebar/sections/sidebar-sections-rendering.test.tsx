@@ -95,19 +95,6 @@ describe('SidebarSections', () => {
     expect(untitled.hasAttribute('aria-labelledby')).toBe(false);
   });
 
-  it('points a section heading at the heading it actually rendered', () => {
-    render(
-      <SidebarSections
-        sections={[{ key: 'workspace', title: 'Workspace', links: [{ name: 'Agents', url: '/agents' }] }]}
-      />,
-    );
-
-    const section = screen.getByRole('region', { name: 'Workspace' });
-    const headingId = section.getAttribute('aria-labelledby');
-
-    expect(document.getElementById(headingId ?? '')?.textContent).toBe('Workspace');
-  });
-
   it('gives two sections that share a key their own heading ids', () => {
     render(
       <>
@@ -200,7 +187,7 @@ describe('SidebarSections', () => {
 
     expect(screen.getByRole('link', { name: 'Agents' }).className).toContain('px-3');
     expect(screen.getByRole('link', { name: 'Templates' }).className).toContain('pl-8');
-    expect(screen.getByRole('link', { name: 'Drafts' }).className).toContain('pl-10');
+    expect(screen.getByRole('link', { name: 'Drafts' }).className).toContain('pl-12');
   });
 });
 

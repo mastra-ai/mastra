@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { defineConfig } from '@internal/lint/vitest';
 
 export default defineConfig({
   // Same as tsdown's `loader: { '.py': 'text' }`: a Python source imports as its text.

@@ -73,6 +73,18 @@ interface SlackAdapterChannelConfigBase {
    * @default false
    */
   generativeUI?: boolean;
+
+  /**
+   * Reply through a `reply_in_thread` tool instead of posting reply text and
+   * tool calls. See `ChannelAdapterConfig['replyMode']`.
+   */
+  replyMode?: ChannelAdapterConfig['replyMode'];
+
+  /**
+   * Link the first reply of a new thread to your web UI. See
+   * `ChannelAdapterConfig['threadLink']`.
+   */
+  threadLink?: ChannelAdapterConfig['threadLink'];
 }
 
 /**
@@ -189,6 +201,25 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
   /** Additional options passed directly to the Chat SDK. */
   chatOptions?: ChannelConfig['chatOptions'];
 
+  /**
+   * Resolve the memory `resourceId` before a new Slack thread is created.
+   * Same signature as {@link ChannelConfig.resolveResourceId}. Omitted, agents keep
+   * `slack:<Slack user id>` and agent controllers keep `channel:<Slack thread id>`.
+   * Use this to map the sender onto your app's user id.
+   * Values a channel handler writes onto the request context before the default
+   * handler runs are visible here. Existing threads keep their stored owner.
+   */
+  resolveResourceId?: ChannelConfig['resolveResourceId'];
+
+  /**
+   * Resolve the Mastra thread id before a new Slack thread is created.
+   * Same signature as {@link ChannelConfig.resolveThreadId}. Runs after
+   * `resolveResourceId`, so the resolved owner is on the context. The returned id
+   * must be unique in the memory store; a collision falls back to a generated id.
+   * Existing threads keep their stored id.
+   */
+  resolveThreadId?: ChannelConfig['resolveThreadId'];
+
   // ---------------------------------------------------------------------------
   // Slack-specific
   // ---------------------------------------------------------------------------
@@ -198,6 +229,19 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
    * reporting. Defaults to the adapter's `ConsoleLogger`.
    */
   logger?: SlackAdapterConfig['logger'];
+
+  /**
+   * Post cards that fit as Slack's native `card` block: a bordered card with a
+   * title, subtitle, body and up to three buttons, like tool approval cards
+   * and cards from `render_card`. Other cards, and native cards Slack refuses,
+   * are posted as header and section blocks. Button action ids and the
+   * notification text are the same either way. Set `false` to post every card
+   * as header and section blocks. An approval card saved with the
+   * `setApprovalCard` tool from `createSlackBlockKitTools()` is used either way.
+   *
+   * @default true
+   */
+  nativeCards?: boolean;
 
   /**
    * Base URL for webhook callbacks.

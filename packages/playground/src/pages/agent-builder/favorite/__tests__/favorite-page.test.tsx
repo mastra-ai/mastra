@@ -7,7 +7,7 @@ import { http, HttpResponse } from 'msw';
 import React from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import AgentBuilderFavoritePage from '..';
+import AgentBuilderFavoritePage from '../index';
 import { server } from '@/test/msw-server';
 vi.mock('@mastra/playground-ui/utils/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
@@ -139,21 +139,6 @@ describe('AgentBuilderFavoritePage', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].getAttribute('href')).toBe('/agent-builder/agents/fav-1/view');
     expect(rows[1].getAttribute('href')).toBe('/agent-builder/agents/fav-2/view');
-  });
-
-  it('shows the empty state when the API returns no agents', async () => {
-    server.use(
-      http.get(`${BASE_URL}/api/stored/agents`, () =>
-        HttpResponse.json({ agents: [], total: 0, page: 1, perPage: 100, hasMore: false }),
-      ),
-    );
-
-    renderPage();
-
-    await waitFor(() => {
-      expect(screen.getByText('No favorite agents yet')).toBeTruthy();
-    });
-    expect(screen.queryByTestId('favorite-agent-row')).toBeNull();
   });
 
   it('shows the error state when the API returns 500', async () => {

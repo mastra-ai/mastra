@@ -1,3 +1,5 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import type { WritableStream } from 'node:stream/web';
 import type {
   Tool,
@@ -253,6 +255,8 @@ export interface AgentToolExecutionContext<TSuspend, TResume> {
   // Optional - memory identifiers
   threadId?: string;
   resourceId?: string;
+  /** The id of the agent run that called the tool: the `runId` the run stamps on its output. */
+  runId?: string;
 
   // Optional - only present if tool was previously suspended
   resumeData?: TResume;
@@ -374,6 +378,8 @@ export type MastraToolInvocationOptions = ToolInvocationOptions &
     resumeData?: any;
     /** Framework-resolved delegated run ID recovered from persisted suspension state. */
     suspendedToolRunId?: string;
+    /** The agent run executing this tool call; becomes `context.agent.runId`. */
+    runId?: string;
     /** The payload the tool previously suspended with, when resuming. */
     suspendPayload?: any;
     outputWriter?: OutputWriter;
@@ -737,7 +743,33 @@ export type ToolExecuteContext<TContext, TRequestContext extends Record<string, 
   requestContext: RequestContext<TRequestContext>;
 };
 
-/** The `execute` callback signature used by `createTool` and `new Tool(...)`. */
+/**
+ * The `execute` callback of `createTool({ execute })` / `new Tool(...)`: called as
+ * `execute(inputData, context)`.
+ *
+ * - `inputData`: the tool input, already validated against `inputSchema` (the callback is not
+ *   called when validation fails; the caller gets a `ValidationError` instead). It is the
+ *   input object itself, not wrapped in `{ context }`.
+ * - `context`: runtime context — `requestContext` (always present), `mastra`, `abortSignal`,
+ *   `writer` (stream custom data), `workspace`, `observe`, and `agent` (`toolCallId`,
+ *   `threadId`, `resourceId`, `suspend`, `resumeData`) when an agent runs the tool, or
+ *   `workflow` when a workflow step does.
+ * - Return the tool output (validated against `outputSchema` when set).
+ *
+ * @example
+ * ```ts
+ * createTool({
+ *   id: 'get-weather',
+ *   description: 'Get the weather for a city',
+ *   inputSchema: z.object({ city: z.string() }),
+ *   execute: async ({ city }, { requestContext, abortSignal }) => {
+ *     return { city, temperature: 21 };
+ *   },
+ * });
+ * ```
+ *
+ * @see [createTool() reference](https://mastra.ai/reference/tools/create-tool)
+ */
 export type ToolExecuteFunction<
   TSchemaIn,
   TSchemaOut,

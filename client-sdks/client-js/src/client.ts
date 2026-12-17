@@ -8,6 +8,8 @@ import {
   Workflow,
   Vector,
   Knowledge,
+  Factory,
+  FactoryWeb,
   BaseResource,
   A2A,
   A2AV1,
@@ -28,11 +30,13 @@ import {
   Channels,
   AgentController,
 } from './resources';
-import type { KnowledgeInstanceSummary } from './resources';
+import type { FactoryOptions, FactoryWebOptions, KnowledgeInstanceSummary } from './resources';
 import type {
   LegacyGetTracesResponse,
   LegacyTracesPaginatedArg,
   ListScoresBySpanParams,
+  ListScoresByTraceParams,
+  GetTraceScoreParams,
   QuerySpansInput,
   QuerySpansResult,
   QueryTraceThreadsInput,
@@ -76,6 +80,7 @@ import type {
   DeleteTracesRequest,
   DeleteTracesResponse,
   ListScoresResponse,
+  GetTraceScoreResponse,
   Trajectory,
   ListLogsArgs,
   ListLogsResponse,
@@ -305,6 +310,7 @@ export class MastraClient extends BaseResource {
   /**
    * Retrieves all available agents
    * @param requestContext - Optional request context to pass as query parameter
+   * @param partial - Leave the tool schemas out of the entries
    * @returns Promise containing map of agent IDs to agent details
    */
   public listAgents(
@@ -325,6 +331,34 @@ export class MastraClient extends BaseResource {
 
     const queryString = searchParams.toString();
     return this.request(`/agents${queryString ? `?${queryString}` : ''}`);
+  }
+
+  /**
+   * Retrieves every available agent as the list fields, without building any of them
+   *
+   * Answers with what a list, a picker or a sidebar reads — the id, name, description and metadata
+   * of every agent, code-defined and stored alike — and reads no instructions, tools, workflows,
+   * memory or model list to do it. A stored agent is reported from its latest version, the one
+   * `listAgents()` shows for it. `listAgents()` itself is unchanged.
+   *
+   * @param requestContext - Optional request context to pass as query parameter
+   * @returns Promise containing map of agent IDs to their list fields
+   */
+  public listAgentsLight(
+    requestContext?: RequestContext | Record<string, any>,
+  ): Promise<RouteResponse<'GET /agents/list/light'>> {
+    const requestContextParam = base64RequestContext(parseClientRequestContext(requestContext));
+
+    const searchParams = new URLSearchParams();
+
+    if (requestContextParam) {
+      searchParams.set('requestContext', requestContextParam);
+    }
+
+    const queryString = searchParams.toString();
+    return this.request<RouteResponse<'GET /agents/list/light'>>(
+      `/agents/list/light${queryString ? `?${queryString}` : ''}`,
+    );
   }
 
   public listAgentsModelProviders(): Promise<ListAgentsModelProvidersResponse> {
@@ -714,6 +748,26 @@ export class MastraClient extends BaseResource {
    */
   public getKnowledge(knowledgeKey: string) {
     return new Knowledge(this.options, knowledgeKey);
+  }
+
+  /**
+   * Gets a Factory project's board: cards, phases, moves, decisions and run queue
+   * @param factoryProjectId - The Factory project
+   * @param options - `basePath` where the host serves Factory's routes (default `/web/factory`)
+   * @returns Factory resource
+   */
+  public getFactory(factoryProjectId: string, options?: FactoryOptions) {
+    return new Factory(this.options, factoryProjectId, options);
+  }
+
+  /**
+   * Gets the routes a Factory session reads outside Factory's own prefix: model config, provider credentials,
+   * voice and the session workspace
+   * @param options - `webBasePath` where the host serves them (default `/web`)
+   * @returns FactoryWeb resource
+   */
+  public getFactoryWeb(options?: FactoryWebOptions) {
+    return new FactoryWeb(this.options, options);
   }
 
   /**
@@ -1420,6 +1474,14 @@ export class MastraClient extends BaseResource {
 
   listScoresBySpan(params: ListScoresBySpanParams): Promise<ListScoresResponse> {
     return this.observability.listScoresBySpan(params);
+  }
+
+  listScoresByTrace(params: ListScoresByTraceParams): Promise<ListScoresResponse> {
+    return this.observability.listScoresByTrace(params);
+  }
+
+  getTraceScore(params: GetTraceScoreParams): Promise<GetTraceScoreResponse> {
+    return this.observability.getTraceScore(params);
   }
 
   /**

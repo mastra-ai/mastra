@@ -1,9 +1,10 @@
 import assert from 'node:assert';
 import { randomUUID } from 'node:crypto';
 
+import type { FactoryRuleBoard, FactoryRuleDecision, FactoryRuleStage } from '@internal/factory-contract';
 import { PgFactoryStorage } from '@mastra/pg';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { compileBoardDefinition } from '../boards/define-board.js';
 import type { BoardPhaseRunner } from '../boards/define-board.js';
 import {
@@ -13,8 +14,10 @@ import {
   workBoard,
   workItemPhaseSemantics,
 } from '../boards/index.js';
+import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { reviewBoard } from '../boards/review.js';
+import { compileStoredBoard } from '../boards/stored-board.js';
 import {
   createLifecycleTestRegistry,
   createTestBoard,
@@ -27,7 +30,7 @@ import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../stora
 import { decisionOvertaken } from './decision-applicability.js';
 import { createPhaseGoalEnder, PHASE_GOAL_METADATA_KEY } from './phase-goal.js';
 import { FactoryTransitionService } from './transition-service.js';
-import type { FactoryRuleBoard, FactoryRuleDecision, FactoryRuleStage } from './types.js';
+import type { FactoryTransitionServiceOptions } from './transition-service.js';
 import { MAX_FACTORY_RULE_CAUSAL_DEPTH } from './validation.js';
 
 const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
@@ -59,7 +62,7 @@ function lifecycleOptions({
           title: stage,
           kind: selfReviewWorkBoard.phaseKind(stage),
           ...(selfReviewWorkBoard.isWorking(stage)
-            ? { runner: runners[stage] ?? { context: selfReviewWorkBoard.roleForPhase(stage) } }
+            ? { runner: runners[stage] ?? { context: selfReviewWorkBoard.contextForPhase(stage) } }
             : {}),
           nextPhases: stages.filter(next => next !== stage),
         },
@@ -326,6 +329,29 @@ describe('installed board transition policies', () => {
     expect(await service.transition(input)).toMatchObject({ status: 'accepted' });
     await vi.waitFor(() => expect(onAccepted).toHaveBeenCalledOnce());
     expect(await storage.get({ orgId: 'org-1', id: item.id })).toMatchObject({ acceptedAt: null });
+  });
+
+  it("doesn't take a person's move into triage as accepting the work, only the move on to planning", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const item = await createItem(storage);
+    const onAccepted = vi.fn();
+    const service = new FactoryTransitionService({
+      storage,
+      configVersion: 'policy-test',
+      boards: createTriageWorkRegistry(),
+      onAccepted,
+    });
+    expect(await service.transition(request(item, { stage: 'triage' }))).toMatchObject({ status: 'accepted' });
+    expect(onAccepted).not.toHaveBeenCalled();
+    // Triage finishes its run, then a person moves the card on to planning.
+    await finishQueuedRunsForTests(storage);
+    const triaged = await storage.get({ orgId: 'org-1', id: item.id });
+    assert(triaged);
+    expect(triaged.stages).toEqual(['triage']);
+    expect(await service.transition(request(triaged, { stage: 'planning', identity: 'request-2' }))).toMatchObject({
+      status: 'accepted',
+    });
+    await vi.waitFor(() => expect(onAccepted).toHaveBeenCalledOnce());
   });
 
   it('lets a retry commit under the identity that lost a revision race', async () => {
@@ -747,23 +773,43 @@ describe('FactoryTransitionService', () => {
   });
 
   it.each([
-    ['execute', 'accepted'],
-    ['planning', 'rejected'],
+    ['execute', 'approval_required'],
+    ['planning', 'invalid_transition'],
   ] as const)(
-    "sends a card from an older Work's self-review back into %s only to Building: %s",
-    async (stage, status) => {
+    "refuses an agent's own move from an older Work's self-review into %s: factory_self_review names where it goes",
+    async (stage, code) => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const item = await createItem(storage, { stages: ['review'], metadata: { authorTrusted: true } });
       const service = new FactoryTransitionService({ configVersion: 'rules-v1', storage, boards: olderWork() });
-      // Self-review requesting changes sends the builder back from Review; a new plan starts from Intake.
+      // Self-review requesting changes sends the builder back by naming that outcome, not by moving the card.
       const result = await service.transition({
         ...request(item, { stage }),
         actor: { type: 'agent', bindingId: 'agent', role: 'work' },
         ingress: { type: 'agent', identity: `review-${stage}` },
       });
-      expect(result).toMatchObject({ status, ...(status === 'accepted' ? { stage } : { code: 'invalid_transition' }) });
+      expect(result).toMatchObject({ status: 'rejected', code });
     },
   );
+
+  it("refuses an agent's move from self-review, whose approval keeps the card there, into review without a change request", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ configVersion: 'rules-v1', storage, boards: olderWork() });
+    const agent = { type: 'agent', bindingId: 'agent', role: 'review' } as const;
+    const item = await createItem(storage, { stages: ['review'], metadata: { authorTrusted: true } });
+    // Approval keeps the card here, so no exit hold covers this move: review itself takes only a
+    // card with a change request, which only factory_self_review's approval opens.
+    await expect(
+      service.transition({
+        ...request(item, { stage: 'pr-review' }),
+        actor: agent,
+        ingress: { type: 'agent', identity: 'agent-pr-review' },
+      }),
+    ).resolves.toMatchObject({
+      status: 'rejected',
+      reason:
+        'Review holds only cards with a pull request; this work item enters it once a pull request is attached to it.',
+    });
+  });
 
   it('neither opens nor closes the plan gate on a legacy acceptance stamp', async () => {
     const seed = await createFactoryStorageForTests();
@@ -827,6 +873,39 @@ describe('FactoryTransitionService', () => {
     expect(moved).toMatchObject({ status: 'accepted', stage: 'execute' });
     expect(onAccepted).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+
+  it("accepts a person's move into a custom board's working phase outside review, never into its review", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const board = defineBoard({
+      id: 'delivery',
+      name: 'Delivery',
+      initialPhase: 'todo',
+      phases: {
+        todo: { name: 'To do', kind: 'resting', nextPhases: ['make', 'qa'] },
+        make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['qa', 'todo'] },
+        qa: { name: 'QA', kind: 'working', runner: { context: 'review' }, nextPhases: ['make', 'todo'] },
+      },
+    });
+    const onAccepted = vi.fn();
+    const service = new FactoryTransitionService({
+      storage,
+      configVersion: 'rules-v1',
+      boards: createBoardRegistry({ boards: [board] }),
+      onAccepted,
+    });
+    const move = async (stage: string) => {
+      const item = (await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID }))[0]!;
+      await finishQueuedRunsForTests(storage);
+      return service.transition({ ...request(item, { stage, identity: `to-${stage}` }), cause: 'board_drag' });
+    };
+    await createItem(storage, { board: 'delivery', stages: ['todo'], metadata: { authorTrusted: true } });
+
+    expect(await move('qa')).toMatchObject({ status: 'accepted', stage: 'qa' });
+    expect(await move('todo')).toMatchObject({ status: 'accepted', stage: 'todo' });
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(await move('make')).toMatchObject({ status: 'accepted', stage: 'make' });
+    await vi.waitFor(() => expect(onAccepted).toHaveBeenCalledTimes(1));
   });
 
   it('isolates a synchronous acceptance-hook failure after the transition commits', async () => {
@@ -1928,6 +2007,48 @@ describe('audit trail', () => {
     expect(events).toEqual([expect.objectContaining({ actorId: 'agent:binding-7', actorType: 'agent' })]);
   });
 
+  it('reenters the selected held phase for a multi-stage board card', async () => {
+    const seed = await createFactoryStorageForTests();
+    const item = await createItem(seed.workItems, { stages: ['planning', 'execute'] });
+    const service = new FactoryTransitionService({ storage: seed.workItems, configVersion: 'retry-test' });
+
+    const retry = {
+      ...request(item, { stage: 'execute', identity: 'board-retry' }),
+      cause: 'card_action' as const,
+      reenter: true,
+    };
+    const attention = { state: 'needs_attention', board: retry.board, phase: 'execute' } as const;
+    const result = await service.transition(retry, attention);
+
+    expect(result).toMatchObject({ status: 'accepted', stage: 'execute' });
+    const updated = await seed.workItems.get({ orgId: 'org-1', id: item.id });
+    expect(updated?.stages).toEqual(['execute']);
+  });
+
+  it.each([
+    { stage: 'execute', phase: undefined, code: 'invalid_transition' },
+    { stage: 'execute', phase: 'planning', code: 'invalid_transition' },
+    { stage: 'execute', phase: 'execute', running: true, code: 'invalid_transition' },
+    { stage: 'planning', phase: 'planning', notHeld: true, code: 'invalid_transition' },
+    { stage: 'done', phase: 'done', code: 'invalid_transition' },
+    { stage: 'execute', phase: 'execute', stale: true, code: 'stale' },
+  ])('rejects multi-stage Retry with invalid evidence or revision (%j)', async scenario => {
+    const seed = await createFactoryStorageForTests();
+    const item = await createItem(seed.workItems, {
+      stages: scenario.notHeld ? ['done', 'execute'] : ['planning', 'execute', 'done'],
+    });
+    const service = new FactoryTransitionService({ storage: seed.workItems, configVersion: 'retry-test' });
+    const retry = request(item, { stage: scenario.stage, identity: 'board-retry' });
+    const result = await service.transition(
+      { ...retry, cause: 'card_action', reenter: true, expectedRevision: item.revision + Number(!!scenario.stale) },
+      scenario.phase
+        ? { state: scenario.running ? 'running' : 'needs_attention', board: retry.board, phase: scenario.phase }
+        : undefined,
+    );
+    expect(result).toMatchObject({ status: 'rejected', code: scenario.code });
+    expect((await seed.workItems.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(item.stages);
+  });
+
   it('records a re-entry onto the stage the card already holds', async () => {
     const seed = await createFactoryStorageForTests();
     const item = await createItem(seed.workItems, { stages: ['planning'] });
@@ -2054,6 +2175,64 @@ describe('phase semantics', () => {
         actor: agent,
       }),
     ).resolves.toMatchObject({ status: 'rejected', code: 'approval_required' });
+  });
+
+  it("holds an agent's every move into a working phase until an exit tool approved, when its approval maps to no outcome", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const board = compileStoredBoard({
+      key: 'work',
+      name: 'Work',
+      phases: [
+        { key: 'intake', name: 'Intake', kind: 'resting', nextPhases: ['planning'] },
+        {
+          key: 'planning',
+          name: 'Planning',
+          kind: 'working',
+          runner: { context: 'work' },
+          exitTool: { id: 'submit_plan' },
+          nextPhases: ['execute', 'research', 'intake'],
+        },
+        { key: 'execute', name: 'Execute', kind: 'working', runner: { context: 'work' } },
+        { key: 'research', name: 'Research', kind: 'working', runner: { context: 'work' } },
+        { key: 'done', name: 'Done', kind: 'terminal' },
+      ],
+    });
+    const item = await createItem(storage, { stages: ['planning'] });
+    const service = new FactoryTransitionService({
+      configVersion: 'rules-v1',
+      storage,
+      boards: new Map([['work', board]]),
+    });
+    const agent = { type: 'agent' as const, bindingId: 'agent', role: 'work' };
+
+    for (const stage of ['execute', 'research']) {
+      await expect(
+        service.transition({ ...request(item, { stage, identity: `held-${stage}` }), actor: agent }),
+      ).resolves.toMatchObject({ status: 'rejected', code: 'approval_required' });
+    }
+
+    await storage.update({
+      orgId: 'org-1',
+      id: item.id,
+      userId: 'user-1',
+      patch: {
+        metadata: {
+          [PHASE_EXIT_METADATA_KEY]: {
+            phase: 'planning',
+            tool: 'submit_plan',
+            toolCallId: 'plan-1',
+            at: new Date().toISOString(),
+          },
+        },
+      },
+    });
+    const approved = (await storage.get({ orgId: 'org-1', id: item.id }))!;
+    await expect(
+      service.transition({
+        ...request(approved, { stage: 'research', expectedRevision: approved.revision, identity: 'after' }),
+        actor: agent,
+      }),
+    ).resolves.toMatchObject({ status: 'accepted' });
   });
 
   describe('custom board declarations', () => {
@@ -3257,6 +3436,233 @@ describe.each(postgresUrl ? (['libsql', 'pg'] as const) : (['libsql'] as const))
   },
 );
 
+describe('a stale agent move into the phase the card already reached', () => {
+  const shipBoard = (transitionPolicy?: BoardTransitionPolicy) =>
+    defineBoard({
+      id: 'ship',
+      name: 'Ship',
+      initialPhase: 'intake',
+      transitionPolicy,
+      phases: {
+        intake: { name: 'Intake', kind: 'resting', nextPhases: ['building'] },
+        building: { name: 'Building', kind: 'working', runner: { context: 'work' }, nextPhases: ['self-review'] },
+        'self-review': {
+          name: 'Self-review',
+          kind: 'working',
+          runner: { context: 'review' },
+          nextPhases: ['review', 'building'],
+        },
+        review: { name: 'Review', kind: 'resting', nextPhases: ['done'] },
+        done: { name: 'Done', kind: 'terminal' },
+      },
+    });
+
+  /** An agent's move, parked for approval, while another run already took the card into Review. */
+  async function overtakenCard(
+    transitionPolicy?: BoardTransitionPolicy,
+    { onTerminalStage }: Pick<FactoryTransitionServiceOptions, 'onTerminalStage'> = {},
+  ) {
+    const seed = await createFactoryStorageForTests();
+    const read = await createItem(seed.workItems, {
+      board: 'ship',
+      stages: ['self-review'],
+      metadata: { authorTrusted: true },
+    });
+    const service = new FactoryTransitionService({
+      configVersion: 'ship-rules',
+      storage: seed.workItems,
+      boards: createBoardRegistry({ boards: [shipBoard(transitionPolicy)] }),
+      audit: seed.audit,
+      onTerminalStage,
+    });
+    await service.transition({
+      ...request(read, { board: 'ship', stage: 'review', expectedRevision: read.revision }),
+      actor: { type: 'agent', bindingId: 'other-run', role: 'review' },
+      ingress: { type: 'agent', identity: 'other-run-move' },
+      cause: 'Self-review approved.',
+    });
+    // A later change moves the revision on again while the card stays in Review.
+    const current = (await seed.workItems.update({
+      orgId: 'org-1',
+      id: read.id,
+      userId: 'factory-rule-dispatcher',
+      patch: { metadata: { openPullRequestNumber: 5 } },
+    }))!.item;
+    expect(current).toMatchObject({ stages: ['review'], revision: read.revision + 2 });
+    const parkedMove = (stage: FactoryRuleStage) =>
+      service.transition({
+        ...request(read, { board: 'ship', stage, expectedRevision: read.revision }),
+        actor: { type: 'agent', bindingId: 'parked-run', role: 'review' },
+        ingress: { type: 'agent', identity: `parked-move-${stage}` },
+        cause: 'Build complete.',
+      });
+    const audited = async () =>
+      (await seed.audit.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).events.map(event => event.action);
+    return { read, current, service, storage: seed.workItems, parkedMove, audited };
+  }
+
+  it('commits as a same-phase move instead of a stale move to retry', async () => {
+    const { read, current, storage, parkedMove, audited } = await overtakenCard();
+    const before = await audited();
+
+    await expect(parkedMove('review')).resolves.toMatchObject({
+      status: 'accepted',
+      itemId: read.id,
+      stage: 'review',
+      revision: current.revision,
+      decisions: [],
+    });
+    expect(await storage.get({ orgId: 'org-1', id: read.id })).toMatchObject({
+      stages: ['review'],
+      revision: current.revision,
+    });
+    expect(await audited()).toEqual(before);
+  });
+
+  it('leaves the consent on the card alone, since the card never moves', async () => {
+    const { storage, parkedMove } = await overtakenCard();
+    // An approval can arm the card in its resting phase without moving its revision; the
+    // retry must not disarm it the way entering a resting phase would.
+    const commitTransition = vi.spyOn(storage, 'commitTransition');
+
+    await expect(parkedMove('review')).resolves.toMatchObject({ status: 'accepted', stage: 'review' });
+
+    expect(commitTransition).toHaveBeenCalledTimes(2);
+    expect(commitTransition.mock.calls[0]![0]).toMatchObject({ autonomy: 'disarm' });
+    expect(commitTransition.mock.calls[1]![0].autonomy).toBeUndefined();
+  });
+
+  it('does not release a finished card a second time', async () => {
+    const onTerminalStage = vi.fn();
+    const { read, service, storage, parkedMove } = await overtakenCard(undefined, { onTerminalStage });
+    const inReview = (await storage.get({ orgId: 'org-1', id: read.id }))!;
+    await expect(
+      service.transition({
+        ...request(inReview, { board: 'ship', stage: 'done', expectedRevision: inReview.revision }),
+        actor: { type: 'agent', bindingId: 'other-run', role: 'review' },
+        ingress: { type: 'agent', identity: 'other-run-done' },
+        cause: 'Merged.',
+      }),
+    ).resolves.toMatchObject({ status: 'accepted', stage: 'done' });
+    expect(onTerminalStage).toHaveBeenCalledTimes(1);
+
+    await expect(parkedMove('done')).resolves.toMatchObject({ status: 'accepted', stage: 'done' });
+
+    expect(onTerminalStage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a board policy's own stale rejection instead of retrying it", async () => {
+    let evaluations = 0;
+    const { current, service } = await overtakenCard(context => {
+      if (context.fromStage !== context.toStage) return undefined;
+      evaluations += 1;
+      // A check the policy waits on finishes between the two evaluations.
+      return evaluations === 1 ? { type: 'reject', code: 'stale', reason: 'Checks are still running.' } : undefined;
+    });
+
+    await expect(
+      service.transition({
+        ...request(current, { board: 'ship', stage: 'review', expectedRevision: current.revision }),
+        actor: { type: 'agent', bindingId: 'current-run', role: 'review' },
+        ingress: { type: 'agent', identity: 'policy-stale-move' },
+        cause: 'Build complete.',
+      }),
+    ).resolves.toMatchObject({ status: 'rejected', code: 'stale', reason: 'Checks are still running.' });
+    expect(evaluations).toBe(1);
+  });
+
+  it("keeps a board policy's stale rejection even when the card's revision moves on right after", async () => {
+    let evaluations = 0;
+    const { read, current, service, storage } = await overtakenCard(context => {
+      if (context.fromStage !== context.toStage) return undefined;
+      evaluations += 1;
+      return evaluations === 1 ? { type: 'reject', code: 'stale', reason: 'Checks are still running.' } : undefined;
+    });
+    // An unrelated write lands between the policy's rejection and anything reading the card again.
+    const commit = storage.commitTransition.bind(storage);
+    vi.spyOn(storage, 'commitTransition').mockImplementationOnce(async input => {
+      const committed = await commit(input);
+      await storage.update({
+        orgId: 'org-1',
+        id: read.id,
+        userId: 'factory-rule-dispatcher',
+        patch: { metadata: { openPullRequestNumber: 6 } },
+      });
+      return committed;
+    });
+
+    await expect(
+      service.transition({
+        ...request(current, { board: 'ship', stage: 'review', expectedRevision: current.revision }),
+        actor: { type: 'agent', bindingId: 'current-run', role: 'review' },
+        ingress: { type: 'agent', identity: 'policy-stale-then-bump' },
+        cause: 'Build complete.',
+      }),
+    ).resolves.toMatchObject({ status: 'rejected', code: 'stale', reason: 'Checks are still running.' });
+    expect(evaluations).toBe(1);
+  });
+
+  it('keeps the real rejection of a stale move the board would not allow anyway', async () => {
+    const { read, current, storage, parkedMove } = await overtakenCard(context =>
+      context.fromStage === context.toStage
+        ? { type: 'reject', code: 'forbidden', reason: 'Cards do not move into the phase they are in.' }
+        : undefined,
+    );
+
+    await expect(parkedMove('review')).resolves.toMatchObject({
+      status: 'rejected',
+      code: 'forbidden',
+      reason: 'Cards do not move into the phase they are in.',
+    });
+    expect(await storage.get({ orgId: 'org-1', id: read.id })).toMatchObject({ revision: current.revision });
+  });
+
+  it("leaves an intake route's stale move for its caller to re-plan, even into the card's phase", async () => {
+    const seed = await createFactoryStorageForTests();
+    const read = await createItem(seed.workItems, { board: 'ship', stages: ['intake'] });
+    const service = new FactoryTransitionService({
+      configVersion: 'ship-rules',
+      storage: seed.workItems,
+      boards: createBoardRegistry({ boards: [shipBoard()] }),
+    });
+    // A person drags the card into Building, which arms it, then the revision moves on.
+    await expect(
+      service.transition({ ...request(read, { board: 'ship', stage: 'building' }), cause: 'board_drag' }),
+    ).resolves.toMatchObject({ status: 'accepted' });
+    await seed.workItems.update({
+      orgId: 'org-1',
+      id: read.id,
+      userId: 'factory-rule-dispatcher',
+      patch: { metadata: { openPullRequestNumber: 5 } },
+    });
+    const current = (await seed.workItems.get({ orgId: 'org-1', id: read.id }))!;
+    expect(current).toMatchObject({ stages: ['building'], autonomyArmedAt: expect.any(Date) });
+
+    // An intake route read the card before the drag. Its dispatcher re-plans on `stale`, so the
+    // person's newer say-so must not be overridden by the route's old read.
+    await expect(
+      service.transition({
+        ...request(read, { board: 'ship', stage: 'building', expectedRevision: read.revision }),
+        actor: { type: 'system', id: 'intake-route' },
+        ingress: { type: 'rule', identity: 'stale-route-move' },
+        eventRoute: { routeId: 'route-1' },
+      }),
+    ).resolves.toMatchObject({ status: 'rejected', code: 'stale' });
+    expect((await seed.workItems.get({ orgId: 'org-1', id: read.id }))?.autonomyArmedAt).toBeInstanceOf(Date);
+  });
+
+  it('still rejects a stale move into another phase with the revision to retry at', async () => {
+    const { current, parkedMove, audited } = await overtakenCard();
+
+    await expect(parkedMove('done')).resolves.toMatchObject({
+      status: 'rejected',
+      code: 'stale',
+      reason: `The card changed (now revision ${current.revision}, in review). Retry with expectedRevision ${current.revision} if the move still applies.`,
+    });
+    expect(await audited()).toContain('factory.work_item.transition_rejected');
+  });
+});
+
 describe('a person moving a busy card', () => {
   /** A card a person just moved into Planning: its plan run is queued and nothing has picked it up. */
   async function queuedCard({ runInFlight = false } = {}) {
@@ -3389,5 +3795,63 @@ describe('a person moving a busy card', () => {
         cause: 'run_start',
       }),
     ).resolves.toMatchObject({ status: 'accepted', stage: 'execute' });
+  });
+});
+
+describe('outcome counts', () => {
+  const counted = { review: { 'request-changes': 2 }, execute: { review: 1 } };
+
+  async function reviewing(storage: WorkItemsStorage, metadata: Record<string, unknown>) {
+    return createItem(storage, { stages: ['review'], metadata: { authorTrusted: true, ...metadata } });
+  }
+
+  it("start over when a person moves the card, whoever's outcomes they counted", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards: olderWork() });
+    const item = await reviewing(storage, { outcomeCounts: counted });
+
+    await expect(service.transition(request(item, { stage: 'intake' }))).resolves.toMatchObject({
+      status: 'accepted',
+    });
+
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.outcomeCounts).toEqual({});
+  });
+
+  it('start over from the self-review rounds a card counted before outcome counts', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards: olderWork() });
+    const item = await reviewing(storage, { selfReviewRounds: 2 });
+
+    await service.transition(request(item, { stage: 'intake' }));
+
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.outcomeCounts).toEqual({});
+  });
+
+  it('keep counting through an agent’s move, which is the loop the counts measure', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards: olderWork() });
+    const item = await reviewing(storage, { outcomeCounts: counted });
+
+    await expect(
+      service.transition({
+        ...request(item, { stage: 'intake' }),
+        actor: { type: 'agent', bindingId: 'review-agent', role: 'review' },
+        ingress: { type: 'agent', identity: 'review-outcome' },
+      }),
+    ).resolves.toMatchObject({ status: 'accepted' });
+
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.outcomeCounts).toEqual(counted);
+  });
+
+  it('leave a card without counts as it was', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards: olderWork() });
+    const item = await reviewing(storage, {});
+
+    await expect(service.transition(request(item, { stage: 'intake' }))).resolves.toMatchObject({ status: 'accepted' });
+
+    const moved = await storage.get({ orgId: 'org-1', id: item.id });
+    expect(moved?.stages).toEqual(['intake']);
+    expect(moved?.metadata).not.toHaveProperty('outcomeCounts');
   });
 });

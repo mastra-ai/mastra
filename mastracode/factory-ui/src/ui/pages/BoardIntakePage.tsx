@@ -1,65 +1,65 @@
-import { Breadcrumb, Crumb } from '@mastra/playground-ui/components/Breadcrumb';
-import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
+import { useBoardRoutingScreen } from '@mastra/react/hooks/factory';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { useSidebar } from '@mastra/playground-ui/components/Sidebar';
-import { cn } from '@mastra/playground-ui/utils/cn';
-import { Link } from 'react-router';
+import {
+  readCanvasFocus,
+  RoutingNotRoutedCard,
+  RoutingPage,
+  useBoardSettingsHost,
+} from '@mastra/playground-ui/domains/factory';
+import type { CanvasFocus } from '@mastra/playground-ui/domains/factory';
 
-import { useBoardQuery } from '../../hooks/useBoardEditor';
-import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHeaderSlots';
-import { boardConfigPath } from '../domains/boardConfig/boardConfigPaths';
+import { BoardSettingsFocusPanel } from './board/BoardSettingsFocusPanel';
+import { RouterBoardSettingsHost } from './board/RouterBoardSettingsHost';
 import { useBoardConfigRoute } from '../domains/boardConfig/hooks/useBoardConfigRoute';
-import { SETTINGS_COLUMN } from '../domains/boardConfig/settingsColumn';
-import { IntakeOrderSection } from '../domains/settings/components/IntakeOrderSection';
-import { settingsSectionPath } from '../domains/settings/settingsSections';
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 
 /** Which board takes new work: the order boards are offered a new issue or pull request, and the ones no board took. */
 export function BoardIntakePage() {
   const factory = useActiveFactory();
   const boardId = useBoardConfigRoute()?.boardId ?? '';
-  const { isMobile, desktopState } = useSidebar();
-  const sidebarHidden = isMobile || desktopState === 'collapsed';
-  const board = useBoardQuery(factory.id, boardId).data?.board;
-
-  const slots = useSidebarHeaderSlots({
-    breadcrumbs:
-      sidebarHidden && board ? (
-        <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden">
-          <Crumb as={Link} to={boardConfigPath(factory.id, boardId)}>
-            {board.name}
-          </Crumb>
-          <Crumb as="span" isCurrent>
-            Routing
-          </Crumb>
-        </Breadcrumb>
-      ) : undefined,
-  });
 
   return (
-    <PageLayout
-      variant="narrow"
-      header={
-        <div className={cn(SETTINGS_COLUMN, 'pb-8')}>
-          <PageHeader>
-            <PageHeader.Title>Routing</PageHeader.Title>
-            <PageHeader.Description>
-              <span>
-                The order boards are offered new issues and pull requests. What comes in is chosen in{' '}
-                <Link to={settingsSectionPath(factory.id, 'intake')} className="underline">
-                  Settings → Work Intake
-                </Link>
-                .
-              </span>
-            </PageHeader.Description>
-          </PageHeader>
-        </div>
-      }
-      {...slots}
-    >
-      <div className={cn(SETTINGS_COLUMN, 'flex flex-col gap-8')}>
-        <IntakeOrderSection factoryId={factory.id} />
-      </div>
+    <PageLayout variant="page" body="fixed">
+      <RouterBoardSettingsHost factoryId={factory.id} repositories={factory.repositories}>
+        <BoardRouting factoryId={factory.id} boardId={boardId} />
+      </RouterBoardSettingsHost>
     </PageLayout>
+  );
+}
+
+/** The routing page once the intake order and the rules load; until then, or when the order can't, its frame. */
+function BoardRouting({ factoryId, boardId }: { factoryId: string; boardId: string }) {
+  const host = useBoardSettingsHost();
+  const screen = useBoardRoutingScreen(factoryId);
+  const focus = readCanvasFocus(host.searchParams);
+  const go = (next?: CanvasFocus) => host.navigate(host.routingHref(boardId, { focus: next }));
+
+  const notRouted =
+    screen.notRouted.status === 'success' ? (
+      <RoutingNotRoutedCard {...screen.notRouted.data} onWhy={decisionId => go({ test: decisionId })} />
+    ) : screen.notRouted.status === 'error' ? (
+      <RoutingNotRoutedCard.Error />
+    ) : (
+      <RoutingNotRoutedCard.Skeleton />
+    );
+  const focusPanel = focus && (
+    <BoardSettingsFocusPanel factoryId={factoryId} boardId={boardId} focus={focus} onFocus={go} onClose={() => go()} />
+  );
+
+  // The side panel waits for the page, so a rule's unsaved edit never remounts as the order loads or recovers.
+  if (screen.status === 'error') return <RoutingPage.Error boardId={boardId} notRouted={notRouted} />;
+  if (screen.status === 'pending') {
+    return <RoutingPage.Skeleton boardId={boardId} notRouted={notRouted} />;
+  }
+  return (
+    <RoutingPage
+      // An unsaved order belongs to one project.
+      key={factoryId}
+      boardId={boardId}
+      {...screen.data}
+      {...screen.actions}
+      notRouted={notRouted}
+      focusPanel={focusPanel}
+    />
   );
 }

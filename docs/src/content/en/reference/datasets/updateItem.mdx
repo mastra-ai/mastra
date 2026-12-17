@@ -39,6 +39,12 @@ const updated = await dataset.updateItem({
     description: 'ID of the item to update.',
   },
   {
+    name: 'expectedItemVersion',
+    type: 'number',
+    isOptional: true,
+    description: "Rejects the update if the item's `datasetVersion` differs from this value.",
+  },
+  {
     name: 'input',
     type: 'unknown',
     isOptional: true,

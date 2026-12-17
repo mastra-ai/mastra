@@ -56,6 +56,9 @@ import type { RunFenceCheck } from '../../run-fencing';
 import { TABLE_OBSERVATIONAL_MEMORY } from '../../types';
 import type { SerializedOMChunk, SerializedOMCurrentRecord } from '../../types';
 
+/** The server caps one read at this many documents. */
+const MESSAGE_WINDOW_MAX_ROWS = 10000;
+
 type StoredMessage = {
   id: string;
   thread_id: string;
@@ -64,6 +67,8 @@ type StoredMessage = {
   type: string;
   createdAt: string;
   resourceId: string | null;
+  /** Set by Convex on every document. */
+  _creationTime?: number;
 };
 
 type StoredMetadata = Record<string, unknown> | string | null | undefined;
@@ -138,6 +143,8 @@ type StoredOMRecord = {
   supersededBy?: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Only on the record `omSwapBufferedReflection` returns; never stored. */
+  bufferedReflectionVerified?: boolean;
 };
 
 function toISO(value: Date | string): string {
@@ -253,6 +260,39 @@ export class MemoryConvex extends MemoryStorage {
   /** The store to write through: fenced when the write carries or inherits a fence. */
   #dbFor(fence: RunFence | undefined, operation: string): ConvexDB {
     return this.#db.fenced(this.#runFenceCheck(fence, operation));
+  }
+
+  /** False once the deployed Convex functions are known to predate the listMessagesWindow op. */
+  #messageWindowSupported = true;
+
+  /**
+   * Reads the first `limit` rows in `createdAt` order: of one thread through the
+   * by_thread_created index, or of a whole resource through by_resource_created when no
+   * thread is given. Returns undefined when the deployed Convex functions are older than
+   * this package, so the caller falls back to the full read.
+   */
+  async #readMessageWindow(
+    scope: { threadId: string; resourceId?: string } | { threadId?: undefined; resourceId: string },
+    direction: 'ASC' | 'DESC',
+    limit: number,
+  ): Promise<StoredMessage[] | undefined> {
+    if (!this.#messageWindowSupported) return undefined;
+    try {
+      return await this.#db.listMessagesWindow<StoredMessage>({
+        ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+        // A resource-only read pages that resource, even an empty id; on a thread read an empty
+        // resource id means no resource filter, as in the full read.
+        ...(scope.threadId === undefined || scope.resourceId ? { resourceId: scope.resourceId } : {}),
+        direction: direction === 'ASC' ? 'asc' : 'desc',
+        limit,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Unsupported operation listMessagesWindow')) {
+        this.#messageWindowSupported = false;
+        return undefined;
+      }
+      throw error;
+    }
   }
 
   async init(): Promise<void> {
@@ -471,6 +511,38 @@ export class MemoryConvex extends MemoryStorage {
     }
 
     // Fetch messages from all threads
+    if (
+      args.includeTotal === false &&
+      perPageInput !== false &&
+      threadIds.length === 1 &&
+      field === 'createdAt' &&
+      !include?.length &&
+      !filter?.dateRange &&
+      !metadataFilter &&
+      offset + perPage + 1 <= MESSAGE_WINDOW_MAX_ROWS
+    ) {
+      const windowRows = await this.#readMessageWindow(
+        { threadId: threadIds[0]!, resourceId },
+        direction,
+        offset + perPage + 1,
+      );
+      if (windowRows) {
+        const pageRows = windowRows.slice(offset, offset + perPage);
+        const hasMore = windowRows.length > offset + perPage;
+        return {
+          messages: this._sortMessages(
+            pageRows.map(row => this.parseStoredMessage(row)),
+            field,
+            direction,
+          ),
+          total: offset + pageRows.length + (hasMore ? 1 : 0),
+          page,
+          perPage: perPageForResponse,
+          hasMore,
+        };
+      }
+    }
+
     let rows: StoredMessage[] = [];
     for (const tid of threadIds) {
       const threadRows = await this.#db.queryTable<StoredMessage>(TABLE_MESSAGES, [{ field: 'thread_id', value: tid }]);
@@ -585,6 +657,32 @@ export class MemoryConvex extends MemoryStorage {
     }
 
     const { offset, perPage: perPageForResponse } = calculatePagination(page, perPageInput, perPage);
+
+    if (
+      args.includeTotal === false &&
+      perPageInput !== false &&
+      field === 'createdAt' &&
+      !filter?.dateRange &&
+      !metadataFilter &&
+      offset + perPage + 1 <= MESSAGE_WINDOW_MAX_ROWS
+    ) {
+      const windowRows = await this.#readMessageWindow({ resourceId }, direction, offset + perPage + 1);
+      if (windowRows) {
+        const pageRows = windowRows.slice(offset, offset + perPage);
+        const hasMore = windowRows.length > offset + perPage;
+        const list = new MessageList().add(
+          pageRows.map(row => this.parseStoredMessage(row)),
+          'memory',
+        );
+        return {
+          messages: list.get.all.db(),
+          total: offset + pageRows.length + (hasMore ? 1 : 0),
+          page,
+          perPage: perPageForResponse,
+          hasMore,
+        };
+      }
+    }
 
     // Get all messages for the resource across all threads (hits the by_resource index)
     let rows = await this.#db.queryTable<StoredMessage>(TABLE_MESSAGES, [{ field: 'resourceId', value: resourceId }]);
@@ -815,12 +913,14 @@ export class MemoryConvex extends MemoryStorage {
         field === 'createdAt' || field === 'updatedAt'
           ? new Date((b as Record<string, any>)[field]).getTime()
           : (b as Record<string, any>)[field];
-      if (typeof aValue === 'number' && typeof bValue === 'number') {
-        return direction === 'ASC' ? aValue - bValue : bValue - aValue;
-      }
-      return direction === 'ASC'
-        ? String(aValue).localeCompare(String(bValue))
-        : String(bValue).localeCompare(String(aValue));
+      const order =
+        typeof aValue === 'number' && typeof bValue === 'number'
+          ? aValue - bValue
+          : String(aValue).localeCompare(String(bValue));
+      // Break ties by creation time, as Convex indexes do, so this read and the indexed window
+      // read return equal timestamps in the same order in both directions.
+      const tied = order || (a._creationTime ?? 0) - (b._creationTime ?? 0);
+      return direction === 'ASC' ? tied : -tied;
     });
   }
 
@@ -1215,6 +1315,8 @@ export class MemoryConvex extends MemoryStorage {
       generationCount: currentRecord.generationCount,
       activeObservations: currentRecord.activeObservations ?? '',
       observationTokenCount: currentRecord.observationTokenCount ?? 0,
+      bufferedReflection: currentRecord.bufferedReflection ?? null,
+      reflectedObservationLineCount: currentRecord.reflectedObservationLineCount ?? null,
     };
   }
 
@@ -1254,7 +1356,10 @@ export class MemoryConvex extends MemoryStorage {
       },
     );
     // No stored record: nothing was created.
-    return doc ? parseStoredOMRecord(doc) : input.currentRecord;
+    if (!doc) return input.currentRecord;
+    const record = parseStoredOMRecord(doc);
+    // Set by the server only on a generation created after it checked the snapshot's buffer.
+    return doc.bufferedReflectionVerified === true ? { ...record, bufferedReflectionVerified: true } : record;
   }
 
   async setReflectingFlag(id: string, isReflecting: boolean): Promise<void> {

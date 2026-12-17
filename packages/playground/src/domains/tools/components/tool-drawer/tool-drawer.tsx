@@ -18,7 +18,7 @@ export function ToolDrawer({ children }: ToolDrawerProps) {
     <DataPanel open={toolId !== undefined} onClose={close} title={toolId ?? ''}>
       <DataPanel.Header>
         <DataPanel.Heading>
-          <Icon size="sm" className="text-muted-foreground">
+          <Icon size="sm" tone="muted">
             <ToolsIcon />
           </Icon>
           <span className="truncate">{toolId}</span>
@@ -27,8 +27,7 @@ export function ToolDrawer({ children }: ToolDrawerProps) {
           <DataPanel.CloseButton icon="x" tooltip="Close tool" onClick={close} />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
-      {/* `px-3` matches the header (its `px-2` plus the heading's `px-1`), so title and body share a left edge. */}
-      <DataPanel.Content className="flex flex-col gap-4 px-3">
+      <DataPanel.Content blocks>
         {/* Keyed by tool, so switching tools starts the body fresh: new queries, empty form and response. */}
         {toolId && (
           <OpenToolProvider key={toolId} value={toolId}>

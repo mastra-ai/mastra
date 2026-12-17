@@ -37,8 +37,30 @@ describe('isReservedRequestContextKey', () => {
     expect(requestContext.get('locale')).toBe('en');
   });
 
+  it('reserves the durable segment spans so a request body cannot choose the spans a run ends', () => {
+    const requestContext = new RequestContext();
+    mergeBodyRequestContext(requestContext, {
+      mastra__durableSegments: { 'run-1': { agentSpanData: { id: 'spoofed', traceId: 'spoofed' } } },
+    });
+
+    expect(requestContext.get('mastra__durableSegments')).toBeUndefined();
+  });
+
+  it('keeps controller run bindings server-owned when merging request context', () => {
+    const key = 'mastra__controllerRunBinding';
+    const requestContext = new RequestContext();
+    mergeBodyRequestContext(requestContext, { [key]: 'client value', locale: 'en' });
+
+    expect(requestContext.getRaw(key)).toBeUndefined();
+    expect(requestContext.get('locale')).toBe('en');
+
+    requestContext.setRaw(key, 'server value');
+    mergeBodyRequestContext(requestContext, { [key]: 'client value' });
+    expect(requestContext.getRaw(key)).toBe('server value');
+  });
+
   it('reserves every key in the shared reserved-key list', () => {
-    expect(RESERVED_REQUEST_CONTEXT_KEYS).toHaveLength(14);
+    expect(RESERVED_REQUEST_CONTEXT_KEYS).toHaveLength(16);
     expect(new Set(RESERVED_REQUEST_CONTEXT_KEYS).size).toBe(RESERVED_REQUEST_CONTEXT_KEYS.length);
     expect(RESERVED_REQUEST_CONTEXT_KEYS).toEqual(
       expect.arrayContaining([

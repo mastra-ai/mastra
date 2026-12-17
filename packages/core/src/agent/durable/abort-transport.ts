@@ -19,7 +19,23 @@ import { getRunRegistryEntry, setRunRegistryEntry } from './run-registry';
 import { getRunStreamPublisher } from './run-stream-publisher';
 import type { RunRegistryEntry } from './types';
 
-export { publishAbortRequest, requestAcknowledgedAbort, subscribeToAbortRequests } from '../streams/abort-transport';
+export {
+  publishAbortRequest,
+  publishSignalAvailable,
+  requestAcknowledgedAbort,
+  subscribeToAbortRequests,
+} from '../streams/abort-transport';
+
+/** Entries `ensureRemoteAbortListener` seeded only so a step could hear aborts before anything filled them. */
+const abortListenerSeeds = new WeakSet<RunRegistryEntry>();
+
+/**
+ * Whether `entry` is a placeholder seeded only to hear aborts. A tool step seeds one before it waits for a
+ * rebuild; a rebuild that fills it removes the mark, so the entry reads as one the rebuild created.
+ */
+export function isAbortListenerSeed(entry: RunRegistryEntry): boolean {
+  return abortListenerSeeds.has(entry);
+}
 
 /**
  * Make the current process responsive to abort requests for `runId`.
@@ -49,8 +65,8 @@ export async function ensureRemoteAbortListener(
     // marked as a placeholder (and carries no model) so `resolveRuntimeDependencies`
     // still rebuilds the real runtime state into it rather than trusting it.
     entry = { isPlaceholder: true } as RunRegistryEntry;
-    // Another instance's live run holds this runId; don't wire our abort to it.
-    if (!setRunRegistryEntry(runId, entry, mastra)) return;
+    abortListenerSeeds.add(entry);
+    setRunRegistryEntry(runId, entry, mastra);
   }
 
   // The owner process already has a controller wired to its `abort()`. A worker
@@ -64,25 +80,49 @@ export async function ensureRemoteAbortListener(
   // on a warm worker carries a new deadline.
   syncRunDeadline(entry, deadline);
 
-  if (entry.remoteAbortListenerInstalled) return;
+  if (entry.remoteAbortListener) return;
 
-  // Claim before awaiting: two steps starting concurrently in this process
+  // Set before awaiting: two steps starting concurrently in this process
   // would otherwise both pass the check and install duplicate subscriptions.
-  entry.remoteAbortListenerInstalled = true;
-
-  const publisher = getRunStreamPublisher(runId, entry, mastra);
-  const listener = publisher.listenForAbort(pubsub, () => {
-    const controller = getRunRegistryEntry(runId, mastra)?.abortController ?? entry.abortController;
-    if (controller && !controller.signal.aborted) controller.abort(new Error('Aborted'));
-  });
+  const listener = getRunStreamPublisher(runId, entry, mastra).listenForAbort(
+    pubsub,
+    () => {
+      const controller = getRunRegistryEntry(runId, mastra)?.abortController ?? entry.abortController;
+      if (controller && !controller.signal.aborted) controller.abort(new Error('Aborted'));
+    },
+    // Only the run's current LLM step listens; between steps a hint is dropped, and the row waits for a drain.
+    signalId => getRunRegistryEntry(runId, mastra)?.onSignalAvailable?.(signalId),
+  );
+  entry.remoteAbortListener = listener;
   try {
     await listener.ready;
   } catch (error) {
+    // Clear it so the next step retries a transient subscription failure.
+    if (entry.remoteAbortListener === listener) entry.remoteAbortListener = undefined;
     await listener.detach();
-    // Release the claim so the next step retries a transient subscription failure.
-    entry.remoteAbortListenerInstalled = false;
     throw error;
   }
+}
+
+/**
+ * Stop listening for remote abort requests for `runId` in this process once the
+ * run has reached a final status (success, failed, canceled). Nothing is left to
+ * stop, and a listener left in place would keep its subscription (a dedicated
+ * connection on Redis Streams) until the registry entry is cleaned up, and would
+ * acknowledge aborts of the finished run as if it had stopped it. Removing it
+ * makes an abort of a finished durable run report `false`, like one of a
+ * finished plain run.
+ *
+ * Only the listener is released: the registry entry, the run's stream history
+ * and its run record stay until cleanupTimeoutMs. Must not be called for a
+ * suspended run, which still needs to hear aborts once resumed. See #30479.
+ */
+export async function releaseRemoteAbortListener(runId: string, mastra?: Mastra): Promise<void> {
+  const entry = getRunRegistryEntry(runId, mastra);
+  const listener = entry?.remoteAbortListener;
+  if (!entry || !listener) return;
+  entry.remoteAbortListener = undefined;
+  await listener.detach();
 }
 
 /** Controllers this module created for a worker that had none, as opposed to an owner's controller wired to its `abort()`. */

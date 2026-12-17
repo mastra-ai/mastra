@@ -4,10 +4,13 @@ import { browserCliHandler } from '../../browser/cli-handler';
 import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../constants';
 import { SandboxFeatureNotSupportedError } from '../errors';
+import { commandFailureReason } from '../sandbox/errors';
+import type { CommandFailureReason } from '../sandbox/errors';
 import {
   DEFAULT_MAX_RETAINED_PROCESS_OUTPUT_BYTES,
   RetainedOutputBuffer,
 } from '../sandbox/process-manager/process-handle';
+import type { WorkspaceSandbox } from '../sandbox/sandbox';
 import type { Workspace } from '../workspace';
 import { coerceNumericString, emitWorkspaceMetadata, requireSandbox } from './helpers';
 import { DEFAULT_TAIL_LINES, noteDroppedOutput, truncateOutput, sandboxToModelOutput } from './output-helpers';
@@ -66,25 +69,239 @@ export const executeCommandWithDescriptionAndBackgroundSchema = z.object({
   ...executeCommandWithBackgroundSchema.shape,
 });
 
+// Leave headroom below Linux's 128 KiB per-argument limit for inline dispatch.
+const MAX_PIPEFAIL_DISPATCH_BYTES = 120 * 1024;
+
 /** A command whose final pipeline stage is `tail`, e.g. `make test 2>&1 | tail -20`. */
 const TRAILING_TAIL_PIPE = /(?:^|[^|])\|\s*tail(?:\s[^|;&]*)?$/;
 
+/** Text spans of the final top-level pipeline's stages; the last stage is `tail`. */
+type PipelineStages = { start: number; end: number }[];
+
+const OPAQUE_COMMANDS = new Set([
+  'if',
+  'then',
+  'elif',
+  'else',
+  'fi',
+  'for',
+  'while',
+  'until',
+  'do',
+  'done',
+  'case',
+  'esac',
+  'select',
+  'function',
+  'time',
+  'coproc',
+  'eval',
+  '.',
+  'source',
+  'alias',
+  'unalias',
+  'trap',
+  'command',
+  'builtin',
+  'enable',
+  'shopt',
+  'local',
+  'declare',
+  'typeset',
+  'readonly',
+]);
+
+/** Recognize only simple commands, list separators, and statically known redirections. */
+function findTailPipelineStages(src: string): PipelineStages | undefined {
+  const redirection = /(\d*)(>>|>\||>&|<&|<>|[<>])/y;
+  if (src.includes('__mastra_pf_')) return undefined;
+  let stageStarts = [0];
+  let commandName: string | undefined;
+  let hasStage = false;
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i]!;
+    if (c === ' ' || c === '\t') {
+      i++;
+      continue;
+    }
+    if (c === '\n' && !hasStage) {
+      i++;
+      continue;
+    }
+    if (c === '|' || c === '&' || c === ';' || c === '\n') {
+      if (!hasStage) return undefined;
+      const next = src[i + 1];
+      if ((c === '&' && next !== '&') || (c === '|' && next === '&') || (c === ';' && next === ';')) {
+        return undefined;
+      }
+      i += (c === '|' || c === '&') && next === c ? 2 : 1;
+      if (c === '|' && next !== '|') stageStarts.push(i);
+      else stageStarts = [i];
+      commandName = undefined;
+      hasStage = false;
+      continue;
+    }
+    if ('#()'.includes(c)) return undefined;
+
+    redirection.lastIndex = i;
+    const redirect = redirection.exec(src);
+    if (redirect) {
+      const [, fd, operator] = redirect;
+      if (!/^[0-7]?$/.test(fd!) || src.startsWith('<<', i + fd!.length)) return undefined;
+      i = redirection.lastIndex;
+      while (src[i] === ' ' || src[i] === '\t') i++;
+      const end = scanSimpleWord(src, i);
+      if (end === undefined || end === i) return undefined;
+      const target = src.slice(i, end);
+      if (operator === '>&' || operator === '<&') {
+        if (!/^[0-7-]$/.test(target)) return undefined;
+      } else if (!/^[\w./-]+$/.test(target) || target.includes('/fd/')) {
+        return undefined;
+      }
+      i = end;
+      hasStage = true;
+      continue;
+    }
+
+    const end = scanSimpleWord(src, i);
+    if (end === undefined || end === i) return undefined;
+    const word = src.slice(i, end);
+    // Bash can allocate a dynamic descriptor with `{name}>file`.
+    if (/^\{\w+\}$/.test(word) && (src[end] === '>' || src[end] === '<')) return undefined;
+    if (!commandName && !/^[A-Za-z_]\w*=/.test(word)) {
+      if (!/^(?::|[\w./-]+)$/.test(word) || OPAQUE_COMMANDS.has(word)) return undefined;
+      commandName = word;
+    } else if (commandName === 'exec' || (commandName === 'set' && word !== '-e' && word !== '+e')) {
+      return undefined;
+    }
+    hasStage = true;
+    i = end;
+  }
+  if (stageStarts.length < 2 || commandName !== 'tail') return undefined;
+  return stageStarts.map((start, index) => ({
+    start,
+    end: index + 1 < stageStarts.length ? stageStarts[index + 1]! - 1 : src.length,
+  }));
+}
+
+/**
+ * Skip ordinary quotes, escapes and simple parameters, but not embedded shell programs. `$_` is not
+ * simple: the stage wrapper runs a command first, so bash would expand it to the wrapper's argument.
+ */
+function scanSimpleWord(src: string, from: number): number | undefined {
+  const parameter = /\$(?:\{(?:[A-Za-z]\w*|_\w+|\d+|[?#!*@$-])\}|[A-Za-z]\w*|_\w+|[0-9?#!*@$-])/y;
+  let doubleQuoted = false;
+  for (let i = from; i < src.length; i++) {
+    const c = src[i]!;
+    if (!doubleQuoted && ' \t\n;&|()<>'.includes(c)) return i;
+    if (c === '"') {
+      doubleQuoted = !doubleQuoted;
+    } else if (c === "'" && !doubleQuoted) {
+      i = src.indexOf("'", i + 1);
+      if (i === -1) return undefined;
+    } else if (c === '\\') {
+      if (i + 1 === src.length || src[i + 1] === '\n') return undefined;
+      i++;
+    } else if (c === '`') {
+      return undefined;
+    } else if (c === '$') {
+      parameter.lastIndex = i;
+      if (!parameter.test(src)) return undefined;
+      i = parameter.lastIndex - 1;
+    }
+  }
+  return doubleQuoted ? undefined : src.length;
+}
+
 /**
  * POSIX shells report a pipeline's status from its last command, so `cmd | tail -N` exits 0 even
- * when `cmd` fails. Enable `pipefail` (where the shell supports it) for pipelines ending in `tail`
- * so the upstream failure is reported. `tail` reads all of its input, so upstream commands are
- * not cut off by SIGPIPE. LocalSandbox on Windows runs commands through cmd.exe, which has no
- * `set -o`.
+ * when `cmd` fails. For pipelines ending in `tail`, report the status of the last failing stage
+ * instead, as `pipefail` does. `tail` reads all of its input, so upstream commands are not cut off
+ * by SIGPIPE.
+ *
+ * On shells with native `pipefail`, run the original pipeline. On older dash, emulate it for
+ * supported final pipelines by collecting upstream statuses on fd 9 and forwarding stdout on fd 8.
+ * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
+ * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after the
+ * guard. Unknown launchers use an inline in-shell dispatch only when both branches fit.
+ * Launchers known to lack pipefail need only one copy. If the generated script exceeds the
+ * byte budget, leave the command unchanged after the native guard. Windows cmd.exe is unaffected.
  */
-function reportUpstreamPipelineFailure(command: string, sandboxProvider: string): string {
-  if (sandboxProvider === 'local' && process.platform === 'win32') return command;
-  if (!TRAILING_TAIL_PIPE.test(command.trim())) return command;
-  return `(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`;
+function reportUpstreamPipelineFailure(command: string, sandbox: WorkspaceSandbox): string {
+  if (sandbox.provider === 'local' && process.platform === 'win32') return command;
+  const trimmed = command.trimEnd();
+  if (!TRAILING_TAIL_PIPE.test(trimmed.trim())) return command;
+  const guard = '(set -o pipefail) 2>/dev/null && set -o pipefail; ';
+  if (sandbox.nativePipefail === true) return 'command set -o pipefail; ' + command;
+  const stages = findTailPipelineStages(trimmed);
+  if (!stages) return guard + command;
+
+  const before = trimmed.slice(0, stages[0]!.start);
+  const after = command.slice(trimmed.length);
+  const emulated = emulatePipefail(stages.map(({ start, end }) => trimmed.slice(start, end)));
+  const separator = /^$|\s$/.test(before) ? '' : ' ';
+  // Share the prefix so list operators, the previous status and source lines stay intact.
+  const script =
+    sandbox.nativePipefail === false
+      ? guard + before + separator + emulated + after
+      : 'if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ' +
+        'else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ' +
+        before +
+        separator +
+        'case "$__mastra_pf_probe" in 0) ' +
+        trimmed.slice(before.length) +
+        ' ;; *) ' +
+        emulated +
+        ' ;; esac' +
+        after;
+  return Buffer.byteLength(script) <= MAX_PIPEFAIL_DISPATCH_BYTES ? script : guard + command;
+}
+
+function emulatePipefail(stages: string[]): string {
+  // Restore both the previous `$?` and `errexit` before expanding each stage's words. Protect the
+  // restoration itself from `errexit`; the stage that follows still runs with the caller's setting.
+  const wrappedStages = stages.map((stage, index) => {
+    const wrapped = `( command eval "$__mastra_pf_init" && :; ${stage} ) 8>&- 9>&-`;
+    return index === stages.length - 1 ? wrapped : `{ ${wrapped}; command printf '${index + 1}:%s ' "$?" >&9; }`;
+  });
+  const rightToLeft = stages
+    .slice(1)
+    .map((_, index) => stages.length - index - 1)
+    .join(' ');
+  // Remove exactly one record per stage, without evaluating status data as shell code. Missing,
+  // malformed or extra records report a wrapper failure instead of a successful pipeline.
+  return (
+    `{ __mastra_pf_init="(exit $?)"; ` +
+    `case $- in *e*) __mastra_pf_init="set -e; $__mastra_pf_init";; esac; ` +
+    `if { command exec 8>&1; } 2>/dev/null; then __mastra_pf_stdout=8; else __mastra_pf_stdout=-; fi; ` +
+    `__mastra_pf_status=$(set +e; { ${wrappedStages.join(' | ')}; } 9>&1 >&"$__mastra_pf_stdout"); ` +
+    `( __mastra_pf_exit=$?; __mastra_pf_status=" $__mastra_pf_status"; ` +
+    `for __mastra_pf_n in ${rightToLeft}; do __mastra_pf_key=" $__mastra_pf_n:"; ` +
+    `__mastra_pf_value=\${__mastra_pf_status#*"$__mastra_pf_key"}; ` +
+    `case $__mastra_pf_value in "$__mastra_pf_status") exit 125;; esac; ` +
+    `__mastra_pf_code=\${__mastra_pf_value%% *}; ` +
+    `case $__mastra_pf_code in [0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;; *) exit 125;; esac; ` +
+    `__mastra_pf_status=\${__mastra_pf_status%%"$__mastra_pf_key"*}\${__mastra_pf_value#"$__mastra_pf_code"}; ` +
+    `[ "$__mastra_pf_exit" -ne 0 ] || __mastra_pf_exit=$__mastra_pf_code; done; ` +
+    `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&-`
+  );
 }
 
 const ABORTED_COMMAND_NOTE =
   'Command aborted: the run was cancelled (by the user or system) while this command was running, so it was killed before it finished.';
 const CANCELLED_RUN_NOTE = 'The run was cancelled (by the user or system) while this command was running.';
+
+/** What the agent can do about a command the sandbox itself failed. */
+const FAILURE_REASON_NOTES: Partial<Record<CommandFailureReason, string>> = {
+  sandbox_unresponsive:
+    'The sandbox stopped responding, usually because it ran out of memory or CPU (for example, several builds or test runs at once). Run fewer jobs at once. If even simple commands keep failing, restart the sandbox.',
+  sandbox_gone: 'The sandbox was shut down while this command ran. Restart the sandbox to keep working.',
+  connection_lost:
+    'The connection to the sandbox dropped and could not be restored. The command may still be running. If commands keep failing, restart the sandbox.',
+  sandbox_start_failed:
+    'The sandbox failed to start, so this command did not run. The error below says why. Restart the sandbox; if its setup itself is broken, recreate it.',
+};
 
 /** Format command streams consistently with get_process_output. */
 function formatCommandOutput(stdout: string, stderr: string): string[] {
@@ -315,8 +532,9 @@ async function executeCommand(input: Record<string, any>, context: any) {
   // (while the result is being reported) did not stop the command.
   let abortedWhenSettled = false;
   try {
+    const script = reportUpstreamPipelineFailure(command, sandbox);
     const result = await sandbox
-      .executeCommand(reportUpstreamPipelineFailure(command, sandbox.provider), [], {
+      .executeCommand(script, [], {
         timeout: timeout ?? undefined,
         cwd: effectiveCwd,
         abortSignal: context?.abortSignal, // foreground processes use agent's abort signal
@@ -341,6 +559,19 @@ async function executeCommand(input: Record<string, any>, context: any) {
         abortedWhenSettled = context?.abortSignal?.aborted === true;
       });
 
+    // The exit code of an aborted command is a provider-specific kill code (LocalSandbox
+    // reports 128, which also means "fatal" for git), so the abort signal is the only
+    // reliable way to tell the model why it stopped. `killed: false` means the command
+    // exited on its own just before the abort. Only claim a kill when the provider confirms
+    // it; missing kill metadata is not confirmation that remote work stopped.
+    const aborted = !result.success && abortedWhenSettled && result.killed !== false && !result.timedOut;
+    // A command that exited with its own non-zero code didn't fail for a reason worth recording.
+    const failureReason: CommandFailureReason | undefined = aborted
+      ? 'aborted'
+      : result.timedOut
+        ? 'timed_out'
+        : undefined;
+
     await context?.writer?.custom({
       type: 'data-sandbox-exit',
       data: {
@@ -349,11 +580,20 @@ async function executeCommand(input: Record<string, any>, context: any) {
         executionTimeMs: result.executionTimeMs,
         killed: result.killed,
         timedOut: result.timedOut,
+        ...(failureReason && { reason: failureReason }),
         toolCallId,
       },
     });
 
-    span.end({ success: result.success }, { exitCode: result.exitCode });
+    span.end(
+      { success: result.success },
+      {
+        exitCode: result.exitCode,
+        killed: result.killed,
+        timedOut: result.timedOut,
+        ...(failureReason && { reason: failureReason }),
+      },
+    );
 
     const stdoutForModel = noteDroppedOutput(
       await truncateOutput(result.stdout, tail, tokenLimit, tokenFrom),
@@ -368,12 +608,6 @@ async function executeCommand(input: Record<string, any>, context: any) {
 
     if (!result.success) {
       const parts = formatCommandOutput(stdoutForModel, stderrForModel);
-      // The exit code of an aborted command is a provider-specific kill code (LocalSandbox
-      // reports 128, which also means "fatal" for git), so the abort signal is the only
-      // reliable way to tell the model why it stopped. `killed: false` means the command
-      // exited on its own just before the abort. Only claim a kill when the provider confirms
-      // it; missing kill metadata is not confirmation that remote work stopped.
-      const aborted = abortedWhenSettled && result.killed !== false && !result.timedOut;
       const abortNote = result.killed === true ? ABORTED_COMMAND_NOTE : CANCELLED_RUN_NOTE;
       const exitLine = `Exit code: ${result.exitCode}`;
       return appendTerminalLine(parts, aborted ? `${abortNote}\n${exitLine}` : exitLine);
@@ -382,6 +616,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
     return formatCommandOutput(stdoutForModel, stderrForModel).join('\n') || '(no output)';
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
+    const reason = abortedWhenSettled ? 'aborted' : commandFailureReason(error);
     await context?.writer?.custom({
       type: 'data-sandbox-exit',
       data: {
@@ -390,16 +625,18 @@ async function executeCommand(input: Record<string, any>, context: any) {
         executionTimeMs: Date.now() - startedAt,
         // -1 is no exit code: the command could not run or be observed, and this says why.
         error: errorMessage,
+        reason,
         toolCallId,
       },
     });
-    span.end({ success: false }, { exitCode: -1 });
+    span.error(error, { success: false }, { exitCode: -1, reason });
     const parts = formatCommandOutput(
       noteDroppedOutput(await truncateOutput(stdout.toString(), tail, tokenLimit, tokenFrom), stdout.dropped, 'stdout'),
       noteDroppedOutput(await truncateOutput(stderr.toString(), tail, tokenLimit, tokenFrom), stderr.dropped, 'stderr'),
     );
     const errorLine = `Error: ${errorMessage}\nExit code: -1`;
-    return appendTerminalLine(parts, abortedWhenSettled ? `${CANCELLED_RUN_NOTE}\n${errorLine}` : errorLine);
+    const note = abortedWhenSettled ? CANCELLED_RUN_NOTE : FAILURE_REASON_NOTES[reason];
+    return appendTerminalLine(parts, note ? `${note}\n${errorLine}` : errorLine);
   }
 }
 
