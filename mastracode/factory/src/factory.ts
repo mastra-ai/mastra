@@ -97,6 +97,9 @@ import {
   ENGINE_UPGRADE_CONTINUE,
   UNSENT_GRACE_MS,
 } from './engine-upgrade.js';
+
+/** Passes at continuing runs parked before the engine upgrade, a boot's included. */
+const PARKED_RUN_PASSES = 5;
 import { EnvironmentBuildRunner } from './environment/build-runner.js';
 import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
@@ -3341,7 +3344,7 @@ export class MastraFactory {
     await this.#environmentBuilds?.probeSchedules();
     await this.#warnIfDeferredNotificationsCannotDispatch();
     // In the background: waking sessions must not hold boot up.
-    this.#continueParkedRunsInBackground(true);
+    this.#continueParkedRunsInBackground();
     // Results written while no process was watching are caught up by the
     // dispatcher's first tick, in the background. Awaiting that walk here held
     // boot for one sequential pass over every active binding.
@@ -3478,26 +3481,32 @@ export class MastraFactory {
 
   /** Stop Factory-owned background work and channel transports before the host process shuts down. */
   /**
-   * Continues the runs parked before the engine upgrade, in the background. A first pass that left
-   * runs parked (a continuation that failed, or another process's not yet sent) tries once more
-   * after the time a stored continuation gets before this process sends it itself.
+   * Continues the runs parked before the engine upgrade, in the background. A pass that left runs
+   * parked (a continuation that failed, or another process's not yet sent) or could not list them
+   * goes again after the time a stored continuation gets before this process sends it itself, up
+   * to `passesLeft` passes in all; whatever is still parked then waits for the next boot.
    */
-  #continueParkedRunsInBackground(first: boolean): void {
-    void this.#continuePlainParkedRuns?.()
-      .then(({ continued, leftParked }) => {
+  #continueParkedRunsInBackground(passesLeft = PARKED_RUN_PASSES): void {
+    const again = () => {
+      if (passesLeft <= 1 || this.#shutdownPromise) return;
+      this.#continuePlainParkedRunsRetry = setTimeout(() => {
+        this.#continuePlainParkedRunsRetry = undefined;
+        this.#continueParkedRunsInBackground(passesLeft - 1);
+      }, UNSENT_GRACE_MS);
+      this.#continuePlainParkedRunsRetry.unref?.();
+    };
+    void this.#continuePlainParkedRuns?.().then(
+      ({ continued, leftParked }) => {
         if (continued > 0) console.info(`[factory] continued ${continued} run(s) parked before the engine upgrade`);
-        if (!first || leftParked === 0 || this.#shutdownPromise) return;
-        this.#continuePlainParkedRunsRetry = setTimeout(() => {
-          this.#continuePlainParkedRunsRetry = undefined;
-          this.#continueParkedRunsInBackground(false);
-        }, UNSENT_GRACE_MS);
-        this.#continuePlainParkedRunsRetry.unref?.();
-      })
-      .catch(error =>
+        if (leftParked > 0) again();
+      },
+      error => {
         console.warn(
           `[factory] continuing runs parked before the engine upgrade failed: ${error instanceof Error ? error.message : error}`,
-        ),
-      );
+        );
+        again();
+      },
+    );
   }
 
   async shutdown(): Promise<void> {
