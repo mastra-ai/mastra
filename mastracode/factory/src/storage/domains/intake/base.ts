@@ -455,11 +455,16 @@ export class IntakeStorage extends FactoryStorageDomain {
   }
 
   /** Overlay `config` onto the stored selections; integrations it omits keep their stored value. */
-  async mergeConfig({ orgId, config }: { orgId: string; config: IntakeConfig }): Promise<IntakeConfig> {
+  async mergeConfig(
+    { orgId, config }: { orgId: string; config: IntakeConfig },
+    persist?: (ops: FactoryStorageOps, before: IntakeConfig, after: IntakeConfig) => Promise<void>,
+  ): Promise<IntakeConfig> {
     return this.storage.withTransaction(
       async ops => {
-        const merged: IntakeConfig = Object.assign(Object.create(null), await readConfig(ops, orgId), config);
+        const before = await readConfig(ops, orgId);
+        const merged: IntakeConfig = Object.assign(Object.create(null), before, config);
         await writeConfig(ops, orgId, merged);
+        await persist?.(ops, before, merged);
         return merged;
       },
       { isolationLevel: 'serializable' },

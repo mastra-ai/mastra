@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { operationOf } from '../api/http.js';
 import { createOperationTools } from '../api/mcp.js';
 import type { Intake } from '../capabilities/intake.js';
+import { IntakeSweep } from '../integrations/intake-sweep-workflow.js';
 import { PlatformAlertsIntegration } from '../integrations/platform/alerts/integration.js';
 import { PlatformGithubIntegration } from '../integrations/platform/github/integration.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
@@ -63,6 +64,7 @@ function buildApp(
   intakeIntegrations = integrations,
   onSourcesSelected?: IntakeRoutesDeps['onSourcesSelected'],
   auth = fakeRouteAuth(),
+  persistSelection?: IntakeRoutesDeps['persistSelection'],
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -75,6 +77,7 @@ function buildApp(
       auth,
       audit,
       intake: seed.intake,
+      persistSelection,
       projects: seed.projects,
       integrations: intakeIntegrations,
       ...(onSourcesSelected ? { onSourcesSelected } : {}),
@@ -148,6 +151,38 @@ describe('intake configuration', () => {
     order.push('response');
     expect(response.status).toBe(200);
     expect(order).toEqual(['persisted', 'response']);
+  });
+
+  it('rolls back a selection when backlog persistence fails and accepts the same retry', async () => {
+    const sweep = new IntakeSweep('github', seed.integrations, {
+      intervals: {},
+      discover: async () => [],
+      execute: async () => {},
+    });
+    let fail = true;
+    const persist = vi.fn<NonNullable<IntakeRoutesDeps['persistSelection']>>(async (ops, { sourceIds }) => {
+      await sweep.request(sourceIds, ops);
+      if (fail) throw new Error('queue unavailable');
+    });
+    const notify = vi.fn();
+    const app = buildApp(orgUser, integrations, notify, fakeRouteAuth(), persist);
+    const put = () =>
+      app.request('/web/intake/config', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ github: { enabled: true, sourceIds: ['acme/app'] } }),
+      });
+    const before = await seed.intake.getConfig({ orgId: 'org1' });
+    expect((await put()).status).toBe(500);
+    expect(await sweep.pending()).toBe(false);
+    fail = false;
+    expect(await seed.intake.getConfig({ orgId: 'org1' })).toEqual(before);
+    expect(notify).not.toHaveBeenCalled();
+    expect((await put()).status).toBe(200);
+    expect((await put()).status).toBe(200);
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(await sweep.pending()).toBe(true);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
   it('reports only the sources a save newly selects, so their existing items can be brought in', async () => {

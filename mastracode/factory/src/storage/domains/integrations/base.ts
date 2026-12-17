@@ -230,21 +230,27 @@ export class IntegrationStorage extends FactoryStorageDomain {
     return row?.data;
   }
 
-  async transitionSweep<T, R>(integrationId: string, initial: T, change: (data: T) => R): Promise<R> {
+  async transitionSweep<T, R>(
+    integrationId: string,
+    initial: T,
+    change: (data: T) => R,
+    transaction?: FactoryStorageOps,
+  ): Promise<R> {
+    const db = transaction ?? this.ops;
     const key = { integration_id: integrationId };
     for (;;) {
-      const row = await this.ops.findOne<{ revision: string; data: T }>(SWEEPS.name, key);
+      const row = await db.findOne<{ revision: string; data: T }>(SWEEPS.name, key);
       const data = row ? row.data : structuredClone(initial);
       const result = change(data);
       const patch = { data, revision: crypto.randomUUID() };
       if (row) {
-        if (await this.ops.updateMany(SWEEPS.name, { ...key, revision: row.revision }, patch)) return result;
+        if (await db.updateMany(SWEEPS.name, { ...key, revision: row.revision }, patch)) return result;
       } else {
         try {
-          await this.ops.insertOne(SWEEPS.name, { ...key, ...patch });
+          await db.insertOne(SWEEPS.name, { ...key, ...patch });
           return result;
         } catch (error) {
-          if (!(error instanceof UniqueViolationError)) throw error;
+          if (transaction || !(error instanceof UniqueViolationError)) throw error;
         }
       }
     }

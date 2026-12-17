@@ -10,6 +10,7 @@ import { workBoard } from '../boards/work.js';
 import { EnvironmentBuildRunner } from '../environment/build-runner.js';
 import { scheduleIdFor } from '../environment/build-schedule.js';
 import { ENVIRONMENT_BUILD_WORKFLOW_ID } from '../environment/build-workflow.js';
+import { IntakeSweep } from '../integrations/intake-sweep-workflow.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
@@ -762,6 +763,66 @@ describe('ProjectRoutes', () => {
       projectRepository: expect.objectContaining({ repositoryId: repository.id, connectionId: connection.id }),
     });
     warn.mockRestore();
+  });
+
+  it('rolls back a repository link when backlog persistence fails and accepts the same retry', async () => {
+    const seed = await createFactoryStorageForTests();
+    await seed.intake.saveConfig({ orgId: 'org-1', config: { github: { enabled: true, sourceIds: ['acme/web'] } } });
+    const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Platform' } });
+    const github = seed.sourceControl.forIntegration('github');
+    const installation = await github.installations.upsert({
+      orgId: 'org-1',
+      connectedByUserId: 'user-1',
+      externalId: 'gh-1',
+      accountName: 'acme',
+    });
+    const repository = await github.repositories.upsert({
+      orgId: 'org-1',
+      input: { installationId: installation.id, externalId: 'repo-1', slug: 'acme/api', defaultBranch: 'main' },
+    });
+    const sweep = new IntakeSweep('github', seed.integrations, {
+      intervals: {},
+      discover: async () => [],
+      execute: async () => {},
+    });
+    let fail = true;
+    const persistLink = vi.fn<NonNullable<ConstructorParameters<typeof ProjectRoutes>[0]['persistLink']>>(
+      async (ops, { projectRepository }) => {
+        await sweep.request([projectRepository.id], ops);
+        if (fail) throw new Error('queue unavailable');
+      },
+    );
+    const app = new Hono();
+    app.use('*', async (context, next) => {
+      context.set('factoryAuthUser' as never, { workosId: 'user-1', organizationId: 'org-1' } as never);
+      await next();
+    });
+    mountApiRoutes(
+      app as never,
+      projectRoutes(seed, ['github'], undefined, undefined, { intake: seed.intake, persistLink }),
+    );
+    const connectResponse = await app.request(`/web/factory/projects/${project.id}/source-control-connections`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ integrationId: 'github', installationId: installation.id }),
+    });
+    const { connection } = (await connectResponse.json()) as { connection: { id: string } };
+
+    const link = () =>
+      app.request(`/web/factory/projects/${project.id}/source-control-connections/${connection.id}/repositories`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ repositoryId: repository.id, branch: 'main' }),
+      });
+
+    expect((await link()).status).toBe(500);
+    expect(await sweep.pending()).toBe(false);
+    fail = false;
+    expect(await github.projectRepositories.list({ orgId: 'org-1', connectionId: connection.id })).toEqual([]);
+    expect((await link()).status).toBe(201);
+    expect(persistLink).toHaveBeenCalledTimes(2);
+    expect(await sweep.pending()).toBe(true);
+    expect(await github.projectRepositories.list({ orgId: 'org-1', connectionId: connection.id })).toHaveLength(1);
   });
 
   it.each([

@@ -126,9 +126,11 @@ export interface ProjectRoutesDeps extends RouteDependencies {
     externalId: string;
     slug: string;
   }) => Promise<SourceControlRepository | null>;
-  /**
-   * Await durable backlog acceptance, not provider requests.
-   */
+  persistLink?: (
+    ops: FactoryStorageOps,
+    args: { orgId: string; integrationId: string; projectRepository: ProjectRepository },
+  ) => Promise<void>;
+  /** Best-effort notification after commit. */
   onProjectRepositoryLinked?: (args: { orgId: string; projectRepository: ProjectRepository }) => void;
   /** Shared lifecycle for retiring sessions before their owning records are deleted. */
   sessionRetirement?: SessionRetirementCoordinator;
@@ -612,12 +614,19 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
           if (!repository || repository.installationId !== found.connection.installationId)
             return context.json({ error: 'Source-control repository not found' }, 404);
           const { repositoryId: _repositoryId, repository: _repository, selectIntake, ...linkInput } = input;
-          const projectRepository = await found.handle.projectRepositories.link({
+          const link = {
             orgId: tenant.orgId,
             connectionId,
             repositoryId: repository.id,
             ...linkInput,
-          });
+          };
+          const { persistLink } = this.deps;
+          const integrationId = found.connection.integrationId;
+          const projectRepository = persistLink
+            ? await this.deps.sourceControl.linkWithBacklog(integrationId, link, (ops, projectRepository) =>
+                persistLink(ops, { orgId: tenant.orgId, integrationId, projectRepository }),
+              )
+            : await found.handle.projectRepositories.link(link);
           if (selectIntake && found.connection.integrationId === 'github' && this.deps.intake) {
             try {
               await this.deps.intake.addSources({

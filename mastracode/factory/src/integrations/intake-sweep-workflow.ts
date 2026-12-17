@@ -1,3 +1,4 @@
+import type { FactoryStorageOps } from '@mastra/core/storage';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import type { IntegrationStorage } from '../storage/domains/integrations/base.js';
@@ -37,11 +38,16 @@ export class IntakeSweep {
     return this.storage.transitionSweep(this.id, initial, fn);
   }
 
-  request(backlog?: string[]) {
-    return this.change(state => {
-      if (!backlog) state.requested = true;
-      else state.backlog = [...new Set([...state.backlog, ...backlog])];
-    });
+  request(backlog?: string[], transaction?: FactoryStorageOps) {
+    return this.storage.transitionSweep(
+      this.id,
+      initial,
+      state => {
+        if (!backlog) state.requested = true;
+        else state.backlog = [...new Set([...state.backlog, ...backlog])];
+      },
+      transaction,
+    );
   }
 
   async pending(includeDue = false) {

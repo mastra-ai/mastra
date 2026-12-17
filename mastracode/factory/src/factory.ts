@@ -2007,17 +2007,15 @@ export class MastraFactory {
         : {}),
       ...(githubIntegration || gitlabIntegration
         ? {
-            onProjectRepositoryLinked: async ({ orgId, projectRepository: link }) => {
-              for (const id of ['github', 'gitlab']) {
-                const runner = runners.get(id);
-                if (
-                  !runner ||
-                  !(await sourceControlStorage.forIntegration(id).projectRepositories.get({ orgId, id: link.id }))
-                )
-                  continue;
-                await runner.request([JSON.stringify([orgId, link.id, link.connectionId, link.repositoryId, false])]);
-                return;
-              }
+            persistLink: async (ops, { orgId, integrationId, projectRepository: link }) => {
+              if (integrationId !== 'github' && integrationId !== 'gitlab') return;
+              await runners
+                .get(integrationId)
+                ?.sweep.request([JSON.stringify([orgId, link.id, link.connectionId, link.repositoryId, false])], ops);
+            },
+            onProjectRepositoryLinked: () => {
+              runners.get('github')?.wake();
+              runners.get('gitlab')?.wake();
             },
           }
         : {}),
@@ -2692,16 +2690,19 @@ export class MastraFactory {
             intakeReady,
             ...(githubIntegration && sourceControlReady
               ? {
-                  onIntakeSourcesSelected: async ({ orgId, integrationId, sourceIds }) => {
+                  onIntakeSourcesSelected: ({ integrationId }) => {
+                    if (integrationId === 'github') runners.get('github')?.wake();
+                  },
+                  persistIntakeSelection: async (ops, { orgId, integrationId, sourceIds }) => {
                     const runner = runners.get('github');
                     if (integrationId !== 'github' || !runner) return;
-                    const sc = sourceControlStorage.forIntegration('github');
+                    const sc = sourceControlStorage.forIntegration('github', ops);
                     const keys: string[] = [];
                     for (const id of await linkedGithubProjectRepositoryIds(sc, orgId, sourceIds)) {
                       const link = await sc.projectRepositories.get({ orgId, id });
                       if (link) keys.push(JSON.stringify([orgId, id, link.connectionId, link.repositoryId, true]));
                     }
-                    if (keys.length) await runner.request(keys);
+                    if (keys.length) await runner.sweep.request(keys, ops);
                   },
                 }
               : {}),
