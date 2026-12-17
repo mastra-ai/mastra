@@ -801,6 +801,78 @@ describe('per-thread dispatchAgent', () => {
       await ctx.close();
     }
   }, 20_000);
+
+  // A binary file behind an authenticated fetch: the path that asks the agent for its workspace.
+  const withAttachment = (message: Message, id: string): Message => ({
+    ...message,
+    attachments: [
+      { type: 'file', name: `${id}.zip`, mimeType: 'application/zip', fetchData: async () => Buffer.from(id) },
+    ],
+  });
+
+  it('uses one selected agent for history, attachments, and execution on a first mention', async () => {
+    const ctx = await setup({ dispatchAgent: 'evented-thread' });
+    const inbound = withAttachment(ctx.messageOn('C2:thread'), 'inbound');
+    ctx.adapter.fetchMessages = async () => ({
+      messages: [
+        withAttachment(
+          {
+            ...inbound,
+            id: 'prior-1',
+            text: 'Earlier question',
+            metadata: { dateSent: new Date(Date.now() - 60_000), edited: false },
+          },
+          'prior',
+        ),
+      ],
+    });
+    const workspace = {
+      evented: vi.spyOn(ctx.evented, 'getWorkspace'),
+      durable: vi.spyOn(ctx.durable, 'getWorkspace'),
+    };
+    const memory = { evented: vi.spyOn(ctx.evented, 'getMemory'), durable: vi.spyOn(ctx.durable, 'getMemory') };
+    try {
+      await ctx.sdk.processMessage(ctx.adapter, 'C2:thread', inbound);
+      await vi.waitFor(() => expect(answers(ctx.adapter)).toBe(1), { timeout: 5000 });
+
+      expect(ctx.hookCalls).toHaveLength(1);
+      expect(ctx.sendMessage.evented).toHaveBeenCalledTimes(1);
+      expect(ctx.sendMessage.durable).not.toHaveBeenCalled();
+      // History rows and both attachments resolved through the selected agent only.
+      expect(memory.evented).toHaveBeenCalled();
+      expect(workspace.evented).toHaveBeenCalled();
+      expect(memory.durable).not.toHaveBeenCalled();
+      expect(workspace.durable).not.toHaveBeenCalled();
+      expect(JSON.stringify(ctx.llm.getRequests().map(request => request.body))).toContain('Earlier question');
+    } finally {
+      await ctx.close();
+    }
+  }, 20_000);
+
+  it('stops a first mention with attachments before history is saved when the hook rejects', async () => {
+    const error = new Error('engine pin lookup failed');
+    const ctx = await setup({ dispatchAgent: async () => Promise.reject(error) });
+    const inbound = withAttachment(ctx.messageOn('C1:thread'), 'inbound');
+    ctx.adapter.fetchMessages = async () => ({
+      messages: [withAttachment({ ...inbound, id: 'prior-1', text: 'Earlier question' }, 'prior')],
+    });
+    const persist = vi.spyOn(ctx.channels as any, 'persistThreadHistorySignals');
+    const log = vi.spyOn(ctx.channels as any, 'log');
+    try {
+      await ctx.sdk.processMessage(ctx.adapter, 'C1:thread', inbound);
+      await vi.waitFor(
+        () =>
+          expect(log).toHaveBeenCalledWith('error', 'dispatchAgent hook failed', expect.objectContaining({ error })),
+        { timeout: 5000 },
+      );
+      expect(persist).not.toHaveBeenCalled();
+      expect(ctx.sendMessage.durable).not.toHaveBeenCalled();
+      expect(ctx.sendMessage.evented).not.toHaveBeenCalled();
+      expect(ctx.llm.getRequests()).toHaveLength(0);
+    } finally {
+      await ctx.close();
+    }
+  }, 20_000);
 });
 
 describe('reaction guidance reaches the model only with the reaction tool', () => {

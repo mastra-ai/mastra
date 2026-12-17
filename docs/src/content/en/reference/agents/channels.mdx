@@ -887,7 +887,9 @@ By default every channel thread runs on the agent that owns the channels. Pass `
 
 The hook runs after the channel thread is mapped to a Mastra thread. Mastra calls the returned agent for inbound messages and for tool approval and decline clicks. An approval resumes on the same agent that started the run. The same agent also provides the workspace used to save attachments and the memory used to store thread history. Return `undefined` to use the default agent.
 
-The hook doesn't change webhook routes, thread ids, or the stored thread owner. The agents you return should share the same channel processors as the default agent. If the hook throws, Mastra logs the error and rethrows it instead of falling back to the default agent. The hook can run more than once for a single event, so keep it fast and free of side effects.
+The hook doesn't change webhook routes, thread ids, or the stored thread owner. The agents you return should share the same channel processors as the default agent. If the hook throws, Mastra logs the error and rethrows it instead of falling back to the default agent.
+
+The hook must return an equivalent agent for a thread every time, one with the same execution engine and configuration. It doesn't have to be the same instance. Base the choice on stored thread state, such as an engine pin saved with the thread, not on the current event. Mastra calls the hook once for each inbound message and again each time someone approves or declines a tool call. That approval can arrive on another worker with a different request context. If the hook returns an agent on a different engine for the approval, the paused run doesn't resume on the agent that started it. Use `requestContext` to read stored state, not to pick the agent.
 
 ```typescript title="src/mastra/agents/support-agent.ts"
 import { Agent } from '@mastra/core/agent'

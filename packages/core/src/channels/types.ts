@@ -872,8 +872,14 @@ export interface ChannelConfig {
    * Return `undefined` to use the channel's default target. Channel ownership
    * (webhook routes, stored-thread ownership) is unchanged. The returned agent
    * should share this channel's processors, e.g. wrap the agent that owns it.
-   * Errors propagate as dispatch errors. May run more than once per event.
-   * Not set: behavior is unchanged.
+   * Errors propagate as dispatch errors.
+   *
+   * Return an equivalent agent (same execution engine and configuration) for
+   * a thread every time, based on stored thread state rather than the event.
+   * It needn't be the same instance. The hook runs once per inbound message and
+   * again on each approval click (possibly on another worker, with that
+   * click's request context); a different answer there resumes the paused run
+   * on the wrong agent. Not set: behavior is unchanged.
    *
    * @example
    * ```ts

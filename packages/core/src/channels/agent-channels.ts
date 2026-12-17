@@ -485,6 +485,8 @@ export class AgentChannels {
     /** The mapped Mastra thread for the chat thread this message arrived on. */
     thread: StorageThreadType;
     memory: { thread: string; resource: string };
+    /** The agent selected for this event. */
+    agent: ChannelAgent;
     /** Set when the adapter can't render approval buttons, to avoid runs parking forever. */
     autoResumeSuspendedTools: true | undefined;
   }): Promise<void> {
@@ -495,10 +497,10 @@ export class AgentChannels {
       providerOptions,
       requestContext,
       memory,
+      agent,
       autoResumeSuspendedTools,
     } = args;
 
-    const agent = await this.getThreadDispatchAgent(memory, requestContext);
     const result = agent.sendMessage(
       {
         contents: signalContents,
@@ -1860,6 +1862,10 @@ export class AgentChannels {
     // In multi-user threads (e.g. Slack channels), the thread is owned by whoever
     // started it. Other participants' messages are still part of that thread's history.
     const threadResourceId = mastraThread.resourceId;
+    const threadMemory = { thread: mastraThread.id, resource: threadResourceId };
+    // Resolved once so history, attachments, and execution all use the same
+    // agent, and a failing hook stops the event before anything is persisted.
+    const agent = await this.getThreadDispatchAgent(threadMemory, requestContext);
 
     if (!message.author.isMe) {
       await this.rememberThreadFacts(mastraThread, chatThread, message, mastra).catch(error =>
@@ -1900,12 +1906,13 @@ export class AgentChannels {
                 chatThread,
                 platform,
                 mastraThread,
-                memory: { thread: mastraThread.id, resource: threadResourceId },
+                agent,
                 requestContext,
               }),
+            agent,
             requestContext,
             thread: mastraThread,
-            memory: { thread: mastraThread.id, resource: threadResourceId },
+            memory: threadMemory,
             logContext,
           });
           if (!persisted) legacyHistoryBlock = formatLegacyHistoryBlock(history, chatThread, platform);
@@ -1936,10 +1943,7 @@ export class AgentChannels {
     });
     const parts: Exclude<AgentSignalContents, string> = [
       { type: 'text', text },
-      ...(await this.attachmentsToParts(attachments, requestContext, {
-        thread: mastraThread.id,
-        resource: threadResourceId,
-      })),
+      ...(await this.attachmentsToParts(attachments, requestContext, agent)),
     ];
 
     // Promote URLs in message text to file parts based on `inlineLinks` config.
@@ -2022,10 +2026,8 @@ export class AgentChannels {
       providerOptions,
       requestContext,
       thread: mastraThread,
-      memory: {
-        thread: mastraThread.id,
-        resource: threadResourceId,
-      },
+      memory: threadMemory,
+      agent,
       autoResumeSuspendedTools: canRenderApprovalButtons ? undefined : true,
     });
   }
@@ -2051,7 +2053,7 @@ export class AgentChannels {
   private async attachmentsToParts(
     attachments: Attachment[],
     requestContext: RequestContext,
-    memory: { thread: string; resource: string },
+    agent: ChannelAgent,
   ): Promise<Exclude<AgentSignalContents, string>> {
     const parts: Exclude<AgentSignalContents, string> = [];
     let filesystem: Promise<WorkspaceFilesystem | undefined> | undefined;
@@ -2131,7 +2133,7 @@ export class AgentChannels {
         // fallback: some adapters with fetchData (Discord) have public URLs.
         let savedPath: string | undefined;
         if (att.fetchData && !(att.size !== undefined && att.size > MAX_ATTACHMENT_DOWNLOAD_BYTES)) {
-          filesystem ??= this.resolveAttachmentFilesystem(requestContext, memory);
+          filesystem ??= this.resolveAttachmentFilesystem(requestContext, agent);
           const fs = await filesystem;
           if (fs) savedPath = await this.saveAttachmentToWorkspace(fs, att, att.fetchData, filename, mimeType);
         }
@@ -2154,11 +2156,8 @@ export class AgentChannels {
    */
   private async resolveAttachmentFilesystem(
     requestContext: RequestContext,
-    memory: { thread: string; resource: string },
+    agent: ChannelAgent,
   ): Promise<WorkspaceFilesystem | undefined> {
-    // Resolved outside the try: a failing dispatchAgent hook must surface, not
-    // silently drop attachments to inline.
-    const agent = await this.getThreadDispatchAgent(memory, requestContext);
     try {
       const workspace = await agent?.getWorkspace?.({ requestContext });
       if (!workspace) return undefined;
@@ -2234,10 +2233,10 @@ export class AgentChannels {
     chatThread: Thread;
     platform: string;
     mastraThread: Pick<StorageThreadType, 'id'>;
-    memory: { thread: string; resource: string };
+    agent: ChannelAgent;
     requestContext: RequestContext;
   }): Promise<AgentSignalInput[]> {
-    const { history, chatThread, platform, mastraThread, memory, requestContext } = args;
+    const { history, chatThread, platform, mastraThread, agent, requestContext } = args;
     const ordered: Array<{ message: Message; gapAfter: boolean }> = [];
     if (history.root) ordered.push({ message: history.root, gapAfter: history.omitted > 0 });
     for (const message of history.recent) ordered.push({ message, gapAfter: false });
@@ -2266,7 +2265,7 @@ export class AgentChannels {
       const text = messageText(message);
       const parts: Exclude<AgentSignalContents, string> = [
         ...(text ? [{ type: 'text' as const, text }] : []),
-        ...(await this.attachmentsToParts(message.attachments ?? [], requestContext, memory)),
+        ...(await this.attachmentsToParts(message.attachments ?? [], requestContext, agent)),
       ];
       if (parts.length > 0) {
         const { attributes, providerOptions } = await this.buildEventContext({
@@ -2329,14 +2328,15 @@ export class AgentChannels {
   protected async persistThreadHistorySignals(args: {
     /** Builds the rows (downloads attachments); call only after deciding persistence is possible. */
     buildSignals: () => Promise<AgentSignalInput[]>;
+    /** The agent selected for this event. */
+    agent: ChannelAgent;
     requestContext: RequestContext;
     thread: StorageThreadType;
     memory: { thread: string; resource: string };
     /** Platform and message identifiers for log lines. */
     logContext: ThreadHistoryLogContext;
   }): Promise<boolean> {
-    const agent = await this.getThreadDispatchAgent(args.memory, args.requestContext);
-    const memory = await agent.getMemory({ requestContext: args.requestContext });
+    const memory = await args.agent.getMemory({ requestContext: args.requestContext });
     if (!memory) return false;
     return this.saveThreadHistorySignals({ ...args, memory, target: args.memory });
   }
