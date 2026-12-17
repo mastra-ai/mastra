@@ -70,6 +70,30 @@
     "zai-org/GLM-5.3"
   ],
   "reasoning": {
+    "coder3101/gemma-4-31B-it-heretic-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "google/gemma-4-31B-turbo-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "google/gemma-4-26B-A4B-it-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "orcarouter/Qwen3.8-27B-Uncensored-TEE": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
+      }
+    ],
     "dealignai/GLM-5.3-Flash-UNCENSORED-TEE": [
       {
         "type": "effort",
@@ -77,24 +101,6 @@
       }
     ],
     "dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4-Pro-0813": [
       {
         "type": "toggle"
       },
@@ -112,7 +118,25 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "zai-org/GLM-5.2-Fast": [
+    "deepseek-ai/DeepSeek-V4-Pro-0813": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "moonshotai/Kimi-K3-TEE": [
       {
         "type": "toggle"
       }
@@ -127,7 +151,7 @@
         "type": "toggle"
       }
     ],
-    "Qwen/Qwen3.6-27B-TEE": [
+    "zai-org/GLM-5.2-Fast": [
       {
         "type": "toggle"
       }
@@ -146,17 +170,7 @@
         "type": "toggle"
       }
     ],
-    "google/gemma-4-31B-turbo-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "google/gemma-4-26B-A4B-it-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "moonshotai/Kimi-K3-TEE": [
+    "Qwen/Qwen3.6-27B-TEE": [
       {
         "type": "toggle"
       }
@@ -165,20 +179,6 @@
       {
         "type": "effort",
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "orcarouter/Qwen3.8-27B-Uncensored-TEE": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      }
-    ],
-    "coder3101/gemma-4-31B-it-heretic-TEE": [
-      {
-        "type": "toggle"
       }
     ]
   }
