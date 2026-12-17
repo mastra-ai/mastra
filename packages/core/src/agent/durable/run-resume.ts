@@ -465,6 +465,10 @@ export async function resumeDurableRun<OUTPUT>(
       scheduleAutoCleanup();
     },
     onAbort: async data => {
+      // The run ended, so this resume is no longer in flight even while its execution unwinds
+      // (an abort from another process lands before the execution here settles). A later resume
+      // of the same call then learns the run was aborted instead of that it is still running.
+      releaseResumeMarker();
       try {
         await resolvedOptions.onAbort?.(data);
       } finally {
