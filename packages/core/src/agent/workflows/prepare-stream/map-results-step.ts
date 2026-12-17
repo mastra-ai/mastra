@@ -153,12 +153,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
       await fireRunHooks(
         runHooks,
         'onError',
-        {
-          ...runHookEvent('error'),
-          error: runHookError(error),
-          ...(Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
-          totalUsage,
-        },
+        { ...runHookEvent('error'), error: runHookError(error), totalUsage },
         capabilities.logger,
       );
     };

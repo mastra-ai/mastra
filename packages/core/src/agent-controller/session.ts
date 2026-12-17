@@ -555,8 +555,10 @@ export interface ThreadDataStore {
   getModeIds(): string[];
 }
 
-/** Options every controller execution carries. */
-export type SharedRunOptions = Record<string, unknown>;
+/** Options every controller execution carries, including its usage recorder. */
+export type SharedRunOptions = Record<string, unknown> & {
+  onStepFinish?: (step: { usage?: unknown }) => Promise<void>;
+};
 
 /**
  * The AgentController-owned machinery a Session leverages to drive an agent run. In the
@@ -7524,6 +7526,16 @@ export class Session<TState = unknown> {
     }
   }
 
+  /**
+   * Usage recorder for a resumed run. When the run's original stream continues
+   * across suspensions in this process, that stream's recorder already counts
+   * the resumed steps; otherwise the resume records them itself.
+   */
+  #resumeUsageRecorder(agent: Agent, runId: string, requestContext: RequestContext) {
+    if (agentThreadStreamRuntime.hasRunContinuation(runId, agent.getPubSub())) return undefined;
+    return this.machinery.buildSharedRunOptions(requestContext).onStepFinish;
+  }
+
   async #approveToolCall(
     {
       toolCallId,
@@ -7583,6 +7595,7 @@ export class Session<TState = unknown> {
       // default maxSteps (~5) and ends mid-task as "complete".
       streamOptions: {
         ...this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId: runModeId }),
+        onStepFinish: this.#resumeUsageRecorder(agent, runId, requestContext),
         // Without it the continuation sees every agent tool, not the mode's subset.
         ...(activeTools !== undefined && { activeTools }),
       },
@@ -7675,6 +7688,7 @@ export class Session<TState = unknown> {
       // default maxSteps (~5) and ends mid-task as "complete".
       streamOptions: {
         ...this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId: runModeId }),
+        onStepFinish: this.#resumeUsageRecorder(agent, runId, requestContext),
         // Without it the continuation sees every agent tool, not the mode's subset.
         ...(activeTools !== undefined && { activeTools }),
       },
@@ -7990,6 +8004,7 @@ export class Session<TState = unknown> {
       this.suspensions.delete(address);
       this.displayState.deletePendingSuspension(address);
       const sharedOptions = this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId });
+      sharedOptions.onStepFinish = this.#resumeUsageRecorder(agent, suspension.runId, requestContext);
       const activeTools = this.machinery.resolveModeActiveTools(modeId, requestContext);
       await agent.sendStreamResume({
         threadId,
