@@ -65,7 +65,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
     name: 'valkeyOptions',
     type: 'ValkeyClientOptions',
     description:
-      "GLIDE connection options, including native client configuration. Unless you set `requestTimeout`, `publish` waits for Valkey's reply for `publishRetryBudgetMs` or 120000 ms, whichever is longer, instead of GLIDE's default 250 ms. A publish that times out is not sent again, because Valkey may still run it. Every other command uses the client's `requestTimeout`.",
+      "GLIDE connection options, including native client configuration. Unless you set `requestTimeout`, `publish` waits for Valkey's reply until `publishRetryBudgetMs` runs out, or for 120000 ms when that budget is `0`, instead of GLIDE's default 250 ms. A publish that times out is not sent again, because Valkey may still run it. Every other command uses the client's `requestTimeout`.",
     isOptional: true,
   },
   {
@@ -150,7 +150,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
     name: 'publishRetryBudgetMs',
     type: 'number',
     description:
-      'How long, in milliseconds, `publish` keeps retrying a write that failed with a dropped connection or with Valkey answering `LOADING` after a restart. When the budget runs out, `publish` rejects with `PublishRetryBudgetExhaustedError` (exported from `@mastra/valkey-streams`) or the last error it retried. If the connection drops after Valkey wrote the event but before the reply arrived, the retry appends it again, so subscribers can receive the same event id twice. A write that Valkey is slow to answer is not sent again. `0` makes one attempt and never retries. The largest value is `2147483647`.',
+      'How long, in milliseconds, `publish` keeps retrying a write that failed with a dropped connection or with Valkey answering `LOADING` after a restart. When the budget runs out, `publish` rejects with `PublishRetryBudgetExhaustedError` (exported from `@mastra/valkey-streams`) or the last error it retried. A write still waiting for its reply at that point can land afterwards. If the connection drops after Valkey wrote the event but before the reply arrived, the retry appends it again, so subscribers can receive the same event id twice. A write that Valkey is slow to answer is not sent again. `0` makes one attempt and never retries. The largest value is `2147483647`.',
     isOptional: true,
     defaultValue: '120000',
   },

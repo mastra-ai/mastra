@@ -268,10 +268,12 @@ export interface ValkeyStreamsPubSubConfig {
   blockMs?: number;
   /**
    * Options for the GLIDE clients this pubsub creates. Unless `requestTimeout`
-   * is set here, a publish waits up to `publishRetryBudgetMs`, and at least
-   * 120000 ms, for Valkey's reply instead of GLIDE's default 250 ms: a write
-   * that times out is not sent again, since a busy server may still run it.
-   * Every other command uses the client's `requestTimeout`.
+   * is set here, a publish waits for Valkey's reply until
+   * `publishRetryBudgetMs` runs out (120000 ms when that budget is 0) instead
+   * of GLIDE's default 250 ms: a write that times out is not sent again, since
+   * a busy server may still run it. A write still waiting when the budget
+   * rejects the publish can land afterwards. Every other command uses the
+   * client's `requestTimeout`.
    */
   valkeyOptions?: ValkeyClientOptions;
   /**
