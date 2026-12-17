@@ -225,11 +225,7 @@ export async function fetchFollowingAllowedRedirects(
     cancelResponseBody(response);
 
     const nextUrl = new URL(location, currentUrl);
-    assertHostAllowed(
-      nextUrl,
-      allowedHosts,
-      `A redirect from "${currentUrl.host}" pointed at it; the hop was not followed.`,
-    );
+    assertHostAllowed(nextUrl, allowedHosts, `A redirect from "${currentUrl.host}" pointed at it; the hop was not followed.`);
 
     const methodUpper = method.toUpperCase();
     const dropsBody =

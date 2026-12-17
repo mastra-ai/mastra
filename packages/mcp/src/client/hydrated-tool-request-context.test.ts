@@ -644,9 +644,7 @@ describe('hydrated MCP tool against a stdio server (issue #29531)', () => {
     const serverLogs = recordServerLogs();
     const client = new MCPClient({
       id: `stdio-caller-${++clientId}`,
-      servers: {
-        logging: { command: process.execPath, args: [tsxCli, fixturePath], env: fixtureEnv, logger: serverLogs.logger },
-      },
+      servers: { logging: { command: process.execPath, args: [tsxCli, fixturePath], env: fixtureEnv, logger: serverLogs.logger } },
     });
     clients.push(client);
     const tools = await client.toolsFromDefinitions({ definitions: catalog });

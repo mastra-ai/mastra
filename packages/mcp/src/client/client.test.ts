@@ -1219,7 +1219,11 @@ describe('MastraMCPClient - tool-execution errors vs reconnection', () => {
 describe('MastraMCPClient - HTTP 4xx refusal of one tool call', () => {
   // A real MCP server behind a gateway that refuses only `refused_call` with an HTTP status,
   // while a `slow_write` on the same shared connection is still in flight.
-  async function setup(status: number) {
+  async function setup(
+    status: number,
+    { stallProbe = false, probeStatus }: { stallProbe?: boolean; probeStatus?: number } = {},
+  ) {
+    let listCalls = 0;
     let releaseWrite!: () => void;
     const writeReleased = new Promise<void>(resolve => (releaseWrite = resolve));
     let writeStarted!: () => void;
@@ -1256,6 +1260,19 @@ describe('MastraMCPClient - HTTP 4xx refusal of one tool call', () => {
         res.end('refused by gateway');
         return;
       }
+      if (message?.method === 'tools/list') {
+        listCalls += 1;
+        // Hold the health probe that follows a refusal open until the client gives up.
+        if (stallProbe && refusals > 0) {
+          await new Promise<void>(resolve => res.on('close', () => resolve()));
+          return;
+        }
+        if (probeStatus && refusals > 0) {
+          res.writeHead(probeStatus, { 'content-type': 'text/plain' });
+          res.end('probe rejected by gateway');
+          return;
+        }
+      }
       const headers: Record<string, string> = {};
       for (const [key, value] of Object.entries(req.headers)) {
         if (typeof value === 'string' && !['host', 'connection', 'content-length'].includes(key)) {
@@ -1283,6 +1300,7 @@ describe('MastraMCPClient - HTTP 4xx refusal of one tool call', () => {
       releaseWrite,
       writeRunning,
       refusals: () => refusals,
+      listCalls: () => listCalls,
       writes: () => writes,
       close: async () => {
         await new Promise(resolve => gateway.close(resolve));
@@ -1315,6 +1333,72 @@ describe('MastraMCPClient - HTTP 4xx refusal of one tool call', () => {
       }
     },
   );
+
+  it('keeps a sibling call alive when the health probe is rate limited', async () => {
+    const env = await setup(403, { probeStatus: 429 });
+    const client = new InternalMastraMCPClient({ name: 'refusal-429', server: { url: env.gatewayUrl } });
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      const reconnect = vi.spyOn(client as any, 'reconnectAfterTransportFailure');
+
+      const write = tools['slow_write'].execute?.({});
+      await env.writeRunning;
+      await expect(tools['refused_call'].execute?.({})).rejects.toThrow();
+      env.releaseWrite();
+
+      await expect(write).resolves.toMatchObject({ content: [{ type: 'text', text: 'written' }] });
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(env.refusals()).toBe(1);
+      expect(env.writes()).toBe(1);
+    } finally {
+      env.releaseWrite();
+      await client.disconnect().catch(() => {});
+      await env.close();
+    }
+  });
+
+  it('probes the connection with a real tools/list round trip that skips the SDK cache', async () => {
+    const env = await setup(403);
+    const client = new InternalMastraMCPClient({ name: 'refusal-probe', server: { url: env.gatewayUrl } });
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      const sdkClient = (client as any).client as Client;
+      const listTools = vi.spyOn(sdkClient, 'listTools');
+      const listedBefore = env.listCalls();
+
+      await expect(tools['refused_call'].execute?.({})).rejects.toThrow();
+
+      expect(env.listCalls()).toBe(listedBefore + 1);
+      expect(listTools).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cacheMode: 'bypass' }));
+    } finally {
+      await client.disconnect().catch(() => {});
+      await env.close();
+    }
+  });
+
+  it('does not reconnect or retry when the call is cancelled during the health probe', async () => {
+    const env = await setup(403, { stallProbe: true });
+    const client = new InternalMastraMCPClient({ name: 'refusal-cancel', server: { url: env.gatewayUrl } });
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      const reconnect = vi.spyOn(client as any, 'reconnectAfterTransportFailure');
+
+      const controller = new AbortController();
+      const call = tools['refused_call'].execute?.({}, { abortSignal: controller.signal } as any);
+      await vi.waitFor(() => expect(env.refusals()).toBe(1));
+      controller.abort();
+
+      await expect(call).rejects.toThrow();
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(env.refusals()).toBe(1);
+    } finally {
+      await client.disconnect().catch(() => {});
+      await env.close();
+    }
+  });
 });
 
 describe('MastraMCPClient - no outputSchema', () => {

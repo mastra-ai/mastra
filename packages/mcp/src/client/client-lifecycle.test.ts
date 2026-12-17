@@ -29,11 +29,7 @@ function makeServer(journal: { writes: number; rounds: string[] }) {
     description: 'Books a delivery after collecting an address and a confirmation',
     inputSchema: z.object({ opKey: z.string() }),
     outputSchema: z.object({ status: z.string(), address: z.string().optional(), writes: z.number() }),
-    suspendSchema: z.object({
-      phase: z.enum(['address', 'confirm']),
-      message: z.string(),
-      address: z.string().optional(),
-    }),
+    suspendSchema: z.object({ phase: z.enum(['address', 'confirm']), message: z.string(), address: z.string().optional() }),
     resumeSchema: z.object({ address: z.string().optional(), ok: z.boolean().optional() }),
     execute: async ({ opKey }, context) => {
       const phase = context.suspendPayload?.phase ?? 'start';
@@ -116,13 +112,9 @@ async function legacyServer({ pushStream = false }: { pushStream?: boolean } = {
       case 'tools/call':
         return reply({ content: [{ type: 'text', text: `legacy: ${body.params.arguments?.text ?? ''}` }] });
       default:
-        return res.writeHead(200, { 'content-type': 'application/json' }).end(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: body.id ?? null,
-            error: { code: -32601, message: 'Method not found' },
-          }),
-        );
+        return res
+          .writeHead(200, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32601, message: 'Method not found' } }));
     }
   });
   const url = await new Promise<URL>(resolve =>
@@ -209,8 +201,7 @@ describe('InternalMastraMCPClient - input rounds', () => {
 
   it('advertises elicitation on the wire only when a handler is configured', async () => {
     expect(
-      () =>
-        new InternalMastraMCPClient({ name: 'bad', server: { url: served.url, capabilities: { elicitation: {} } } }),
+      () => new InternalMastraMCPClient({ name: 'bad', server: { url: served.url, capabilities: { elicitation: {} } } }),
     ).toThrow(/inputRequests/);
 
     const advertised = async (inputRequests?: MCPInputRequestHandler) => {
@@ -249,11 +240,7 @@ describe('InternalMastraMCPClient - input rounds', () => {
     await tools.bookDelivery!.execute!({ opKey: 'op-4' });
 
     expect(messages.map(m => m.level)).toEqual(['warning', 'warning', 'warning']);
-    expect(messages.map(m => (m.details as any)?.data?.message)).toEqual([
-      'warn start',
-      'warn address',
-      'warn confirm',
-    ]);
+    expect(messages.map(m => (m.details as any)?.data?.message)).toEqual(['warn start', 'warn address', 'warn confirm']);
   });
 
   it('receives nothing from the server log channel when server logs are disabled', async () => {
@@ -498,9 +485,7 @@ describe('InternalMastraMCPClient - revision negotiation with servers that have 
     expect(client.negotiatedProtocolVersion).toBe('2025-11-25');
     expect(legacy.methods.slice(0, 2)).toEqual(['server/discover', 'initialize']);
     const tools = await client.tools();
-    expect(await tools.legacyEcho!.execute!({ text: 'hi' })).toMatchObject({
-      content: [{ type: 'text', text: 'legacy: hi' }],
-    });
+    expect(await tools.legacyEcho!.execute!({ text: 'hi' })).toMatchObject({ content: [{ type: 'text', text: 'legacy: hi' }] });
   });
 
   it('keeps the announced serverInfo only while connected', async () => {
@@ -592,10 +577,7 @@ describe('InternalMastraMCPClient - revision negotiation with servers that have 
   });
 
   it("skips the probe when pinned to 'legacy'", async () => {
-    client = new InternalMastraMCPClient({
-      name: 'pinned-legacy',
-      server: { url: legacy.url, protocolVersion: 'legacy' },
-    });
+    client = new InternalMastraMCPClient({ name: 'pinned-legacy', server: { url: legacy.url, protocolVersion: 'legacy' } });
     await client.connect();
 
     expect(client.negotiatedProtocolVersion).toBe('2025-11-25');
@@ -604,10 +586,7 @@ describe('InternalMastraMCPClient - revision negotiation with servers that have 
   });
 
   it("fails loudly when pinned to '2026-07-28', without downgrading or falling back to SSE", async () => {
-    client = new InternalMastraMCPClient({
-      name: 'pinned',
-      server: { url: legacy.url, protocolVersion: '2026-07-28' },
-    });
+    client = new InternalMastraMCPClient({ name: 'pinned', server: { url: legacy.url, protocolVersion: '2026-07-28' } });
     await expect(client.connect()).rejects.toThrow();
     expect(legacy.methods).toEqual(['server/discover']);
     expect(legacy.httpMethods).toEqual(['POST']);

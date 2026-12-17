@@ -243,7 +243,10 @@ function removeInstalledHooks(report: (event: string, error: unknown) => void): 
  */
 export function registerProcessHook(
   callback: ExitCallback,
-  { wait, onReleaseError }: { wait: number; onReleaseError?: (event: string, error: unknown) => void },
+  {
+    wait,
+    onReleaseError,
+  }: { wait: number; onReleaseError?: (event: string, error: unknown) => void },
 ): () => void {
   if (typeof callback !== 'function') {
     throw new TypeError('callback must be a function');

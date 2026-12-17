@@ -33,7 +33,11 @@ describe('MCPClient teardown of stalled connects', () => {
   let pidFile: string;
   let client: MCPClient | undefined;
 
-  const pids = async () => (await fs.readFile(pidFile, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(Number);
+  const pids = async () =>
+    (await fs.readFile(pidFile, 'utf8').catch(() => ''))
+      .split('\n')
+      .filter(Boolean)
+      .map(Number);
 
   beforeEach(async () => {
     dir = await fs.mkdtemp(join(tmpdir(), 'mcp-stalled-'));

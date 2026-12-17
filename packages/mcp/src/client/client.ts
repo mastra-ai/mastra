@@ -1386,16 +1386,23 @@ export class InternalMastraMCPClient extends MastraBase {
 
   /**
    * After an HTTP 4xx, check whether the connection itself still works. An expired session
-   * rejects every request, so a read-only request that succeeds on the same transport means
-   * the server refused only the failed request. `tools/list` is used because `ping` does not
-   * exist in every protocol revision, and a server serving a tool call also lists tools.
+   * rejects every request, so only a probe that fails the same way justifies reconnecting.
+   * A probe that succeeds, is rate limited, times out or is cancelled leaves the shared
+   * transport alone. `tools/list` is used because `ping` does not exist in every protocol
+   * revision; `bypass` forces a real round trip and leaves the SDK's tool cache untouched.
    */
-  private async isRefusedRequestOnHealthyConnection(failedTransport: Transport | undefined): Promise<boolean> {
+  private async isRefusedRequestOnHealthyConnection(
+    failedTransport: Transport | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
     if (!failedTransport || this.transport !== failedTransport || this.reconnectPromise) return false;
     try {
-      await this.client.listTools({ _meta: this.requestMeta() }, { timeout: this.timeout });
-    } catch {
-      return false;
+      await this.client.listTools(
+        { _meta: this.requestMeta() },
+        { timeout: this.timeout, signal, cacheMode: 'bypass' },
+      );
+    } catch (probeError) {
+      if (!signal?.aborted && isReconnectableMCPError(probeError)) return false;
     }
     return this.transport === failedTransport;
   }
@@ -2201,7 +2208,7 @@ export class InternalMastraMCPClient extends MastraBase {
                 !isToolExecutionError &&
                 isReconnectableMCPError(e) &&
                 isHttpRequestRefusal(e) &&
-                (await this.isRefusedRequestOnHealthyConnection(failedTransport))
+                (await this.isRefusedRequestOnHealthyConnection(failedTransport, context?.abortSignal))
               ) {
                 // Only this request was refused. Reconnecting would close a transport other
                 // calls are still using, and sending the request again would be refused too.

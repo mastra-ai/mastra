@@ -61,9 +61,7 @@ describe('MCPClient tool discovery retries', () => {
   });
 
   it.each(['', '  ', '\0'])('rejects invalid typegen output paths', outFile => {
-    expect(() => new MCPClient({ id: `typegen-invalid-${++clientId}`, servers: {}, typegen: { outFile } })).toThrow(
-      'nonempty file path',
-    );
+    expect(() => new MCPClient({ id: `typegen-invalid-${++clientId}`, servers: {}, typegen: { outFile } })).toThrow('nonempty file path');
   });
 
   function createClient() {

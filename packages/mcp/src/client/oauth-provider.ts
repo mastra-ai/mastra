@@ -207,10 +207,7 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
     }
     if (options.clientMetadataUrl) {
       validateClientMetadataUrl(options.clientMetadataUrl);
-      if (
-        options.clientMetadata.client_id !== undefined &&
-        options.clientMetadata.client_id !== options.clientMetadataUrl
-      ) {
+      if (options.clientMetadata.client_id !== undefined && options.clientMetadata.client_id !== options.clientMetadataUrl) {
         throw new Error('clientMetadataUrl must match clientMetadata.client_id');
       }
       if (!options.clientMetadata.client_name || options.clientMetadata.redirect_uris.length === 0) {

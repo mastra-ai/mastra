@@ -173,9 +173,7 @@ describe('isReconnectableMCPError', () => {
     ).toBe(false);
 
     // A JSON-RPC error came from the server's handler, so it never reconnects, whatever it quotes.
-    expect(isReconnectableMCPError(new ProtocolError(-32603, 'Error POSTing to endpoint (HTTP 404): gone'))).toBe(
-      false,
-    );
+    expect(isReconnectableMCPError(new ProtocolError(-32603, 'Error POSTing to endpoint (HTTP 404): gone'))).toBe(false);
   });
 
   it('keeps a numeric JSON-RPC code when a string code and HTTP status sit in error data', () => {
@@ -236,11 +234,7 @@ describe('isUnsentRequestError', () => {
     ['response cut off', new Error('TypeError: terminated'), false],
     ['transport closed', new Error('Connection closed'), false],
     ['not reconnectable', new Error('Validation failed'), false],
-    [
-      'JSON-RPC error quoting a refused connection',
-      new ProtocolError(-32603, 'connect ECONNREFUSED 10.0.0.2:5432'),
-      false,
-    ],
+    ['JSON-RPC error quoting a refused connection', new ProtocolError(-32603, 'connect ECONNREFUSED 10.0.0.2:5432'), false],
     [
       'JSON-RPC error whose data carries a string code and structured 404',
       new ProtocolError(-32603, 'Error POSTing to endpoint (HTTP 404): gone', {
@@ -251,13 +245,9 @@ describe('isUnsentRequestError', () => {
     ],
     [
       'HTTP 500 whose body quotes a refused connection',
-      new SdkHttpError(
-        SdkErrorCode.ClientHttpNotImplemented,
-        'Error POSTing to endpoint: connect ECONNREFUSED 10.0.0.2:5432',
-        {
-          status: 500,
-        },
-      ),
+      new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, 'Error POSTing to endpoint: connect ECONNREFUSED 10.0.0.2:5432', {
+        status: 500,
+      }),
       false,
     ],
     [
