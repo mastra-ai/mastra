@@ -1,5 +1,16 @@
 # @mastra/otel-bridge
 
+## 1.6.7-alpha.0
+
+### Patch Changes
+
+- Fixed agent and workflow runs going missing from Studio when live scorers run with the OpenTelemetry or Datadog bridge. A scorer run joined the trace of the run it scored, so thread and agent filters on a DuckDB observability store returned no traces. A scorer run is now its own trace, the same as without a bridge, and links back to the run it scored. In your OpenTelemetry or Datadog backend, scorer spans no longer nest under the request or agent span. Fixes [#33484](https://github.com/mastra-ai/mastra/issues/33484). ([#33673](https://github.com/mastra-ai/mastra/pull/33673))
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`0d21443`](https://github.com/mastra-ai/mastra/commit/0d214430734b2a8636dc811da3a5e28d75d9f479), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`6671dad`](https://github.com/mastra-ai/mastra/commit/6671dad3b3aafaf397278aafa19192c5f0907778), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc)]:
+  - @mastra/core@1.91.0-alpha.0
+  - @mastra/observability@1.25.3-alpha.0
+  - @mastra/otel-exporter@1.7.1-alpha.0
+
 ## 1.6.6
 
 ### Patch Changes
