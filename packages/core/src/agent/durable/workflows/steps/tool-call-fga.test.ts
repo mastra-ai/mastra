@@ -341,6 +341,27 @@ describe('durable tool-call FGA error propagation', () => {
       }
     });
 
+    it('fails without running the tool when its transcript cannot be read', async () => {
+      const runId = 'durable-tool-recovery-transcript-fails-execute';
+      const execute = vi.fn(async () => ({ ok: true }));
+      try {
+        const { run, suspend } = await runApproval(
+          runId,
+          async () => ({ messages: [] }),
+          async (keys?: string[]) => {
+            if (keys?.includes('messageListState')) throw new Error('storage unavailable');
+            return {};
+          },
+          execute,
+        );
+        await expect(run).rejects.toThrow('storage unavailable');
+        expect(execute).not.toHaveBeenCalled();
+        expect(suspend).not.toHaveBeenCalled();
+      } finally {
+        globalRunRegistry.delete(runId);
+      }
+    });
+
     it('stops without suspending when the recall hits the execution fence', async () => {
       const runId = 'durable-tool-recovery-recall-fenced';
       const fenced = new DurableExecutionFenceError(EXECUTION_SUPERSEDED_ERROR_ID, {

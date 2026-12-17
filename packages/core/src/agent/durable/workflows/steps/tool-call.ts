@@ -1342,8 +1342,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           : undefined;
       };
       // Replayed step transcripts supply context only; persisting goes through persistMessageList.
-      let transcript = holdsCall ? undefined : await readTranscript();
-      const contextMessageList = (holdsCall ? messageList : undefined) ?? transcript;
+      // Read before the tool runs (unguarded: a tool never runs without its context), not at step
+      // start, so a step that only waits for approval can still suspend when the read fails.
+      let transcript: MessageList | undefined;
+      let contextMessageList = holdsCall ? messageList : undefined;
       let persistMessageList = messageList ?? resumeMessageList;
       // An unsaved response is this turn's message. Recorded now: a later save drains the response
       // view, and a background task can suspend after the run's stored transcript is gone.
@@ -1537,7 +1539,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // Remote workers have no registry message list; persist updates through the recovered resume list.
       const doFlush = async (messagesToFlush = persistMessageList, beforePersist = assertOwned) => {
         if (!messagesToFlush && processorDataParts.length) {
-          const invocation = [...(contextMessageList?.get.all.db() ?? [])].reverse().find(hasInvocation);
+          const invocation = [...((contextMessageList ?? transcript)?.get.all.db() ?? [])]
+            .reverse()
+            .find(hasInvocation);
           if (invocation) {
             // Replayed context is not new output. Seed only the invocation that owns the
             // questions, so adding data parts marks that one message for persistence.
@@ -2161,6 +2165,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           await removeToolMetadata(cleanupTarget, resolvedSuspensionIdentity?.type ?? 'suspension');
         }
       }
+
+      if (!holdsCall) contextMessageList = transcript ??= await readTranscript();
 
       // Fire onInputAvailable lifecycle hook before execution (matches non-durable path).
       if (tool && 'onInputAvailable' in tool && typeof (tool as any).onInputAvailable === 'function') {
