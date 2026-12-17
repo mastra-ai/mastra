@@ -201,6 +201,7 @@ const KNOWN_AGENT_CONTROLLER_EVENT_TYPES = new Set<string>(
     om_model_changed: true,
     om_activation: true,
     om_status: true,
+    run_status: true,
     om_thread_title_updated: true,
     workspace_ready: true,
     workspace_error: true,
