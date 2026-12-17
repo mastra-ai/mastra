@@ -576,20 +576,21 @@ describe('Knowledge reembed()', () => {
 
   it('serializes parallel-capable chunk calls and stops at the first unpaid call', async () => {
     await seedLongPage();
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
     state.beforeEmbed = async call => {
       if (call === 1) {
-        started.resolve();
-        await release.promise;
+        await gate;
       }
     };
     state.paymentAt = 2;
     const run = knowledge.reembed({ scope: 'org:busy', pauseOnPaymentRequired: true });
-    await started.promise;
+    await vi.waitFor(() => expect(state.calls).toBeGreaterThan(0));
     await new Promise(resolve => setImmediate(resolve));
     const callsBeforeRelease = state.calls;
-    release.resolve();
+    release();
     const paused = await run;
     expect(callsBeforeRelease).toBe(1);
     expect(paused.paymentRequired).toBe(true);
@@ -732,10 +733,10 @@ describe('Knowledge reembed()', () => {
       state.inputs = [];
       await knowledge.reembed(options);
       const expected = state.inputs;
-      const unpaid = expected.findIndex(input => input.includes('Message 1'));
+      const unpaid = expected.findIndex(input => input.includes('message 1'));
       expect(unpaid).toBeGreaterThan(1);
       state.inputs = [];
-      state.paymentOn = 'Message 1';
+      state.paymentOn = 'message 1';
       const paused = await knowledge.reembed(options);
       expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), embedded: { items: 2 } });
       expect(state.inputs).toEqual(expected.slice(0, unpaid + 1));
