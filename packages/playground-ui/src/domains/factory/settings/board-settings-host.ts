@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
-import type { BoardNavigation } from '..';
 import type { IntakeProvider } from '../board-page/board-source-filters';
+import type { BoardNavigation } from '../index';
 
 import type { ToolCatalogState } from '../tools/tool-catalog';
 import type { CanvasFocus } from './canvas-focus';

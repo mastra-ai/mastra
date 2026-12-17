@@ -10,7 +10,6 @@ import {
   ActivityHeader,
   ActivityIcon,
   ActivityLabel,
-  ActivitySpacer,
   ActivityTrailing,
   ActivityTrigger,
 } from '@/ds/components/ai/activity';
@@ -58,7 +57,6 @@ function CodeModeCallRowView({ call, live = false }: CodeModeCallRowProps) {
           </ActivityIcon>
           <ActivityLabel>{call.tool}</ActivityLabel>
           {summary && <ActivityDetail>{`[${summary}]`}</ActivityDetail>}
-          <ActivitySpacer />
           <ActivityTrailing gap="text">
             <Txt as="span" variant="meta" tone="muted">
               {STATUS_LABEL[call.status]}

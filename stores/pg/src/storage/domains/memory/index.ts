@@ -2091,7 +2091,7 @@ export class MemoryPG extends MemoryStorage {
           if (!locked.has(threadIdToCheck)) throw threadNotFound(threadIdToCheck);
         }
         if (sendsFlightsTogether(t) && messagesToSave.length <= MAX_MESSAGES_PER_INSERT) {
-          const writes = [this.#messageUpsert(tableName, messagesToSave), ...this.#threadTouches(threadIds)];
+          const writes = [this.#messageUpsert(tableName, messagesToSave), this.#threadTouch(threadIds)];
           await runFlight(t, () => this.#sendStatements(t, writes), { commit: true });
         } else {
           // Building ahead pays off only for one batch travelling together; several would all be held at
@@ -2131,7 +2131,7 @@ export class MemoryPG extends MemoryStorage {
     }
   }
 
-  /** The writes of a message save sent one at a time: each upsert batch, then the `updatedAt` of each thread. */
+  /** The writes of a message save sent one at a time: each upsert batch, then the threads' `updatedAt`. */
   async #saveMessagesInTurn(
     t: Queryable,
     tableName: string,
@@ -2145,9 +2145,8 @@ export class MemoryPG extends MemoryStorage {
       );
       await t.none(query, values);
     }
-    for (const { query, values } of this.#threadTouches(threadIds)) {
-      await t.none(query, values);
-    }
+    const { query, values } = this.#threadTouch(threadIds);
+    await t.none(query, values);
   }
 
   /** The upsert of one batch of messages. */
@@ -2193,18 +2192,18 @@ export class MemoryPG extends MemoryStorage {
     };
   }
 
-  /** Sets the `updatedAt` of each thread a message save wrote to, stamped now. */
-  #threadTouches(threadIds: Set<string>): SqlStatement[] {
+  /** Sets the `updatedAt` of every thread a message save wrote to, stamped now, in one statement. */
+  #threadTouch(threadIds: Set<string>): SqlStatement {
     const threadTableName = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
     const now = toUtcISOString(new Date());
-    return [...threadIds].map(threadIdToUpdate => ({
+    return {
       query: `UPDATE ${threadTableName}
               SET
                 "updatedAt" = $1,
                 "updatedAtZ" = $2
-              WHERE id = $3`,
-      values: [now, now, threadIdToUpdate],
-    }));
+              WHERE id = ANY($3::text[])`,
+      values: [now, now, [...threadIds]],
+    };
   }
 
   /** Issues `statements` on `t` in order and returns their promises, one per statement, for a commit flight. */
@@ -3194,6 +3193,23 @@ export class MemoryPG extends MemoryStorage {
   }
 
   /**
+   * Writes `assignments` to OM record `id` in one statement when that record is still live.
+   * Postgres row-locks the row for the statement, and a row a concurrent rollover is retiring is
+   * re-checked against `"supersededBy" IS NULL` once the rollover commits, so a retired row is
+   * never written. Returns false when nothing was written (retired or missing); the caller then
+   * takes the locked path that redirects to the head.
+   */
+  async #updateLiveOMRow(tableName: string, id: string, assignments: string, params: unknown[]): Promise<boolean> {
+    const nowStr = new Date().toISOString();
+    const n = params.length;
+    const result = await this.#db.client.query(
+      `UPDATE ${tableName} SET ${assignments}, "updatedAt" = $${n + 1}, "updatedAtZ" = $${n + 2} WHERE id = $${n + 3} AND "supersededBy" IS NULL`,
+      [...params, nowStr, nowStr, id],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
    * The live, row-locked record a lifecycle write aimed at `row` lands on: `row` itself while
    * live, otherwise the head of its lookup key (locked, then re-checked — a rollover may retire
    * it between the head read and the lock).
@@ -3852,6 +3868,14 @@ export class MemoryPG extends MemoryStorage {
   async setBufferingObservationFlag(id: string, isBuffering: boolean, lastBufferedAtTokens?: number): Promise<void> {
     try {
       const tableName = this.#omTableName();
+      const written =
+        lastBufferedAtTokens !== undefined
+          ? await this.#updateLiveOMRow(tableName, id, `"isBufferingObservation" = $1, "lastBufferedAtTokens" = $2`, [
+              isBuffering,
+              Math.round(lastBufferedAtTokens),
+            ])
+          : await this.#updateLiveOMRow(tableName, id, `"isBufferingObservation" = $1`, [isBuffering]);
+      if (written) return;
       const nowStr = new Date().toISOString();
       await this.#db.client.tx(async t => {
         const row = await this.#lockOMRow(t, tableName, id);
@@ -3955,6 +3979,7 @@ export class MemoryPG extends MemoryStorage {
   async setPendingMessageTokens(id: string, tokenCount: number): Promise<void> {
     try {
       const tableName = this.#omTableName();
+      if (await this.#updateLiveOMRow(tableName, id, `"pendingMessageTokens" = $1`, [Math.round(tokenCount)])) return;
       const nowStr = new Date().toISOString();
       await this.#db.client.tx(async t => {
         const row = await this.#lockOMRow(t, tableName, id);

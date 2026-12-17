@@ -24,7 +24,7 @@ const supportAgent = new Agent({
   id: 'support',
   name: 'Support agent',
   instructions: 'Help users with product questions.',
-  model: 'openai/gpt-5-mini',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const telegram = new TelegramProvider({
@@ -304,7 +304,7 @@ Returns: `Promise<TelegramInstallation | null>`
 
 #### `configure(credentials)`
 
-Updates the Bot API origin or webhook base URL at runtime. Passing `null` is a no-op because Telegram credentials belong to individual bot installations.
+Updates the Bot API origin or webhook base URL at runtime. Passing `null` clears the default `botToken`. Throws when you pass `botToken` to a provider constructed with a `tokenResolver`. With a resolver, `configure(null)` and updates that change only the URLs still succeed.
 
 ```typescript
 await telegram.configure({
@@ -327,7 +327,7 @@ Returns: `Promise<void>`
 
 #### `isConfigured()`
 
-Returns whether at least one active Telegram installation exists.
+Returns `true` when at least one active Telegram installation exists, or when a default `botToken` or `tokenResolver` is configured.
 
 ```typescript
 const configured = telegram.isConfigured()

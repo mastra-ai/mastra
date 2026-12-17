@@ -1,6 +1,5 @@
 import { parsePartialJson } from '@internal/ai-sdk-v5';
 import { z } from 'zod/v4';
-import type { Mastra } from '../..';
 import type { MultiPrimitiveExecutionOptions, NetworkOptions } from '../../agent/agent.types';
 import { Agent, tryGenerateWithJsonFallback } from '../../agent/index';
 import { MessageList } from '../../agent/message-list';
@@ -8,6 +7,7 @@ import type { MastraDBMessage, MessageListInput } from '../../agent/message-list
 import { DEFAULT_TOOL_DECLINE_REASON, resolveDeclineReason } from '../../agent/tool-approval';
 import type { StructuredOutputOptions } from '../../agent/types';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
+import type { Mastra } from '../../index';
 import type { MastraLLMVNext } from '../../llm/model/model.loop';
 import { noopLogger } from '../../logger';
 import { persistGeneratedMessages } from '../../memory/internal';

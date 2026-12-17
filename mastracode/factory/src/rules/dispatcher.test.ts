@@ -35,6 +35,8 @@ import {
 import { BUILD_OBJECTIVE } from '../boards/work.js';
 import { publishReviewStatus } from '../integrations/github/review-status.js';
 import { DecisionAttentionProvider, failedDecisionAttentionSpec } from '../routes/attention-providers.js';
+import { BoardLiveStateRoutes } from '../routes/board-live-state.js';
+import type { BoardLiveStateRoutesDeps } from '../routes/board-live-state.js';
 import type { RunQueueResponse } from '../routes/contracts.js';
 import { prepareFactoryRuleBinding } from '../routes/surface.js';
 import { fakeRouteAuth, mountApiRoutes } from '../routes/test-utils.js';
@@ -9488,7 +9490,118 @@ describe('FactoryDecisionDispatcher', () => {
       }),
     );
     expect(controller.getSession).not.toHaveBeenCalled();
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('running');
+  });
+
+  it('keeps a hosted kickoff running until its run is reported ended, then settles it', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run' }));
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    const ended = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId: pending!.bindingId, attempt: 1 };
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    await dispatcher.runOnce(new Date('2030-01-01T00:05:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+    expect(executePhaseKickoff.mock.lastCall![0]).toMatchObject({ resume: false });
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('running');
+
+    expect(await dispatcher.hostedRunEnded({ ...ended, result: 'completed' })).toEqual({ attempt: 1, terminal: true });
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+    // A late failure report for the settled attempt starts nothing.
+    expect(await dispatcher.hostedRunEnded({ ...ended, result: 'failed' })).toBeNull();
+    await dispatcher.runOnce(new Date('2030-01-01T00:09:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+  });
+
+  it('resumes a hosted kickoff whose run failed, until its attempts run out', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run' }));
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    const failed = {
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingId: pending!.bindingId,
+      result: 'failed' as const,
+    };
+
+    const reports = [];
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await dispatcher.runOnce(new Date(`2030-01-01T00:0${attempt}:00Z`));
+      expect(executePhaseKickoff).toHaveBeenCalledTimes(attempt);
+      expect(executePhaseKickoff.mock.lastCall![0]).toMatchObject({
+        record: { attempts: attempt },
+        resume: attempt > 1,
+      });
+      // An earlier attempt's late report is not this attempt's end.
+      if (attempt > 1) expect(await dispatcher.hostedRunEnded({ ...failed, attempt: attempt - 1 })).toBeNull();
+      reports.push(await dispatcher.hostedRunEnded({ ...failed, attempt }));
+      expect(await dispatcher.hostedRunEnded({ ...failed, attempt })).toBeNull();
+    }
+
+    expect(reports).toEqual([
+      { attempt: 1, terminal: false },
+      { attempt: 2, terminal: false },
+      { attempt: 3, terminal: false },
+      { attempt: 4, terminal: false },
+      { attempt: 5, terminal: true },
+    ]);
+    await dispatcher.runOnce(new Date('2030-01-01T00:09:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledTimes(5);
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('failed');
+  });
+
+  it.each([
+    { label: 'with attempts left', attempts: 1 },
+    { label: 'on its last attempt', attempts: 5 },
+  ])('settles a hosted kickoff whose binding was revoked $label without reporting a failure', async ({ attempts }) => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run' }));
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    const ended = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId: pending!.bindingId };
+    for (let attempt = 1; attempt < attempts; attempt++) {
+      await dispatcher.runOnce(new Date(`2030-01-01T00:0${attempt}:00Z`));
+      await dispatcher.hostedRunEnded({ ...ended, attempt, result: 'failed' });
+    }
+    await dispatcher.runOnce(new Date(`2030-01-01T00:0${attempts}:00Z`));
+    await storage.revokeRunBinding({ ...ended, revokedAt: new Date() });
+
+    // The card moved on: there is no failure for it to account for, and nothing starts again.
+    expect(await dispatcher.hostedRunEnded({ ...ended, attempt: attempts, result: 'failed' })).toBeNull();
+    await dispatcher.runOnce(new Date('2030-01-01T00:09:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledTimes(attempts);
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+  });
+
+  it('settles a hosted kickoff whose run ended before its executor returned', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    const ended = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId: pending!.bindingId };
+    let dispatcher!: FactoryDecisionDispatcher;
+    const reports: unknown[] = [];
+    const executePhaseKickoff = vi.fn(async ({ record }: { record: { attempts: number } }) => {
+      // The run finishes, and its end is reported, before the receipt comes back.
+      reports.push(await dispatcher.hostedRunEnded({ ...ended, attempt: record.attempts, result: 'completed' }));
+      return { runId: 'managed-run' };
+    });
+    dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(reports).toEqual([{ attempt: 1, terminal: true }]);
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+    await dispatcher.runOnce(new Date('2030-01-01T00:05:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
   });
 
   it('keeps a stop requested after an external kickoff started when the kickoff is replayed', async () => {
@@ -12996,5 +13109,188 @@ describe('a run queued for an agent Factory does not run', () => {
 
     // Factory took it: a card nobody started waits for a person, as any code-agent run does.
     expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([{ status: 'proposed' }]);
+  });
+});
+
+describe("the board's run queue on a host that runs phase agents itself", () => {
+  // Platform runs a card's phase agent on its own runtime: the dispatcher turns the phase's
+  // decision into a kickoff, hands the kickoff to the host, and the kickoff stays `running`
+  // until the host reports the run ended. The dispatcher holds a run slot only while it hands
+  // the kickoff over, and Platform mounts the board without `runSlots`, so the queue's
+  // counts are all a person sees of those runs.
+  const PHASE_RUN = {
+    type: 'invokeSkill',
+    role: 'work',
+    agentId: 'support-agent',
+    prompt: 'Answer the customer.',
+    idempotencyKey: 'phase-run',
+  } as const;
+
+  async function hostedBoard(hostedRunStates?: BoardLiveStateRoutesDeps['hostedRunStates']) {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const now = new Date();
+    await seed.storage.ops.insertOne('factory_projects', {
+      id: PROJECT_ID,
+      org_id: 'org-1',
+      created_by: 'user-1',
+      name: 'Hosted project',
+      description: null,
+      default_model_id: null,
+      model_scope: 'hybrid',
+      created_at: now,
+      updated_at: now,
+    });
+    const { item, transitionService } = await queueDecision(storage, PHASE_RUN, { armed: true });
+    const queuesAtHandoff: RunQueueResponse[] = [];
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: { getSession: vi.fn(), listActiveThreadRuns: () => [] },
+      transitionService,
+      storage,
+      // What Platform's host does: a binding on its own agent, and a kickoff carrying the brief.
+      preparePhaseKickoff: async ({ record, decision }) => {
+        const card = await storage.get({ orgId: record.orgId, id: record.workItemId! });
+        await storage.prepareRunStart({
+          orgId: record.orgId,
+          factoryProjectId: record.factoryProjectId,
+          userId: 'user-1',
+          workItem: { id: card!.id, input: { title: card!.title, board: card!.board ?? undefined } },
+          role: decision.role,
+          session: { sessionId: decision.agentId!, threadId: 'hosted-thread', branch: `factory/${card!.id}` },
+          resourceId: PROJECT_ID,
+          kickoffKey: record.idempotencyKey,
+          kickoffMessage: decision.prompt!,
+        });
+        queuesAtHandoff.push(await readQueue());
+      },
+      executePhaseKickoff: async () => ({ runId: 'hosted-run-1' }),
+    });
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('factoryAuthUser' as never, { workosId: 'user-1', organizationId: 'org-1' } as never);
+      await next();
+    });
+    mountApiRoutes(
+      app as never,
+      new BoardLiveStateRoutes({
+        auth: fakeRouteAuth(),
+        audit: { emit: async () => {}, emitAs: async () => {} } as never,
+        projects: seed.projects,
+        workItems: storage,
+        boards: toBoardSource(createLifecycleTestRegistry()),
+        hostedRunStates,
+      }).routes(),
+    );
+    const readQueue = async () => {
+      const response = await app.request(`/web/factory/projects/${PROJECT_ID}/run-queue`);
+      expect(response.status).toBe(200);
+      return (await response.json()) as RunQueueResponse;
+    };
+    return { storage, item, dispatcher, readQueue, queuesAtHandoff };
+  }
+
+  // The kickoff is written while the dispatcher still leases the decision that hands it over.
+  it('counts the phase run once while its decision hands it to the kickoff', async () => {
+    const { dispatcher, queuesAtHandoff } = await hostedBoard();
+
+    await dispatcher.runOnce();
+
+    expect(queuesAtHandoff).toEqual([expect.objectContaining({ running: 0, claimed: [], queuedCount: 1 })]);
+    expect(queuesAtHandoff[0]!.queued).toEqual([expect.objectContaining({ decisionId: null, state: 'waiting' })]);
+  });
+
+  it('shows the phase run waiting, then running while the host runs it, then gone once it ends', async () => {
+    const { storage, item, dispatcher, readQueue } = await hostedBoard();
+    const card = { id: item.id, key: item.workItem.key, title: 'Fix issue', board: item.board, phase: 'execute' };
+
+    // The decision became a kickoff that no server has started yet.
+    await dispatcher.runOnce();
+    const waiting = await readQueue();
+    expect(waiting).toMatchObject({ slots: null, running: 0, claimed: [], queuedCount: 1 });
+    expect(waiting.queuedByLane).toEqual({ automated: 1, interactive: 0 });
+    expect(waiting.queued).toEqual([
+      expect.objectContaining({
+        decisionId: null,
+        state: 'waiting',
+        lane: 'automated',
+        position: 1,
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: null,
+        workItem: card,
+      }),
+    ]);
+
+    // The host took the kickoff: the dispatcher's slot is free again, the run is not over.
+    await dispatcher.runOnce();
+    expect(dispatcher.runSlots().inUse).toBe(0);
+    const running = await readQueue();
+    expect(running).toMatchObject({ slots: null, running: 1, queuedCount: 0, queued: [] });
+    expect(running.claimed).toEqual([
+      expect.objectContaining({ decisionId: null, state: 'claimed', role: 'work', workItem: card }),
+    ]);
+    expect(running.claimed[0]!.id).toBe(waiting.queued[0]!.id);
+
+    const [kickoff] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    await dispatcher.hostedRunEnded({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingId: kickoff!.bindingId,
+      attempt: 1,
+      result: 'completed',
+    });
+    expect(await readQueue()).toMatchObject({ running: 0, claimed: [], queuedCount: 0, queued: [] });
+  });
+
+  it('shows a hosted phase waiting and running, hides it while paused and shows it again on resume', async () => {
+    const states = new Map<string, 'waiting' | 'running'>();
+    const hostedRunStates = vi.fn(async () => states);
+    const { dispatcher, storage, readQueue } = await hostedBoard(hostedRunStates);
+
+    await dispatcher.runOnce();
+    expect(await readQueue()).toMatchObject({ running: 0, queuedCount: 1 });
+    expect(hostedRunStates).not.toHaveBeenCalled();
+
+    await dispatcher.runOnce();
+    const [kickoff] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    if (!kickoff) throw new Error('Expected the hosted kickoff');
+    const { bindingId, id } = kickoff;
+    states.set(bindingId, 'waiting');
+    expect(await readQueue()).toMatchObject({
+      running: 0,
+      claimed: [],
+      queuedCount: 1,
+      queuedByLane: { automated: 1 },
+      queued: [{ id, state: 'waiting', position: 1 }],
+    });
+    expect(hostedRunStates).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingIds: [bindingId],
+    });
+
+    states.set(bindingId, 'running');
+    expect(await readQueue()).toMatchObject({ running: 1, claimed: [{ id }], queuedCount: 0 });
+    states.delete(bindingId);
+    expect(await readQueue()).toMatchObject({ running: 0, claimed: [], queuedCount: 0, queued: [] });
+    states.set(bindingId, 'running');
+    expect(await readQueue()).toMatchObject({ running: 1, claimed: [{ id }], queuedCount: 0 });
+  });
+
+  it("stops counting a run once its card's binding is revoked, as the board stops showing it busy", async () => {
+    const { storage, dispatcher, readQueue } = await hostedBoard();
+    await dispatcher.runOnce();
+    await dispatcher.runOnce();
+    expect((await readQueue()).running).toBe(1);
+
+    const [kickoff] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    await storage.revokeRunBinding({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingId: kickoff!.bindingId,
+      revokedAt: new Date(),
+    });
+
+    expect(await readQueue()).toMatchObject({ running: 0, claimed: [], queuedCount: 0, queued: [] });
   });
 });

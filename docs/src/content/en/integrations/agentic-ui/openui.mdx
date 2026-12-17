@@ -101,7 +101,7 @@ Embed Mastra in your Next.js API route and connect an OpenUI `<AgentInterface />
 
     Wrap a Mastra `Agent` in `MastraAgent`. Inject the generated system prompt so the agent knows how to use the OpenUI component library:
 
-    ```typescript title="src/app/api/chat/route.ts"
+    ```typescript no-model-switch title="src/app/api/chat/route.ts"
     import { MastraAgent } from '@ag-ui/mastra'
     import { Agent } from '@mastra/core/agent'
     import { readFileSync } from 'fs'
@@ -115,7 +115,7 @@ Embed Mastra in your Next.js API route and connect an OpenUI `<AgentInterface />
         name: 'OpenUI Agent',
         instructions: `You are a helpful assistant. Use tools when relevant.\n\n${systemPrompt}`,
         model: {
-          id: '__GATEWAY_OPENAI_MODEL__',
+          id: '__ROUTER_OPENAI_MODEL__',
           apiKey: process.env.OPENAI_API_KEY,
         },
         tools: { getWeather },
@@ -172,7 +172,7 @@ Embed Mastra in your Next.js API route and connect an OpenUI `<AgentInterface />
   <StepItem>
     Wire the OpenUI `<AgentInterface />` chat surface to the route. Build an `llm` adapter with `fetchLLM()` and set `streamAdapter` to `agUIAdapter()` so OpenUI knows to parse AG-UI events. `agUIAdapter()` comes from `@openuidev/react-headless`, a peer dependency of `@openuidev/react-ui`. If your package manager doesn't install peer dependencies, add it with `npm install @openuidev/react-headless`.
 
-    ```tsx title="src/app/page.tsx" {5-6,9-12,18}
+    ```tsx title="src/app/page.tsx" {5-6,9-12,17}
     'use client'
 
     import '@openuidev/react-ui/components.css'

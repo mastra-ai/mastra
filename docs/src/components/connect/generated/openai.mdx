@@ -21,7 +21,7 @@ export const openaiAgent = new Agent({
   name: 'OpenAI agent',
   instructions:
     'You help people create responses, chat completions, embeddings, images, and moderations, and manage files, batches, and vector stores in OpenAI.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['openai'] }),
 })
 ```

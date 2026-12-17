@@ -36,6 +36,7 @@ import {
   sameBoardDefinition,
   storedBoardInputSchema,
   withImplicitDefaultAgent,
+  withStoredIcons,
 } from './stored-board.js';
 import { workBoard } from './work.js';
 
@@ -87,6 +88,17 @@ export function issueMessage(issues: readonly z.core.$ZodIssue[]): string {
 
 const UNKNOWN_SKILL = 'but no such skill exists';
 const UPSERT_ATTEMPTS = 3;
+
+type BoardDefinition = Omit<StoredBoardInput, 'key'>;
+
+/** An app's definition declares the whole board: an icon it leaves out is one it doesn't draw. */
+function withDeclaredIcons(definition: BoardDefinition): BoardDefinition {
+  return {
+    ...definition,
+    icon: definition.icon ?? null,
+    phases: definition.phases.map(phase => ({ ...phase, icon: phase.icon ?? null })),
+  };
+}
 
 /** Storage refusals (a stale revision, a missing or existing board) as board write errors. */
 async function stored<T>(write: () => Promise<T>): Promise<T> {
@@ -238,7 +250,7 @@ export class BoardWrites {
           return 'inserted';
         }
         const { key, ...definition } = board;
-        const { written } = await this.replace(scope, key, definition, {
+        const { written } = await this.replace(scope, key, withDeclaredIcons(definition), {
           expectedRevision: row.revision,
           writer,
           app: true,
@@ -253,13 +265,14 @@ export class BoardWrites {
   }
 
   /**
-   * Replaces a board's definition at `expectedRevision`. Saving it unchanged writes nothing;
-   * `written` says whether anything was stored.
+   * Replaces a board's definition at `expectedRevision`. An icon the definition leaves out keeps the
+   * stored one, and `null` clears it. Saving it unchanged writes nothing; `written` says whether
+   * anything was stored.
    */
   async replace(
     scope: StoredBoardScope,
     key: string,
-    definition: Omit<StoredBoardInput, 'key'>,
+    definition: BoardDefinition,
     {
       expectedRevision,
       writer,
@@ -278,7 +291,7 @@ export class BoardWrites {
     if (seed) await boards.describe(scope);
     const row = await this.existing(scope, key);
     const input = this.validate(
-      { key, ...definition },
+      { key, ...withStoredIcons(definition, row) },
       await boards.projectSkillNames(scope),
       await boards.projectAgents(scope),
       await boards.projectModelPacks(scope),

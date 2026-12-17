@@ -7,7 +7,7 @@ description: "Browse Kenari model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/kenari.svg" alt="Kenari logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Kenari
 
-Access 79 Kenari models through Mastra's model router. Authentication is handled automatically using the `KENARI_API_KEY` environment variable.
+Access 83 Kenari models through Mastra's model router. Authentication is handled automatically using the `KENARI_API_KEY` environment variable.
 
 Learn more in the [Kenari documentation](https://kenari.id/docs).
 
@@ -154,7 +154,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 11.11
   },
   {
-    "model": "kenari/deepseek-v4-1-flash",
+    "model": "kenari/deepseek-v4-1-flash-1017",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -166,7 +166,31 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.3333
   },
   {
-    "model": "kenari/deepseek-v4-flash",
+    "model": "kenari/deepseek-v4-1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.0903,
+    "outputCost": 0.1667
+  },
+  {
+    "model": "kenari/deepseek-v4-1-flash-1214-fast",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.3611,
+    "outputCost": 0.6667
+  },
+  {
+    "model": "kenari/deepseek-v4-flash-0731",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
@@ -192,7 +216,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   {
     "model": "kenari/gemini-3-8-flash",
     "imageInput": true,
-    "audioInput": true,
+    "audioInput": false,
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
@@ -299,15 +323,15 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "kenari/glm-5-4",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.2857,
-    "outputCost": 3.43
+    "inputCost": 0.2778,
+    "outputCost": 3.33
   },
   {
     "model": "kenari/gpt-5-6-luna",
@@ -380,6 +404,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 2.22,
     "outputCost": 11.11
+  },
+  {
+    "model": "kenari/gpt-6-3-astra",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 7.78,
+    "outputCost": 38.89
   },
   {
     "model": "kenari/gpt-6-astra",
@@ -502,18 +538,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.15
   },
   {
-    "model": "kenari/gpt-transcribe",
-    "imageInput": false,
-    "audioInput": true,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": null,
-    "maxOutput": null,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
     "model": "kenari/grok-4-5",
     "imageInput": true,
     "audioInput": false,
@@ -606,20 +630,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.07142857,
-    "outputCost": 0.28571429
+    "inputCost": 0.0694,
+    "outputCost": 0.2778
   },
   {
     "model": "kenari/kimi-k2-6",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": true,
+    "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.57142857,
-    "outputCost": 2.85714286
+    "inputCost": 0.5556,
+    "outputCost": 2.78
   },
   {
     "model": "kenari/kimi-k2-7-code",
@@ -658,6 +682,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 7.78
   },
   {
+    "model": "kenari/kimi-k3-1-pro-abliterated",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 1.67,
+    "outputCost": 5.56
+  },
+  {
     "model": "kenari/lyria-3-5",
     "imageInput": true,
     "audioInput": false,
@@ -680,6 +716,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.1667,
     "outputCost": 0.3333
+  },
+  {
+    "model": "kenari/mimo-v2-6-pro",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.5,
+    "outputCost": 1
   },
   {
     "model": "kenari/minimax-m2-7",
@@ -714,8 +762,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 524288,
-    "inputCost": 0.36,
-    "outputCost": 1.42857143
+    "inputCost": 0.35,
+    "outputCost": 1.39
   },
   {
     "model": "kenari/minimax-m3-1-flash",
@@ -762,20 +810,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 524288,
-    "inputCost": 0.0417,
-    "outputCost": 0.1528
-  },
-  {
-    "model": "kenari/muse-ember-1-1:free",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 524288,
-    "inputCost": null,
-    "outputCost": null
+    "inputCost": 0.0833,
+    "outputCost": 0.3056
   },
   {
     "model": "kenari/muse-spark-1-2",
@@ -874,6 +910,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": null
   },
   {
+    "model": "kenari/nemotron-3-5-lightning:free",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "kenari/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 256000,
+    "maxOutput": 65536,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
     "model": "kenari/nemotron-3-super-120b-a12b",
     "imageInput": false,
     "audioInput": false,
@@ -913,13 +973,25 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "kenari/qwen3-7-plus",
     "imageInput": true,
     "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 0.3722,
+    "outputCost": 1.44
+  },
+  {
+    "model": "kenari/qwen3-8-flash",
+    "imageInput": true,
+    "audioInput": false,
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.38285714,
-    "outputCost": 1.48571429
+    "inputCost": 0.1667,
+    "outputCost": 0.4167
   },
   {
     "model": "kenari/qwen3-8-max",
@@ -942,8 +1014,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.0917,
-    "outputCost": 0.4722
+    "inputCost": 0.1833,
+    "outputCost": 0.9444
   },
   {
     "model": "kenari/solar-mini-4-5:free",
@@ -954,30 +1026,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 524288,
     "maxOutput": 131072,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
-    "model": "kenari/step-3-7-flash",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 256000,
-    "inputCost": 0.2333,
-    "outputCost": 1.33
-  },
-  {
-    "model": "kenari/whisper-1",
-    "imageInput": false,
-    "audioInput": true,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": null,
-    "maxOutput": null,
     "inputCost": null,
     "outputCost": null
   },

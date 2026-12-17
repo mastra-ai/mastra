@@ -81,4 +81,40 @@ describe('BoardLiveStateRoutes', () => {
     expect(res.status).toBe(200);
     expect((await seed.workItems.getDeferredDecision('org1', projectId, id))?.approvedBy).toBe('u1');
   });
+
+  // Mastra Platform serves the board without the work-item routes, so a new session page there
+  // showed no starters and no activity: both reads answered 404 (FACT-679).
+  describe('on a host that serves only the board', () => {
+    async function card(title: string, labels: string[]) {
+      const { item } = await seed.workItems.upsert({
+        orgId: 'org1',
+        userId: 'u1',
+        factoryProjectId: projectId,
+        input: { title, stages: ['intake'], sessions: {}, metadata: { labels }, externalSource: null },
+      });
+      return item;
+    }
+
+    it("counts the cards behind a new session's starters", async () => {
+      await card('Login fails', ['bug', 'Auth']);
+      await card('Logout is slow', ['Auth']);
+
+      const res = await app(async () => {}).request(`/web/factory/projects/${projectId}/work-items/starters`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ untriaged: 2, unplannedBugs: 1, sweep: { area: 'Auth', count: 2 } });
+    });
+
+    it("lists when cards came in for a new session's activity band", async () => {
+      const since = new Date(Date.now() - 60_000).toISOString();
+      const item = await card('Login fails', []);
+
+      const res = await app(async () => {}).request(
+        `/web/factory/projects/${projectId}/work-items/activity?since=${encodeURIComponent(since)}`,
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ total: 1, createdAt: [item.createdAt.toISOString()], doneAt: [] });
+    });
+  });
 });

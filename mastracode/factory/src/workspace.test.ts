@@ -846,7 +846,7 @@ describe('bundled Factory skill assets', () => {
       "Don't send either to the conversation yet",
       'gh pr review <number> --approve --body-file',
       'gh pr review <number> --request-changes --body-file',
-      'Then make your terminal `factory_report_outcome` call',
+      'Then, unless `source_control_review_change_request` ended the phase, make your terminal `factory_report_outcome` call',
       'post the **session handoff**',
       'as your final conversation message',
     );
@@ -906,7 +906,7 @@ describe('bundled Factory skill assets', () => {
     // qualify as follow-up work — both rules inside the follow-up procedure.
     const followUps = section(
       'Non-blocking follow-ups become a PR, not homework',
-      'Then make your terminal `factory_report_outcome` call',
+      'Then, unless `source_control_review_change_request` ended the phase, make your terminal `factory_report_outcome` call',
     );
     expect(followUps).toContain('Never mix blocking findings into a follow-up PR');
     expect(followUps).toContain(
@@ -5120,14 +5120,16 @@ describe('factory environment sandbox context', () => {
       project: { sandboxSettings: { cpuCount: 2, idleTimeoutMinutes: 45 } },
     });
     addProject({ setupCommand: 'pnpm i' });
-    addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+    // The row id is the sandbox identity; the thread id is what the session's URL shows.
+    addSession({ id: 'session-row-a', sessionId: 'session-a', factoryProjectId: 'factory-1' });
 
     await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
 
     expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
     const ctx = mocks.createSandbox.mock.calls[0]![0] as any;
     expect(ctx).toMatchObject({
-      sessionId: 'session-a',
+      sessionId: 'session-row-a',
+      threadId: 'session-a',
       factoryId: 'factory-1',
       factoryName: 'Platform',
       repoFullName: 'octocat/hello',
@@ -5149,6 +5151,7 @@ describe('factory environment sandbox context', () => {
       'sandboxId',
       'sessionId',
       'setupCommand',
+      'threadId',
       'workingDirectory',
       'workspaceSetupCommand',
     ]);
@@ -5354,7 +5357,14 @@ describe('factory environment sandbox context', () => {
     await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
     await resolver({ requestContext: createGithubRequestContext('project-1', 'session-b') });
 
-    const singleRepoKeys = ['getRepositoryAccess', 'repoFullName', 'sandboxId', 'sessionId', 'setupCommand'];
+    const singleRepoKeys = [
+      'getRepositoryAccess',
+      'repoFullName',
+      'sandboxId',
+      'sessionId',
+      'setupCommand',
+      'threadId',
+    ];
     for (const call of mocks.createSandbox.mock.calls) {
       const ctx = call[0] as any;
       expect(ctx).toMatchObject({ repoFullName: 'octocat/hello', setupCommand: 'pnpm i' });

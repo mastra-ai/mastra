@@ -205,6 +205,9 @@ export class KnowledgePG extends KnowledgeStorage {
       },
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      pagesPlaced: {
+        table: tx => this.#sequences?.sequencesTable(tx) ?? Promise.resolve(null),
+      },
       ...(coreFeatures.has('knowledge-sequences')
         ? {
             itemLinks: {
@@ -223,10 +226,20 @@ export class KnowledgePG extends KnowledgeStorage {
     }
   }
 
+  override readIndexRecords(input: Parameters<KnowledgeStorage['readIndexRecords']>[0]) {
+    return this.#pages.readIndexRecords(input);
+  }
+  override listIndexRecords(input: Parameters<KnowledgeStorage['listIndexRecords']>[0]) {
+    return this.#pages.listIndexRecords(input);
+  }
+  override commitIndexRecords(input: Parameters<KnowledgeStorage['commitIndexRecords']>[0]) {
+    return this.#pages.commitIndexRecords(input);
+  }
   override getCapabilities() {
     return {
       ...super.getCapabilities(),
       schemaVersion: KNOWLEDGE_PAGES_SCHEMA_VERSION,
+      supportsIndexRecords: true,
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
@@ -589,6 +602,10 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['searchPages']>[0],
   ): ReturnType<KnowledgePageStore['searchPages']> {
     return this.#pages.searchPages(input);
+  }
+
+  override getPageActivityBoundary(input: Parameters<NonNullable<KnowledgeStorage['getPageActivityBoundary']>>[0]) {
+    return this.#pages.getPageActivityBoundary(input);
   }
 
   override listPageActivity(

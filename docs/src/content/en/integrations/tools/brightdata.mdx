@@ -59,7 +59,7 @@ const { webSearch, webFetch } = createBrightDataTools()
 export const researchAgent = new Agent({
   id: 'research-agent',
   name: 'Research Agent',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   instructions:
     'You are a research assistant. Use the search tool to find relevant pages, then use the fetch tool to read full Markdown content from the best results.',
   tools: {
@@ -173,6 +173,13 @@ const searchTool = createBrightDataSearchTool()
     type: 'string',
     description: 'Two-letter country code for geo-targeted results (for example, `us` or `gb`).',
     isOptional: true,
+  },
+  {
+    name: 'language',
+    type: 'string',
+    description: 'Two-letter language code for localized Google results (for example, `en` or `fr`).',
+    isOptional: true,
+    defaultValue: "'en'",
   },
   {
     name: 'start',

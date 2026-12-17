@@ -23,7 +23,10 @@ const schema: JsonSchema = {
   type: 'object',
   properties: {
     plan: { type: 'string', title: 'Plan' },
-    seats: { type: 'number', title: 'Seats' },
+    phase: { type: 'string', enum: ['opened', 'closed', '123'] },
+    merged: { type: 'boolean' },
+    nullable: { type: 'string', enum: [null, 'null'] },
+    seats: { type: 'number', title: 'Seats', enum: [10, 20] },
     labels: {
       type: 'array',
       title: 'Labels',
@@ -75,6 +78,40 @@ async function choose(trigger: HTMLElement, option: RegExp) {
 }
 
 describe('RuleBuilder', () => {
+  it('saves only a catalog value, preserving numeric-looking strings', async () => {
+    const result = renderBuilder({ operator: 'AND', conditions: [{ field: 'phase', operator: 'equals', value: '' }] });
+    await choose(screen.getByRole('combobox', { name: 'Value' }), /^123$/);
+    expect(result.current?.conditions).toEqual([{ field: 'phase', operator: 'equals', value: '123' }]);
+  });
+
+  it.each(['in', 'not_in'] as const)('supports adding a typed boolean to %s', async operator => {
+    const result = renderBuilder({ operator: 'AND', conditions: [{ field: 'merged', operator, value: [false] }] });
+    await choose(screen.getByRole('combobox', { name: 'Values' }), /^true$/);
+    expect(result.current?.conditions).toEqual([{ field: 'merged', operator, value: [false, true] }]);
+  });
+
+  it('keeps unavailable saved members when adding a catalog value', async () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [{ field: 'phase', operator: 'in', value: ['opened', 'reopened'] }],
+    });
+    const picker = screen.getByRole('combobox', { name: 'Values' });
+    expect(picker.textContent).toContain('reopened (unavailable)');
+    await choose(picker, /^closed$/);
+    expect(result.current?.conditions).toEqual([
+      { field: 'phase', operator: 'in', value: ['opened', 'reopened', 'closed'] },
+    ]);
+  });
+
+  it('distinguishes null from a string with the same label', async () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [{ field: 'nullable', operator: 'equals', value: null }],
+    });
+    await choose(screen.getByRole('combobox', { name: 'Value' }), /^"null"$/);
+    expect(result.current?.conditions).toEqual([{ field: 'nullable', operator: 'equals', value: 'null' }]);
+  });
+
   it('starts an empty rule set from its one action', () => {
     const result = renderBuilder(undefined);
 

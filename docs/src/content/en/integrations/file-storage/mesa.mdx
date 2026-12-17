@@ -62,7 +62,7 @@ export const fileAgent = new Agent({
   id: 'file-agent',
   name: 'File Agent',
   instructions: 'You manage files in the workspace.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  model: '__ROUTER_ANTHROPIC_MODEL_OPUS__',
   workspace,
 })
 ```
@@ -341,18 +341,13 @@ Returns: `Promise<Bash>`
 
 ## Path semantics
 
-Methods expect absolute paths. For `MesaFilesystem`, paths are rooted at the Mesa mount and start with a path from the layout:
+For `MesaFilesystem`, paths are rooted at the Mesa mount. Prefer absolute paths that start with a path from the layout:
 
 ```typescript
 await filesystem.readFile('/docs/README.md')
 ```
 
-Don't omit the leading slash:
-
-```typescript
-await filesystem.readFile('docs/README.md') // Incorrect
-await filesystem.readFile('/docs/README.md') // Correct
-```
+A path without a leading slash is resolved from the mount root, so `readFile('docs/README.md')` reads the same file as `readFile('/docs/README.md')`.
 
 When you mount multiple repos, each repo is available under its layout path:
 

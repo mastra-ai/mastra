@@ -1,6 +1,6 @@
 {
   "name": "@mastra/koa",
-  "version": "1.7.34-alpha.3",
+  "version": "1.7.34",
   "description": "Mastra Koa adapter for the server",
   "type": "module",
   "main": "dist/index.js",
@@ -31,7 +31,7 @@
     "@mastra/server": "workspace:*"
   },
   "devDependencies": {
-    "@ai-sdk/openai": "^2.0.139",
+    "@ai-sdk/openai": "^2.0.146",
     "@copilotkit/aimock": "^1.46.0",
     "@internal/lint": "workspace:*",
     "@internal/storage-test-utils": "workspace:*",
@@ -46,10 +46,10 @@
     "@types/koa": "^2.15.2",
     "@types/koa-bodyparser": "^4.3.13",
     "@types/koa__cors": "^5.0.1",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "koa": "^3.2.1",
     "koa-bodyparser": "^4.4.1",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"

@@ -1,14 +1,15 @@
 import { KNOWLEDGE_PAGES_TABLE_NAMES } from '@internal/core/knowledge-compat';
 import {
   createKnowledgeKeepApartTests,
+  checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
 import { createPool } from 'mysql2/promise';
-import { afterAll, expect, vi } from 'vitest';
+import { afterAll, expect, it, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
-import { KnowledgeMySQL } from '.';
+import { KnowledgeMySQL } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -58,11 +59,22 @@ createKnowledgeSchemaResetTests(async () => {
         "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'mastra\\_knowledge\\_%'",
       );
       expect(new Set((tables as Array<{ name: string }>).map(row => row.name))).toEqual(
-        new Set([...KNOWLEDGE_PAGES_TABLE_NAMES, 'mastra_knowledge_pin_audiences', 'mastra_knowledge_page_links']),
+        new Set([
+          ...KNOWLEDGE_PAGES_TABLE_NAMES,
+          'mastra_knowledge_index_manifest',
+          'mastra_knowledge_pin_audiences',
+          'mastra_knowledge_page_links',
+        ]),
       );
     },
     cleanup: async () => {
       await pool.query('DROP TABLE IF EXISTS `existing_domain`');
     },
   };
+});
+
+it('adds the manifest to existing schema 4 without resetting pages', async () => {
+  const store = createStore();
+  await store.dangerouslyReset();
+  await checkKnowledgeManifestUpgrade(store, () => pool.query('DROP TABLE mastra_knowledge_index_manifest'));
 });

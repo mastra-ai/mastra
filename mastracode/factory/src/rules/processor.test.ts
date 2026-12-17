@@ -5,16 +5,25 @@ import { createSignal } from '@mastra/core/signals';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+vi.mock('../integrations/github/provenance.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../integrations/github/provenance.js')>()),
+  recordFactoryPullRequestProvenance: vi.fn(async () => undefined),
+}));
+
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import { boardRegistryOf, createBoardRegistry, defineBoard } from '../boards/index.js';
 import { reviewBoard } from '../boards/review.js';
 import { createToolRuleTestRegistry, selfReviewWorkBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
+import type { GithubIntegration } from '../integrations/github/integration.js';
+import { recordFactoryPullRequestProvenance } from '../integrations/github/provenance.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
 import { setFactoryToolsRole } from './binding-context.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
 import { exitApproved, exitOutcome, exitRefused } from './exit-result.js';
+import { applyPhaseOutcome } from './phase-outcome-move.js';
+import { createFactoryPhaseStateProcessor } from './phase-processor.js';
 import { FactoryPhaseStateProcessor } from './processor.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -470,6 +479,36 @@ describe('FactoryPhaseStateProcessor', () => {
     );
   });
 
+  it('records pull request provenance from a gh pr create step when built for a host with GitHub', async () => {
+    const seeded = await createFactoryStorageForTests();
+    await prepare(seeded.workItems);
+    const github = {} as GithubIntegration;
+    const processor = createFactoryPhaseStateProcessor({
+      configVersion: 'rules-v1',
+      boards: createTriageWorkRegistry(),
+      storage: seeded.workItems,
+      github: { integration: github, sourceControl: seeded.sourceControl, integrations: seeded.integrations },
+    });
+
+    await processor.processInputStep(
+      inputArgs(requestContext(), [
+        toolMessage({
+          toolName: 'execute_command',
+          args: { command: 'gh pr create --title test' },
+          result: { stdout: 'https://github.com/acme/repo/pull/17' },
+        }),
+      ]),
+    );
+
+    expect(recordFactoryPullRequestProvenance).toHaveBeenCalledWith(
+      github,
+      expect.anything(),
+      expect.anything(),
+      seeded.workItems,
+      expect.objectContaining({ toolName: 'execute_command', toolCallId: 'tool-call-1' }),
+    );
+  });
+
   it('continues authoritative tool-result ingress when provenance recording fails', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     await prepare(storage);
@@ -709,7 +748,7 @@ describe('FactoryPhaseStateProcessor', () => {
         { role: 'plan', message: approved(), released: true },
         { role: 'work', message: approved(), released: true },
         { role: 'triage', message: approved(), released: false },
-        { role: 'plan', message: toolMessage({ result: { content: 'Plan rejected.' } }), released: false },
+        { role: 'plan', message: toolMessage({ result: { submittedPlan: { action: 'rejected' } } }), released: false },
         { role: 'plan', message: toolMessage({ state: 'error', result: 'boom' }), released: false },
       ] as const;
       for (const c of cases) {
@@ -748,7 +787,7 @@ describe('FactoryPhaseStateProcessor', () => {
       }
     });
 
-    it('reads an approved plan from the in-run submit_plan result, whose plan fields may be undefined', async () => {
+    it('moves an approved plan to Building when its own hosted run ends, even without optional plan fields', async () => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const prepared = await prepare(storage, 'work');
       const boards = createTriageWorkRegistry();
@@ -765,6 +804,15 @@ describe('FactoryPhaseStateProcessor', () => {
       );
       const card = await storage.get({ orgId: 'org-1', id: prepared.item.id });
       expect(card?.metadata).toMatchObject({ phaseExit: { phase: 'planning', tool: 'submit_plan' } });
+
+      const transitionService = new FactoryTransitionService({ configVersion: 'rules-v1', boards, storage });
+      const boardEngine = new DispatcherBoardEngine({ transitionService, workItems: storage, boards });
+      const deps = { storage, boards, boardEngine };
+      const expected = { phase: 'planning' };
+      await applyPhaseOutcome(deps, { ...prepared.binding, id: 'another-binding' }, expected);
+      expect(await stageOf(storage, prepared.item.id)).toEqual(['planning']);
+      await applyPhaseOutcome(deps, prepared.binding, expected);
+      expect(await stageOf(storage, prepared.item.id)).toEqual(['execute']);
     });
 
     it('reads an approved plan from the latest message when a continued run’s steps carry no tool results', async () => {

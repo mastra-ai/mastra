@@ -10,6 +10,7 @@ import {
   createKnowledgeImporterExportDDLTests,
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
+  checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
@@ -30,7 +31,7 @@ import type { DbClient } from '../../db';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
-import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -754,3 +755,12 @@ async function hostWritesWithoutSequenceTables(storage: MastraCompositeStore) {
     warn.mockRestore();
   }
 }
+
+it('adds the manifest to existing schema 4 without resetting pages', async () => {
+  expect(KnowledgePG.getExportDDL('knowledge_contract_test').join(' ')).toContain(
+    '"knowledge_contract_test"."mastra_knowledge_index_manifest"',
+  );
+  await checkKnowledgeManifestUpgrade(new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }), () =>
+    pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_index_manifest'),
+  );
+});

@@ -3488,6 +3488,67 @@ Book flights through the travel portal.`;
         });
     });
 
+    describe('returnEachLine with buffered blocks', () => {
+      const text = [
+        '# Pricing',
+        '',
+        '| Plan | Price |',
+        '| --- | --- |',
+        '| Pro | $10 |',
+        '',
+        'Billed monthly.',
+        '',
+        '~~~bash',
+        '# not a heading | still code',
+        'npm install',
+        '~~~',
+        '',
+        '# Notes',
+        '',
+        'Use A | B wisely.',
+        'Next line.',
+      ].join('\n');
+
+      const pricingLines = [
+        '| Plan | Price |',
+        '| --- | --- |',
+        '| Pro | $10 |',
+        'Billed monthly.',
+        '~~~bash',
+        '# not a heading | still code',
+        'npm install',
+        '~~~',
+      ];
+      const notesLines = ['Use A | B wisely.', 'Next line.'];
+
+      const chunkLines = async (stripHeaders: boolean) => {
+        const doc = MDocument.fromMarkdown(text);
+        await doc.chunk({
+          strategy: 'markdown',
+          headers: [['#', 'Header 1']],
+          returnEachLine: true,
+          stripHeaders,
+        });
+        return doc.getDocs().map(d => ({ text: d.text, section: d.metadata['Header 1'] }));
+      };
+
+      it('keeps every table row, fenced code line, and prose pipe line when stripping headers', async () => {
+        expect(await chunkLines(true)).toEqual([
+          ...pricingLines.map(line => ({ text: line, section: 'Pricing' })),
+          ...notesLines.map(line => ({ text: line, section: 'Notes' })),
+        ]);
+      });
+
+      it('keeps every table row, fenced code line, and prose pipe line when keeping headers', async () => {
+        expect(await chunkLines(false)).toEqual([
+          { text: '# Pricing', section: 'Pricing' },
+          ...pricingLines.map(line => ({ text: line, section: 'Pricing' })),
+          { text: '# Notes', section: 'Notes' },
+          ...notesLines.map(line => ({ text: line, section: 'Notes' })),
+        ]);
+      });
+    });
+
     it('should handle stripHeaders option', async () => {
       const text = `# Title
 

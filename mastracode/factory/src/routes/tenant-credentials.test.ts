@@ -492,9 +492,16 @@ describe('resolveTenantProviderDefaultModel', () => {
     await seed.credentials.setCredential(USER_TENANT, 'openai-codex', FRESH_OAUTH);
 
     await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'anthropic/claude-opus-5')).resolves.toBe(
-      'openai/gpt-6.1-sol',
+      'openai/gpt-6.3-astra',
     );
-    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('openai/gpt-6.1-sol');
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('openai/gpt-6.3-astra');
+  });
+
+  it('keeps a usable saved OpenAI model instead of switching it to the Build default', async () => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'openai-codex', FRESH_OAUTH);
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'openai/gpt-6.1-sol')).resolves.toBeUndefined();
   });
 
   it.each([
@@ -504,7 +511,7 @@ describe('resolveTenantProviderDefaultModel', () => {
     registerTenantCredentialResolver(seed.credentials);
     await seed.credentials.setCredential(USER_TENANT, provider, { type: 'api_key', key: 'user-key' });
 
-    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'openai/gpt-6.1-sol')).resolves.toBe(modelId);
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'openai/gpt-6.3-astra')).resolves.toBe(modelId);
   });
 
   it('keeps a usable stored Google model for a Google-only tenant', async () => {

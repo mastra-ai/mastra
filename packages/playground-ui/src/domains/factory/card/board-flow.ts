@@ -1,7 +1,7 @@
 import { boardIdOf, CREATE_CHANGE_REQUEST_TOOL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
-import type { BoardPhaseKind, InstalledBoardInfo } from '@mastra/client-js';
+import type { InstalledBoardInfo } from '@mastra/client-js';
 
-import { phaseIconKind } from '../board/board-icons';
+import type { PhaseLook } from '../board/board-icons';
 
 /** A board as the catalog sends it: its phases. */
 export type BoardInfo = Pick<InstalledBoardInfo, 'id' | 'title' | 'initialPhase' | 'phases'> &
@@ -129,7 +129,8 @@ export function boardLoop(board: BoardInfo | undefined): BoardLoop | undefined {
   };
 }
 
-export function boardPhaseIconKind(board: BoardInfo | undefined, stage: string): BoardPhaseKind | undefined {
-  const kind = phaseKindOf(board, stage);
-  return board && kind ? phaseIconKind(board.id, kind) : undefined;
+/** What a phase of the board is drawn from: its stored icon and its kind. Empty when the board does not have it. */
+export function phaseLookOf(board: BoardInfo | undefined, stage: string): PhaseLook {
+  const phase = phaseOf(board, stage);
+  return { kind: phase?.kind, icon: phase?.icon };
 }

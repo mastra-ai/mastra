@@ -1,5 +1,45 @@
 # @mastra/schema-compat
 
+## 1.4.4
+
+### Patch Changes
+
+- JSON Schema validation issues now carry `code` and `expected` for type errors, and `code` and `missingProperty` for missing required properties, on both Node and Cloudflare Workers. Tools can use them to tell the model what to fix (#32643). ([#33296](https://github.com/mastra-ai/mastra/pull/33296))
+
+- Fixed `JSONSchema7`, `Schema` and `jsonSchema` exported from `@mastra/schema-compat` being typed as `any`. The published declarations pointed at a `json-schema/index.js` file that does not exist, so these exports silently lost their types in every project. They now resolve to the real types. ([#33234](https://github.com/mastra-ai/mastra/pull/33234))
+
+- Fixed `zodToJsonSchema` ignoring the `root`, `relative` and `seen` reference strategies for Zod 4 schemas. Passing one of these strategies now emits `$ref` pointers to shared `$defs` for reused subschemas, and those definitions get the same nullable normalization as inline schemas. Calls that omit the strategy or pass `none` keep the existing inline output. Recursive Zod 4 schemas, which are always placed in `$defs`, now also get this nullable normalization inside their definitions. Fixes [#32467](https://github.com/mastra-ai/mastra/issues/32467). ([#33292](https://github.com/mastra-ai/mastra/pull/33292))
+
+  ```ts
+  const location = z.object({ city: z.string() });
+  const trip = z.object({ origin: location, destination: location.optional() });
+
+  zodToJsonSchema(trip, 'jsonSchema7', 'root');
+  // properties.origin and properties.destination are now { $ref: '#/$defs/__schema0' }
+  ```
+
+## 1.4.4-alpha.1
+
+### Patch Changes
+
+- JSON Schema validation issues now carry `code` and `expected` for type errors, and `code` and `missingProperty` for missing required properties, on both Node and Cloudflare Workers. Tools can use them to tell the model what to fix (#32643). ([#33296](https://github.com/mastra-ai/mastra/pull/33296))
+
+- Fixed `zodToJsonSchema` ignoring the `root`, `relative` and `seen` reference strategies for Zod 4 schemas. Passing one of these strategies now emits `$ref` pointers to shared `$defs` for reused subschemas, and those definitions get the same nullable normalization as inline schemas. Calls that omit the strategy or pass `none` keep the existing inline output. Recursive Zod 4 schemas, which are always placed in `$defs`, now also get this nullable normalization inside their definitions. Fixes [#32467](https://github.com/mastra-ai/mastra/issues/32467). ([#33292](https://github.com/mastra-ai/mastra/pull/33292))
+
+  ```ts
+  const location = z.object({ city: z.string() });
+  const trip = z.object({ origin: location, destination: location.optional() });
+
+  zodToJsonSchema(trip, 'jsonSchema7', 'root');
+  // properties.origin and properties.destination are now { $ref: '#/$defs/__schema0' }
+  ```
+
+## 1.4.4-alpha.0
+
+### Patch Changes
+
+- Fixed `JSONSchema7`, `Schema` and `jsonSchema` exported from `@mastra/schema-compat` being typed as `any`. The published declarations pointed at a `json-schema/index.js` file that does not exist, so these exports silently lost their types in every project. They now resolve to the real types. ([#33234](https://github.com/mastra-ai/mastra/pull/33234))
+
 ## 1.4.3
 
 ### Patch Changes

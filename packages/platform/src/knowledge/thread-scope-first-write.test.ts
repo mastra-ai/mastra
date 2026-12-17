@@ -36,11 +36,14 @@ async function service() {
     req.on('end', async () => {
       const operation = req.url!.split('/operations/')[1]!;
       const { input } = JSON.parse(body || '{}', dates) as { input?: unknown };
+      const [target, method] = operation.startsWith('sequences.')
+        ? [store.sequences!, operation.slice('sequences.'.length)]
+        : [store, operation];
       const result =
         operation === 'getScopeDeclarations'
           ? JSON.parse(served)
-          : await (store as unknown as Record<string, (input: unknown) => Promise<unknown>>)[operation]!.call(
-              store,
+          : await (target as unknown as Record<string, (input: unknown) => Promise<unknown>>)[method]!.call(
+              target,
               input,
             );
       res.writeHead(200, { 'content-type': 'application/json' });

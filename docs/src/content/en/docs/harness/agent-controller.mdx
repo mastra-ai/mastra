@@ -40,7 +40,7 @@ const agent = new Agent({
   id: 'assistant',
   name: 'Assistant',
   instructions: 'Help the user plan and complete tasks.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const controller = new AgentController({
@@ -218,7 +218,7 @@ console.log(session.mode.resolve().instructions)
 Switch models independently with [`session.model.switch()`](/reference/agent-controller/session#sessionmodelswitchmodelid-options), then read the active selection with [`session.model.get()`](/reference/agent-controller/session#sessionmodelget). The selection is stored as the thread's current model and remains active when the Session changes modes:
 
 ```typescript
-await session.model.switch('__GATEWAY_ANTHROPIC_MODEL_SONNET__')
+await session.model.switch('__ROUTER_ANTHROPIC_MODEL_SONNET__')
 
 console.log(session.model.get())
 ```
@@ -235,8 +235,8 @@ const controller = new AgentController({
   omConfig: {
     observerModel: 'auto',
     reflectorModel: 'auto',
-    defaultObserverModelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
-    defaultReflectorModelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    defaultObserverModelId: '__ROUTER_OPENAI_MODEL_LUNA__',
+    defaultReflectorModelId: '__ROUTER_OPENAI_MODEL_LUNA__',
     resolveAutoModelId: ({ currentModelId }) => currentModelId,
   },
 })
@@ -380,7 +380,7 @@ const controller = new AgentController({
       instructions: 'Inspect the change and report actionable findings.',
       allowedControllerTools: ['searchDocs'],
       allowedWorkspaceTools: ['view', 'find_files'],
-      defaultModelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      defaultModelId: '__ROUTER_OPENAI_MODEL_LUNA__',
     },
   ],
 })
@@ -392,12 +392,12 @@ Use [`session.subagents.model.set()`](/reference/agent-controller/session#sessio
 
 ```typescript
 await session.subagents.model.set({
-  modelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  modelId: '__ROUTER_OPENAI_MODEL_LUNA__',
 })
 
 await session.subagents.model.set({
   agentType: 'code-reviewer',
-  modelId: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  modelId: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
 })
 
 const reviewerModel = session.subagents.model.get({

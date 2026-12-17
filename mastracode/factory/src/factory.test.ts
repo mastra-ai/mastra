@@ -15,6 +15,7 @@ import { AgentController } from '@mastra/core/agent-controller';
 import type { MastraBrowser } from '@mastra/core/browser';
 import { AgentControllerChannels } from '@mastra/core/channels';
 import { Knowledge } from '@mastra/core/knowledge';
+import { MastraGateway } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute, AuthInitContext, IMastraAuthProvider, ServerConfig } from '@mastra/core/server';
@@ -46,6 +47,7 @@ import type { VersionControl } from './capabilities/version-control.js';
 import { MastraFactory } from './factory.js';
 import type { FactoryIntegration, IntegrationContext } from './integrations/base.js';
 import type * as platformGithubModule from './integrations/platform/github/integration.js';
+import { postedRunErrorReset } from './integrations/posted-run-error.js';
 import { migrateFactoryStorage } from './migrations/index.js';
 import type * as migrationsModule from './migrations/index.js';
 import { FACTORY_MIGRATIONS } from './migrations/registry.js';
@@ -677,9 +679,10 @@ describe('MastraFactory.prepare', () => {
     const input = await inputProcessors({ requestContext: new RequestContext() });
     expect(input.slice(0, 3)).toEqual([first, second, expect.any(FactoryEnvironmentStateProcessor)]);
     const output = config.outputProcessors as unknown[];
-    expect(output).toHaveLength(2);
+    expect(output).toHaveLength(3);
     expect(output[0]).toBe(out);
     expect(output[1]).toBeInstanceOf(FactoryReplyCredentialProcessor);
+    expect(output[2]).toBe(postedRunErrorReset);
   });
 
   it('still loads the saved memory settings when work items are unavailable', async () => {
@@ -2434,7 +2437,7 @@ describe('MastraFactory.prepare', () => {
         'review',
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       // Head validation still runs as the App; only the published review changes identity.
       expect(getPullRequest).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2447,7 +2450,7 @@ describe('MastraFactory.prepare', () => {
     it('falls back to the worker PAT when no reviewer PAT is configured', async () => {
       const { createReview, review } = await reviewFactory({ pat: 'ghp_worker' }, 'review');
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_worker' } }),
       );
@@ -2456,7 +2459,7 @@ describe('MastraFactory.prepare', () => {
     it('posts as the App in a review session when the org has no PAT configured', async () => {
       const { createReview, settingsGet, review } = await reviewFactory({}, 'review');
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2469,7 +2472,7 @@ describe('MastraFactory.prepare', () => {
         'builder',
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2482,7 +2485,7 @@ describe('MastraFactory.prepare', () => {
         null,
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2496,7 +2499,7 @@ describe('MastraFactory.prepare', () => {
         { interactive: true },
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' } }),
       );
@@ -2537,7 +2540,7 @@ describe('MastraFactory.prepare', () => {
         { settingsError: new Error('integration settings storage is unavailable') },
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -3376,6 +3379,8 @@ describe('MastraFactory.prepare', () => {
       owner: { id: 'user_o', organizationId: 'org_1' },
     };
     const admins = new Set(['user_o']);
+    // Who the configured tools were resolved for, each time the tool catalog listed them.
+    const toolsResolvedFor: unknown[] = [];
     const config = await prepareFactory({
       storage: fakeStorage(),
       auth: fakeProvider({
@@ -3384,11 +3389,35 @@ describe('MastraFactory.prepare', () => {
         isOrganizationAdmin: vi.fn(async (_orgId: string, userId: string) => admins.has(userId)),
       }),
       publicUrl: 'https://factory.example.com',
+      // A service issues come in from, so the intake settings routes are served.
+      integrations: [
+        fakeIntegration({
+          id: 'tracker',
+          intake: {
+            listSources: async () => [{ id: 'team-1', name: 'Platform', type: 'team' }],
+            listItems: async () => ({ items: [], nextCursor: null }),
+            listIssues: async () => ({ issues: [], nextCursor: null }),
+            getIssue: async () => null,
+            createComment: async () => null,
+            updateIssue: async () => null,
+          },
+        }),
+      ],
+      tools: ({ requestContext }) => {
+        toolsResolvedFor.push(requestContext.get('user'));
+        return { deploy_preview: { description: 'Deploy a preview.', execute: async () => ({}) } };
+      },
       mcp: { authorizationServers: ['https://auth.example.com'] },
     });
     const server = (config.buildServerConfig as () => ServerConfig)();
     const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
-      controller: sessionNotifierStub,
+      controller: {
+        ...sessionNotifierStub,
+        listAvailableModels: async () => [
+          { id: 'openai/gpt-5.6', modelName: 'gpt-5.6', provider: 'openai', hasApiKey: false },
+          { id: 'anthropic/claude-fable-5', modelName: 'claude-fable-5', provider: 'anthropic', hasApiKey: false },
+        ],
+      },
       authStorage: {},
     });
     const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
@@ -3434,7 +3463,11 @@ describe('MastraFactory.prepare', () => {
             .slice(5);
       return JSON.parse(json).result;
     };
-    type ListedTool = { name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
+    type ListedTool = {
+      name: string;
+      inputSchema?: { required?: string[]; properties?: object };
+      annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+    };
     const listTools = async (token: string) => (await rpc(token, 'tools/list')).tools as ListedTool[];
     const toolNames = async (token: string) => (await listTools(token)).map(tool => tool.name);
     const callTool = async (token: string, name: string, args: object = {}) => {
@@ -3446,8 +3479,11 @@ describe('MastraFactory.prepare', () => {
     const viewerTools = await toolNames('viewer');
     expect(viewerTools).toEqual(expect.arrayContaining(['factory_board_catalog', 'factory_intake_route_list']));
     expect(viewerTools).not.toContain('factory_board_create');
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_session_list', 'factory_session_get']));
+    expect(viewerTools).not.toContain('factory_session_delete');
     const memberTools = await toolNames('member');
     expect(memberTools).toContain('factory_decision_approve');
+    expect(memberTools).toEqual(expect.arrayContaining(['factory_session_title_update', 'factory_session_delete']));
     // Settings only an admin may change aren't offered to anyone else.
     for (const adminTool of ['factory_project_update', 'factory_board_create', 'factory_skill_create']) {
       expect(memberTools).not.toContain(adminTool);
@@ -3481,6 +3517,168 @@ describe('MastraFactory.prepare', () => {
     const skills = await callTool('viewer', 'factory_skill_list');
     expect(JSON.parse(skills.text).skills).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: 'release-notes' })]),
+    );
+
+    // The tools a board phase can grant are the ones the Factory UI's phase editor is given.
+    expect(viewerTools).toContain('factory_tool_catalog');
+    expect(hints.factory_tool_catalog).toMatchObject({ readOnlyHint: true });
+    // It asks the caller for nothing.
+    const catalogTool = (await listTools('viewer')).find(tool => tool.name === 'factory_tool_catalog');
+    expect(catalogTool?.inputSchema?.required ?? []).toEqual([]);
+    expect(catalogTool?.inputSchema?.properties ?? {}).toEqual({});
+    // The configured tools are resolved for the MCP caller, as their own sessions would get them.
+    toolsResolvedFor.length = 0;
+    const sessionTools = await callTool('viewer', 'factory_tool_catalog');
+    expect(sessionTools.isError, sessionTools.text).toBe(false);
+    expect(toolsResolvedFor).toEqual([{ workosId: 'user_v', organizationId: 'org_1' }]);
+    expect(JSON.parse(sessionTools.text).tools).toContainEqual({
+      id: 'deploy_preview',
+      label: 'deploy_preview',
+      description: 'Deploy a preview.',
+      group: 'custom',
+    });
+    const served = await app.request('http://localhost/web/factory/tools', {
+      headers: { Authorization: 'Bearer viewer' },
+    });
+    expect(served.status).toBe(200);
+    expect(JSON.parse(sessionTools.text)).toEqual(await served.json());
+    // Personal model defaults: anyone may look, anyone who writes may change their own, and
+    // a change is the caller's alone, as the same read over HTTP shows.
+    expect(viewerTools).toContain('factory_default_model_get');
+    expect(viewerTools).not.toContain('factory_default_model_update');
+    expect(memberTools).toEqual(expect.arrayContaining(['factory_default_model_update', 'factory_model_packs_update']));
+    expect(hints.factory_default_model_get).toMatchObject({ readOnlyHint: true });
+    const setDefault = await callTool('member', 'factory_default_model_update', {
+      body: { modelId: 'openai/gpt-5.6' },
+    });
+    expect(setDefault.isError, setDefault.text).toBe(false);
+    expect(JSON.parse(setDefault.text)).toEqual({ ok: true, modelId: 'openai/gpt-5.6' });
+    const quick = { id: 'quick', name: 'Quick', models: [{ modelId: 'openai/gpt-5.6-sol', thinkingLevel: 'low' }] };
+    const setPacks = await callTool('member', 'factory_model_packs_update', {
+      body: { modelPacks: [quick], defaultModelPackId: 'quick' },
+    });
+    expect(setPacks.isError, setPacks.text).toBe(false);
+    const memberDefaults = JSON.parse((await callTool('member', 'factory_default_model_get')).text);
+    expect(memberDefaults).toMatchObject({ modelPacks: [quick], defaultModelPackId: 'quick' });
+    const servedDefaults = await app.request('http://localhost/web/config/default-model', {
+      headers: { Authorization: 'Bearer member' },
+    });
+    expect(await servedDefaults.json()).toEqual(memberDefaults);
+    expect(JSON.parse((await callTool('viewer', 'factory_default_model_get')).text)).toMatchObject({
+      modelPacks: [],
+      defaultModelPackId: null,
+    });
+    const badPacks = await callTool('member', 'factory_model_packs_update', {
+      body: { modelPacks: [quick], defaultModelPackId: 'missing' },
+    });
+    expect(badPacks.isError).toBe(true);
+
+    // Model discovery: what a default model or a pack can name is what the caller's own credentials
+    // reach, the same answer the settings pickers get over HTTP. A signed-in caller's catalog also
+    // asks the Mastra Gateway for its models; this test keeps that off the network.
+    const gatewayCatalog = vi.spyOn(MastraGateway.prototype, 'fetchProviders').mockResolvedValue({});
+    onTestFinished(() => gatewayCatalog.mockRestore());
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_model_list', 'factory_provider_list']));
+    expect(hints.factory_model_list).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_provider_list).toMatchObject({ readOnlyHint: true });
+    const savedKey = await app.request('http://localhost/web/config/providers/openai/key', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer member', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'sk-member' }),
+    });
+    expect(savedKey.status).toBe(200);
+    const servedTo = async (token: string, path: string) =>
+      (await app.request(`http://localhost${path}`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    const memberModels = JSON.parse((await callTool('member', 'factory_model_list')).text);
+    expect(memberModels.models).toEqual([
+      expect.objectContaining({ id: 'openai/gpt-5.6', credentialHolder: 'personal' }),
+    ]);
+    expect(memberModels).toEqual(await servedTo('member', '/web/config/models'));
+    expect(gatewayCatalog).toHaveBeenCalled();
+    // The member's key is theirs: the viewer can run none of these models.
+    expect(JSON.parse((await callTool('viewer', 'factory_model_list')).text)).toEqual({ models: [] });
+    // A Factory project answers with the credentials its sessions run on.
+    const projectId = ((await created.json()) as { project: { id: string } }).project.id;
+    const projectModels = await callTool('member', 'factory_model_list', { query: { factoryId: projectId } });
+    expect(projectModels.isError, projectModels.text).toBe(false);
+    expect(JSON.parse(projectModels.text)).toEqual(
+      await servedTo('member', `/web/config/models?factoryId=${projectId}`),
+    );
+    const memberProviders = JSON.parse((await callTool('member', 'factory_provider_list')).text);
+    expect(memberProviders.providers).toEqual(
+      expect.arrayContaining([expect.objectContaining({ provider: 'openai', source: 'stored-user' })]),
+    );
+    expect(memberProviders).toEqual(await servedTo('member', '/web/config/providers'));
+
+    // Memory settings: your own unless factoryId names the Factory, which the agent reads from
+    // factory_project_get; only an admin changes the Factory's.
+    expect(viewerTools).toContain('factory_memory_settings_get');
+    expect(viewerTools).not.toContain('factory_memory_thresholds_update');
+    expect(memberTools).toEqual(
+      expect.arrayContaining([
+        'factory_memory_model_update',
+        'factory_memory_thresholds_update',
+        'factory_memory_attachments_update',
+      ]),
+    );
+    expect(hints.factory_memory_settings_get).toMatchObject({ readOnlyHint: true });
+    const memoryTool = (await listTools('member')).find(tool => tool.name === 'factory_memory_thresholds_update');
+    expect(memoryTool?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(JSON.stringify(memoryTool?.inputSchema)).toContain('factory_project_get');
+    const thisFactory = JSON.parse((await callTool('member', 'factory_project_get')).text).project.id;
+    expect(thisFactory).toBe(projectId);
+
+    const ownThreshold = await callTool('member', 'factory_memory_thresholds_update', {
+      body: { observationThreshold: 30_000 },
+    });
+    expect(ownThreshold.isError, ownThreshold.text).toBe(false);
+    expect(JSON.parse(ownThreshold.text)).toMatchObject({ ok: true, config: { observationThreshold: 30_000 } });
+    const sharedByMember = await callTool('member', 'factory_memory_model_update', {
+      role: 'observer',
+      body: { modelId: 'openai/gpt-5.6', factoryId: thisFactory },
+    });
+    expect(sharedByMember).toMatchObject({ isError: true, text: expect.stringContaining('organization admins') });
+    const sharedByAdmin = await callTool('owner', 'factory_memory_model_update', {
+      role: 'observer',
+      body: { modelId: 'openai/gpt-5.6', factoryId: thisFactory },
+    });
+    expect(sharedByAdmin.isError, sharedByAdmin.text).toBe(false);
+    const factoryMemory = JSON.parse(
+      (await callTool('member', 'factory_memory_settings_get', { query: { factoryId: thisFactory } })).text,
+    );
+    expect(factoryMemory.config.observer.model).toBe('openai/gpt-5.6');
+    expect(factoryMemory).toEqual(await servedTo('member', `/web/config/om?factoryId=${thisFactory}`));
+    const ownMemory = JSON.parse((await callTool('member', 'factory_memory_settings_get')).text);
+    expect(ownMemory.config).toMatchObject({ observationThreshold: 30_000, observer: { model: 'auto' } });
+    expect(ownMemory).toEqual(await servedTo('member', '/web/config/om'));
+
+    // Intake: anyone reads it; only an admin picks sources and binds them to the Factory.
+    const intakeWrites = [
+      'factory_intake_config_update',
+      'factory_intake_binding_set',
+      'factory_intake_binding_delete',
+    ];
+    expect(viewerTools).toEqual(
+      expect.arrayContaining([
+        'factory_intake_config_get',
+        'factory_intake_binding_list',
+        'factory_intake_source_list',
+        'factory_intake_item_list',
+      ]),
+    );
+    for (const name of intakeWrites) expect(memberTools).not.toContain(name);
+    const ownerTools = await listTools('owner');
+    expect(ownerTools.map(tool => tool.name)).toEqual(expect.arrayContaining(intakeWrites));
+    const bindingTool = ownerTools.find(tool => tool.name === 'factory_intake_binding_set');
+    expect(JSON.stringify(bindingTool?.inputSchema)).toContain('factory_project_get');
+    expect(JSON.parse((await callTool('viewer', 'factory_intake_config_get')).text)).toEqual(
+      await servedTo('viewer', '/web/intake/config'),
+    );
+    expect(JSON.parse((await callTool('viewer', 'factory_intake_binding_list')).text)).toEqual(
+      await servedTo('viewer', '/web/intake/bindings'),
+    );
+    expect(JSON.parse((await callTool('viewer', 'factory_intake_source_list')).text)).toEqual(
+      await servedTo('viewer', '/web/intake/sources'),
     );
 
     // An admin-only setting changes for an admin; access is looked up on every request,

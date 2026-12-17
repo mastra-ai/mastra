@@ -1,10 +1,10 @@
 ---
-title: "Importers"
-description: "Write a Knowledge importer that keeps pages in sync with another system, and run it from your app."
+title: 'Importers'
+description: 'Write a Knowledge importer that keeps pages in sync with another system, and run it from your app.'
 packages:
-  - "@mastra/core"
-  - "@mastra/libsql"
-  - "@mastra/pg"
+  - '@mastra/core'
+  - '@mastra/libsql'
+  - '@mastra/pg'
 ---
 
 # Importers
@@ -116,6 +116,8 @@ export class HelpDeskImporter extends KnowledgeImporter({
 
 Set `parent` to another item's `sourceId` to nest pages. You can send a child before its parent. Until the parent is imported, the child waits directly under the target. After the parent is written, Knowledge moves waiting children under it in bounded batches, in the same run or a later one.
 
+When the parent is a timeline sequence, the child page shows on that timeline. Set `occurredAt` to an ISO 8601 time to sort it at that time instead of when Knowledge first created the page. This places backfilled pages, such as a chat thread, beside the message they belong to. An item upserted again without `occurredAt` sorts at the time the page was first created, not the time of the resend. A declare keeps the time the page has. Under any other parent, the page keeps `occurredAt` but sorts as usual.
+
 ### Place items by path
 
 When the source already has a tree of names, such as a site's URLs, set `path` instead of `parent`. It's a list of key segments under the target, ending with the item's own key:
@@ -164,6 +166,22 @@ const history = meeting && (await ctx.knowledge?.pageActivity(meeting.pageId))
 - **`ctx.knowledge`** reads pages in the binding's target scope as the importer, with viewer access to that scope only: `getPage({ id })` or `getPage({ path })`, `listPages({ under })` for child pages (the target page by default), and `pageActivity(pageId)` to see who changed a page and when. A page outside the scope reads as missing. Lists return at most 100 entries a call, with a `nextCursor`.
 
 Writes still go through `ctx.items` only.
+
+### Titles and keys that contain `|`
+
+In a page link, the first `|` ends the page reference and starts a label. For example, `[[org:acme#policies/refund|refund policy]]` links the refund policy page with the label "refund policy".
+
+An item's title can contain `|`, such as `Q3 | Q4 plan`. Its key can't. The key comes from the item's `key`, its `sourceId`, or the last segment of its `path`. When an import would create a page, folder or anchor whose key contains `|`, or change a key to one, the item is refused as `invalid`. A page that already has `|` in its key keeps it. In the `Links:` lines it writes to such a page, Knowledge escapes each `|` as `\|`.
+
+To link a page whose name or key contains `|`, escape each `|` as `\|`:
+
+```markdown
+See [[Q3 \| Q4 plan]], or [[Q3 \| Q4 plan|the plan]] with a label.
+```
+
+Without the escape, `[[Q3 | Q4 plan]]` links a page named `Q3`, with the label `Q4 plan`.
+
+A page template key that contains `|` makes `new Knowledge()` throw a `KnowledgeDeclarationError`. Rename those template keys in your scope declarations before you upgrade.
 
 ## Remove items
 

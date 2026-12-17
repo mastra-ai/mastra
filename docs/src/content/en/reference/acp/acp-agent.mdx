@@ -33,7 +33,7 @@ export const codeSupervisor = new Agent({
   id: 'code-supervisor',
   name: 'Code Supervisor',
   instructions: 'Delegate code editing tasks to the code-agent subagent.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   agents: {
     codeAgent,
   },
@@ -153,7 +153,8 @@ export const claudeCodeAgent = new AcpAgent({
   {
     name: 'model',
     type: 'ModelId',
-    description: 'Model ID to select after ACP session creation using the ACP `session/set_model` method.',
+    description:
+      "Model ID to select after ACP session creation. Uses the agent's `model` config option when advertised, otherwise the ACP `session/set_model` method.",
     isOptional: true,
   },
 ]}
@@ -221,7 +222,7 @@ for await (const chunk of result.fullStream) {
 
 #### `getAvailableModels()`
 
-Starts the ACP process if needed and returns the model list advertised by the ACP session.
+Starts the ACP process if needed and returns the model list advertised by the ACP session. If the agent advertises a `model` config option, its choices are returned, with grouped choices flattened into one list. Otherwise the legacy session model list is returned.
 
 ```typescript
 const models = await codeAgent.getAvailableModels()
@@ -230,15 +231,38 @@ const models = await codeAgent.getAvailableModels()
 
 #### `setModel(modelId)`
 
-Selects a model for the active ACP session. If the ACP agent advertises available models, the model ID must match one of them.
+Selects a model for the active ACP session. If the agent advertises a `model` config option, the model is set through it. Otherwise the legacy `session/set_model` method is used. If the agent advertises available models, the model ID must match one of them.
 
 ```typescript
 await codeAgent.setModel('__AI_SDK_ANTHROPIC_MODEL_SONNET__')
 ```
 
+### Config options
+
+ACP agents can advertise session config options, such as a model selector or reasoning effort level (`thought_level` category).
+
+#### `getConfigOptions()`
+
+Starts the ACP process if needed and returns the current session config options. The list is kept up to date from session creation, `setConfigOption()` responses, and config update notifications from the agent.
+
+```typescript
+const options = await codeAgent.getConfigOptions()
+const effort = options.find(option => option.category === 'thought_level')
+```
+
+#### `setConfigOption(configId, value)`
+
+Sets a config option by its advertised ID and returns the full updated option list. Changing one option can change others, for example a new model can offer different reasoning levels. The value must be one of the option's advertised values, or a boolean for boolean options.
+
+```typescript
+if (effort) {
+  const updated = await codeAgent.setConfigOption(effort.id, 'low')
+}
+```
+
 ## Session lifecycle
 
-`AcpAgent` starts the configured `command` on first use and initializes the ACP client. It then creates an ACP session. By default, `persistSession` is `true`, so the process and session stay alive across `generate()`, `stream()`, `getAvailableModels()`, and `setModel()` calls.
+`AcpAgent` starts the configured `command` on first use and initializes the ACP client. It then creates an ACP session. By default, `persistSession` is `true`, so the process and session stay alive across `generate()`, `stream()`, `getAvailableModels()`, `setModel()`, `getConfigOptions()`, and `setConfigOption()` calls.
 
 Set `persistSession: false` when each prompt should run in a fresh ACP process:
 
