@@ -280,11 +280,12 @@ export class SemanticManifest {
     }
     return remaining;
   }
-  async retire(source: Source, indexName: string, expected?: string) {
+  async retire(source: Source, indexName: string, expected?: string, live?: () => Promise<boolean>) {
     const { row, batch } = await this.active(source, indexName);
     if (!row || !batch || (expected !== undefined && row.version !== expected)) return;
     const key = 'debt:' + indexName + ':' + batch.ids[0];
-    if (await this.commit([drop(row), add(key, batch)])) {
+    const changes = [drop(row), add(key, batch)];
+    if (live ? await this.commitFor(indexName, changes, undefined, live) : await this.commit(changes)) {
       const [record] = await this.read([key]);
       if (record) await this.clean(record);
     }

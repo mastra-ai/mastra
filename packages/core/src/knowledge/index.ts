@@ -553,6 +553,8 @@ export class Knowledge extends MastraBase {
 
   /**
    * Reconcile one host-owned source, or inspect its eligibility without paying for embeddings.
+   * Serialize calls for the same source. With inspectOnly, missing work returns retry without mutation.
+   * pauseOnError follows reembed semantics; 429 returns rateLimited, other unhandled errors throw.
    * Retry the same reference after a pause. The manifest records the completed chunk prefix.
    * Check the caller's generation and revision in isCurrent, then compare-and-set them again
    * when acknowledging the result. This call does not activate a replacement index.

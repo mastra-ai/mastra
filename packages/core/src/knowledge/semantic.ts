@@ -158,11 +158,15 @@ export class KnowledgeSemanticIndex {
     const offset = prefix(active?.batch);
     this.currentSource = async () => (await isCurrent()) && (await this.sourceInput(source))?.digest === digest;
     if (!(await this.currentSource())) return result('retry', 0);
-    if (input && offset === needed) return result('unchanged', offset);
+    if (input && offset === needed) {
+      if ((await manifest.state())?.state.indexName !== state?.state.indexName) return result('retry', 0);
+      return result('unchanged', offset);
+    }
     if (!input && !active?.row) return result('removed', 0);
     if (inspectOnly) return result('retry', offset);
     if (input) await input.write(offset);
-    else if (state && active?.row) await manifest.retire(source, state.state.indexName, active.row.version);
+    else if (state && active?.row)
+      await manifest.retire(source, state.state.indexName, active.row.version, this.currentSource);
     const end = await manifest.state();
     const batch = end && (await manifest.active(source, end.state.indexName)).batch;
     const stored = prefix(batch);
