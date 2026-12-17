@@ -114,7 +114,13 @@ export class MCPClientServerProxy extends MCPServerBase {
   }
 
   public async listResources(): Promise<{
-    resources: Array<{ uri: string; name: string; description?: string; mimeType?: string; _meta?: Record<string, unknown> }>;
+    resources: Array<{
+      uri: string;
+      name: string;
+      description?: string;
+      mimeType?: string;
+      _meta?: Record<string, unknown>;
+    }>;
   }> {
     const client = await this.getClient();
     const resources = await client.resources.list();

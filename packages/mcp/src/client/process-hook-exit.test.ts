@@ -85,38 +85,58 @@ async function runExitHost(
 }
 
 describe.skipIf(process.platform === 'win32')('process lifecycle owner', () => {
-  it('runs the async teardown on beforeExit and preserves the host exit code', async () => {
-    const { code, stdout } = await runExitHost('before-exit');
-    expect(stdout).toContain('hook: ran');
-    expect(code).toBe(5);
-  }, TIMEOUT_MS);
+  it(
+    'runs the async teardown on beforeExit and preserves the host exit code',
+    async () => {
+      const { code, stdout } = await runExitHost('before-exit');
+      expect(stdout).toContain('hook: ran');
+      expect(code).toBe(5);
+    },
+    TIMEOUT_MS,
+  );
 
-  it('ends the process at the wait bound when a callback never settles', async () => {
-    const { code, elapsed } = await runExitHost('never-settling');
-    expect(code).toBe(4);
-    // The bound is 200ms; without it the process would hang until the test timeout.
-    expect(elapsed).toBeLessThan(5000);
-  }, TIMEOUT_MS);
+  it(
+    'ends the process at the wait bound when a callback never settles',
+    async () => {
+      const { code, elapsed } = await runExitHost('never-settling');
+      expect(code).toBe(4);
+      // The bound is 200ms; without it the process would hang until the test timeout.
+      expect(elapsed).toBeLessThan(5000);
+    },
+    TIMEOUT_MS,
+  );
 
-  it('keeps an explicit process.exit() synchronous and preserves its code', async () => {
-    const { code, stdout, stderr } = await runExitHost('explicit-exit');
-    expect(code).toBe(7);
-    expect(stdout).not.toContain('hook: ran');
-    expect(stderr).toContain('SYNCHRONOUS TERMINATION NOTICE');
-  }, TIMEOUT_MS);
+  it(
+    'keeps an explicit process.exit() synchronous and preserves its code',
+    async () => {
+      const { code, stdout, stderr } = await runExitHost('explicit-exit');
+      expect(code).toBe(7);
+      expect(stdout).not.toContain('hook: ran');
+      expect(stderr).toContain('SYNCHRONOUS TERMINATION NOTICE');
+    },
+    TIMEOUT_MS,
+  );
 
-  it('keeps the PM2 shutdown message synchronous and uses the host exit code', async () => {
-    const { code, stdout, stderr } = await runExitHost('ipc-shutdown', { sendAfterReady: 'shutdown' });
-    expect(code).toBe(9);
-    expect(stdout).not.toContain('hook: ran');
-    expect(stderr).toContain('SYNCHRONOUS TERMINATION NOTICE');
-  }, TIMEOUT_MS);
+  it(
+    'keeps the PM2 shutdown message synchronous and uses the host exit code',
+    async () => {
+      const { code, stdout, stderr } = await runExitHost('ipc-shutdown', { sendAfterReady: 'shutdown' });
+      expect(code).toBe(9);
+      expect(stdout).not.toContain('hook: ran');
+      expect(stderr).toContain('SYNCHRONOUS TERMINATION NOTICE');
+    },
+    TIMEOUT_MS,
+  );
 
-  it('flushes buffered stdio before a manual exit', async () => {
-    const { code, stdout } = await runExitHost('stdio-flush');
-    expect(code).toBe(0);
-    expect(stdout).toContain(`hook: flushed ${'x'.repeat(200_000)}`);
-  }, TIMEOUT_MS);
+  it(
+    'flushes buffered stdio before a manual exit',
+    async () => {
+      const { code, stdout } = await runExitHost('stdio-flush');
+      expect(code).toBe(0);
+      expect(stdout).toContain(`hook: flushed ${'x'.repeat(200_000)}`);
+    },
+    TIMEOUT_MS,
+  );
 
   it.each([
     { signal: 'SIGTERM' as const, exitCode: 143 },
@@ -125,7 +145,12 @@ describe.skipIf(process.platform === 'win32')('process lifecycle owner', () => {
   ])(
     'absorbs a second $signal during the async teardown and keeps the original exit code',
     async ({ signal, exitCode }) => {
-      const { code, signal: killedBy, stdout, elapsed } = await runExitHost('repeat-signal', {
+      const {
+        code,
+        signal: killedBy,
+        stdout,
+        elapsed,
+      } = await runExitHost('repeat-signal', {
         signalAfter: [
           { marker: 'host: READY', signal },
           { marker: 'hook: start', signal },
@@ -141,16 +166,20 @@ describe.skipIf(process.platform === 'win32')('process lifecycle owner', () => {
     TIMEOUT_MS,
   );
 
-  it('keeps a full listener set when the release-error reporter registers another client', async () => {
-    const { code, stdout } = await runExitHost('reentrant-release');
-    const baseline = hostCounts(stdout, 'baseline');
-    const live = Object.fromEntries(Object.keys(baseline).map(event => [event, baseline[event] + 1]));
+  it(
+    'keeps a full listener set when the release-error reporter registers another client',
+    async () => {
+      const { code, stdout } = await runExitHost('reentrant-release');
+      const baseline = hostCounts(stdout, 'baseline');
+      const live = Object.fromEntries(Object.keys(baseline).map(event => [event, baseline[event] + 1]));
 
-    // The reporter synchronously registered a new client, so the removal loop stopped instead of
-    // stripping the events that client needs: every owned event keeps one listener.
-    expect(hostCounts(stdout, 'reentered')).toEqual(live);
-    // Releasing that registration removes the whole set again.
-    expect(hostCounts(stdout, 'after-final-release')).toEqual(baseline);
-    expect(code).toBe(0);
-  }, TIMEOUT_MS);
+      // The reporter synchronously registered a new client, so the removal loop stopped instead of
+      // stripping the events that client needs: every owned event keeps one listener.
+      expect(hostCounts(stdout, 'reentered')).toEqual(live);
+      // Releasing that registration removes the whole set again.
+      expect(hostCounts(stdout, 'after-final-release')).toEqual(baseline);
+      expect(code).toBe(0);
+    },
+    TIMEOUT_MS,
+  );
 });

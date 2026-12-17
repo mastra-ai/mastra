@@ -1454,7 +1454,9 @@ To fix this you have three different options:
     errorDetails: Record<string, MCPDiscoveryErrorDetails>;
     durations?: Record<string, number>;
   }>;
-  public async listToolsetsWithErrors(options?: MCPDiscoveryOptions<Record<string, Tool<any, any, any, any>>>): Promise<{
+  public async listToolsetsWithErrors(
+    options?: MCPDiscoveryOptions<Record<string, Tool<any, any, any, any>>>,
+  ): Promise<{
     toolsets: Partial<Record<string, Partial<Record<string, Tool<any, any, any, any>>>>>;
     errors: Record<string, string>;
     errorDetails: Record<string, MCPDiscoveryErrorDetails>;

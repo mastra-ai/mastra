@@ -382,7 +382,11 @@ describe('MCPClient OAuth authorization flow', () => {
     const authorizationUrls: URL[] = [];
     const provider = new MCPOAuthClientProvider({
       redirectUrl: callbackUrl,
-      clientMetadata: { redirect_uris: [callbackUrl], client_name: 'CIMD Test Client', token_endpoint_auth_method: 'none' },
+      clientMetadata: {
+        redirect_uris: [callbackUrl],
+        client_name: 'CIMD Test Client',
+        token_endpoint_auth_method: 'none',
+      },
       clientMetadataUrl: CLIENT_METADATA_URL,
       onRedirectToAuthorization: url => {
         authorizationUrls.push(url);
@@ -483,7 +487,11 @@ describe('MCPClient OAuth authorization flow', () => {
     // rejection rather than fall back to dynamic registration.
     const provider = new MCPOAuthClientProvider({
       redirectUrl: callbackUrl,
-      clientMetadata: { redirect_uris: [callbackUrl], client_name: 'Unknown Client', token_endpoint_auth_method: 'none' },
+      clientMetadata: {
+        redirect_uris: [callbackUrl],
+        client_name: 'Unknown Client',
+        token_endpoint_auth_method: 'none',
+      },
       clientInformation: { client_id: 'unknown-client' },
       onRedirectToAuthorization: url => void authorizationUrls.push(url),
     });

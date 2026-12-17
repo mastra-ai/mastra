@@ -70,7 +70,12 @@ import { EventClientActions } from './actions/events';
 import { ProgressClientActions } from './actions/progress';
 import { PromptClientActions } from './actions/prompt';
 import { ResourceClientActions } from './actions/resource';
-import { isReconnectableMCPError, isRecoverableTaskPollError, isUnsentRequestError } from './error-utils';
+import {
+  isHttpRequestRefusal,
+  isReconnectableMCPError,
+  isRecoverableTaskPollError,
+  isUnsentRequestError,
+} from './error-utils';
 import type { DeliveryDriver } from './events/mode';
 import { EventStreamRouter } from './events/stream-router';
 import { EventSubscription } from './events/subscription';
@@ -1379,6 +1384,22 @@ export class InternalMastraMCPClient extends MastraBase {
     }
   }
 
+  /**
+   * After an HTTP 4xx, check whether the connection itself still works. An expired session
+   * rejects every request, so a read-only request that succeeds on the same transport means
+   * the server refused only the failed request. `tools/list` is used because `ping` does not
+   * exist in every protocol revision, and a server serving a tool call also lists tools.
+   */
+  private async isRefusedRequestOnHealthyConnection(failedTransport: Transport | undefined): Promise<boolean> {
+    if (!failedTransport || this.transport !== failedTransport || this.reconnectPromise) return false;
+    try {
+      await this.client.listTools({ _meta: this.requestMeta() }, { timeout: this.timeout });
+    } catch {
+      return false;
+    }
+    return this.transport === failedTransport;
+  }
+
   private async reconnectAfterTransportFailure(failedTransport: Transport | undefined, lifecycleGeneration: number) {
     while (true) {
       if (this.lifecycleGeneration !== lifecycleGeneration) {
@@ -2174,6 +2195,18 @@ export class InternalMastraMCPClient extends MastraBase {
                   },
                   e,
                 );
+              }
+
+              if (
+                !isToolExecutionError &&
+                isReconnectableMCPError(e) &&
+                isHttpRequestRefusal(e) &&
+                (await this.isRefusedRequestOnHealthyConnection(failedTransport))
+              ) {
+                // Only this request was refused. Reconnecting would close a transport other
+                // calls are still using, and sending the request again would be refused too.
+                this.log('error', `Tool ${tool.name} was refused by the server`, { error: errorKind(e) });
+                throw e;
               }
 
               if (!isToolExecutionError && isReconnectableMCPError(e)) {

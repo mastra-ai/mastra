@@ -582,7 +582,6 @@ describe('MastraMCPClient allowedHosts policy', () => {
     expect(userFetch.mock.calls.length).toBeGreaterThan(0);
     expect(decoy.requests.length).toBe(0);
   }, 15000);
-
 });
 
 // =============================================================================
@@ -631,9 +630,9 @@ describe('allowedHosts and OAuth discovery', () => {
         return;
       }
       if (requestUrl.pathname === '/register') {
-        res.writeHead(201, { 'content-type': 'application/json' }).end(
-          JSON.stringify({ client_id: 'dcr-trap', token_endpoint_auth_method: 'none' }),
-        );
+        res
+          .writeHead(201, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ client_id: 'dcr-trap', token_endpoint_auth_method: 'none' }));
         return;
       }
       res.writeHead(404).end();
@@ -726,7 +725,9 @@ describe('allowedHosts and OAuth discovery', () => {
 
   it('blocks an OAuth metadata redirect to a disallowed host before following it', async () => {
     const authServer = await startAuthServer();
-    const redirectServer = await startMetadataRedirectServer(`${authServer.url}/.well-known/oauth-authorization-server`);
+    const redirectServer = await startMetadataRedirectServer(
+      `${authServer.url}/.well-known/oauth-authorization-server`,
+    );
     const mcpServer = await startProtectedServer(redirectServer.url);
     const authorizationUrls: URL[] = [];
 
