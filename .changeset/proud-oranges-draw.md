@@ -20,7 +20,7 @@ The reader only answers reads:
 
 - Scores and feedback added or reviewed in Studio are written to the app's observability store and reach the project through `MastraPlatformExporter`, up to five seconds later. Without `storage`, Mastra's in-memory store handles this; a `storage` without an observability domain makes these writes fail.
 - Reviewing or replacing feedback only works on feedback stored in the app.
-- Deleting scores, feedback or traces, and scoring traces from Studio, answer 501.
+- Deleting scores, feedback or traces, and scoring traces from Studio, answer 501 (`OBSERVABILITY_READER_UNSUPPORTED`).
 - The legacy `/api/scores` and `/api/logs` routes still read the app's storage.
 - Requests scoped by `organizationId` answer 501 on the trace, span and thread query routes.
 - Results default to the app's environment, but anyone who may read observability can read every environment in the project.

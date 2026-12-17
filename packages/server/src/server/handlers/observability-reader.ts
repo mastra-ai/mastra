@@ -87,9 +87,11 @@ function unsupportedHandler(route: ServerRoute<any, any, any>) {
   const handler = route.handler;
   return async (params: ReaderParams) => {
     if (!params.mastra.observability?.getReader?.()) return handler(params as never);
-    throw new HTTPException(501, {
+    const body = {
+      code: 'OBSERVABILITY_READER_UNSUPPORTED',
       message: `${route.method} ${route.path} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
-    });
+    };
+    throw new HTTPException(501, { message: body.message, res: Response.json(body, { status: 501 }) });
   };
 }
 

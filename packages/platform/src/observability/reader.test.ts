@@ -160,7 +160,8 @@ describe('getObservabilityReader', () => {
 
     expect(response.status).toBe(501);
     expect(await response.json()).toEqual({
-      error: `POST ${path} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
+      code: 'OBSERVABILITY_READER_UNSUPPORTED',
+      message: `POST ${path} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
     });
     expect(upstream.received).toHaveLength(0);
   });

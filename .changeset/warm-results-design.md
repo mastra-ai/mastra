@@ -13,6 +13,6 @@ new Observability({
 
 - **Reads** (trace, span, score, feedback, metric and log lists, queries, aggregates and discovery) are answered by the reader. It gets only the params the route declares, without the caller's `authorization` and `cookie` headers. Feedback it returns gets its `author` from your app's auth provider, like local feedback.
 - **Writes** (adding scores and feedback, replacing feedback, updating its review status) run the app's own route: they're written to the app's observability store as the signed-in user, with the usual ownership checks, and handed to the exporters. The reader never sees them.
-- **Deletes and trace scoring** answer 501 while a reader is configured, so the app doesn't report a delete it can't make in the reader's data.
+- **Deletes and trace scoring** answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED` while a reader is configured, so the app doesn't report a delete it can't make in the reader's data.
 
 Requests scoped by `organizationId` answer 501 on the routes that filter by it. Without `server.auth`, the reader only answers Studio at `localhost` under `mastra dev`; a built app answers 403.

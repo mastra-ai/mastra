@@ -199,6 +199,7 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
       });
 
       expect(response.status).toBe(501);
+      expect(await response.json()).toMatchObject({ code: 'OBSERVABILITY_READER_UNSUPPORTED' });
       expect(await (await store()).getScoreById('score-1')).not.toBeNull();
       expect(calls).toHaveLength(0);
     });
