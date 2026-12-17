@@ -13,7 +13,8 @@ vi.mock('./computer-accessibility.js', async importOriginal => {
 
 const base = { accessToken: 'sk_test', projectId: 'proj_123', environmentId: 'env_123' };
 
-describe('computer module isolation', () => {
+// The first test cold-imports the whole package (e2b SDK included), which takes seconds under a loaded runner.
+describe('computer module isolation', { timeout: 30_000 }, () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it('never loads the computer module without MASTRA_EXPERIMENTAL_COMPUTER', async () => {

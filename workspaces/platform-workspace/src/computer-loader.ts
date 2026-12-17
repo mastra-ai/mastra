@@ -6,7 +6,7 @@ import type { PlatformComputer, PlatformComputerDeps } from './computer.js';
 export const COMPUTER_VIEWER_PORT = 6080;
 
 /** The first `@mastra/core` with the computer accessibility part the desktop needs. */
-export const COMPUTER_MIN_CORE_VERSION = '1.86.0';
+export const COMPUTER_MIN_CORE_VERSION = '1.91.0';
 
 async function loadComputerModule(): Promise<typeof import('./computer.js')> {
   // Checked before loading: a CommonJS build would load the computer with the missing export as `undefined`.
