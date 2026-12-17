@@ -1399,6 +1399,28 @@ describe('MastraMCPClient - HTTP 4xx refusal of one tool call', () => {
       await env.close();
     }
   });
+
+  it('does not reconnect a cancelled call even when the probe is skipped', async () => {
+    const env = await setup(403);
+    const client = new InternalMastraMCPClient({ name: 'refusal-cancel-skip', server: { url: env.gatewayUrl } });
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      const reconnect = vi.spyOn(client as any, 'reconnectAfterTransportFailure');
+      // The probe's early return (e.g. the failed transport already closed) must not bypass cancellation.
+      const controller = new AbortController();
+      vi.spyOn(client as any, 'isRefusedRequestOnHealthyConnection').mockImplementation(async () => {
+        controller.abort();
+        return false;
+      });
+
+      await expect(tools['refused_call'].execute?.({}, { abortSignal: controller.signal } as any)).rejects.toThrow();
+      expect(reconnect).not.toHaveBeenCalled();
+    } finally {
+      await client.disconnect().catch(() => {});
+      await env.close();
+    }
+  });
 });
 
 describe('MastraMCPClient - no outputSchema', () => {

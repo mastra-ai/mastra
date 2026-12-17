@@ -2208,10 +2208,13 @@ export class InternalMastraMCPClient extends MastraBase {
                 !isToolExecutionError &&
                 isReconnectableMCPError(e) &&
                 isHttpRequestRefusal(e) &&
-                (await this.isRefusedRequestOnHealthyConnection(failedTransport, context?.abortSignal))
+                (context?.abortSignal?.aborted ||
+                  (await this.isRefusedRequestOnHealthyConnection(failedTransport, context?.abortSignal)) ||
+                  context?.abortSignal?.aborted)
               ) {
-                // Only this request was refused. Reconnecting would close a transport other
-                // calls are still using, and sending the request again would be refused too.
+                // Only this request was refused, or the caller cancelled it. Reconnecting would close
+                // a transport other calls are still using, and sending the request again would be
+                // refused too.
                 this.log('error', `Tool ${tool.name} was refused by the server`, { error: errorKind(e) });
                 throw e;
               }
