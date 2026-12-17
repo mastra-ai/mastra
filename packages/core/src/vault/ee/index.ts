@@ -226,6 +226,26 @@ export interface VaultSessionWrite {
   expectedMac: string | null;
 }
 
+/** Identity for an in-process client. Must come from authenticated server state, never from client input. */
+export type VaultClientPrincipal = { orgId: string } & VaultPrincipal;
+
+/**
+ * Maps the server-authenticated user to a Vault principal. Receives only values the auth middleware sets,
+ * never client-supplied request context. Return `null` to give the tool no Vault access.
+ */
+export type VaultToolPrincipalResolver = (input: {
+  /** Normalized authenticated user (`mastra__normalizedUser`). */
+  user: { id: string; [key: string]: unknown };
+  /** Provider-specific authenticated user (`mastra__user`), e.g. carrying an organization or agent claims. */
+  authUser: unknown;
+}) => VaultClientPrincipal | null | Promise<VaultClientPrincipal | null>;
+
+export interface VaultToolOptions {
+  principal: VaultToolPrincipalResolver;
+  projectId?: string;
+  environmentId?: string;
+}
+
 export type VaultAuditHandler = (record: VaultAuditRecord) => void | Promise<void>;
 
 export interface VaultOptions {
@@ -234,7 +254,8 @@ export interface VaultOptions {
   /** Defaults to persisted grants. The broker must still enforce scope, binding and host restrictions. */
   authorization?: VaultAuthorizationResolver;
   serverId?: string;
-  toolScope?: { projectId: string; environmentId: string };
+  /** Enables `ctx.vault` for tools when Vault is passed to `new Mastra({ vault })`. */
+  tools?: VaultToolOptions;
   signer?: GrantSigner;
   sources?: CredentialSource[];
   allowedHosts?: string[];

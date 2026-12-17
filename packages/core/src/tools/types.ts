@@ -654,6 +654,7 @@ export interface ToolExecutionContext<
   abortSignal?: AbortSignal;
   /** Trusted server-side signal forwarded for nested FGA checks. */
   actor?: ActorSignal;
+  vault?: import('../vault/ee').VaultClient;
 
   /**
    * Workspace available for tool execution. When provided, tools can access:

@@ -75,7 +75,7 @@ import { NoOpObservability, noOpLoggerContext, noOpMetricsContext } from '../obs
 import { initContextStorage } from '../observability/context-storage';
 import { resolveCurrentSpan } from '../observability/utils';
 import type { Processor } from '../processors';
-import { RequestContext } from '../request-context';
+import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '../request-context';
 import type { AgentScheduleHandler } from '../schedules/define';
 import { metadataEqual, targetsEqual } from '../schedules/row-diff';
 import { Schedules } from '../schedules/schedules';
@@ -103,6 +103,7 @@ import type { MastraTTS } from '../tts';
 import type { MastraIdGenerator, IdGeneratorContext } from '../types';
 import { readPositiveIntEnv } from '../utils';
 import { waitMs } from '../utils/test-waits';
+import type { Vault, VaultClient } from '../vault/ee';
 import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
@@ -581,6 +582,12 @@ export interface Config<
    * Skills are accessed via workspace.skills when skills is configured.
    */
   workspace?: AnyWorkspace;
+
+  /**
+   * Enterprise Vault. Tools get `ctx.vault` only when `vault` sets `tools.principal` and the request is
+   * authenticated. Vault keeps its own storage; it does not use Mastra's.
+   */
+  vault?: Vault;
 
   /**
    * Custom model router gateways for accessing LLM providers.
@@ -1189,6 +1196,22 @@ export class Mastra<
   #memoriesInUsePruneAt = 64;
   #knowledge: TKnowledge;
   #workspace?: Workspace;
+  #vault?: Vault;
+
+  /** @internal Fetch-only Vault client for the request's authenticated principal, if any. */
+  public async getVaultClient(context?: RequestContext<any>): Promise<VaultClient | undefined> {
+    const vault = this.#vault;
+    const resolve = vault?.toolPrincipal;
+    if (!vault || !resolve || !context) return undefined;
+    // Reserved keys only: the server auth middleware sets these and strips client-supplied values.
+    const user = context.getRaw(MASTRA_NORMALIZED_USER_KEY);
+    if (!user || typeof user !== 'object' || typeof (user as { id?: unknown }).id !== 'string') return undefined;
+    const principal = await resolve({
+      user: user as { id: string },
+      authUser: context.getRaw('mastra__user'),
+    });
+    return principal ? vault.client(principal) : undefined;
+  }
   #workspaces: Record<string, RegisteredWorkspace> = {};
   #server?: ServerConfig;
   #serverExplicit = false;
@@ -1418,8 +1441,7 @@ export class Mastra<
                 const isOwnedHere = (guarded = false) => {
                   if (wfId && rId && self.#isProcessLocalInternalWorkflow(wfId, rId, topic, guarded)) return true;
                   let parent = data?.parentWorkflow as
-                    | { workflowId?: string; runId?: string; parentWorkflow?: unknown }
-                    | undefined;
+                    { workflowId?: string; runId?: string; parentWorkflow?: unknown } | undefined;
                   let depth = 0;
                   while (parent && depth < 16) {
                     const pwfId = parent.workflowId;
@@ -2236,6 +2258,7 @@ export class Mastra<
       });
     }
 
+    this.#vault = config?.vault;
     if (config?.workspace) {
       this.#workspace = config.workspace;
       // Also register in the workspaces registry for direct lookup by ID

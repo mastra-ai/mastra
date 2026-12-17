@@ -18,6 +18,8 @@ import type {
   VaultGrant,
   GrantSigner,
   ResolvedCredential,
+  VaultClient,
+  VaultClientPrincipal,
 } from './index';
 function hostMatches(pattern: string, host: string) {
   const p = pattern.toLowerCase();
@@ -49,6 +51,8 @@ function stripTransportHeaders(headers: Headers) {
 }
 /** Re-resolve cached credentials this long before they expire. */
 const REFRESH_MARGIN_MS = 60_000;
+/** Deadline for one in-process client request, checked again just before dispatch. */
+const CLIENT_REQUEST_TTL_MS = 300_000;
 /** Largest request body the proxy will buffer or forward. Larger bodies return HTTP 413. */
 export const DEFAULT_VAULT_MAX_BODY_BYTES = 1_048_576;
 
@@ -347,25 +351,69 @@ export class Vault implements VaultBroker {
     return mintSessionToken(sessionId, this.#signer, this.#opts.tokenClaim);
   }
   check(input: Parameters<VaultBroker['check']>[0]) {
-    return this.#check(input, false);
+    return this.#check({ token: input.token }, input, false);
   }
+
+  /**
+   * Trusted server code only. Returns a fetch-only client for `principal` that authorizes each request
+   * against live grants without persisting a session. The caller must derive `principal` from
+   * authenticated server state; anyone who can choose it can use that principal's grants.
+   */
+  /** @internal Used by Mastra to build `ctx.vault`. */
+  get toolPrincipal() {
+    return this.#opts.tools?.principal;
+  }
+
+  client(principal: VaultClientPrincipal): VaultClient {
+    requireLicense();
+    if (!this.#opts.onAudit) throw new Error('Vault clients require onAudit');
+    const { orgId, userId, agentId } = principal;
+    if (!orgId || !(userId || agentId)) throw new Error('Vault client requires an organization and user or agent');
+    const { projectId, environmentId } = this.#opts.tools ?? {};
+    const owner = { orgId, userId, agentId, projectId, environmentId };
+    return {
+      fetch: (input, init) => {
+        const session: VaultSession = {
+          sessionId: `client:${crypto.randomUUID()}`,
+          orgId: owner.orgId,
+          ...(owner.projectId !== undefined && { projectId: owner.projectId }),
+          ...(owner.environmentId !== undefined && { environmentId: owner.environmentId }),
+          principal: owner.userId ? { userId: owner.userId, agentId: owner.agentId } : { agentId: owner.agentId! },
+          target: { type: 'server', serverId: this.#opts.serverId ?? 'mastra' },
+          active: true,
+          expiresAt: new Date(Date.now() + CLIENT_REQUEST_TTL_MS),
+          keyId: '',
+          mac: '',
+        };
+        return this.#fetch({ session }, new Request(input, init));
+      },
+    };
+  }
+
   async #check(
+    auth: { token: string | null | undefined } | { session: VaultSession },
     {
-      token,
       request,
       forceRefresh = false,
     }: {
-      token: string | null | undefined;
       request: { method: string; url: URL };
       forceRefresh?: boolean;
     },
     policyOnly: boolean,
   ): Promise<VaultDecision> {
-    if (!token) return { ok: false, status: 401, rejection: 'missing_token' };
-    requireLicense();
-    const verified = await verifySessionToken(token, this.#signer, this.#opts.tokenClaim);
-    if (!verified.ok) return { ok: false, status: 401, rejection: verified.reason };
-    const { sessionId } = verified;
+    let sessionId: string;
+    let trusted: VaultSession | undefined;
+    if ('session' in auth) {
+      trusted = auth.session;
+      sessionId = trusted.sessionId;
+    } else {
+      const { token } = auth;
+      if (!token) return { ok: false, status: 401, rejection: 'missing_token' };
+      requireLicense();
+      const verified = await verifySessionToken(token, this.#signer, this.#opts.tokenClaim);
+      if (!verified.ok) return { ok: false, status: 401, rejection: verified.reason };
+      sessionId = verified.sessionId;
+    }
     const deny = (status: 401 | 403 | 502, rejection: Exclude<VaultDecision, { ok: true }>['rejection']) =>
       ({ ok: false, status, rejection, sessionId }) as const;
 
@@ -377,15 +425,16 @@ export class Vault implements VaultBroker {
     // Reject before session or grant lookup so a hostname grant cannot cover another port.
     if (!schemeOk || url.port !== '' || !listed || url.username || url.password) return deny(403, 'host_not_allowed');
 
-    const session = await this.#opts.storage.getSession({ sessionId });
+    const session = trusted ?? (await this.#opts.storage.getSession({ sessionId }));
     if (!session) return deny(401, 'not_found');
 
     if (
       session.sessionId !== sessionId ||
-      !(await this.#valid('session', session)) ||
+      (!trusted && !(await this.#valid('session', session))) ||
       !(session.expiresAt.getTime() > Date.now())
     )
       return deny(401, 'inactive');
+    if (trusted && trusted.bindingId !== undefined) return deny(401, 'inactive');
     if (!session.active) return { ...deny(401, 'inactive'), detail: session.inactiveReason };
     const { orgId, projectId, environmentId, principal, target, bindingId } = session;
     const scope = { orgId, projectId, environmentId };
@@ -483,7 +532,14 @@ export class Vault implements VaultBroker {
   }
 
   /** Forward `request` upstream with the session's credential attached. */
-  async fetch({ token, request }: { token: string | null | undefined; request: Request }): Promise<Response> {
+  fetch({ token, request }: { token: string | null | undefined; request: Request }): Promise<Response> {
+    return this.#fetch({ token }, request);
+  }
+
+  async #fetch(
+    auth: { token: string | null | undefined } | { session: VaultSession },
+    request: Request,
+  ): Promise<Response> {
     const url = new URL(request.url);
     const target = { method: request.method, url };
     const audit = (status: number, extra: Partial<VaultAuditRecord>) =>
@@ -505,7 +561,7 @@ export class Vault implements VaultBroker {
 
     const authorize = async (policyOnly: boolean, forceRefresh = false) => {
       try {
-        return await this.#check({ token, request: target, forceRefresh }, policyOnly);
+        return await this.#check(auth, { request: target, forceRefresh }, policyOnly);
       } catch {
         return { ok: false, status: 502, rejection: 'source_failed', sessionId: undefined } as const;
       }
