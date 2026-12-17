@@ -174,7 +174,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       return new Date(value);
     }
 
-    const rootEntries = rootMapEntriesSchema(resolved as JSONSchema7, value);
+    const rootEntries = path.length === 0 ? rootMapEntriesSchema(resolved as JSONSchema7, value) : undefined;
     if (rootEntries) {
       return this.#traverse(
         (value as { entries: unknown }).entries,

@@ -1,5 +1,6 @@
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider-v5';
 import {
+  isOpenAIStrictRootMap,
   OpenAISchemaCompatLayer,
   OpenAISchemaLimitError,
   prepareJsonSchemaForOpenAIStrictMode,
@@ -68,6 +69,7 @@ function applyStrictForV2(
   options: LanguageModelV2CallOptions,
   provider: string,
   modelId: string,
+  rootMapTools: Set<string>,
 ): LanguageModelV2CallOptions {
   if (!options.tools?.length) {
     return options;
@@ -118,13 +120,19 @@ function applyStrictForV2(
   // A tool Mastra sent with `strict: false` keeps an open map (`z.record()`) as written. In a strict request OpenAI
   // rejects it, so the strict layer closes it as an empty object, as the tool would have been built for strict mode.
   const strictLayer = new OpenAISchemaCompatLayer({ provider, modelId, supportsStructuredOutputs: false });
-  const toStrict = (schema: JSONSchema7) => strictLayer.processToJSONSchema(structuredClone(schema)) as JSONSchema7;
+  // A tool whose whole input is a map is sent as `{ entries }`; its calls are unwrapped on the way back (see
+  // unwrapRootMapCalls), since the tool was built without strict mode and does not expect the wrapper.
+  const toStrict = (schema: JSONSchema7, name: string) => {
+    const strict = strictLayer.processToJSONSchema(structuredClone(schema)) as JSONSchema7;
+    if (isOpenAIStrictRootMap(schema)) rootMapTools.add(name);
+    return strict;
+  };
   if (isAzureOpenAIModel(provider)) {
     return prepareStrictToolSchemas(
       result,
       () => true,
       (schema, name) =>
-        nonStrictTools.has(name) && hasFreeFormObject(schema) ? toStrict(schema) : prepareAzureSchema(schema),
+        nonStrictTools.has(name) && hasFreeFormObject(schema) ? toStrict(schema, name) : prepareAzureSchema(schema),
     );
   }
   // Native OpenAI models also copy `strictJsonSchema` into every tool. A tool sent with `strict: false` keeps its
@@ -141,6 +149,28 @@ function applyStrictForV2(
     // OpenAI rejects a strict schema over its limits, so sending it unchanged would only fail at the API.
     error => error instanceof OpenAISchemaLimitError,
   );
+}
+
+/**
+ * Gives back the `{ key, value }` list a root-map tool's call wrapped in `{ entries }`. Mastra reads that list into
+ * the map when it validates the arguments, as it does for a map field.
+ */
+function unwrapRootMapInput(input: string): string {
+  try {
+    const parsed = JSON.parse(input);
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length === 1 && Array.isArray(parsed.entries)) {
+      return JSON.stringify(parsed.entries);
+    }
+  } catch {
+    // Arguments that are not JSON reach validation unchanged.
+  }
+  return input;
+}
+
+function unwrapRootMapPart<T>(part: T, rootMapTools: Set<string>): T {
+  const call = part as { type?: string; toolName?: string; input?: unknown };
+  if (call.type !== 'tool-call' || !rootMapTools.has(call.toolName!) || typeof call.input !== 'string') return part;
+  return { ...part, input: unwrapRootMapInput(call.input) };
 }
 
 /**
@@ -194,7 +224,11 @@ export class AISDKV5LanguageModel implements MastraLanguageModelV2 {
   }
 
   async doGenerate(options: LanguageModelV2CallOptions) {
-    const result = await this.#model.doGenerate(applyStrictForV2(options, this.provider, this.modelId));
+    const rootMapTools = new Set<string>();
+    const generated = await this.#model.doGenerate(applyStrictForV2(options, this.provider, this.modelId, rootMapTools));
+    const result = rootMapTools.size
+      ? { ...generated, content: generated.content.map(part => unwrapRootMapPart(part, rootMapTools)) }
+      : generated;
 
     return {
       ...result,
@@ -205,7 +239,19 @@ export class AISDKV5LanguageModel implements MastraLanguageModelV2 {
   }
 
   async doStream(options: LanguageModelV2CallOptions) {
-    return await this.#model.doStream(applyStrictForV2(options, this.provider, this.modelId));
+    const rootMapTools = new Set<string>();
+    const result = await this.#model.doStream(applyStrictForV2(options, this.provider, this.modelId, rootMapTools));
+    if (!rootMapTools.size) return result;
+    return {
+      ...result,
+      stream: result.stream.pipeThrough(
+        new TransformStream({
+          transform(part, controller) {
+            controller.enqueue(unwrapRootMapPart(part, rootMapTools));
+          },
+        }),
+      ),
+    };
   }
 
   /**

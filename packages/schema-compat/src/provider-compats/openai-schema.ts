@@ -533,6 +533,18 @@ function wrapRootMap(root: JSONSchema7): JSONSchema7 {
   } as JSONSchema7;
 }
 
+/**
+ * Whether OpenAI strict mode sends this tool schema's root as a `{ entries }` wrapper, because the whole input is a map.
+ * A caller that applies the strict rewrite to a tool built without it can then unwrap the tool call's arguments.
+ */
+export function isOpenAIStrictRootMap(schema: JSONSchema7): boolean {
+  try {
+    return !!mapParts(schema);
+  } catch {
+    return false;
+  }
+}
+
 /** The entries schema of a root map wrapped by {@link toOpenAIJSONSchema}, when `value` is that wrapper. */
 export function rootMapEntriesSchema(node: JSONSchema7, value: unknown): JSONSchema7 | undefined {
   if ((node as Record<string, unknown>)[ROOT_MAP_MARKER] !== true || !isSchemaObject(value)) return undefined;
