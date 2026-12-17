@@ -3,15 +3,19 @@ import type { ApiRoute } from '@mastra/core/server';
 import { operationRoute } from '../api/http.js';
 import { defineOperation, json, revalidated } from '../api/operation.js';
 import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
+import { requireProject } from '../api/project.js';
 
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import { sessionActivity, sessionRowsView } from '../session/session-row-view.js';
 import type { RowSession, SessionRowIndex, SessionStatusViewer } from '../session/session-rows.js';
+import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { hashedBody } from './board-snapshot.js';
+import { allSessionCards } from './board-work-items.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import type { ProjectSessionsReader, SeenSessions } from './project-sessions.js';
-import type { RouteAuth } from './route.js';
+import { Route } from './route.js';
+import type { RouteAuth, RouteDependencies } from './route.js';
 import { CARD_DECISION_PAGE_SIZE, CARD_DECISION_STATUSES, cardsAwaitingPerson } from './work-item-starters.js';
 
 interface ProjectScope {
@@ -30,15 +34,17 @@ export interface SessionRunsQuery extends ProjectScope {
   cardSessionIds: ReadonlySet<string>;
 }
 
-/** Which of a project's sessions have a run going, and which wait on a person's answer. */
+/** Which of a project's sessions have a run going, and which wait on a person's answer, by the id their rows go by. */
+export interface SessionLivenessFacts {
+  running: ReadonlySet<string>;
+  /** Absent on a host whose runs never wait on a person. */
+  parked?: ReadonlySet<string>;
+}
+
+/** Tells the session routes which sessions run now and which wait on a person, read once per request. */
 export interface SessionLiveness {
-  /**
-   * The sessions with a run going now, by the id their rows go by. Answer for the sessions in
-   * `seen` and `cardSessionIds`; other ids are ignored.
-   */
-  running(query: SessionRunsQuery): ReadonlySet<string> | Promise<ReadonlySet<string>>;
-  /** Whether the session's run waits on a person's answer. Leave it out on a host whose runs never park. */
-  parked?(sessionId: string): boolean;
+  /** Answer for the sessions in `seen` and `cardSessionIds`; other ids are ignored. */
+  read(query: SessionRunsQuery): SessionLivenessFacts | Promise<SessionLivenessFacts>;
 }
 
 export interface SessionRowRouteDependencies {
@@ -50,10 +56,12 @@ export interface SessionRowRouteDependencies {
   boards: ProjectBoardSource;
   /** The project's cards that name a session. */
   sessionCards(scope: ProjectScope): Promise<readonly Card[]>;
-  /** The project's sessions, whoever may see them. */
+  /** The project's sessions: at least those the reader sees. */
   projectSessions: ProjectSessionsReader<RowSession>;
   liveness: SessionLiveness;
 }
+
+const NONE_PARKED: ReadonlySet<string> = new Set();
 
 interface SessionFacts {
   seen: SeenSessions<RowSession>;
@@ -66,7 +74,7 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
   const project = { orgId: scope.orgId, factoryProjectId: scope.factoryProjectId };
   await deps.workItems.ensureReady();
   const [sessions, cards, boards, { decisions }] = await Promise.all([
-    deps.projectSessions(project),
+    deps.projectSessions({ ...project, viewerUserId: scope.userId }),
     deps.sessionCards(project),
     deps.boards.load(project),
     deps.workItems.listDeferredDecisionPage({
@@ -78,7 +86,8 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
   const seen = sessions.seenBy(scope.userId);
   const index = sessions.rowIndex(cards, boards);
   const { cardSessionIds } = index;
-  const isParked = (sessionId: string) => deps.liveness.parked?.(sessionId) === true;
+  const live = await deps.liveness.read({ ...project, viewerUserId: scope.userId, seen, cardSessionIds });
+  const parked = live.parked ?? NONE_PARKED;
   return {
     seen,
     cards,
@@ -86,11 +95,12 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
     viewer: {
       viewerUserId: scope.userId,
       awaitingPerson: cardsAwaitingPerson(decisions),
-      runningSessionIds: await deps.liveness.running({ ...project, viewerUserId: scope.userId, seen, cardSessionIds }),
+      runningSessionIds: live.running,
+      // A run parks on its own session's owner, so only a card's session reaches its other readers.
       parkedSessionIds: new Set([
-        ...[...cardSessionIds].filter(isParked),
+        ...[...cardSessionIds].filter(sessionId => parked.has(sessionId)),
         ...seen.sessions.flatMap(({ sessionId, userId }) =>
-          userId === scope.userId && isParked(sessionId) ? [sessionId] : [],
+          userId === scope.userId && parked.has(sessionId) ? [sessionId] : [],
         ),
       ]),
     },
@@ -143,6 +153,7 @@ export function sessionRowOperations(deps: SessionRowRouteDependencies): Factory
               runningSessionIds: viewer.runningSessionIds,
               parkedSessionIds: viewer.parkedSessionIds,
               cardStatuses: index.cardStatuses(viewer),
+              sessionStatuses: index.sessionStatuses(viewer),
             }),
           ),
         );
@@ -153,4 +164,34 @@ export function sessionRowOperations(deps: SessionRowRouteDependencies): Factory
 
 export function buildSessionRowRoutes(deps: SessionRowRouteDependencies): ApiRoute[] {
   return sessionRowOperations(deps).map(operation => operationRoute(operation, deps));
+}
+
+export interface SessionRowRoutesDeps extends RouteDependencies {
+  projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
+  /** Its cards name the sessions, and its pending decisions say which cards wait on a person. */
+  workItems: Pick<WorkItemsStorage, 'ensureReady' | 'listDeferredDecisionPage' | 'listShared'>;
+  boards: ProjectBoardSource;
+  /** The project's sessions: at least those the reader sees, as `viewerUserId` names them. */
+  projectSessions: ProjectSessionsReader<RowSession>;
+  liveness: SessionLiveness;
+}
+
+/**
+ * The sidebar's session rows and the board's session activity, both read from one set of facts so a
+ * card's marker always matches its row. A host serves them with its own sessions and liveness, and needs
+ * no agent controller.
+ */
+export class SessionRowRoutes extends Route<SessionRowRoutesDeps> {
+  operations(): FactoryOperation[] {
+    const { projects, workItems } = this.deps;
+    return sessionRowOperations({
+      ...this.deps,
+      resolveProject: (input, ctx) => requireProject(projects, input, ctx),
+      sessionCards: async scope => allSessionCards(await workItems.listShared(scope)),
+    });
+  }
+
+  routes(): ApiRoute[] {
+    return this.operations().map(operation => operationRoute(operation, this.deps));
+  }
 }

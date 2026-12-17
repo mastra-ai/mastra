@@ -27,6 +27,11 @@ export type ListedSession = SourceControlSession & { owner?: SessionOwnerProfile
 export type ProjectSessionsReader<S extends RowSession = ListedSession> = (scope: {
   orgId: string;
   factoryProjectId: string;
+  /**
+   * The person the read answers, when it answers one. A host that cannot list everyone's sessions
+   * may list only those this person sees.
+   */
+  viewerUserId?: string;
 }) => Promise<ProjectSessions<S>>;
 
 export function createSessionOwnerProfileResolver(

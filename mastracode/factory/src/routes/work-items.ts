@@ -46,7 +46,7 @@ import { computeFactoryMetrics, parseMetricsRange } from '../storage/domains/wor
 import { attentionOperations } from './attention.js';
 import { BoardCatalogRoutes } from './board-catalog.js';
 import { BoardLiveStateRoutes } from './board-live-state.js';
-import { BoardWorkItemRoutes, allSessionCards, auditWorkItemPatch } from './board-work-items.js';
+import { BoardWorkItemRoutes, auditWorkItemPatch } from './board-work-items.js';
 export { parseCreateWorkItem, parseUpdateWorkItem } from './board-work-items.js';
 import { toWireWorkItem } from './card-wire.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
@@ -54,7 +54,7 @@ import { decisionSummary } from './decision-wire.js';
 import type { ProjectSessionsReader } from './project-sessions.js';
 import type { RouteDependencies } from './route.js';
 import { Route } from './route.js';
-import { sessionRowOperations } from './session-rows.js';
+import { SessionRowRoutes } from './session-rows.js';
 import type { SessionLiveness } from './session-rows.js';
 
 export interface WorkItemRoutesDeps extends RouteDependencies {
@@ -123,15 +123,20 @@ function controllerLiveness({
   authEnabled: () => boolean;
 }): SessionLiveness {
   return {
-    running: ({ viewerUserId, factoryProjectId, seen }) =>
-      runningSessionIds(activeRuns(), {
+    read: ({ viewerUserId, factoryProjectId, seen, cardSessionIds }) => ({
+      running: runningSessionIds(activeRuns(), {
         authEnabled: authEnabled(),
         viewerUserId,
         factoryProjectId,
         visibleSessionIds: seen,
         sessionOnThread: threadId => liveSessions.sessionOnThread(threadId),
       }),
-    parked: sessionId => liveSessions.parked(sessionId) !== undefined,
+      parked: new Set(
+        [...cardSessionIds, ...seen.sessions.map(session => session.sessionId)].filter(
+          sessionId => liveSessions.parked(sessionId) !== undefined,
+        ),
+      ),
+    }),
   };
 }
 
@@ -230,15 +235,14 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
       }),
 
       ...(projectSessions && activeRuns
-        ? sessionRowOperations({
+        ? new SessionRowRoutes({
+            auth: this.deps.auth,
+            projects: this.deps.projects,
             workItems,
             boards: this.#boards,
-            resolveProject: (input, ctx) => this.#resolveProject(input, ctx),
-            auth: this.deps.auth,
-            sessionCards: async scope => allSessionCards(await workItems.listShared(scope)),
             projectSessions,
             liveness: controllerLiveness({ liveSessions, activeRuns, authEnabled: () => this.deps.auth.enabled() }),
-          })
+          }).operations()
         : []),
 
       defineOperation('workItemSessionRepository', {

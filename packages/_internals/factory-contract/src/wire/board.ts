@@ -284,6 +284,11 @@ export const sessionActivityResponseSchema = z.object({
   cardStatuses: z.record(z.string(), z.enum(SESSION_ROW_STATUSES)),
   /** Cards one of whose sessions is running or parked on a person: no rival run may start on them. */
   sessionHeldCardIds: z.array(z.string()),
+  /**
+   * Each session's own status, by the id its row goes by, for the sessions the reader sees that are
+   * neither idle nor done. A card's row shows its most urgent session's status instead.
+   */
+  sessionStatuses: z.record(z.string(), z.enum(SESSION_ROW_STATUSES)),
   /** Cards in `cardStatuses` working, and waiting on a person. */
   cards: z.object({ working: countSchema, waiting: countSchema }),
 });

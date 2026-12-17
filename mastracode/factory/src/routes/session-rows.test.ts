@@ -1,18 +1,16 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { requireProject } from '../api/project.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { RowSession } from '../session/session-rows.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
-import { allSessionCards } from './board-work-items.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import type { SessionActivityResponse, SessionRow, SessionRowsResponse } from './contracts.js';
 import { createProjectSessionsReader, ProjectSessions } from './project-sessions.js';
-import { buildSessionRowRoutes } from './session-rows.js';
+import { SessionRowRoutes } from './session-rows.js';
 import { buildSourceControlSessionRoutes } from './source-control-sessions.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
 import { WorkItemRoutes } from './work-items.js';
@@ -430,6 +428,7 @@ describe('GET /web/factory/projects/:id/session-activity', () => {
       parkedSessionIds: ['parked-run'],
       cardStatuses: { [working.id]: 'working', [parked.id]: 'waiting' },
       sessionHeldCardIds: [working.id, parked.id].toSorted((a, b) => a.localeCompare(b)),
+      sessionStatuses: { 'parked-run': 'waiting', 'working-run': 'working' },
       cards: { working: 1, waiting: 1 },
     });
   });
@@ -547,7 +546,7 @@ describe.each([{ authEnabled: true }, { authEnabled: false }])(
 
 // A host with no Agent Controller and no source control, as Mastra Platform's managed Factory: each session
 // is one thread, with no branch, repository or sandbox, and a card names its phase session by the phase's
-// agent and the run's thread. It knows which threads run, and nothing parks on a person.
+// agent and the run's thread. It knows which threads run and which wait on a person's approval.
 describe('a host whose sessions are threads, with no controller', () => {
   const AT = new Date('2026-12-01T09:00:00.000Z');
 
@@ -565,26 +564,32 @@ describe('a host whose sessions are threads, with no controller', () => {
 
   function buildThreadHostApp(
     viewer: string,
-    { threads, running = new Set() }: { threads: readonly RowSession[]; running?: ReadonlySet<string> },
+    {
+      threads,
+      running = new Set(),
+      parked,
+    }: { threads: readonly RowSession[]; running?: ReadonlySet<string>; parked?: ReadonlySet<string> },
   ) {
     const app = signedInApp(viewer);
     mountApiRoutes(
       app as never,
-      buildSessionRowRoutes({
+      new SessionRowRoutes({
         auth: fakeRouteAuth(),
-        resolveProject: (input, ctx) => requireProject(seed.projects, input, ctx),
+        projects: seed.projects,
         workItems: seed.workItems,
         boards: toBoardSource(undefined),
-        sessionCards: async scope => allSessionCards(await seed.workItems.listShared(scope)),
         projectSessions: async () => new ProjectSessions(threads, { cardSessionKey: 'threadId' }),
         liveness: {
           // One lease lookup per thread the reader may hear of.
-          running: async ({ seen, cardSessionIds }) =>
-            new Set(
-              [...seen.sessions.map(session => session.sessionId), ...cardSessionIds].filter(id => running.has(id)),
-            ),
+          read: async ({ seen, cardSessionIds }) => {
+            const heard = [...seen.sessions.map(session => session.sessionId), ...cardSessionIds];
+            return {
+              running: new Set(heard.filter(id => running.has(id))),
+              ...(parked ? { parked: new Set(heard.filter(id => parked.has(id))) } : {}),
+            };
+          },
         },
-      }),
+      }).routes(),
     );
     return app;
   }
@@ -641,6 +646,7 @@ describe('a host whose sessions are threads, with no controller', () => {
       parkedSessionIds: [],
       cardStatuses: { [running.id]: 'working' },
       sessionHeldCardIds: [running.id],
+      sessionStatuses: { 'thread-login': 'working' },
       cards: { working: 1, waiting: 0 },
     });
   });
@@ -657,6 +663,29 @@ describe('a host whose sessions are threads, with no controller', () => {
       parkedSessionIds: [],
       cardStatuses: { [card.id]: 'waiting' },
       sessionHeldCardIds: [],
+      sessionStatuses: { 'thread-proposed': 'waiting' },
+      cards: { working: 0, waiting: 1 },
+    });
+  });
+
+  it("shows a card's thread waiting while its run waits on a person's approval, and holds the card", async () => {
+    const card = await createPhaseCard('Plan login', 'thread-plan');
+    const app = buildThreadHostApp('u1', {
+      threads: [thread('thread-plan', { origin: 'factory' }), thread('mine-asking')],
+      // A run waiting on approval still holds its thread for a while.
+      running: new Set(['thread-plan']),
+      parked: new Set(['thread-plan', 'mine-asking']),
+    });
+
+    const [rows, activity] = await Promise.all([readRows(app), readActivity(app)]);
+
+    expect(rowOf(rows, 'thread-plan')?.status).toBe('waiting');
+    expect(rowOf(rows, 'mine-asking')?.status).toBe('waiting');
+    expect(activity).toMatchObject({
+      parkedSessionIds: ['mine-asking', 'thread-plan'],
+      cardStatuses: { [card.id]: 'waiting' },
+      sessionHeldCardIds: [card.id],
+      sessionStatuses: { 'mine-asking': 'waiting', 'thread-plan': 'waiting' },
       cards: { working: 0, waiting: 1 },
     });
   });
@@ -678,12 +707,13 @@ describe('a host whose sessions are threads, with no controller', () => {
     ]);
     expect(rowOf(ownerRows, 'their-draft')?.status).toBe('working');
     expect(ownerActivity.runningSessionIds).toEqual(['their-card-run', 'their-draft']);
+    expect(ownerActivity.sessionStatuses).toEqual({ 'their-card-run': 'working', 'their-draft': 'working' });
 
     const [rows, activity] = await Promise.all([
       readRows(buildThreadHostApp('u1', live)),
       readActivity(buildThreadHostApp('u1', live)),
     ]);
     expect(rows.groups.flatMap(group => group.rows.map(row => row.session.sessionId))).toEqual(['team-thread']);
-    expect(activity).toMatchObject({ runningSessionIds: ['their-card-run'], cardStatuses: {} });
+    expect(activity).toMatchObject({ runningSessionIds: ['their-card-run'], cardStatuses: {}, sessionStatuses: {} });
   });
 });
