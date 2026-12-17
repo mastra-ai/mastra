@@ -256,7 +256,8 @@ export const AllAppUsages: Story = {
 
 /**
  * A span crumb, a link crumb, a link + switcher, a ghost/sm `Button` and a ghost
- * icon-sm `Button` side by side: same height, radius, padding and hover colors.
+ * icon-sm `Button` side by side: crumbs are 24px and squarish, centered on the 28px controls' row,
+ * with the same hover colors.
  */
 export const ControlAlignment: Story = {
   render: () => (

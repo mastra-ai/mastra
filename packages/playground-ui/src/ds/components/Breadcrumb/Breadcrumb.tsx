@@ -1,9 +1,7 @@
 import React from 'react';
 
 import { Icon } from '../../icons/Icon';
-import { SlashIcon } from '../../icons/SlashIcon';
 import { Skeleton } from '@/ds/components/Skeleton';
-import { controlSizeClasses } from '@/ds/primitives/control-size';
 import { PopupAnchorProvider } from '@/ds/primitives/popup-anchor';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
 import { quietTextHover, quietTextHoverInGroup } from '@/ds/primitives/typography';
@@ -16,8 +14,8 @@ export interface BreadcrumbProps {
   listClassName?: string;
   /**
    * Lines the first crumb's label up with the content above and below it (a card's title, a page's heading).
-   * A crumb is a pill with its own padding, so its label otherwise starts 8px in from the edge; `flush`
-   * pulls the list back by that padding and lets the hover pill reach into the gutter.
+   * A crumb has its own padding, so its label otherwise starts 8px in from the edge; `flush`
+   * pulls the list back by that padding and lets the hover tint reach into the gutter.
    */
   flush?: boolean;
 }
@@ -59,6 +57,13 @@ export interface CrumbProps {
   'data-testid'?: string;
 }
 
+/** A thin slash with the same space on both sides: its ink sits in the middle of its 16px box. */
+const CrumbSeparatorIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="size-icon-sm text-border-strong">
+    <path d="M16 3.55L7.12 20.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+  </svg>
+);
+
 export const CrumbSkeleton = (props: { 'data-testid'?: string }) => <Skeleton className="h-3 w-24" {...props} />;
 
 export const Crumb = ({
@@ -83,19 +88,19 @@ export const Crumb = ({
       <li
         ref={crumbRef}
         className={cn(
-          'group flex h-control-sm min-w-0 items-center',
+          'group flex h-6 min-w-0 items-center',
           isCurrent ? 'shrink' : 'shrink-0',
+          // The name and the chevron read as one button, with the same space at both ends.
           switcherCoversCrumb &&
-            'relative rounded-full has-[[data-slot=crumb-switcher]_[data-popup-open]]:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:hover:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:active:bg-fill',
+            'relative rounded-md pr-0.5 has-[[data-slot=crumb-switcher]_[data-popup-open]]:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:hover:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:active:bg-fill',
         )}
       >
         <Root
           aria-current={isCurrent ? 'page' : undefined}
           className={cn(
-            // Same box as `buttonVariants({ variant: 'ghost', size: 'sm' })` so a label and an
-            // icon-sm control sitting next to it share height, radius and colors.
-            'inline-flex min-w-0 items-center gap-2 overflow-hidden rounded-full px-2',
-            controlSizeClasses.sm,
+            // Squarish and 24px tall, like the switcher next to it (`crumbSwitcherTriggerProps`): a
+            // trail is too tight for pills, and the two boxes share height and radius.
+            'inline-flex h-6 min-w-0 items-center gap-2 overflow-hidden rounded-md px-2 text-label',
             controlStateColorTransition,
             // Long labels truncate: the current crumb gets more room than nav crumbs.
             isCurrent
@@ -132,9 +137,10 @@ export const Crumb = ({
           <span
             data-slot="crumb-switcher"
             className={cn(
-              '-ml-1 flex h-control-sm shrink-0 items-center',
+              // Overlaps the name by 4px, so the two hovers touch.
+              '-ml-1 flex h-6 shrink-0 items-center',
               switcherCoversCrumb &&
-                '[&_button]:bg-transparent! [&_button:enabled]:after:absolute [&_button:enabled]:after:inset-0 [&_button:enabled]:after:rounded-full',
+                '[&_button]:bg-transparent! [&_button:enabled]:after:absolute [&_button:enabled]:after:inset-0 [&_button:enabled]:after:rounded-md',
             )}
           >
             {/* The switcher's popup opens from the crumb's start, like a menu on the whole crumb. */}
@@ -145,9 +151,7 @@ export const Crumb = ({
       </li>
       {!isCurrent && (
         <li role="separator" className="flex h-full shrink-0 items-center">
-          <Icon className="text-border-strong">
-            <SlashIcon />
-          </Icon>
+          <CrumbSeparatorIcon />
         </li>
       )}
     </>
