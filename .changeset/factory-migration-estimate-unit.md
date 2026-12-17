@@ -1,5 +1,5 @@
 ---
-'@mastra/factory': patch
+'@mastra/factory': minor
 ---
 
 Removed the unit from the `factory migrate --dry-run` estimate. The estimate is now just a count, and the dry-run line reads `about N left to change` instead of naming rows or projects.
