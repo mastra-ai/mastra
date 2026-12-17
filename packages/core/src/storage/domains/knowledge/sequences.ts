@@ -221,8 +221,7 @@ export type KnowledgeSequenceItemUpsertResult =
  * call sees the store as if it had never been sent.
  */
 export type KnowledgeSequenceItemBatchResult =
-  | KnowledgeSequenceItemUpsertResult
-  | { status: 'refused'; error: KnowledgeSequenceItemRefusal };
+  KnowledgeSequenceItemUpsertResult | { status: 'refused'; error: KnowledgeSequenceItemRefusal };
 
 /** An item whose body links a page, as {@link KnowledgeSequencesStorage.listItemLinkSources} lists it. */
 export interface KnowledgeSequenceItemLinkSource {
@@ -282,6 +281,10 @@ export interface SearchKnowledgeSequenceItemsInput {
    * title, body, link titles or string property values ({@link knowledgeSequenceItemSearchText}).
    */
   query: string;
+  /** Require every named top-level property to equal its JSON scalar, without coercion. */
+  properties?: Record<string, string | number | boolean | null>;
+  /** Last hit's item id from the same search. No results if that hit no longer matches or is unreadable. */
+  cursor?: string;
   /** Only items of live sequence pages readable under this scope. */
   read: KnowledgeReadScope;
   /** Only these sequences. */
@@ -297,6 +300,23 @@ export interface SearchKnowledgeSequenceItemsInput {
   /** See {@link knowledgeSequenceTypeFilter}. */
   types?: string[];
   untyped?: boolean;
+}
+
+/** Validate the same bounded, scalar-only predicate before any adapter ranks items. */
+export function checkKnowledgeSearchProperties(properties: SearchKnowledgeSequenceItemsInput['properties']): void {
+  if (properties === undefined) return;
+  if (
+    !properties ||
+    typeof properties !== 'object' ||
+    Array.isArray(properties) ||
+    isJsonValue(properties) !== true ||
+    Object.values(properties).some(value => value !== null && typeof value === 'object') ||
+    new TextEncoder().encode(JSON.stringify(properties)).length > MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES
+  ) {
+    throw new RangeError(
+      `properties must be a JSON object of scalar values up to ${MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes.`,
+    );
+  }
 }
 
 export type KnowledgeSequencePurgeResult = { purgedIds: string[]; done: boolean };
@@ -987,8 +1007,7 @@ export function encodeKnowledgeSequenceCursor(item: {
 }
 
 export type KnowledgeSequenceCursor =
-  | { orderBy: 'timeline'; occurredAt: number; id: string }
-  | { orderBy: 'position'; position: string; id: string };
+  { orderBy: 'timeline'; occurredAt: number; id: string } | { orderBy: 'position'; position: string; id: string };
 
 /** Refuses (TypeError) a malformed cursor or one of the other order mode. */
 export function decodeKnowledgeSequenceCursor(

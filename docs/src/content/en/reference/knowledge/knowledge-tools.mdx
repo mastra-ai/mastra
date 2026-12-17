@@ -99,12 +99,18 @@ Sequence items match by keyword, and by meaning when the Knowledge instance has 
     isOptional: true,
   },
   { name: 'untyped', type: 'boolean', description: 'Only items without a type.', isOptional: true },
+  { name: 'properties', type: 'Record<string, string | number | boolean | null>', description: 'Return only keyword item hits matching all these top-level properties before ranking. Use {} to page through all keyword item hits.', isOptional: true },
+  { name: 'cursor', type: 'string', description: 'The previous search’s nextCursor, with the same query and filters.', isOptional: true },
 ]}
 />
 
 Returns `{ results }`, each `{ type: 'page', page }`, `{ type: 'note', page, note }` or `{ type: 'item', page, item }`. An item is `{ ref, externalId, occurredAt?, position?, editedAt?, deleted?, type?, title?, page?, body?, links?, properties? }`: fields it doesn't have are left out, and `page` is the ref of the child page it stands for. The result's own `page` is its sequence. A page result's `page` can also include body matches: a `snippet` of about 60 tokens around the words that matched, not counting the `…` it puts where the body was cut; the `line` the snippet is centred on, numbered as `knowledge_read` numbers lines; and `matchingLines`, how many lines contain a matched word. Every line of the snippet carries its line number, as in `knowledge_read` (`9│Any reimbursement over $500 needs a manager.`), and a line cut at either end keeps its number and the `…`. When the nearest markdown heading above the snippet isn't in it, the snippet starts with that heading line and its number (`6│## Expenses`), then the excerpt. The matching is the search's own (quote marks removed, case-insensitive), so these fields are included only when the body contains at least one of the words, and left out when only the name or description matched. When any page result has them, `more` says how to read on from `line` with `knowledge_read` (`from`) or see every match (`match`). Snippets are built only for pages the run can read.
 
-These searches also return `more`:
+With `properties`, search returns items by keyword only, even with semantic search enabled. For example, `{ "query": "release", "properties": { "region": "eu", "edition": 2 } }` matches the number `2`, not the string `"2"`. Strings are case-sensitive. A `null` value requires a present property with that value.
+
+When the result includes `nextCursor`, repeat the same search with that value as `cursor`. Stop when `nextCursor` is absent. Each call checks access again. This isn't a snapshot: if the last item stops matching or becomes unreadable, start again. Upgrade your storage adapter with Core before using these options.
+
+Without `properties` or `cursor`, these searches also return `more`:
 
 - A search that finds nothing suggests different key words or `knowledge_list`:
 

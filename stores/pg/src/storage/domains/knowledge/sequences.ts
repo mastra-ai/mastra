@@ -1103,6 +1103,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   async searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
     const { checkKnowledgeSequenceReadLimit, knowledgeSequenceTypeFilter } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
+    if (input.properties !== undefined) (await loadCore()).checkKnowledgeSearchProperties(input.properties);
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const words = knowledgeSearchWords(input.query);
     if (!words.length) return [];
@@ -1122,11 +1123,23 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (input.since) where.push(`e."occurredAt" >= ${params.add(input.since.getTime())}`);
     if (input.until) where.push(`e."occurredAt" < ${params.add(input.until.getTime())}`);
     if (typeFilter) where.push(typeSql('e.', typeFilter, value => params.add(value)));
+    if (input.properties) {
+      // Compare each value rather than using containment, which can match array elements.
+      where.push(
+        `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(JSON.stringify(input.properties))}::jsonb) f WHERE (e."properties" -> f.key) IS DISTINCT FROM f.value)`,
+      );
+    }
     const matched = patterns.map(pattern => `(CASE WHEN e."searchText" LIKE ${pattern} THEN 1 ELSE 0 END)`).join(' + ');
-    const rows = await this.#client.any(
-      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" JOIN ${this.#t.pages} p ON p."id" = e."sequenceId" JOIN ${this.#t.pages} s ON s."id" = p."scopeId" WHERE ${where.join(' AND ')} ORDER BY (${matched}) DESC, CASE WHEN t."orderBy" = 'timeline' THEN e."occurredAt" END DESC NULLS LAST, e."position" ASC NULLS LAST, e."id" ASC LIMIT ${params.add(input.limit)}`,
-      params.values,
-    );
+    const from = `FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" JOIN ${this.#t.pages} p ON p."id" = e."sequenceId" JOIN ${this.#t.pages} s ON s."id" = p."scopeId" WHERE ${where.join(' AND ')}`;
+    const order = `(${matched}) DESC, CASE WHEN t."orderBy" = 'timeline' THEN e."occurredAt" END DESC NULLS LAST, e."position" ASC NULLS LAST, e."id" ASC`;
+    // Locate the anchor only among visible matches. Rank ids, not whole item bodies.
+    const sql =
+      input.cursor === undefined
+        ? `SELECT e.* ${from} ORDER BY ${order}`
+        : `WITH ranked AS (SELECT e.id, ROW_NUMBER() OVER (ORDER BY ${order}) AS n ${from})
+       SELECT e.* FROM ranked r JOIN ${this.#t.items} e ON e.id = r.id
+       WHERE r.n > (SELECT n FROM ranked WHERE id = ${params.add(input.cursor)}) ORDER BY r.n`;
+    const rows = await this.#client.any(`${sql} LIMIT ${params.add(input.limit)}`, params.values);
     return rows.map(toItem);
   }
 

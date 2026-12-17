@@ -12,6 +12,7 @@ import type {
   KnowledgeSequenceItemRecord,
   KnowledgeSequenceOrderBy,
   KnowledgeSequenceRecord,
+  SearchKnowledgeSequenceItemsInput,
 } from '../storage/domains/knowledge';
 import {
   assertKnowledgePageDescriptionWithinBound,
@@ -821,6 +822,7 @@ function searchTool(host: KnowledgePageToolHost) {
       'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated entries, e.g. events or messages). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
       (host.semantic ? 'Items match by keyword and by meaning. ' : 'Items match by keyword only, not by meaning. ') +
       '`in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
+      'For paged keyword search of items, set `properties` ({} for all). Repeat the same search with `cursor` set to `nextCursor` until absent. ' +
       'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
       type: 'object',
@@ -841,6 +843,17 @@ function searchTool(host: KnowledgePageToolHost) {
           description:
             'Only items that happened before this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
         },
+        properties: {
+          type: 'object',
+          additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
+          description:
+            'Only keyword item hits matching every top-level property exactly, including its JSON type. Null requires a present null.',
+        },
+        cursor: {
+          type: 'string',
+          minLength: 1,
+          description: 'Last item id from nextCursor. Keep properties and all other filters the same.',
+        },
         types: typesSchema,
         untyped: untypedSchema,
       },
@@ -855,6 +868,8 @@ function searchTool(host: KnowledgePageToolHost) {
         in: inRef,
         since: sinceInput,
         until: untilInput,
+        properties,
+        cursor,
         types,
         untyped,
       } = input as {
@@ -864,6 +879,8 @@ function searchTool(host: KnowledgePageToolHost) {
         in?: string;
         since?: string;
         until?: string;
+        properties?: SearchKnowledgeSequenceItemsInput['properties'];
+        cursor?: string;
         types?: string[];
         untyped?: boolean;
       };
@@ -872,7 +889,9 @@ function searchTool(host: KnowledgePageToolHost) {
       const run = await start(host, context);
       const scopeIds = scope ? (await readableScopes(run, scope)).map(page => page.id) : undefined;
       const max = limitOf(limit);
-      const itemsOnly = !!(inRef || since || until || types || untyped);
+      // Approximate vector top-k has no exhaustive continuation. Opt into keyword paging explicitly.
+      const paged = properties !== undefined || cursor !== undefined;
+      const itemsOnly = paged || !!(inRef || since || until || types || untyped);
       let sequenceIds: string[] | undefined;
       if (inRef) {
         const page = await run.pageOrCloseMatches(inRef);
@@ -885,7 +904,7 @@ function searchTool(host: KnowledgePageToolHost) {
       // Every scope named is a held one that doesn't exist yet: nothing can match.
       const none = scopeIds?.length === 0;
       const sequences = run.storage.sequences;
-      const itemRecords =
+      const candidates =
         words && sequences && !none
           ? await sequences.searchItems({
               query: words,
@@ -896,9 +915,13 @@ function searchTool(host: KnowledgePageToolHost) {
               until,
               ...(types ? { types } : {}),
               ...(untyped ? { untyped: true } : {}),
-              limit: max,
+              ...(properties !== undefined ? { properties } : {}),
+              ...(cursor !== undefined ? { cursor } : {}),
+              limit: paged ? max + 1 : max,
             })
           : [];
+      const nextCursor = candidates.length > max ? candidates[max - 1]?.id : undefined;
+      const itemRecords = candidates.slice(0, max);
       const sequencePages = new Map<string, KnowledgePage>();
       for (const id of new Set(itemRecords.map(item => item.sequenceId))) {
         const page = await run.storage.getPage({ id, read: run.read });
@@ -916,7 +939,7 @@ function searchTool(host: KnowledgePageToolHost) {
       let semanticWarning: string | undefined;
       let hits = lexical;
       let itemList = itemHits;
-      if (host.semantic && !none) {
+      if (host.semantic && !none && !paged) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
         // Built here, outside the vector callback, so a malformed type key throws to the caller.
         const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
@@ -1002,21 +1025,24 @@ function searchTool(host: KnowledgePageToolHost) {
           ]
         : [];
       const more = [
-        ...(hits.length === 0
-          ? [
-              `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`,
-            ]
-          : hits.length === max
+        ...(paged
+          ? []
+          : hits.length === 0
             ? [
-                max < MAX_LIMIT
-                  ? `results: showing the top ${max}. If none of these is what you need, narrow the query, raise the limit (up to ${MAX_LIMIT}), or browse with knowledge_list.`
-                  : `results: showing the top ${max}, the most one search returns. Narrow the query or scope, or browse with knowledge_list.`,
+                `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`,
               ]
-            : []),
+            : hits.length === max
+              ? [
+                  max < MAX_LIMIT
+                    ? `results: showing the top ${max}. If none of these is what you need, narrow the query, raise the limit (up to ${MAX_LIMIT}), or browse with knowledge_list.`
+                    : `results: showing the top ${max}, the most one search returns. Narrow the query or scope, or browse with knowledge_list.`,
+                ]
+              : []),
         ...readOn,
       ];
       return {
         results,
+        ...(nextCursor ? { nextCursor } : {}),
         ...(semanticTruncated ? { semanticTruncated } : {}),
         ...(semanticWarning ? { semanticWarning } : {}),
         ...(more.length ? { more } : {}),

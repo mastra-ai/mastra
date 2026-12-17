@@ -4,8 +4,8 @@ import { MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER } from '../../storage/domains/knowle
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { KnowledgeImporter } from '../importers/define';
+import type { KnowledgeImporterContext } from '../importers/define';
 import { knowledgeImporterFlushDigest } from '../importers/host';
-import type { KnowledgeImporterContext } from '../importers/types';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex } from '../semantic';
 import { agentRunContext } from './agent-run-context';
