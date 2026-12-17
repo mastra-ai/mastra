@@ -25,13 +25,13 @@ export function SidebarHeader({ className, children, collapsedLogo, actions, ...
       data-slot="sidebar-header"
       className={cn(
         'flex h-header-default shrink-0 items-center gap-0.5',
-        // The nav rows' 12px inset.
-        !collapsed && 'pr-1 pl-3',
+        // The logo starts in line with the rows' icons.
+        !collapsed && 'pr-[calc(var(--sidebar-inside)-4px)] pl-(--sidebar-inside)',
         // Collapsed, the logo sits on the rail's centre like every icon.
         collapsed && collapsedLogo && 'justify-center px-0',
         collapsed && !collapsedLogo && 'px-1',
         collapsed && actions && 'h-auto flex-col gap-3 py-3',
-        !collapsed && !isMobile && 'w-[calc(var(--sidebar-width)-1rem)]',
+        !collapsed && !isMobile && 'w-[calc(var(--sidebar-width)-2*(var(--sidebar-outside)-2px))]',
         className,
       )}
       {...props}

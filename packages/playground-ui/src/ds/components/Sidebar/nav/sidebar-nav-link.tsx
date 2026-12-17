@@ -86,7 +86,7 @@ export function SidebarNavLink({
 
   const itemClassName = rowAction
     ? cn(navItemLayoutClasses({ level, size }), 'flex-1 pr-1')
-    : cn(navItemClasses({ isActive, isCollapsed, isFeatured, level, size }), opensView && !isCollapsed && 'pr-2');
+    : navItemClasses({ isActive, isCollapsed, isFeatured, level, size });
 
   return (
     <li {...props} className={cn('relative flex min-w-0 flex-col', className)}>
@@ -136,7 +136,7 @@ function navInteractiveRow({
   const current = isActive ? ('page' as const) : undefined;
   const caret =
     opensView && state !== 'collapsed' ? (
-      <IconChevronRightMedium aria-hidden="true" className="!size-icon-sm opacity-55" />
+      <IconChevronRightMedium aria-hidden="true" className="!size-icon-xs opacity-55" />
     ) : null;
 
   if (render || asChild) {
