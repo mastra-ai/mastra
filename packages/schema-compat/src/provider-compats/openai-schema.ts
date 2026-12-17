@@ -545,6 +545,16 @@ export function isOpenAIStrictRootMap(schema: JSONSchema7): boolean {
   }
 }
 
+/** The value schema of a map schema (an object whose keys are not listed), when it has one to read values against. */
+export function mapValueSchema(node: JSONSchema7): JSONSchema7 | undefined {
+  try {
+    const value = mapParts(node)?.value;
+    return isSchemaObject(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The entries schema of a root map wrapped by {@link toOpenAIJSONSchema}, when `value` is that wrapper. */
 export function rootMapEntriesSchema(node: JSONSchema7, value: unknown): JSONSchema7 | undefined {
   if ((node as Record<string, unknown>)[ROOT_MAP_MARKER] !== true || !isSchemaObject(value)) return undefined;

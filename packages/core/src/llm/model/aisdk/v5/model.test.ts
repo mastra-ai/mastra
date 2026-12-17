@@ -302,7 +302,7 @@ describe('AISDKV5LanguageModel', () => {
       };
 
       it.each(['doGenerate', 'doStream'] as const)(
-        'unwraps %s calls of a tool whose whole input it sent as { entries }, and leaves other calls alone',
+        'rebuilds the map in %s calls of a tool whose whole input it sent as { entries }, and leaves other calls alone',
         async method => {
           const model = modelReturning();
           const result = await new AISDKV5LanguageModel(model)[method]({
@@ -314,7 +314,7 @@ describe('AISDKV5LanguageModel', () => {
           expect(sent).toMatchObject({ type: 'object', required: ['entries'], additionalProperties: false });
           expect(JSON.stringify(sent)).not.toContain('x-root-map');
           const [setFlags, lookup] = await readCalls(result);
-          expect(JSON.parse(setFlags.input)).toEqual([{ key: 'color', value: 'red' }]);
+          expect(JSON.parse(setFlags.input)).toEqual({ color: 'red' });
           expect(JSON.parse(lookup.input)).toEqual({ entries: [] });
         },
       );

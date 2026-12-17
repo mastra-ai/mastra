@@ -152,19 +152,27 @@ function applyStrictForV2(
 }
 
 /**
- * Gives back the `{ key, value }` list a root-map tool's call wrapped in `{ entries }`. Mastra reads that list into
- * the map when it validates the arguments, as it does for a map field.
+ * Turns a root-map tool's `{ entries: [{ key, value }] }` call back into the map. Tool arguments must be an object,
+ * so the map is rebuilt here; nested maps in its values are read back when the arguments are validated. A key named
+ * twice, or an entry that is not `{ key, value }`, leaves the call as sent so validation rejects it.
  */
 function unwrapRootMapInput(input: string): string {
   try {
     const parsed = JSON.parse(input);
-    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length === 1 && Array.isArray(parsed.entries)) {
-      return JSON.stringify(parsed.entries);
+    if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length !== 1 || !Array.isArray(parsed.entries)) {
+      return input;
     }
+    const map = new Map<string, unknown>();
+    for (const entry of parsed.entries) {
+      if (!entry || typeof entry !== 'object' || typeof entry.key !== 'string' || !('value' in entry)) return input;
+      if (map.has(entry.key)) return input;
+      map.set(entry.key, entry.value);
+    }
+    return JSON.stringify(Object.fromEntries(map));
   } catch {
     // Arguments that are not JSON reach validation unchanged.
+    return input;
   }
-  return input;
 }
 
 function unwrapRootMapPart<T>(part: T, rootMapTools: Set<string>): T {
@@ -225,7 +233,9 @@ export class AISDKV5LanguageModel implements MastraLanguageModelV2 {
 
   async doGenerate(options: LanguageModelV2CallOptions) {
     const rootMapTools = new Set<string>();
-    const generated = await this.#model.doGenerate(applyStrictForV2(options, this.provider, this.modelId, rootMapTools));
+    const generated = await this.#model.doGenerate(
+      applyStrictForV2(options, this.provider, this.modelId, rootMapTools),
+    );
     const result = rootMapTools.size
       ? { ...generated, content: generated.content.map(part => unwrapRootMapPart(part, rootMapTools)) }
       : generated;

@@ -9,7 +9,13 @@ import type { PublicSchema, ZodType } from '../schema.types';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
-import { entriesValueSchema, rootMapEntriesSchema, toOpenAIJSONSchema, withoutMastraMarkers } from './openai-schema';
+import {
+  entriesValueSchema,
+  mapValueSchema,
+  rootMapEntriesSchema,
+  toOpenAIJSONSchema,
+  withoutMastraMarkers,
+} from './openai-schema';
 
 /** A map sent as `{ key, value }` entries named the same key twice; keeping either value would drop the other. */
 class DuplicateMapKeyError extends Error {
@@ -221,6 +227,15 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     }
 
     const properties = resolved.properties as Record<string, Record<string, unknown>> | undefined;
+    const mapValue = mapValueSchema(resolved as JSONSchema7);
+    if (!properties && mapValue && value && typeof value === 'object' && !Array.isArray(value)) {
+      // A map's values may hold maps sent as entries, or dates, of their own.
+      const obj = value as Record<string, unknown>;
+      for (const key of Object.keys(obj)) {
+        obj[key] = this.#traverse(obj[key], mapValue as Record<string, unknown>, root, [...path, key]);
+      }
+      return obj;
+    }
     if (!properties || !value) {
       return value;
     }
