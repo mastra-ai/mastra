@@ -719,7 +719,8 @@ type PendingContinuation<OUTPUT = unknown> = {
 };
 
 type ClaimedThreadOwnerStreamOptions =
-  AgentExecutionOptions<any> | (() => AgentExecutionOptions<any> | Promise<AgentExecutionOptions<any>>);
+  | AgentExecutionOptions<any>
+  | (() => AgentExecutionOptions<any> | Promise<AgentExecutionOptions<any>>);
 
 type ClaimedThreadOwner<OUTPUT = unknown> = {
   agent: Agent<any, any, any, any>;
@@ -4853,7 +4854,8 @@ export class AgentThreadStreamRuntime {
         try {
           if (cancelled) return;
           const source = (output.__getUnfilteredFullStream?.() ?? output.fullStream) as
-            ReadableStream<unknown> | undefined;
+            | ReadableStream<unknown>
+            | undefined;
           if (!source) return;
 
           if (typeof source.getReader === 'function') {
@@ -4956,8 +4958,7 @@ export class AgentThreadStreamRuntime {
       trimmedThrough = cutoff;
       // The topic holds a produced stream's parts as its producers wrote them, which this process does not track.
       if (!produced) {
-        void runtime
-          .#getPubSub(pubsub)
+        void runtime.#getPubSub(pubsub)
           .trimTopic(runtime.#threadTopic(key), { runId: output.runId, producedBefore: cutoffAt })
           .catch(() => {});
       }
