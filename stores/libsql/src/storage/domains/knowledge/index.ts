@@ -97,10 +97,10 @@ export function libsqlKnowledgeTransaction(view: KnowledgeStorage): Transaction 
 }
 
 /** Per database client, so a store and its transaction views agree on whether sequence tables exist. */
-const provisionedByClient = new WeakMap<object, { sequences: boolean }>();
-function sequenceTables(client: object): { sequences: boolean } {
+const provisionedByClient = new WeakMap<object, { sequences: boolean; importerNodeColumns: boolean }>();
+function sequenceTables(client: object): { sequences: boolean; importerNodeColumns: boolean } {
   let state = provisionedByClient.get(client);
-  if (!state) provisionedByClient.set(client, (state = { sequences: false }));
+  if (!state) provisionedByClient.set(client, (state = { sequences: false, importerNodeColumns: false }));
   return state;
 }
 
@@ -150,6 +150,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       this.#importers = new LibSQLKnowledgeImporters({
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
+        provisioned: sequenceTables(this.#client),
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {
