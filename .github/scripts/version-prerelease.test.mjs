@@ -165,6 +165,15 @@ test('legacy comma-separated minors take precedence over automatic patches', t =
   assert.doesNotMatch(text, /: patch/);
 });
 
+test('leading --no-skipPrompt routes through legacy authoring and respects a later -s', t => {
+  const { run, read, commit, cwd } = workspace(t);
+  commit();
+  run('pnpm', 'changeset', '--no-skipPrompt', '--patch', '@mastra/core', '-m', 'Fix', '-s');
+  const files = readdirSync(path.join(cwd, '.changeset')).filter(file => file.endsWith('.md'));
+  assert.equal(files.length, 1);
+  assert.match(read(`.changeset/${files[0]}`), /"@mastra\/core": patch/);
+});
+
 test('a fixed-group major updates peer ranges through the wrapper', t => {
   const { run, write, manifest, commit } = workspace(t);
   write('packages/other/package.json', {

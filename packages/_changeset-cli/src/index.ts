@@ -46,7 +46,7 @@ async function main(args: string[]) {
   if (command && !command.startsWith('-') && command !== 'add') return run(args);
 
   const legacy =
-    !command || command.startsWith('-m') || /^(-s|--(message|skipPrompt|major|minor|patch))(=|$)/.test(command);
+    !command || command.startsWith('-m') || /^(-s|--(message|(?:no-)?skipPrompt|major|minor|patch))(=|$)/.test(command);
   const parsed = parseArguments(args);
   const flags = legacy ? await creationArgs(parsed) : args;
   const dir = join(rootDir, '.changeset');
