@@ -128,10 +128,6 @@ const MAX_RETRY_MS = 30_000;
 export const STEP_TIMEOUT_SECONDS = 30;
 
 /**
- * `running PID` succeeds while that process is alive; `running PID g` while any process in its
- * group is. A zombie doesn't count: nothing may reap it, and it runs nothing.
- */
-/**
  * Shell that prints when process `pid` (a shell word) started. With `/proc`, that is clock ticks since
  * boot (field 22 of its stat, read after the parenthesized name, which may hold spaces): a sandbox
  * paused and resumed, or a stepped clock, leaves it alone. `ps`'s `lstart` is derived from the wall
@@ -144,7 +140,8 @@ const startedAt = (pid: string) =>
 const BOOT = `{ cat /proc/sys/kernel/random/boot_id 2>/dev/null; ${startedAt('1')}; }`;
 
 /**
- * `running PID [g] [DIR]`: whether process PID (with `g`, or any process in its group) is alive. With
+ * `running PID [g] [DIR]`: whether process PID (with `g`, or any process in its group) is alive; a
+ * zombie doesn't count, since nothing may reap it and it runs nothing. With
  * DIR, ids recorded before the sandbox last restarted (`DIR/boot` differs) belong to nothing of the
  * run's, and a live PID whose start time differs from `DIR/start` is another process that reused the
  * id. Within one boot, a group whose leader exited is still the run's: an id isn't reused while its
