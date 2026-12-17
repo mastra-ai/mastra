@@ -2281,8 +2281,10 @@ export class SessionThread {
       if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
       if (!persistedModelId) {
         const currentMode = session.mode.resolve();
-        if (currentMode.defaultModelId) {
-          session.model.set({ modelId: currentMode.defaultModelId });
+        const hostDefaultModelId = currentModeId === session.mode.getDefault() ? session.model.getDefault() : undefined;
+        const modelId = hostDefaultModelId || currentMode.defaultModelId;
+        if (modelId) {
+          session.model.set({ modelId });
         }
       }
 
