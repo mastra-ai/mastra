@@ -11,7 +11,7 @@ new Observability({
 });
 ```
 
-- **Reads** (trace, span, score, feedback, metric and log lists, queries, aggregates and discovery) are answered by the reader. It gets only the params the route declares, without the caller's `authorization` and `cookie` headers. Feedback it returns gets its `author` from your app's auth provider, like local feedback.
+- **Reads** (trace, span, score, feedback, metric and log lists, queries, aggregates and discovery) are answered by the reader. It gets only the params the route declares, and of the caller's headers only `accept`, so no credential for your app reaches it. Feedback it returns gets its `author` from your app's auth provider, like local feedback.
 - **Writes** (adding scores and feedback, replacing feedback, updating its review status) run the app's own route: they're written to the app's observability store as the signed-in user, with the usual ownership checks, and handed to the exporters. The reader never sees them.
 - **Deletes and trace scoring** answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED` while a reader is configured, so the app doesn't report a delete it can't make in the reader's data.
 

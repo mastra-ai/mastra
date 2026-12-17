@@ -138,15 +138,14 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     it('lets a user who may read observability read it from the reader', async () => {
       const { url, calls } = await start({ auth: true });
       const response = await fetch(`${url}/api/observability/traces?page=0&perPage=3`, {
-        headers: { authorization: 'Bearer viewer', cookie: 'session=viewer' },
+        headers: { authorization: 'Bearer viewer', cookie: 'session=viewer', 'x-api-key': 'app-key' },
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ from: 'reader', path: '/traces' });
       expect(new URL(calls[0]!.url).search).toBe('?page=0&perPage=3');
       expect(calls[0]!.body).toBe('');
-      // The caller's credentials are for this app, not for wherever the reader reads from.
-      expect(calls[0]!.headers).not.toHaveProperty('authorization');
-      expect(calls[0]!.headers).not.toHaveProperty('cookie');
+      // Of the caller's headers, only `accept` reaches the reader: any other may be a credential for this app.
+      expect(Object.keys(calls[0]!.headers)).toEqual(['accept']);
     });
 
     it('refuses a write from a user who may only read, without calling the reader', async () => {

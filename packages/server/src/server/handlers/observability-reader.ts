@@ -247,12 +247,11 @@ function toReaderRequest(
     else if (declaredBody?.open && (queryKeys || !original?.searchParams.has(key))) bodyFields.push([key, value]);
   }
 
-  const headers = new Headers(params.request?.headers);
-  // The caller's credentials are for this app, not for wherever the reader reads from.
-  headers.delete('authorization');
-  headers.delete('cookie');
-  headers.delete('content-length');
-  headers.delete('transfer-encoding');
+  // Only headers chosen here: the caller's are for this app, and any of them (`x-api-key`, a custom
+  // `authenticateToken`'s header) may be a credential the reader's source shouldn't see.
+  const headers = new Headers();
+  const accept = params.request?.headers.get('accept');
+  if (accept) headers.set('accept', accept);
   const sendsBody = route.method !== 'GET' && route.method !== 'HEAD';
   const body = sendsBody && bodyFields.length > 0 ? JSON.stringify(Object.fromEntries(bodyFields)) : undefined;
   if (body) headers.set('content-type', 'application/json');

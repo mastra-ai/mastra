@@ -138,7 +138,7 @@ export const mastra = new Mastra({
 
 This works under `mastra dev` and in a deployed app, on every server adapter. Any auth provider works; with `SimpleAuth`, Studio asks for the token to sign in. The reader uses the same `MASTRA_PLATFORM_ACCESS_TOKEN` API key and host as the exporter (`MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` if set, otherwise `https://observability.mastra.ai`), and always sends your project's ID. Apps deployed on Mastra Platform already show the project's observability in Studio, so they don't need a reader. Studio shows a trace once the exporter sends its batch, up to five seconds after the run.
 
-The reader only answers reads. The server calls it after its own auth and permission checks, so callers need `observability:read`. It forwards only the params each route declares, without the caller's `authorization` and `cookie` headers. Keep these in mind:
+The reader only answers reads. The server calls it after its own auth and permission checks, so callers need `observability:read`. It forwards only the params each route declares, and of the caller's headers only `accept`. Keep these in mind:
 
 - Your app handles the scores and feedback you add or review in Studio: it writes them to its observability store and the exporter sends them to the project, so they show up after the next batch, up to five seconds later. Callers need `observability:write`. Without `storage`, Mastra uses an in-memory store that handles this. If you configure `storage` without an observability domain, adding scores and feedback fails.
 - Reviewing or replacing feedback only works on feedback stored in your app. Feedback that only exists in the project answers 404.

@@ -565,15 +565,32 @@ describe('observability reader', () => {
       );
     });
 
-    it("drops the caller's credentials", async () => {
+    it("sends only the caller's accept header", async () => {
       const s = setup();
       await send(s, LIST_TRACES_ROUTE, {
-        headers: { authorization: 'Bearer app-token', cookie: 'session=1', accept: 'application/json' },
+        headers: {
+          authorization: 'Bearer app-token',
+          cookie: 'session=1',
+          'x-api-key': 'app-key',
+          'api-key': 'app-key',
+          'proxy-authorization': 'Basic x',
+          'x-custom-auth': 'custom',
+          accept: 'application/json',
+        },
       });
 
-      expect(s.calls[0]!.headers.has('authorization')).toBe(false);
-      expect(s.calls[0]!.headers.has('cookie')).toBe(false);
-      expect(s.calls[0]!.headers.get('accept')).toBe('application/json');
+      expect(Object.fromEntries(s.calls[0]!.headers)).toEqual({ accept: 'application/json' });
+    });
+
+    it('sends a POST body with its content type and no other header', async () => {
+      const s = setup();
+      const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+      await send(s, QUERY_SPANS, {
+        headers: { 'x-api-key': 'app-key', 'content-type': 'application/json; charset=utf-8' },
+        body: { timeRange },
+      });
+
+      expect(Object.fromEntries(s.calls[0]!.headers)).toEqual({ 'content-type': 'application/json' });
     });
 
     it("aborts the reader's request when the caller goes away", async () => {

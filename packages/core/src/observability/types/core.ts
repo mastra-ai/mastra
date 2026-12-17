@@ -340,10 +340,10 @@ export interface ObservabilityReader {
    * Answer one observability read, or return `undefined` to let the app's own storage answer it.
    *
    * @param request Rebuilt by the server from the route's validated params only: the route's method and path; the
-   *   query params the route declares; on other methods than GET, the validated fields its body schema declares, as JSON; the caller's
-   *   headers without `authorization` and `cookie`. Anything else in the caller's query string is dropped. Not called
-   *   for signed-out callers outside `mastra dev`, or for requests scoped by `organizationId` on the routes that
-   *   filter by it (they answer 501).
+   *   query params the route declares; on other methods than GET, the validated fields its body schema declares, as
+   *   JSON with `content-type: application/json`. Of the caller's headers, only `accept` is sent. Anything else in
+   *   the caller's query string is dropped. Not called for signed-out callers outside `mastra dev`, or for requests
+   *   scoped by `organizationId` on the routes that filter by it (they answer 501).
    * @param context.path The path below the app's `/observability` route prefix, e.g. `/traces/abc`.
    * @param context.environment The app's environment (`mastra.getEnvironment()`).
    */
