@@ -206,6 +206,7 @@ export type LibSQLConfig =
  */
 export class LibSQLStore extends MastraCompositeStore {
   private client: Client;
+  private readonly vaultPrimary?: Client;
   private readonly maxRetries: number;
   private readonly initialBackoffMs: number;
   private readonly connectionTimeoutMs: number;
@@ -299,7 +300,15 @@ export class LibSQLStore extends MastraCompositeStore {
     const toolProviderConnections = new ToolProviderConnectionsLibSQL(domainConfig);
     const notifications = new NotificationsLibSQL(domainConfig);
     const threadState = new ThreadStateLibSQL(domainConfig);
-    const vault = new VaultLibSQL(domainConfig);
+    // Vault must see revocations without waiting for the next replica sync.
+    if ('url' in config && config.syncUrl) {
+      this.vaultPrimary = createClient({ url: config.syncUrl, authToken: config.authToken });
+    }
+    // An injected file client does not expose whether it is a replica.
+    const vault =
+      'url' in config || isRemoteClient(this.client)
+        ? new VaultLibSQL({ client: this.vaultPrimary ?? this.client, embeddedReplica: false })
+        : undefined;
 
     this.stores = {
       scores,
@@ -326,7 +335,7 @@ export class LibSQLStore extends MastraCompositeStore {
       toolProviderConnections,
       notifications,
       threadState,
-      vault,
+      ...(vault ? { vault } : {}),
     };
   }
 
@@ -456,6 +465,7 @@ export class LibSQLStore extends MastraCompositeStore {
    * Safe to call more than once; subsequent calls are no-ops.
    */
   async close(): Promise<void> {
+    if (this.vaultPrimary && !this.vaultPrimary.closed) await this.vaultPrimary.close();
     if (!this.client.closed) {
       await this.client.close();
     }

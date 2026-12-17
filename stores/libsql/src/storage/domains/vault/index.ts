@@ -4,6 +4,7 @@ import type { VaultAuthority, VaultSessionWrite, VaultScope, VaultSubject, Vault
 
 import { resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
+import { isRemoteClient } from '../../db/client';
 import type { SqliteClient as Client } from '../../db/client';
 
 const json = (v: unknown) => (v === undefined ? null : JSON.stringify(v));
@@ -55,6 +56,12 @@ export class VaultLibSQL extends VaultStorage {
 
   constructor(config: LibSQLDomainConfig) {
     super();
+    if (
+      config.embeddedReplica ||
+      ('client' in config && config.embeddedReplica !== false && !isRemoteClient(config.client))
+    ) {
+      throw new Error('Vault requires a primary client or a standalone database URL.');
+    }
     this.#client = resolveClient(config);
   }
 

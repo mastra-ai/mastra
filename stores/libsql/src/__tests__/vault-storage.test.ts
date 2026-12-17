@@ -1,8 +1,9 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
-import { LibSQLStore } from '../storage';
+import { expect, it, vi } from 'vitest';
+import * as clients from '../shared/create-client';
+import { LibSQLStore, VaultLibSQL } from '../storage';
 
 it('preserves retired sessions, grant isolation and binding fences across LibSQL restarts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vault-libsql-'));
@@ -93,5 +94,46 @@ it('preserves retired sessions, grant isolation and binding fences across LibSQL
   } finally {
     await Promise.all(stores.map(store => store.close()));
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('reads revoked bindings from the primary even when the replica still authorizes them', async () => {
+  const local = clients.createClient({ url: ':memory:' });
+  const primary = clients.createClient({ url: ':memory:' });
+  const factory = vi.spyOn(clients, 'createClient').mockImplementation(config => (config.syncUrl ? local : primary));
+  const store = new LibSQLStore({
+    id: 'replica',
+    url: 'file:replica.db',
+    syncUrl: 'libsql://my-db.turso.io',
+    disableInit: true,
+  });
+  try {
+    const vault = await store.getStore('vault');
+    if (!vault) throw new Error('Vault storage missing');
+    await vault.init();
+    const id = 'binding';
+    await vault.compareAndSetBinding({ id, expected: null, value: 'active' });
+    await local.execute('CREATE TABLE IF NOT EXISTS mastra_vault_bindings (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    await local.execute("INSERT OR REPLACE INTO mastra_vault_bindings VALUES ('binding','active')");
+    expect(await vault.getBinding({ id })).toBe('active');
+    await primary.execute("UPDATE mastra_vault_bindings SET value='revoked'");
+    expect(await vault.getBinding({ id })).toBe('revoked');
+    primary.close();
+    await expect(vault.getBinding({ id })).rejects.toThrow();
+  } finally {
+    factory.mockRestore();
+    await store.close();
+  }
+});
+
+it('keeps other domains available without trusting an injected file client for Vault', async () => {
+  const client = clients.createClient({ url: ':memory:' });
+  const store = new LibSQLStore({ id: 'injected', client });
+  try {
+    await store.init();
+    expect(store.stores.vault).toBeUndefined();
+    expect(() => new VaultLibSQL({ client })).toThrow(/primary client/);
+  } finally {
+    await store.close();
   }
 });
