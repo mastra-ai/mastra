@@ -3950,6 +3950,73 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     });
   }
 
+  /**
+   * Starts attempt `attempt` of the phase run decision `decisionId` started, no earlier than
+   * `availableAt`, by reopening the run's own record: the kickoff a host runs it from (the pending
+   * start whose `kickoffKey` names the decision), else the decision itself. Only a record whose
+   * last attempt is the one before `attempt` and that is not queued or held already reopens, so
+   * asking again changes nothing. Answers which record reopened.
+   */
+  async restartPhaseRun(input: {
+    orgId: string;
+    factoryProjectId: string;
+    decisionId: string;
+    attempt: number;
+    availableAt: Date;
+    now: Date;
+  }): Promise<'pending-start' | 'decision' | null> {
+    const scope = { org_id: input.orgId, factory_project_id: input.factoryProjectId };
+    return this.#withTransaction(async ops => {
+      const start = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
+        ...scope,
+        kickoff_key: input.decisionId,
+      });
+      if (start) {
+        let reopened = false;
+        await ops.updateAtomic<GovernanceDbRow>('factory_pending_starts', { ...scope, id: start.id }, current => {
+          if (current.status !== 'running' && current.status !== 'sent' && current.status !== 'failed') return null;
+          if (Number(current.attempts) !== input.attempt - 1) return null;
+          reopened = true;
+          return {
+            status: 'retry',
+            available_at: input.availableAt,
+            lease_owner: null,
+            lease_expires_at: null,
+            updated_at: input.now,
+          };
+        });
+        return reopened ? 'pending-start' : null;
+      }
+      let reopened = false;
+      const row = await ops.updateAtomic<GovernanceDbRow>(
+        'factory_deferred_decisions',
+        { ...scope, id: input.decisionId },
+        current => {
+          if (current.status !== 'failed' || Number(current.attempts) !== input.attempt - 1) return null;
+          reopened = true;
+          return {
+            status: 'retry',
+            delivery_generation: Number(current.delivery_generation ?? 0) + 1,
+            available_at: input.availableAt,
+            lease_owner: null,
+            lease_expires_at: null,
+            completed_at: null,
+            updated_at: input.now,
+          };
+        },
+      );
+      if (!reopened || !row) return null;
+      // The failure it was flagged for is not the card's last any more.
+      await ops.deleteMany('factory_attention_receipts', {
+        ...scope,
+        kind: 'automation-failed',
+        source_id: input.decisionId,
+        occurrence: Number(row.failure_occurrence ?? 0),
+      });
+      return 'decision';
+    });
+  }
+
   async prepareRunStart(input: PrepareFactoryRunStartInput): Promise<PrepareFactoryRunStartResult> {
     const prepare = () =>
       this.#withTransaction(async ops => {

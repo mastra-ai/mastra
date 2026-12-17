@@ -7,9 +7,10 @@ import { startsInAutoPhase } from '../boards/phase-automation.js';
 import { outcomeStays, pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
-import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
+import { FactoryRuleRejectedError, isFactoryDispatchFailureCode } from '../rules/dispatch-errors.js';
 import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { failureLabel } from '../rules/public-failure-reason.js';
+import { isTerminalFailure, MAX_ATTEMPTS, retryAt } from '../rules/retry-policy.js';
 import { markRunInterrupted } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { Card, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
@@ -69,6 +70,15 @@ const RUN_STATES = new Set<FactoryCardRunRecord['state']>(['running', 'probing',
 const NOT_RUN_AGAIN_REASON =
   "The agent's run ended without reporting how the phase ended, and it will not be run again.";
 
+/**
+ * Whether no attempt follows a failed one. A board rule's refusal is the caller's to call settled
+ * (every attempt would be refused the same way); otherwise it goes again until the last attempt.
+ */
+function runFailureTerminal(failure: FactoryRunFailure): boolean {
+  if (!isFactoryDispatchFailureCode(failure.code)) return failure.terminal || failure.attempt >= MAX_ATTEMPTS;
+  return isTerminalFailure(failure.attempt, failure.code);
+}
+
 /** An input waiting for the card's run to apply it, and what applying it gave. */
 type PendingInput =
   | {
@@ -90,7 +100,10 @@ type PendingInput =
   | {
       runFailed: FactoryCardSeat;
       failure: FactoryRunFailure;
-      answer?: { heard: true } | { error: unknown };
+      /** `restart` names the attempt to start, when this report counted a failure that isn't the last. */
+      answer?: { heard: true; restart?: { decisionId: string; attempt: number; notBefore: Date } } | { error: unknown };
+      /** Set once the card's run saved what applying the report gave. */
+      written?: true;
     }
   | {
       runStopped: FactoryCardStop;
@@ -185,6 +198,7 @@ function attemptsIn(previous: FactoryCardRunRecord, board: string, phase: string
  * gives the runs their storage. A card's run starts on the first input asked of it.
  */
 export class WorkflowBoardEngine implements FactoryBoardEngine {
+  readonly ownsRunRetries = true;
   readonly workflow: FactoryBoardWorkflow;
   /** Inputs for one card in this process wait their turn, so a resume never finds the run busy with our own. */
   readonly #queues = new Map<string, Promise<unknown>>();
@@ -266,8 +280,22 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if ('runFailed' in pending) {
       if (pending.runFailed.workItemId !== workItemId) return undefined;
       try {
-        const next = await this.#stateAfterRunFailure(pending.runFailed, pending.failure, state);
-        pending.answer = { heard: true };
+        // The board decides whether another attempt follows, whatever the caller thinks.
+        const terminal = runFailureTerminal(pending.failure);
+        const failure = { ...pending.failure, terminal };
+        const next = await this.#stateAfterRunFailure(pending.runFailed, failure, state);
+        pending.answer = {
+          heard: true,
+          ...(next && !terminal
+            ? {
+                restart: {
+                  decisionId: failure.decisionId,
+                  attempt: failure.attempt + 1,
+                  notBefore: retryAt(new Date(), failure.attempt),
+                },
+              }
+            : {}),
+        };
         return next;
       } catch (error) {
         pending.answer = { error };
@@ -466,6 +494,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     >;
     await this.#ask(seat, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+    // Only once the count is saved: a report told again then counts nothing and restarts nothing.
+    const restart = pending.answer?.restart;
+    if (restart && pending.written) await this.#context.runs?.restart(seat, { ...restart, resume: true });
   }
 
   /**
@@ -1115,6 +1146,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         const run = await this.workflow.createRun({ runId });
         try {
           const result = await run.resume({ step: 'phase', resumeData: { inputId } });
+          if ('runFailed' in pending) pending.written = true;
           // A flag the run didn't keep is no entry on the card's trail: the input that flags it next is.
           if (result.status !== 'suspended') this.#flagged.delete(pending);
           // Once the move was applied its answer stands, however the run fared after it.

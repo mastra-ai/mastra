@@ -100,16 +100,12 @@ import { FACTORY_KICKOFF_METADATA_KEY } from '../tools/run-watch.js';
 import { withWorkItemDescription } from '../work-items/description-context.js';
 import { workItemProviderAdapter } from '../work-items/providers/index.js';
 import { decisionOvertaken } from './decision-applicability.js';
-import {
-  FactoryDispatchError,
-  factoryDispatchFailureCode,
-  factoryDispatchFailureMetadata,
-  FactoryRuleRejectedError,
-} from './dispatch-errors.js';
+import { FactoryDispatchError, factoryDispatchFailureCode, FactoryRuleRejectedError } from './dispatch-errors.js';
 import { isStatusEventDecision } from './event-rules.js';
 import { endPhaseGoal, PHASE_GOAL_METADATA_KEY, phaseGoalOf, startPhaseGoal } from './phase-goal.js';
 import { latestRunEnd } from './phase-outcome-move.js';
 import { causeOf, isProviderCallError, publicFailureReason } from './public-failure-reason.js';
+import { isTerminalFailure, MAX_ATTEMPTS, MAX_BACKOFF_MS, retryAt } from './retry-policy.js';
 import { isRunBearingDecision } from './run-bearing.js';
 import type { FactoryTransitionService } from './transition-service.js';
 import { eventRouteIngress, foldUpdate, updateGroup } from './update-fold.js';
@@ -131,13 +127,11 @@ const POLL_MS = 1_000;
 // Well above Neon's 5-minute autosuspend so an idle database still sleeps.
 const IDLE_RECHECK_MS = 60 * 60_000;
 const BATCH_SIZE = 10;
-const MAX_ATTEMPTS = 5;
 
 // Enough for a run that re-plans after reading its own approval, few enough
 // that an agent looping on submit_plan reaches a person instead of a bill.
 const MAX_PLAN_APPROVALS = 3;
 const MAX_ERROR_LENGTH = 512;
-const MAX_BACKOFF_MS = 60_000;
 // A run the registry no longer shows never started or ended unobserved:
 // checked at this cadence, and failed for retry.
 const RUN_REGISTRY_HEARTBEAT_MS = 10 * 60_000;
@@ -265,16 +259,6 @@ function reviewSeatSkill(decision: unknown): { skillName?: unknown } | undefined
   if (!decision || typeof decision !== 'object') return undefined;
   const value = decision as { type?: unknown; role?: unknown; skillName?: unknown };
   return value.type === 'invokeSkill' && value.role === REVIEW_CONTEXT ? value : undefined;
-}
-
-// Rescheduling a failure that can never succeed only delays the moment a person sees why.
-function isTerminalFailure(attempts: number, failureCode: FactoryDispatchFailureCode): boolean {
-  const failure = factoryDispatchFailureMetadata(failureCode);
-  return (
-    attempts >= (failureCode === 'run_incomplete' ? 2 : MAX_ATTEMPTS) ||
-    !failure.canRetry ||
-    failure.autoRetry === false
-  );
 }
 
 /**
@@ -762,10 +746,6 @@ function sanitizeDispatchError(error: unknown): string {
       .replace(/\b(?:bearer|token|api[-_ ]?key|authorization)\s*[:=]?\s*(?:bearer\s+)?[^\s,;]+/gi, '[redacted]')
       .slice(0, MAX_ERROR_LENGTH)
   );
-}
-
-function retryAt(now: Date, attempts: number): Date {
-  return new Date(now.getTime() + Math.min(1_000 * 2 ** Math.max(0, attempts - 1), MAX_BACKOFF_MS));
 }
 
 function externalSourceForDecision(decision: Extract<FactoryCommitDecision, { type: 'upsertLinkedWorkItem' }>) {

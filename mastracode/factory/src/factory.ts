@@ -1907,6 +1907,17 @@ export class MastraFactory {
                     return !session || canViewSourceControlSession(session, { orgId: card.orgId, userId: by.userId });
                   }),
               )) ?? false,
+            // Reopens the run's own record; the write wakes the dispatchers that start it.
+            restart: async (card, run) => {
+              await workItemsStorage.restartPhaseRun({
+                orgId: card.orgId,
+                factoryProjectId: card.factoryProjectId,
+                decisionId: run.decisionId,
+                attempt: run.attempt,
+                availableAt: run.notBefore,
+                now: new Date(),
+              });
+            },
           },
         })
       : undefined;

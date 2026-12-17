@@ -15,6 +15,7 @@ import { PHASE_OUTCOME_METADATA_KEY } from '../boards/phase-outcomes.js';
 import { reportedReviewWorkBoard } from '../boards/test-utils.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { observeSessionPhaseOutcome } from '../rules/phase-outcome-move.js';
+import { failureLabel } from '../rules/public-failure-reason.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { RecordAuditEventInput } from '../storage/domains/audit/base.js';
@@ -168,6 +169,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         if (ends) setTimeout(() => (inFlight = false), 20);
         return reached;
       },
+      restart: async () => {},
     };
     return { calls, runs, stoppedFor, again: () => (inFlight = true) };
   }
@@ -734,6 +736,93 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     });
   });
 
+  /** Runs that record each restart the engine asks for. */
+  function restarting() {
+    const restarts: Parameters<NonNullable<FactoryCardRuns['restart']>>[] = [];
+    const runs: FactoryCardRuns = {
+      inFlight: async () => false,
+      stop: async () => false,
+      restart: async (...asked) => {
+        restarts.push(asked);
+      },
+    };
+    return { runs, restarts };
+  }
+
+  it('starts the next attempt of a failed phase run, resumed and backed off, once for each failure', async () => {
+    const { runs, restarts } = restarting();
+    const { engine, item, binding } = await setup({ runs });
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    const failure = { code: 'run_failed' as const, decisionId: 'decision-1', runKey: 'decision-1-key' };
+
+    const before = Date.now();
+    await engine.runFailed(card, { ...failure, attempt: 2, terminal: false });
+    const after = Date.now();
+
+    expect(restarts).toEqual([
+      [card, { decisionId: 'decision-1', attempt: 3, resume: true, notBefore: expect.any(Date) }],
+    ]);
+    // Attempt 2's backoff: two seconds.
+    const notBefore = restarts[0]![1].notBefore.getTime();
+    expect(notBefore).toBeGreaterThanOrEqual(before + 2_000);
+    expect(notBefore).toBeLessThanOrEqual(after + 2_000);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 2 });
+
+    // The same report told again (the dispatcher and the host both tell it), and an earlier attempt told late.
+    await engine.runFailed(card, { ...failure, attempt: 2, terminal: false });
+    await engine.runFailed(card, { ...failure, attempt: 1, terminal: false });
+    expect(restarts).toHaveLength(1);
+  });
+
+  it.each([
+    ['run_failed', 5],
+    ['run_incomplete', 2],
+    ['run_overdue', 1],
+    ['run_provider_limited', 1],
+    ['factory_org_key_missing', 1],
+  ] as const)(
+    'flags the card without another attempt on a %s failure at attempt %s, whatever its caller says',
+    async (code, attempt) => {
+      const { runs, restarts } = restarting();
+      const { engine, item, binding } = await setup({ runs });
+      const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+
+      await engine.runFailed(card, {
+        code,
+        attempt,
+        terminal: false,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
+      });
+
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        failure: code,
+        reason: failureLabel(code),
+        attempts: attempt,
+      });
+      expect(restarts).toEqual([]);
+    },
+  );
+
+  it('runs a failed phase again when its caller says the attempt was the last but the board allows more', async () => {
+    const { runs, restarts } = restarting();
+    const { engine, item, binding } = await setup({ runs });
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+    expect(restarts).toHaveLength(1);
+    expect(restarts[0]![1]).toMatchObject({ attempt: 2 });
+  });
+
   it('counts failed attempts at the phase, and flags the card with the last failure’s label', async () => {
     const { storage, engine, mastra, item, binding } = await setup();
     const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
@@ -763,7 +852,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
 
     await engine.runFailed(card, {
       code: 'run_failed',
-      attempt: 2,
+      attempt: 5,
       terminal: true,
       decisionId: 'decision-1',
       runKey: 'decision-1-key',
@@ -772,7 +861,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       state: 'needs_attention',
       phase: 'planning',
       probes: 1,
-      attempts: 2,
+      attempts: 5,
       failure: 'run_failed',
       reason: 'Agent run ended in error',
     });
@@ -891,6 +980,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         stopped.push(by);
         return state.stops ?? false;
       },
+      restart: async () => {},
     };
     return { runs, stopped };
   }
@@ -1423,9 +1513,9 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       decisionId: started!.id,
       runKey: String(started!.decision.idempotencyKey),
     };
-    await engine.runFailed(card, { ...failure, attempt: 2, terminal: true });
+    await engine.runFailed(card, { ...failure, attempt: 5, terminal: true });
     const flagged = await engine.describe({ workItemId: item.id });
-    expect(flagged).toMatchObject({ state: 'needs_attention', attempts: 2 });
+    expect(flagged).toMatchObject({ state: 'needs_attention', attempts: 5 });
 
     await engine.runFailed(card, { ...failure, attempt: 1, terminal: false });
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(flagged);
@@ -1652,7 +1742,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
 
     await engine.runFailed(seat, {
       code: 'run_failed',
-      attempt: 2,
+      attempt: 5,
       terminal: true,
       decisionId: 'decision-1',
       runKey: 'decision-1-key',
@@ -1671,7 +1761,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
           reason: 'Agent run ended in error',
           failure: 'run_failed',
           probes: 0,
-          attempts: 2,
+          attempts: 5,
         },
       },
     ]);
@@ -1679,7 +1769,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     // Told again, or told of another failure or a Stop while it already needs attention: nothing more.
     await engine.runFailed(seat, {
       code: 'run_failed',
-      attempt: 2,
+      attempt: 5,
       terminal: true,
       decisionId: 'decision-1',
       runKey: 'decision-1-key',
@@ -2281,7 +2371,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     );
     await engine.runFailed(seat, {
       code: 'run_failed',
-      attempt: 1,
+      attempt: 5,
       terminal: true,
       decisionId: 'decision-1',
       runKey: 'decision-1-key',
@@ -2326,7 +2416,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     });
     await engine.runFailed(seat, {
       code: 'run_failed',
-      attempt: 2,
+      attempt: 5,
       terminal: true,
       decisionId: 'decision-1',
       runKey: 'decision-1-key',
@@ -2337,14 +2427,14 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     // The failure that does flag the card, as the run keeps it, is its one entry.
     await engine.runFailed(seat, {
       code: 'run_failed',
-      attempt: 3,
+      attempt: 5,
       terminal: true,
       decisionId: 'decision-1',
       runKey: 'decision-1-key',
     });
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
     expect(audited).toHaveLength(1);
-    expect(audited[0]).toMatchObject({ metadata: { attempts: 3 } });
+    expect(audited[0]).toMatchObject({ metadata: { attempts: 5 } });
   });
 
   it('tries again when another caller claimed the suspended run between its read and its resume', async () => {
@@ -2621,7 +2711,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     it('takes on a card with a run in flight but no run decision as running, naming no run', async () => {
       // A run the dispatcher queued no decision for (a person's turn with the phase's session):
       // the card's record names no run, so a Stop or failure told of a run in its phase is its.
-      const runs: FactoryCardRuns = { inFlight: async () => true, stop: async () => false };
+      const runs: FactoryCardRuns = { inFlight: async () => true, stop: async () => false, restart: async () => {} };
       const { engine, item } = await setup({ runs });
 
       await expect(engine.adopt(card(item.id))).resolves.toBe(true);
@@ -2667,6 +2757,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       const runs: FactoryCardRuns = {
         inFlight: async () => false,
         stop: async () => false,
+        restart: async () => {},
         parked: async asked => {
           parkedFor.push(asked.role);
           return true;
@@ -2910,6 +3001,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       const runs: FactoryCardRuns = {
         inFlight: async () => false,
         stop: async () => false,
+        restart: async () => {},
         parked: async () => waiting,
       };
       const { storage, engine, item } = await setup({ runs, era: () => 'era-1' });
@@ -2926,6 +3018,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       const runs: FactoryCardRuns = {
         inFlight: async () => false,
         stop: async () => false,
+        restart: async () => {},
         parked: async () => waiting,
       };
       const { storage, engine, item } = await setup({ runs, era: () => era });

@@ -68,7 +68,11 @@ export interface FactoryRunFailure {
   code: FactoryDispatchFailureCode | FactoryRuleRejectionCode;
   /** Which attempt of the decision failed, counting from 1. */
   attempt: number;
-  /** True when no attempt follows this one. */
+  /**
+   * True when no attempt follows this one. An engine that owns run retries (`ownsRunRetries`)
+   * ignores it and decides itself, except for a board rule's refusal, where only the caller knows
+   * whether every attempt would be refused the same way.
+   */
   terminal: boolean;
   /** The decision that ran the phase; with `attempt`, it names this failure. */
   decisionId: string;
@@ -98,6 +102,12 @@ export interface FactoryBoardEngine {
   /** Asks to file a card on a board and phase without a transition; the engine may answer `skipped`. */
   requestPlacement(placement: FactoryCardPlacement): Promise<FactoryCardPlacementResult>;
   /**
+   * True for an engine that decides whether a failed phase run goes again: told of a failure with
+   * `runFailed`, it starts the next attempt through `runs.restart`. Temporary: it only keeps the
+   * deprecated `DispatcherBoardEngine` on the dispatcher's own retries, and goes with that engine.
+   */
+  readonly ownsRunRetries?: true;
+  /**
    * Tells the engine that a run of a session bound to a card ended `complete`. The engine decides
    * what ends the phase: the outcome the session reported, or its exit tool's success. Answers
    * true when the run's phase ended and the card moved on, false when the card holds no outcome
@@ -119,7 +129,8 @@ export interface FactoryBoardEngine {
   /**
    * Tells the engine that an attempt at running a card's phase failed, for an engine that keeps
    * what a card is doing. The dispatcher tells it once it recorded the failure, `terminal` when
-   * it won't try again. It can be told more than once for one attempt.
+   * it won't try again. It can be told more than once for one attempt. An engine that owns run
+   * retries decides itself whether this was the last attempt, and restarts the run when it wasn't.
    */
   runFailed?(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<void>;
   /**
@@ -223,6 +234,16 @@ export interface FactoryCardRuns {
    * question), as stored: it still holds it after the process that ran it is gone.
    */
   parked?(card: CardAddress & { role: string }): Promise<boolean>;
+  /**
+   * Starts attempt `attempt` of the card's phase run, no earlier than `notBefore`, continuing the
+   * work the failed attempt did. It reopens the run's own record (the decision `decisionId` names),
+   * so it never starts a second run: asked again for the same attempt, or for an attempt that
+   * already started, ended or was overtaken, it changes nothing.
+   */
+  restart(
+    card: FactoryCardSeat,
+    run: { decisionId: string; attempt: number; resume: true; notBefore: Date },
+  ): Promise<void>;
 }
 
 export type FactoryBoardEngineFactory = (context: FactoryBoardEngineContext) => FactoryBoardEngine;
