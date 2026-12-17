@@ -20,6 +20,8 @@ import type {
   DeleteKnowledgeScopeChunkInput,
   DeleteKnowledgeScopeChunkResult,
   KnowledgeListedPin,
+  KnowledgeSequenceItemBatchResult,
+  KnowledgeSequenceItemUpsertResult,
   KnowledgePageStore,
 } from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
@@ -213,10 +215,9 @@ function mapResult(value: unknown): Map<unknown, unknown> {
   return new Map(entries as [unknown, unknown][]);
 }
 
-/**
- * The hosted store's sequences: reads forwarded, raw writes and locks refused. Item writes go through
- * the store's `writeSequenceItems` instead, which the service runs under its own locks.
- */
+type SequenceUpsert = Omit<Parameters<KnowledgeSequencesStorage['upsertItems']>[0], 'refusals'>;
+
+/** Reads and guarded upserts cross the wire. Locks and raw mutations stay on the service. */
 class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   constructor(private readonly storage: RemoteKnowledgeStorage) {
     super();
@@ -234,8 +235,32 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   lockSequence(): Promise<never> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('lockSequence'));
   }
-  upsertItems(): Promise<never> {
-    return Promise.reject(new KnowledgeUnsupportedCapabilityError('upsertItems'));
+  upsertItems(input: SequenceUpsert & { refusals: 'report' }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  upsertItems(input: SequenceUpsert & { refusals?: 'throw' }): Promise<KnowledgeSequenceItemUpsertResult[]>;
+  async upsertItems(
+    input: SequenceUpsert & { refusals?: 'throw' | 'report' },
+  ): Promise<KnowledgeSequenceItemBatchResult[]> {
+    if (!input.items.length) return [];
+    const results = (await this.storage.sequenceWrite(
+      'upsertSequenceItems',
+      input,
+    )) as KnowledgeSequenceItemBatchResult[];
+    return results.map(result => {
+      if (result.status !== 'refused') return result;
+      const { error } = result;
+      if ('externalId' in error)
+        return {
+          status: 'refused',
+          error: new coreStorage.KnowledgeSequencePageItemError(input.sequenceId, error.externalId),
+        };
+      if ('field' in error && typeof error.field === 'string') {
+        return {
+          status: 'refused',
+          error: Object.assign(new coreStorage.KnowledgeSequenceItemInvalidError(error.field, error.message), error),
+        };
+      }
+      return { status: 'refused', error: new TypeError(error.message) };
+    });
   }
   removeItems(): Promise<never> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('removeItems'));
@@ -287,7 +312,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       this.#materializeScope(input),
     );
     for (const operation of sequenceWriteOperations) {
-      own(this, operation, (input: unknown) => this.#sequenceWrite(operation, input));
+      own(this, operation, (input: unknown) => this.sequenceWrite(operation, input));
     }
     // An optional batch read reads as absent once the service has answered that it doesn't have it.
     for (const operation of batchOperations) {
@@ -414,7 +439,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     }
   }
 
-  async #sequenceWrite(operation: string, input: unknown): Promise<unknown> {
+  async sequenceWrite(operation: string, input: unknown): Promise<unknown> {
     if (this.#missingSequenceOps.has(operation)) throw new KnowledgeUnsupportedCapabilityError('sequences');
     try {
       return await this.request(operation, input);
