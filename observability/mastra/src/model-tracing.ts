@@ -765,10 +765,13 @@ export class ModelSpanTracker {
 
     const pending = this.#pendingInferenceFinish;
     const { usage: _usage, ...stepOutput } = payload.output ?? {};
-    const output = 'text' in stepOutput || 'toolCalls' in stepOutput ? stepOutput : this.#inferenceContent;
     // An output processor rejected this response, so its content is not recorded.
     const reason: string | undefined = payload.stepResult?.reason;
-    if (reason === 'tripwire' || reason === 'retry') this.#inferenceParts = {};
+    if (reason === 'tripwire' || reason === 'retry') {
+      this.#inferenceContent = { text: '', toolCalls: [] };
+      this.#inferenceParts = {};
+    }
+    const output = 'text' in stepOutput || 'toolCalls' in stepOutput ? stepOutput : this.#inferenceContent;
     this.#closeInference(pending?.payload ?? payload, {
       output,
       endTime: pending?.endTime,
@@ -1403,7 +1406,8 @@ export class ModelSpanTracker {
     } else if (
       chunk.type === 'tool-result' &&
       !chunk.payload.preliminary &&
-      this.#providerToolCallIds.delete(chunk.payload.toolCallId)
+      // A result can arrive without its call here: the durable loop has a tracker per model call.
+      (this.#providerToolCallIds.delete(chunk.payload.toolCallId) || chunk.payload.providerExecuted)
     ) {
       const { toolCallId, toolName, result, isError } = chunk.payload;
       (this.#inferenceParts.toolResults ??= []).push({ toolCallId, toolName, result, ...(isError && { isError }) });

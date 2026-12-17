@@ -224,7 +224,7 @@ function buildAgent(model: MockLanguageModelV2, outputProcessors?: OutputProcess
   return { agent: mastra.getAgent('agent'), testExporter };
 }
 
-function buildDurableAgent(model: MockLanguageModelV2) {
+function buildDurableAgent(model: MockLanguageModelV2, outputProcessors?: OutputProcessor[]) {
   const testExporter = new TestExporter();
   const agent = new Agent({
     id: 'provider-tool-agent',
@@ -232,6 +232,7 @@ function buildDurableAgent(model: MockLanguageModelV2) {
     instructions: 'test',
     model,
     tools: { get_weather: weatherTool },
+    outputProcessors,
   });
   const wrapped = createDurableAgent({ agent });
   const mastra = new Mastra({
@@ -342,10 +343,12 @@ describe('MODEL_INFERENCE output', () => {
       .sort((a, b) => new Date(a.startTime!).getTime() - new Date(b.startTime!).getTime())
       .map(span => span.output);
 
-  it.each([
+  const loops = [
     ['agent loop', buildAgent],
     ['durable agent loop', buildDurableAgent],
-  ])('keeps the reasoning and the provider tool result of a model call in the %s', async (_loop, build) => {
+  ] as const;
+
+  it.each(loops)('keeps the reasoning and the provider tool result of a model call in the %s', async (_loop, build) => {
     const { agent, testExporter } = build(reasoningProviderToolModel());
     await runToCompletion(agent, testExporter);
 
@@ -358,8 +361,8 @@ describe('MODEL_INFERENCE output', () => {
     expect(second).toEqual({ text: 'done', toolCalls: [] });
   });
 
-  it('drops the reasoning and the provider tool result of a response an output processor rejects', async () => {
-    const { agent, testExporter } = buildAgent(reasoningProviderToolModel(), [
+  it.each(loops)('drops the content of a response an output processor rejects in the %s', async (_loop, build) => {
+    const { agent, testExporter } = build(reasoningProviderToolModel(), [
       { id: 'reject-step', processOutputStep: async ({ abort }) => abort('rejected') },
     ]);
     await runToCompletion(agent, testExporter);
@@ -367,14 +370,17 @@ describe('MODEL_INFERENCE output', () => {
     expect(inferenceOutputs(testExporter)).toEqual([{ text: '', toolCalls: [] }]);
   });
 
-  it('keeps a deferred provider tool result on the model call that delivers it', async () => {
-    const { agent, testExporter } = buildAgent(crossStepProviderToolModel());
-    await runToCompletion(agent, testExporter);
+  it.each(loops)(
+    'keeps a deferred provider tool result on the model call that delivers it in the %s',
+    async (_loop, build) => {
+      const { agent, testExporter } = build(crossStepProviderToolModel());
+      await runToCompletion(agent, testExporter);
 
-    const [first, second] = inferenceOutputs(testExporter);
-    expect(first).not.toHaveProperty('toolResults');
-    expect(second).toMatchObject({
-      toolResults: [{ toolCallId: 'srvtoolu_2', toolName: 'web_search', result: { answer: 'late results' } }],
-    });
-  });
+      const [first, second] = inferenceOutputs(testExporter);
+      expect(first).not.toHaveProperty('toolResults');
+      expect(second).toMatchObject({
+        toolResults: [{ toolCallId: 'srvtoolu_2', toolName: 'web_search', result: { answer: 'late results' } }],
+      });
+    },
+  );
 });

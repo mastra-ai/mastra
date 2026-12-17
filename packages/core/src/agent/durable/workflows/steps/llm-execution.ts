@@ -1192,15 +1192,42 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             });
             const recordProcessedChunk = (chunk: ChunkType) => {
               try {
-                modelSpanTracker?.recordChunk?.(chunk);
+                // Providers flag a provider-executed call, not always its result, and a deferred
+                // result arrives in a later step invocation than its call.
+                const providerResult =
+                  chunk.type === 'tool-result' &&
+                  inferProviderExecuted(chunk.payload.providerExecuted, resolveToolDef(chunk.payload.toolName));
+                modelSpanTracker?.recordChunk?.(
+                  providerResult ? { ...chunk, payload: { ...chunk.payload, providerExecuted: true } } : chunk,
+                );
               } catch {
                 // Optional tracing must not prevent accepted output from reaching the caller.
               }
             };
-            failInference = error => modelSpanTracker?.failInference?.(error);
+            // processOutputStep can still reject the response, so its step-finish is recorded
+            // after that decision, or when the attempt ends first.
+            let heldStepFinish: Extract<ChunkType, { type: 'step-finish' }> | undefined;
+            const recordStepFinish = (reason?: 'tripwire' | 'retry') => {
+              const chunk = heldStepFinish;
+              heldStepFinish = undefined;
+              if (!chunk) return;
+              recordProcessedChunk(
+                reason
+                  ? {
+                      ...chunk,
+                      payload: { ...chunk.payload, stepResult: { ...chunk.payload.stepResult, reason: reason as any } },
+                    }
+                  : chunk,
+              );
+            };
+            failInference = error => {
+              recordStepFinish();
+              modelSpanTracker?.failInference?.(error);
+            };
             // Older observability releases expose only the step snapshot API.
             // Preserve their cleanup path without requiring a package upgrade.
             const endAttempt = (termination: SpanTermination) => {
+              recordStepFinish();
               if (modelSpanTracker?.endAttempt) {
                 modelSpanTracker.endAttempt(termination);
               } else {
@@ -1209,6 +1236,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               }
             };
             endAttemptSpans = () => {
+              recordStepFinish();
               modelSpanTracker?.interruptInference?.(interruptionOutcome);
               endAttempt(interruptionOutcome);
             };
@@ -2776,7 +2804,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // A pending client tool call makes this step's text narration, not the answer.
                 if (rawChunk.type === 'tool-call') objectAccumulator?.observe(rawChunk);
                 if (rawChunk.type === 'step-finish') {
-                  recordProcessedChunk(rawChunk);
+                  heldStepFinish = rawChunk;
+                  if (effectiveOutputProcessors.length === 0) recordStepFinish();
                   registryEntry?.runScope?.set(LOCAL_MODEL_REQUEST_KEY, request);
                 }
                 if (pubsub && rawChunk.type !== 'error' && rawChunk.type !== 'response-metadata') {
@@ -3762,8 +3791,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // relying on messageList, which may contain response messages from
             // previous iterations after deserialization. The stream reader reads a
             // rejected step's tripwire from the chunk payload, like the main loop's.
+            const rejectionReason = processOutputStepTripwire ? (shouldRetry ? 'retry' : 'tripwire') : undefined;
+            recordStepFinish(rejectionReason);
             prepareDeferredStepFinishChunk({
-              reason: processOutputStepTripwire ? (shouldRetry ? 'retry' : 'tripwire') : undefined,
+              reason: rejectionReason,
               isContinued: shouldRetry || (!processOutputStepTripwire && isContinued),
               tripwire: stepTripwire,
             });
