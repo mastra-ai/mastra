@@ -3,21 +3,25 @@ import type { Context, Next } from 'hono';
 import { z } from 'zod';
 
 import { getFactoryAuthUser, getFactoryAuthOrgId, getFactoryAuthUserId, isAdminInCurrentOrg } from '../auth.js';
-import type { SourceControlSession } from '../storage/domains/source-control/base.js';
+import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 
 interface Answer {
   orgId: string;
   actorId: string;
   sessionId: string;
   toolCallId: string;
-  isAdmin: () => Promise<boolean>;
+  proposalId: string;
+  admin: boolean;
   used?: boolean;
 }
 
+const DIRECT_APPROVAL_REQUIRED =
+  'A rewrite requires a direct approval from the session owner or an authorized organization admin.';
 const answerSchema = z.object({
   toolCallId: z.string().min(1),
-  resumeData: z.object({ action: z.literal('approved') }).optional(),
-  decision: z.literal('approve').optional(),
+  resumeData: z.object({ action: z.enum(['approved', 'rejected']), proposalId: z.unknown().optional() }).optional(),
+  decision: z.enum(['approve', 'decline']).optional(),
+  proposalId: z.unknown().optional(),
 });
 const answering = new AsyncLocalStorage<Answer>();
 
@@ -26,16 +30,19 @@ const answering = new AsyncLocalStorage<Answer>();
  * Keep the authenticated HTTP actor outside the model, run snapshot and resume data.
  * Internal auto-approvals and answers from another agent never enter this scope.
  */
-export function rewriteApprovalContext(auth: Parameters<typeof isAdminInCurrentOrg>[0]) {
+export function rewriteApprovalContext(
+  auth: Parameters<typeof isAdminInCurrentOrg>[0],
+  gitlab: Pick<SourceControlStorageHandle, 'sessions' | 'sessionRepositories'> | undefined,
+) {
   return async (c: Context, next: Next) => {
-    if (c.req.method !== 'POST') return next();
+    if (!gitlab || c.req.method !== 'POST') return next();
     const direct = /\/agent-controller\/[^/]+\/sessions\/([^/]+)\/tool-suspension$/.exec(c.req.path);
     const match = direct ?? /\/web\/user-sessions\/([^/]+)\/parked-approval$/.exec(c.req.path);
     if (!match || c.req.raw.bodyUsed) return next();
     const user = getFactoryAuthUser(c);
     const actorId = getFactoryAuthUserId(user);
     const orgId = getFactoryAuthOrgId(user);
-    if (!user || user.apiKeyPermissions || !actorId || !orgId) return next();
+    if (!user || !actorId || !orgId) return next();
     const body = answerSchema.safeParse(
       await c.req.raw
         .clone()
@@ -43,34 +50,62 @@ export function rewriteApprovalContext(auth: Parameters<typeof isAdminInCurrentO
         .catch(() => undefined),
     );
     if (!body.success || (direct ? !body.data.resumeData : !body.data.decision)) return next();
-    let admin: Promise<boolean> | undefined;
+    const sessionId = decodeURIComponent(match[1]!);
+    const { toolCallId } = body.data;
+    const proposalId = direct ? body.data.resumeData?.proposalId : body.data.proposalId;
+    // Reject an old tab before the controller claims the current suspension. A
+    // tool call ID can be reused, including after the controller is recreated.
+    const rows = await gitlab.sessionRepositories.listBySession({ sessionId });
+    const pending = rows.find(row => row.branchRewrite?.pending?.toolCallId === toolCallId)?.branchRewrite;
+    if (!pending && proposalId === undefined) return next();
+    const session = await gitlab.sessions.getBySessionId(sessionId);
+    if (!session) return next();
+    const admin =
+      session.orgId === orgId &&
+      actorId !== session.userId &&
+      session.visibility === 'org' &&
+      !user.apiKeyPermissions &&
+      (await isAdminInCurrentOrg(auth, user));
+    if (user.apiKeyPermissions || session.orgId !== orgId || (session.userId !== actorId && !admin)) {
+      return c.json({ error: DIRECT_APPROVAL_REQUIRED }, 403);
+    }
+    if (!pending || pending.id !== proposalId) {
+      return c.json(
+        { error: 'This rewrite proposal is stale or missing. Review the current proposal and try again.' },
+        409,
+      );
+    }
+    if (direct ? body.data.resumeData?.action !== 'approved' : body.data.decision !== 'approve') return next();
     return answering.run(
       {
         orgId,
         actorId,
-        sessionId: decodeURIComponent(match[1]!),
-        toolCallId: body.data.toolCallId,
-        isAdmin: () => (admin ??= isAdminInCurrentOrg(auth, user)),
+        sessionId,
+        toolCallId,
+        proposalId,
+        admin,
       },
       next,
     );
   };
 }
 
-export async function rewriteApprover(
+export function rewriteApprover(
   session: Pick<SourceControlSession, 'orgId' | 'userId' | 'sessionId'> & { visibility?: string },
   toolCallId: string,
+  proposalId: string | undefined,
   mode: 'check' | 'consume',
-): Promise<string> {
+): string {
   const answer = answering.getStore();
   if (
     !answer ||
     answer.orgId !== session.orgId ||
     answer.sessionId !== session.sessionId ||
     answer.toolCallId !== toolCallId ||
-    (answer.actorId !== session.userId && (session.visibility !== 'org' || !(await answer.isAdmin())))
+    answer.proposalId !== proposalId ||
+    (answer.actorId !== session.userId && (session.visibility !== 'org' || !answer.admin))
   ) {
-    throw new Error('A rewrite requires a direct approval from the session owner or an authorized organization admin.');
+    throw new Error(DIRECT_APPROVAL_REQUIRED);
   }
   if (answer.used) throw new Error('This approval has already been used.');
   if (mode === 'consume') answer.used = true;

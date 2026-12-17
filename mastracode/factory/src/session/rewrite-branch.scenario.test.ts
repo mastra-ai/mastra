@@ -24,8 +24,10 @@ import {
   listMergeRequestSubscriptionsForThread,
 } from '../integrations/gitlab/subscriptions.js';
 import { buildGitLabVersionControl } from '../integrations/gitlab/version-control.js';
+import { createProjectSessionsReader } from '../routes/project-sessions.js';
+import { buildSourceControlSessionRoutes } from '../routes/source-control-sessions.js';
+import { fakeRouteAuth, mountApiRoutes } from '../routes/test-utils.js';
 import { createSharedFactoryDatabaseForTests } from '../storage/test-utils.js';
-import { answerParkedCall } from '../tools/approval-tools.js';
 import { rewriteApprovalContext } from './rewrite-approval.js';
 import { createSourceControlTools } from './source-control-tools.js';
 
@@ -333,23 +335,47 @@ async function scenario() {
     });
   };
   const throughHttp = async (
-    resume: () => Promise<unknown>,
+    resume: (resumeData: unknown) => Promise<unknown>,
     actor: object = owner,
-    options: { parked?: boolean; callId?: string } = {},
+    options: {
+      parked?: boolean;
+      callId?: string;
+      proposalId?: string | null;
+      controller?: Parameters<typeof buildSourceControlSessionRoutes>[0]['controller'];
+    } = {},
   ) => {
     const app = new Hono();
     app.use('*', async (c, next) => {
       c.set('factoryAuthUser' as never, actor as never);
       await next();
     });
-    app.use('*', rewriteApprovalContext({} as never));
+    app.use('*', rewriteApprovalContext({} as never, storage));
+    if (options.controller) {
+      const sourceControls = [storage];
+      mountApiRoutes(
+        app,
+        buildSourceControlSessionRoutes({
+          auth: fakeRouteAuth(),
+          sourceControls,
+          controller: options.controller,
+          projects: seed.projects,
+          memorySettings: seed.memorySettings,
+          projectSessions: createProjectSessionsReader({ sourceControls }),
+        }),
+      );
+    }
     app.post('*', async c => {
       try {
-        return c.json((await resume()) as object);
+        const body = await c.req.json();
+        return c.json((await resume(body.resumeData)) as object);
       } catch (e) {
         return c.json({ error: String(e) }, 409);
       }
     });
+    const proposalId =
+      options.proposalId === undefined
+        ? (suspended as { id?: string } | undefined)?.id
+        : (options.proposalId ?? undefined);
     const response = await app.request(
       options.parked
         ? '/web/user-sessions/session/parked-approval'
@@ -359,7 +385,9 @@ async function scenario() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           toolCallId: options.callId ?? 'call-1',
-          ...(options.parked ? { decision: 'approve' } : { resumeData: { action: 'approved' } }),
+          ...(options.parked
+            ? { decision: 'approve', proposalId }
+            : { resumeData: { action: 'approved', proposalId } }),
         }),
       },
     );
@@ -391,7 +419,9 @@ async function scenario() {
         suspend: async (payload: unknown) => {
           suspended = payload;
         },
-        ...(answer ? { resumeData: { action: answer }, suspendPayload } : {}),
+        ...(answer
+          ? { resumeData: { action: answer, proposalId: (suspendPayload as { id: string }).id }, suspendPayload }
+          : {}),
       },
     });
     observed.push(result, suspended);
@@ -413,8 +443,11 @@ async function scenario() {
     storage = seed.sourceControl.forIntegration('gitlab');
     versionControl.initialize({ storage });
   };
-  const approve = (input: unknown, actor?: object, options?: { parked?: boolean; callId?: string }) =>
-    throughHttp(() => call('source_control_rewrite_branch', input, 'approved'), actor, options);
+  const approve = (
+    input: unknown,
+    actor?: object,
+    options?: { parked?: boolean; callId?: string; proposalId?: string | null },
+  ) => throughHttp(() => call('source_control_rewrite_branch', input, 'approved'), actor, options);
   return {
     toolsFor,
     bind,
@@ -535,30 +568,33 @@ describe('GitLab branch repair through a Factory session', () => {
         });
         await session.restoreStoredToolSuspension('call-1');
       }
-      await s.throughHttp(
-        async () => {
-          if (path === 'parked') {
-            return answerParkedCall(
-              { messaging: async () => ({ controller: { getSession: async () => session } }) as never },
-              { session: s.session, toolCallId: 'call-1', decision: 'approve', declineReason: '' },
-            );
-          }
-          const claim = session.claimToolSuspension('call-1');
-          if (!claim.accepted) throw new Error('Could not claim branch approval');
-          try {
-            await session.respondToToolSuspension({
-              address: claim.address,
-              requestContext: context(),
-              resumeData: { action: 'approved' },
-            });
-          } finally {
-            session.releaseToolResponse(claim.claimKey);
-          }
-          return { ok: true };
-        },
-        owner,
-        { parked: path === 'parked' },
-      );
+      const pending = events.find(event => (event as { type: string }).type === 'tool_suspended') as {
+        suspendPayload: { id: string };
+      };
+      const proposalId = pending.suspendPayload.id;
+      expect(pending.suspendPayload).toMatchObject({
+        resumeSchema: { properties: { proposalId: { const: proposalId } } },
+      });
+      const answer = (id: string | null) =>
+        s.throughHttp(
+          async resumeData => {
+            if (path === 'parked') throw new Error('Expected the real parked approval route');
+            const claim = session.claimToolSuspension('call-1');
+            if (!claim.accepted) throw new Error('Could not claim branch approval');
+            try {
+              await session.respondToToolSuspension({ address: claim.address, requestContext: context(), resumeData });
+            } finally {
+              session.releaseToolResponse(claim.claimKey);
+            }
+            return { ok: true };
+          },
+          owner,
+          { parked: path === 'parked', proposalId: id, controller: { getSession: async () => session } as never },
+        );
+      await expect(answer(null)).rejects.toThrow(/proposal/);
+      await expect(answer('a2c34d26-6c51-4b83-9379-4452ee51cedd')).rejects.toThrow(/proposal/);
+      expect(s.remote()).toBe(s.previous);
+      await answer(proposalId);
       expect(s.remote(), JSON.stringify(events)).toBe(input.commit);
       expect(session.claimToolSuspension('call-1').accepted).toBe(false);
     },
@@ -581,7 +617,7 @@ describe('GitLab branch repair through a Factory session', () => {
     expect(answers.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     expect(s.remote()).toBe(input.commit);
     expect(s.requests.filter(path => path.endsWith('git-receive-pack'))).toHaveLength(1);
-    await expect(s.approve(input)).rejects.toThrow(/pre-rebase fetch/);
+    await expect(s.approve(input)).rejects.toThrow(/proposal/);
     s.git(s.checkout, 'commit', '--allow-empty', '-m', 'next commit');
     await expect(s.call('source_control_push_branch')).resolves.toMatchObject({ pushed: true, commit: s.head() });
     expect(s.remote()).toBe(s.head());
@@ -620,8 +656,46 @@ describe('GitLab branch repair through a Factory session', () => {
       s.repositories().changeBranchRewrite(consume),
     ]);
     expect(results.sort()).toEqual([false, true]);
-    await expect(s.approve(input)).rejects.toThrow(/pre-rebase fetch/);
+    await expect(s.approve(input)).rejects.toThrow(/proposal/);
     expect(s.remote()).toBe(s.previous);
+  });
+
+  it.each([false, true])(
+    'rejects an old HTTP answer when a later proposal reuses its tool call ID (parked %s)',
+    async parked => {
+      const first = await s.rebase();
+      await s.call('source_control_rewrite_branch', first);
+      const oldId = (s.suspended as { id: string }).id;
+      s.git(s.checkout, 'commit', '--allow-empty', '-m', 'new proposal');
+      const current = { ...first, commit: s.head() };
+      await s.call('source_control_rewrite_branch', current);
+      const currentId = (s.suspended as { id: string }).id;
+      expect(currentId).not.toBe(oldId);
+      await s.restart();
+      // The controller would resolve this reused call ID to the new suspension.
+      // Only the HTTP request can tell us which one the person actually saw.
+      for (const proposalId of [oldId, null, 'malformed']) {
+        await expect(s.approve(current, owner, { parked, proposalId })).rejects.toThrow(/proposal/);
+        expect(s.remote()).toBe(first.expectedHead);
+        expect((await s.currentRow())?.branchRewrite?.id).toBe(currentId);
+      }
+      await s.approve(current, owner, { parked, proposalId: currentId });
+      expect(s.remote()).toBe(current.commit);
+    },
+  );
+
+  it('checks the proposal again if a new prompt appears after the HTTP check', async () => {
+    const input = await s.rebase();
+    await s.call('source_control_rewrite_branch', input);
+    await expect(
+      s.throughHttp(async () => {
+        await s.call('source_control_rewrite_branch', input);
+        return s.call('source_control_rewrite_branch', input, 'approved');
+      }),
+    ).rejects.toThrow(/direct approval/);
+    expect(s.remote()).toBe(s.previous);
+    await s.approve(input);
+    expect(s.remote()).toBe(input.commit);
   });
 
   it('rejects a previous suspension even if the tool call ID and proposed commits are reused', async () => {
@@ -648,7 +722,7 @@ describe('GitLab branch repair through a Factory session', () => {
     await expect(s.approve(input, { ...owner, apiKeyPermissions: ['factory:manage'] })).rejects.toThrow(
       /direct approval/,
     );
-    await expect(s.approve(input, owner, { callId: 'different' })).rejects.toThrow(/direct approval/);
+    await expect(s.approve(input, owner, { callId: 'different' })).rejects.toThrow(/proposal/);
     expect(s.remote()).toBe(s.previous);
     await s.approve(
       input,
@@ -784,7 +858,7 @@ describe('GitLab branch repair through a Factory session', () => {
     };
     await expect(s.approve(input)).rejects.toThrow(/Check the remote branch/);
     await s.restart();
-    await expect(s.approve(input)).rejects.toThrow(/remote branch changed/);
+    await expect(s.approve(input)).rejects.toThrow(/proposal/);
     expect(s.remote()).toBe(input.commit);
     expect(s.head()).toBe(input.commit);
     expect(s.requests.filter(path => path.endsWith('git-receive-pack'))).toHaveLength(1);

@@ -23,8 +23,13 @@ const suspension = proposal.extend({
   branch: z.string(),
   changeRequestId: z.string(),
   reason: z.string(),
+  resumeSchema: z.record(z.string(), z.unknown()).optional(),
 });
-const resume = z.object({ action: z.enum(['approved', 'rejected']), feedback: z.string().optional() });
+const resume = z.object({
+  action: z.enum(['approved', 'rejected']),
+  proposalId: z.string().uuid(),
+  feedback: z.string().optional(),
+});
 
 export function createBranchRewriteTools(options: {
   requestContext: RequestContext;
@@ -170,6 +175,7 @@ export function createBranchRewriteTools(options: {
             grant ||
             !pending.success ||
             pending.data.id !== saved.id ||
+            answer.proposalId !== saved.id ||
             saved.pending?.toolCallId !== agent.toolCallId ||
             saved.pending.commit !== commit ||
             pending.data.expectedHead !== expectedHead ||
@@ -181,7 +187,7 @@ export function createBranchRewriteTools(options: {
             await replace(prepared);
             throw new Error('The branch rewrite was declined.');
           }
-          approver = await rewriteApprover(session, agent.toolCallId, 'consume');
+          approver = rewriteApprover(session, agent.toolCallId, saved.id, 'consume');
         } else if (!grant) {
           if (!agent?.suspend || !agent.toolCallId || options.requestContext.get(FACTORY_INTERACTIVE_KEY) !== true) {
             throw new Error('Ask the session owner to request this rewrite interactively.');
@@ -192,6 +198,8 @@ export function createBranchRewriteTools(options: {
           await agent.suspend({
             toolId: 'source_control_rewrite_branch',
             id,
+            // The existing schema form sends this literal with the answer, even after a reload.
+            resumeSchema: z.toJSONSchema(resume.extend({ proposalId: z.literal(id) })),
             repository: repository.slug,
             branch: session.branch,
             changeRequestId,

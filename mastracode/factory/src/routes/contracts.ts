@@ -1402,6 +1402,7 @@ export const sessionApprovalAnswerBodySchema = z
     decision: z.enum(['approve', 'decline']),
     reason: z.string().trim().min(1).max(1000).optional(),
     toolCallId: z.string().trim().min(1).max(200).optional(),
+    proposalId: z.string().uuid().optional(),
   })
   .strict();
 const toolCatalogResponseSchema = z.object({

@@ -589,7 +589,10 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           );
           if (!body.success) {
             return json(
-              { error: 'Send a decision of "approve" or "decline", and optionally a reason and toolCallId.' },
+              {
+                error:
+                  'Send a decision of "approve" or "decline". Branch rewrites also require the toolCallId and proposalId.',
+              },
               400,
             );
           }
@@ -622,6 +625,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
               {
                 session,
                 ...(body.data.toolCallId ? { toolCallId: body.data.toolCallId } : {}),
+                ...(body.data.proposalId ? { proposalId: body.data.proposalId } : {}),
                 decision,
                 declineReason: reason ?? (ctx.surface === 'mcp' ? 'Declined over MCP.' : 'Declined from the card.'),
               },

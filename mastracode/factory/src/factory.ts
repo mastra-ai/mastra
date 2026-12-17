@@ -3010,7 +3010,6 @@ export class MastraFactory {
             middleware: [
               ...timing,
               createFactoryAuthGate(auth, authOptions),
-              rewriteApprovalContext(auth),
               createUserProfileRecorder(userProfilesStorage),
               createReservedNotificationSourceGuard(),
               boardRunGuard,
@@ -3026,6 +3025,10 @@ export class MastraFactory {
                 },
                 controller: () => this.#prepared?.base.controller,
               }),
+              rewriteApprovalContext(
+                auth,
+                sourceControlToolProviders.find(provider => provider.id === 'gitlab')?.storage,
+              ),
               runStopMarker,
               sessionActivity,
               createTenantCredentialPrimer({ auth: routeAuth, credentials: modelCredentialsStorage }),
