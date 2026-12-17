@@ -96,6 +96,27 @@ describe('getBuiltinMCPCapabilities', () => {
       }
     });
 
+    it('stops waiting for a capabilities body the reader never finishes', async () => {
+      const timeout = new AbortController();
+      const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal);
+      const mastra = withReader(
+        async () =>
+          new Response(new ReadableStream({ start: controller => controller.enqueue(new TextEncoder().encode('{')) }), {
+            headers: { 'content-type': 'application/json' },
+          }),
+      );
+
+      try {
+        const capabilities = getBuiltinMCPCapabilities(mastra);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        timeout.abort(new DOMException('timed out', 'TimeoutError'));
+
+        expect((await capabilities).observability).toBeNull();
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    });
+
     it("asks the reader again after it couldn't answer", async () => {
       const handle = vi.fn(async () => Response.json({ error: 'down' }, { status: 500 }));
       const mastra = withReader(handle);

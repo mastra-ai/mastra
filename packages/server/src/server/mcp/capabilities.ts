@@ -69,36 +69,39 @@ const READER_CAPABILITIES_TIMEOUT_MS = 5_000;
  * again.
  */
 async function resolveReaderCapabilities(mastra: Mastra): Promise<StoreCapabilities | undefined> {
-  let answer: unknown;
+  const signal = AbortSignal.timeout(READER_CAPABILITIES_TIMEOUT_MS);
+  let answer: { capabilities?: unknown } | undefined;
   try {
-    const signal = AbortSignal.timeout(READER_CAPABILITIES_TIMEOUT_MS);
-    const response = await Promise.race([
-      mastra.observability!.getReader!()!.handle(
-        new Request('http://localhost/api/observability/capabilities', {
-          headers: { accept: 'application/json' },
-          signal,
-        }),
-        { path: '/capabilities', environment: mastra.getEnvironment?.() },
-      ),
-      // For a reader that doesn't stop when the request is aborted.
+    answer = await Promise.race([
+      readCapabilities(mastra, signal),
+      // The whole lookup, body included, for a reader that doesn't stop when the request is aborted.
       new Promise<never>((_resolve, reject) => {
         if (signal.aborted) reject(signal.reason);
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       }),
     ]);
-    if (!response.ok) {
-      await response.body?.cancel();
-      return undefined;
-    }
-    answer = await response.json();
   } catch {
     return undefined;
   }
+  if (!answer) return undefined;
   return {
-    observability: overlay(NO_OBSERVABILITY_STORAGE_CAPABILITIES, (answer as { capabilities?: unknown })?.capabilities),
+    observability: overlay(NO_OBSERVABILITY_STORAGE_CAPABILITIES, answer.capabilities),
     scores: { list: true, analyze: true },
     traceStructure: true,
   };
+}
+
+/** The reader's `GET /capabilities` answer, or `undefined` when it isn't 2xx. */
+async function readCapabilities(mastra: Mastra, signal: AbortSignal): Promise<{ capabilities?: unknown } | undefined> {
+  const response = await mastra.observability!.getReader!()!.handle(
+    new Request('http://localhost/api/observability/capabilities', { headers: { accept: 'application/json' }, signal }),
+    { path: '/capabilities', environment: mastra.getEnvironment?.() },
+  );
+  if (!response.ok) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  return ((await response.json()) ?? {}) as { capabilities?: unknown };
 }
 
 /** `defaults` (all false) with each boolean the answer sends, nested ones included. */
