@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server as HttpServer } from 'node:http';
@@ -9,7 +10,7 @@ import { RequestContext } from '@mastra/core/di';
 import type { AnySpan } from '@mastra/core/observability';
 import { toStandardSchema } from '@mastra/schema-compat';
 import { Client, SdkErrorCode, SdkHttpError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { toNodeHandler } from '@modelcontextprotocol/node';
+import { NodeStreamableHTTPServerTransport, toNodeHandler } from '@modelcontextprotocol/node';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -1419,6 +1420,70 @@ describe('MastraMCPClient - HTTP 4xx refusal of one tool call', () => {
     } finally {
       await client.disconnect().catch(() => {});
       await env.close();
+    }
+  });
+});
+
+describe('MastraMCPClient - expired session', () => {
+  it('answers 404 to the call and the probe, then opens a new session and retries the call once', async () => {
+    const sessions = new Map<string, NodeStreamableHTTPServerTransport>();
+    let sessionsCreated = 0;
+    let executions = 0;
+    const expiredReplies: string[] = [];
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body: unknown = raw ? JSON.parse(raw) : undefined;
+      const sessionId = req.headers['mcp-session-id'];
+      let transport = typeof sessionId === 'string' ? sessions.get(sessionId) : undefined;
+      if (typeof sessionId === 'string' && !transport) {
+        // A session the server no longer knows, as after a server-side expiry.
+        const method = (body as { method?: string } | undefined)?.method ?? req.method ?? 'unknown';
+        expiredReplies.push(method);
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null }));
+        return;
+      }
+      if (!transport) {
+        const created = new NodeStreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: id => {
+            sessionsCreated += 1;
+            sessions.set(id, created);
+          },
+        });
+        const mcpServer = new McpServer({ name: 'sessions', version: '1.0.0' }, { capabilities: { tools: {} } });
+        mcpServer.registerTool('write', { description: 'writes' }, async (): Promise<CallToolResult> => {
+          executions += 1;
+          return { content: [{ type: 'text', text: 'written' }] };
+        });
+        await mcpServer.connect(created);
+        transport = created;
+      }
+      await transport.handleRequest(req, res, body);
+    });
+    const url = await listen(server);
+    const client = new InternalMastraMCPClient({ name: 'expired-session-client', server: { url } });
+
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      expect(sessionsCreated).toBe(1);
+
+      for (const transport of sessions.values()) await transport.close();
+      sessions.clear();
+
+      await expect(tools['write'].execute?.({})).resolves.toMatchObject({
+        content: [{ type: 'text', text: 'written' }],
+      });
+      expect(expiredReplies.filter(method => method === 'tools/call')).toHaveLength(1);
+      expect(expiredReplies.filter(method => method === 'tools/list')).toHaveLength(1);
+      expect(sessionsCreated).toBe(2);
+      expect(executions).toBe(1);
+    } finally {
+      await client.disconnect().catch(() => {});
+      await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
 });
