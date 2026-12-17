@@ -8,7 +8,7 @@ import { useDebouncedValue } from '@mastra/playground-ui/hooks/use-debounced-val
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
 import { useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import { queryKeys } from '../../../../api/keys';
 import { useGitLabProjectsQuery, useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
@@ -92,6 +92,11 @@ export function VcsFactoryStep({
   const githubSwitch = useGithubSwitchQuery(offerApps);
   const awaitingSwitch = offerApps && githubSwitch.isPending;
   const switchStatus = offerApps && githubSwitch.data?.mode === 'legacy' ? githubSwitch.data : undefined;
+  // The org switched after GitHub status was cached: refetch it, so the page shows GitHub connected.
+  const switchedSinceStatus = offerApps && githubSwitch.data?.mode === 'connect';
+  useEffect(() => {
+    if (switchedSinceStatus) void queryClient.invalidateQueries({ queryKey: queryKeys.githubStatus() });
+  }, [switchedSinceStatus, queryClient]);
   // Status lists only usable legacy installations; the plan also counts suspended ones the switch still moves.
   const movingFromLegacy = switchStatus?.plan?.moving === true || (githubStatus.data?.installations.length ?? 0) > 0;
   const gitlabStatus = useGitLabStatusQuery();

@@ -170,7 +170,7 @@ function SwitchWhenReadyRow({ status }: { status: GithubSwitchStatus }) {
       <IntegrationItem
         provider="github"
         name="GitHub"
-        error={`Couldn't set up GitHub on the app: ${switchApps.error.message}`}
+        error={`Couldn't set up GitHub on the app. ${switchApps.error.message}`}
       >
         <Button size="sm" onClick={() => switchApps.mutate()}>
           Try again
@@ -252,7 +252,7 @@ export function SwitchGithubAppsButton({ ready, size = 'sm' }: { ready: boolean;
       onError: error => {
         setConfirming(false);
         toast.error(
-          error instanceof GithubAppsRequestError && error.status === 409
+          error instanceof GithubAppsRequestError && error.code === 'switch_preconditions_failed'
             ? "Couldn't switch yet. Check what's still missing."
             : error.message,
         );

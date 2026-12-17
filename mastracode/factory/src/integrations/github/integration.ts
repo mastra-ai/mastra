@@ -1202,7 +1202,12 @@ export class GithubIntegration implements FactoryIntegration {
         },
       })
       .catch((error: unknown) => {
-        if ((error as { status?: number } | null)?.status === 403) {
+        // A rate limit is a 403 too: only GitHub's permission wording means the app may not publish checks.
+        const refused = error as { status?: number; message?: unknown } | null;
+        if (
+          refused?.status === 403 &&
+          /resource not accessible by integration/i.test(String(refused.message ?? ''))
+        ) {
           throw new Error(
             'github cannot publish commit checks: the GitHub App lacks the "checks: write" permission; nothing was published.',
           );

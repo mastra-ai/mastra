@@ -43,7 +43,7 @@ function connection(
   platform: FakePlatform,
   id: string,
   integrationId: string,
-  extra: { resourceId?: string; status?: string } = {},
+  extra: { resourceId?: string; status?: string; accountLabel?: string } = {},
 ) {
   platform.orgConnections.push({ id, integrationId, status: 'active', ...extra });
   platform.linked.add(id);
@@ -623,6 +623,22 @@ describe('PlatformGithubIntegration in connect mode', () => {
       });
     });
 
+    it.each([
+      ['a null body', 'null', 'A token is required'],
+      ['no token', '{}', 'A token is required'],
+      ['a blank token', JSON.stringify({ token: '  ' }), 'A token is required'],
+      ['a token with whitespace', JSON.stringify({ token: 'pat good' }), 'Token must not contain whitespace'],
+    ])('answers 400 for %s', async (_, body, error) => {
+      const { asUser } = await setup();
+      const response = await asUser('user-1').request('/web/github/user-pat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      });
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error });
+    });
+
     it('refuses a token GitHub rejects, and stores nothing', async () => {
       const { asUser } = await setup();
       const ada = asUser('user-1');
@@ -670,6 +686,39 @@ describe('PlatformGithubIntegration in connect mode', () => {
       });
       const grace = await (await asUser('user-2').request('/web/github/user-connection')).json();
       expect(grace).toEqual({ connection: null, pat: { configured: false, login: null } });
+    });
+
+    it("keeps reporting the user's token when their connection can't be looked up", async () => {
+      const { platform, asUser } = await setup({ pats: { 'pat-good': 'hubot' } });
+      const ada = asUser('user-1');
+      await ada.request('/web/github/user-pat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'pat-good' }),
+      });
+      platform.nextListingReplies.push(problem(503, 'unavailable'));
+
+      const response = await ada.request('/web/github/user-connection');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        connection: null,
+        connectionError: expect.any(String),
+        pat: { configured: true, login: 'hubot' },
+      });
+    });
+
+    it('reports the identity writes run as: the active connection before the token', async () => {
+      const { platform, asUser } = await setup({ users: { 'user-1': 'octocat' }, pats: { 'pat-good': 'hubot' } });
+      platform.orgConnections.find(c => c.id === 'conn-user-user-1')!.accountLabel = 'octocat';
+      const ada = asUser('user-1');
+      await ada.request('/web/github/user-pat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'pat-good' }),
+      });
+
+      const status = await (await ada.request('/web/github/status')).json();
+      expect(status).toMatchObject({ userConnected: true, userGithubUsername: 'octocat' });
     });
 
     it('starts a `github` connect session scoped to the signed-in user', async () => {

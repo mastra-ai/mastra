@@ -341,6 +341,44 @@ describe('Onboarding GitHub on the GitHub app', () => {
     expect(calls.switches).toBe(2);
   });
 
+  it('shows GitHub connected when the org switched after its status was read', async () => {
+    serve({
+      githubStatus: notConnected,
+      switchStatus: { mode: 'connect', switchedAt: 1, connections: [], available: [] },
+    });
+    // The first status read predates the switch; every read after it sees the org on the app.
+    let statusReads = 0;
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/github/status`, () => {
+        statusReads += 1;
+        return HttpResponse.json(
+          statusReads === 1
+            ? notConnected
+            : {
+                ...notConnected,
+                mode: 'connect',
+                connected: true,
+                reason: 'ready',
+                platformProjectId: 'proj_1',
+                installations: [
+                  {
+                    installationId: 900,
+                    accountLogin: 'acme',
+                    accountType: 'Organization',
+                    connectionId: 'conn-github',
+                  },
+                ],
+              },
+        );
+      }),
+    );
+    renderStep();
+
+    expect(await screen.findByRole('checkbox', { name: 'acme/api' })).toBeInTheDocument();
+    expect(statusReads).toBeGreaterThan(1);
+    expect(screen.queryByText('An organization admin connects GitHub for Factory.')).not.toBeInTheDocument();
+  });
+
   it('tells a member who may not switch the org that an admin connects GitHub, and never offers the legacy app', async () => {
     const calls = serve({ githubStatus: notConnected, switchStatus: 'forbidden' });
     renderStep();

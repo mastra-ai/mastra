@@ -187,11 +187,9 @@ export function platformGithubManageUrl(
 ): string {
   if (!status.platformProjectId) return MASTRA_PLATFORM_URL;
   const connect = platformProjectConnectUrl(status.platformProjectId, organizationId);
-  const connectionIds = new Set(
-    status.installations.flatMap(({ connectionId }) => (connectionId ? [connectionId] : [])),
-  );
-  const [only] = connectionIds;
-  return connectionIds.size === 1 && only ? `${connect}/${encodeURIComponent(only)}` : connect;
+  // An installation not recorded yet has no connection id, and still means the app is on another account.
+  const [only, ...rest] = status.installations;
+  return only?.connectionId && rest.length === 0 ? `${connect}/${encodeURIComponent(only.connectionId)}` : connect;
 }
 
 /**

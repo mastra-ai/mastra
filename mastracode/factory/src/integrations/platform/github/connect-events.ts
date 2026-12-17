@@ -8,7 +8,7 @@ import type { PlatformGithubModes } from './mode.js';
 /** The Connect provider whose GitHub App installation serves an org's GitHub after its switch. */
 export const FACTORY_GITHUB_PROVIDER_KEY = 'github';
 const RECENT_DELIVERIES_LIMIT = 1_000;
-/** How often an event Factory links but can't place may re-read links and modes. */
+/** The least time between re-reads of links and modes, for events Factory links but can't place everywhere. */
 const STALE_REFRESH_INTERVAL_MS = 5_000;
 
 export interface ConnectGithubEventsConfig {
@@ -17,6 +17,7 @@ export interface ConnectGithubEventsConfig {
   modes: PlatformGithubModes;
   logger?: GithubEventLogger;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -29,6 +30,7 @@ export function connectGithubEventHandler(
 ): (event: PlatformConnectEventDelivery) => Promise<void> {
   const handled = new Set<string>();
   const now = config.now ?? Date.now;
+  const sleep = config.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   let refreshedAt = Number.NEGATIVE_INFINITY;
   return async event => {
     const logger = config.logger;
@@ -65,9 +67,13 @@ export function connectGithubEventHandler(
       return;
     }
     let orgIds = await acceptConnectGithubEvent(config, parsed, event.connectionId, event.timestamp);
-    // Another replica may have just switched the org: its link and mode changes reach this one's caches by
-    // broadcast, which can lag the event. Before dropping an event for a repository Factory links, re-read once.
-    if (orgIds.length === 0 && now() - refreshedAt >= STALE_REFRESH_INTERVAL_MS && (await isLinked(config, parsed))) {
+    // Another replica may have just switched an org that links the repository: its link and mode changes reach
+    // this one's caches by broadcast, which can lag the event. An org's switch comes before the events it
+    // applies to, so caches re-read after the event happened are current for it; until then, re-read before
+    // leaving out any org that links the repository. Re-reads are spaced out by waiting, never by dropping.
+    if (refreshedAt < event.timestamp && (await leavesOutLinkedOrg(config, parsed, orgIds))) {
+      const wait = refreshedAt + STALE_REFRESH_INTERVAL_MS - now();
+      if (wait > 0) await sleep(wait);
       refreshedAt = now();
       config.repositories.invalidate();
       config.modes.invalidate();
@@ -114,9 +120,17 @@ async function acceptConnectGithubEvent(
   return [...accepted];
 }
 
-async function isLinked(config: Pick<ConnectGithubEventsConfig, 'repositories'>, event: ParsedGithubWebhook) {
+/** Whether an org linking the event's repository, through any installation, is not among `orgIds`. */
+async function leavesOutLinkedOrg(
+  config: Pick<ConnectGithubEventsConfig, 'repositories'>,
+  event: ParsedGithubWebhook,
+  orgIds: readonly string[],
+): Promise<boolean> {
   const repositoryId = githubEventRepositoryId(event);
-  return repositoryId !== undefined && (await config.repositories.forRepository(repositoryId)).length > 0;
+  if (repositoryId === undefined) return false;
+  const accepted = new Set(orgIds);
+  const links = await config.repositories.forRepository(repositoryId);
+  return links.some(link => link.orgIds.some(orgId => !accepted.has(orgId)));
 }
 
 function remember(keys: Set<string>, key: string): void {

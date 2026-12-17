@@ -662,6 +662,20 @@ describe('PlatformGithubIntegration', () => {
     expect(headers[1]?.has('x-acting-user-id')).toBe(false);
   });
 
+  it("tells a session's source control tools its people's verified GitHub logins", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      const url = String(input);
+      if (url.includes('/user-connection?userId=user-42')) return json({ connected: true, githubUsername: 'grace' });
+      if (url.includes('/user-connection?')) return json({ connected: false, githubUsername: null });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const integration = createIntegration(fetchImpl);
+
+    await expect(
+      integration.versionControl.getPullRequestAssigneeLogins?.(['user-42', 'user-7', 'user-42']),
+    ).resolves.toEqual(['grace']);
+  });
+
   it('assigns a PR to the verified GitHub account of its opener', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);

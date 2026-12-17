@@ -199,7 +199,7 @@ export class ConnectGithubTransport implements GithubTransport {
     number: number,
     body: { commitTitle?: string; commitMessage?: string; method?: 'merge' | 'squash' | 'rebase' },
   ): Promise<{ merged: boolean; message: string; sha: string | null }> {
-    const raw = await this.#write(call, 'mergePullRequest', octokit =>
+    const raw = await this.#act(call, 'mergePullRequest', octokit =>
       this.#get<{ merged: boolean; message: string; sha?: string | null }>(
         octokit,
         'PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge',
@@ -245,7 +245,7 @@ export class ConnectGithubTransport implements GithubTransport {
     number: number,
     body: { state: 'open' | 'closed'; stateReason?: 'completed' | 'not_planned' },
   ): Promise<GithubIssue> {
-    const raw = await this.#write(call, 'updateIssue', octokit =>
+    const raw = await this.#act(call, 'updateIssue', octokit =>
       this.#get<RawIssue>(octokit, 'PATCH /repos/{owner}/{repo}/issues/{issue_number}', {
         ...repo(call),
         issue_number: number,
@@ -307,7 +307,7 @@ export class ConnectGithubTransport implements GithubTransport {
   }
 
   async updateIssueComment(call: GithubCall, commentId: number, body: string): Promise<GithubComment> {
-    const raw = await this.#write(call, 'updateIssueComment', octokit =>
+    const raw = await this.#act(call, 'updateIssueComment', octokit =>
       this.#get<RawComment>(octokit, 'PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}', {
         ...repo(call),
         comment_id: commentId,
@@ -318,7 +318,7 @@ export class ConnectGithubTransport implements GithubTransport {
   }
 
   async deleteIssueComment(call: GithubCall, commentId: number): Promise<void> {
-    await this.#write(call, 'deleteIssueComment', octokit =>
+    await this.#act(call, 'deleteIssueComment', octokit =>
       this.#get(octokit, 'DELETE /repos/{owner}/{repo}/issues/comments/{comment_id}', {
         ...repo(call),
         comment_id: commentId,
@@ -459,7 +459,7 @@ export class ConnectGithubTransport implements GithubTransport {
   }
 
   async updateReviewComment(call: GithubCall, commentId: number, body: string): Promise<GithubReviewComment> {
-    const raw = await this.#write(call, 'updateReviewComment', octokit =>
+    const raw = await this.#act(call, 'updateReviewComment', octokit =>
       this.#get<RawReviewComment>(octokit, 'PATCH /repos/{owner}/{repo}/pulls/comments/{comment_id}', {
         ...repo(call),
         comment_id: commentId,
@@ -470,7 +470,7 @@ export class ConnectGithubTransport implements GithubTransport {
   }
 
   async deleteReviewComment(call: GithubCall, commentId: number): Promise<void> {
-    await this.#write(call, 'deleteReviewComment', octokit =>
+    await this.#act(call, 'deleteReviewComment', octokit =>
       this.#get(octokit, 'DELETE /repos/{owner}/{repo}/pulls/comments/{comment_id}', {
         ...repo(call),
         comment_id: commentId,
@@ -479,7 +479,7 @@ export class ConnectGithubTransport implements GithubTransport {
   }
 
   async resolveReviewThread(call: GithubCall, commentId: number, resolved: boolean): Promise<void> {
-    await this.#write(call, 'resolveReviewThread', octokit =>
+    await this.#act(call, 'resolveReviewThread', octokit =>
       resolveReviewThreadOfComment(octokit, repo(call), call.repository, commentId, resolved),
     );
   }
@@ -501,7 +501,7 @@ export class ConnectGithubTransport implements GithubTransport {
     number: number,
     reviewers: Partial<GithubReviewers>,
   ): Promise<GithubReviewers> {
-    const raw = await this.#write(call, 'requestReviewers', octokit =>
+    const raw = await this.#act(call, 'requestReviewers', octokit =>
       this.#get<RawReviewers>(octokit, 'POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers', {
         ...repo(call),
         pull_number: number,
@@ -517,7 +517,7 @@ export class ConnectGithubTransport implements GithubTransport {
     number: number,
     reviewers: Partial<GithubReviewers>,
   ): Promise<GithubReviewers> {
-    const raw = await this.#write(call, 'removeRequestedReviewers', octokit =>
+    const raw = await this.#act(call, 'removeRequestedReviewers', octokit =>
       this.#get<RawReviewers>(octokit, 'DELETE /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers', {
         ...repo(call),
         pull_number: number,
@@ -620,6 +620,11 @@ export class ConnectGithubTransport implements GithubTransport {
   ): Promise<T> {
     const attribution = call.actingUserId ? await this.#attribution(call.actingUserId, call.signal) : undefined;
     return this.#run(operation, call.signal, octokit => fn(octokit, attribution));
+  }
+
+  /** A write, as the app, whose body doesn't name the person it was made for. */
+  #act<T>(call: GithubCall, operation: string, fn: (octokit: Octokit) => Promise<T>) {
+    return this.#run(operation, call.signal, fn);
   }
 
   /** How a write names the person it was made for: their GitHub login when known, else their Factory id. */

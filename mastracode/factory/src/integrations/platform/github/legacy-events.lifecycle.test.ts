@@ -357,10 +357,11 @@ describe('Platform GitHub push rebuilds the environment template', () => {
         await vi.waitFor(
           async () => {
             expect((await projects.getById({ id: project.id }))?.lastPushBuildAt).toBeInstanceOf(Date);
+            // The marker is written before the build starts, so wait for the start too.
+            expect(sandbox.started).toEqual([`environment-build:${project.id}`]);
           },
           { timeout: 5_000 },
         );
-        expect(sandbox.started).toEqual([`environment-build:${project.id}`]);
         // Sessions boot the new template once its build is ready.
         await vi.waitFor(async () => {
           const built = await projects.getById({ id: project.id });

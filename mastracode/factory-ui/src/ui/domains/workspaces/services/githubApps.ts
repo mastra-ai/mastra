@@ -40,6 +40,8 @@ export interface GithubSwitchStatus {
 
 export interface OwnGithub {
   connection: { id: string; status: PlatformProviderConnection['status']; accountLabel: string | null } | null;
+  /** Set when the connection couldn't be looked up; `connection` is then unknown, not missing. */
+  connectionError?: string;
   pat: { configured: boolean; login: string | null };
 }
 
@@ -80,8 +82,35 @@ export async function fetchGithubSwitchStatus(baseUrl: string): Promise<GithubSw
 }
 
 /** Switches the org to the GitHub app. A refusal throws with the server's reason in `body`. */
-export function switchGithubApps(baseUrl: string): Promise<{ switched: boolean; mode: 'connect' }> {
-  return request(baseUrl, '/web/integrations/platform/github/switch', { method: 'POST' });
+export async function switchGithubApps(baseUrl: string): Promise<{ switched: boolean; mode: 'connect' }> {
+  try {
+    return await request(baseUrl, '/web/integrations/platform/github/switch', { method: 'POST' });
+  } catch (error) {
+    const message = error instanceof GithubAppsRequestError ? switchRefusal(error) : undefined;
+    if (!message || !(error instanceof GithubAppsRequestError)) throw error;
+    throw new GithubAppsRequestError(message, error.status, error.code, error.body);
+  }
+}
+
+/** A switch refusal in words; its responses carry a code and details, not a message. */
+function switchRefusal(error: GithubAppsRequestError): string | undefined {
+  if (error.code === 'switch_preconditions_failed') {
+    return "The GitHub app doesn't reach every linked repository yet. Check what's still missing.";
+  }
+  if (error.code === 'installation_conflict') {
+    const { conflicts } = (error.body ?? {}) as {
+      conflicts?: Array<{ kind: string; repositorySlug?: string; factoryProjectId?: string }>;
+    };
+    const named = (conflicts ?? []).map(conflict =>
+      conflict.kind === 'repository' && conflict.repositorySlug
+        ? conflict.repositorySlug
+        : `project ${conflict.factoryProjectId ?? 'connection'}`,
+    );
+    return named.length > 0
+      ? `These are already linked on the GitHub app: ${named.join(', ')}.`
+      : 'Some repositories are already linked on the GitHub app.';
+  }
+  return undefined;
 }
 
 /** Uses one of the org's existing app connections in Factory, instead of installing the app again. */

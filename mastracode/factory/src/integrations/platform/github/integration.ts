@@ -145,6 +145,17 @@ export const PLATFORM_GITHUB_PROVIDER_KEYS = [FACTORY_GITHUB_PROVIDER_KEY] as co
 const FACTORY_GITHUB_APP_SLUG = 'mastra-factory';
 
 const useConnectionBodySchema = z.object({ connectionId: z.string().min(1) });
+const userPatBodySchema = z.object(
+  {
+    token: z
+      .string({ error: 'A token is required' })
+      .trim()
+      .min(1, 'A token is required')
+      .max(500, 'Token too long (max 500 characters)')
+      .regex(/^\S+$/, 'Token must not contain whitespace'),
+  },
+  { error: 'A token is required' },
+);
 
 const PAGE_SIZE = 30;
 // Open issues list newest-first; missed opens are recent, so a bounded scan
@@ -797,7 +808,9 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
             ? this.#ownGithub(tenant.orgId, tenant.userId).then(
                 own => ({
                   connected: own.connection?.status === 'active' || own.pat.configured,
-                  githubUsername: own.pat.login ?? own.connection?.accountLabel ?? null,
+                  // Writes run as the active connection first, then the token, so name the identity they use.
+                  githubUsername:
+                    (own.connection?.status === 'active' ? own.connection.accountLabel : own.pat.login) ?? null,
                 }),
                 () => ({ connected: false, githubUsername: null }),
               )
@@ -931,16 +944,15 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
         handler: async c => {
           const user = await caller(c);
           if (!user) return c.json({ error: 'unauthorized' }, 401);
-          let body: { token?: unknown };
+          let json: unknown;
           try {
-            body = await c.req.json();
+            json = await c.req.json();
           } catch {
             return c.json({ error: 'Invalid JSON body' }, 400);
           }
-          const token = typeof body.token === 'string' ? body.token.trim() : '';
-          if (!token) return c.json({ error: 'A token is required' }, 400);
-          if (token.length > 500) return c.json({ error: 'Token too long (max 500 characters)' }, 400);
-          if (/\s/.test(token)) return c.json({ error: 'Token must not contain whitespace' }, 400);
+          const body = userPatBodySchema.safeParse(json);
+          if (!body.success) return c.json({ error: body.error.issues[0]?.message ?? 'A token is required' }, 400);
+          const { token } = body.data;
 
           let login: string;
           try {
@@ -1030,10 +1042,20 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   /** The user's own end-user `github` connection and pasted PAT, as the UI shows them. */
   async #ownGithub(orgId: string, userId: string) {
     const [connections, pat] = await Promise.all([
-      this.connect.withResource(userId).listConnections(),
+      this.connect
+        .withResource(userId)
+        .listConnections()
+        .then(
+          list => ({ list }),
+          (error: unknown) => ({ error }),
+        ),
       getGithubUserPatStatus(this.integrationStorage, orgId, userId),
     ]);
-    const own = connections.find(
+    // A failed lookup doesn't mean there is no connection: say so, and still report the token.
+    if ('error' in connections) {
+      return { connection: null, connectionError: platformErrorMessage(connections.error), pat };
+    }
+    const own = connections.list.find(
       connection => connection.integrationId === FACTORY_GITHUB_PROVIDER_KEY && connection.resourceId === userId,
     );
     return {

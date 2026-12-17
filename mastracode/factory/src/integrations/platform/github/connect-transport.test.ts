@@ -301,6 +301,19 @@ describe('ConnectGithubTransport', () => {
       expect(github.calls(`/repos/${REPO}/pulls/7/merge`, 'PUT')[0]?.token).toBe('tok-github');
     });
 
+    it("doesn't look the person up for a write that doesn't name them", async () => {
+      const { github, transport } = await harness({ users: { 'user-1': 'octocat' } });
+      answer(github, 'PUT', `/repos/${REPO}/pulls/7/merge`, () => ({
+        status: 200,
+        body: { merged: true, message: 'Merged', sha: 'm1' },
+      }));
+
+      await transport.mergePullRequest({ repository: REPO, actingUserId: 'user-1' }, 7, {});
+
+      expect(github.calls(`/repos/${REPO}/pulls/7/merge`, 'PUT')[0]?.token).toBe('tok-github');
+      expect(github.calls('/user')).toEqual([]);
+    });
+
     it("dismisses another person's submitted review as the app", async () => {
       const { github, transport } = await harness({ users: { 'user-1': 'octocat' } });
       answer(github, 'PUT', `/repos/${REPO}/pulls/7/reviews/31/dismissals`, () => ({

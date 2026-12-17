@@ -271,7 +271,10 @@ describe('Switching GitHub to the GitHub app', () => {
     expect(within(sourceControl()).queryByRole('button', { name: 'Manage GitHub connection' })).not.toBeInTheDocument();
   });
 
-  it("opens the project's Connect page to manage an app installed on more than one account", async () => {
+  it.each([
+    ['both recorded', 'conn-globex'],
+    ['one not recorded yet', undefined],
+  ])("opens the project's Connect page to manage an app installed on more than one account, %s", async (_, globex) => {
     serve({
       githubStatus: {
         ...legacyStatus,
@@ -279,7 +282,12 @@ describe('Switching GitHub to the GitHub app', () => {
         platformProjectId: 'proj_1',
         installations: [
           { installationId: 900, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-acme' },
-          { installationId: 910, accountLogin: 'globex', accountType: 'Organization', connectionId: 'conn-globex' },
+          {
+            installationId: 910,
+            accountLogin: 'globex',
+            accountType: 'Organization',
+            ...(globex ? { connectionId: globex } : {}),
+          },
         ],
       },
       switchStatus: { mode: 'connect', switchedAt: 1, connections: [], available: [] },
@@ -304,7 +312,11 @@ describe('Switching GitHub to the GitHub app', () => {
         available: [],
         plan: { ready: true, missing: noneMissing() },
       },
-      onSwitch: () => HttpResponse.json({ error: 'switch_blocked' }, { status: 409 }),
+      onSwitch: () =>
+        HttpResponse.json(
+          { error: 'switch_preconditions_failed', plan: { ready: false, missing: noneMissing() } },
+          { status: 409 },
+        ),
     });
     renderSourceControl();
 
@@ -378,6 +390,35 @@ describe('Switching GitHub to the GitHub app', () => {
       await waitFor(() => expect(within(sourceControl()).getByText('Switch to the GitHub app')).toBeInTheDocument());
       await new Promise(resolve => setTimeout(resolve, 50));
       expect(calls.switches).toBe(0);
+    });
+
+    it('names the repositories a refused switch conflicts on', async () => {
+      serve({
+        githubStatus: fresh,
+        switchStatus: {
+          mode: 'legacy',
+          switchedAt: null,
+          connections: [{ id: 'conn-github', status: 'active', accountLogin: 'acme' }],
+          available: [],
+          plan: { ready: true, missing: noneMissing() },
+        },
+        onSwitch: () =>
+          HttpResponse.json(
+            {
+              error: 'installation_conflict',
+              conflicts: [{ kind: 'repository', externalId: '900', repositorySlug: 'acme/app' }],
+            },
+            { status: 409 },
+          ),
+      });
+      renderSourceControl();
+
+      expect(
+        await within(sourceControl()).findByText(
+          "Couldn't set up GitHub on the app. These are already linked on the GitHub app: acme/app.",
+        ),
+      ).toBeInTheDocument();
+      expect(within(sourceControl()).queryByText(/installation_conflict/)).not.toBeInTheDocument();
     });
 
     it('offers to try again when switching fails', async () => {

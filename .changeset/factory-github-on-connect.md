@@ -19,3 +19,8 @@ Organizations using Platform GitHub can now move onto the GitHub app on Mastra C
 **Reviews in the Checks tab.** While Factory reviews a pull request, the review now also shows in the pull request's Checks tab, as `Factory review` (named after `FACTORY_REVIEW_STATUS_NAME` when set). The check is in progress while the review is queued or running, and ends as a success when the review moves the card on and neutral otherwise (a review that sends it back, a failed run, a cancelled run), so a Factory review never fails a required check. A check left open on an older commit, because the pull request moved on or a newer review replaced the run, is closed as skipped. This works on both GitHub apps and on a self-managed GitHub App with the `checks: write` permission.
 
 Until they switch, organizations keep working on the Mastra GitHub App. There is no switch back.
+
+**Migrating.** Before, an admin installed the Mastra GitHub App from Factory. Now:
+
+1. Set `MASTRA_PROJECT_ID` on the server to the Mastra project whose Connect holds the GitHub app.
+2. In **Settings → Source control**, install the GitHub app on each GitHub account Factory uses, then choose **Switch** if Factory asks.

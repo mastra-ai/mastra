@@ -7,7 +7,12 @@ export type PlatformGithubRepositoryOperations = Omit<
   VersionControl,
   'initialize' | 'registerInstallation' | 'registerRepositories'
 > &
-  Required<Pick<VersionControl, 'getRepositoriesAccess' | 'publishCommitCheck' | 'resolveReviewThread'>>;
+  Required<
+    Pick<
+      VersionControl,
+      'getRepositoriesAccess' | 'getPullRequestAssigneeLogins' | 'publishCommitCheck' | 'resolveReviewThread'
+    >
+  >;
 
 /**
  * Platform GitHub's version control: installation and repository mirroring
@@ -29,6 +34,8 @@ export class PlatformGithubVersionControl extends PlatformVersionControlCapabili
     this.#ops.getRepositoriesAccess(input);
   listPullRequests: VersionControl['listPullRequests'] = input => this.#ops.listPullRequests(input);
   getPullRequest: VersionControl['getPullRequest'] = input => this.#ops.getPullRequest(input);
+  getPullRequestAssigneeLogins: PlatformGithubRepositoryOperations['getPullRequestAssigneeLogins'] = userIds =>
+    this.#ops.getPullRequestAssigneeLogins(userIds);
   createPullRequest: VersionControl['createPullRequest'] = input => this.#ops.createPullRequest(input);
   updatePullRequest: VersionControl['updatePullRequest'] = input => this.#ops.updatePullRequest(input);
   closePullRequest: VersionControl['closePullRequest'] = input => this.#ops.closePullRequest(input);

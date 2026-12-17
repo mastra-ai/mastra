@@ -269,6 +269,84 @@ describe('Connect GitHub events', () => {
     expect(woken).toEqual([['sub-org-1'], ['sub-org-2']]);
   });
 
+  describe('while another replica switches orgs that link the repository', () => {
+    /** Org-1 is switched and cached here; org-2 also links the repository and is cached as legacy. */
+    async function lagging() {
+      const links = [
+        { installationId: 900, repositoryId: 101, orgId: 'org-1' },
+        { installationId: 7, repositoryId: 101, orgId: 'org-2' },
+      ];
+      const storage = modeStorage({ 'org-1': switched });
+      const repositories = linked(links);
+      const modes = new PlatformGithubModes(() => storage);
+      const ingestFactoryEvent = vi.fn(async (..._args: unknown[]) => ({ status: 'committed' }) as never);
+      const dispatch = vi.fn<typeof dispatchGithubWebhook>().mockResolvedValue({
+        delivered: 1,
+        failed: 0,
+        skipped: 0,
+        ignored: false,
+      });
+      const github = {
+        integrationStorage: {} as never,
+        sourceControlStorage: { sessions: { getBySessionId: async () => null } },
+        identity: new GithubAppIdentity('mastra-platform', ['mastra-factory']),
+        slug: 'mastra-platform',
+        getRepositoryCollaboratorPermission: vi.fn(async () => 'none' as const),
+      } as unknown as GithubWebhookDispatchIntegration;
+      const clock = { now: 100_000 };
+      const sleep = vi.fn(async (ms: number) => void (clock.now += ms));
+      const handle = connectGithubEventHandler({
+        delivery: { controller: {} as never, github, ingestFactoryEvent, dispatch },
+        repositories,
+        modes,
+        now: () => clock.now,
+        sleep,
+      });
+      await expect(modes.get('org-2')).resolves.toMatchObject({ mode: 'legacy' });
+      const switchOrg2 = async () => {
+        links[1] = { installationId: 900, repositoryId: 101, orgId: 'org-2' };
+        await storage.settings.save('org-2', '__platform_github_mode__', switched);
+      };
+      const orgsOf = (call: number) => (ingestFactoryEvent.mock.calls[call]?.[1] as { orgIds?: string[] })?.orgIds;
+      return { handle, clock, sleep, switchOrg2, orgsOf, ingestFactoryEvent };
+    }
+
+    it('delivers to an org this replica still caches as legacy, alongside one it already knows switched', async () => {
+      const { handle, clock, switchOrg2, orgsOf } = await lagging();
+      await switchOrg2();
+
+      await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
+
+      expect(orgsOf(0)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
+    });
+
+    it('waits out the re-read spacing instead of dropping an event that came right after another re-read', async () => {
+      const { handle, clock, sleep, switchOrg2, orgsOf } = await lagging();
+      // The first event re-reads (org-2 is still legacy), and is org-1's alone.
+      await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
+      expect(orgsOf(0)).toEqual(['org-1']);
+
+      // A second later org-2 switches on another replica, and an event follows before its broadcast arrives.
+      clock.now += 1_000;
+      await switchOrg2();
+      await handle(connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 10 }));
+
+      expect(sleep).toHaveBeenCalledWith(4_000);
+      expect(orgsOf(1)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
+    });
+
+    it('does not re-read for an event from before its last re-read', async () => {
+      const { handle, clock, sleep, orgsOf } = await lagging();
+      await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
+      clock.now += 1_000;
+
+      await handle(connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 2_000 }));
+
+      expect(sleep).not.toHaveBeenCalled();
+      expect(orgsOf(1)).toEqual(['org-1']);
+    });
+  });
+
   it("re-reads links and modes before dropping an event another replica's switch made this one's", async () => {
     // This replica holds the events lease and cached org-1 as legacy, linked through the legacy installation.
     const links = [{ installationId: 7, repositoryId: 101, orgId: 'org-1' }];
