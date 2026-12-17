@@ -1,14 +1,25 @@
+import { EventEmitter } from 'node:events';
+
 import { resolveKnowledgeSessionScopes } from '@mastra/code-sdk/knowledge-scope';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
+import { InMemoryServerCache } from '@mastra/core/cache';
+import { EventEmitterPubSub } from '@mastra/core/events';
+import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
+import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { Workspace } from '@mastra/core/workspace';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { REVIEW_CONTEXT } from '../boards/define-board.js';
+import {
+  registerTenantCredentialResolver,
+  resetTenantCredentialResolverForTests,
+} from '../routes/tenant-credentials.js';
 import type { FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
@@ -231,3 +242,190 @@ function runBinding(role: string): FactoryRunBindingRecord {
     revokedAt: null,
   };
 }
+
+/** One bus for both servers. Every event is a JSON copy and reports cross-process delivery, as Redis Streams does. */
+class SharedSerializingPubSub extends EventEmitterPubSub {
+  override get deliversAcrossProcesses(): boolean {
+    return true;
+  }
+
+  override async publish(topic: string, event: Parameters<EventEmitterPubSub['publish']>[1]) {
+    return super.publish(topic, JSON.parse(JSON.stringify(event)));
+  }
+}
+
+const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+
+/**
+ * Mount one Factory server: a durable Build agent whose model step records the
+ * session model it reads, with Factory's session hydration registered as in
+ * production. Servers mounted with the same `shared` share storage and pubsub.
+ */
+async function mountServer(
+  shared: { storage: InMemoryStore; bus: EventEmitter; seed: FactoryStorageTestSeed; projectId: string },
+  role: 'origin' | 'worker',
+  modelsRead: string[],
+) {
+  const agent = new Agent({
+    id: 'test-agent',
+    name: 'test-agent',
+    instructions: 'Test.',
+    model: ({ requestContext }) => {
+      const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
+      modelsRead.push(`${role}:${controller?.session.modelId}`);
+      return new MastraLanguageModelV2Mock({
+        doStream: async () => ({
+          stream: new ReadableStream({
+            start(stream) {
+              stream.enqueue({ type: 'stream-start', warnings: [] });
+              stream.enqueue({ type: 'text-start', id: 'text-1' });
+              stream.enqueue({ type: 'text-delta', id: 'text-1', delta: 'Done.' });
+              stream.enqueue({ type: 'text-end', id: 'text-1' });
+              stream.enqueue({ type: 'finish', finishReason: 'stop', usage });
+              stream.close();
+            },
+          }),
+        }),
+      });
+    },
+    memory: new MockMemory({ storage: shared.storage }),
+    durable: { executionEngine: 'evented' },
+  });
+  const controller = new AgentController<MastraCodeState>({
+    workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),
+    id: 'code',
+    storage: shared.storage,
+    stateSchema: undefined,
+    // Build's own model is OpenAI's, which this user has no credential for.
+    modes: [{ id: 'build', name: 'Build', default: true, defaultModelId: 'openai/gpt-5.5', agent }],
+  });
+  registerSessionHydration(controller, {
+    sourceControlSessions: {
+      // The row of a web user session in the project, as the create route writes it.
+      getBySessionId: async sessionId =>
+        ({
+          sessionId,
+          orgId: 'org-1',
+          userId: 'user-1',
+          factoryProjectId: shared.projectId,
+          projectRepositoryId: 'repo-1',
+          baseBranch: 'main',
+        }) as never,
+    },
+    projects: shared.seed.projects,
+    workItems: shared.seed.workItems,
+    modelDefaults: shared.seed.modelDefaults,
+  });
+  const mastra = new Mastra({
+    agents: { agent },
+    agentControllers: { controller },
+    storage: shared.storage,
+    cache: new InMemoryServerCache(),
+    pubsub: new SharedSerializingPubSub(shared.bus),
+    logger: false,
+    ...(role === 'origin' ? { workers: false as const } : {}),
+  });
+  await controller.init();
+  return { controller, mastra };
+}
+
+/**
+ * A hybrid project whose user chose a personal default and signed in to
+ * Anthropic only, served by an origin that takes requests and a worker that
+ * runs them.
+ */
+async function mountHybridProjectServers() {
+  const seed = await createFactoryStorageForTests();
+  registerTenantCredentialResolver(seed.credentials);
+  onTestFinished(() => resetTenantCredentialResolverForTests());
+  await seed.credentials.setCredential({ orgId: 'org-1', userId: 'user-1' }, 'anthropic', {
+    type: 'api_key',
+    key: 'personal-key',
+  });
+  const project = await seed.projects.create({
+    orgId: 'org-1',
+    userId: 'user-1',
+    input: { name: 'Hybrid models', modelScope: 'hybrid' },
+  });
+  await seed.modelDefaults.set({ orgId: 'org-1', userId: 'user-1', modelId: 'anthropic/claude-opus-4-6' });
+  const shared = { storage: new InMemoryStore(), bus: new EventEmitter(), seed, projectId: project.id };
+  const modelsRead: string[] = [];
+  const servers: Array<Awaited<ReturnType<typeof mountServer>>> = [];
+  const mount = async (role: 'origin' | 'worker') => {
+    const server = await mountServer(shared, role, modelsRead);
+    servers.push(server);
+    if (role === 'worker') await server.mastra.startWorkers();
+    return server;
+  };
+  onTestFinished(async () => {
+    for (const server of servers) {
+      await server.mastra.stopWorkers();
+      await server.mastra.shutdown();
+    }
+  });
+  const saveThread = async (id: string) => {
+    const memory = await shared.storage.getStore('memory');
+    const now = new Date();
+    await memory!.saveThread({
+      thread: { id, resourceId: 'session-1', title: '', createdAt: now, updatedAt: now, metadata: {} },
+    });
+  };
+  return { mount, modelsRead, saveThread, storage: shared.storage };
+}
+
+describe('scenario: a web user session in a hybrid project runs on its owner default model', () => {
+  it('given a thread with no saved model, when its run executes on another server, then it runs the owner default, not Build mode model', async () => {
+    const { mount, modelsRead, saveThread } = await mountHybridProjectServers();
+    const origin = await mount('origin');
+    await mount('worker');
+    const session = await origin.controller.createSession({
+      id: 'session-1',
+      resourceId: 'session-1',
+      ownerId: 'user-1',
+    });
+    await saveThread('unsaved');
+
+    await session.thread.switch({ threadId: 'unsaved' });
+    await session.sendMessage({ content: 'Say done.' });
+
+    expect(session.model.get()).toBe('anthropic/claude-opus-4-6');
+    expect(modelsRead.length).toBeGreaterThan(0);
+    expect(new Set(modelsRead.map(read => read.split(':').slice(1).join(':')))).toEqual(
+      new Set(['anthropic/claude-opus-4-6']),
+    );
+  });
+
+  it('given a reopened session, when it opens a thread with a user message but no saved model, then its run executes on the owner default', async () => {
+    const { mount, modelsRead, saveThread, storage } = await mountHybridProjectServers();
+    await saveThread('chat');
+    const memory = await storage.getStore('memory');
+    await memory!.saveMessages({
+      messages: [
+        {
+          id: 'message-1',
+          threadId: 'chat',
+          resourceId: 'session-1',
+          role: 'user',
+          createdAt: new Date(),
+          content: { format: 2, parts: [{ type: 'text', text: 'Earlier question.' }] },
+        },
+      ],
+    });
+    const origin = await mount('origin');
+    await mount('worker');
+
+    const session = await origin.controller.createSession({
+      id: 'session-1',
+      resourceId: 'session-1',
+      ownerId: 'user-1',
+      threadId: 'chat',
+    });
+    await session.sendMessage({ content: 'Say done.' });
+
+    expect(session.model.get()).toBe('anthropic/claude-opus-4-6');
+    expect(modelsRead.length).toBeGreaterThan(0);
+    expect(new Set(modelsRead.map(read => read.split(':').slice(1).join(':')))).toEqual(
+      new Set(['anthropic/claude-opus-4-6']),
+    );
+  });
+});

@@ -1,4 +1,3 @@
-import { MastraConnectError } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
@@ -218,7 +217,7 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
   }
 }
 
-const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
+const REPOSITORY_TOKEN_PERMISSIONS = {
   contents: 'write',
   issues: 'write',
   pull_requests: 'write',
@@ -227,12 +226,6 @@ const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
   actions: 'read',
   statuses: 'read',
 } as const;
-
-/**
- * GitHub rejects pushes that touch `.github/workflows/` without `workflows`. Installations that
- * have not accepted it yet fall back to {@link BASE_REPOSITORY_TOKEN_PERMISSIONS}.
- */
-const REPOSITORY_TOKEN_PERMISSIONS = { ...BASE_REPOSITORY_TOKEN_PERMISSIONS, workflows: 'write' } as const;
 
 /** The Platform mints one installation token for at most this many named repositories. */
 const MAX_REPOSITORIES_PER_TOKEN = 10;
@@ -2331,11 +2324,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   async #repositoryToken(target: { installationId: number; orgId?: string }, repositories: string[]): Promise<string> {
     const org = await this.#connectOrg({ type: 'app-installation', ...target });
     if (!org) {
-      return withoutWorkflowsWhenRejected(
-        target.installationId,
-        permissions => this.#legacy.mintRepositoryToken(target.installationId, repositories, permissions),
-        isTokenMintRejected,
-      );
+      return this.#legacy.mintRepositoryToken(target.installationId, repositories, REPOSITORY_TOKEN_PERMISSIONS);
     }
     if (repositories.length === 0 || repositories.length > MAX_REPOSITORIES_PER_TOKEN) {
       throw new Error('A repository-scoped GitHub token needs between one and ten repositories.');
@@ -2345,13 +2334,10 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     );
     if (!installation) throw new PlatformGithubInstallationNotFoundError(org.orgId, undefined);
     await this.#requireActive(installation);
-    return withoutWorkflowsWhenRejected(
-      target.installationId,
-      permissions => this.#tokens.repositoryToken(installation.connectionId, { repositories, permissions }),
-      // GitHub answers 422 when a token asks for a permission the installation
-      // hasn't granted; the platform may pass that on or report it as it does on the legacy app.
-      error => githubErrorStatus(error) === 422 || isTokenMintRejected(error),
-    );
+    return this.#tokens.repositoryToken(installation.connectionId, {
+      repositories,
+      permissions: REPOSITORY_TOKEN_PERMISSIONS,
+    });
   }
 
   /** The installations an org's repositories come from: its switched installations, or the legacy app's usable ones. */
@@ -2700,39 +2686,4 @@ export class PlatformGithubConnectionInactiveError extends Error {
     super(`The GitHub connection for ${accountLogin} is not active. Reconnect it in Factory settings.`);
     this.name = 'PlatformGithubConnectionInactiveError';
   }
-}
-
-/** Mints with `workflows`, and without it when the installation hasn't granted it. */
-async function withoutWorkflowsWhenRejected(
-  installationId: number,
-  mint: (permissions: Readonly<Record<string, 'read' | 'write'>>) => Promise<string>,
-  rejected: (error: unknown) => boolean,
-): Promise<string> {
-  try {
-    return await mint(REPOSITORY_TOKEN_PERMISSIONS);
-  } catch (err) {
-    if (!rejected(err)) throw err;
-    let token: string;
-    try {
-      token = await mint(BASE_REPOSITORY_TOKEN_PERMISSIONS);
-    } catch (retryErr) {
-      // A dead installation must still reach the reinstall recovery in `getRepositoryAccess`.
-      throw isDeadInstallation(retryErr) ? retryErr : err;
-    }
-    logPlatformWarn('GitHub installation has not granted the workflows permission; minted without it', {
-      installationId,
-    });
-    return token;
-  }
-}
-
-// The Platform token endpoint hides GitHub's 422 "permissions requested are not granted" behind
-// an opaque 502 `github_app_token_mint_failed`, sent as plain JSON so `problemCode` stays unset.
-// The same answer follows GitHub 5xx retries Platform gave up on, so this can also match an outage.
-const TOKEN_MINT_REJECTED_PROBLEM = 'github_app_token_mint_failed';
-const TOKEN_MINT_REJECTED_DETAIL = 'GitHub rejected the installation token request';
-
-function isTokenMintRejected(error: unknown): boolean {
-  if (platformErrorStatus(error) !== 502 || !(error instanceof MastraConnectError)) return false;
-  return error.problemCode === TOKEN_MINT_REJECTED_PROBLEM || !!error.detail?.startsWith(TOKEN_MINT_REJECTED_DETAIL);
 }
