@@ -263,7 +263,11 @@ export class Vault implements VaultBroker {
     if (!options.bindingId) throw new Error('Missing binding ID');
     return this.#bind(options, options.bindingId);
   }
-  /** Trusted brokers only. Reissue the current token without extending the lease or fencing other replicas. */
+  /**
+   * Trusted brokers only; never expose to sandbox or tool code. Reissues a token for the binding's current
+   * session without extending the lease or fencing other replicas, so a leaked token stays valid until the
+   * lease expires. Revoke the binding to invalidate every token. Returns `null` after expiry.
+   */
   async recoverBindingToken(options: VaultBindingOptions & { bindingId: string }): Promise<string | null> {
     const { id } = await this.getBinding(options);
     const raw = await this.#opts.storage.getBinding({ id });
