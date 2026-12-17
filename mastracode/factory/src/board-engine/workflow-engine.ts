@@ -107,6 +107,10 @@ type PendingInput =
       answer?: { heard: true } | { error: unknown };
     }
   | {
+      runRetried: FactoryCardStop;
+      answer?: { heard: true } | { error: unknown };
+    }
+  | {
       /** A sweep found the card's record past `deadlineAt`; the card's active seats, newest first. */
       deadline: CardAddress;
       deadlineAt: number;
@@ -136,11 +140,13 @@ function addressOf(pending: PendingInput): CardAddress {
         ? pending.runFailed
         : 'runStopped' in pending
           ? pending.runStopped
-          : 'deadline' in pending
-            ? pending.deadline
-            : 'adopt' in pending
-              ? pending.adopt
-              : pending.request;
+          : 'runRetried' in pending
+            ? pending.runRetried
+            : 'deadline' in pending
+              ? pending.deadline
+              : 'adopt' in pending
+                ? pending.adopt
+                : pending.request;
 }
 
 /** The record a board run's stored snapshot holds for its card. */
@@ -313,6 +319,17 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       if (pending.runStopped.workItemId !== workItemId) return undefined;
       try {
         const next = await this.#stateAfterRunStop(pending.runStopped, state);
+        pending.answer = { heard: true };
+        return next;
+      } catch (error) {
+        pending.answer = { error };
+        return undefined;
+      }
+    }
+    if ('runRetried' in pending) {
+      if (pending.runRetried.workItemId !== workItemId) return undefined;
+      try {
+        const next = await this.#stateAfterRunRetry(pending.runRetried, state);
         pending.answer = { heard: true };
         return next;
       } catch (error) {
@@ -533,6 +550,16 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       { runStopped: unknown }
     >;
     await this.#ask(stop, pending);
+    if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+  }
+
+  /**
+   * Tells the card's run that a person retried its failed phase run: the card runs again, with the
+   * attempts a first run gets.
+   */
+  async runRetried(retry: FactoryCardStop): Promise<void> {
+    const pending = { runRetried: retry } satisfies PendingInput as Extract<PendingInput, { runRetried: unknown }>;
+    await this.#ask(retry, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
   }
 
@@ -936,6 +963,34 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   }
 
   /**
+   * What the card is doing once a person retried its phase's failed run: running again, its attempts
+   * and probes counted afresh. A retry of another run than the card's, or of a card that doesn't need
+   * attention in the phase the run works, changes nothing.
+   */
+  async #stateAfterRunRetry(
+    retry: FactoryCardStop,
+    previous: FactoryCardRunRecord,
+  ): Promise<FactoryCardRunRecord | undefined> {
+    if (previous.state !== 'needs_attention') return undefined;
+    if (previous.runKey !== undefined && retry.runKey !== previous.runKey) return undefined;
+    const item = await this.#context.workItems.get({ orgId: retry.orgId, id: retry.workItemId });
+    const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
+    if (!item || !phase) return undefined;
+    const board = (await toBoardSource(this.#context.boards).load(retry)).get(boardForWorkItem(item));
+    if (!board || !sameVisit(previous, board.id, phase) || board.contextForPhase(phase) !== retry.role)
+      return undefined;
+    return {
+      state: 'running',
+      phase,
+      board: board.id,
+      probes: 0,
+      // The attempts of the run before the retry are its own: the retried run counts from its first.
+      ...carried({ ...previous, countedFailures: undefined }),
+      runKey: retry.runKey,
+    };
+  }
+
+  /**
    * Ends the run of a card that was deleted. Inputs asked before the delete are answered first
    * (the card is gone, so they move nothing); an input asked after it would start a run that finds
    * no card.
@@ -1203,7 +1258,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (await this.#context.workItems.get({ orgId: asked.orgId, id: asked.workItemId })) return false;
     if ('runEnded' in pending) pending.answer = { outcome: false };
     else if ('runPaused' in pending) pending.answer = { paused: true };
-    else if ('runFailed' in pending || 'runStopped' in pending) pending.answer = { heard: true };
+    else if ('runFailed' in pending || 'runStopped' in pending || 'runRetried' in pending)
+      pending.answer = { heard: true };
     else if ('deadline' in pending) pending.answer = {};
     else if ('adopt' in pending) pending.answer = { adopted: false };
     else pending.answer = { result: await this.#context.transitionService.transition(pending.request) };

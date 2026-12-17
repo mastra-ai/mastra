@@ -52,7 +52,7 @@ export interface BoardLiveStateRoutesDeps extends RouteDependencies {
    * The board engine, for one that keeps card runs (`boardRuns`): a phase run a host started counts
    * as running while its card's board run says it is going. Without it, such a run isn't counted.
    */
-  boardEngine?: Pick<FactoryBoardEngine, 'boardRuns'>;
+  boardEngine?: Pick<FactoryBoardEngine, 'boardRuns' | 'runRetried'>;
 }
 
 export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
@@ -116,6 +116,7 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
           const retried = await retryFactoryDecision({
             workItems,
             boards: registry,
+            boardEngine: this.deps.boardEngine,
             orgId: resolved.orgId,
             factoryProjectId: resolved.factoryProjectId,
             decisionId: parsedPath.data.decisionId,

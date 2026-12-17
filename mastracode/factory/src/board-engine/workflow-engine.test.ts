@@ -23,6 +23,7 @@ import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { FIRST_RECORDS_ERA } from '../storage/domains/work-items/board-engine-era.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { retryFactoryDecision } from '../work-items/decision-actions.js';
 import { boardRunId } from './board-workflow.js';
 import { DispatcherBoardEngine } from './engine.js';
 import type { FactoryBoardEngine, FactoryCardRuns, FactoryRunFailure } from './engine.js';
@@ -1689,6 +1690,33 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         attempts: 5,
         failure: 'session_unavailable',
       });
+    });
+
+    it("gives a run a person retried after the card's attempts ran out the attempts a first run gets", async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = sessionless(storage, engine);
+      for (const attempt of [1, 2, 3, 4, 5]) await dispatcher.runOnce(ahead(attempt));
+      const [failed] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(failed).toMatchObject({ status: 'failed', attempts: 5 });
+
+      const retried = await retryFactoryDecision({
+        workItems: storage,
+        boards: createBoardRegistry(),
+        boardEngine: engine,
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        decisionId: failed!.id,
+      });
+      expect(retried).toMatchObject({ ok: true });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', probes: 0 });
+
+      // Its first attempt fails too: the card runs it again, as it would a first run.
+      await dispatcher.runOnce(ahead(6));
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'retry', attempts: 1 });
+      expect(row!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
     });
 
     it('runs a failed run decision no more once a person stopped its card', async () => {

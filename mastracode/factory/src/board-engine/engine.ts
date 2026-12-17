@@ -163,6 +163,11 @@ export interface FactoryBoardEngine {
    */
   runStopped?(stop: FactoryCardStop, by?: FactoryStoppedBy): Promise<void>;
   /**
+   * Tells the engine that a person retried the card's failed phase run (`runKey`), for an engine
+   * that decides whether failed runs run again. The retried run gets the attempts a first run gets.
+   */
+  runRetried?(retry: FactoryCardStop): Promise<void>;
+  /**
    * Looks at the cards whose automation is past its deadline at `now`, for an engine that keeps
    * deadlines; Factory calls it about once a minute in every process. Moves it makes go through
    * `engine`, the engine Factory holds.

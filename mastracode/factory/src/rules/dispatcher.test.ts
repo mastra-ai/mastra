@@ -13198,6 +13198,9 @@ describe("the board's run queue on a host that runs phase agents itself", () => 
   it('shows a failed hosted run as waiting until its next attempt is due, and running once that started', async () => {
     const { engine, item, dispatcher, readQueue, hostStarted } = await hostedBoard();
     const { kickoff, binding } = await hostStarted();
+    // The queue route reads the clock: hold it still so the one-second backoff can't elapse mid-test.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    onTestFinished(() => vi.useRealTimers());
 
     const verdict = await engine.runFailed(
       { orgId: 'org-1', factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },

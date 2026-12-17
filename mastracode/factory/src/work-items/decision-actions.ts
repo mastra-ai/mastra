@@ -3,9 +3,10 @@
  * routes and the Factory tools so both refuse and audit the same way.
  */
 
+import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { factoryDecisionType } from '../routes/attention.js';
-import { decisionRetryable, overtakenDecisionIds } from '../rules/decision-applicability.js';
+import { decisionRetryable, overtakenDecisionIds, skillDecisionRole } from '../rules/decision-applicability.js';
 import type { FactoryDeferredDecisionRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryAuditEmit } from './create-work-item.js';
 
@@ -26,14 +27,21 @@ const notRetryable = (message: string): FactoryDecisionActionResult => ({
   message,
 });
 
-/** Re-queue a failed run, unless its failure can't be fixed by retrying or the card has left the run's phase. */
+/**
+ * Re-queue a failed run, unless its failure can't be fixed by retrying or the card has left the run's
+ * phase. A phase run's board engine hears of it, so the retried run gets the attempts a first run gets.
+ */
 export async function retryFactoryDecision({
   workItems,
   boards,
+  boardEngine,
   orgId,
   factoryProjectId,
   decisionId,
-}: DecisionActionArgs & { boards: BoardRegistry }): Promise<FactoryDecisionActionResult> {
+}: DecisionActionArgs & {
+  boards: BoardRegistry;
+  boardEngine?: Pick<FactoryBoardEngine, 'runRetried'>;
+}): Promise<FactoryDecisionActionResult> {
   await workItems.ensureReady();
   const current = await workItems.getDeferredDecision(orgId, factoryProjectId, decisionId);
   if (!current || !decisionRetryable(current, false)) {
@@ -46,6 +54,16 @@ export async function retryFactoryDecision({
   const decision = await workItems.retryDeferredDecision(orgId, factoryProjectId, decisionId, new Date());
   if (!decision) {
     return notRetryable('The decision is not a retryable failure, no longer exists, or belongs to another Factory.');
+  }
+  const role = skillDecisionRole(decision);
+  if (role && decision.workItemId) {
+    await boardEngine?.runRetried?.({
+      orgId,
+      factoryProjectId,
+      workItemId: decision.workItemId,
+      role,
+      runKey: String(decision.decision.idempotencyKey),
+    });
   }
   return { ok: true, decision };
 }
