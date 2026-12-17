@@ -327,7 +327,9 @@ export class ProjectWorkspace extends Screen {
     if (next === 'traces' && !this.#traces)
       this.#traces = new Traces(this.env, this.project, this.#scope, trace =>
         this.#diagnose(
-          `Diagnose trace ${trace.traceId} (${trace.name}): why did it fail?`,
+          // The trace id alone: span names are telemetry, so they reach the model only through the
+          // diagnosis tools, which redact what they read.
+          `Diagnose trace ${trace.traceId}: why did it fail?`,
           `Enter asks Operator to diagnose ${trace.traceId}; its diagnosis tools only read.`,
         ),
       );

@@ -647,6 +647,21 @@ beforeEach(() => {
 });
 
 describe('workstation assistant', () => {
+  it('sends the Gateway the provider/model id when MASTRA_GATEWAY_API_KEY is set in the environment', async () => {
+    vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'msk_from_the_shell');
+    try {
+      gateway.setScript(() => ({ text: 'Hello.' }));
+      await run(
+        assistant(() => Promise.resolve(true)),
+        'Hi',
+      );
+      expect(gateway.calls[0]!.model).toBe('openai/gpt-5-mini');
+      expect(gateway.calls[0]!.authorization).toBe(`Bearer ${GATEWAY_KEY}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('answers from a read tool, with inference on the Gateway and reads on the SDK transport', async () => {
     gateway.setScript(messages =>
       messages.some(message => message.role === 'tool')

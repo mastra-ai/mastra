@@ -677,7 +677,9 @@ export class WorkstationAssistant {
         ...(options.resourceId ? [FLEET_INSTRUCTIONS] : []),
       ].join('\n\n'),
       model: {
-        providerId: 'mastra',
+        // Not `mastra`: with MASTRA_GATEWAY_API_KEY in the environment that prefix routes through
+        // the Mastra gateway's parsing, which drops `openai/` from the id sent to this URL.
+        providerId: 'mastra-platform-gateway',
         modelId: this.modelId,
         url: `${gatewayUrl}/v1`,
         apiKey: gatewayApiKey,

@@ -147,7 +147,6 @@ function mark(status: PlatformTraceStatus, theme: Theme): { text: string; color:
 /** A failed trace the person asked Operator to diagnose. */
 export interface DiagnoseTrace {
   traceId: string;
-  name: string;
 }
 
 export class Traces extends Screen {
@@ -448,13 +447,11 @@ export class Traces extends Screen {
     if (!this.onDiagnose || this.#editing) return undefined;
     if (this.#mode === 'list') {
       const item = this.#traces?.items[this.#cursor];
-      return item?.status === 'error' ? { traceId: item.traceId, name: item.name } : undefined;
+      return item?.status === 'error' ? { traceId: item.traceId } : undefined;
     }
     if (this.#mode !== 'trace' || !this.#traceId || !this.#timeline) return undefined;
     const spans = this.#timeline.spans;
-    if (!spans.some(span => span.status === 'error')) return undefined;
-    const root = spans.find(span => !span.parentSpanId) ?? spans[0];
-    return { traceId: this.#traceId, name: root?.name ?? this.#traceId };
+    return spans.some(span => span.status === 'error') ? { traceId: this.#traceId } : undefined;
   }
 
   /** A click selects the trace or span under it; a second click on the selected trace opens it. */

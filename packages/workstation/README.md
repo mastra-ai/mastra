@@ -59,7 +59,7 @@ Without an endpoint for the project's region, Traces shows a setup message and m
 
 ### Diagnosing failures
 
-On a failed trace (✕), in the list or open, `f diagnose` (the key, or a click on the hint) opens the Workstation thread with a diagnosis prompt for Operator; Enter sends it, and any draft you had comes back once it's sent. Fleet does the same for an agent with failed runs in the last 24 hours. Operator answers from three read-only tools, so nothing asks for approval:
+On a failed trace (✕), in the list or open, `f diagnose` (the key, or a click on the hint) opens the Workstation thread with a diagnosis prompt for Operator, naming the trace by id only (span names reach the model only through the diagnosis tools, redacted); Enter sends it, and any draft you had comes back once it's sent. Fleet does the same for an agent with failed runs in the last 24 hours. Operator answers from three read-only tools, so nothing asks for approval:
 
 - `list_failing_runs` lists failed runs, for one managed agent or deploy environment and optionally within the last few hours (Fleet's diagnosis asks for the same 24 hours it counted), and with a threshold the runs a scorer rated below it.
 - `inspect_failure` reads one trace and returns structured evidence. It follows failed spans down from the root to the span the failure leads to, so a deeper failure the run went on past isn't blamed for it, and lists that span first, then the other failed spans, each with its error, path from the root, input and the tool calls around it. It adds the slowest spans doing the work and their share of the run, the first five model calls' models and token usage, error and warning logs, scores, and a one-line finding.
