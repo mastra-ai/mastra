@@ -1201,6 +1201,9 @@ export function sessionBranchGit(sandbox: ExecutableSandbox, workdir: string, br
         'maintenance.auto=false',
         '-c',
         'push.gpgSign=false',
+        // An approval covers only the ref update. GitLab push options can also schedule a merge.
+        '-c',
+        'push.pushOption=',
         '-c',
         'http.followRedirects=false',
         '-c',

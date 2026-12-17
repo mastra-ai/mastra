@@ -873,6 +873,15 @@ describe('GitLab branch repair through a Factory session', () => {
     expect(s.requests.filter(path => path.endsWith('git-receive-pack'))).toHaveLength(1);
   });
 
+  it('publishes only the approved ref without inherited GitLab push options', async () => {
+    const input = await s.rebase();
+    // The remote does not advertise push options. An inherited option would cause Git to refuse the push.
+    s.git(s.checkout, 'config', 'push.pushOption', 'merge_request.merge_when_pipeline_succeeds');
+    await s.call('source_control_rewrite_branch', input);
+    await s.approve(input);
+    expect(s.remote()).toBe(input.commit);
+  });
+
   it('leaves protected refs and the local rebased commit intact when the server rejects the rewrite', async () => {
     const input = await s.rebase();
     s.git(s.origin, 'config', 'receive.denyNonFastForwards', 'true');
