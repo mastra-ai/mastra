@@ -12,7 +12,7 @@ import { replayResponseMessages, withRebuiltResponseMessages } from '../streams/
 import type { AgentStreamStepFinishPayload } from '../streams/wire';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { isDurableAgentLike } from '../types';
-import { AgentStreamEventTypes, DurableStepIds } from './constants';
+import { AgentStreamEventTypes } from './constants';
 import { detachFullStreamOnEnd } from './observe-full-stream';
 import { createRunCleanup } from './run-cleanup';
 import { getRunRegistryEntry, deleteRunRegistryEntry } from './run-registry';
@@ -132,7 +132,7 @@ export async function observeDurableRun<OUTPUT>(
   if (!structuredOutput || !liveEntry) {
     const snapshotStore = workflowsStore ?? (await host.getMastra()?.getStorage()?.getStore('workflows'));
 
-    for (const workflowName of [DurableStepIds.AGENTIC_LOOP, DurableStepIds.AGENTIC_EXECUTION]) {
+    for (const workflowName of [engine.workflowIds.loop, engine.workflowIds.execution]) {
       const persisted = await snapshotStore?.getWorkflowRunById({ runId, workflowName });
       if (!persisted) continue;
 
@@ -140,7 +140,7 @@ export async function observeDurableRun<OUTPUT>(
         typeof persisted.snapshot === 'string'
           ? (JSON.parse(persisted.snapshot) as WorkflowRunState)
           : persisted.snapshot;
-      if (workflowName === DurableStepIds.AGENTIC_LOOP) loopSnapshot = snapshot;
+      if (workflowName === engine.workflowIds.loop) loopSnapshot = snapshot;
       const persistedInput = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
       if (persistedInput?.__workflowKind !== 'durable-agent') continue;
 

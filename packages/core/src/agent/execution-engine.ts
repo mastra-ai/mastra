@@ -63,6 +63,9 @@ export abstract class AgentExecutionEngine {
    */
   abstract get abortsRemoteExecutors(): boolean;
 
+  /** Whether this process runs the run's steps. */
+  abstract get executesStepsLocally(): boolean;
+
   /** Abort the controller this process holds for a run it executes. Returns whether it holds one. */
   abstract abortLocalExecution(
     runId: string,

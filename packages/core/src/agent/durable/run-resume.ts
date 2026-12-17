@@ -15,7 +15,6 @@ import { buildResumeSpanInput } from '../resume-span-input';
 import { openAgentRunSpan } from '../run-span';
 import { getSuspendedToolCalls } from '../suspended-run-snapshot';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { DurableStepIds } from './constants';
 import { setExecutionClaim } from './execution-fence';
 import { createRunAbortController } from './run-abort';
 import { createRunCleanup } from './run-cleanup';
@@ -113,7 +112,7 @@ export async function resumeDurableRun<OUTPUT>(
     // waited for the execution claim. Report that as a lost race, not a generic failure.
     const workflowsStore = await host.getMastra()?.getStorage()?.getStore('workflows');
     const current = await workflowsStore?.loadWorkflowSnapshot({
-      workflowName: DurableStepIds.AGENTIC_LOOP,
+      workflowName: engine.workflowIds.loop,
       runId,
     });
     // The row is gone once a run finishes (possibly in another process). When

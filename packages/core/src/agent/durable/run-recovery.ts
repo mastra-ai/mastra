@@ -422,7 +422,7 @@ export async function recoverDurableRun<OUTPUT>(
           // contract — but only while this recovery still owns the run.
           const finished = !!result?.status && result.status !== 'suspended';
           await executionFence.settle(async () => {
-            if (finished) await hooks.deleteRunSnapshots(runId);
+            if (finished && !engine.keepsFinishedRunHistory) await hooks.deleteRunSnapshots(runId);
             if (finished) await releaseRemoteAbortListener(runId, host.getMastra());
           });
           if (result?.status === 'failed') {
