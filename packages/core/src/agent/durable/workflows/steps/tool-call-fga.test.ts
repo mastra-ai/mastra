@@ -192,6 +192,85 @@ describe('durable tool-call FGA error propagation', () => {
     }
   });
 
+  it.each([
+    ['lets the rejection propagate', async (_input: unknown, context: any) => context.suspend({ question: 'Colour?' })],
+    [
+      'catches the rejection and returns',
+      async (_input: unknown, context: any) => {
+        await context.suspend({ question: 'Colour?' }).catch(() => {});
+        return { colour: 'unknown' };
+      },
+    ],
+  ] as const)(
+    'fails the step when reading the thread to recover a suspending tool call is denied and the tool %s',
+    async (_name, execute) => {
+      const runId = 'durable-tool-memory-read-denied-in-execution';
+      const denial = new Error('memory read denied');
+      denial.name = 'FGADeniedError';
+      const fgaProvider: IFGAProvider = {
+        check: vi.fn(),
+        require: vi.fn(async (_user: unknown, { permission }: { permission: unknown }) => {
+          if (permission === 'memory:read') throw denial;
+        }),
+        filterAccessible: vi.fn(),
+      };
+      const recall = vi.fn().mockResolvedValue({ messages: [] });
+      const flushMessages = vi.fn();
+      const suspend = vi.fn();
+      globalRunRegistry.set(runId, {
+        tools: { secureTool: { execute } },
+        saveQueueManager: { flushMessages },
+        memory: { recall },
+        messageList: new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' }),
+      } as any);
+      const messageListState = new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' })
+        .add(
+          {
+            id: 'assistant-1',
+            role: 'assistant',
+            createdAt: new Date(),
+            threadId: 'thread-1',
+            resourceId: 'resource-1',
+            content: {
+              format: 2,
+              parts: [
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: { state: 'call', toolCallId: 'call-1', toolName: 'secureTool', args: {} },
+                },
+              ],
+            },
+          },
+          'response',
+        )
+        .serialize();
+
+      try {
+        await expect(
+          (createDurableToolCallStep() as any).execute(
+            makeParams(runId, {
+              suspend,
+              getState: async () => ({ messageListState }),
+              mastra: { getLogger: () => undefined, getServer: () => ({ fga: fgaProvider }) },
+              getInitData: () => ({
+                runId,
+                agentId: 'agent-1',
+                options: { actor: { actorKind: 'user' } },
+                requestContextEntries: { user: { id: 'user-1' } },
+                state: { threadId: 'thread-1', resourceId: 'resource-1', threadExists: true },
+              }),
+            }),
+          ),
+        ).rejects.toBe(denial);
+        expect(suspend).not.toHaveBeenCalled();
+        expect(recall).not.toHaveBeenCalled();
+        expect(flushMessages).not.toHaveBeenCalled();
+      } finally {
+        globalRunRegistry.delete(runId);
+      }
+    },
+  );
+
   it('denies suspension-time message flushing for a system actor before storage', async () => {
     const runId = 'durable-tool-memory-write-denied-system-actor';
     const denial = new Error('memory write denied');

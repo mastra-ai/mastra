@@ -2209,7 +2209,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       let wasSuspended = false;
       // The step lost its run while the tool suspended. The tool sees an ordinary rejection and may
       // rethrow or wrap it, so the step stops on this error rather than whatever the tool threw.
-      let suspensionFenceError: unknown;
+      let suspensionFailure: unknown;
 
       // A tool step can run on a worker whose LLM step ran elsewhere, so it subscribes to abort
       // requests too. Otherwise a deadline or abort() published while the tool runs never reaches it.
@@ -2339,7 +2339,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         // In-execution suspend callback — allows tools to suspend mid-execution
         suspend: (suspendPayload: any, suspendOptions?: SuspendOptions) =>
           suspendToolCall(suspendPayload, suspendOptions, assertOwned).catch(error => {
-            if (isExecutionFenceError(error)) suspensionFenceError = error;
+            // A fence or authorization failure must fail the step even when the tool catches it.
+            if (isExecutionFenceError(error) || (error instanceof Error && error.name === 'FGADeniedError')) {
+              suspensionFailure = error;
+            }
             throw error;
           }),
       };
@@ -3476,7 +3479,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           restoreRunAgentScopes(liveScopeContext, effectiveScopeGrant(), true);
         }
         // Even when the tool caught the rejection and returned.
-        if (suspensionFenceError !== undefined) throw suspensionFenceError;
+        if (suspensionFailure !== undefined) throw suspensionFailure;
         if (outcome.status === 'error') {
           // Route through the catch below so error serialization and the
           // tool-error chunk emission stay on the single existing path.
@@ -3841,7 +3844,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
           };
         }
-        if (suspensionFenceError !== undefined) throw suspensionFenceError;
+        if (suspensionFailure !== undefined) throw suspensionFailure;
         // Output processor failures and authorization denials must fail the run
         // instead of being serialized as recoverable tool errors.
         if (
