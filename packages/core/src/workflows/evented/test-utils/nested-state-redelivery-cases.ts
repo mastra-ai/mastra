@@ -205,6 +205,56 @@ export function describeNestedStateRedeliveryCases({ getStorage }: { getStorage:
       expect(handled.map(({ result }) => result)).toEqual([{ ok: true }]);
     }, 20_000);
 
+    // Technical: time travel into the nested step reuses the nested run, and the new drive rewrites
+    // its state. A copy of the first drive's end then patches that current state. A store with step
+    // guards refuses its hand-back either way; without them the parent takes it, and an end that
+    // carried the first drive's whole state rolled the parent's state back.
+    it("a copy of a nested end from before the parent was time-travelled leaves the parent with the new drive's state", async () => {
+      let drive = 0;
+      const nested = createWorkflow({
+        id: 'nested-state-time-travelled',
+        inputSchema: z.any(),
+        outputSchema: z.any(),
+        stateSchema: looseObject,
+      })
+        .then(
+          createStep({
+            id: 'counts',
+            inputSchema: z.any(),
+            outputSchema: z.any(),
+            execute: async ({ getState, setState }) => {
+              drive++;
+              await setState({ ...(await getState()), drive });
+              return { drive };
+            },
+          }),
+        )
+        .commit();
+      const secondDriveAfter = deferred();
+      const release = deferred();
+      const { run, result } = await start(nested, async () => {
+        if (drive !== 2) return;
+        secondDriveAfter.resolve();
+        await release.promise;
+      });
+      expect((await result).status).toBe('success');
+      const end = driver!.workflowEvents('workflow.end', nested.id)[0]!;
+
+      const travelled = run.timeTravel({
+        step: [nested.id, 'counts'],
+        inputData: {},
+        outputOptions: { includeState: true },
+      });
+      await secondDriveAfter.promise;
+      await driver!.redeliverEvent(end);
+      release.resolve();
+
+      const done = await travelled;
+      expect(done.status).toBe('success');
+      expect((done as any).state).toEqual({ root: true, drive: 2 });
+      expect((await stored('nested-state-parent', run.runId))?.value).toEqual({ root: true, drive: 2 });
+    }, 20_000);
+
     // Accepted cost of dropping copies of handled ends: a nested run deleted from outside (a user
     // delete, a retention prune) after its last step and before its end is handled can't hand
     // back, and its parent step waits. The same delete one step earlier already breaks the run.
