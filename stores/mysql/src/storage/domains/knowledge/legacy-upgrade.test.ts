@@ -1,34 +1,15 @@
 import { createKnowledgeLegacyUpgradeTests } from '@internal/storage-test-utils';
-import { createPool } from 'mysql2/promise';
-import { afterAll, vi } from 'vitest';
+import { vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
+import { useDisposableDatabase } from './test-database';
 import { KnowledgeMySQL } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-/**
- * These cases drop every Knowledge table, so they get their own disposable database (created with the
- * test container's root account) instead of racing the other Knowledge test files on the shared one.
- */
-const ROOT_CONFIG = {
-  host: process.env.MYSQL_HOST || 'localhost',
-  port: Number(process.env.MYSQL_PORT) || 3306,
-  user: process.env.MYSQL_ROOT_USER || 'root',
-  password: process.env.MYSQL_ROOT_PASSWORD || 'root',
-  allowPublicKeyRetrieval: true,
-};
-const database = `knowledge_legacy_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-const admin = createPool({ ...ROOT_CONFIG, connectionLimit: 1 });
-await admin.query(`CREATE DATABASE \`${database}\``);
-const pool = createPool({ ...ROOT_CONFIG, database, connectionLimit: 10 });
+const { database, pool } = await useDisposableDatabase('knowledge_legacy');
 const operations = new StoreOperationsMySQL({ pool, database });
 const createStore = () => new KnowledgeMySQL({ pool, operations });
-afterAll(async () => {
-  await pool.end();
-  await admin.query(`DROP DATABASE IF EXISTS \`${database}\``);
-  await admin.end();
-});
 
 const knowledgeTables = async () => {
   const [rows] = await pool.query(
