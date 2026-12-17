@@ -1551,32 +1551,39 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             };
             const finishReason = finalOutput.stepResult?.reason;
 
-            // After the messages are saved and before FINISH, so run hooks and the defaults' onFinish
-            // finish before the caller's onFinish, as on the regular loop. A failed run is reported by
-            // onError, where it failed; an aborted one by onAbort.
+            // A failed run is reported by onError, where it failed; an aborted one by onAbort. The run hooks'
+            // agent and context are read before FINISH, after which the process that started the run can drop
+            // its registry entry.
+            const finishEntry = getRunRegistryEntry(state.runId, mastra as Mastra | undefined);
+            const finishHookEvent = {
+              mastra: mastra as Mastra | undefined,
+              agentId: state.agentId,
+              runId: state.runId,
+              threadId: initData.state?.threadId,
+              resourceId: initData.state?.resourceId,
+              requestContext: restoreRequestContext(
+                state.requestContextEntries ?? initData.requestContextEntries,
+                requestContext,
+                getLiveRunRequestContext(finishEntry, state.runId, requestContext),
+                state.state?.scopeGrant,
+              ),
+            };
+
+            if (pubsub) {
+              await emitFinishEvent(pubsub, state.runId, finishData);
+            }
+
+            // After FINISH, so a slow hook or defaults callback can't keep the caller waiting past the run's
+            // deadline and fail a run that finished.
             await fireDurableFinishHooks(
+              finishHookEvent,
               {
-                mastra: mastra as Mastra | undefined,
-                agentId: state.agentId,
-                runId: state.runId,
-                threadId: initData.state?.threadId,
-                resourceId: initData.state?.resourceId,
-                requestContext: restoreRequestContext(
-                  state.requestContextEntries ?? initData.requestContextEntries,
-                  requestContext,
-                  getLiveRunRequestContext(
-                    getRunRegistryEntry(state.runId, mastra as Mastra | undefined),
-                    state.runId,
-                    requestContext,
-                  ),
-                  state.state?.scopeGrant,
-                ),
-              },
-              {
+                agent: finishEntry?.agent,
                 agentVersionId: state.agentVersionId ?? initData.agentVersionId,
                 logger,
                 options: state.options ?? initData.options,
                 stepContext: requestContext,
+                entry: finishEntry,
               },
               {
                 finishReason: finishReason ?? 'unknown',
@@ -1595,9 +1602,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                     error: undefined,
                     // The provider request, when this process ran the run's last model call.
                     request: TERMINAL_REQUEST_REASONS.includes(finishReason ?? '')
-                      ? getRunRegistryEntry(state.runId, mastra as Mastra | undefined)?.runScope?.get(
-                          LOCAL_MODEL_REQUEST_KEY,
-                        )
+                      ? finishEntry?.runScope?.get(LOCAL_MODEL_REQUEST_KEY)
                       : undefined,
                     response: {
                       id: state.lastResponse?.id,
@@ -1611,10 +1616,6 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                 }),
               },
             );
-
-            if (pubsub) {
-              await emitFinishEvent(pubsub, state.runId, finishData);
-            }
 
             // Keep title generation inside the workflow lifecycle so durable workers do not
             // abandon it, but wait only after FINISH has released stream/generate callers.
