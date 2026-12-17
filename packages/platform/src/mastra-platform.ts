@@ -420,8 +420,10 @@ export class MastraProject {
    * observability store and reach the project through `MastraPlatformExporter`, so they show up after
    * the exporter's next flush (up to about 5 seconds). Without a `storage` config Mastra uses an
    * in-memory store, which is enough; a `storage` without an observability domain makes those writes
-   * fail. Deleting scores, feedback or traces, scoring traces, replacing feedback and updating its
-   * review status answer 501. Feedback read from the project has no `author`.
+   * fail. With `contextMode: 'resolve'`, adding them answers 404 `TRACE_NOT_FOUND` for traces only the
+   * project has; the default `'provided'` works. Deleting scores, feedback or traces, scoring traces,
+   * replacing feedback and updating its review status answer 501. Feedback read from the project has
+   * no `author`.
    *
    * The server calls it from its observability routes after `server.auth` and permission checks
    * (`observability:read`). Without a signed-in user it only answers the Studio that `mastra dev`
