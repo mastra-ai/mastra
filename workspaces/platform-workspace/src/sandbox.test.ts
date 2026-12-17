@@ -2778,6 +2778,18 @@ describe('PlatformSandbox computer', () => {
       expect(capabilities()).toBe(2);
     });
 
+    it('checks the desktop again after restart()', async () => {
+      const { sandbox, e2bExecRunner } = makeComputerSandbox();
+      const capabilities = () =>
+        e2bExecRunner.mock.calls.filter(([, o]) => o.command.includes('systemctl show -p LoadState')).length;
+      await sandbox._start();
+      await sandbox.computer!.moveMouse(1, 1);
+      expect(capabilities()).toBe(1);
+      await sandbox.restart();
+      await sandbox.computer!.moveMouse(2, 2);
+      expect(capabilities()).toBe(2);
+    });
+
     it('adds no desktop env to ordinary exec: the image provides it', async () => {
       const { sandbox, work } = makeComputerSandbox();
       await sandbox._start();

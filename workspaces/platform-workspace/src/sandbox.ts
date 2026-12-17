@@ -683,8 +683,7 @@ export class PlatformSandbox extends MastraSandbox {
       }
       this.computer = createLazyPlatformComputer(
         {
-          exec: (command, args, opts) =>
-            this.executeCommand(command, args, { timeout: opts.timeout, env: opts.env }),
+          exec: (command, args, opts) => this.executeCommand(command, args, { timeout: opts.timeout, env: opts.env }),
           viewerUrl: async () => {
             const base = await this.networking.getPortUrl(COMPUTER_VIEWER_PORT);
             if (!base) return null;
@@ -1079,6 +1078,8 @@ export class PlatformSandbox extends MastraSandbox {
     // The exec lease was minted for the sandbox before the reboot; the next exec mints a fresh one.
     this._lease = null;
     this._awake = undefined;
+    // The reboot starts a new desktop: check it again before the next computer action.
+    this._platformComputer?.resetReadiness();
     (this.processes as PlatformCommandsProcessManager)._handleSandboxRestart();
   }
 
