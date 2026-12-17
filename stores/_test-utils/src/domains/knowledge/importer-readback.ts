@@ -280,6 +280,18 @@ function registerReadbackTests(createFixture: () => Promise<KnowledgeImporterHos
       expect(read!.child).toMatchObject({ state: 'live', parent: 'parent' });
     });
 
+    it('does not report a stub the sink wrote as edited once a declare brings it back', async () => {
+      const { run } = setup();
+      await run([upsert({ sourceId: 'parent' }), upsert({ sourceId: 'child', parent: 'parent' })]);
+      await run([{ op: 'remove', sourceId: 'parent' }]);
+      await run([{ op: 'declare', item: { sourceId: 'parent', title: 'PARENT' } }]);
+      let read: Record<string, KnowledgeImporterItemView> | undefined;
+      await run([], async ctx => {
+        read = await ctx.items.lookup!(['parent']);
+      });
+      expect(read!.parent).toMatchObject({ state: 'live', edited: false });
+    });
+
     it("never reads another binding's items", async () => {
       const { run } = setup([
         { id: 'b1', target: 'docs:acme#crm' },
@@ -426,6 +438,32 @@ function registerReadbackTests(createFixture: () => Promise<KnowledgeImporterHos
       expect(events[0]).toMatchObject({ action: 'page-updated', author: 'user:pat' });
       expect(events.map(e => e.author)).toContain('importer:b1');
       expect(Number.isNaN(Date.parse(events[0]!.at))).toBe(false);
+    });
+
+    it('follows the target page where a person moved it, and never reads a new page at the old path', async () => {
+      const { run, page, storage, scope } = setup();
+      await run([upsert({ sourceId: 'a' })]);
+      const s = await storage();
+      const archive = await s.createPage({
+        parentId: (await scope()).id,
+        key: 'archive',
+        name: 'Archive',
+        provenance: who,
+      });
+      const crm = (await page('crm'))!;
+      await s.movePage({ id: crm.id, expectedVersion: crm.version, parentId: archive.id, provenance: who });
+      const impostor = await s.createPage({ parentId: (await scope()).id, key: 'crm', name: 'Crm', provenance: who });
+      const secret = await s.createPage({ parentId: impostor.id, key: 'secret', name: 'Secret', provenance: who });
+      const a = (await page('archive/crm/a'))!;
+      let got: unknown, listed: { pages: { id: string }[] } | undefined, leaked: unknown;
+      await run([], async ctx => {
+        got = await ctx.knowledge!.getPage({ id: a.id });
+        listed = await ctx.knowledge!.listPages();
+        leaked = await ctx.knowledge!.getPage({ id: secret.id });
+      });
+      expect(got).toMatchObject({ id: a.id });
+      expect(listed!.pages.map(p => p.id)).toEqual([a.id]);
+      expect(leaked).toBeNull();
     });
 
     it('refuses a list limit over 100', async () => {

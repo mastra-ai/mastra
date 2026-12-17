@@ -483,7 +483,14 @@ export function createLocalKnowledgeImporterHost(
     if (!binding) throw conflict('run_not_active', 'The run has no binding.');
     const target = parseKnowledgeImportTarget(binding.target);
     const [scope] = await storage.getScopesByAddress([target.scope]);
-    return { storage, importers, bindingId: run.bindingId, target, scope: scope ?? null };
+    return {
+      storage,
+      importers,
+      bindingId: run.bindingId,
+      anchorPageId: binding.anchorPageId,
+      target,
+      scope: scope ?? null,
+    };
   };
 
   const runEmbeds = async (storage: KnowledgeStorage, jobs: KnowledgeImportEmbedJob[]) => {
@@ -1151,7 +1158,7 @@ export function createLocalKnowledgeImporterHost(
       };
       const limit = request.op === 'getPage' ? undefined : limitOf(request.limit);
       try {
-        const { storage, scope, target } = await readableTarget(runId, generation);
+        const { storage, scope, target, anchorPageId } = await readableTarget(runId, generation);
         // `importer:<bindingId>` holds viewer on the target scope and nothing else: reads go through
         // the store's own read check with just that scope. Within it, only the target page and the
         // pages under it are the binding's to read; any other page reads as missing.
@@ -1161,9 +1168,14 @@ export function createLocalKnowledgeImporterHost(
           return { op: 'pageActivity', events: [] };
         }
         const read: KnowledgeReadScope = { addresses: [target.scope], prefixes: [], children: [] };
-        const anchor = await storage.getPageByPath({ scopeId: scope.id, path: target.path, read });
         const live = (page: KnowledgePage | null) =>
           page && page.scopeId === scope.id && !page.deletedAt && !page.mergedInto ? page : null;
+        // The sink writes under the pinned anchor wherever a person moved it, so reads follow it too.
+        // A pinned anchor that is gone reads as nothing until a flush makes it again: whatever page now
+        // sits at the configured path isn't the binding's yet.
+        const anchor = anchorPageId
+          ? live(await storage.getPage({ id: anchorPageId, read }))
+          : await storage.getPageByPath({ scopeId: scope.id, path: target.path, read });
         const inTarget = async (page: KnowledgePage | null) => {
           const at = live(page);
           if (!at || !live(anchor)) return null;

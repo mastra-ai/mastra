@@ -1391,7 +1391,13 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
                   (children > 0 ? REMOVED_PARENT_BODY : folder ? REMOVED_FOLDER_BODY : REMOVED_ADOPTED_BODY),
                 provenance,
               });
-              await importers.saveNode({ ...node, stub: true, fingerprint: null });
+              // The stub body is the sink's own write, so it is the new baseline an edit is told against.
+              await importers.saveNode({
+                ...node,
+                stub: true,
+                fingerprint: null,
+                bodyHash: knowledgeImportBodyHash(page.body ?? ''),
+              });
               await links(page);
               embeds.push({ kind: 'index', pageId: page.id });
               result.counts.stubbed++;
