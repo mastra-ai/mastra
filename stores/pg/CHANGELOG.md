@@ -1,5 +1,33 @@
 # @mastra/pg
 
+## 1.41.0-alpha.8
+
+### Minor Changes
+
+- Added `expectedItemVersion` to reject stale dataset item updates on PostgreSQL. ([#33417](https://github.com/mastra-ai/mastra/pull/33417))
+
+### Patch Changes
+
+- Add the optional experimental `getPageActivityBoundary({ read })` storage method. PostgreSQL returns the last visible ascending activity position in one query, or `undefined` for an empty feed. Use the position as `after` with `order: 'asc'` to follow later changes without paging through prior activity. ([#33641](https://github.com/mastra-ai/mastra/pull/33641))
+
+  ```ts
+  if (store.getPageActivityBoundary) {
+    const after = await store.getPageActivityBoundary({ read });
+    const changes = await store.listPageActivity({ read, order: 'asc', after });
+  }
+  ```
+
+  If the method is absent and the store supports ascending activity, page through the ascending feed and keep the last event's `position` instead.
+
+- Knowledge uses halfvec for PgVector indexes with 2,001 to 4,000 dimensions. Half precision requires pgvector 0.7.0 or later. A full backfill checks the embedding size with a short probe before processing pages. ([#33540](https://github.com/mastra-ai/mastra/pull/33540))
+
+- Added experimental atomic Knowledge index records to storage contract 5. Schema 4 stays compatible. MongoDB requires transactions. Hosted clients cannot edit index records. ([#33624](https://github.com/mastra-ai/mastra/pull/33624))
+
+- Observational memory's buffering flag and pending token count are written in one statement when the record is current, instead of a transaction that locks the row first. A record replaced by a reflection still takes the locked path to its successor. ([#33513](https://github.com/mastra-ai/mastra/pull/33513))
+
+- Updated dependencies [[`cd2103f`](https://github.com/mastra-ai/mastra/commit/cd2103ffa901daaff27a278872a17e694f82ceae), [`64845ee`](https://github.com/mastra-ai/mastra/commit/64845eec2c7030f555f538a255acdf33d1249351), [`622792b`](https://github.com/mastra-ai/mastra/commit/622792bb815cd5a1cae17e5138f6713f3e61802d), [`867df8d`](https://github.com/mastra-ai/mastra/commit/867df8d5994db1d10e65acfcc848d5de0ac9f448), [`0fe13cb`](https://github.com/mastra-ai/mastra/commit/0fe13cb47c615878923a0473bfdbb13a93912f43), [`ce056b1`](https://github.com/mastra-ai/mastra/commit/ce056b15dedff15be6e738b739b4f27634e0e02c), [`4d7adbb`](https://github.com/mastra-ai/mastra/commit/4d7adbbddb62efd64ac6101a9006cd6b4b11b735), [`dba543b`](https://github.com/mastra-ai/mastra/commit/dba543b20a9bf8cab4595d7b3a1edbc35d7cdb00), [`1975c0d`](https://github.com/mastra-ai/mastra/commit/1975c0d721512432a111f285ebbac853ba6faab6), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`258b605`](https://github.com/mastra-ai/mastra/commit/258b60500f72e7b2b85ccf075627ae61d04185ff), [`010b8c3`](https://github.com/mastra-ai/mastra/commit/010b8c33b30b1f47821a3d5a9255b0cf2a097110)]:
+  - @mastra/core@1.90.0-alpha.14
+
 ## 1.41.0-alpha.7
 
 ### Patch Changes

@@ -1,5 +1,98 @@
 # @mastra/core
 
+## 1.90.0-alpha.15
+
+### Minor Changes
+
+- Added `Vault` and `HmacGrantSigner` to `@mastra/core/vault/ee`. Vault uses a storage domain directly to verify signed grants and expiring sessions before forwarding requests. ([#33395](https://github.com/mastra-ai/mastra/pull/33395))
+
+  ```ts
+  import { Vault } from '@mastra/core/vault/ee';
+
+  // Set MASTRA_VAULT_KEY separately for signing.
+  const storage = await store.getStore('vault');
+  if (storage) {
+    const vault = new Vault({ storage, encryptionKey: process.env.MASTRA_VAULT_ENCRYPTION_KEY! });
+  }
+  ```
+
+- Storage adapters can now look up Vault session and grant schemas through `@mastra/core/storage`. ([#33643](https://github.com/mastra-ai/mastra/pull/33643))
+
+  ```ts
+  import { TABLE_SCHEMAS, TABLE_VAULT_GRANTS, TABLE_VAULT_SESSIONS } from '@mastra/core/storage';
+
+  const sessions = TABLE_SCHEMAS[TABLE_VAULT_SESSIONS];
+  const grants = TABLE_SCHEMAS[TABLE_VAULT_GRANTS];
+  ```
+
+- Require expiring Vault sessions and integrity fields on stored grants and sessions. Storage adapters must implement `compareAndSetSession` instead of `saveSession` and atomically persist the replacement MAC on revocation. For sandbox bindings, replace `session: { lifetime: "binding" }` with a finite lease such as `session: { ttlMs: 300000 }`. ([#33707](https://github.com/mastra-ai/mastra/pull/33707))
+
+### Patch Changes
+
+- Fixed the thread-lease check after an evented agent run ends on storage whose run-fencing check is asynchronous, such as MongoDB. When the store reports no run fencing, the check now skips the unnecessary ownership read, and a failed check keeps listening for the thread instead of raising an unhandled rejection. ([#33701](https://github.com/mastra-ai/mastra/pull/33701))
+
+## 1.90.0-alpha.14
+
+### Minor Changes
+
+- Added the Vault storage domain and in-memory support for sessions, scoped grant revocation, and atomic binding updates. ([#33384](https://github.com/mastra-ai/mastra/pull/33384))
+
+- Added experimental atomic Knowledge index records to storage contract 5. Schema 4 stays compatible. MongoDB requires transactions. Hosted clients cannot edit index records. ([#33624](https://github.com/mastra-ai/mastra/pull/33624))
+
+- Added `expectedItemVersion` to `dataset.updateItem()`. If the item has changed since you read it, the update fails with `DATASET_ITEM_VERSION_CONFLICT`. ([#33417](https://github.com/mastra-ai/mastra/pull/33417))
+
+  ```diff
+  - await dataset.updateItem({ itemId: item.id, groundTruth: '4' })
+  + await dataset.updateItem({ itemId: item.id, groundTruth: '4', expectedItemVersion: item.datasetVersion })
+  ```
+
+- Added type-only Enterprise Vault contracts to `@mastra/core/vault/ee` for grants, execution bindings, credential sources, and audit records. No runtime implementation is included. ([#33383](https://github.com/mastra-ai/mastra/pull/33383))
+
+  ```ts
+  import type { VaultClient } from '@mastra/core/vault/ee';
+
+  export function fetchProfile(client: VaultClient, url: URL) {
+    return client.fetch(url);
+  }
+  ```
+
+- Knowledge semantic search now checks page, note and sequence item revisions before ranking results. Existing vector indexes require a one-time full knowledge.reembed() using a contract 5 Knowledge store. Stop old writers. Start without a scope or cursor, follow every `nextCursor`, and check `failed` after each batch. If any pages fail, fix the cause and restart from the beginning. Until that finishes, searches warn and use keywords only. Legacy indexes require manual removal. After a model switch completes, Knowledge automatically retires the previous revision-aware index in batches after a five-minute grace period. Stores without per-ID deletion need a full rebuild after 1,000 failed chunk deletions. Search uses keywords only during that rebuild. ([#33540](https://github.com/mastra-ai/mastra/pull/33540))
+
+### Patch Changes
+
+- Fixed answering a suspended tool call from an AgentController session backed by an Inngest durable agent. The resume now continues the original Inngest run instead of failing, including when the answer arrives before the suspended run is saved. See [#29038](https://github.com/mastra-ai/mastra/issues/29038). ([#31959](https://github.com/mastra-ai/mastra/pull/31959))
+
+  `@mastra/inngest` now requires `@mastra/core >=1.87.0-alpha.13 <2.0.0-0`. Half of this fix lives in core, and `@mastra/inngest`'s types import `SuspendedRunVisibilityWaiter` from `@mastra/core/agent`, which this release adds. Upgrade `@mastra/core` together with `@mastra/inngest`.
+
+- Fixed a bug that made durable agents show an answered tool request again after resuming. ([#33678](https://github.com/mastra-ai/mastra/pull/33678))
+
+- Fixed LLM judge calls in experiments not counting toward the experiment. A scorer's judge model calls now carry the experiment id, so metrics filtered by an experiment include what its judges cost. ([#33284](https://github.com/mastra-ai/mastra/pull/33284))
+
+  Traces, logs and metrics filtered by an experiment now also include its scorer runs. Upgrade `mastra`, `@mastra/react` and `@mastra/playground-ui` together with `@mastra/core`: older versions count the judges in the experiment's cost, agent runs and average duration.
+
+- Model inference spans now carry the cost the provider reported for that model call in `costContext`. Before, the cost was only on the model generation span, as one total for all calls, so exporters could not show the cost of each call. ([#33493](https://github.com/mastra-ai/mastra/pull/33493))
+
+- Add the optional experimental `getPageActivityBoundary({ read })` storage method. PostgreSQL returns the last visible ascending activity position in one query, or `undefined` for an empty feed. Use the position as `after` with `order: 'asc'` to follow later changes without paging through prior activity. ([#33641](https://github.com/mastra-ai/mastra/pull/33641))
+
+  ```ts
+  if (store.getPageActivityBoundary) {
+    const after = await store.getPageActivityBoundary({ read });
+    const changes = await store.listPageActivity({ read, order: 'asc', after });
+  }
+  ```
+
+  If the method is absent and the store supports ascending activity, page through the ascending feed and keep the last event's `position` instead.
+
+- `knowledge_list` entries now include `links: { in, out }`: how many other pages the agent can read link to the entry, and how many it links to, through bodies or visible notes. A page counts once however often it links, and pages the agent can't read never count. The field is left out when both counts are 0 or the store can't count links, and a failed count never fails the listing. Pinned listings are unchanged. ([#33633](https://github.com/mastra-ai/mastra/pull/33633))
+
+  For example, a `knowledge_list` entry for a page that two readable pages link to, and that links to one page:
+
+  ```json
+  { "ref": "docs:acme#guides/deploy", "name": "Deploy", "depth": 1, "children": 0, "links": { "in": 2, "out": 1 } }
+  ```
+
+- Fixed regular agent traces sometimes ending a blocked model step with an `unknown` outcome. When an output processor blocked a step, the model step span could close before it recorded the block, so traces lost the `blocked` outcome, the `guardrail` stop reason, and the processor that blocked it. The step now records the block before the agent run ends. ([#33617](https://github.com/mastra-ai/mastra/pull/33617))
+
 ## 1.90.0-alpha.13
 
 ### Minor Changes
