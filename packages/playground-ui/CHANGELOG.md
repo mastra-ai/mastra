@@ -1,5 +1,51 @@
 # @mastra/playground-ui
 
+## 75.0.0-alpha.15
+
+### Patch Changes
+
+- dependencies updates: ([#32942](https://github.com/mastra-ai/mastra/pull/32942))
+  - Updated dependency [`@lezer/common@^1.5.7` ↗︎](https://www.npmjs.com/package/@lezer/common/v/1.5.7) (from `^1.5.4`, in `dependencies`)
+- Updated dependencies [[`68b1895`](https://github.com/mastra-ai/mastra/commit/68b1895dced54146194e29ff1ea7b88f916eebc0), [`a4f1cce`](https://github.com/mastra-ai/mastra/commit/a4f1cce6b28af7e524e5c5c7ea244e27ce26d875), [`9df643a`](https://github.com/mastra-ai/mastra/commit/9df643a476c08ce4e635a24570a0d9da164d8824), [`5527b00`](https://github.com/mastra-ai/mastra/commit/5527b005884b20768d8d3e0f9312100dd1cbe807)]:
+  - @mastra/core@1.90.0-alpha.15
+  - @mastra/client-js@1.66.0-alpha.15
+  - @mastra/react@1.19.0-alpha.15
+
+## 75.0.0-alpha.14
+
+### Minor Changes
+
+- Studio now shows what an experiment's LLM judges cost, as a separate **Judge cost** figure on the experiment page and on the compare page. The target's own cost is now named after the target, such as **Agent cost** or **Workflow cost**, so it no longer reads as a total that includes the judges. ([#33284](https://github.com/mastra-ai/mastra/pull/33284))
+
+  `useExperimentsItemUsage` returns the judges' totals next to the experiment totals:
+
+  ```ts
+  const { data } = useExperimentsItemUsage({ experiments, supportsMetrics });
+  data[experimentId]?.summary; // the target's own tokens and cost
+  data[experimentId]?.judge; // the LLM judges' tokens and cost
+  ```
+
+- Studio now keeps your draft open and links to the latest item if someone else saved changes first. ([#33417](https://github.com/mastra-ai/mastra/pull/33417))
+
+### Patch Changes
+
+- Fixed the agent chat's working indicator jumping around while a reply streams. The dot now shows only while the agent has not drawn anything yet, and no longer comes back lower down between steps once text or a tool call has appeared. ([#33670](https://github.com/mastra-ai/mastra/pull/33670))
+
+- Fixed missing red and green highlights in the dataset item version diff. The line that holds the text cursor, the first line by default, lost its highlight, so a one-line value showed no change at all. ([#33672](https://github.com/mastra-ai/mastra/pull/33672))
+
+- Fixed clipped prompt previews on Factory’s New session page. The greeting, starter cards and weekly activity stay in place as you preview, type or clear a prompt. ([#33110](https://github.com/mastra-ai/mastra/pull/33110))
+
+- Fixed context signals such as knowledge scopes disappearing for a moment and redrawing when the agent's reply starts streaming. The signal's row now stays in place as the reply joins it. ([#33670](https://github.com/mastra-ai/mastra/pull/33670))
+
+- Removed the copy button from the bottom of agent chat messages. User messages, replies and Factory transcript replies no longer show it, and a reply with nothing else in its footer no longer reserves room for one. `MessageCopyButton` is still exported for other surfaces. ([#33670](https://github.com/mastra-ai/mastra/pull/33670))
+
+- Updated dependencies [[`cd2103f`](https://github.com/mastra-ai/mastra/commit/cd2103ffa901daaff27a278872a17e694f82ceae), [`64845ee`](https://github.com/mastra-ai/mastra/commit/64845eec2c7030f555f538a255acdf33d1249351), [`622792b`](https://github.com/mastra-ai/mastra/commit/622792bb815cd5a1cae17e5138f6713f3e61802d), [`867df8d`](https://github.com/mastra-ai/mastra/commit/867df8d5994db1d10e65acfcc848d5de0ac9f448), [`867df8d`](https://github.com/mastra-ai/mastra/commit/867df8d5994db1d10e65acfcc848d5de0ac9f448), [`a34c74a`](https://github.com/mastra-ai/mastra/commit/a34c74af9dcde847d9c2f41d7358e4451ef674d6), [`0fe13cb`](https://github.com/mastra-ai/mastra/commit/0fe13cb47c615878923a0473bfdbb13a93912f43), [`ce056b1`](https://github.com/mastra-ai/mastra/commit/ce056b15dedff15be6e738b739b4f27634e0e02c), [`4d7adbb`](https://github.com/mastra-ai/mastra/commit/4d7adbbddb62efd64ac6101a9006cd6b4b11b735), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`dba543b`](https://github.com/mastra-ai/mastra/commit/dba543b20a9bf8cab4595d7b3a1edbc35d7cdb00), [`93fe791`](https://github.com/mastra-ai/mastra/commit/93fe79182302c8dfaca7606ac279d37960491149), [`1975c0d`](https://github.com/mastra-ai/mastra/commit/1975c0d721512432a111f285ebbac853ba6faab6), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`258b605`](https://github.com/mastra-ai/mastra/commit/258b60500f72e7b2b85ccf075627ae61d04185ff), [`010b8c3`](https://github.com/mastra-ai/mastra/commit/010b8c33b30b1f47821a3d5a9255b0cf2a097110)]:
+  - @mastra/core@1.90.0-alpha.14
+  - @mastra/react@1.19.0-alpha.14
+  - @mastra/ai-sdk@1.12.4-alpha.1
+  - @mastra/client-js@1.66.0-alpha.14
+  - @mastra/memory@1.45.0-alpha.8
+
 ## 75.0.0-alpha.13
 
 ### Minor Changes

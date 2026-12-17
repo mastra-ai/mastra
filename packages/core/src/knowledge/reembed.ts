@@ -76,7 +76,7 @@ function decode(cursor: string, scope: string | undefined): Position {
 }
 
 /** A 429 from the embedder, whether thrown directly or as the last try of a retry error. */
-function isRateLimit(error: unknown): boolean {
+export function isRateLimit(error: unknown): boolean {
   const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
   return e?.statusCode === 429 || e?.lastError?.statusCode === 429;
 }

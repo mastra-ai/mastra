@@ -8,7 +8,6 @@ import type { ThreadProps } from './thread';
 import type { AgentSettingsType } from './types';
 import type { ToolSource } from '@/domains/chat/activity/model/activity-words';
 import type { ToolApprovalOptions } from '@/domains/chat/context/tool-call-context';
-import type { ActivityAppearance } from '@/ds/components/ai/activity';
 
 export interface AgentChatDraft {
   text: string;
@@ -116,11 +115,6 @@ export interface AgentChatFeatures {
   contextSignals?: 'own-row' | 'with-tools';
   /** How a reply's runs of tool calls fold. Leave it out for the default: runs of 3 or more fold into "3 steps". */
   toolActivity?: ToolActivityOptions;
-  /**
-   * How the transcript's tool calls, signals and other activity lines read: `row` (the default) on a hover surface,
-   * `inline` as text whose line lifts on hover.
-   */
-  activityAppearance?: ActivityAppearance;
 }
 
 export interface ToolActivityOptions {

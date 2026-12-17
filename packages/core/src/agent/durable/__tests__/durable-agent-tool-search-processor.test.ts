@@ -336,3 +336,101 @@ describe('DurableAgent ToolSearchProcessor keeps resolved catalog across steps (
     expect(text).toBe('done');
   });
 });
+
+/**
+ * Issue #32956: with `injectCatalog`, a model may call a listed tool before it is
+ * loaded. The not-found error must point at the meta-tool that can recover the
+ * call, on both the durable and regular Agent paths, and must never name a
+ * meta-tool the model is not offered.
+ */
+describe('ToolSearchProcessor recovery guidance for a direct catalog call (#32956)', () => {
+  let pubsub: EventEmitterPubSub;
+
+  beforeEach(() => {
+    pubsub = new EventEmitterPubSub();
+  });
+
+  afterEach(async () => {
+    await pubsub.close();
+  });
+
+  const directCall: ScriptedCall[] = [{ toolName: 'getWeather', args: { city: 'NYC' } }];
+
+  function makeCatalogAgent(id: string, autoLoad: boolean) {
+    return new Agent({
+      id,
+      name: id,
+      instructions: 'Answer the question.',
+      model: createScriptedToolCallModel(directCall) as LanguageModelV2,
+      tools: {},
+      inputProcessors: [
+        new ToolSearchProcessor({ tools: makeSearchableTools(), search: { autoLoad }, injectCatalog: true }),
+      ],
+    });
+  }
+
+  async function errorMessage(path: 'durable' | 'regular', id: string, autoLoad: boolean, activeTools?: string[]) {
+    const agent = makeCatalogAgent(id, autoLoad);
+    let chunks: any[];
+    if (path === 'durable') {
+      const durableAgent = createDurableAgent({ agent, pubsub });
+      new Mastra({ agents: { [id]: durableAgent as any }, logger: false, storage: new InMemoryStore(), pubsub });
+      chunks = await drain(
+        (await durableAgent.stream('What is the weather in NYC?', { maxSteps: 2, activeTools })).fullStream,
+      );
+    } else {
+      chunks = await drain(
+        (await agent.stream('What is the weather in NYC?', { maxSteps: 2, activeTools })).fullStream,
+      );
+    }
+    const errors = toolErrors(chunks);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].payload.toolName).toBe('getWeather');
+    return String(errors[0].payload.error?.message ?? errors[0].payload.error);
+  }
+
+  describe.each(['durable', 'regular'] as const)('%s agent', path => {
+    it('tells the model to search first in autoLoad mode', async () => {
+      const message = await errorMessage(path, `${path}-autoload`, true);
+
+      expect(message).toContain('Tool "getWeather" not found. Available tools: search_tools.');
+      expect(message).toContain('Call tools by their exact name only');
+      expect(message).toContain('call search_tools with a keyword first');
+      expect(message).not.toContain('load_tool');
+    });
+
+    it('tells the model to load the tool first in manual mode', async () => {
+      const message = await errorMessage(path, `${path}-manual`, false);
+
+      expect(message).toContain('Available tools: search_tools, load_tool.');
+      expect(message).toContain('call load_tool with its name first');
+      expect(message).toContain('Call search_tools with a keyword to discover tools you can load.');
+    });
+
+    it('does not mention load_tool when activeTools removes it', async () => {
+      const message = await errorMessage(path, `${path}-no-load`, false, ['search_tools']);
+
+      expect(message).toContain('Available tools: search_tools.');
+      expect(message).toContain('call search_tools with a keyword first');
+      expect(message).not.toContain('load_tool');
+    });
+
+    it('does not mention search_tools when activeTools removes it', async () => {
+      const message = await errorMessage(path, `${path}-no-search`, false, ['load_tool']);
+
+      expect(message).toContain('Available tools: load_tool.');
+      expect(message).toContain('call load_tool with its name first');
+      expect(message).not.toContain('search_tools');
+    });
+
+    // activeTools can allow load_tool while auto-load mode never offers it; the
+    // message must only name tools the step actually offers.
+    it('does not recommend an allowed but unoffered load_tool in autoLoad mode', async () => {
+      const message = await errorMessage(path, `${path}-autoload-allow-load`, true, ['search_tools', 'load_tool']);
+
+      expect(message).toContain('Available tools: search_tools.');
+      expect(message).toContain('call search_tools with a keyword first');
+      expect(message).not.toContain('load_tool');
+    });
+  });
+});

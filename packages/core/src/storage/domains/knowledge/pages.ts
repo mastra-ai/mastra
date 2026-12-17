@@ -1210,6 +1210,12 @@ export interface KnowledgePageStore {
   listPageActivity(
     input: KnowledgePageActivityInput,
   ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }>;
+  /**
+   * @experimental Last visible position of `listPageActivity({ read, order: 'asc' })`, or
+   * `undefined` for an empty feed. Pass the opaque position as `after` on the same feed.
+   * When absent, walk the ascending feed to its last event instead.
+   */
+  getPageActivityBoundary?(input: { read: KnowledgeReadScope }): Promise<string | undefined>;
 
   // Pins
   /**

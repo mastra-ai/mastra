@@ -90,7 +90,7 @@ export async function resolveTarget(
   }
 
   if (isLearningPath(path)) {
-    return resolvePlatformServiceTarget(LEARNING_URL, customHeaders, timeoutMs, { includeOrganization: true });
+    return resolvePlatformServiceTarget(LEARNING_URL, customHeaders, timeoutMs);
   }
 
   if (await canReachLocal(timeoutMs, fetchFn, apiPrefix)) {
@@ -146,7 +146,6 @@ async function resolvePlatformServiceTarget(
   customHeaders: Record<string, string>,
   timeoutMs: number,
   options: {
-    includeOrganization?: boolean;
     /** Pick the observability host for the project's region, using this fetch for the lookup. */
     resolveObservabilityRegion?: typeof fetch;
     /** Already-loaded project config, to avoid reading it twice. */
@@ -167,6 +166,8 @@ async function resolvePlatformServiceTarget(
     options.projectConfig !== undefined ? options.projectConfig : await loadProjectConfig(process.cwd());
   const configProjectId = explicitProjectId || envProjectId ? undefined : projectConfig?.projectId;
   const projectId = explicitProjectId || envProjectId || configProjectId;
+  // The linked project's organization only applies when the request targets that project.
+  const linkedOrganizationId = projectId === projectConfig?.projectId ? projectConfig?.organizationId : undefined;
   const headers = { ...customHeaders };
 
   if (!explicitAuthorization && envToken) {
@@ -179,9 +180,10 @@ async function resolvePlatformServiceTarget(
     headers[PROJECT_ID_HEADER] = projectId;
   }
 
-  // The learning endpoint binds tenant scope from the organization header.
-  if (options.includeOrganization && !explicitOrganizationId) {
-    const organizationId = envOrganizationId || projectConfig?.organizationId;
+  // Hosted services bind tenant scope from the organization header. Without it, a user token resolves to the
+  // user's default organization, which can differ from the project's and fail the project check.
+  if (!explicitOrganizationId) {
+    const organizationId = envOrganizationId || linkedOrganizationId;
     if (organizationId) {
       headers[ORGANIZATION_ID_HEADER] = organizationId;
     }
@@ -202,11 +204,7 @@ async function resolvePlatformServiceTarget(
     } else if (authorization && projectId) {
       // User tokens need the org header to read the project; API keys are bound to their org and ignore it.
       const organizationId =
-        explicitOrganizationId ||
-        envOrganizationId ||
-        projectConfig?.organizationId ||
-        (await getCurrentOrgId()) ||
-        undefined;
+        explicitOrganizationId || envOrganizationId || linkedOrganizationId || (await getCurrentOrgId()) || undefined;
       baseUrl = await lookupObservabilityUrl(options.resolveObservabilityRegion, {
         authorization,
         projectId,
@@ -383,7 +381,8 @@ function isFactoryPath(path?: string): boolean {
     FACTORY_ORGANIZATION_PATHS.includes(path) ||
     path === '/web/config/om' ||
     path.startsWith('/web/config/om/') ||
-    path.startsWith('/web/user-sessions/')
+    path.startsWith('/web/user-sessions/') ||
+    path.startsWith('/web/intake/')
   );
 }
 

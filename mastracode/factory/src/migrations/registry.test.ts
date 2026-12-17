@@ -56,6 +56,7 @@ describe('shipped registry', () => {
       { id: '0007_work_build_hand_off', kind: 'data', scope: 'project', prerequisites: ['0006_work_review_tools'] },
       { id: '0008_intake_routes', kind: 'data', scope: 'project', prerequisites: ['0007_work_build_hand_off'] },
       { id: '0009_work_phase_icons', kind: 'data', scope: 'project', prerequisites: ['0008_intake_routes'] },
+      { id: '0010_work_review_exit', kind: 'data', scope: 'project', prerequisites: ['0009_work_phase_icons'] },
     ]);
   });
 });
