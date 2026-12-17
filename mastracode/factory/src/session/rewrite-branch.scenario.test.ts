@@ -322,7 +322,7 @@ async function scenario() {
       } as Parameters<typeof compileBoardDefinition>[0]),
     );
     ctx.set(FACTORY_INTERACTIVE_KEY, false);
-    await seed.workItems.prepareRunStart({
+    const { binding } = await seed.workItems.prepareRunStart({
       orgId,
       userId,
       factoryProjectId,
@@ -342,6 +342,8 @@ async function scenario() {
       kickoffKey: 'start',
       kickoffMessage: null,
     });
+    return () =>
+      seed.workItems.revokeRunBinding({ orgId, factoryProjectId, bindingId: binding.id, revokedAt: new Date() });
   };
   const throughHttp = async (
     resume: (resumeData: unknown) => Promise<unknown>,
@@ -871,6 +873,69 @@ describe('GitLab branch repair through a Factory session', () => {
     expect(s.remote()).toBe(input.commit);
     expect(s.head()).toBe(input.commit);
     expect(s.requests.filter(path => path.endsWith('git-receive-pack'))).toHaveLength(1);
+  });
+
+  it('withholds a lease when the session branch moves away from the remote during fetch', async () => {
+    const execute = s.sandbox.executeCommand;
+    s.sandbox.executeCommand = async (command, args, options) => {
+      const result = await execute(command, args, options);
+      if (args?.includes('fetch')) s.git(s.checkout, 'reset', '--keep', 'origin/main');
+      return result;
+    };
+    const fetched = await s.fetchBranch();
+    expect(fetched).toMatchObject({ includesRemote: false, rewritePrepared: false });
+    s.git(s.checkout, 'commit', '--allow-empty', '-m', 'other work');
+    await expect(
+      s.call('source_control_rewrite_branch', { expectedHead: s.previous, commit: s.head() }),
+    ).rejects.toThrow(/pre-rebase/);
+    expect(s.remote()).toBe(s.previous);
+  });
+
+  it('stops a worker revoked during the last checkout check before sending credentials', async () => {
+    const input = await s.rebase();
+    const revoke = await s.bind(true);
+    const execute = s.sandbox.executeCommand;
+    s.sandbox.executeCommand = async (command, args, options) => {
+      const result = await execute(command, args, options);
+      if (args?.includes('status')) expect(await revoke()).toMatchObject({ status: 'revoked' });
+      return result;
+    };
+    await expect(s.call('source_control_rewrite_branch', input)).rejects.toThrow(/changed|revoked/);
+    expect(s.requests.some(path => path.endsWith('git-receive-pack'))).toBe(false);
+    expect(s.remote()).toBe(s.previous);
+    expect(s.head()).toBe(input.commit);
+  });
+
+  it('does not claim a rewrite another writer already published', async () => {
+    const input = await s.rebase();
+    await s.call('source_control_rewrite_branch', input);
+    s.git(
+      s.checkout,
+      'push',
+      '--force-with-lease=refs/heads/' + branch + ':' + s.previous,
+      s.origin,
+      'HEAD:refs/heads/' + branch,
+    );
+    Object.assign(s.mr, { sha: s.previous });
+    await expect(s.approve(input)).resolves.toMatchObject({ pushed: false, upToDate: true });
+    expect(s.observed).not.toContainEqual(expect.objectContaining({ action: 'factory.agent.push' }));
+    expect((await s.currentRow())?.branchRewrite).toBeUndefined();
+    expect(s.remote()).toBe(input.commit);
+  });
+
+  it('reports an accepted push even when preparation cleanup fails', async () => {
+    const input = await s.rebase();
+    await s.call('source_control_rewrite_branch', input);
+    const repos = s.repositories();
+    const change = repos.changeBranchRewrite;
+    repos.changeBranchRewrite = async update => {
+      if (update.next === null) throw new Error('cleanup failed');
+      return change(update);
+    };
+    await expect(s.approve(input)).resolves.toMatchObject({ pushed: true, cleanupWarning: expect.any(String) });
+    expect(s.remote()).toBe(input.commit);
+    expect(s.observed).toContainEqual(expect.objectContaining({ action: 'factory.agent.push' }));
+    await expect(s.approve(input)).rejects.toThrow(/proposal/);
   });
 
   it('publishes only the approved ref without inherited GitLab push options', async () => {
