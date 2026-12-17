@@ -243,6 +243,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     const result = await agent.generate('What is the status of alpha?', { stopWhen: stepCountIs(5) });
 
     expect(result.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
     expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
     expect(log[2]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
   });
@@ -284,6 +285,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     });
 
     expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(seen).toHaveLength(3));
     // Evented engines give each step its own copy of the request context, so there the run keeps
     // reading the context it started with.
     expect(nextStepSaw).toBe(engine === 'evented' || engine === 'native-evented' ? 'before' : 'after');
@@ -539,6 +541,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     });
 
     expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
     const [toolStep, answerStep, finish] = log.map(entry => entry.event);
     expect(toolStep.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
     expect(answerStep.usage).toEqual({ outputTokens: 6 });
@@ -607,6 +610,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     });
 
     expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
     expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
     expect(log[0]!.event).toMatchObject({ toolCallId: 'call_lookup', toolName: 'lookup', kind: 'approval' });
     // The step that asked for approval finishes once its tool ran, so the totals span the suspension.
@@ -656,6 +660,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     });
 
     expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
     expect(sequence(log)).toEqual([
       'agent:onStepFinish',
       'agent:onSuspend',
@@ -710,6 +715,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     });
 
     expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
     expect(log.filter(entry => entry.hook !== 'onSuspend').map(entry => entry.event.totalUsage)).toEqual([
       { outputTokens: 1 },
       { outputTokens: 6 },
