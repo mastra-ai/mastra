@@ -1184,6 +1184,10 @@ type ModelStepOutput = ModelStepResult | InterruptedSpanOutput
 interface ModelStepResult {
   text?: string
   toolCalls?: unknown[]
+  /** On `MODEL_INFERENCE` spans: the reasoning text of the model call */
+  reasoningText?: string
+  /** On `MODEL_INFERENCE` spans: results of provider-executed tools the model returned */
+  toolResults?: unknown[]
   steps?: unknown[]
   object?: unknown
 }

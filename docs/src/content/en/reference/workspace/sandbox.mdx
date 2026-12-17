@@ -423,6 +423,13 @@ Coordinates are pixels from the top-left corner of the display. Providers normal
       'Get a URL for a live view of the desktop, such as noVNC, or null when unavailable. Optional, not all providers expose a viewer.',
     isOptional: true,
   },
+  {
+    name: 'accessibility',
+    type: 'ComputerAccessibility',
+    description:
+      "Read the desktop's accessibility tree and operate controls by ref instead of by pixels: `getTree(options?)`, `act(ref, action)` and `setText(ref, text)`. When present, the workspace also registers `mastra_workspace_computer_accessibility_tree`, `mastra_workspace_computer_accessibility_act` and `mastra_workspace_computer_accessibility_set_text`. A stale or unknown ref throws `AccessibilityRefError`. Optional; check it with `supportsComputerAccessibility()`.",
+    isOptional: true,
+  },
 ]}
 />
 

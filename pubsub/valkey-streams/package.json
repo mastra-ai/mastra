@@ -1,6 +1,6 @@
 {
   "name": "@mastra/valkey-streams",
-  "version": "0.6.7-alpha.2",
+  "version": "0.6.7",
   "description": "Mastra Valkey Streams PubSub integration",
   "license": "Apache-2.0",
   "type": "module",
@@ -36,7 +36,7 @@
     "@valkey/valkey-glide": "2.5.2"
   },
   "devDependencies": {
-    "@ai-sdk/openai-v5": "npm:@ai-sdk/openai@2.0.139",
+    "@ai-sdk/openai-v5": "npm:@ai-sdk/openai@2.0.146",
     "@copilotkit/aimock": "^1.46.0",
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/lint": "workspace:*",

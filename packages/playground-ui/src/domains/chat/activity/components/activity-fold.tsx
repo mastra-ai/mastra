@@ -27,7 +27,7 @@ import {
   ActivityTrigger,
   useRelativePaths,
 } from '@/ds/components/ai/activity';
-import type { ActivityAppearance, ActivityStatus } from '@/ds/components/ai/activity';
+import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { Unwatched } from '@/ds/components/Arrival';
 import { Shimmer } from '@/ds/components/Shimmer';
 import { Txt } from '@/ds/components/Txt';
@@ -66,8 +66,6 @@ export interface ActivityFoldProps {
   disclosure?: 'always' | 'hover';
   /** Names the integration a call comes from, so the line reads "Using Slack" rather than the tool's name. */
   source?: ToolSource;
-  /** `inline` (the default) reads as text beside the reply; `row` sits on a hover surface like other activity rows. */
-  appearance?: ActivityAppearance;
   children: ReactNode;
 }
 
@@ -158,7 +156,6 @@ export function ActivityFold({
   betweenCalls = calm ? 'latest-call' : 'thinking',
   disclosure = calm ? 'hover' : 'always',
   source,
-  appearance = 'inline',
   children,
 }: ActivityFoldProps) {
   const [animates] = useState(live);
@@ -177,7 +174,6 @@ export function ActivityFold({
   return (
     <Activity
       data-slot={slot}
-      appearance={appearance}
       prominent={prominent}
       status={foldStatus(live, failed)}
       open={foldable && open}

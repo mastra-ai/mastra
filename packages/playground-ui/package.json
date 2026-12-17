@@ -1,7 +1,7 @@
 {
   "name": "@mastra/playground-ui",
   "type": "module",
-  "version": "75.0.0-alpha.14",
+  "version": "75.0.0",
   "description": "Mastra Playground components",
   "sideEffects": [
     "**/*.css"
@@ -227,7 +227,7 @@
     "react-hook-form": "^7.91.0",
     "react-markdown": "^9.1.0",
     "react-resizable-panels": "^4.15.0",
-    "recharts": "^3.10.1",
+    "recharts": "^3.11.3",
     "remark-gfm": "^4.0.1",
     "remend": "^1.4.0",
     "sonner": "catalog:",

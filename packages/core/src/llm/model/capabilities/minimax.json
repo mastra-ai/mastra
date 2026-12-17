@@ -12,6 +12,11 @@
     "MiniMax-M3.1-Flash"
   ],
   "reasoning": {
+    "MiniMax-M3": [
+      {
+        "type": "toggle"
+      }
+    ],
     "MiniMax-M4": [
       {
         "type": "effort",
@@ -31,11 +36,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "MiniMax-M3": [
-      {
-        "type": "toggle"
       }
     ],
     "MiniMax-M4-Highspeed": [

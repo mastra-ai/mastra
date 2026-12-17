@@ -1,7 +1,7 @@
 {
   "name": "@internal/playground",
   "private": true,
-  "version": "1.44.0-alpha.15",
+  "version": "1.44.0",
   "type": "module",
   "main": "./src/exports.ts",
   "types": "./src/exports.ts",
@@ -85,7 +85,7 @@
     "react-markdown": "^9.1.0",
     "react-resizable-panels": "^4.15.0",
     "react-router": "^8.5.0",
-    "recharts": "^3.10.1",
+    "recharts": "^3.11.3",
     "remark-gfm": "^4.0.1",
     "semver": "^7.8.5",
     "sonner": "catalog:",
