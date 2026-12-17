@@ -11,7 +11,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { ProjectSessions } from '../routes/project-sessions.js';
+import type { SourceControlSession } from '../storage/domains/source-control/base.js';
 import { parkedRunSnapshot } from './__tests__/parked-run.js';
+import { migrateSessionResources } from './resource-migration.js';
 import type { RowSession } from './session-rows.js';
 import { leasedThreadRuns, processSessionRuns, readSessionRuns } from './session-runs.js';
 import type { SessionRunSources, ThreadRun } from './session-runs.js';
@@ -75,10 +77,11 @@ describe('a Factory session on a real controller', () => {
       execute: async () => ({ deployed: true }),
     });
     const storage = new InMemoryStore();
+    const memory = new MockMemory({ storage });
     const controller = new AgentController({
       id: 'code',
       storage,
-      memory: new MockMemory({ storage }),
+      memory,
       modes: [
         {
           id: 'build',
@@ -104,7 +107,7 @@ describe('a Factory session on a real controller', () => {
         workflows: () => storage.getStore('workflows'),
       },
     };
-    return { session, events, ask, hosts };
+    return { controller, session, events, ask, hosts, storage, memory };
   }
 
   it('shows the session working while its run streams, then waiting once the run asks for approval', async () => {
@@ -139,6 +142,46 @@ describe('a Factory session on a real controller', () => {
     await vi.waitFor(() => expect(events.some(event => event.type === 'tool_approval_required')).toBe(true));
     for (const [host, sources] of Object.entries(hosts)) {
       await vi.waitFor(async () => expect(await readSessionRuns(sources, reader), host).toEqual(facts([], ['review'])));
+    }
+  });
+
+  it("doesn't show a session waiting on a run it parked before its resources moved, since no one can answer that run", async () => {
+    // Stored before resources were shared: the session's thread, and the run it parks, sit under its id.
+    const { controller, session, events, ask, hosts, storage, memory } = await sessionAsking({ resourceId: 'chat' });
+    void session.sendMessage({ content: 'ship it' }).catch(() => {});
+    ask();
+    await vi.waitFor(() => expect(events.some(event => event.type === 'tool_approval_required')).toBe(true));
+    const agent = session.machinery.getAgent();
+    await vi.waitFor(async () =>
+      expect(await agent.listSuspendedRuns({ threadId: 'chat', resourceId: 'chat' })).toMatchObject({ total: 1 }),
+    );
+
+    const sideSession = { sessionId: 'chat', userId: 'u1', factoryProjectId: PROJECT, branch: 'user/session-chat' };
+    await migrateSessionResources({
+      sessions: {
+        listSessionsAwaitingResourceMigration: async () => [
+          { ...sideSession, visibility: 'org', originSessionId: 'origin' } as SourceControlSession,
+        ],
+        markResourcesMigrated: async () => {},
+      },
+      workItems: { listRunBoundItems: async () => [], moveRunBindingsToResource: async () => 0 },
+      integrations: { moveSubscriptionsToResource: async () => 0 },
+      memory: (await storage.getStore('memory'))!,
+      threads: memory,
+    });
+
+    // The thread now sits under the project's resource and the run under the session's id. A stored approval
+    // is answered under the thread's resource, so no one can answer this run and the session waits on no one.
+    await expect(memory.getThreadById({ threadId: 'chat' })).resolves.toMatchObject({ resourceId: PROJECT });
+    const reopened = await controller.createSession({ id: 'chat-reopened', resourceId: PROJECT, threadId: 'chat' });
+    await expect(reopened.hasPersistedToolApproval('call-1')).resolves.toBe(false);
+    // Factory moves sessions when it starts, in a process that runs nothing yet.
+    const restarted = {
+      ...hosts,
+      'a host whose runs go through this process': processSessionRuns({ activeRuns: () => [], storage }),
+    };
+    for (const [host, sources] of Object.entries(restarted)) {
+      await expect(readSessionRuns(sources, query([row('chat')])), host).resolves.toEqual(facts([], []));
     }
   });
 });

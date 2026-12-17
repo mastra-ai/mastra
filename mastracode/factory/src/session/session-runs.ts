@@ -135,8 +135,10 @@ const PAGE_SIZE = 100;
  * the session (`sessionOfThread`), and only under a resource the reader's sessions use: the project's
  * shared one, the reader's own, or a session's id. Parked runs are only listed under the project's resource,
  * the reader's and the isolated sessions' ids, so other projects' runs cost the read nothing. A session still
- * under its own id from before resources were shared shows running, but waiting only once the resource
- * migration has moved it. Rejects when parked runs can't be listed.
+ * under its own id from before resources were shared shows running. Once the resource migration has moved it,
+ * it shows waiting on the runs it parks, but not on one it parked before the move: core answers a stored
+ * approval under the thread's current resource, so no one can answer that run. Rejects when parked runs can't
+ * be listed.
  */
 export async function readSessionRuns(sources: SessionRunSources, query: SessionRunsQuery): Promise<SessionRunFacts> {
   const shared = sources.sharedResource(query.factoryProjectId);
