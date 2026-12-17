@@ -779,6 +779,189 @@ describe('per-thread dispatchAgent', () => {
     20_000,
   );
 
+  // Platform's shape: plain agents that each pick their engine in config and own their own channels
+  // in their own Mastra, sharing storage. The hook returns the evented one; nothing wraps the owner.
+  describe('with plain agents that each own their channels', () => {
+    async function setupPlain(decision?: 'approve') {
+      const realCrypto = await vi.importActual<typeof import('node:crypto')>('node:crypto');
+      vi.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(realCrypto.randomUUID);
+      const llm = getLLM();
+      if (decision) {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'approval-1', name: 'sendEmail', arguments: { to: 'alice@example.com' } }] },
+        );
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'Channel answer' });
+      } else {
+        llm.on({ endpoint: 'chat' }, { content: 'Channel answer' });
+      }
+      const execute = vi.fn(async () => ({ sent: true }));
+      const storage = new InMemoryStore();
+      const testId = randomUUID();
+      const resourceId = 'channel-user';
+      const threadFor = (chatThreadId: string) => `thread-${testId}-${chatThreadId.replace(':', '-')}`;
+      const eventedThreadId = threadFor('C2:thread');
+      const makeAdapter = () => {
+        const adapter = createMockAdapter('slack');
+        adapter.userName = 'TestBot';
+        adapter.isDM = () => false;
+        adapter.fetchMessages = async () => ({ messages: [] });
+        adapter.postMessage = vi.fn(async () => ({ id: 'reply', text: '' }));
+        adapter.editMessage = vi.fn(async () => {});
+        return adapter;
+      };
+      const ownerAdapter = makeAdapter();
+      const eventedAdapter = makeAdapter();
+      let evented: Agent | undefined;
+      // Both variants come from one agent definition and share its id, as Platform's do.
+      const build = (
+        engine: 'default' | 'evented',
+        adapter: ReturnType<typeof makeAdapter>,
+        extra: Partial<ChannelConfig>,
+      ) =>
+        new Agent({
+          id: `plain-${testId}`,
+          name: 'TestBot',
+          instructions: 'Answer the message.',
+          model: createOpenAI({ baseURL: `${llm.url.replace(/\/+$/, '')}/v1`, apiKey: 'test' }).chat('gpt-4o'),
+          memory: new MockMemory({ storage }),
+          durable: { executionEngine: engine },
+          tools: decision
+            ? {
+                sendEmail: createTool({
+                  id: 'sendEmail',
+                  description: 'Send an email',
+                  inputSchema: z.object({ to: z.string().email() }),
+                  requireApproval: true,
+                  execute,
+                }),
+              }
+            : undefined,
+          channels: {
+            adapters: { slack: { adapter, streaming: false } },
+            resolveResourceId: () => resourceId,
+            resolveThreadId: ({ thread }) => threadFor(thread.id),
+            ...extra,
+          },
+        });
+      const owner = build('default', ownerAdapter, {
+        dispatchAgent: ({ threadId }) => (threadId === eventedThreadId ? evented : undefined),
+      });
+      evented = build('evented', eventedAdapter, {});
+      const ownerChannels = owner.getChannels()!;
+      const eventedChannels = evented.getChannels()!;
+      const sendMessage = { owner: vi.spyOn(owner, 'sendMessage'), evented: vi.spyOn(evented, 'sendMessage') };
+      const sendToolApproval = {
+        owner: vi.spyOn(owner, 'sendToolApproval'),
+        evented: vi.spyOn(evented, 'sendToolApproval'),
+      };
+      const ownerMastra = new Mastra({ logger: false, storage, agents: { owner } });
+      const eventedMastra = new Mastra({ logger: false, storage, agents: { evented } });
+      await ownerMastra.startWorkers();
+      await eventedMastra.startWorkers();
+      await ownerChannels.initialize(ownerMastra);
+      await eventedChannels.initialize(eventedMastra);
+      const sdk = ownerChannels.sdk as unknown as {
+        processMessage(adapter: unknown, threadId: string, message: Message): Promise<void>;
+        processAction(event: unknown): Promise<void>;
+      };
+      const messageOn = (chatThreadId: string): Message => ({
+        id: `inbound-${chatThreadId}`,
+        threadId: chatThreadId,
+        text: '@TestBot hello',
+        formatted: { type: 'root', children: [] },
+        raw: {},
+        attachments: [],
+        author: { userId: 'U1', userName: 'alice', fullName: 'Alice', isBot: false, isMe: false },
+        metadata: { dateSent: new Date(), edited: false },
+      });
+      const close = async () => {
+        await ownerChannels.close();
+        await eventedChannels.close();
+        await ownerMastra.stopWorkers();
+        await eventedMastra.stopWorkers();
+      };
+      return {
+        llm,
+        execute,
+        owner,
+        evented: evented!,
+        ownerAdapter,
+        ownerChannels,
+        eventedChannels,
+        sdk,
+        messageOn,
+        replies: () => answers(ownerAdapter) + answers(eventedAdapter),
+        sendMessage,
+        sendToolApproval,
+        eventedThreadId,
+        resourceId,
+        close,
+      };
+    }
+
+    const ownerOf = (channels: AgentChannels) => (channels as unknown as { agent: unknown }).agent;
+
+    it('runs a pinned thread on the evented plain agent with its own channel processors', async () => {
+      const ctx = await setupPlain();
+      try {
+        await ctx.sdk.processMessage(ctx.ownerAdapter, 'C2:thread', ctx.messageOn('C2:thread'));
+        await vi.waitFor(() => expect(ctx.replies()).toBe(1), { timeout: 5000 });
+
+        expect(ctx.sendMessage.evented).toHaveBeenCalledTimes(1);
+        expect(ctx.sendMessage.evented.mock.calls[0]?.[1]).toMatchObject({
+          threadId: ctx.eventedThreadId,
+          resourceId: ctx.resourceId,
+        });
+        expect(ctx.sendMessage.owner).not.toHaveBeenCalled();
+        // The evented agent's own channel input processors shaped the prompt.
+        expect(ctx.llm.getRequests()).toHaveLength(1);
+        expect(JSON.stringify(ctx.llm.getRequests()[0])).toContain('You are in a public channel or thread.');
+        // Dispatching never moves channel ownership.
+        expect(ownerOf(ctx.ownerChannels)).toBe(ctx.owner);
+        expect(ctx.evented.getChannels()).toBe(ctx.eventedChannels);
+        expect(ownerOf(ctx.eventedChannels)).toBe(ctx.evented);
+      } finally {
+        await ctx.close();
+      }
+    }, 20_000);
+
+    it('resumes an approval click on the evented plain agent', async () => {
+      const ctx = await setupPlain('approve');
+      try {
+        const delivery = ctx.sdk.processMessage(ctx.ownerAdapter, 'C2:thread', ctx.messageOn('C2:thread'));
+        await vi.waitFor(
+          () => {
+            expect(
+              JSON.stringify([ctx.ownerAdapter.postMessage.mock.calls, ctx.ownerAdapter.editMessage.mock.calls]),
+            ).toContain('tool_approve:approval-1');
+          },
+          { timeout: 5000 },
+        );
+        expect(ctx.execute).not.toHaveBeenCalled();
+        await ctx.sdk.processAction({
+          actionId: 'tool_approve:approval-1',
+          adapter: ctx.ownerAdapter,
+          messageId: 'reply',
+          threadId: 'C2:thread',
+          thread: { id: 'C2:thread', channelId: 'C2', isDM: false },
+          user: ctx.messageOn('C2:thread').author,
+          raw: {},
+        });
+        await vi.waitFor(() => expect(ctx.replies()).toBe(1), { timeout: 5000 });
+        await delivery;
+
+        expect(ctx.sendToolApproval.evented).toHaveBeenCalledTimes(1);
+        expect(ctx.sendToolApproval.owner).not.toHaveBeenCalled();
+        expect(ctx.sendMessage.owner).not.toHaveBeenCalled();
+        expect(ctx.execute).toHaveBeenCalledTimes(1);
+        expect(ctx.llm.getRequests()).toHaveLength(2);
+      } finally {
+        await ctx.close();
+      }
+    }, 20_000);
+  });
+
   it('surfaces hook errors without falling back to the default agent', async () => {
     const error = new Error('engine pin lookup failed');
     const ctx = await setup({

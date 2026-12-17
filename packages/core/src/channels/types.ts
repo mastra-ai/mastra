@@ -870,8 +870,10 @@ export interface ChannelConfig {
    * example a default and an evented durable agent) behind one bot.
    *
    * Return `undefined` to use the channel's default target. Channel ownership
-   * (webhook routes, stored-thread ownership) is unchanged. The returned agent
-   * should share this channel's processors, e.g. wrap the agent that owns it.
+   * (webhook routes, stored-thread ownership) is unchanged, and the returned
+   * agent's own channels are never rebound. The returned agent needs channel
+   * processors equivalent to this channel's: wrap the agent that owns it, or
+   * give it its own channels on the same adapters and storage.
    * Errors propagate as dispatch errors.
    *
    * Return an equivalent agent (same execution engine and configuration) for
