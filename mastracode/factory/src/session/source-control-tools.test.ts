@@ -15,7 +15,11 @@ import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
 import { SourceControlStorageInMemory } from '../storage/domains/source-control/inmemory.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { phaseToolRefusal, recordChangeRequestAuthor } from './self-review-gate.js';
-import { createSourceControlTools, resolveReviewedChangeRequest } from './source-control-tools.js';
+import {
+  createSourceControlTools,
+  OWN_CHANGE_REQUEST_WARNING,
+  resolveReviewedChangeRequest,
+} from './source-control-tools.js';
 
 function requestContext({ orgId = 'org-1', userId = 'user-1' } = {}) {
   const requestContext = new RequestContext();
@@ -1385,6 +1389,101 @@ describe('createSourceControlTools', () => {
       await expect(run).resolves.toMatchObject({ headSha: head });
       expect(setup.getPullRequest).toHaveBeenCalledOnce();
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
+    });
+  });
+
+  describe('a verdict that ends a bound Review', () => {
+    const head = 'cd1e5903851234567890abcdef1234567890abcd';
+    const hooks = {
+      phaseToolRefusal: async () => undefined,
+      recordRepository: async () => undefined,
+      recordChangeRequestAuthor: async () => undefined,
+      reviewedChangeRequestId: async () => '17',
+    };
+
+    async function review(
+      input: Record<string, unknown>,
+      prepare?: (setup: Awaited<ReturnType<typeof fixture>>) => void,
+    ) {
+      const setup = await fixture('github');
+      prepare?.(setup);
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: 'github', storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+        workItem: hooks,
+      });
+      const run = (tools.source_control_review_change_request!.execute as any)(input);
+      return { setup, run };
+    }
+
+    const ownPullRequest = Object.assign(new Error('Unprocessable Entity: "Can not approve your own pull request"'), {
+      status: 422,
+    });
+
+    it('posts nothing on a change request other than the bound one', async () => {
+      const { setup, run } = await review({ changeRequestId: 18, event: 'approve', body: 'Verdict: approve\n' });
+      await expect(run).rejects.toThrow(/bound to change request 17.*Nothing was posted/);
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
+    it('still lets a plain comment land on another change request', async () => {
+      const { setup, run } = await review({ changeRequestId: 18, event: 'comment', body: 'One question inline.' });
+      await expect(run).resolves.toMatchObject({ id: 'review-1', factoryExit: 'refused' });
+      expect(setup.createReview).toHaveBeenCalledOnce();
+    });
+
+    it('posts an approval GitHub refuses from the author as a comment that says why, and still approves', async () => {
+      const { setup, run } = await review(
+        {
+          changeRequestId: 17,
+          event: 'approve',
+          body: `## Verdict: approve\nReviewed head: ${head}\n\nLooks good.`,
+        },
+        setup => setup.createReview.mockRejectedValueOnce(ownPullRequest),
+      );
+      await expect(run).resolves.toMatchObject({
+        id: 'review-1',
+        publishedAs: 'comment',
+        factoryExit: 'outcome',
+        outcome: 'approve',
+        headSha: head,
+      });
+      expect(setup.createReview).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          event: 'comment',
+          commitId: head,
+          body: `## Verdict: approve\nReviewed head: ${head}\n${OWN_CHANGE_REQUEST_WARNING}\n\nLooks good.`,
+        }),
+      );
+    });
+
+    it("sends requested changes GitHub refuses from the author to Factory's builder as a comment", async () => {
+      const { setup, run } = await review(
+        {
+          changeRequestId: 17,
+          event: 'request-changes',
+          body: `## Verdict: request changes\nReviewed head: ${head}\n\nFix it.`,
+        },
+        setup => {
+          setup.getPullRequest.mockResolvedValue({ id: '17', author: 'factory-app[bot]', headSha: head } as any);
+          setup.createReview.mockRejectedValueOnce(ownPullRequest);
+        },
+      );
+      await expect(run).resolves.toMatchObject({ publishedAs: 'comment', outcome: 'request-changes' });
+      expect(setup.createReview).toHaveBeenLastCalledWith(
+        expect.objectContaining({ event: 'comment', body: expect.stringContaining(OWN_CHANGE_REQUEST_WARNING) }),
+      );
+    });
+
+    it('does not re-post a verdict GitHub refuses for any other reason', async () => {
+      const { setup, run } = await review(
+        { changeRequestId: 17, event: 'approve', body: 'Verdict: approve\n' },
+        setup =>
+          setup.createReview.mockRejectedValueOnce(Object.assign(new Error('Validation Failed'), { status: 422 })),
+      );
+      await expect(run).rejects.toThrow('Validation Failed');
+      expect(setup.createReview).toHaveBeenCalledOnce();
     });
   });
 

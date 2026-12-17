@@ -2162,19 +2162,20 @@ export class MastraFactory {
           ]
         : [],
     );
+    const boundReviewChangeRequestId = async (requestContext: RequestContext) => {
+      const resolution = await resolveFactorySessionAddress({ requestContext, storage: workItemsStorage });
+      if (!resolution) return undefined;
+      const binding = resolution.binding ?? (await workItemsStorage.findActiveRunBinding(resolution.address));
+      if (binding?.role !== REVIEW_CONTEXT) return undefined;
+      const item = await workItemsStorage.get({ orgId: binding.orgId, id: binding.workItemId });
+      return item ? boundChangeRequestNumber(await toBoardSource(boards).load(binding), item) : undefined;
+    };
     this.#reviewedChangeRequest = requestContext =>
       resolveReviewedChangeRequest({
         requestContext,
         providers: sourceControlToolProviders,
         workItems: workItemsStorage,
-        boundChangeRequestId: async () => {
-          const resolution = await resolveFactorySessionAddress({ requestContext, storage: workItemsStorage });
-          if (!resolution) return undefined;
-          const binding = resolution.binding ?? (await workItemsStorage.findActiveRunBinding(resolution.address));
-          if (binding?.role !== REVIEW_CONTEXT) return undefined;
-          const item = await workItemsStorage.get({ orgId: binding.orgId, id: binding.workItemId });
-          return item ? boundChangeRequestNumber(await toBoardSource(boards).load(binding), item) : undefined;
-        },
+        boundChangeRequestId: () => boundReviewChangeRequestId(requestContext),
       });
     const connectSetup = platformConnectSetup();
     const connectToolsSource = this.#config.tools === undefined ? 'default' : 'custom';
@@ -2479,6 +2480,7 @@ export class MastraFactory {
                           );
                           return token ? { type: 'oauth', accessToken: token } : undefined;
                         },
+                        reviewedChangeRequestId: () => boundReviewChangeRequestId(requestContext),
                       },
                     }
                   : {}),

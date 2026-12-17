@@ -105,6 +105,28 @@ export function reviewedHeadFromBody(body: string | undefined): string | null | 
   return [...shas][0];
 }
 
+/** GitHub refuses approve and request-changes reviews from the change request's own author with a 422. */
+function isOwnChangeRequestRejection(err: unknown): boolean {
+  const { status, message } = (err ?? {}) as { status?: unknown; message?: unknown };
+  return (
+    status === 422 &&
+    typeof message === 'string' &&
+    /can ?not (?:approve|request changes on) your own pull request/i.test(message)
+  );
+}
+
+export const OWN_CHANGE_REQUEST_WARNING =
+  '> ⚠️ **Factory misconfiguration:** the review token is the PR author, so GitHub cannot record this verdict as a review or count it toward branch protection. Configure a separate reviewer token for Factory reviews.';
+
+/** Puts the misconfiguration warning after the verdict and `Reviewed head:` lines, which must stay first. */
+function withOwnChangeRequestWarning(body: string): string {
+  const lines = body.split('\n');
+  let at = /^\s*(?:##\s*)?verdict:/i.test(lines[0] ?? '') ? 1 : 0;
+  if (/^\s*reviewed head:/i.test(lines[at] ?? '')) at++;
+  lines.splice(at, 0, OWN_CHANGE_REQUEST_WARNING);
+  return lines.join('\n');
+}
+
 function authIdentity(requestContext: RequestContext) {
   const user = getFactoryAuthUserFromContext(requestContext);
   return { orgId: getFactoryAuthOrgId(user), userId: getFactoryAuthUserId(user) };
@@ -324,6 +346,8 @@ export async function createSourceControlTools({
      * a review is never silently published as the wrong identity.
      */
     reviewConnection?(input: { providerId: string; orgId: string }): Promise<IntegrationConnection | undefined>;
+    /** The change request the session's Review run is bound to, in the session's own repository; `undefined` outside one. */
+    reviewedChangeRequestId?(): Promise<string | undefined>;
   };
 }): Promise<IntegrationTools> {
   if (!requestContext || typeof (requestContext as { get?: unknown }).get !== 'function') return {};
@@ -984,6 +1008,14 @@ export async function createSourceControlTools({
         const target = await targetFor(input);
         const reviewedHead = reviewedHeadFromBody(input.body);
         const verdict = reviewVerdict(input.event, input.body);
+        // A Review run's verdict ends the bound card's phase, so it may only land on the change
+        // request that card is bound to.
+        const bound = verdict ? await workItem?.reviewedChangeRequestId?.() : undefined;
+        if (bound !== undefined && (!target.ownRepository || changeRequestId(input.changeRequestId) !== bound)) {
+          throw new Error(
+            `This Review is bound to change request ${bound} in ${target.repository.slug}; a verdict on ${target.ownRepository ? '' : `${target.repository.slug} `}${input.changeRequestId} would end it. Nothing was posted.`,
+          );
+        }
         // Read before posting: the head a verdict names, and who opened the change request, decide
         // whether anything is posted and which outcome it reports. A verdict is pinned to the head
         // read here, so a push before it posts can't attach it to a commit the outcome doesn't name.
@@ -1044,14 +1076,29 @@ export async function createSourceControlTools({
                 ? REVIEW_EXIT_OUTCOMES.requestChanges
                 : REVIEW_EXIT_OUTCOMES.authorChanges
               : undefined;
-        const review =
-          input.event === 'approve'
-            ? await target.provider.versionControl.createReview({
-                ...base,
-                event: 'approve',
-                ...(input.body !== undefined ? { body: input.body } : {}),
-              })
-            : await target.provider.versionControl.createReview({ ...base, event: input.event, body: input.body! });
+        let review: Awaited<ReturnType<VersionControl['createReview']>>;
+        let publishedAs: 'comment' | undefined;
+        try {
+          review =
+            input.event === 'approve'
+              ? await target.provider.versionControl.createReview({
+                  ...base,
+                  event: 'approve',
+                  ...(input.body !== undefined ? { body: input.body } : {}),
+                })
+              : await target.provider.versionControl.createReview({ ...base, event: input.event, body: input.body! });
+        } catch (err) {
+          // The token posting is the change request's author (no separate reviewer token on
+          // Factory's own pull request): the verdict still lands, as a comment review that says
+          // why it can't count toward branch protection, and still ends the phase.
+          if (input.event === 'comment' || !verdict || !isOwnChangeRequestRejection(err)) throw err;
+          review = await target.provider.versionControl.createReview({
+            ...base,
+            event: 'comment',
+            body: withOwnChangeRequestWarning(input.body ?? 'Verdict: approve'),
+          });
+          publishedAs = 'comment';
+        }
         // A phase that ends with this tool reads its result: the verdict's outcome ends the phase,
         // and a comment with no verdict leaves the review going.
         const headSha = base.commitId ?? pullRequest?.headSha;
@@ -1059,7 +1106,16 @@ export async function createSourceControlTools({
           reason: input.reason ?? (verdict === 'approve' ? 'Approved.' : verdict ? 'Changes requested.' : 'Commented.'),
           ...(headSha ? { headSha } : {}),
         };
-        return { ...review, ...(outcome ? exitOutcome({ ...findings, outcome }) : exitRefused(findings)) };
+        return {
+          ...review,
+          ...(publishedAs
+            ? {
+                publishedAs,
+                note: 'GitHub refused this verdict as a review from the change request’s author, so it was posted as a comment that cannot count toward branch protection. Report the misconfiguration in your handoff.',
+              }
+            : {}),
+          ...(outcome ? exitOutcome({ ...findings, outcome }) : exitRefused(findings)),
+        };
       },
     }),
     source_control_request_reviewers: createTool({
