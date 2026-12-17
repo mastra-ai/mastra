@@ -70,8 +70,8 @@ import type { FactoryAuthUser } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
-import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
+import { createWorkflowBoardEngine } from './board-engine/workflow-engine.js';
 import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
 import { projectModelPacksOf } from './boards/board-model-packs.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
@@ -479,8 +479,9 @@ export interface MastraFactoryConfig {
   /**
    * Builds the board engine every stage move goes through: a person's move, the chat move tool,
    * card creation, a run start, an agent's move or verdict and tool-result rules. Defaults to
-   * `createDispatcherBoardEngine`, which commits each move at once and runs its follow-up work on
-   * the decision dispatcher.
+   * `createWorkflowBoardEngine`, which runs each card on a `factory-board` workflow run of its own
+   * and records what the card is doing. `createDispatcherBoardEngine`, which keeps no such record,
+   * still works but is deprecated.
    */
   boardEngine?: FactoryBoardEngineFactory;
   /**
@@ -1804,7 +1805,7 @@ export class MastraFactory {
     const workflowStorageVersion = this.#config.experimentalWorkflowStorageV2 ? 2 : 1;
     let boardEngineEra: string | undefined;
     const boardEngine = transitionService
-      ? (this.#config.boardEngine ?? createDispatcherBoardEngine)({
+      ? (this.#config.boardEngine ?? createWorkflowBoardEngine)({
           transitionService,
           workItems: workItemsStorage,
           boards,

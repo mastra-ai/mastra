@@ -224,9 +224,13 @@ export interface FactoryCardRuns {
 export type FactoryBoardEngineFactory = (context: FactoryBoardEngineContext) => FactoryBoardEngine;
 
 /**
- * Today's engine: a move request commits synchronously through the transition service, and the
- * follow-up work it queues is run by the decision dispatcher. A run's end moves the card by the
- * outcome its session reported, as one more move request.
+ * The engine boards ran on before `createWorkflowBoardEngine` became the default: a move request
+ * commits synchronously through the transition service, and the follow-up work it queues is run
+ * by the decision dispatcher. A run's end moves the card by the outcome its session reported, as
+ * one more move request. It keeps no record of what a card is doing.
+ *
+ * @deprecated Use the default workflow board engine (`createWorkflowBoardEngine`); wrap it to observe
+ * moves. The dispatcher board engine will be removed in a future release.
  */
 export class DispatcherBoardEngine implements FactoryBoardEngine {
   readonly #transitionService: Pick<FactoryTransitionService, 'transition'>;
@@ -253,4 +257,20 @@ export class DispatcherBoardEngine implements FactoryBoardEngine {
   }
 }
 
-export const createDispatcherBoardEngine: FactoryBoardEngineFactory = context => new DispatcherBoardEngine(context);
+let warnedDeprecated = false;
+
+/**
+ * Builds a `DispatcherBoardEngine`. Logs a deprecation warning the first time a process calls it.
+ *
+ * @deprecated Use the default workflow board engine (`createWorkflowBoardEngine`); wrap it to observe
+ * moves. The dispatcher board engine will be removed in a future release.
+ */
+export const createDispatcherBoardEngine: FactoryBoardEngineFactory = context => {
+  if (!warnedDeprecated) {
+    warnedDeprecated = true;
+    console.warn(
+      '[Mastra Factory] The dispatcher board engine is deprecated and will be removed in a future release; drop the boardEngine option to use the workflow board engine.',
+    );
+  }
+  return new DispatcherBoardEngine(context);
+};
