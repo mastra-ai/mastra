@@ -1894,10 +1894,10 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       docusaurus-plugin-openapi-docs:
-        specifier: ^5.3.0
+        specifier: 5.3.0
         version: 5.3.0(@docusaurus/plugin-content-docs@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@docusaurus/utils-validation@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@docusaurus/utils@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@types/json-schema@7.0.15)(encoding@0.1.14)(react@19.3.1)(supports-color@10.2.2)
       docusaurus-theme-openapi-docs:
-        specifier: ^5.3.0
+        specifier: 5.3.0
         version: 5.3.0(patch_hash=f3bf1e43ea7c7b2364f3383dfa9e32e02aa5be6a93f0efa3160eeae956022243)(8e2121497ef02bd522d74ed362c227aa)
       dotenv:
         specifier: ^17.4.2
