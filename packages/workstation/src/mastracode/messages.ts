@@ -260,12 +260,21 @@ function formatDuration(ms: number): string {
   return minutes > 0 ? `${minutes}m${seconds}s` : `${Math.max(1, seconds)}s`;
 }
 
-/** The Working row above the prompt while a run is active; `doing` names what it is doing. */
-export function workingRow(elapsedMs: number, now: number, interrupt: string, doing = 'working'): string {
+/**
+ * The Working row above the prompt while a run is active; `doing` names what it is doing and `action`
+ * what `key` does to it.
+ */
+export function workingRow(
+  elapsedMs: number,
+  now: number,
+  key: string,
+  doing = 'working',
+  action = 'interrupt',
+): string {
   const color = theme.getTheme().accent;
   const parts = [
     theme.fg('dim', formatDuration(elapsedMs)),
-    `${theme.fg('muted', interrupt)}${theme.fg('dim', ' to interrupt')}`,
+    `${theme.fg('muted', key)}${theme.fg('dim', ` to ${action}`)}`,
   ];
   return ` ${pulseDot(color, now)} ${theme.bold(theme.fg('secondary', `${doing} `))} ${parts.join(theme.fg('dim', ' · '))}`;
 }

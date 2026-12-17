@@ -67,7 +67,7 @@ async function openProject(options: Parameters<typeof startTestPlatform>[0] = {}
   server = await startTestPlatform(options);
   const app = track(renderApp({ platform: server.platform, resourceId }));
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', 'Ask about agents');
   await press(app, '\x01', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
   return app;
@@ -304,7 +304,7 @@ describe('Diagnose from Traces', () => {
         { columns: 140, rows: 40 },
       ),
     );
-    await press(app, '', 'Ask in plain language');
+    await press(app, '', 'Ask about agents');
     return app;
   }
 

@@ -40,7 +40,7 @@ async function openSchedules() {
   server = await startTestPlatform();
   const app = renderApp({ platform: server.platform, resourceId }, { columns: 140, rows: 40 });
   apps.push(app);
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', 'Ask about agents');
   await press(app, keys.ctrlA, 'Managed agents');
   await press(app, 'Support', '1 of 2');
   await press(app, '\r', '● Ready');
@@ -54,7 +54,7 @@ describe('agent schedules', () => {
   it('schedules an agent from a dialog; a rejected time zone keeps what was typed', async () => {
     const app = await openSchedules();
     await vi.waitFor(() => expect(frame(app)).toContain('No schedules. Ctrl+N gives this agent recurring work'));
-    expect(frame(app)).toContain('Repeats end after 30 days unless set longer');
+    expect(frame(app)).toContain('Each run starts a new thread of yours, or posts');
 
     await press(app, keys.ctrlN, 'Schedule Support');
     await press(app, 'nightly-triage', 'nightly-triage');
@@ -84,7 +84,7 @@ describe('agent schedules', () => {
       prompt: 'Triage the refunds opened today',
       status: 'active',
     });
-    // Each run starts a new conversation, as on the Platform, which refuses a pinned thread or resource.
+    // Each run starts a new thread, as on the Platform, which refuses a pinned thread or resource.
     expect(created).not.toHaveProperty('threadId');
     expect(created).not.toHaveProperty('resourceId');
     expect(frame(app)).not.toContain('fire now');
@@ -98,7 +98,7 @@ describe('agent schedules', () => {
   it('refuses a six-field cron and an out-of-range lifetime, keeping the form; a lifetime sets the end', async () => {
     const app = await openSchedules();
     await press(app, keys.ctrlN, 'Runs for (days, optional)');
-    expect(frame(app)).toContain('Repeats end after 30 days unless set, up to');
+    expect(frame(app)).toMatch(/stops repeating after 30 days unless Runs\s*│?\s*│?\s*for says otherwise/);
     await press(app, 'quarterly', 'quarterly');
     app.stdin.write(keys.tab);
     await press(app, '0 0 6 * * 1', '0 0 6 * * 1');

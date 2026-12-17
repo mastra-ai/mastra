@@ -89,7 +89,7 @@ async function seedFleet() {
 async function openFleet(options: { columns?: number } = {}) {
   const app = renderApp({ platform: server!.platform, resourceId }, { columns: options.columns ?? 140, rows: 40 });
   apps.push(app);
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', 'Ask about agents');
   await press(app, keys.ctrlK, 'Go to');
   await press(app, 'Fleet', 'Fleet');
   await press(app, '\r', /\d+ agents?\b/);
@@ -229,7 +229,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       { columns: 140, rows: 40 },
     );
     apps.push(app);
-    await press(app, '', 'Ask in plain language');
+    await press(app, '', 'Ask about agents');
     app.stdin.write(`code: write the fix repo ${repo}`);
     await vi.waitFor(() => expect(frame(app)).toContain('code: write the fix'));
     await press(app, '\r', 'Allow?');
@@ -648,7 +648,7 @@ describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () =>
       { columns: 140, rows: 40 },
     );
     apps.push(app);
-    await press(app, '', 'Ask in plain language');
+    await press(app, '', 'Ask about agents');
     await press(app, keys.ctrlK, 'Go to');
     await press(app, 'Fleet', 'Fleet');
     await press(app, '\r', '1 with failed runs in 24h');
@@ -679,7 +679,7 @@ describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () =>
       { columns: 140, rows: 40 },
     );
     apps.push(app);
-    await press(app, '', 'Ask in plain language');
+    await press(app, '', 'Ask about agents');
     await press(app, keys.ctrlK, 'Go to');
     await press(app, 'Fleet', 'Fleet');
     await press(app, '\r', '2 agents · 1 with failed runs in 24h');

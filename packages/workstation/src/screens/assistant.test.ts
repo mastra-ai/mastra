@@ -48,7 +48,7 @@ async function openAssistant(
     { columns: 120, rows: 40 },
   );
   apps.push(app);
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', 'Ask about agents');
   return { app, server };
 }
 
@@ -93,8 +93,11 @@ describe('Assistant', () => {
     // While the read waits on the Platform, the working row names it.
     const release = server.holdAgentLists();
     await ask(app, 'Which agents does this project have?', /running list_agents\s+\d+s · Esc to interrupt/);
+    // The footer names what Esc does now, and goes back to navigation once the answer is in.
+    expect(frame(app)).toContain('Esc interrupt · Ctrl+R refresh');
     release();
     await press(app, '', 'This project has 2 agents: Support and Publisher.');
+    await press(app, '', 'Esc navigation · Ctrl+R refresh');
     // The read ran as a tool, visible as its pill, and inference carried the Gateway key.
     expect(frame(app)).toContain('list_agents');
     expect(server.gatewayCalls.length).toBe(2);
@@ -109,8 +112,9 @@ describe('Assistant', () => {
 
     await ask(app, 'Set the Support agent description to "Pushy update"', 'Allow?');
     expect(frame(app)).toContain('update_agent_config');
-    // The working row says the run waits on you, not that the tool is running.
-    expect(frame(app)).toMatch(/awaiting y\/n\s+\d+s/);
+    // The working row says the run waits on you, not that the tool is running, and Esc declines.
+    expect(frame(app)).toMatch(/awaiting approval\s+\d+s · Esc to decline/);
+    expect(frame(app)).toContain('Esc decline · Ctrl+R refresh');
     expect(frame(app)).not.toContain('running update_agent_config');
     expect(frame(app)).toContain('Change description of agent "Support"');
     // Nothing is written while the card waits.
@@ -233,7 +237,7 @@ describe('Assistant', () => {
       await press(app, '\r', '0 threads');
       await press(app, '\x0b', 'Go to');
       await press(app, 'Workstation', 'Workstation');
-      await press(app, '\r', 'Ask in plain language');
+      await press(app, '\r', 'Ask about agents');
 
       await ask(app, 'delegate to support: Triage the inbox.', 'Allow?');
       await press(app, 'y', 'Delegated; the agent is working on it.');
@@ -360,7 +364,8 @@ describe('Assistant', () => {
       await ask(app, 'code: think forever autonomously', 'Allow?');
       expect(frame(app)).toContain('approving every tool');
       await press(app, 'y', '● Coding', SANDBOX_STEP_MS);
-      expect(frame(app)).toContain('Esc stops the coding run');
+      expect(frame(app)).toMatch(/coding\s+\d+s · Esc to stop/);
+      expect(frame(app)).toContain('Esc stop coding · Ctrl+R refresh');
       expect(frame(app)).toContain('approving its own tools, inside the sandbox');
       const [sandboxId] = server.sandboxes.ids();
       const pidFile = `${server.sandboxes.home(sandboxId!)}/child.pid`;

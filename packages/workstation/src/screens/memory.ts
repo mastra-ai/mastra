@@ -165,7 +165,7 @@ export class Memory extends BrowseScreen {
       id: instance.id,
       name,
       status: clean(instance.status),
-      cells: [name, clean(instance.status), agents ? 'agents' : orDash(instance.environmentId)],
+      cells: [name, clean(instance.status), agents ? 'agents' : 'your code'],
       details: [
         ['Name', name],
         ['ID', clean(instance.id)],

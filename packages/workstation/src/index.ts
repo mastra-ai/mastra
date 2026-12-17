@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { ProcessTerminal, TUI } from '@earendil-works/pi-tui';
 import type { Component, Terminal } from '@earendil-works/pi-tui';
 import type { MastraPlatform } from '@mastra/platform';
@@ -453,7 +454,10 @@ export class Workstation implements Component {
         footer(theme, width, 'Ctrl+R refresh · Ctrl+Q quit'),
       ];
     if (this.#dialog && !this.#tooSmall) {
-      // The dialog lies over the frame; the rows it covers are cleared edge to edge.
+      // The dialog lies over a dimmed frame whose footer names the dialog's keys; the rows it covers are
+      // cleared edge to edge.
+      lines = block(lines, rows).map(line => paint(stripVTControlCharacters(line), { color: theme.border }));
+      lines[rows - 1] = footer(theme, width, this.#dialog.keys);
       const box = this.#dialog.render(theme, width);
       const top = Math.max(1, Math.floor((rows - box.lines.length) / 2));
       const left = Math.max(0, Math.floor((width - box.width) / 2));

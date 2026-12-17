@@ -98,8 +98,7 @@ export class Schedules extends BrowseScreen {
 
   protected note(): string {
     return (
-      this.#notice ||
-      `Each run posts to a pinned thread or a new one. Repeats end after ${DEFAULT_DAYS} days unless set longer.`
+      this.#notice || 'Each run starts a new thread of yours, or posts to the thread the agent pinned the schedule to.'
     );
   }
 
@@ -183,13 +182,13 @@ export class Schedules extends BrowseScreen {
   #create() {
     const close = this.handlers.openDialog({
       title: `Schedule ${clean(this.agent.name)}`,
-      note: `Each run starts a new thread of yours with the prompt. Repeats end after ${DEFAULT_DAYS} days unless set, up to ${MAX_DAYS}.`,
+      note: `Each run starts a new thread of yours with the prompt. It stops repeating after ${DEFAULT_DAYS} days unless Runs for says otherwise.`,
       fields: [
         { id: 'name', label: 'Name', required: true, placeholder: 'nightly-triage' },
         { id: 'cron', label: 'Cadence (cron)', required: true, placeholder: '0 6 * * 1-5' },
         { id: 'prompt', label: 'Prompt', required: true, placeholder: 'Triage the issues opened since the last run' },
         { id: 'timezone', label: 'Time zone (optional)', placeholder: 'UTC, or an IANA zone like Europe/Berlin' },
-        { id: 'days', label: 'Runs for (days, optional)', placeholder: `${DEFAULT_DAYS}, up to ${MAX_DAYS}` },
+        { id: 'days', label: 'Runs for (days, optional)', placeholder: `1–${MAX_DAYS}` },
       ],
       submitLabel: 'Schedule',
       onSubmit: async ({ values }) => {

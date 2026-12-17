@@ -46,7 +46,7 @@ async function openProject(options: { hold?: string } = {}) {
   const resume = options.hold ? server.holdEnvironments(options.hold) : undefined;
   const app = track(renderApp({ platform: server.platform, resourceId }));
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', 'Ask about agents');
   await press(app, '\x01', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
   return { app, resume };
@@ -104,7 +104,7 @@ describe('Project workspace navigation', () => {
     await press(app, keys.escape, '↑↓ move');
     app.stdin.write(keys.down);
     app.stdin.write(keys.down);
-    await press(app, '\r', 'Project resources; choose an environment for environment resources.');
+    await press(app, '\r', 'Project resources only.');
     expect(frame(app)).toContain('Project-wide');
 
     await jump(app, 'staging', 'Environment: staging');
@@ -129,9 +129,9 @@ describe('Project workspace navigation', () => {
     for (let step = 0; step < 11; step++) app.stdin.write(keys.down);
     await press(app, '\r', /3 databases/);
     // The category arrows inside the section move the rail highlight with them.
-    await press(app, keys.right, /file systems/i);
+    await press(app, keys.right, /2 environments/);
     await press(app, keys.escape, '↑↓ move');
-    expect(frame(app)).toContain('▸ File systems');
+    expect(frame(app)).toContain('▸ Environments');
     expect(frame(app)).not.toContain('▸ Databases');
   });
 
@@ -141,7 +141,7 @@ describe('Project workspace navigation', () => {
     await press(app, 'half-written', 'half-written');
 
     await press(app, keys.ctrlK, 'Go to');
-    await press(app, keys.escape, 'Enter send');
+    await press(app, keys.escape, 'Tab threads · Ctrl+N new thread');
     expect(frame(app)).toMatch(/half-written\s/);
 
     await press(app, keys.escape, '↑↓ move');
@@ -149,14 +149,14 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('half-written');
     await press(app, '1', 'half-written');
     // Keys pressed while the rail has focus never reach the composer.
-    await press(app, '\r', 'Enter send');
+    await press(app, '\r', 'Tab threads · Ctrl+N new thread');
     expect(frame(app)).toMatch(/half-written\s/);
 
     await press(app, keys.ctrlA, '1 unsent message in Local project will be discarded. Ctrl+A again');
     expect(frame(app)).toContain('half-written');
     app.stdin.write(keys.escape);
     await gone(app, 'will be discarded');
-    expect(frame(app)).toContain('Enter send');
+    expect(frame(app)).toContain('Tab threads · Ctrl+N new thread');
     expect(frame(app)).toMatch(/half-written\s/);
 
     await press(app, keys.ctrlQ, 'Ctrl+Q again to quit');
@@ -166,7 +166,7 @@ describe('Project workspace navigation', () => {
     await press(app, keys.ctrlP, 'Enter switch project');
     expect(frame(app)).not.toContain('will be discarded');
     await press(app, keys.escape, '↑↓ move');
-    await press(app, '\r', 'Enter send');
+    await press(app, '\r', 'Tab threads · Ctrl+N new thread');
     expect(frame(app)).toContain('Local project');
     expect(frame(app)).toMatch(/half-written\s/);
 
@@ -194,7 +194,7 @@ describe('Project workspace navigation', () => {
     await press(app, keys.down, /▸ (?!\+ New thread)/);
     expect(frame(app)).not.toContain('zz');
     await press(app, keys.tab, '↑↓ move');
-    await press(app, keys.tab, 'Enter send');
+    await press(app, keys.tab, 'Tab threads · Ctrl+N new thread');
     await press(app, 'q1', 'q1');
     app.stdin.write(keys.backspace);
     await gone(app, 'q1');
@@ -204,7 +204,7 @@ describe('Project workspace navigation', () => {
     await press(app, '/help', '/help');
     await press(app, '\r', '/approve toolCallId');
     await press(app, keys.escape, 'Send a message to start the thread');
-    expect(frame(app)).toContain('Enter send');
+    expect(frame(app)).toContain('Tab threads · Ctrl+N new thread');
     await press(app, keys.escape, '↑↓ move');
   });
 
@@ -232,7 +232,7 @@ describe('Project workspace navigation', () => {
     wheelDown(app, 10, 40);
     await vi.waitFor(() => expect(frame(app)).toContain('▸ Publisher'));
     click(app, rowOf(app, '▸ Publisher'), 30);
-    await vi.waitFor(() => expect(frame(app)).toContain('Enter send'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Tab threads · Ctrl+N new thread'));
 
     // A click on a rail entry opens its section, straight from the conversation.
     click(app, rowOf(app, 'Traces', true), 4);
@@ -247,11 +247,18 @@ describe('Project workspace navigation', () => {
     click(app, rowOf(app, 'step: write-batch'), 26);
     await vi.waitFor(() => expect(app.isBold('step: write-batch')).toBe(true));
 
-    // Infrastructure categories open from their rail entries; the compact tab line pages categories.
+    // Infrastructure categories open from their rail entries; a click on a tab label opens that category.
     click(app, rowOf(app, 'Databases', true), 4);
     await vi.waitFor(() => expect(frame(app)).toContain('3 databases'));
-    click(app, rowOf(app, '‹'), 40);
-    await vi.waitFor(() => expect(frame(app)).toContain('‹ File systems 4/8 ›'));
+    const tabs = frame(app).split('\n')[rowOf(app, 'File systems  Sandboxes') - 1]!;
+    click(app, rowOf(app, 'File systems  Sandboxes'), tabs.indexOf('Environments') + 2);
+    await vi.waitFor(() => expect(frame(app)).toContain('2 environments'));
+    // At the 70-column minimum the compact tab line pages categories: its left edge goes back.
+    app.resize(70, 40);
+    await vi.waitFor(() => expect(frame(app)).toContain('‹ Environments 6/6 ›'));
+    click(app, rowOf(app, '‹'), frame(app).split('\n')[rowOf(app, '‹') - 1]!.indexOf('‹') + 1);
+    await vi.waitFor(() => expect(frame(app)).toContain('‹ Databases 5/6 ›'));
+    app.resize(100, 40);
 
     // A click on another project in the rail switches to it.
     click(app, rowOf(app, 'Second project', true), 4);
@@ -286,7 +293,7 @@ describe('Project workspace navigation', () => {
     app.stdin.write('\x1b[A');
     await press(app, '\r', 'keep me');
     expect(frame(app)).toContain('▸ Local project');
-    expect(frame(app)).toContain('Enter send');
+    expect(frame(app)).toContain('Tab threads · Ctrl+N new thread');
     await press(app, '!', 'keep me!');
   });
 
@@ -431,7 +438,7 @@ describe('Organizations and project creation', () => {
     const app = track(
       renderApp({ platform: server.platform, resourceId, onOrganizationChange: id => void changes.push(id) }),
     );
-    await press(app, '', 'Ask in plain language');
+    await press(app, '', 'Ask about agents');
     // The rail names the organization once the list arrives.
     await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
 
@@ -477,7 +484,7 @@ describe('Organizations and project creation', () => {
   it('creates a project from a dialog and opens it; cancel and failure create nothing', async () => {
     server = await startTestPlatform();
     const app = track(renderApp({ platform: server.platform, resourceId }));
-    await press(app, '', 'Ask in plain language');
+    await press(app, '', 'Ask about agents');
 
     click(app, rowOf(app, '+ New project', true), 4);
     await vi.waitFor(() => expect(frame(app)).toContain('[ Create ]'));
@@ -513,9 +520,12 @@ describe('Organizations and project creation', () => {
     ]);
   });
 
-  it('creates a managed agent from a dialog and opens a conversation with it; cancel and failure create nothing', async () => {
+  it('creates a managed agent from a dialog and opens a thread with it; cancel and failure create nothing', async () => {
     const { app } = await openProject();
     await press(app, keys.ctrlN, 'New managed agent');
+    // Under the dialog, the footer names the dialog's keys, not the agent list's.
+    expect(frame(app).split('\n').at(-1)).toContain('Tab next · Shift+Tab back · Enter on a button · Esc cancel');
+    expect(frame(app)).not.toContain('Ctrl+R refresh');
     // Escape cancels: nothing was created.
     app.stdin.write(keys.escape);
     await gone(app, 'New managed agent');

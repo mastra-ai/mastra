@@ -373,7 +373,8 @@ export abstract class BrowseScreen extends Screen {
     // Nouns are regular plurals; exactly one drops the final s.
     const noun = (n: number, more = false) =>
       n === 1 && !more && current.spec.noun.endsWith('s') ? current.spec.noun.slice(0, -1) : current.spec.noun;
-    const count = data?.rows
+    // An empty list says so in its empty state, so no count of zero is shown beside it.
+    const count = data?.rows?.length
       ? data.total != null
         ? ` · ${data.total} ${noun(data.total)}`
         : ` · ${rows.length}${data.next ? '+' : ''} ${noun(rows.length, !!data.next)}`

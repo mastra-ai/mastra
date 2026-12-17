@@ -84,7 +84,7 @@ async function openWorkstation(
     { columns: 120, rows: 40 },
   );
   apps.push(app);
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', 'Ask about agents');
   return { app, fixture, logins };
 }
 
@@ -158,7 +158,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     click('Ctrl+E editor');
     await press(app, '', /NVIM v\d/);
     click('Ctrl+\\ back to thread');
-    await press(app, '', 'Ask in plain language');
+    await press(app, '', 'Ask about agents');
 
     await press(app, '\x01', 'Managed agents');
     await see(app, () => expect(frame(app)).toContain('Support'));
@@ -392,7 +392,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
 
     it('opens each file the run edits, and stops once Follow is switched off', async () => {
       const { app } = await openWithRepo();
-      await press(app, keys.ctrlBackslash, 'Ask in plain language');
+      await press(app, keys.ctrlBackslash, 'Ask about agents');
       await run(app);
 
       await press(app, keys.ctrlE, 'Mastra Code edited workspace/demo/fix.txt.');
@@ -424,7 +424,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
       const { app } = await openWithRepo();
       await type(app, 'i', ...'my unsaved work', keys.escape);
       await press(app, '', 'my unsaved work');
-      await press(app, keys.ctrlBackslash, 'Ask in plain language');
+      await press(app, keys.ctrlBackslash, 'Ask about agents');
       await run(app);
 
       await press(app, keys.ctrlE, 'Mastra Code edited workspace/demo/fix.txt; your unsaved buffer stays open.');

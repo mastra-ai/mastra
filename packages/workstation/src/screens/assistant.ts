@@ -64,7 +64,7 @@ const maxEntryCharacters = 20_000;
 const maxLines = 2_000;
 
 const INTRO =
-  'Ask in plain language: agents, traces, infrastructure, knowledge, memory, connections.\n' +
+  'Ask about agents, traces, infrastructure, knowledge, memory or connections.\n' +
   'Coding tasks run Mastra Code in a sandbox; it asks before each edit and command.';
 
 /** Marks a notice that reports setup finishing, shown in the success color. */
@@ -627,9 +627,17 @@ export class Assistant extends Screen {
       : lines;
   }
 
-  /** What the working row says: waiting on an answer, the tool running now, or who is at work. */
+  /** What Esc does now, as the footer names it: decline an approval, interrupt Operator, stop coding, or leave. */
+  get escape(): string {
+    if (this.#approvals.length) return 'Esc decline';
+    if (this.#running) return 'Esc interrupt';
+    if (this.#coding?.active) return 'Esc stop coding';
+    return 'Esc navigation';
+  }
+
+  /** What the working row says: waiting on an approval, the tool running now, or who is at work. */
   #doing(): string {
-    if (this.#approvals.length) return 'awaiting y/n';
+    if (this.#approvals.length) return 'awaiting approval';
     const last = this.#entries.at(-1)?.tool;
     if (last?.state === 'running') return `running ${last.name}`;
     return this.#running ? 'working' : 'coding';
@@ -653,9 +661,7 @@ export class Assistant extends Screen {
           : coding
             ? ['accent', 'Coding']
             : (['success', 'Ready'] as const);
-    const hint =
-      (offset ? `${offset} lines below · ` : '') +
-      (coding && !this.#running ? 'Esc stops the coding run · PgUp/PgDn' : 'PgUp/PgDn · every change asks first');
+    const hint = (offset ? `${offset} lines below · ` : '') + 'PgUp/PgDn';
     const top = statusLine(
       [
         theme.bold(theme.fg('accent', 'Operator')),
@@ -676,7 +682,15 @@ export class Assistant extends Screen {
       this.#notice
         ? ` ${theme.fg(this.#notice.startsWith(READY) ? 'success' : 'warning', safeText(this.#notice))}`
         : '',
-      workingSince !== undefined ? workingRow(now - workingSince, now, 'Esc', this.#doing()) : '',
+      workingSince !== undefined
+        ? workingRow(
+            now - workingSince,
+            now,
+            'Esc',
+            this.#doing(),
+            this.#approvals.length ? 'decline' : this.#running ? 'interrupt' : 'stop',
+          )
+        : '',
       ...promptPanel(field, this.#field.value, inner, focused && !approving),
       top,
     ].map(line => ` ${fitLine(line, inner)}`);

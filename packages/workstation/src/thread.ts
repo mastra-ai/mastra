@@ -50,7 +50,6 @@ export class Thread extends Screen {
   /** Last viewport size, so paging moves one screen. */
   #viewport = 1;
   #maxScroll = 0;
-  /** Tool output shows in full (Ctrl+E) instead of collapsing to 10 lines. */
   /** When the current run was first seen running here, for the Working row's elapsed time. */
   #runStartedAt?: number;
   readonly #field: TextField;

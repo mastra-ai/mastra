@@ -69,7 +69,7 @@ Operator is told to build its diagnosis only from that evidence and to say so wh
 
 ## Infrastructure
 
-Infrastructure monitors what the project runs on, one category at a time: environments, deploys, databases, file systems, sandboxes, browser sessions, and Memory and Knowledge instances. Each row shows its status, and the detail pane its ID, region, environment, timestamps and any error the Platform reports. Deploys, file systems, sandboxes and browser sessions belong to an environment, so they ask you to choose one with Ctrl+K; the other categories are project-wide. Environments list their variable names, never their values, and a database's connection details are never requested. Error and log text has URL credentials, tokens and credential-like fields redacted.
+Infrastructure monitors what the project runs on, one category at a time, in rail order: deploys, file systems, sandboxes, browser sessions, databases and environments. Memory, Knowledge and Connect are sections of their own. Each row shows its status, and the detail pane its ID, region, environment, timestamps and any error the Platform reports. Deploys, file systems, sandboxes and browser sessions belong to an environment, so they ask you to choose one with Ctrl+K; the other categories are project-wide. Environments list their variable names, never their values, and a database's connection details are never requested. Error and log text has URL credentials, tokens and credential-like fields redacted.
 
 On a deploy, Enter shows its logs; on a browser session, its recordings. On a ready file system, Enter browses its directories a page at a time and previews the first 64 KiB of a file. Binary, empty and longer files say so; the rest of a file is never downloaded.
 
@@ -122,14 +122,14 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 - Type to filter agent lists; arrows and Enter select.
 - Ctrl+K: go to a section, managed agent, environment, project, theme or help. It opens on the jump you last made from the current section, so Ctrl+K then Enter repeats it. `?` on the rail opens keyboard help.
 - Ctrl+P: the project list in the rail. Ctrl+A: agents. Ctrl+N: new thread (in the agent list, a new agent; in schedules, a new schedule). Ctrl+R: refresh. Ctrl+Q: quit.
-- Tab moves focus between the composer, the thread list and the rail. Escape closes details or help first, then moves focus back towards the rail.
+- Tab moves focus between the composer, the thread list and the rail. Escape closes details or help first, then moves focus back towards the rail. Under a dialog, the footer lists the dialog's keys.
 - On the rail: arrows move through projects and sections; Enter opens the highlighted project or section.
 - Page Up/Page Down: scroll the thread.
 - Agent picker: Ctrl+N new agent, Ctrl+E configure, Ctrl+R refresh, `/setup yes`.
 - Agent thread: Ctrl+T schedules. Schedules: Ctrl+N new, Space pause/resume, `x` delete, Enter fire history, `t` your pinned thread, Escape back.
 - Fleet: ↑/↓ select, Tab agents/activity, Enter or click opens, `d` delegate, `f` diagnose, Ctrl+R refresh.
 - Conversation: `/help`, `/info`, `/config`, `/trace`, `/memory`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
-- Workstation: type and Enter to ask; `y` approves and `n` declines a proposed change, Escape stops a running answer, Page Up/Page Down scroll. Ctrl+E opens Neovim in the coding sandbox, Ctrl+D diffs the latest run against `HEAD`, Ctrl+O opens the thread of the latest delegation.
+- Workstation: type and Enter to ask; `y` approves and `n` declines a proposed change, Escape declines a pending change or stops a running answer (the footer names which), Page Up/Page Down scroll. Ctrl+E opens Neovim in the coding sandbox, Ctrl+D diffs the latest run against `HEAD`, Ctrl+O opens the thread of the latest delegation.
 - Editor: every key goes to Neovim except Ctrl+\\ (back to the thread) and Ctrl+Q (quit); click **Follow on** to toggle following coding runs.
 - Traces: arrows and Enter open a trace or span; `/` filters, `n`/`p` page, `l` logs, `c` clears filters, `f` diagnoses a failed trace, `r` refreshes, Escape goes back.
 - Infrastructure: ←/→ category, ↑/↓ select, Enter opens logs, files or recordings, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape closes. In files, ← goes to the parent directory.

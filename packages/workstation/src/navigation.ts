@@ -19,9 +19,7 @@ export type InfrastructureCategory =
   | 'databases'
   | 'filesystems'
   | 'sandboxes'
-  | 'browsers'
-  | 'memory'
-  | 'knowledge';
+  | 'browsers';
 
 /**
  * The sidebar, grouped and named like the Platform app's project sidebar: Agents, then
@@ -77,7 +75,7 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
     case 'infrastructure':
       return environment
         ? `Environment resources from ${environment}; project resources are always shown.`
-        : 'Project resources; choose an environment for environment resources.';
+        : 'Project resources only.';
     case 'knowledge':
       return environment
         ? `Knowledge instances are project-wide; ${environment} does not filter them.`

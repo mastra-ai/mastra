@@ -36,6 +36,8 @@ type Focus = 'rail' | 'content';
 
 const EDITOR_ENTER = 'Ctrl+E editor';
 const EDITOR_LEAVE = 'Ctrl+\\ back to thread';
+/** Every footer ends with these, so they are where the eye expects them from any section. */
+const GLOBAL_KEYS = 'Ctrl+K go to · Ctrl+Q quit';
 type Overlay = 'palette' | 'help' | undefined;
 
 const keyHelp = [
@@ -44,8 +46,10 @@ const keyHelp = [
   ['Esc', 'Back out one level: cancel, close details, then return to navigation'],
   ['↑↓', 'Move through projects and sections in the rail'],
   ['Enter', 'Open the highlighted item'],
+  ['1–9', 'From the rail, open the nth section'],
+  ['?', 'From the rail, this help'],
   ['Mouse', 'Click to select and open; the wheel moves lists and scrolls details'],
-  ['Ctrl+E', 'Editor: Neovim in the coding sandbox; Ctrl+\\ returns to the thread'],
+  ['Ctrl+E', 'In Workstation, Neovim in the coding sandbox (Ctrl+\\ returns); on an agent, its configuration'],
   ['Ctrl+D', 'Diff what the latest coding run changed, in the editor'],
   ['Ctrl+A', 'Open the managed agent list'],
   ['Ctrl+N', 'New thread with the open agent; in the agent list, a new agent'],
@@ -678,22 +682,22 @@ export class ProjectWorkspace extends Screen {
   #hints(): string {
     if (this.#overlay) return 'Esc close';
     if (this.#focus === 'rail' && this.#railPart === 'projects')
-      return '↑↓ project · Enter switch project · Tab content · Ctrl+K go to · Ctrl+Q quit';
-    if (this.#focus === 'rail')
-      return '↑↓ move · Enter open · Tab content · Ctrl+K go to · ? help · Ctrl+P projects · Ctrl+Q quit';
+      return `↑↓ project · Enter switch project · Tab content · ${GLOBAL_KEYS}`;
+    if (this.#focus === 'rail') return `↑↓ move · Enter open · Tab content · ? help · Ctrl+P projects · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.configuring)
-      return 'Ctrl+A agents · Ctrl+K go to · Ctrl+Q quit';
+      return `Ctrl+A agents · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.scheduling)
-      return 'Ctrl+A agents · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+      return `Ctrl+A agents · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agentId)
-      return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+T schedules · Ctrl+A agents · Esc navigation';
-    if (this.#domain === 'agents') return 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+      return `Tab threads · Ctrl+N new thread · Ctrl+T schedules · Ctrl+A agents · Esc navigation · ${GLOBAL_KEYS}`;
+    if (this.#domain === 'agents') return `Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (this.#domain === 'fleet')
-      return '↑↓ move · Tab agents/activity · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · Ctrl+Q quit';
+      return `Tab agents/activity · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
-      return 'Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
+      return `Ctrl+R refresh · ${GLOBAL_KEYS}`;
+    // Neovim takes Ctrl+K; only the toggle and quit stay the Workstation's.
     if (this.#editing) return `${EDITOR_LEAVE} · Ctrl+Q quit`;
-    return `${EDITOR_ENTER} · Ctrl+D run diff · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit`;
+    return `${EDITOR_ENTER} · Ctrl+D diff last run · ${this.#assistant?.escape ?? 'Esc navigation'} · Ctrl+R refresh · ${GLOBAL_KEYS}`;
   }
 
   /** A press on the footer's editor toggle; `col` is 1-based. */

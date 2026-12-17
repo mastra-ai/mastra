@@ -28,7 +28,7 @@ describe('the editor without a PTY binding', () => {
       { columns: 120, rows: 40 },
     );
     apps.push(app);
-    await see(app, 'Ask in plain language');
+    await see(app, 'Ask about agents');
 
     app.stdin.write('\x05');
     await see(app, `The editor needs a native terminal binding for ${process.platform}-${process.arch}`);
@@ -36,6 +36,6 @@ describe('the editor without a PTY binding', () => {
     expect(server.sandboxes.ids()).toEqual([]);
 
     app.stdin.write('\x1c');
-    await see(app, 'Ask in plain language');
+    await see(app, 'Ask about agents');
   });
 });

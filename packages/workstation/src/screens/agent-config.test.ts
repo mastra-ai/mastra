@@ -69,7 +69,7 @@ async function openConfig(name: string) {
   const app = renderApp({ platform: server.platform, resourceId }, { columns: 120, rows: 40 });
   apps.push(app);
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', 'Ask about agents');
   await press(app, '\x01', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain(name));
   app.stdin.write(name.slice(0, 3));
@@ -88,7 +88,7 @@ describe('Agent configuration', () => {
     await see(app, () => expect(frame(app)).toContain('2 attached · 1 unavailable'));
     expect(frame(app)).toContain('2 attached · 1 gone');
     expect(frame(app)).toContain('Esc back to chat');
-    expect(frame(app)).not.toContain('Enter send');
+    expect(frame(app)).not.toContain('Tab threads · Ctrl+N new thread');
 
     await field(app, 'Instructions');
     const instructions = pane(app).join('\n');

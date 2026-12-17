@@ -69,7 +69,7 @@ async function openInfrastructure(size?: { columns: number; rows: number }) {
   const app = renderApp({ platform: server.platform, resourceId }, size ?? { columns: 120, rows: 40 });
   apps.push(app);
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', 'Ask about agents');
   await press(app, '\x01', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain('Support'));
   await press(app, keys.escape, '↑↓ move');
@@ -78,12 +78,13 @@ async function openInfrastructure(size?: { columns: number; rows: number }) {
   return { app, infrastructure: server.infrastructure };
 }
 
-const order = ['Environments', 'Deploys', 'Databases', 'File systems', 'Sandboxes', 'Browsers', 'Memory', 'Knowledge'];
+// The tabs in rail order; the section opens on Environments.
+const order = ['Deploys', 'File systems', 'Sandboxes', 'Browsers', 'Databases', 'Environments'];
 const positions = new WeakMap<TestApp, number>();
 
 /** Moves through the category tabs with ←→ to `label`, then waits for `expected`. */
 async function category(app: TestApp, label: string, expected: string | RegExp) {
-  const from = positions.get(app) ?? 0;
+  const from = positions.get(app) ?? order.indexOf('Environments');
   const to = order.indexOf(label);
   for (let step = from; step !== to; step += to > from ? 1 : -1) app.stdin.write(to > from ? keys.right : keys.left);
   positions.set(app, to);
@@ -98,8 +99,8 @@ describe('Infrastructure', () => {
     const start = app.frames.length;
     expect(frame(app)).toContain('LOG_LEVEL, OPENAI_API_KEY (values');
 
-    await category(app, 'Deploys', 'belong to an environment, so nothing was read');
-    expect(frame(app)).toContain('Deploys belong to an environment, so nothing was read. Ctrl+K picks one.');
+    await category(app, 'Deploys', 'belong to an environment; Ctrl+K picks one');
+    expect(frame(app)).toContain('Deploys belong to an environment; Ctrl+K picks one.');
     expect(infrastructure.requests().some(request => request.includes('/deploys'))).toBe(false);
 
     await jump(app, 'production', 'Environment production · 3 deploys');
@@ -125,12 +126,6 @@ describe('Infrastructure', () => {
     await category(app, 'Browsers', '2 browser sessions');
     await press(app, '\r', 'Recordings');
     await see(app, () => expect(frame(app)).toContain('rec-live · rrweb · recording'));
-
-    await category(app, 'Memory', '3 memory instances');
-    await press(app, keys.down, /ID\s+mem-new/);
-    expect(frame(app)).toMatch(/Scope\s+environment staging/);
-    await category(app, 'Knowledge', '2 knowledge instances');
-    await press(app, keys.down, /Error\s+Index creation failed/);
 
     const everything = since(app, start);
     for (const secret of secrets) expect(everything).not.toContain(secret);
@@ -159,21 +154,22 @@ describe('Infrastructure', () => {
 
   it('isolates a failing category and keeps rows marked stale when a refresh fails', async () => {
     const { app, infrastructure } = await openInfrastructure();
+    await jump(app, 'production', 'Environment: production');
     infrastructure.fail(projectId, 'databases', 503);
-    infrastructure.fail(projectId, 'memory', 403);
+    infrastructure.fail(projectId, 'deploys', 403);
     await category(app, 'Databases', 'Resource service unavailable');
-    await category(app, 'Memory', 'Access denied');
-    await category(app, 'Knowledge', '2 knowledge instances');
-    expect(frame(app)).toContain('kn-docs');
+    await category(app, 'Deploys', 'Access denied');
+    await category(app, 'Sandboxes', '7 sandboxes');
+    expect(frame(app)).toContain('sbx-3');
 
-    await category(app, 'Memory', 'Access denied');
-    infrastructure.fail(projectId, 'memory', undefined);
-    await press(app, 'r', '3 memory instances');
+    await category(app, 'Deploys', 'Access denied');
+    infrastructure.fail(projectId, 'deploys', undefined);
+    await press(app, 'r', '3 deploys');
 
-    infrastructure.fail(projectId, 'memory', 503);
+    infrastructure.fail(projectId, 'deploys', 503);
     await press(app, 'r', 'Stale: refresh failed');
     expect(flat(app)).toContain('(503):Resourceserviceunavailable');
-    expect(frame(app)).toContain('staging-chat');
+    expect(frame(app)).toContain('dep-2');
   });
 
   it('never shows the previous environment after switching while its read is still pending', async () => {
@@ -191,29 +187,29 @@ describe('Infrastructure', () => {
 
   it.each(['older rows', 'a failure'] as const)('ignores a superseded read that answers late with %s', async late => {
     const { app, infrastructure } = await openInfrastructure();
-    await category(app, 'Memory', '3 memory instances');
-    const reads = () => infrastructure.requests().filter(request => request.endsWith('/memory')).length;
+    await category(app, 'Databases', '3 databases');
+    const reads = () => infrastructure.requests().filter(request => request.endsWith('/databases')).length;
 
-    const releaseFirst = infrastructure.hold('memory');
+    const releaseFirst = infrastructure.hold('databases');
     const before = reads();
-    await press(app, 'r', 'memory');
+    await press(app, 'r', 'databases');
     await vi.waitFor(() => expect(reads()).toBe(before + 1));
-    const releaseSecond = infrastructure.hold('memory');
-    await press(app, 'r', 'memory');
+    const releaseSecond = infrastructure.hold('databases');
+    await press(app, 'r', 'databases');
     await vi.waitFor(() => expect(reads()).toBe(before + 2));
 
-    const memory = infrastructure.resources[projectId]!.memory;
-    memory.push({ ...memory[0]!, id: 'mem-late', name: 'late-chat' });
+    const databases = infrastructure.resources[projectId]!.databases;
+    databases.push({ ...databases[0]!, id: 'db-late', name: 'late-db' });
     releaseSecond();
-    await see(app, () => expect(frame(app)).toContain('4 memory instances'));
+    await see(app, () => expect(frame(app)).toContain('4 databases'));
     const answered = app.frames.length;
-    if (late === 'a failure') infrastructure.fail(projectId, 'memory', 503);
-    else memory.pop();
+    if (late === 'a failure') infrastructure.fail(projectId, 'databases', 503);
+    else databases.pop();
     releaseFirst();
     await new Promise(resolve => setTimeout(resolve, 150));
     expect(since(app, answered)).not.toContain('Stale');
-    expect(since(app, answered)).not.toContain('3 memory instances');
-    expect(frame(app)).toContain('late-chat');
+    expect(since(app, answered)).not.toContain('3 databases');
+    expect(frame(app)).toContain('late-db');
   });
 
   it('re-reads a provisioning resource while visible and stops polling after leaving', async () => {
@@ -397,8 +393,13 @@ describe('Infrastructure', () => {
 
   it('stays usable on a small terminal', async () => {
     const { app } = await openInfrastructure({ columns: 80, rows: 24 });
-    expect(frame(app)).toContain('‹ Environments 1/8 ›');
-    await press(app, keys.right, '‹ Deploys 2/8 ›');
+    // Six tabs fit 80 columns whole, in rail order.
+    expect(frame(app)).toContain('Deploys  File systems  Sandboxes  Browsers  Databases  Environments');
+    await press(app, keys.left, '3 databases');
+    await press(app, keys.left, 'Browsers belong to an environment');
+    // At the 70-column minimum the strip doesn't fit, so it shows the open tab with its place.
+    app.resize(70, 24);
+    await see(app, () => expect(frame(app)).toContain('‹ Browsers 4/6 ›'));
     expect(frame(app)).toContain('Choose an environment');
   });
 });

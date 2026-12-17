@@ -813,7 +813,7 @@ export class FleetView extends Screen {
     lines.push(
       fitLine(
         paint('Activity', { color: this.#pane === 'feed' && focused ? theme.accent : theme.text, bold: true }) +
-          paint(' · newest first · Tab moves here, Enter opens the thread', { color: theme.muted }),
+          paint(' · newest first', { color: theme.muted }),
         width,
       ),
     );
