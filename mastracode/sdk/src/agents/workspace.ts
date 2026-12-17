@@ -21,7 +21,11 @@ import {
   pluginSkillRootLabels,
 } from './plugin-skill-roots.js';
 import type { PluginSkillRoot } from './plugin-skill-roots.js';
-import { createMastraCodeWorkspaceTools, GOAL_JUDGE_READONLY_TOOLS } from './tool-availability.js';
+import {
+  createMastraCodeWorkspaceTools,
+  FOREGROUND_DETACH_MS,
+  GOAL_JUDGE_READONLY_TOOLS,
+} from './tool-availability.js';
 
 // =============================================================================
 // Sandbox Environment
@@ -292,7 +296,9 @@ export async function getDynamicWorkspace({
   // All modes share the same workspace tool configuration.  Per-mode tool
   // visibility is enforced at LLM-call time via `availableTools` /
   // `activeTools` on the AgentController, not by mutating workspace capabilities.
-  const workspaceTools = createMastraCodeWorkspaceTools(backgroundToolsEnabled, plansDir);
+  const workspaceTools = createMastraCodeWorkspaceTools(backgroundToolsEnabled, plansDir, {
+    foregroundDetachMs: FOREGROUND_DETACH_MS,
+  });
 
   // Reuse existing workspace if already registered (preserves ProcessManager state).
   // `optional` skips the error log on a miss; older cores ignore it and throw instead.

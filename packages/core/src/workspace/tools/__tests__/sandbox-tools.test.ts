@@ -336,6 +336,33 @@ describe('execute_command tool', () => {
       }
     });
 
+    it("waits on a command whose timeout stops it by the detach point instead of handing back a PID that's gone", async () => {
+      // Same detach point as the sandbox's default timeout, like Mastra Code's local sandbox (30s and 30s).
+      const sandbox = new LocalSandbox({ workingDirectory: os.tmpdir(), isolation: 'none', timeout: 500 });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 500 } },
+      });
+      await workspace.init();
+      try {
+        const result = String(
+          await executeCommandWithBackgroundTool.execute({ command: 'sleep 5' }, { workspace } as any),
+        );
+        expect(result).not.toMatch(/moved to the background/);
+        expect(result).toMatch(/timed out|Exit code: 124/i);
+
+        // A command whose own timeout outlasts the detach point still moves to the background, alive.
+        const detached = String(
+          await executeCommandWithBackgroundTool.execute({ command: 'sleep 5', timeout: 10 }, { workspace } as any),
+        );
+        const pid = detached.match(/PID: (\S+?)\)/)?.[1];
+        expect(pid).toBeDefined();
+        expect((await sandbox.processes!.get(pid!))?.exitCode).toBeUndefined();
+      } finally {
+        await workspace.destroy();
+      }
+    });
+
     it('stops tracking a command that finishes before it detaches', async () => {
       const sandbox = new LocalSandbox({ workingDirectory: os.tmpdir(), isolation: 'none' });
       const workspace = new Workspace({

@@ -96,9 +96,22 @@ function guardPlanFileWrite({ workspaceToolName, input, context }: WorkspaceTool
 
 const BACKGROUND_TOOL_CONFIG = { enabled: true, defaultDisposition: 'foreground' } as const;
 
+/**
+ * How long an agent's command runs in the foreground before it moves to the background and the agent gets its PID,
+ * so a long build can't hold the turn open while the sandbox sleeps under it.
+ */
+export const FOREGROUND_DETACH_MS = 30_000;
+
 export function createMastraCodeWorkspaceTools(
   backgroundToolsEnabled = false,
   plansDir?: string,
+  options: {
+    /**
+     * Move commands still running after this long to the background. Only for agents, which can check on them with
+     * get_process_output; a workflow step needs the command's output, so it leaves this unset.
+     */
+    foregroundDetachMs?: number;
+  } = {},
 ): WorkspaceToolsConfig {
   const background = backgroundToolsEnabled ? BACKGROUND_TOOL_CONFIG : undefined;
   return {
@@ -107,6 +120,7 @@ export function createMastraCodeWorkspaceTools(
     [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
       ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND],
       requireDescription: true,
+      ...(options.foregroundDetachMs ? { foregroundDetachMs: options.foregroundDetachMs } : {}),
     },
     [WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]: {
       ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE],
