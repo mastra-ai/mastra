@@ -1,7 +1,7 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
-import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { z } from 'zod';
 
@@ -851,11 +851,13 @@ describe('DurableAgent FGA checks', () => {
     }
   });
 
-  it.each([
-    { name: 'generate()', method: 'generate' as const },
-    { name: 'stream()', method: 'stream' as const },
-    { name: 'stream({ untilIdle: true })', method: 'stream' as const, untilIdle: true },
-  ])('$name authorizes the effective default actor exactly once', async ({ method, untilIdle }) => {
+  it.each(
+    (['plain', 'durable'] as const).flatMap(engine => [
+      { engine, name: 'generate()', method: 'generate' as const },
+      { engine, name: 'stream()', method: 'stream' as const },
+      { engine, name: 'stream({ untilIdle: true })', method: 'stream' as const, untilIdle: true },
+    ]),
+  )('$engine $name authorizes the effective default actor exactly once', async ({ engine, method, untilIdle }) => {
     const requireActor = vi
       .fn()
       .mockRejectedValue(new FGADeniedError(null, { type: 'agent', id: 'test-agent' }, 'agents:execute'));
@@ -872,17 +874,15 @@ describe('DurableAgent FGA checks', () => {
       model,
       defaultOptions,
     });
-    const durableAgent = createDurableAgent({ agent: base, pubsub });
+    const agent = engine === 'durable' ? createDurableAgent({ agent: base, pubsub }) : base;
     const mastra = new Mastra({ agents: {}, logger: false, pubsub, server: { fga: fgaProvider } });
-    (durableAgent as any).__registerMastra(mastra);
+    (agent as any).__registerMastra(mastra);
 
     const requestContext = new RequestContext();
     requestContext.set('organizationId', 'org-1');
 
     try {
-      await expect((durableAgent as any)[method]('test', { requestContext, untilIdle })).rejects.toThrow(
-        FGADeniedError,
-      );
+      await expect((agent as any)[method]('test', { requestContext, untilIdle })).rejects.toThrow(FGADeniedError);
       expect(defaultOptions).toHaveBeenCalledTimes(1);
       expect(requireActor).toHaveBeenCalledWith(
         expect.objectContaining({ agentId: 'default-system-agent' }),
@@ -894,6 +894,123 @@ describe('DurableAgent FGA checks', () => {
       await pubsub.close();
     }
   });
+
+  it.each([
+    { engine: 'plain' as const, method: 'generate' as const },
+    { engine: 'plain' as const, method: 'stream' as const },
+    { engine: 'durable' as const, method: 'generate' as const },
+    { engine: 'durable' as const, method: 'stream' as const },
+  ])(
+    '$engine $method() authorizes the actor the call passed, not one merged with the default actor',
+    async ({ engine, method }) => {
+      const requireActor = vi
+        .fn()
+        .mockRejectedValue(new FGADeniedError(null, { type: 'agent', id: 'test-agent' }, 'agents:execute'));
+      const fgaProvider = { ...createMockFGAProvider(true), requireActor };
+      const pubsub = new EventEmitterPubSub();
+      const base = new Agent({
+        id: 'test-agent',
+        name: 'test-agent',
+        instructions: 'test',
+        model: createMockModel(),
+        defaultOptions: {
+          actor: {
+            actorKind: 'system',
+            agentId: 'default-system-agent',
+            propagate: true,
+            scope: { tenant: 'all', region: 'all' },
+          },
+        },
+      });
+      const agent = engine === 'durable' ? createDurableAgent({ agent: base, pubsub }) : base;
+      const mastra = new Mastra({ agents: {}, logger: false, pubsub, server: { fga: fgaProvider } });
+      (agent as any).__registerMastra(mastra);
+      // A narrower actor: it must not pick up the default's `propagate` or its other scope keys.
+      const callActor = { actorKind: 'system' as const, agentId: 'narrow-agent', scope: { tenant: 'acme' } };
+      const requestContext = new RequestContext();
+      requestContext.set('organizationId', 'org-1');
+
+      try {
+        await expect((agent as any)[method]('test', { requestContext, actor: callActor })).rejects.toThrow(
+          FGADeniedError,
+        );
+        expect(requireActor).toHaveBeenCalledWith(
+          callActor,
+          expect.objectContaining({ resource: { type: 'agent', id: 'test-agent' } }),
+        );
+      } finally {
+        await mastra.stopWorkers?.();
+        await pubsub.close();
+      }
+    },
+  );
+
+  it.each(['resumeStream', 'resumeGenerate'] as const)(
+    'plain %s() authorizes the actor the call passed, not one merged with the default actor',
+    async method => {
+      const requireActor = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValue(new FGADeniedError(null, { type: 'agent', id: 'test-agent' }, 'agents:execute'));
+      const fgaProvider = { ...createMockFGAProvider(true), requireActor };
+      const lookup = createTool({
+        id: 'lookup',
+        description: 'Looks something up',
+        inputSchema: z.object({ query: z.string() }),
+        requireApproval: true,
+        execute: async () => ({ found: true }),
+      });
+      const model = new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: convertArrayToReadableStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{"query":"a"}' },
+            { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+          ] as any[]),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+        }),
+      });
+      const agent = new Agent({
+        id: 'test-agent',
+        name: 'test-agent',
+        instructions: 'test',
+        model,
+        tools: { lookup },
+        defaultOptions: {
+          actor: {
+            actorKind: 'system',
+            agentId: 'default-system-agent',
+            propagate: true,
+            scope: { tenant: 'all', region: 'all' },
+          },
+        },
+      });
+      new Mastra({
+        agents: { 'test-agent': agent },
+        logger: false,
+        storage: new InMemoryStore(),
+        server: { fga: fgaProvider },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('organizationId', 'org-1');
+      const suspended = await agent.stream('test', { requestContext });
+      await suspended.consumeStream();
+      expect(await suspended.finishReason).toBe('suspended');
+
+      const callActor = { actorKind: 'system' as const, agentId: 'narrow-agent', scope: { tenant: 'acme' } };
+      await expect(
+        agent[method](
+          { approved: true },
+          { runId: suspended.runId, toolCallId: 'call-1', requestContext, actor: callActor },
+        ),
+      ).rejects.toThrow(FGADeniedError);
+      expect(requireActor).toHaveBeenLastCalledWith(
+        callActor,
+        expect.objectContaining({ resource: { type: 'agent', id: 'test-agent' } }),
+      );
+    },
+  );
 
   it('forwards trusted resume context and the tool-call label', async () => {
     const pubsub = new EventEmitterPubSub();

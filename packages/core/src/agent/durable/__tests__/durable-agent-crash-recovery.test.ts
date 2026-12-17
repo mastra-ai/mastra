@@ -25,6 +25,8 @@ const RECOVERY_TIMEOUT_MS = 5_000;
 
 /** `defaultOptions.hooks` given to the agent of every process started after it is set. */
 let processDefaultHooks: ToolHooks | undefined;
+/** How many times an agent read its `defaultOptions` since the count was last reset. */
+let defaultOptionsReads = 0;
 
 // Every simulated process evaluates a fresh module graph, and each graph
 // creates its own module-level AsyncLocalStorage instances. On Node 22, every
@@ -252,7 +254,14 @@ async function startProcess(
         execute: async () => ({ ok: true }),
       },
     },
-    ...(processDefaultHooks ? { defaultOptions: { hooks: processDefaultHooks } } : {}),
+    ...(processDefaultHooks
+      ? {
+          defaultOptions: () => {
+            defaultOptionsReads++;
+            return { hooks: processDefaultHooks };
+          },
+        }
+      : {}),
   });
   // Checkpoints are captured and restored through v1's snapshot writes.
   const durableAgent =
@@ -702,7 +711,7 @@ describe('DurableAgent crash recovery', () => {
   );
 
   it.each(['durable', 'evented-fallback'] as const)(
-    'runs defaultOptions.hooks.beforeToolCall on a tool call executed after %s recovery',
+    'reads defaultOptions once and runs its beforeToolCall on a tool call executed after %s recovery',
     async kind => {
       const hookCalls: number[] = [];
       processDefaultHooks = {
@@ -727,8 +736,10 @@ describe('DurableAgent crash recovery', () => {
         expect(beforeSecondTool.length).toBeGreaterThan(0);
 
         hookCalls.length = 0;
+        defaultOptionsReads = 0;
         expect(await recoverFrom(beforeSecondTool.at(-1)!, runId, kind)).toBe('ok');
         expect(hookCalls).toContain(1);
+        expect(defaultOptionsReads).toBe(1);
       } finally {
         processDefaultHooks = undefined;
       }

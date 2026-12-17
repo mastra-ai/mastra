@@ -322,11 +322,16 @@ describe('Resume API', () => {
       const mockModel = createTextModel('Resumed!');
       const store = new InMemoryStore();
 
+      const tenantsSeen: unknown[] = [];
       const baseAgent = new Agent({
         id: 'cold-resume-agent',
         name: 'Cold Resume Agent',
         instructions: 'Test cold resume rehydration',
         model: mockModel as LanguageModelV2,
+        defaultOptions: ({ requestContext }) => {
+          tenantsSeen.push(requestContext.get('tenantId'));
+          return {};
+        },
       });
 
       const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
@@ -336,20 +341,11 @@ describe('Resume API', () => {
         threadId: 'cold-thread',
         resourceId: 'cold-resource',
       });
-      const prepareSpy = vi.spyOn(durableAgent, 'prepare');
 
       const result = await durableAgent.resume(runId, { approved: true });
 
-      expect(prepareSpy).toHaveBeenCalledOnce();
-      expect(prepareSpy).toHaveBeenCalledWith(
-        [],
-        expect.objectContaining({
-          runId,
-          memory: { thread: 'cold-thread', resource: 'cold-resource' },
-          requestContext: expect.anything(),
-        }),
-      );
-      expect(prepareSpy.mock.calls[0]?.[1]?.requestContext?.get('tenantId')).toBe('tenant-1');
+      // The run is rebuilt with the request context it persisted, and its defaults are read once.
+      expect(tenantsSeen).toEqual(['tenant-1']);
       expect(durableAgent.runRegistry.has(runId)).toBe(true);
       expect(result.runId).toBe(runId);
       expect(result.threadId).toBe('cold-thread');
@@ -375,13 +371,11 @@ describe('Resume API', () => {
         { threadId: 'completed-thread', resourceId: 'completed-resource' },
         'success',
       );
-      const prepareSpy = vi.spyOn(durableAgent, 'prepare');
 
       await expect(durableAgent.resume(runId, { approved: true })).rejects.toMatchObject({
         id: 'AGENT_RESUME_RUN_NOT_SUSPENDED',
         details: { status: 'success' },
       });
-      expect(prepareSpy).not.toHaveBeenCalled();
       expect(durableAgent.runRegistry.has(runId)).toBe(false);
     });
 
@@ -439,11 +433,12 @@ describe('Resume API', () => {
 
       const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
       const { runId } = await durableAgent.prepare('Start something');
-      const prepareSpy = vi.spyOn(durableAgent, 'prepare');
+      const entry = durableAgent.runRegistry.get(runId);
 
       const result = await durableAgent.resume(runId, { approved: true });
 
-      expect(prepareSpy).not.toHaveBeenCalled();
+      // Re-preparing would register a new entry for the run.
+      expect(durableAgent.runRegistry.get(runId)).toBe(entry);
       expect(result.runId).toBe(runId);
       result.cleanup();
     });

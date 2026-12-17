@@ -17,6 +17,27 @@ export const isSupportedLanguageModel = (
   return supportedLanguageModelSpecifications.includes(model.specificationVersion);
 };
 
+/** Rejects a model `generate()` and `stream()` can't run, before the run starts, on every engine. */
+export function assertSupportedLanguageModel(
+  model: MastraLanguageModel | MastraLegacyLanguageModel,
+  { agentName, method }: { agentName: string; method: 'generate' | 'stream' },
+): asserts model is MastraLanguageModel {
+  if (isSupportedLanguageModel(model)) return;
+  const modelId = model.modelId || 'unknown';
+  const provider = model.provider || 'unknown';
+  const specVersion = model.specificationVersion;
+  throw new MastraError({
+    id: method === 'generate' ? 'AGENT_GENERATE_V1_MODEL_NOT_SUPPORTED' : 'AGENT_STREAM_V1_MODEL_NOT_SUPPORTED',
+    domain: ErrorDomain.AGENT,
+    category: ErrorCategory.USER,
+    text:
+      specVersion === 'v1'
+        ? `Agent "${agentName}" is using AI SDK v4 model (${provider}:${modelId}) which is not compatible with ${method}(). Please use AI SDK v5+ models or call the ${method}Legacy() method instead. See https://mastra.ai/en/docs/streaming/overview for more information.`
+        : `Agent "${agentName}" has a model (${provider}:${modelId}) with unrecognized specificationVersion "${specVersion}". Supported versions: v1 (legacy), v2 (AI SDK v5), v3 (AI SDK v6), v4 (AI SDK v7). Please ensure your AI SDK provider is compatible with this version of Mastra.`,
+    details: { agentName, modelId, provider, specificationVersion: specVersion },
+  });
+}
+
 function isStructuredOutputFormatError(error: unknown): boolean {
   return (
     JSONParseError.isInstance(error) ||

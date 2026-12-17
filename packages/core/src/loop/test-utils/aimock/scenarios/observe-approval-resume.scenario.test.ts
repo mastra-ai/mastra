@@ -101,7 +101,7 @@ describeForAllEngines('AIMock loop scenario: observe across approval and resume'
     }
   });
 
-  it('resumes approval until idle without an extra dynamic-default refresh on plain agents', async () => {
+  it('reads dynamic defaultOptions once when resuming an approval until idle', async () => {
     const llm = getMock();
     llm.on(
       { endpoint: 'chat', hasToolResult: false },
@@ -138,8 +138,9 @@ describeForAllEngines('AIMock loop scenario: observe across approval and resume'
       .getRequests()
       .find(request => JSON.stringify(request.body?.messages).includes('OK:alpha'));
     expect(resumedRequest?.body?.temperature).toBe(0.2);
-    if (engine === 'normal' || engine === 'fs') {
-      expect(defaultOptions).toHaveBeenCalledTimes(2);
+    // createInngestAgent resolves options in its own wrapper rather than through the Agent, once per layer.
+    if (engine !== 'inngest') {
+      expect(defaultOptions).toHaveBeenCalledTimes(1);
     }
   });
 
