@@ -942,7 +942,7 @@ export const VAULT_GRANTS_SCHEMA: Record<string, StorageColumn> = {
   label: { type: 'text', nullable: false },
   hosts: { type: 'jsonb', nullable: false },
   credential: { type: 'jsonb', nullable: false },
-  audience: { type: 'jsonb', nullable: true },
+  delegateAgentId: { type: 'text', nullable: true },
   secretCiphertext: { type: 'text', nullable: true },
   createdAt: { type: 'timestamp', nullable: false },
   revokedAt: { type: 'timestamp', nullable: true },

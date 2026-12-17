@@ -10,7 +10,7 @@ it.each([
   {
     table: TABLE_VAULT_GRANTS,
     key: 'id',
-    nullable: ['projectId', 'environmentId', 'audience', 'secretCiphertext', 'revokedAt'],
+    nullable: ['projectId', 'environmentId', 'delegateAgentId', 'secretCiphertext', 'revokedAt'],
   },
 ])('$table exposes its primary key and nullable columns to storage adapters', ({ table, key, nullable }) => {
   const columns = Object.entries(TABLE_SCHEMAS[table]);

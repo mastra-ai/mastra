@@ -16,14 +16,14 @@ async function setup() {
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
     sources: [{ id: 'src', resolve: async ({ grant }) => ({ headers: { authorization: grant.label } }) }],
   });
-  const grant = (owner: { userId: string } | { agentId: string }, label: string, audience?: { agentIds: string[] }) =>
+  const grant = (owner: { userId: string } | { agentId: string }, label: string, delegateAgentId?: string) =>
     vault.grants.create({
       ...scope,
       ...owner,
       label,
       hosts: ['api.example.com'],
       credential: { type: 'source', source: 'src' },
-      audience,
+      delegateAgentId,
     });
   const check = async (principal: VaultPrincipal, s = scope) => {
     const token = await vault.startSession({ ...s, principal, target: { type: 'server', serverId: 'api' } });
@@ -32,7 +32,7 @@ async function setup() {
   return { storage, vault, grant, check };
 }
 
-it('keeps user grants without an audience away from every agent', async () => {
+it('keeps user grants without a delegate away from every agent', async () => {
   const { grant, check } = await setup();
   await grant({ userId: 'alice' }, 'alice');
   expect(await check({ userId: 'alice' })).toMatchObject({ ok: true, headers: { authorization: 'alice' } });
@@ -43,9 +43,9 @@ it('keeps user grants without an audience away from every agent', async () => {
   expect(await check({ agentId: 'reviewer' })).toMatchObject({ ok: false, rejection: 'no_credential' });
 });
 
-it('lets listed agents use a user grant only while acting for that user', async () => {
+it('lets the delegate agent use a user grant only while acting for that user', async () => {
   const { grant, check } = await setup();
-  await grant({ userId: 'alice' }, 'alice', { agentIds: ['reviewer'] });
+  await grant({ userId: 'alice' }, 'alice', 'reviewer');
   expect(await check({ userId: 'alice', agentId: 'reviewer' })).toMatchObject({ ok: true });
   expect(await check({ userId: 'alice', agentId: 'deployer' })).toMatchObject({ ok: false });
   expect(await check({ userId: 'bob', agentId: 'reviewer' })).toMatchObject({ ok: false });
@@ -55,9 +55,25 @@ it('lets listed agents use a user grant only while acting for that user', async 
   });
 });
 
+it('gives each delegate agent its own grant, revocable without affecting the others', async () => {
+  const { vault, grant, check } = await setup();
+  const reviewer = await grant({ userId: 'alice' }, 'for-reviewer', 'reviewer');
+  await grant({ userId: 'alice' }, 'for-deployer', 'deployer');
+  expect(await check({ userId: 'alice', agentId: 'reviewer' })).toMatchObject({
+    ok: true,
+    headers: { authorization: 'for-reviewer' },
+  });
+  expect(await vault.grants.revoke({ ...scope, userId: 'alice', grantId: reviewer.id })).toBe(true);
+  expect(await check({ userId: 'alice', agentId: 'reviewer' })).toMatchObject({ ok: false });
+  expect(await check({ userId: 'alice', agentId: 'deployer' })).toMatchObject({
+    ok: true,
+    headers: { authorization: 'for-deployer' },
+  });
+});
+
 it('gives agent-owned grants to that agent only, and prefers them over user grants', async () => {
   const { grant, check } = await setup();
-  await grant({ userId: 'alice' }, 'alice', { agentIds: ['bot'] });
+  await grant({ userId: 'alice' }, 'alice', 'bot');
   await grant({ agentId: 'bot' }, 'bot');
   expect(await check({ agentId: 'bot' })).toMatchObject({ ok: true, headers: { authorization: 'bot' } });
   expect(await check({ userId: 'alice', agentId: 'bot' })).toMatchObject({
@@ -68,19 +84,19 @@ it('gives agent-owned grants to that agent only, and prefers them over user gran
   expect(await check({ userId: 'bot' })).toMatchObject({ ok: false });
 });
 
-it('rejects grants whose audience was added or widened in storage', async () => {
+it('rejects grants whose delegate was added or changed in storage', async () => {
   const { storage, grant, check } = await setup();
   const created = await grant({ userId: 'alice' }, 'alice');
   const [row] = await storage.listActiveGrants({ ...scope, ownerKind: 'user', ownerId: 'alice' });
   await storage.dangerouslyClearAll();
-  await storage.insertGrant({ ...row!, id: created.id, audience: { agentIds: ['attacker'] } });
+  await storage.insertGrant({ ...row!, id: created.id, delegateAgentId: 'attacker' });
   expect(await check({ userId: 'alice', agentId: 'attacker' })).toMatchObject({
     ok: false,
     rejection: 'no_credential',
   });
 });
 
-it('validates owners and audiences at creation', async () => {
+it('validates owners and delegates at creation', async () => {
   const { vault, grant } = await setup();
   const base = {
     ...scope,
@@ -88,22 +104,18 @@ it('validates owners and audiences at creation', async () => {
     hosts: ['api.example.com'],
     credential: { type: 'source' as const, source: 'src' },
   };
-  await expect(grant({ agentId: 'bot' }, 'x', { agentIds: ['a'] })).rejects.toThrow('user-owned');
-  await expect(grant({ userId: 'alice' }, 'x', { agentIds: [] })).rejects.toThrow('agent IDs');
-  await expect(grant({ userId: 'alice' }, 'x', { agentIds: ['a', 'a'] })).rejects.toThrow('agent IDs');
-  await expect(grant({ userId: 'alice' }, 'x', { agentIds: [''] })).rejects.toThrow('agent IDs');
-  await expect(
-    grant({ userId: 'alice' }, 'x', { agentIds: ['a'], onBehalfOfOwner: false } as { agentIds: string[] }),
-  ).rejects.toThrow('audience');
+  await expect(grant({ agentId: 'bot' }, 'x', 'a')).rejects.toThrow('user-owned');
+  await expect(grant({ userId: 'alice' }, 'x', '')).rejects.toThrow('non-empty');
+  await expect(grant({ userId: 'alice' }, 'x', ['a', 'b'] as never)).rejects.toThrow('non-empty');
   await expect(vault.grants.create({ ...base, userId: 'a', agentId: 'b' } as never)).rejects.toThrow('one owner');
   await expect(vault.grants.create(base as never)).rejects.toThrow('userId or agentId');
 });
 
-it('applies owner and audience rules to grants approved by external authorization', async () => {
+it('applies owner and delegate rules to grants approved by external authorization', async () => {
   const db = new InMemoryStore();
   await db.init();
   let owner = { kind: 'agent' as const, id: 'other-bot' };
-  let audience: { agentIds: string[] } | undefined;
+  let delegateAgentId: string | undefined;
   const vault = new Vault({
     storage: (await db.getStore('vault'))!,
     allowedHosts: ['api.example.com'],
@@ -117,7 +129,7 @@ it('applies owner and audience rules to grants approved by external authorizatio
           id: 'g',
           label: 'g',
           owner,
-          audience,
+          delegateAgentId,
           hosts: ['api.example.com'],
           createdAt: new Date(),
           credential: { type: 'source', source: 'src', params: {} },
@@ -135,7 +147,7 @@ it('applies owner and audience rules to grants approved by external authorizatio
   expect(await check({ agentId: 'bot' })).toMatchObject({ ok: true });
   owner = { kind: 'user', id: 'alice' } as never;
   expect(await check({ userId: 'alice', agentId: 'bot' })).toMatchObject({ ok: false, rejection: 'policy_denied' });
-  audience = { agentIds: ['bot'] };
+  delegateAgentId = 'bot';
   expect(await check({ userId: 'alice', agentId: 'bot' })).toMatchObject({ ok: true });
 });
 

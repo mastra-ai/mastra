@@ -6,14 +6,6 @@ import type { VaultStorage } from '../../storage/domains/vault/base';
 /** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
 export type VaultSubject = { kind: 'user' | 'agent' | 'sandbox' | 'server'; id: string };
 
-/**
- * Agents allowed to use a user-owned grant while acting for that user.
- * Without an audience, only the owning user can use the grant; every agent is refused.
- */
-export interface VaultGrantAudience {
-  agentIds: string[];
-}
-
 export interface VaultScope {
   orgId: string;
   projectId?: string;
@@ -59,7 +51,11 @@ export interface VaultGrant extends VaultScope {
   /** Exact hosts (`api.github.com`) or one-level-or-deeper wildcards (`*.googleapis.com`). */
   hosts: string[];
   credential: VaultCredential;
-  audience?: VaultGrantAudience;
+  /**
+   * The one agent allowed to use this user-owned grant, and only while acting for the owner.
+   * Absent: only the owning user can use it; every agent is refused.
+   */
+  delegateAgentId?: string;
   createdAt: Date;
   revokedAt?: Date;
 }
@@ -73,7 +69,7 @@ export interface NewVaultGrant extends VaultScope {
   label: string;
   hosts: string[];
   credential: NewVaultCredential;
-  audience?: VaultGrantAudience;
+  delegateAgentId?: string;
 }
 
 /** Signs and verifies session tokens without exposing key material. */
@@ -260,7 +256,9 @@ type OwnerScope = VaultScope & ({ userId: string; agentId?: never } | { agentId:
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
 export interface VaultBroker {
   readonly grants: {
-    create(input: OwnerScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential' | 'audience'>): Promise<VaultGrant>;
+    create(
+      input: OwnerScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential' | 'delegateAgentId'>,
+    ): Promise<VaultGrant>;
     list(input: OwnerScope): Promise<VaultGrant[]>;
     revoke(input: OwnerScope & { grantId: string }): Promise<boolean>;
   };

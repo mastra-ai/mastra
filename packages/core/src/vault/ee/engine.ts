@@ -16,7 +16,6 @@ import type {
   VaultSubject,
   VaultDecision,
   VaultGrant,
-  VaultGrantAudience,
   VaultPrincipal,
   GrantSigner,
   ResolvedCredential,
@@ -125,31 +124,14 @@ function validateParams(value: unknown, ancestors = new Set<object>()) {
   for (const item of Object.values(value)) validateParams(item, ancestors);
   ancestors.delete(value);
 }
-function validateAudience(audience: unknown): asserts audience is VaultGrantAudience {
-  if (
-    !audience ||
-    typeof audience !== 'object' ||
-    Object.getPrototypeOf(audience) !== Object.prototype ||
-    Object.keys(audience).some(k => k !== 'agentIds')
-  )
-    throw new TypeError('Expected a Vault grant audience of { agentIds }');
-  const { agentIds } = audience as { agentIds: unknown };
-  if (
-    !Array.isArray(agentIds) ||
-    agentIds.length === 0 ||
-    agentIds.some(id => typeof id !== 'string' || !id) ||
-    new Set(agentIds).size !== agentIds.length
-  )
-    throw new TypeError('Vault grant audience needs unique, non-empty agent IDs');
-}
-/** User-owned grants reach an agent only through an explicit audience. */
+/** A user-owned grant reaches an agent only when that agent is its delegate. */
 function usableBy(
-  grant: { ownerKind: VaultSubject['kind']; ownerId: string; audience?: VaultGrantAudience },
+  grant: { ownerKind: VaultSubject['kind']; ownerId: string; delegateAgentId?: string },
   principal: VaultPrincipal,
 ) {
   if (grant.ownerKind === 'agent') return grant.ownerId === principal.agentId;
   if (grant.ownerKind !== 'user' || grant.ownerId !== principal.userId) return false;
-  return principal.agentId === undefined || !!grant.audience?.agentIds.includes(principal.agentId);
+  return principal.agentId === undefined || grant.delegateAgentId === principal.agentId;
 }
 function ownerOf(input: { userId?: string; agentId?: string }): VaultSubject {
   if (input.userId !== undefined && input.agentId !== undefined) throw new TypeError('A Vault grant has one owner');
@@ -158,10 +140,10 @@ function ownerOf(input: { userId?: string; agentId?: string }): VaultSubject {
   throw new TypeError('A Vault grant needs a userId or agentId owner');
 }
 function publicGrant(row: StorageVaultGrant): VaultGrant {
-  const { id, orgId, projectId, environmentId, label, hosts, credential, audience, createdAt, revokedAt } = row;
+  const { id, orgId, projectId, environmentId, label, hosts, credential, delegateAgentId, createdAt, revokedAt } = row;
   return {
     id,
-    audience,
+    delegateAgentId,
     orgId,
     projectId,
     environmentId,
@@ -239,11 +221,12 @@ export class Vault implements VaultBroker {
     return {
       create: async input => {
         requireLicense();
-        const { orgId, projectId, environmentId, label, hosts, credential, audience } = structuredClone(input);
+        const { orgId, projectId, environmentId, label, hosts, credential, delegateAgentId } = structuredClone(input);
         const owner = bound ?? ownerOf(input);
-        if (audience !== undefined) {
-          if (owner.kind !== 'user') throw new TypeError('Only user-owned Vault grants take an audience');
-          validateAudience(audience);
+        if (delegateAgentId !== undefined) {
+          if (owner.kind !== 'user') throw new TypeError('Only user-owned Vault grants take a delegate agent');
+          if (typeof delegateAgentId !== 'string' || !delegateAgentId)
+            throw new TypeError('Vault grant delegateAgentId must be a non-empty string');
         }
         const id = crypto.randomUUID();
         if (credential.type === 'static' && !this.#box)
@@ -264,7 +247,7 @@ export class Vault implements VaultBroker {
           ownerId: owner.id,
           label,
           hosts,
-          ...(audience && { audience: { agentIds: audience.agentIds.slice() } }),
+          ...(delegateAgentId !== undefined && { delegateAgentId }),
           createdAt: new Date(),
           credential:
             credential.type === 'static'
@@ -451,7 +434,7 @@ export class Vault implements VaultBroker {
       if (principal.agentId) owners.push({ kind: 'agent', id: principal.agentId });
       if (principal.userId) owners.push({ kind: 'user', id: principal.userId });
     }
-    const allowed = (grant: { ownerKind: VaultSubject['kind']; ownerId: string; audience?: VaultGrantAudience }) =>
+    const allowed = (grant: { ownerKind: VaultSubject['kind']; ownerId: string; delegateAgentId?: string }) =>
       bindingId !== undefined
         ? grant.ownerKind === target.type && grant.ownerId === bindingId
         : usableBy(grant, principal);
@@ -479,7 +462,7 @@ export class Vault implements VaultBroker {
       grant.orgId !== orgId ||
       grant.projectId !== projectId ||
       grant.environmentId !== environmentId ||
-      !allowed({ ownerKind: grant.owner.kind, ownerId: grant.owner.id, audience: grant.audience }) ||
+      !allowed({ ownerKind: grant.owner.kind, ownerId: grant.owner.id, delegateAgentId: grant.delegateAgentId }) ||
       !grant.hosts.some(h => hostMatches(h, url.hostname))
     )
       return deny(403, 'policy_denied');
