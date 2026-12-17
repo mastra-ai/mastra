@@ -146,6 +146,9 @@ const SKILL_COMPLETION_OBSERVATION_TIMEOUT_MS = 6 * 60 * 60_000;
 /** Sent to a session whose run died with its worker, so the phase continues on this one. */
 export const RESUME_INTERRUPTED_RUN =
   'Your previous run was interrupted because the worker running it stopped. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step.';
+/** Sent to a session whose run failed or ended unfinished, when the board starts the phase again on it. */
+const RESUME_FAILED_RUN =
+  'Your previous run ended before the work was finished. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step.';
 // Dispatches can legitimately run for minutes. Woken skill invocations hold
 // capacity until their agent run reaches a terminal state; binding preparation
 // also runs detached from the poll loop under this concurrency cap.
@@ -1472,18 +1475,25 @@ export class FactoryDecisionDispatcher {
         return;
       }
       const failureCode = factoryDispatchFailureCode(error);
+      // A run that started and then failed is the board's to start again when it owns retries: the
+      // dispatcher settles its attempt as failed and tells the board, which reopens it (resumed) or
+      // flags the card. A failure to start the run stays the dispatcher's to retry.
+      const boardRetries = this.#boardEngine.ownsRunRetries === true && this.#reviewWatched.has(record);
       const failed = await this.#storage.failDeferredDecision({
         ...leaseIdentity(record, this.#ownerId),
         now: new Date(),
         availableAt: retryAt(now, record.attempts),
         lastError: sanitizeDispatchError(error),
         failureCode,
-        terminal,
+        terminal: terminal || boardRetries,
         advanceDeliveryGeneration: !executionCompleted,
       });
-      if (terminal && failed) await this.#supersedeFailureOnSettledCard(failed);
+      if ((terminal || boardRetries) && failed) await this.#supersedeFailureOnSettledCard(failed);
       // An attempt whose lease another worker took over failed nothing on record; that worker tells.
-      if (failed) await this.#reportRunFailed(record, error, failureCode, terminal);
+      // An engine that owns retries hears a failure to start the run only once it is the last.
+      if (failed && (!this.#boardEngine.ownsRunRetries || boardRetries || terminal)) {
+        await this.#reportRunFailed(record, error, failureCode, terminal);
+      }
       // A re-claim that failed before proving its kickoff never landed may be racing
       // an earlier attempt's live run; only a terminal failure may speak over it.
       if (terminal || this.#reviewQueued.has(record)) {
@@ -1499,7 +1509,8 @@ export class FactoryDecisionDispatcher {
 
   /**
    * Tells the board engine that an attempt at running a card's phase failed. A run that ended
-   * without completing its phase isn't told again: the engine heard that end as a probe.
+   * without completing its phase is told only to an engine that owns retries: another engine heard
+   * that end as a probe.
    */
   async #reportRunFailed(
     record: FactoryDeferredDecisionRecord,
@@ -1508,7 +1519,9 @@ export class FactoryDecisionDispatcher {
     terminal: boolean,
   ): Promise<void> {
     const run = invokedSkill(record.decision);
-    if (!this.#boardEngine.runFailed || !run || !record.workItemId || failureCode === 'run_incomplete') return;
+    if (!this.#boardEngine.runFailed || !run || !record.workItemId) return;
+    // The engine heard that end as a probe; only an engine that starts the phase again needs the attempt.
+    if (failureCode === 'run_incomplete' && !this.#boardEngine.ownsRunRetries) return;
     try {
       // The card moved on while the attempt failed: the failure is the old phase's, and a phase the same
       // role works must not be charged with it.
@@ -1941,6 +1954,9 @@ export class FactoryDecisionDispatcher {
           const kickoffId =
             record.deliveryGeneration === 0 ? record.id : `${record.id}:retry:${record.deliveryGeneration}`;
           let deliveryId = kickoffId;
+          let resumeContents = RESUME_INTERRUPTED_RUN;
+          // This worker took over a run that died with its worker, rather than resuming one that ended.
+          let takenOver = false;
           const kickoffLanded = async () =>
             (await session.thread.listActiveMessages()).some(message => message.id === deliveryId);
           const kickoffStale = async () =>
@@ -1987,6 +2003,7 @@ export class FactoryDecisionDispatcher {
             // The next claim reads the ledger again and waits on, replays or resumes it.
             if (!tookOver) throw new FactoryDecisionPostponed();
             deliveryId = resumeId;
+            takenOver = true;
             this.#reservedResumes.set(record, resumeId);
           } else {
             // A continuation that landed stands for the kickoff it resumed; nothing interrupted it,
@@ -1995,6 +2012,18 @@ export class FactoryDecisionDispatcher {
               message.id.startsWith(`${kickoffId}:resume:`),
             );
             if (resumed.length > 0) deliveryId = resumed.at(-1)!.id;
+            // A board that owns retries started this phase again after a run of it failed or ended
+            // unfinished: the session continues that run's work rather than starting it over.
+            else if (
+              this.#boardEngine.ownsRunRetries &&
+              record.attempts > 1 &&
+              !(await kickoffLanded()) &&
+              (await deliveryLanded()) &&
+              !(await this.#headReviewedSince(record, decision))
+            ) {
+              deliveryId = `${kickoffId}:resume:${record.attempts}`;
+              resumeContents = RESUME_FAILED_RUN;
+            }
           }
           if (await kickoffLanded()) {
             if (decision.goal) await this.#startPhaseGoal(record, decision.goal, session, binding, requestContext);
@@ -2028,7 +2057,7 @@ export class FactoryDecisionDispatcher {
             ? await this.#storage.get({ orgId: record.orgId, id: record.workItemId })
             : null;
           const kickoffContents = resuming
-            ? RESUME_INTERRUPTED_RUN
+            ? resumeContents
             : withWorkItemDescription(resolved.contents, current?.description);
           // A skill kickoff is system-generated, not something the human typed: send it
           // as a typed `skill` signal so the model sees `<skill name="…">` and traces
@@ -2119,11 +2148,12 @@ export class FactoryDecisionDispatcher {
           // A continuation that will not be sent leaves its reservation stale, so whichever worker
           // retries the decision takes the run over again instead of waiting out its heartbeat.
           const releaseResume = async () => {
-            if (resuming) await this.#openRuns?.heartbeat(deliveryId, this.#ownerId, 0);
+            if (takenOver) await this.#openRuns?.heartbeat(deliveryId, this.#ownerId, 0);
           };
           const sendKickoff = async () => {
-            // A stop asked for while this worker took the lost run over is not undone by the resume.
-            if (resuming && (await stopRequested())) throw new FactoryRunStopped();
+            // A stop asked for while this worker took the lost run over is not undone by the resume. A
+            // run the board starts again after it ended is a new run, which a stop of none holds back.
+            if (takenOver && (await stopRequested())) throw new FactoryRunStopped();
             await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
             const result = session.sendSignal(
               {

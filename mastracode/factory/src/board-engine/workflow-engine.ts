@@ -825,17 +825,30 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const key = `${failure.decisionId}:${failure.attempt}`;
     const heard = previous.countedFailures ?? [];
     if (heard.includes(key)) return undefined;
+    const counted = { countedFailures: [...heard, key].slice(-COUNTED_FAILURES), attempts: failure.attempt };
+    // A run that ended unfinished was already heard as a probe; the last one flagged the card why.
+    if (
+      failure.code === 'run_incomplete' &&
+      previous.state === 'needs_attention' &&
+      sameVisit(previous, board.id, phase)
+    ) {
+      return { ...previous, ...counted };
+    }
     return {
       phase,
       board: board.id,
       probes: sameVisit(previous, board.id, phase) ? (previous.probes ?? 0) : 0,
       ...carried(previous),
-      countedFailures: [...heard, key].slice(-COUNTED_FAILURES),
-      attempts: failure.attempt,
-      // Not the last attempt: the dispatcher runs the phase again.
+      ...counted,
+      // Not the last attempt: the phase runs again, still probing when the run ended unfinished.
       ...(failure.terminal
         ? { state: 'needs_attention' as const, failure: failure.code, reason: failureLabel(failure.code) }
-        : { state: 'running' as const }),
+        : {
+            state:
+              failure.code === 'run_incomplete' && previous.state === 'probing' && sameVisit(previous, board.id, phase)
+                ? ('probing' as const)
+                : ('running' as const),
+          }),
     };
   }
 

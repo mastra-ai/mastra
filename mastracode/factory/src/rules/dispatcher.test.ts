@@ -10,8 +10,9 @@ import { LibSQLStore } from '@mastra/libsql';
 import { Hono } from 'hono';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/engine.js';
+import type { FactoryBoardEngine, FactoryCardPlacement, FactoryCardRuns } from '../board-engine/engine.js';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
+import { WorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import {
   boardRegistryOf,
   CHANGE_REQUEST_AUTHOR_METADATA_KEY,
@@ -13019,3 +13020,141 @@ describe('a run queued for an agent Factory does not run', () => {
 function retryingBoardEngine(): FactoryBoardEngine {
   return { requestMove: vi.fn(), requestPlacement: vi.fn(), runEnded: vi.fn(), ownsRunRetries: true };
 }
+
+describe('a phase run Factory runs, retried by the workflow board', () => {
+  /**
+   * A card in Execute with a run queued on its `work` session, on a workflow board engine whose
+   * restarts reopen the run's decision, as Factory's own runs do.
+   */
+  async function boardRetriedRun(key: string, session: NonNullable<Parameters<typeof createSession>[1]>) {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'factory-build',
+      arguments: 'Build',
+      idempotencyKey: key,
+    });
+    await bindWorkRun(storage, item.id);
+    const restarts: Parameters<NonNullable<FactoryCardRuns['restart']>>[] = [];
+    const runs: FactoryCardRuns = {
+      inFlight: async () => false,
+      stop: async () => false,
+      restart: async (card, run) => {
+        restarts.push([card, run]);
+        await storage.restartPhaseRun({
+          orgId: card.orgId,
+          factoryProjectId: card.factoryProjectId,
+          decisionId: run.decisionId,
+          attempt: run.attempt,
+          availableAt: run.notBefore,
+          now: new Date(),
+        });
+      },
+    };
+    const engine = new WorkflowBoardEngine({
+      transitionService,
+      workItems: storage,
+      boards: createLifecycleTestRegistry(),
+      runs,
+    });
+    const mastra = new Mastra({
+      storage: new LibSQLStore({ id: `board-retries-${randomUUID()}`, url: ':memory:' }),
+      workflows: engine.workflows,
+      logger: false,
+    });
+    onTestFinished(() => mastra.shutdown().catch(() => undefined));
+    // The card's run as the board records it once the move queued it.
+    expect(await engine.adopt({ orgId: 'org-1', factoryProjectId: PROJECT_ID, workItemId: item.id })).toBe(true);
+    // Kept, not copied: a test changes how the next run ends.
+    session.signalAccepted ??= Promise.resolve({ accepted: true, action: 'wake' });
+    session.emitAgentEndDuringSignal ??= true;
+    const created = createSession(undefined, session);
+    const runFailed = vi.spyOn(engine, 'runFailed');
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: created.controller as never,
+      boards: autoStartingBoards(),
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+      boardEngine: engine,
+    });
+    const decision = async () => (await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]!;
+    const sent = () =>
+      created.session.sendSignal.mock.calls.map(([signal]) => ({ id: signal.id, contents: signal.contents }));
+    return { storage, engine, item, dispatcher, restarts, runFailed, decision, sent, ...created };
+  }
+
+  it('tells the board a failed run once, and the board starts it again resumed on the session', async () => {
+    const options: NonNullable<Parameters<typeof createSession>[1]> = {
+      agentEndReason: 'error',
+      runError: 'model exploded',
+    };
+    const { engine, item, dispatcher, restarts, runFailed, decision, sent } = await boardRetriedRun(
+      'board-retried-failure',
+      options,
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(runFailed).toHaveBeenCalledOnce();
+    expect(runFailed.mock.lastCall![1]).toMatchObject({ code: 'run_failed', attempt: 1 });
+    expect(restarts).toMatchObject([
+      [
+        { workItemId: item.id, role: 'work' },
+        { attempt: 2, resume: true },
+      ],
+    ]);
+    // The board's restart, not the dispatcher, queued the next attempt.
+    const queued = await decision();
+    expect(queued).toMatchObject({ status: 'retry', attempts: 1, deliveryGeneration: 1 });
+    expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'running', attempts: 1 });
+
+    options.agentEndReason = 'complete';
+    delete options.runError;
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    expect(sent()).toEqual([
+      expect.objectContaining({ id: queued.id }),
+      { id: `${queued.id}:retry:1:resume:2`, contents: expect.stringMatching(/ended before the work was finished/) },
+    ]);
+    // Attempt 2 ended with no outcome, which the board hears as its probe; the failure is told once.
+    expect(runFailed.mock.calls.filter(([, failure]) => failure.code === 'run_failed')).toHaveLength(1);
+  });
+
+  it('gives up through the board on a run that ends unfinished twice', async () => {
+    const { engine, item, dispatcher, restarts, runFailed, decision, sent } = await boardRetriedRun(
+      'board-retried-incomplete',
+      { agentEndReason: 'complete' },
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect(runFailed.mock.lastCall![1]).toMatchObject({ code: 'run_incomplete', attempt: 1 });
+    expect(restarts).toMatchObject([[{ workItemId: item.id }, { attempt: 2, resume: true }]]);
+    expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'probing', probes: 1 });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+    await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
+
+    expect(sent()).toHaveLength(2);
+    expect(runFailed).toHaveBeenCalledTimes(2);
+    expect(restarts).toHaveLength(1);
+    expect(await decision()).toMatchObject({ status: 'failed', attempts: 2, failureCode: 'run_incomplete' });
+    expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'needs_attention', probes: 2 });
+  });
+
+  it('retries a run it could not start itself, and never tells the board', async () => {
+    const { dispatcher, controller, restarts, runFailed, decision, sent } = await boardRetriedRun(
+      'board-retried-start',
+      { agentEndReason: 'complete' },
+    );
+    controller.getSession.mockResolvedValue(undefined);
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await decision()).toMatchObject({ status: 'retry', attempts: 1, failureCode: 'session_unavailable' });
+    expect(sent()).toEqual([]);
+    expect(runFailed).not.toHaveBeenCalled();
+    expect(restarts).toEqual([]);
+  });
+});

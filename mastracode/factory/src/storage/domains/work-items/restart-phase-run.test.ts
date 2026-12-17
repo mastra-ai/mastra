@@ -127,4 +127,31 @@ describe('restartPhaseRun', () => {
     const [start] = await storage.listPendingStarts(SCOPE.orgId, SCOPE.factoryProjectId, { statuses: ['retry'] });
     expect(start).toMatchObject({ kickoffKey: 'decision-1', status: 'retry', attempts: 1, availableAt: LATER });
   });
+
+  it("reopens a failed decision, not the session kickoff that carries the decision's key", async () => {
+    const { storage } = await makeStorage();
+    const failed = await failedDecision(storage, true);
+    // Factory's own session start for the run keys its kickoff by the decision too.
+    const prepared = await storage.prepareRunStart({
+      ...SCOPE,
+      userId: 'u',
+      workItem: {
+        id: failed.workItemId!,
+        input: { title: 'Fix login', stages: ['intake'], sessions: {}, metadata: {} },
+      },
+      role: 'triage',
+      session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+      resourceId: SCOPE.factoryProjectId,
+      kickoffKey: failed.id,
+      kickoffMessage: 'Start.',
+    });
+    await storage.claimPendingStarts(LEASE);
+    await storage.markPendingStart(prepared.binding.id, 'sent');
+
+    expect(await storage.restartPhaseRun(restart(failed.id, 2))).toBe('decision');
+    expect(await storage.restartPhaseRun(restart(failed.id, 2))).toBeNull();
+    expect(await storage.listPendingStarts(SCOPE.orgId, SCOPE.factoryProjectId)).toMatchObject([
+      { kickoffKey: failed.id, status: 'sent' },
+    ]);
+  });
 });

@@ -3897,8 +3897,10 @@ export class WorkItemsStorage extends FactoryStorageDomain {
 
   /**
    * Starts attempt `attempt` of the phase run decision `decisionId` started, no earlier than
-   * `availableAt`, by reopening the run's own record: the kickoff a host runs it from (the pending
-   * start whose `kickoffKey` names the decision), else the decision itself. Only a record whose
+   * `availableAt`, by reopening the run's own record: the decision itself while it is Factory's run
+   * (not settled as handed on), else the kickoff a host runs it from (the pending start whose
+   * `kickoffKey` names the decision). A Factory session's own kickoff can carry the decision's key
+   * too, so the decision is asked first. Only a record whose
    * last attempt is the one before `attempt` and that is not queued or held already reopens, so
    * asking again changes nothing. Answers which record reopened.
    */
@@ -3912,10 +3914,15 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   }): Promise<'pending-start' | 'decision' | null> {
     const scope = { org_id: input.orgId, factory_project_id: input.factoryProjectId };
     return this.#withTransaction(async ops => {
-      const start = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
+      const decision = await ops.findOne<GovernanceDbRow>('factory_deferred_decisions', {
         ...scope,
-        kickoff_key: input.decisionId,
+        id: input.decisionId,
       });
+      // A decision that settled handed its run to a host's kickoff; any other is the run.
+      const start =
+        decision && decision.status !== 'succeeded'
+          ? null
+          : await ops.findOne<GovernanceDbRow>('factory_pending_starts', { ...scope, kickoff_key: input.decisionId });
       if (start) {
         let reopened = false;
         await ops.updateAtomic<GovernanceDbRow>('factory_pending_starts', { ...scope, id: start.id }, current => {
