@@ -82,6 +82,7 @@ type EmbedderState = {
   calls: number;
   /** Texts containing this word fail permanently (a 400, like an input the provider refuses). */
   reject?: string;
+  paymentOn?: string;
   /** How many calls answer 429 before calls succeed again; Infinity keeps rate limiting. */
   rateLimited?: number;
   inputs?: string[];
@@ -104,6 +105,15 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
     doEmbed: async ({ values }: { values: string[] }) => {
       state.calls++;
       state.inputs?.push(...values);
+      if (state.paymentOn && values.some(value => value.includes(state.paymentOn!))) {
+        throw new APICallError({
+          message: 'Payment required',
+          url: 'https://example.com',
+          requestBodyValues: {},
+          statusCode: 402,
+          isRetryable: false,
+        });
+      }
       if (
         (state.rateLimited && state.rateLimited-- > 0) ||
         (state.rateLimitAfter !== undefined && state.calls > state.rateLimitAfter) ||
@@ -488,6 +498,53 @@ describe('Knowledge reembed()', () => {
     expect(result.rateLimited).toBe(true);
     expect(result.failed).toEqual([]);
     expect(result.nextCursor).toBeDefined();
+  });
+
+  it('pauses at a payment refusal on the dimension probe only when requested', async () => {
+    Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
+    state.paymentOn = 'dimension';
+    await expect(knowledge.reembed()).rejects.toMatchObject({ statusCode: 402 });
+    state.inputs = [];
+    const paused = await knowledge.reembed({ pauseOnPaymentRequired: true });
+    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), failed: [] });
+    expect(paused.rateLimited).toBeUndefined();
+    expect(state.inputs).toEqual(['dimension']);
+    state.paymentOn = undefined;
+    const resumed = await knowledge.reembed({ pauseOnPaymentRequired: true, cursor: paused.nextCursor });
+    expect(state.inputs[1]).toBe('dimension');
+    expect(resumed.embedded.pages).toBe(6);
+  });
+
+  it('resumes at an unpaid note without repeating the page or previous note', async () => {
+    await plain.addNote({ scope: 'org:globex', path: 'g1', text: 'First note' });
+    await plain.addNote({ scope: 'org:globex', path: 'g1', text: 'Next note' });
+    const { notes } = await (await storage.getStore('knowledge'))!.listNotes({
+      pageId: (await pageIds('org:globex'))[0]!.id,
+      read: 'all',
+    });
+    const scope = 'org:globex';
+    state.paymentOn = notes[1]!.text;
+    const normal = await knowledge.reembed({ scope });
+    expect(normal.failed).toMatchObject([{ kind: 'note', error: 'Payment required' }]);
+    expect(normal.nextCursor).toBeUndefined();
+    state.inputs = [];
+    const paused = await knowledge.reembed({ scope, pauseOnPaymentRequired: true });
+    expect(paused).toMatchObject({
+      paymentRequired: true,
+      failed: [],
+      embedded: { pages: 1, notes: 1 },
+      nextCursor: expect.any(String),
+    });
+    expect(paused.rateLimited).toBeUndefined();
+    expect(state.inputs).toHaveLength(3);
+    state.paymentOn = undefined;
+    const resumed = await knowledge.reembed({ scope, pauseOnPaymentRequired: true, cursor: paused.nextCursor });
+    expect(resumed.embedded).toEqual({ pages: 0, notes: 1, items: 0 });
+    expect(state.inputs.slice(3)).toEqual([notes[1]!.text]);
+    state.rateLimited = Infinity;
+    const limited = await knowledge.reembed({ scope, pauseOnPaymentRequired: true });
+    expect(limited.rateLimited).toBe(true);
+    expect(limited.paymentRequired).toBeUndefined();
   });
 
   it('retries a passing 429 and carries on', async () => {
