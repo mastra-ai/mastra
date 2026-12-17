@@ -196,6 +196,7 @@ describe('custom board public runtime', () => {
         secretEncryption: createFactorySecretEncryption({ primary: { id: 'test', key: Buffer.alloc(32, 7) } }),
       });
       let mastra: Mastra | undefined;
+      let stopFeed = () => {};
       try {
         const args = await factory.prepare();
         mastra = new Mastra(args);
@@ -255,6 +256,35 @@ describe('custom board public runtime', () => {
         const { workItem } = await itemResponse.json();
         const workItems = storage.getDomain<WorkItemsStorage>('work-items');
         const transitionPath = `/web/factory/projects/${project.id}/work-items/${workItem.id}/transition`;
+        // A person's move answers 202; its verdict lands on the project's feed.
+        const feed = await app.request(`/web/factory/projects/${project.id}/feed-events`);
+        let heard = '';
+        const reader = feed.body!.getReader();
+        stopFeed = () => void reader.cancel().catch(() => undefined);
+        void (async () => {
+          const decoder = new TextDecoder();
+          for (;;) {
+            const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
+            if (done) return;
+            heard += decoder.decode(value, { stream: true });
+          }
+        })();
+        await vi.waitFor(() => expect(heard).toContain(': ping'));
+        const verdict = async (response: Response) => {
+          expect(response.status).toBe(202);
+          const { inputId } = await response.json();
+          let line: string | undefined;
+          await vi.waitFor(
+            () => {
+              line = heard
+                .split('\n')
+                .find(entry => entry.startsWith('data: ') && entry.includes(`"inputId":"${inputId}"`));
+              expect(line).toBeDefined();
+            },
+            { timeout: 10_000 },
+          );
+          return JSON.parse(line!.slice('data: '.length));
+        };
         const denied = await post(transitionPath, {
           board: 'release',
           stage: 'preparing',
@@ -262,7 +292,7 @@ describe('custom board public runtime', () => {
           requestId: randomUUID(),
           cause: 'release-draft',
         });
-        expect(await denied.json()).toMatchObject({ result: { status: 'rejected', code: 'approval_required' } });
+        expect(await verdict(denied)).toMatchObject({ status: 'rejected', code: 'approval_required' });
         expect(await workItems.get({ orgId: 'release-org', id: workItem.id })).toMatchObject({
           stages: ['queued'],
           revision: workItem.revision,
@@ -275,9 +305,7 @@ describe('custom board public runtime', () => {
           requestId: randomUUID(),
           cause: 'release-approved',
         };
-        const response = await post(transitionPath, approvedRequest);
-        const { result } = await response.json();
-        expect(result).toMatchObject({ status: 'accepted', stage: 'preparing', revision: workItem.revision + 1 });
+        expect(await verdict(await post(transitionPath, approvedRequest))).toMatchObject({ status: 'accepted' });
         await vi.waitFor(
           async () => {
             expect(
@@ -382,13 +410,18 @@ describe('custom board public runtime', () => {
         expect(evaluations.filter(row => row.ingress_id === toolIngresses[0]!.id)).toHaveLength(1);
         const terminal = await workItems.get({ orgId: 'release-org', id: workItem.id });
         expect(terminal?.revision).toBeGreaterThan(workItem.revision + 2);
+        // The move was answered, so asking it again answers the same verdict on the spot.
         const replay = await post(transitionPath, approvedRequest);
-        expect(await replay.json()).toMatchObject({ result });
+        expect(replay.status).toBe(200);
+        expect(await replay.json()).toMatchObject({
+          result: { status: 'accepted', stage: 'preparing', revision: workItem.revision + 1 },
+        });
         expect(await workItems.get({ orgId: 'release-org', id: workItem.id })).toEqual(terminal);
         expect(await workItems.listDeferredDecisions('release-org', project.id)).toEqual(decisions);
         expect(await storage.ops.findMany('factory_rule_evaluations', {})).toEqual(evaluations);
         expect(await workItems.getToolResultCursor('release-org', project.id, publisher.id)).toEqual(cursor);
       } finally {
+        stopFeed();
         try {
           await factory.shutdown();
           await mastra?.stopWorkers();

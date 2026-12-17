@@ -989,14 +989,15 @@ describe('MastraFactory.prepare', () => {
       storage: fakeStorage(),
       sandbox: new PlainSandbox(),
     }).prepare();
-    expect(plain).not.toHaveProperty('workflows');
+    // The default board engine's `factory-board` workflow is registered either way.
+    expect(Object.keys(plain.workflows ?? {})).toEqual(['factory-board']);
 
     const building = await new MastraFactory({
       secretEncryption,
       storage: fakeStorage(),
       sandbox: new BuildingSandbox(),
     }).prepare();
-    expect(Object.keys(building.workflows ?? {})).toEqual(['factory-environment-build']);
+    expect(Object.keys(building.workflows ?? {}).sort()).toEqual(['factory-board', 'factory-environment-build']);
     expect(building.workflows?.['factory-environment-build']?.id).toBe('factory-environment-build');
   });
 

@@ -15,6 +15,7 @@ import { PgFactoryStorage, PostgresStore } from '@mastra/pg';
 import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-engine/engine.js';
 import { createWorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { MastraFactory } from '../factory.js';
@@ -271,7 +272,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         await next();
       });
       mountApiRoutes(app, args.server?.apiRoutes ?? []);
-      const send = async (method: string, path: string, body?: unknown) => {
+      const request = async (method: string, path: string, body?: unknown) => {
         const response = await app.request(path, {
           method,
           headers: { 'content-type': 'application/json' },
@@ -279,6 +280,49 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         });
         const text = await response.text();
         return { status: response.status, json: (text ? JSON.parse(text) : null) as any };
+      };
+      /**
+       * A person's move the board engine settles later answers 202 with an input id, and its verdict
+       * lands on the project's feed. This waits for it the way the board does: a rejection answers
+       * `{ inputId, result }`; an accepted move is asked again, which answers the recorded result.
+       */
+      const send = async (method: string, path: string, body?: unknown) => {
+        const move =
+          method === 'POST' ? /^\/web\/factory\/projects\/([^/]+)\/work-items\/[^/]+\/transition$/.exec(path) : null;
+        if (!move) return request(method, path, body);
+        const feed = await app.request(`/web/factory/projects/${move[1]}/feed-events`);
+        const reader = feed.body!.getReader();
+        let heard = '';
+        const reading = (async () => {
+          const decoder = new TextDecoder();
+          for (;;) {
+            const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
+            if (done) return;
+            heard += decoder.decode(value, { stream: true });
+          }
+        })();
+        try {
+          await vi.waitFor(() => expect(heard).toContain(': ping'));
+          const answer = await request(method, path, body);
+          if (answer.status !== 202) return answer;
+          let verdict: { status: string } | undefined;
+          await vi.waitFor(
+            () => {
+              const line = heard
+                .split('\n')
+                .find(entry => entry.startsWith('data: ') && entry.includes(`"inputId":"${answer.json.inputId}"`));
+              expect(line).toBeDefined();
+              verdict = JSON.parse(line!.slice('data: '.length));
+            },
+            { timeout: 15_000 },
+          );
+          if (verdict!.status !== 'accepted')
+            return { status: answer.status, json: { ...answer.json, result: verdict } };
+          return request(method, path, body);
+        } finally {
+          await reader.cancel().catch(() => undefined);
+          await reading;
+        }
       };
       return {
         factory,
@@ -1038,7 +1082,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         });
         const orgId = `org-${randomUUID()}`;
         const db = database();
-        const first = await boot(db, orgId);
+        const first = await boot(db, orgId, { boardEngine: createDispatcherBoardEngine });
         const projectId = await runnableProject(first, orgId);
         await configureShipyard(first, projectId);
         seedPlan(first, 'acme/shipyard');
@@ -1171,7 +1215,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
         // Switched back to the dispatcher for a while and then to the workflow engine again, the
         // cards' runs are of an era before the dispatcher ran them, so each is taken on afresh.
-        await boot(db, orgId);
+        await boot(db, orgId, { boardEngine: createDispatcherBoardEngine });
         const retaken = new Set<string>();
         await boot(db, orgId, {
           boardEngine: context => {

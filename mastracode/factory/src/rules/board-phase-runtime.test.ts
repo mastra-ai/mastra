@@ -23,6 +23,7 @@ import { ABORT_AGENT_CONTROLLER_SESSION_ROUTE } from '@mastra/server/handlers/ag
 import { Hono } from 'hono';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-engine/engine.js';
 import { createWorkflowBoardEngine, WorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { defineBoard } from '../boards/index.js';
@@ -1564,8 +1565,8 @@ it("moves a card on the workflow engine by its agent's reported outcome once a s
 }, 90_000);
 
 describe.each([
-  ['dispatcher', undefined],
-  ['workflow', createWorkflowBoardEngine],
+  ['dispatcher', createDispatcherBoardEngine],
+  ['workflow', undefined],
 ] as const)('board phase fields at runtime (%s engine)', (engineName, boardEngine) => {
   it('starts a phase only for the cards its condition matches, and moves the card on the outcome its exit tool approves', async () => {
     const requests: string[] = [];
