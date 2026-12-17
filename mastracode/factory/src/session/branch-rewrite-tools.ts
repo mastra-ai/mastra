@@ -214,8 +214,17 @@ export function createBranchRewriteTools(options: {
         const { upToDate } = await git.push(access, expectedHead, commit, saved.targetHead, () =>
           replace(prepared, grant?.bindingId),
         );
-        await change(prepared.id, null);
-        const result = { branch: session.branch, repository: repository.slug, changeRequestId, commit };
+        // The approval is already spent. A cleanup failure cannot undo a confirmed remote update.
+        const cleanupWarning = await change(prepared.id, null)
+          .then(() => undefined)
+          .catch(() => 'Could not clear rewrite preparation. Check the remote before making further changes.');
+        const result = {
+          branch: session.branch,
+          repository: repository.slug,
+          changeRequestId,
+          commit,
+          ...(cleanupWarning && { cleanupWarning }),
+        };
         if (upToDate) return { ...result, pushed: false, upToDate };
         await options.record(target, {
           branch: session.branch,
