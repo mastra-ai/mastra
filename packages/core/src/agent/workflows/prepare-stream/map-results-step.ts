@@ -161,12 +161,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
       await fireRunHooks(
         runHooks,
         'onError',
-        {
-          ...runHookEvent('error'),
-          error: runHookError(error),
-          ...(Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
-          totalUsage,
-        },
+        { ...runHookEvent('error'), error: runHookError(error), totalUsage },
         capabilities.logger,
       );
     };
@@ -221,7 +216,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
               toolCalls: runHookToolCalls(props.toolCalls),
               toolResults: runHookToolResults(props.toolResults),
               usage,
-              totalUsage: runUsage,
+              totalUsage: { ...runUsage },
               ...(props.model && { model: { provider: props.model.provider, modelId: props.model.modelId } }),
             },
             capabilities.logger,

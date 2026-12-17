@@ -71,7 +71,14 @@ export interface StepRecord {
  */
 export function calculateAccumulatedUsage(
   currentUsage: AccumulatedUsage,
-  executionUsage?: Partial<AccumulatedUsage>,
+  executionUsage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+    cachedInputTokens?: number;
+    cacheCreationInputTokens?: number;
+    reasoningTokens?: number;
+  },
 ): AccumulatedUsage {
   const accumulate = (current: number | undefined, next: number | undefined) =>
     current !== undefined && next !== undefined ? current + next : undefined;
@@ -82,13 +89,7 @@ export function calculateAccumulatedUsage(
     totalTokens: accumulate(currentUsage.totalTokens, executionUsage?.totalTokens),
   };
   // Only emit detail fields once some step reported them, so providers without caching don't show a misleading 0
-  for (const key of [
-    'cachedInputTokens',
-    'cacheCreationInputTokens',
-    'cacheCreationInputTokens5m',
-    'cacheCreationInputTokens1h',
-    'reasoningTokens',
-  ] as const) {
+  for (const key of ['cachedInputTokens', 'cacheCreationInputTokens', 'reasoningTokens'] as const) {
     const current = currentUsage[key];
     const step = executionUsage?.[key];
     if (current !== undefined || step !== undefined) {

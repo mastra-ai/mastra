@@ -760,6 +760,11 @@ describe("an evented run's defaultOptions on a process that did not start it", (
       },
     );
 
+    /** A TokenLimiter that keeps its count across durable steps, as any processor can by declaring `durableState`. */
+    class CarriedTokenLimiter extends TokenLimiter {
+      readonly durableState = ['currentTokens', 'limitReachedNotified'];
+    }
+
     it.each(where)(
       "counts a defaultOptions TokenLimiter's limit across the run's steps $where",
       async ({ handOff }) => {
@@ -767,7 +772,7 @@ describe("an evented run's defaultOptions on a process that did not start it", (
         const result = await run({
           handOff,
           text: 'one two three four five six seven eight nine ten',
-          agentConfig: () => ({ defaultOptions: { outputProcessors: [new TokenLimiter({ limit: 15 })] } }),
+          agentConfig: () => ({ defaultOptions: { outputProcessors: [new CarriedTokenLimiter({ limit: 15 })] } }),
           streamOptions: { maxSteps: 2 },
         });
 

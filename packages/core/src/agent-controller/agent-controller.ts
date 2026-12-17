@@ -2947,6 +2947,7 @@ export class AgentController<TState = {}> {
       // Only the tools a step actually calls decide whether it runs sequentially,
       // so calls that need no approval and cannot suspend run in parallel.
       toolCallConcurrency: { strategy: 'called' },
+      onStepFinish: this.createRawUsageRecorder(context?.threadId ?? session.thread.getId()),
     };
 
     // Auto-enable Anthropic server-side fallbacks for fable-5 so a classifier
@@ -3583,11 +3584,6 @@ export class AgentController<TState = {}> {
       const binding = this.#boundRun(event);
       if (binding) await this.recordStepUsage(binding.threadId, event.eventId, event.usage);
     },
-    // A model step that failed is reported only here, with the tokens it used.
-    onError: async event => {
-      const binding = this.#boundRun(event);
-      if (binding && event.usage) await this.recordStepUsage(binding.threadId, event.eventId, event.usage);
-    },
     onTitleGenerated: async event => {
       const binding = this.#boundRun(event);
       if (!binding) return;
@@ -3610,6 +3606,25 @@ export class AgentController<TState = {}> {
     return binding.controllerId === this.id && binding.agentId === event.agentId && binding.threadId === event.threadId
       ? binding
       : undefined;
+  }
+
+  /**
+   * Keeps the last step's raw provider usage on the thread's total, in the process that started
+   * the run. Run hook usage has no raw provider usage, so the run hooks count the tokens and this
+   * adds the raw usage to the total they saved.
+   */
+  private createRawUsageRecorder(threadId: string | null): (step: { usage?: unknown }) => Promise<void> {
+    return async step => {
+      const raw = toStepTokenUsage(step.usage)?.raw;
+      if (!threadId || raw === undefined || !this.#resolveStorage()) return;
+      try {
+        await this.writeThreadMetadataValues(threadId, metadata =>
+          metadata.tokenUsage ? { tokenUsage: { ...(metadata.tokenUsage as TokenUsage), raw } } : {},
+        );
+      } catch {
+        // The next step saves its own raw usage.
+      }
+    };
   }
 
   /**

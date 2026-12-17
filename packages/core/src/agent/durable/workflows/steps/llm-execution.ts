@@ -786,7 +786,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           Object.keys(failedUsage).length
             ? addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), failedUsage)
             : typedInput.accumulatedUsage,
-          failedUsage,
         );
 
         return {

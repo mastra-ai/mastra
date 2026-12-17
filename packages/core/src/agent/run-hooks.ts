@@ -19,9 +19,7 @@ export type RunHookUsage = {
   totalTokens?: number;
   cachedInputTokens?: number;
   cacheCreationInputTokens?: number;
-  /** Cache writes kept for 5 minutes, when the provider prices them separately. */
   cacheCreationInputTokens5m?: number;
-  /** Cache writes kept for 1 hour, when the provider prices them separately. */
   cacheCreationInputTokens1h?: number;
   reasoningTokens?: number;
 };
@@ -70,8 +68,6 @@ export type RunFinishEvent = RunHookEvent & {
 
 export type RunErrorEvent = RunHookEvent & {
   error: { name: string; message: string; id?: string };
-  /** Tokens the step that failed used, when it reported any before failing. */
-  usage?: RunHookUsage;
   /** Tokens the run's steps used, including what the step that failed reported. */
   totalUsage: RunHookUsage;
 };
