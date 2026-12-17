@@ -1307,7 +1307,7 @@ export const agent = new Agent({
 
 Set `runHooks` on [`Mastra`](/reference/core/mastra-class) to run hooks for every agent registered on it, sub-agents included. Mastra's hooks run first, then the agent's. Each event carries `agentId`, so branch on it when a hook applies to some agents only.
 
-The step that reaches an event waits for its hooks. A hook that throws or takes longer than 30 seconds is tried again, up to 3 times. After that, Mastra logs the failure and the run continues. A durable engine can deliver the same event more than once, so make hooks idempotent: every delivery of an event has the same `eventId`.
+The step that reaches an event waits for its hooks. A hook that throws is tried up to 3 times. After that, Mastra logs the failure and the run continues. A hook that hasn't settled within 30 seconds isn't tried again: Mastra logs it and the run continues without waiting for it, while that call keeps running. A durable engine can deliver the same event more than once, so make hooks idempotent: every delivery of an event has the same `eventId`.
 
 <PropertiesTable
   content={[
