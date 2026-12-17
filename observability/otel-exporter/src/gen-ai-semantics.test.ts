@@ -682,7 +682,7 @@ describe('convertMastraMessagesToGenAIMessages', () => {
   it('keeps reasoning and provider-executed tool calls with their results', () => {
     expect(
       convert({
-        text: '',
+        text: 'It is sunny.',
         reasoningText: 'Search first.',
         toolCalls: [
           { toolCallId: 'ws-1', toolName: 'web_search', args: { query: 'Paris weather' }, providerExecuted: true },
@@ -706,6 +706,7 @@ describe('convertMastraMessagesToGenAIMessages', () => {
             id: 'ws-1',
             server_tool_call_response: { type: 'web_search', response: JSON.stringify({ answer: 'Sunny' }) },
           },
+          { type: 'text', content: 'It is sunny.' },
           { type: 'tool_call', id: 'call-1', name: 'get_weather', arguments: JSON.stringify({ city: 'Paris' }) },
         ],
       },

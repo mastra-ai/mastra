@@ -161,21 +161,25 @@ const toGenAIOutputMessage = (output: MastraModelOutput, finishReason?: string):
   if (typeof output.reasoningText === 'string' && output.reasoningText.length > 0) {
     parts.push({ type: 'reasoning', content: output.reasoningText });
   }
-  // Keep the text part unless it is empty and the step was tool-only.
-  if (text !== undefined && (text.length > 0 || toolCalls.length === 0)) {
-    parts.push({ type: 'text', content: text });
-  }
+  // The output holds no part order. A provider runs its tools before the model writes the
+  // answer, and the model asks for client tools after its text.
+  const clientCalls: GenAIMessagePart[] = [];
   for (const call of toolCalls) {
     const id = String(call.toolCallId ?? '');
     const name = String(call.toolName ?? '');
     const args = JSON.stringify(call.args ?? call.input);
     if (call.providerExecuted !== true) {
-      parts.push({ type: 'tool_call', id, name, arguments: args });
+      clientCalls.push({ type: 'tool_call', id, name, arguments: args });
       continue;
     }
     parts.push({ type: 'server_tool_call', id, name, server_tool_call: { type: name, arguments: args } });
     parts.push(...responses.filter(r => r.id === id));
   }
+  // Keep the text part unless it is empty and the step was tool-only.
+  if (text !== undefined && (text.length > 0 || toolCalls.length === 0)) {
+    parts.push({ type: 'text', content: text });
+  }
+  parts.push(...clientCalls);
   return withFinishReason({ role: 'assistant', parts }, finishReason);
 };
 
