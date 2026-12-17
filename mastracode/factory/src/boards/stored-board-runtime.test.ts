@@ -798,14 +798,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         });
         expect(pullRequest.stages).toEqual(['intake']);
         await ruleMoves(replica, orgId, projectId, pullRequest, 'pr-review');
+        // The agent here publishes no review, so Review (which ends with the published review)
+        // counts its run incomplete; that the review run started is what this checks.
         await vi.waitFor(
           async () => {
             const review = (await decisionsFor(pullRequest)).find(record => record.decision.type === 'invokeSkill');
-            expect(review).toMatchObject({ status: 'succeeded', decision: { role: 'review' } });
+            expect(review).toMatchObject({ decision: { role: 'review' } });
+            expect(runsOf(requests, 'factory-review', 'Add rate limiting')).not.toEqual([]);
           },
           { timeout: 20_000 },
         );
-        expect(runsOf(requests, 'factory-review', 'Add rate limiting')).not.toEqual([]);
 
         // Each card's board run is stored in the workflow storage version Factory was configured with.
         if (boardEngine) {
