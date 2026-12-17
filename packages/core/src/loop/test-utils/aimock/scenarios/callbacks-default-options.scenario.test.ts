@@ -438,6 +438,40 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     );
   });
 
+  it('defaultOptions.onAbort keeps the reasoning of a step aborted mid-stream', async () => {
+    const llm = getMock();
+    // Slowed down so the abort lands after the reasoning and while the reply is still arriving.
+    llm.on({ endpoint: 'chat' }, { content: REPLY, reasoning: THOUGHT }, { chunkSize: 4, latency: 30 });
+    const aborts: any[] = [];
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      defaultOptions: { onAbort: (event: any) => void aborts.push(event) } as AgentExecutionOptions,
+    });
+
+    const controller = new AbortController();
+    const result = await agent.stream('Hello.', { abortSignal: controller.signal });
+    const output = result.output ?? result;
+    try {
+      for await (const chunk of output.fullStream) {
+        if (chunk.type === 'text-delta') controller.abort();
+      }
+    } catch {
+      // Durable streams can reject with AbortError after the abort chunk.
+    }
+    result.cleanup?.();
+
+    await vi.waitFor(() => expect(aborts).toHaveLength(1));
+    const steps = aborts[0].steps.map((step: any) => ({
+      finishReason: step.finishReason,
+      reasoningText: step.reasoningText,
+      reasoning: reasoningView({ ...step, runId: output.runId }),
+    }));
+    // The regular loop reports only the steps completed before the abort; a durable run also reports the aborted one.
+    expect(steps).toEqual(
+      isDurableEngineVariant(engine) ? [{ finishReason: 'abort', reasoningText: THOUGHT, reasoning: [thought] }] : [],
+    );
+  });
+
   it('defaultOptions.onError fires once with the provider error', async () => {
     const llm = getMock();
     llm.on(
