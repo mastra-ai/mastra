@@ -122,12 +122,38 @@ describe('sequences through PlatformKnowledge', () => {
     ]);
   });
 
+  it('upserts through a single guarded operation and preserves reported refusals', async () => {
+    const item = { externalId: 'law', occurredAt: at, writtenBy: 'host', resolvedSchema: null };
+    const { storage, calls } = await service(operation =>
+      operation === 'upsertSequenceItems'
+        ? {
+            body: [
+              { status: 'created', item },
+              { status: 'refused', error: { name: 'TypeError', message: 'Missing date' } },
+            ],
+          }
+        : unknownOperation,
+    );
+    const input = {
+      sequenceId: 'p1',
+      items: [item, { ...item, externalId: 'other', occurredAt: null }],
+      refusals: 'report' as const,
+      activity: { author: 'host' },
+    };
+    const result = await storage.sequences!.upsertItems(input);
+    expect(result).toEqual([
+      { status: 'created', item },
+      { status: 'refused', error: new TypeError('Missing date') },
+    ]);
+    expect(calls).toEqual([{ operation: 'upsertSequenceItems', input }]);
+  });
+
   it('never sends raw sequence writes or locks', async () => {
     const { storage, calls } = await service(() => unknownOperation);
     const sequences = storage.sequences!;
     await expect(sequences.lockSequence({ sequenceId: 'p1' })).rejects.toThrow(/lockSequence/);
     await expect(sequences.markSequence({ pageId: 'p1', orderBy: 'timeline' })).rejects.toThrow(/markSequence/);
-    await expect(sequences.upsertItems({ sequenceId: 'p1', items: [] })).rejects.toThrow(/upsertItems/);
+    await expect(sequences.upsertItems({ sequenceId: 'p1', items: [] })).resolves.toEqual([]);
     await expect(sequences.removeItems({ sequenceId: 'p1', items: [] })).rejects.toThrow(/removeItems/);
     await expect(sequences.purgeItems({ sequenceId: 'p1', deletedBefore: at, limit: 1 })).rejects.toThrow(/purgeItems/);
     expect(calls).toEqual([]);
