@@ -1252,7 +1252,8 @@ describe('SourceControlStorage', () => {
       const key = { sessionId: 'session', projectRepositoryId: 'link' };
       const branch = 'feat/x';
       const changeRequestId = '17';
-      const { id } = await repos.upsert({ ...key, branch, changeRequestId });
+      const created = await repos.upsert({ ...key, branch, changeRequestId });
+      const { id } = created;
       const ref = { id, branch, changeRequestId };
       const next = {
         id: randomUUID(),
@@ -1271,8 +1272,16 @@ describe('SourceControlStorage', () => {
       const consume = () => repos.changeBranchRewrite({ ...ref, expectedId: next.id, next: null });
       expect(await prepare()).toBe(true);
       expect(await prepare()).toBe(false);
-      expect((await repos.upsert({ ...key, branch })).branchRewrite).toEqual(next);
+      expect(created.branchRewrite).toBeUndefined();
+      const updated = await repos.upsert({ ...key, branch });
+      const [before] = await repos.listBySession({ sessionId: key.sessionId });
       expect((await Promise.all([consume(), consume()])).sort()).toEqual([false, true]);
+      // Earlier readers must keep their own proposal ID when attempting a conditional write.
+      expect(updated.branchRewrite).toEqual(next);
+      expect(before?.branchRewrite).toEqual(next);
+      expect(await repos.changeBranchRewrite({ ...ref, expectedId: before?.branchRewrite?.id ?? null, next })).toBe(
+        false,
+      );
       expect(await prepare()).toBe(true);
       expect((await repos.upsert({ ...key, changeRequestId: '18' })).branchRewrite).toBeUndefined();
       expect(await consume()).toBe(false);

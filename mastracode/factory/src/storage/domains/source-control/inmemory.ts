@@ -655,7 +655,7 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
         if (input.changeRequestId !== undefined) existing.changeRequestId = input.changeRequestId;
         if (input.changeRequestUrl !== undefined) existing.changeRequestUrl = input.changeRequestUrl;
         existing.updatedAt = now;
-        return existing;
+        return structuredClone(existing);
       }
       const branch = input.branch ?? input.fallbackBranch;
       if (!branch) throw new Error('A session repository row needs a branch when it is first recorded.');
@@ -671,7 +671,7 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
         createdAt: now,
       };
       this.sessionRepositoriesRows.push(created);
-      return created;
+      return structuredClone(created);
     },
     changeBranchRewrite: async ({ id, branch, changeRequestId, expectedId, next }: ChangeBranchRewrite) => {
       const row = this.sessionRepositoriesRows.find(candidate => candidate.id === id);
@@ -688,6 +688,6 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
       return true;
     },
     listBySession: async ({ sessionId }: { sessionId: string }): Promise<SourceControlSessionRepository[]> =>
-      this.sessionRepositoriesRows.filter(row => row.sessionId === sessionId),
+      structuredClone(this.sessionRepositoriesRows.filter(row => row.sessionId === sessionId)),
   };
 }
