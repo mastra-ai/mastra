@@ -251,6 +251,20 @@ describe('extractMessageEmbeddingText', () => {
     expect(first).toContain('throwingTool');
     expect(first).toContain('[Unserializable]');
   });
+
+  it('serializes a large tool result in linear time, so a big payload cannot stall indexing', () => {
+    const result = Array.from({ length: 10_000 }, (_, index) => ({ index, marker: `row-${index}` }));
+    const msg = message({ role: 'assistant' });
+    msg.content = { format: 2, parts: [toolPart('bigTool', { page: 1 }, result)] };
+
+    const started = performance.now();
+    const text = extractMessageEmbeddingText(msg)!;
+    const elapsed = performance.now() - started;
+
+    expect(text).toContain('Result: [{"index":0,"marker":"row-0"}');
+    expect(text).toContain('"marker":"row-9999"');
+    expect(elapsed).toBeLessThan(2000);
+  }, 10_000);
 });
 
 describe('chunkMessageText', () => {

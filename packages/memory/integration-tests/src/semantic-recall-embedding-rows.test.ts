@@ -431,7 +431,7 @@ describe('Memory message rows', () => {
   });
 
   it('indexes a tool-result-only assistant message and recalls it by the result', async () => {
-    const { memory, storage, vector, message, toolMessage, threadId } = await setup();
+    const { memory, storage, vector, message, toolMessage, threadId, resourceId } = await setup();
     const question = message('what is the weather in Paris?');
     const answer = toolMessage('getWeather', { city: 'Paris' }, { codeWord: 'ZEBRA-7731', tempC: 18 });
 
@@ -450,6 +450,7 @@ describe('Memory message rows', () => {
 
     const recalled = await memory.recall({
       threadId,
+      resourceId,
       vectorSearchString: 'ZEBRA',
       threadConfig: { lastMessages: false, semanticRecall: { topK: 1, messageRange: 0 } },
     });
@@ -457,7 +458,7 @@ describe('Memory message rows', () => {
   });
 
   it('replaces a message row with tool data when an edit swaps its text for a tool-only response', async () => {
-    const { memory, vector, message, toolMessage, threadId } = await setup();
+    const { memory, vector, message, toolMessage, threadId, resourceId } = await setup();
     const saved = message('the code word is ZEBRA-7731');
     await memory.saveMessages({ messages: [saved] });
     expect((await readRows(vector)).map(row => row.id)).toEqual([saved.id]);
@@ -475,6 +476,7 @@ describe('Memory message rows', () => {
 
     const recalled = await memory.recall({
       threadId,
+      resourceId,
       vectorSearchString: 'ZEBRA',
       threadConfig: { lastMessages: false, semanticRecall: { topK: 1, messageRange: 0 } },
     });
