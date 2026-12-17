@@ -84,6 +84,8 @@ overrides:
   cookie: '>=1.1.1 <2'
   tmp: '>=0.2.7'
   jsondiffpatch: '>=0.7.6'
+  '@firebase/database-compat': 2.1.7
+  '@firebase/database-types': 1.0.22
   ssri: '>=6.0.2'
   jws: ^4.0.1
   '@esbuild-kit/core-utils>esbuild': 0.25.12
@@ -1918,7 +1920,7 @@ importers:
         specifier: ^11.17.2
         version: 11.17.2
       posthog-docusaurus:
-        specifier: ^2.0.5
+        specifier: 2.0.5
         version: 2.0.5
       posthog-js:
         specifier: ^1.438.21

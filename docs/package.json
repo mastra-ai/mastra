@@ -80,7 +80,7 @@
     "hast-util-to-mdast": "^10.1.2",
     "lucide-react": "catalog:",
     "mermaid": "^11.17.2",
-    "posthog-docusaurus": "^2.0.5",
+    "posthog-docusaurus": "2.0.5",
     "posthog-js": "^1.438.21",
     "react": "catalog:",
     "react-dom": "catalog:",

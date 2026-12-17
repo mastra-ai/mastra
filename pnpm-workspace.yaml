@@ -385,6 +385,11 @@ overrides:
   cookie: '>=1.1.1 <2'
   tmp: '>=0.2.7'
   jsondiffpatch: '>=0.7.6'
+  # Stay on Node 22: newer @firebase/database-compat, database, component and util releases
+  # require Node >=24.12, and firebase-admin's caret ranges float onto them. These two pin
+  # their whole @firebase subtree to the last releases that support Node 20+.
+  '@firebase/database-compat': 2.1.7
+  '@firebase/database-types': 1.0.22
   ssri: '>=6.0.2'
   jws: ^4.0.1
   # Vanta 2026-10-23: GHSA-67mh-4wv8-2f99. drizzle-kit (dev CLI) -> @esbuild-kit/core-utils
