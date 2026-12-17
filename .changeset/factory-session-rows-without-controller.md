@@ -32,6 +32,7 @@ new SessionRowRoutes({
 - `runs.runs` answers which threads have a run in progress. `leasedThreadRuns(pubsub)` reads each thread's lease, so it finds runs on other instances. `processSessionRuns()` lists the runs of the current process and the runs suspended in its Mastra storage, as the deployed Factory does.
 - A session row needs only an id, its owner, title, visibility and last update. Branch, repository and setup time are optional. `origin` says who started a session that has no branch.
 - A host whose sessions are single threads matches cards to them by thread with `cardSessionKey: 'threadId'`.
+- `sessionActivity()` from `@mastra/factory/session/session-row-view` takes `cardSessionIds` and `sessionStatuses` in place of `cards`. A host that mounts `SessionRowRoutes` doesn't call it.
 
 `GET /web/factory/projects/:id/session-activity` also answers `sessionStatuses`. It maps each session the reader can see to its own status, by the id its row goes by, and leaves out idle and finished sessions. A host whose sidebar lists its own sessions can read statuses there, so its rows and the board's cards come from the same answer.
 
