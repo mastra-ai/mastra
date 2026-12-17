@@ -81,7 +81,7 @@
     "@radix-ui/react-tooltip": "^1.4.1",
     "hast-util-to-jsx-runtime": "^2.3.6",
     "lucide-react": "catalog:",
-    "shiki": "^1.29.2",
+    "shiki": "^4.6.1",
     "tailwind-merge": "^3.7.0"
   },
   "peerDependencies": {
