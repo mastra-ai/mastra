@@ -263,6 +263,25 @@ export class Vault implements VaultBroker {
     if (!options.bindingId) throw new Error('Missing binding ID');
     return this.#bind(options, options.bindingId);
   }
+  /** Trusted brokers only. Reissue the current token without extending the lease or fencing other replicas. */
+  async recoverBindingToken(options: VaultBindingOptions & { bindingId: string }): Promise<string | null> {
+    const { id } = await this.getBinding(options);
+    const raw = await this.#opts.storage.getBinding({ id });
+    if (!raw) throw new Error('Vault binding unavailable');
+    const { sessionId } = JSON.parse(await this.#binding(id, raw));
+    if (!sessionId) throw new Error('Vault binding revoked');
+    const session = await this.#opts.storage.getSession({ sessionId });
+    if (
+      !session ||
+      session.sessionId !== sessionId ||
+      session.bindingId !== id ||
+      !session.active ||
+      !(await this.#valid('session', session))
+    )
+      throw new Error('Invalid Vault session');
+    if (session.expiresAt.getTime() <= Date.now()) return null;
+    return this.mintToken({ sessionId });
+  }
   async #bind(options: VaultBindingOptions, bindingId?: string) {
     requireLicense();
     if (!this.#opts.onAudit) throw new Error('Vault bindings require onAudit');
