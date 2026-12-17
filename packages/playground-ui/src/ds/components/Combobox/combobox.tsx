@@ -52,7 +52,7 @@ type ComboboxSharedProps = {
    * or any variant outside a `Field`, is a compact trigger with the search inside the popup.
    */
   variant?: ComboboxVariant;
-  /** Icon sizes (`icon-*`) render a chevron-only trigger with the search in the popup; pass `aria-label` to name it. */
+  /** Icon sizes (`icon-*`) render a trigger with only a chevron, or `icon`, and the search in the popup; pass `aria-label` to name it. */
   size?: ButtonSize;
   /** At icon sizes, shown instead of the chevron. */
   icon?: React.ReactNode;
