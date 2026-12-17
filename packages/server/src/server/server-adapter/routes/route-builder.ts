@@ -139,7 +139,7 @@ export function wrapSchemaForQueryParams<T extends ZodRawShape>(schema: ZodObjec
   return z.object(newShape);
 }
 
-export interface RouteConfig<
+interface RouteConfig<
   TPathSchema extends z.ZodTypeAny | undefined = undefined,
   TQuerySchema extends z.ZodTypeAny | undefined = undefined,
   TBodySchema extends z.ZodTypeAny | undefined = undefined,
