@@ -28,11 +28,21 @@ import type { ModelCredentialsStorage } from './storage/domains/credentials/base
 import { FACTORY_SESSION_NOTIFICATION_SOURCE } from './tools/deliver.js';
 
 /** Set while the test boots the release before this one, which mounted the plain agent. */
-const engine = vi.hoisted(() => ({ plain: false, wakeFails: false }));
+const engine = vi.hoisted(() => ({ plain: false, wakeFails: false, scanFails: false }));
 vi.mock('./engine-upgrade.js', async importOriginal => ({
   ...(await importOriginal<typeof import('./engine-upgrade.js')>()),
   // The boot's second pass, so the test needn't wait a minute for it.
   UNSENT_GRACE_MS: 5_000,
+  continueRunsParkedOnPlainEngine: async (
+    ...args: Parameters<typeof import('./engine-upgrade.js').continueRunsParkedOnPlainEngine>
+  ) => {
+    if (engine.scanFails) {
+      engine.scanFails = false;
+      throw new Error('The workflow store is unavailable.');
+    }
+    const actual = await vi.importActual<typeof import('./engine-upgrade.js')>('./engine-upgrade.js');
+    return actual.continueRunsParkedOnPlainEngine(...args);
+  },
 }));
 vi.mock('./tools/deliver.js', async importOriginal => {
   const actual = await importOriginal<typeof import('./tools/deliver.js')>();
@@ -142,6 +152,7 @@ describe('a Factory upgraded onto the evented engine', () => {
     [', after a boot that stored its continuation and stopped before sending it', 'stored-unsent'],
     [', after a boot that stopped moments ago before sending its continuation', 'stored-just-now'],
     [', whose stored continuation was dismissed before it was sent', 'dismissed'],
+    [', after the boot could not list parked runs', 'scan-failed'],
   ] as const)(
     'parks again, on the evented engine, a tool call left waiting for approval on the plain one%s',
     async (_, before) => {
@@ -207,7 +218,7 @@ describe('a Factory upgraded onto the evented engine', () => {
         const turn = session.sendMessage({ content: 'Record the task.', requestContext });
         void turn.catch(() => undefined);
         await expect.poll(() => session.hasPersistedToolApproval('call_plain'), { timeout: 20_000 }).toBe(true);
-        if (before !== 'clean' && before !== 'wake-failed') {
+        if (before === 'stored-unsent' || before === 'stored-just-now' || before === 'dismissed') {
           // A boot on this release stored the keyed continuation, then stopped before sending it.
           const workflows = (await earlier.storage.getMastraStorage().getStore('workflows'))!;
           const [parked] = (await workflows.listWorkflowRuns({ workflowName: 'agentic-loop', status: 'suspended' }))
@@ -238,6 +249,8 @@ describe('a Factory upgraded onto the evented engine', () => {
         running = undefined;
 
         engine.plain = false;
+        // The boot's pass can't list the parked runs; its next pass, a moment later, can.
+        engine.scanFails = before === 'scan-failed';
         if (before === 'wake-failed') {
           // The first boot on this release can't wake the session: the run stays parked for the next boot.
           engine.wakeFails = true;
