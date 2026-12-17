@@ -26,7 +26,17 @@ import { createFactorySecretEncryption } from './secret-encryption.js';
 import type { ModelCredentialsStorage } from './storage/domains/credentials/base.js';
 
 /** Set while the test boots the release before this one, which mounted the plain agent. */
-const engine = vi.hoisted(() => ({ plain: false }));
+const engine = vi.hoisted(() => ({ plain: false, wakeFails: false }));
+vi.mock('./tools/deliver.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('./tools/deliver.js')>();
+  return {
+    ...actual,
+    deliverFactorySessionNotification: (...args: Parameters<typeof actual.deliverFactorySessionNotification>) => {
+      if (engine.wakeFails && args[1].kind === 'engine-upgrade') throw new Error('The session store is unavailable.');
+      return actual.deliverFactorySessionNotification(...args);
+    },
+  };
+});
 vi.mock('@mastra/code-sdk', async importOriginal => {
   const actual = await importOriginal<typeof import('@mastra/code-sdk')>();
   return {
@@ -113,105 +123,133 @@ async function boot(url: string) {
 
 afterEach(() => {
   engine.plain = false;
+  engine.wakeFails = false;
   vi.unstubAllEnvs();
 });
 
 describe('a Factory upgraded onto the evented engine', () => {
-  it('parks again, on the evented engine, a tool call left waiting for approval on the plain one', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'factory-engine-upgrade-'));
-    const url = `file:${join(dir, 'factory.db')}`;
-    const model = new LLMock({ port: 0 });
-    model.on({ predicate: request => JSON.stringify(request).includes('Tasks updated:') }, { content: reply });
-    model.on(
-      { predicate: request => JSON.stringify(request).includes('new run engine') },
-      { toolCalls: [{ id: 'call_evented', name: 'task_write', arguments: JSON.stringify({ tasks: [task] }) }] },
-    );
-    model.onMessage(/Record the task/, {
-      toolCalls: [{ id: 'call_plain', name: 'task_write', arguments: JSON.stringify({ tasks: [task] }) }],
-    });
-    vi.stubEnv('MASTRA_APP_DATA_DIR', dir);
-    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', undefined);
-    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
-    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
-    vi.stubEnv('OPENAI_API_KEY', 'sk-upgrade-test');
-    await model.start();
-    vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
-    let running: Awaited<ReturnType<typeof boot>> | undefined;
-    try {
-      // The release before: a session's task_write waits for its owner's approval, on the plain engine.
-      engine.plain = true;
-      running = await boot(url);
-      const before = running;
-      expect(before.mastra.getAgentById('code-agent').durable).toBeFalsy();
-      await before.storage
-        .getDomain<ModelCredentialsStorage>('model-credentials')
-        .setCredential({ orgId: ORG }, 'openai', { type: 'api_key', key: 'sk-upgrade-test' });
-      const { project } = await (await before.send('POST', '/web/factory/projects', { name: 'Upgrade' })).json();
-      await before.send('PATCH', `/web/factory/projects/${project.id}`, { defaultModelId: 'openai/gpt-5.6-sol' });
-      const installation = await before.sourceControl.installations.upsert({
-        orgId: ORG,
-        connectedByUserId: USER,
-        externalId: '123',
+  it.each([
+    ['', false],
+    [', after a boot that could not wake its session', true],
+  ])(
+    'parks again, on the evented engine, a tool call left waiting for approval on the plain one%s',
+    async (_, wakeFailsOnce) => {
+      const dir = mkdtempSync(join(tmpdir(), 'factory-engine-upgrade-'));
+      const url = `file:${join(dir, 'factory.db')}`;
+      const model = new LLMock({ port: 0 });
+      model.on({ predicate: request => JSON.stringify(request).includes('Tasks updated:') }, { content: reply });
+      model.on(
+        { predicate: request => JSON.stringify(request).includes('new run engine') },
+        { toolCalls: [{ id: 'call_evented', name: 'task_write', arguments: JSON.stringify({ tasks: [task] }) }] },
+      );
+      model.onMessage(/Record the task/, {
+        toolCalls: [{ id: 'call_plain', name: 'task_write', arguments: JSON.stringify({ tasks: [task] }) }],
       });
-      const repository = await before.sourceControl.repositories.upsert({
-        orgId: ORG,
-        input: { installationId: installation.id, externalId: '456', slug: 'upgrade/project', defaultBranch: 'main' },
-      });
-      const connection = await before.sourceControl.connections.create({
-        orgId: ORG,
-        factoryProjectId: project.id,
-        installationId: installation.id,
-        createdByUserId: USER,
-      });
-      const projectRepository = await before.sourceControl.projectRepositories.link({
-        orgId: ORG,
-        connectionId: connection.id,
-        repositoryId: repository.id,
-      });
-      const sessionId = randomUUID();
-      const created = await before.send('POST', `/web/source-control/projects/${projectRepository.id}/sessions`, {
-        sessionId,
-      });
-      expect(created.status, await created.text()).toBe(200);
-      const requestContext = userContext();
-      const session = (await before.controller.getSession(sessionId, requestContext))!;
-      await session.state.set({ yolo: false });
-      const threadId = session.thread.getId()!;
-      const turn = session.sendMessage({ content: 'Record the task.', requestContext });
-      void turn.catch(() => undefined);
-      await expect.poll(() => session.hasPersistedToolApproval('call_plain'), { timeout: 20_000 }).toBe(true);
-      await running.close();
-      running = undefined;
+      vi.stubEnv('MASTRA_APP_DATA_DIR', dir);
+      vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', undefined);
+      vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+      vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+      vi.stubEnv('OPENAI_API_KEY', 'sk-upgrade-test');
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      let running: Awaited<ReturnType<typeof boot>> | undefined;
+      try {
+        // The release before: a session's task_write waits for its owner's approval, on the plain engine.
+        engine.plain = true;
+        running = await boot(url);
+        const before = running;
+        expect(before.mastra.getAgentById('code-agent').durable).toBeFalsy();
+        await before.storage
+          .getDomain<ModelCredentialsStorage>('model-credentials')
+          .setCredential({ orgId: ORG }, 'openai', { type: 'api_key', key: 'sk-upgrade-test' });
+        const { project } = await (await before.send('POST', '/web/factory/projects', { name: 'Upgrade' })).json();
+        await before.send('PATCH', `/web/factory/projects/${project.id}`, { defaultModelId: 'openai/gpt-5.6-sol' });
+        const installation = await before.sourceControl.installations.upsert({
+          orgId: ORG,
+          connectedByUserId: USER,
+          externalId: '123',
+        });
+        const repository = await before.sourceControl.repositories.upsert({
+          orgId: ORG,
+          input: { installationId: installation.id, externalId: '456', slug: 'upgrade/project', defaultBranch: 'main' },
+        });
+        const connection = await before.sourceControl.connections.create({
+          orgId: ORG,
+          factoryProjectId: project.id,
+          installationId: installation.id,
+          createdByUserId: USER,
+        });
+        const projectRepository = await before.sourceControl.projectRepositories.link({
+          orgId: ORG,
+          connectionId: connection.id,
+          repositoryId: repository.id,
+        });
+        const sessionId = randomUUID();
+        const created = await before.send('POST', `/web/source-control/projects/${projectRepository.id}/sessions`, {
+          sessionId,
+        });
+        expect(created.status, await created.text()).toBe(200);
+        const requestContext = userContext();
+        const session = (await before.controller.getSession(sessionId, requestContext))!;
+        await session.state.set({ yolo: false });
+        const threadId = session.thread.getId()!;
+        const turn = session.sendMessage({ content: 'Record the task.', requestContext });
+        void turn.catch(() => undefined);
+        await expect.poll(() => session.hasPersistedToolApproval('call_plain'), { timeout: 20_000 }).toBe(true);
+        await running.close();
+        running = undefined;
 
-      // This release: the evented agent. The approval left waiting is asked again, and approving runs it.
-      engine.plain = false;
-      running = await boot(url);
-      const after = running;
-      expect(after.mastra.getAgentById('code-agent').durable).toMatchObject({ executionEngine: 'evented' });
-      const workflows = (await after.storage.getMastraStorage().getStore('workflows'))!;
-      await expect
-        .poll(
-          async () =>
-            (await workflows.listWorkflowRuns({ workflowName: 'agentic-loop', status: 'suspended' })).runs.length,
-          { timeout: 20_000 },
-        )
-        .toBe(0);
-      const woken = await expect
-        .poll(() => after.controller.getSession(sessionId, requestContext), { timeout: 20_000 })
-        .toBeTruthy()
-        .then(() => after.controller.getSession(sessionId, requestContext));
-      await expect.poll(() => woken!.hasPersistedToolApproval('call_evented'), { timeout: 30_000 }).toBe(true);
-      expect(await woken!.hasPersistedToolApproval('call_plain')).toBe(false);
-      await woken!.respondToPersistedToolApproval({ toolCallId: 'call_evented', approved: true, requestContext });
+        engine.plain = false;
+        if (wakeFailsOnce) {
+          // The first boot on this release can't wake the session: the run stays parked for the next boot.
+          engine.wakeFails = true;
+          const warn = vi.spyOn(console, 'warn');
+          running = await boot(url);
+          await expect
+            .poll(() => warn.mock.calls.some(call => String(call[0]).includes('could not continue run')), {
+              timeout: 20_000,
+            })
+            .toBe(true);
+          const workflows = (await running.storage.getMastraStorage().getStore('workflows'))!;
+          expect(
+            (await workflows.listWorkflowRuns({ workflowName: 'agentic-loop', status: 'suspended' })).runs,
+          ).toHaveLength(1);
+          warn.mockRestore();
+          await running.close();
+          running = undefined;
+          engine.wakeFails = false;
+        }
 
-      const threadState = (await after.storage.getMastraStorage().getStore('threadState'))!;
-      await expect
-        .poll(() => threadState.getState({ threadId, type: 'task' }), { timeout: 20_000 })
-        .toMatchObject([task]);
-    } finally {
-      await running?.close();
-      await model.stop();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }, 120_000);
+        // This release: the evented agent. The approval left waiting is asked again, and approving runs it.
+        running = await boot(url);
+        const after = running;
+        expect(after.mastra.getAgentById('code-agent').durable).toMatchObject({ executionEngine: 'evented' });
+        const workflows = (await after.storage.getMastraStorage().getStore('workflows'))!;
+        await expect
+          .poll(
+            async () =>
+              (await workflows.listWorkflowRuns({ workflowName: 'agentic-loop', status: 'suspended' })).runs.length,
+            { timeout: 20_000 },
+          )
+          .toBe(0);
+        const woken = await expect
+          .poll(() => after.controller.getSession(sessionId, requestContext), { timeout: 20_000 })
+          .toBeTruthy()
+          .then(() => after.controller.getSession(sessionId, requestContext));
+        await expect.poll(() => woken!.hasPersistedToolApproval('call_evented'), { timeout: 30_000 }).toBe(true);
+        expect(await woken!.hasPersistedToolApproval('call_plain')).toBe(false);
+        await woken!.respondToPersistedToolApproval({ toolCallId: 'call_evented', approved: true, requestContext });
+
+        const threadState = (await after.storage.getMastraStorage().getStore('threadState'))!;
+        await expect
+          .poll(() => threadState.getState({ threadId, type: 'task' }), { timeout: 20_000 })
+          .toMatchObject([task]);
+      } finally {
+        await running?.close();
+        await model.stop();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
 });

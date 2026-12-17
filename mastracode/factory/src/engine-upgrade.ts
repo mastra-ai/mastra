@@ -56,15 +56,17 @@ export async function continueRunsParkedOnPlainEngine({
   for (const run of runs) {
     if (!plain.has(run.runId) || !run.threadId) continue;
     try {
+      // Continue first, then end the run: a continuation that fails leaves the run parked, so the
+      // next boot tries again. The continuation is keyed on the run, so a process that continues it
+      // again (another replica, or a boot after the end failed) wakes the session only once.
+      await continueRun({ runId: run.runId, threadId: run.threadId, resourceId: run.resourceId });
       const ended = await workflows.updateWorkflowState({
         workflowName: PLAIN_AGENT_LOOP,
         runId: run.runId,
         opts: { status: 'canceled', expectedStatus: 'suspended' },
       });
-      // Another process ended it first, and continues it.
-      if (!ended) continue;
-      await continueRun({ runId: run.runId, threadId: run.threadId, resourceId: run.resourceId });
-      continued += 1;
+      // Another process ended it first.
+      if (ended) continued += 1;
     } catch (error) {
       console.warn(
         `[factory] could not continue run ${run.runId}, parked on an approval before the engine upgrade:`,
