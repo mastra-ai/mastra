@@ -1667,6 +1667,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           finalStatus === 'success' && normalizedPrevResult.status === 'success'
             ? normalizedPrevResult.output
             : undefined,
+        resultFormat: 'output',
         activePaths: executionPath,
         activeStepsPath: activeStepsPath,
       }))
@@ -3983,8 +3984,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         // The stored result is the workflow output. Runs stored before #29759 hold the last
         // step's result record instead, so hand those up as they are.
         const storedResult = snapshot.result as any;
-        const isLegacyStepRecord =
-          storedResult?.status === 'success' && isLegacyStepResultRecord(storedResult, snapshot.context);
+        const isLegacyStepRecord = isLegacyStepResultRecord(snapshot);
         // Rebuild the record's timing from this step's running record and the run's last write,
         // as this record replaces the step's record in the parent.
         const runningRecord = stepResults?.[leafId] as StepResult<any, any, any, any> | undefined;

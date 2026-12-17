@@ -466,8 +466,9 @@ describe('evented restart after a nested workflow finished, by stored result sha
       n => ({ n: n + 1 }),
       snapshot => {
         expect(snapshot.result).toEqual({ n: 2 });
-        // A legacy row stored a copy of the last step's record.
+        // A legacy row stored a copy of the last step's record, without the format marker.
         snapshot.result = { ...snapshot.context.inner };
+        delete snapshot.resultFormat;
       },
     );
     expect(result).toMatchObject({ status: 'success', result: { got: { n: 2 } } });
@@ -486,6 +487,41 @@ describe('evented restart after a nested workflow finished, by stored result sha
     expect(result).toMatchObject({ status: 'success', result: { got: output } });
     expect(starts(log, 'inner')).toEqual([]);
   }, 60_000);
+
+  it("hands up a legacy row's empty aggregate output", async () => {
+    const { result, log } = await restartWithFinishedChild(
+      'legacy-empty',
+      n => ({ n: n + 1 }),
+      snapshot => {
+        // A conditional with no selected branch stored an empty aggregate.
+        snapshot.result = { status: 'success', output: {} };
+        delete snapshot.resultFormat;
+      },
+    );
+    expect(result).toMatchObject({ status: 'success', result: { got: {} } });
+    expect(starts(log, 'inner')).toEqual([]);
+  }, 60_000);
+
+  it.each([
+    ['bare status', { status: 'success' }],
+    ['step-keyed aggregate', { status: 'success', output: { inner: { status: 'success' } } }],
+    ['empty aggregate', { status: 'success', output: {} }],
+  ])(
+    'hands up an output shaped like a legacy %s as it is',
+    async (_name, output) => {
+      const { result, log } = await restartWithFinishedChild(
+        `shaped-${_name.replace(/ /g, '-')}`,
+        () => output,
+        snapshot => {
+          expect(snapshot.result).toEqual(output);
+          expect(snapshot.resultFormat).toBe('output');
+        },
+      );
+      expect(result).toMatchObject({ status: 'success', result: { got: output } });
+      expect(starts(log, 'inner')).toEqual([]);
+    },
+    60_000,
+  );
 
   it("keeps the nested step's timing when it hands up the output", async () => {
     const { result } = await restartWithFinishedChild('timing', n => ({ n: n + 1 }));

@@ -1,4 +1,3 @@
-import { isLegacyStepResultRecord } from '../../workflows/legacy-stored-result';
 import type { WorkflowRunState } from '../../workflows/types';
 import { isEntryFinished } from '../../workflows/utils';
 
@@ -567,8 +566,8 @@ export function pruneAgentLoopSnapshot({
   const result =
     isPlainObject(snapshot.result) &&
     typeof snapshot.result.status === 'string' &&
-    // Only a successful run stores its output here; any other result is a legacy mirror.
-    (snapshot.status !== 'success' || isLegacyStepResultRecord(snapshot.result, snapshot.context))
+    // A successful run's result is its output; any other result is a legacy step record mirror.
+    snapshot.status !== 'success'
       ? pruneResultMirror(snapshot.result)
       : snapshot.result;
 

@@ -2442,6 +2442,8 @@ export interface UpdateWorkflowStateOptions {
   status: WorkflowRunStatus;
   /** The workflow's output. Only set when the run succeeded. */
   result?: any;
+  /** See `WorkflowRunState.resultFormat`. */
+  resultFormat?: 'output';
   error?: SerializedError;
   suspendedPaths?: Record<string, number[]>;
   waitingPaths?: Record<string, number[]>;
