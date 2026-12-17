@@ -667,7 +667,7 @@ describe('Knowledge reembed()', () => {
       if (call === 1) throw retryable(503);
       if (call === 2) throw retryable(402);
     };
-    const paused = await withEmbedder(state, 1).reembed({ scope: 'org:globex', pauseOnPaymentRequired: true });
+    const paused = await withEmbedder(state, 2).reembed({ scope: 'org:globex', pauseOnPaymentRequired: true });
     expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), failed: [] });
     expect(state.calls).toBe(2);
   });
