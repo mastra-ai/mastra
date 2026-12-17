@@ -203,7 +203,15 @@ type StepToolCall = { toolCallId: string; toolName: string; args?: unknown };
 type StepToolResult = StepToolCall &
   Pick<
     DurableToolCallOutput,
-    'result' | 'emittedResult' | 'error' | 'mappingError' | 'aborted' | 'resultBlocked' | 'resultHidden' | 'approval'
+    | 'result'
+    | 'emittedResult'
+    | 'hiddenFromRunHooks'
+    | 'error'
+    | 'mappingError'
+    | 'aborted'
+    | 'resultBlocked'
+    | 'resultHidden'
+    | 'approval'
   >;
 
 /** A durable step's tool calls, as run hooks report them. */
@@ -228,6 +236,7 @@ function runHookToolResultsFromStep(step: StepRecord | undefined): RunHookToolRe
       !record.aborted &&
       !record.resultBlocked &&
       !record.resultHidden &&
+      !record.hiddenFromRunHooks &&
       record.approval?.approved !== false &&
       record.result !== undefined;
     if (!emitted) return [];
