@@ -634,7 +634,19 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
     const memoryStore = (await storage.getStore('memory'))!;
     const saveMessages = memoryStore.saveMessages.bind(memoryStore);
     const staleWrites: string[] = [];
+    // Writes of the tool call message after the failed recall, with each call's state.
+    const writesAfterFailure: Array<{ finish: boolean; calls: Record<string, string> }> = [];
     vi.spyOn(memoryStore, 'saveMessages').mockImplementation(async (args: any) => {
+      for (const m of args.messages) {
+        const calls = Object.fromEntries(
+          (m.content?.parts ?? [])
+            .filter((part: any) => part.type === 'tool-invocation')
+            .map((part: any) => [part.toolInvocation.toolCallId, part.toolInvocation.state]),
+        );
+        // The run's finish save is the one made from the finish side effects.
+        const finish = /runDurableFinishSideEffects/.test(new Error().stack ?? '');
+        if (failedRecalls > 0 && Object.keys(calls).length) writesAfterFailure.push({ finish, calls });
+      }
       for (const m of args.messages)
         if ((m.content?.metadata as any)?.suspendedTools?.['call-1'])
           staleWrites.push(`releasedFlag=${releasedFlag} toolSteps=${crossProcess.toolSteps}`);
@@ -657,6 +669,8 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
     const { messages } = await recall({ threadId: 'thread-1', resourceId: 'user-1', perPage: false });
     const assistant = messages.find(m => m.content.parts.some(part => part.type === 'tool-invocation'))!;
     expect(staleWrites).toEqual([]);
+    // The finish save ran after the failed recall and wrote the answered copy, not call-1's stale one.
+    expect(writesAfterFailure).toContainEqual({ finish: true, calls: { 'call-1': 'result', 'call-2': 'result' } });
     expect(Object.keys((assistant.content.metadata as any)?.suspendedTools ?? {})).not.toContain('call-1');
   }, 20_000);
 
