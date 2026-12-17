@@ -662,6 +662,16 @@ describe('Knowledge reembed()', () => {
     expect(state.calls).toBe(9);
   });
 
+  it('pauses when a retryable service error is followed by a payment refusal', async () => {
+    state.beforeEmbed = async call => {
+      if (call === 1) throw retryable(503);
+      if (call === 2) throw retryable(402);
+    };
+    const paused = await withEmbedder(state, 1).reembed({ scope: 'org:globex', pauseOnPaymentRequired: true });
+    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), failed: [] });
+    expect(state.calls).toBe(2);
+  });
+
   it('preserves SDK retries for default 402 and opted-in 429 and 503 responses', async () => {
     KnowledgeSemanticIndex.retryDelaysMs = [];
     for (const status of [402, 429, 503]) {
