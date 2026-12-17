@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -156,6 +156,26 @@ describe.each(shells)('startCodingRun under %s', name => {
       }
     });
     expect(events.at(-1)).toMatchObject({ reason: 'exited', exitCode: 0 });
+    expect(readFileSync(join(workdir, 'fix.txt'), 'utf8')).toBe('fixed\n');
+  });
+
+  it('writes one answer when two race for the same approval', async () => {
+    const run = await start('approval');
+    let answers: PromiseSettledResult<void>[] = [];
+    await collect(run, async event => {
+      if (event.type === 'approval')
+        answers = await Promise.allSettled([
+          run.respondApproval(event.toolCallId, true),
+          run.respondApproval(event.toolCallId, false),
+        ]);
+    });
+    expect(answers.map(answer => answer.status)).toEqual(['fulfilled', 'rejected']);
+    const [dir] = readdirSync(join(root, 'runs'));
+    expect(
+      readFileSync(join(root, 'runs', dir!, 'approvals.jsonl'), 'utf8')
+        .trim()
+        .split('\n'),
+    ).toHaveLength(1);
     expect(readFileSync(join(workdir, 'fix.txt'), 'utf8')).toBe('fixed\n');
   });
 

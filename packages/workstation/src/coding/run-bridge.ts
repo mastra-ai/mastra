@@ -131,14 +131,19 @@ export const STEP_TIMEOUT_SECONDS = 30;
  * `running PID` succeeds while that process is alive; `running PID g` while any process in its
  * group is. A zombie doesn't count: nothing may reap it, and it runs nothing.
  */
+/** Names this boot of the sandbox: the kernel's boot id where there is one, and when PID 1 started. */
+const BOOT = '{ cat /proc/sys/kernel/random/boot_id; ps -o lstart= -p 1; } 2>/dev/null';
+
 /**
  * `running PID [g] [DIR]`: whether process PID (with `g`, or any process in its group) is alive. With
- * DIR, a live PID whose start time differs from `DIR/start` is another process that reused the id
- * (after a sandbox restart, say), so it doesn't count. A group whose leader exited is still the run's:
- * an id isn't reused while its group exists.
+ * DIR, ids recorded before the sandbox last restarted (`DIR/boot` differs) belong to nothing of the
+ * run's, and a live PID whose start time differs from `DIR/start` is another process that reused the
+ * id. Within one boot, a group whose leader exited is still the run's: an id isn't reused while its
+ * group exists.
  */
 export const RUNNING = [
   'running() {',
+  `  if [ -n "$3" ] && [ -s "$3/boot" ] && [ "$(${BOOT})" != "$(cat "$3/boot")" ]; then return 1; fi`,
   '  if [ -n "$3" ] && [ -s "$3/start" ]; then',
   '    now=$(ps -o lstart= -p "$1" 2>/dev/null)',
   '    [ -z "$now" ] || [ "$now" = "$(cat "$3/start")" ] || return 1',
@@ -198,7 +203,7 @@ export async function startCodingRun(options: CodingRunOptions): Promise<CodingR
     `else echo "Neither setsid nor perl is available to run Mastra Code in its own process group." >&2; exit 1; fi`,
     // The pid file lets a later session find a run this one left behind.
     // Its start time tells the run apart from a process that later reuses the id.
-    `pid=$!; echo "$pid" > ${q(`${dir}/pid`)}; ps -o lstart= -p "$pid" > ${q(`${dir}/start`)} 2>/dev/null; echo "workstation-pid:$pid"`,
+    `pid=$!; echo "$pid" > ${q(`${dir}/pid`)}; ps -o lstart= -p "$pid" > ${q(`${dir}/start`)} 2>/dev/null; ${BOOT} > ${q(`${dir}/boot`)}; echo "workstation-pid:$pid"`,
   ].join('\n');
   const launched = await options.exec(launch, {
     env: { ...options.env, ...options.credentials, WORKSTATION_PROMPT: options.prompt },
@@ -251,13 +256,24 @@ class RunFollower implements CodingRun {
   async respondApproval(toolCallId: string, approved: boolean): Promise<void> {
     if (this.options.autonomous) throw new Error('This run approves its own tools; there is nothing to answer.');
     if (!this.#pending.has(toolCallId)) throw new Error(`No approval is waiting for tool call ${toolCallId}.`);
-    const answer = JSON.stringify({ toolCallId, decision: approved ? 'approve' : 'deny' });
-    const result = await this.options.exec(`printf '%s\\n' "$ANSWER" >> ${shellQuote(`${this.dir}/approvals.jsonl`)}`, {
-      env: { ANSWER: answer },
-      timeoutSeconds: STEP_TIMEOUT_SECONDS,
-    });
-    if (result.exitCode !== 0) throw new Error(`Couldn't send the answer: ${result.stderr.trim()}`);
+    // Claimed before the write, so a second answer to the same request is refused rather than
+    // left in the file to settle a later request that reuses the id.
     this.#pending.delete(toolCallId);
+    const answer = JSON.stringify({ toolCallId, decision: approved ? 'approve' : 'deny' });
+    let result;
+    try {
+      result = await this.options.exec(`printf '%s\\n' "$ANSWER" >> ${shellQuote(`${this.dir}/approvals.jsonl`)}`, {
+        env: { ANSWER: answer },
+        timeoutSeconds: STEP_TIMEOUT_SECONDS,
+      });
+    } catch (error) {
+      this.#pending.add(toolCallId);
+      throw error;
+    }
+    if (result.exitCode !== 0) {
+      this.#pending.add(toolCallId);
+      throw new Error(`Couldn't send the answer: ${result.stderr.trim()}`);
+    }
   }
 
   abort(): Promise<void> {

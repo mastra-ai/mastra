@@ -354,6 +354,34 @@ describe('coding session', { timeout: 30_000 }, () => {
     }
   });
 
+  it('treats a run recorded before the sandbox restarted as gone, even when its group id is in use', async () => {
+    const coding = session();
+    const repo = await coding.prepareRepo({ url: `${apiUrl}/git/demo` });
+    if (repo.status !== 'ready') throw new Error(repo.message);
+    // A group whose first process has exited: only its child is left, in the leader's group.
+    const leader = spawn('sh', ['-c', 'sleep 30 > /dev/null 2>&1 & echo "$!"'], { detached: true });
+    const [output] = await Promise.all([
+      new Promise<string>(resolve => leader.stdout!.once('data', data => resolve(String(data)))),
+      new Promise(resolve => leader.once('exit', resolve)),
+    ]);
+    const group = leader.pid!;
+    const child = Number(output.trim());
+    try {
+      const runs = join(coding.sandbox!.home, '.mastra-workstation/runs');
+      mkdirSync(join(runs, 'before-restart'), { recursive: true });
+      writeFileSync(join(runs, 'before-restart/pid'), `${group}\n`);
+      writeFileSync(join(runs, 'before-restart/boot'), 'an earlier boot\n');
+
+      expect(await coding.stopLeftovers()).toEqual({ stopped: [], live: [] });
+      expect(process.kill(child!, 0)).toBe(true);
+      const run = await coding.start({ prompt: 'hello', cwd: repo.path, autonomous: true });
+      expect((await collect(run)).at(-1)).toMatchObject({ reason: 'exited', exitCode: 0 });
+      expect(process.kill(child!, 0)).toBe(true);
+    } finally {
+      process.kill(child!, 'SIGKILL');
+    }
+  });
+
   it("leaves run directories it doesn't own alone: one still launching, one whose output is unread", async () => {
     const coding = session();
     const repo = await coding.prepareRepo({ url: `${apiUrl}/git/demo` });
