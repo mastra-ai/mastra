@@ -302,11 +302,6 @@ export interface SerializableDurableOptions {
    * that the text it publishes is not final (see `RunRegistryEntry.holdsCallOutputProcessors`).
    */
   callOutputProcessors?: boolean;
-  /**
-   * True for a stream() run whose merged `generateTitle` config sets `emitEvent`, so a worker that did not
-   * prepare the run still streams the generated title as a `data-thread-title` chunk before FINISH.
-   */
-  streamThreadTitle?: boolean;
   /** Provider-specific options passed to the language model */
   providerOptions?: SharedProviderOptions;
   /** Structured output configuration */
@@ -566,9 +561,10 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
   resultHidden?: boolean;
   /**
    * The result as the stream emitted it, set only when an output processor changed it. Run hooks
-   * report this value, as plain reports the emitted tool-result chunk.
+   * report this value, as plain reports the emitted tool-result chunk. It's wrapped so a result a
+   * processor emptied stays set once serialized.
    */
-  emittedResult?: unknown;
+  emittedResult?: { value: unknown };
   /**
    * Non-transient data-* chunks emitted by output processors via
    * writer.custom() during this tool call. The tool-call step's messageList
@@ -1121,8 +1117,7 @@ export interface RunRegistryEntry {
   /**
    * True for a stream() run whose merged `generateTitle` config sets `emitEvent`. The finish
    * step then waits for the title and streams it as a transient `data-thread-title` chunk
-   * before FINISH, as the in-process loop does. Workers that did not prepare the run read
-   * `options.streamThreadTitle` from the workflow input instead.
+   * before FINISH, as the in-process loop does. Cross-process engines lose it and skip the chunk.
    */
   streamThreadTitle?: boolean;
   /** `memory.onTitleGenerated` from the call options. Non-serializable, like generateThreadTitle. */
