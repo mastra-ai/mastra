@@ -44,6 +44,37 @@ const unknownOperation = { status: 404, body: { title: 'Not Found', detail: 'Kno
 const at = new Date('2025-11-15T09:30:00.000Z');
 
 describe('sequences through PlatformKnowledge', () => {
+  it('never falls back to an older service that would ignore item filters or repeat a page', async () => {
+    const { storage, calls } = await service(operation =>
+      operation === 'sequences.searchItems' ? { body: [{ id: 'unfiltered' }] } : unknownOperation,
+    );
+    const input = { query: 'release', read: 'all' as const, limit: 50 };
+    for (const options of [{ properties: { edition: 2 } }, { cursor: 'last' }]) {
+      await expect(storage.sequences!.searchItems({ ...input, ...options })).rejects.toMatchObject({
+        name: 'KnowledgeUnsupportedCapabilityError',
+      });
+    }
+    await expect(storage.sequences!.searchItems(input)).resolves.toEqual([{ id: 'unfiltered' }]);
+    expect(calls.map(call => call.operation)).toEqual(['searchSequenceItemsWithOptions', 'sequences.searchItems']);
+  });
+
+  it('sends item properties and the anchor together on the guarded operation', async () => {
+    const { storage } = await service((operation, input) =>
+      operation === 'searchSequenceItemsWithOptions' && input.properties.edition === 2 && input.cursor === 'first'
+        ? { body: [{ id: 'second' }] }
+        : unknownOperation,
+    );
+    await expect(
+      storage.sequences!.searchItems({
+        query: 'release',
+        read: 'all',
+        limit: 1,
+        properties: { edition: 2 },
+        cursor: 'first',
+      }),
+    ).resolves.toEqual([{ id: 'second' }]);
+  });
+
   it('sends sequence page creation and item writes to the service as one operation each', async () => {
     const page = { id: 'p1', name: 'Log', scopeId: 's1', createdAt: at };
     const { storage, calls } = await service(operation =>

@@ -60,6 +60,21 @@ describe('Knowledge semantic search over sequence items', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it('refuses a property or cursor search when the store does not promise to apply it', async () => {
+    const run = acme();
+    const page = await log('Releases');
+    await append(run, page.ref, 'release notes');
+    const capabilities = { ...store.getCapabilities() };
+    Reflect.deleteProperty(capabilities, 'supportsItemSearchOptions');
+    vi.spyOn(store, 'getCapabilities').mockReturnValue(capabilities);
+    for (const options of [{ properties: { edition: 2 } }, { cursor: 'last' }]) {
+      await expect(run('knowledge_search', { query: 'release', ...options })).rejects.toMatchObject({
+        name: 'KnowledgeUnsupportedCapabilityError',
+      });
+    }
+    expect(itemTexts(await run('knowledge_search', { query: 'release' }))).toEqual(['release notes']);
+  });
+
   it('filters item properties before ranking and pages beyond fifty even with semantic search enabled', async () => {
     const run = acme();
     const page = await log('Releases');
