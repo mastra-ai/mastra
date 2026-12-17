@@ -786,7 +786,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           Object.keys(failedUsage).length
             ? addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), failedUsage)
             : typedInput.accumulatedUsage,
-          failedUsage,
         );
 
         return {
@@ -1192,15 +1191,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           // already-streamed partial output on abort (#22593). Assigned inside
           // once streaming state exists; undefined means nothing streamed yet.
           const textDeltas: string[] = [];
-          // Collect chunks for post-stream message building (via
-          // buildMessagesFromChunks) and for the processLLMResponse hook
-          // (pairs with processLLMRequest — lets processors like
-          // ResponseCache persist the model's response). Always populated
-          // so reasoning/text/tool parts are reconstructed in stream order,
-          // including empty reasoning spans that carry providerMetadata
-          // (e.g. OpenAI itemId) required by subsequent turns (#19365).
-          // An aborted step reports its reasoning and sources from them too.
-          const collectedChunks: CollectedChunk[] = [];
           let materializeStreamedMessages: (() => void) | undefined;
           let removeAttemptAbortListener: (() => void) | undefined;
           let deferredStepFinishChunk: any = null;
@@ -2156,6 +2146,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             });
             let inferenceStartedAt: number | undefined;
 
+            // Collect chunks for post-stream message building (via
+            // buildMessagesFromChunks) and for the processLLMResponse hook
+            // (pairs with processLLMRequest — lets processors like
+            // ResponseCache persist the model's response). Always populated
+            // so reasoning/text/tool parts are reconstructed in stream order,
+            // including empty reasoning spans that carry providerMetadata
+            // (e.g. OpenAI itemId) required by subsequent turns (#19365).
+            const collectedChunks: CollectedChunk[] = [];
             // What a total deadline saves of this attempt if it cuts the step off: the text as published.
             if (registryEntry?.timeoutTotalMs) registryEntry.streamedStepText = [];
 
@@ -3472,7 +3470,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   state: typedInput.state,
                   deferredStepFinishChunk: prepareDeferredStepFinishChunk({ reason: 'abort', isContinued: false }),
                   ...recordClocks(),
-                  ...stepReportParts(collectedChunks, runId),
                 } satisfies DurableLLMStepOutput;
               }
 
@@ -3576,7 +3573,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   state: typedInput.state,
                   deferredStepFinishChunk: prepareDeferredStepFinishChunk({ reason: 'abort', isContinued: false }),
                   ...recordClocks(),
-                  ...stepReportParts(collectedChunks, runId),
                 } satisfies DurableLLMStepOutput;
               }
 
@@ -4073,7 +4069,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 state: typedInput.state,
                 deferredStepFinishChunk: prepareDeferredStepFinishChunk({ reason: 'abort', isContinued: false }),
                 ...recordClocks?.(),
-                ...stepReportParts(collectedChunks, runId),
               } satisfies DurableLLMStepOutput;
             }
 

@@ -141,7 +141,6 @@ type PhantomSerializedKeys = Exclude<
   | 'optionSources' // where each unserializable run option came from (defaultOptions or the call)
   | 'emptyErrorProcessorOverride' // read from runs prepared before optionSources
   | 'callOutputProcessors' // derived from the call's own outputProcessors (replace the agent's own)
-  | 'streamThreadTitle' // derived from the merged memory generateTitle.emitEvent config of a stream() run
   | 'skipBgTaskWait' // derived from _skipBgTaskWait
   | 'agentMaxRetries' // derived from the agent's maxRetries config
   | 'agentMaxRetriesConfigured' // preserves omitted vs explicitly configured maxRetries

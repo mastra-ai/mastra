@@ -26,6 +26,7 @@ import type {
   MastraStreamTransformOptions,
   LanguageModelUsage,
   ReasoningChunk,
+  SourceChunk,
   ToolCallChunk,
   ToolResultChunk,
 } from '../../stream/types';
@@ -179,7 +180,7 @@ function callbackToolResults(records: unknown[], runId: string, emitted = false)
           toolCallId: result.toolCallId,
           toolName: result.toolName,
           args: result.args,
-          result: emitted && 'emittedResult' in result ? result.emittedResult : result.result,
+          result: emitted && result.emittedResult ? result.emittedResult.value : result.result,
           providerExecuted: result.providerExecuted,
           providerMetadata: result.providerMetadata as ToolResultChunk['payload']['providerMetadata'],
         },
@@ -325,15 +326,17 @@ export async function durableReportSteps(runSteps: unknown[] | undefined, runId?
     NO_BUFFERED_STEPS,
     runId ? { runId, emitted: true } : undefined,
   )) as Record<string, any>[];
-  return steps.map((step): Record<string, any> => {
-    const reasoning = (step.reasoning ?? []) as ReasoningChunk[];
+  return steps.map((step, i): Record<string, any> => {
+    // Only report callbacks get the reasoning and sources a step record keeps; expanding the steps drops them.
+    const record = (runSteps?.[i] ?? {}) as { reasoning?: ReasoningChunk[]; sources?: SourceChunk[] };
+    const reasoning = record.reasoning ?? [];
     return {
       ...step,
       // A retried attempt is rolled back, so its record can hold the previous step's content.
       content: step.finishReason === 'retry' ? [] : step.content,
       reasoningText: stepReasoningText(reasoning, step.content),
       reasoning,
-      sources: step.sources ?? [],
+      sources: record.sources ?? [],
       files: [],
     };
   });
@@ -443,8 +446,6 @@ export function durableFinishEvent<OUTPUT>({
   request: { body?: unknown } | undefined;
   response?: MastraOnFinishCallbackArgs<OUTPUT>['response'];
 }): MastraOnFinishCallbackArgs<OUTPUT> {
-  const reasoning = steps.flatMap((s: any) => s?.reasoning ?? []);
-  const reasoningText = reasoning.map((part: ReasoningChunk) => part.payload.text).join('');
   return {
     runId,
     ...(model.modelId && model.provider && model.version ? { model } : {}),
@@ -462,8 +463,8 @@ export function durableFinishEvent<OUTPUT>({
     staticToolCalls: [],
     staticToolResults: [],
     files: [],
-    sources: steps.flatMap((s: any) => s?.sources ?? []),
-    reasoning,
+    sources: [],
+    reasoning: [],
     content: [],
     finishReason: data.stepResult?.reason ?? 'stop',
     usage: normalizeUsage(data.output?.usage),
@@ -472,7 +473,7 @@ export function durableFinishEvent<OUTPUT>({
     request: request ?? { body: undefined },
     // The process running the run keeps no per-step response, so it passes the run's last response.
     response: steps.at(-1)?.response ?? response ?? {},
-    reasoningText: reasoningText || undefined,
+    reasoningText: undefined,
     providerMetadata: undefined,
   };
 }

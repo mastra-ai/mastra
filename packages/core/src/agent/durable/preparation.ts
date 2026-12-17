@@ -974,12 +974,6 @@ async function prepareInScope<OUTPUT>(
     attributes: { ...modelSnapshot.attributes, tools: undefined },
   };
 
-  // generate() returns JSON, so only stream() runs carry the title chunk (as in #executeOnFinish).
-  const streamThreadTitle =
-    methodType === 'stream' &&
-    !!memory &&
-    !!agent.resolveTitleGenerationConfig(memory.getMergedThreadConfig(memoryConfig).generateTitle).emitEvent;
-
   // 13. Create serialized workflow input
   const workflowInput = createWorkflowInput({
     runId,
@@ -1029,7 +1023,6 @@ async function prepareInScope<OUTPUT>(
       // Tells a worker that did not prepare the run that the call's output processors still apply
       // to its text, in the reader, so it must not build structured output from it.
       callOutputProcessors: callOutputProcessors ? true : undefined,
-      streamThreadTitle: streamThreadTitle || undefined,
       providerOptions: execOptions?.providerOptions,
       structuredOutput: serializedStructuredOutput,
       skipBgTaskWait: (execOptions as any)?._skipBgTaskWait,
@@ -1147,7 +1140,11 @@ async function prepareInScope<OUTPUT>(
     // when the merged config has no `generateTitle` or the thread already has a
     // title. Non-serializable — cross-process engines skip title generation.
     generateThreadTitle: memory ? async args => generateDurableThreadTitle({ agent, memory, ...args }) : undefined,
-    streamThreadTitle,
+    // generate() returns JSON, so only stream() runs carry the title chunk (as in #executeOnFinish).
+    streamThreadTitle:
+      methodType === 'stream' &&
+      !!memory &&
+      !!agent.resolveTitleGenerationConfig(memory.getMergedThreadConfig(memoryConfig).generateTitle).emitEvent,
     onTitleGenerated: execOptions?.memory?.onTitleGenerated,
     optionSources,
     ...defaultReportCallbacks(execOptions, optionSources),
