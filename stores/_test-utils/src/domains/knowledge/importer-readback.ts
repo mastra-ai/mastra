@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   Knowledge,
   KnowledgeImporter,
@@ -18,9 +19,15 @@ type Ctx = KnowledgeImporterContext<Record<string, never>, never>;
 
 /**
  * What an importer reads back of its own target (`ctx.items.lookup`, `ctx.knowledge`): committed
- * state only, inside the target scope only, and nothing on a host without the read hooks.
+ * state only, inside the target page's subtree only, and nothing on a host without the read hooks.
  */
 export function createKnowledgeImporterReadbackTests(createFixture: () => Promise<KnowledgeImporterHostFixture>): void {
+  describe('importer readback', () => {
+    registerReadbackTests(createFixture);
+  });
+}
+
+function registerReadbackTests(createFixture: () => Promise<KnowledgeImporterHostFixture>): void {
   let fixture: KnowledgeImporterHostFixture;
   beforeEach(async () => {
     fixture = await createFixture();
@@ -69,7 +76,7 @@ export function createKnowledgeImporterReadbackTests(createFixture: () => Promis
       });
       return s.createPage({ parentId: other.id, key: 'secret', name: 'Secret', body: 'hidden', provenance: who });
     };
-    return { knowledge, run, storage, page, otherScopePage };
+    return { knowledge, run, storage, scope, page, otherScopePage };
   }
 
   const upsert = (item: Partial<KnowledgeImportItem> & { sourceId: string }): KnowledgeImporterPageOp => ({
@@ -161,6 +168,85 @@ export function createKnowledgeImporterReadbackTests(createFixture: () => Promis
         read = await ctx.items.lookup!(['l']);
       });
       expect(read!.l).toMatchObject({ edited: true, body: `${current.body}\n\nmy note` });
+    });
+
+    it('tells an edit to a plain body with no links, and keeps telling it after a declare', async () => {
+      const { run, page, storage } = setup();
+      await run([upsert({ sourceId: 'plain', body: 'original' })]);
+      const current = (await page('crm/plain'))!;
+      await (
+        await storage()
+      ).updatePage({ id: current.id, expectedVersion: current.version, body: 'edited', provenance: who });
+      let read: Record<string, KnowledgeImporterItemView> | undefined;
+      await run([], async ctx => {
+        read = await ctx.items.lookup!(['plain']);
+      });
+      expect(read!.plain).toMatchObject({ edited: true, body: 'edited' });
+      await run([{ op: 'declare', item: { sourceId: 'plain', title: 'PLAIN' } }], async () => {});
+      await run([], async ctx => {
+        read = await ctx.items.lookup!(['plain']);
+      });
+      expect(read!.plain).toMatchObject({ edited: true, body: 'edited' });
+      await run([upsert({ sourceId: 'plain', body: 'from source' })]);
+      await run([], async ctx => {
+        read = await ctx.items.lookup!(['plain']);
+      });
+      expect(read!.plain).toMatchObject({ edited: false, body: 'from source' });
+    });
+
+    it('reads a node and its page as one: a write committed between the two reads is not an edit', async () => {
+      const { run, page, storage } = setup();
+      await run([upsert({ sourceId: 'x', body: 'first' })]);
+      const s = await storage();
+      const importers = s.importers!;
+      const x = (await page('crm/x'))!;
+      const getPage = s.getPage.bind(s);
+      let raced = false;
+      // As a flush that commits after lookup read the node and before it reads the page.
+      s.getPage = async input => {
+        if (!raced && 'id' in input && input.id === x.id) {
+          raced = true;
+          const current = (await getPage({ id: x.id, read: 'all' }))!;
+          const updated = await s.updatePage({
+            id: x.id,
+            expectedVersion: current.version,
+            body: 'second',
+            provenance: { kind: 'system' as const, author: 'importer:b1' },
+          });
+          const node = (await importers.getNode('b1', 'x'))!;
+          await importers.saveNode({
+            ...node,
+            bodyHash: createHash('sha256')
+              .update(updated.body ?? '')
+              .digest('hex'),
+          });
+        }
+        return getPage(input);
+      };
+      let read: Record<string, KnowledgeImporterItemView> | undefined;
+      try {
+        await run([], async ctx => {
+          read = await ctx.items.lookup!(['x']);
+        });
+      } finally {
+        s.getPage = getPage;
+      }
+      expect(raced).toBe(true);
+      expect(read!.x).toMatchObject({ edited: false, body: 'second' });
+    });
+
+    it('tells an edit above an unchanged links section, and returns the whole page body', async () => {
+      const { run, page, storage } = setup();
+      await run([upsert({ sourceId: 't' }), upsert({ sourceId: 'l', links: [{ sourceId: 't' }] })]);
+      const current = (await page('crm/l'))!;
+      const body = current.body!.replace('body of l', 'body of l, edited');
+      expect(body).not.toBe(current.body);
+      await (await storage()).updatePage({ id: current.id, expectedVersion: current.version, body, provenance: who });
+      let read: Record<string, KnowledgeImporterItemView> | undefined;
+      await run([], async ctx => {
+        read = await ctx.items.lookup!(['l']);
+      });
+      expect(read!.l).toMatchObject({ edited: true, body });
     });
 
     it('reads merged and stub states, and leaves out deleted, moved-out and unknown items', async () => {
@@ -291,6 +377,38 @@ export function createKnowledgeImporterReadbackTests(createFixture: () => Promis
       expect(got).toBeNull();
       expect(under).toEqual({ pages: [] });
       expect(activity).toEqual({ events: [] });
+    });
+
+    it('never reads a page in the target scope outside the target page', async () => {
+      const { run, page, storage, scope } = setup([
+        { id: 'b1', target: 'docs:acme#crm' },
+        { id: 'b2', target: 'docs:acme#other' },
+      ]);
+      await run([upsert({ sourceId: 'a' })]);
+      await run([upsert({ sourceId: 'theirs' })], undefined, 'b2');
+      const s = await storage();
+      const personal = await s.createPage({
+        parentId: (await scope()).id,
+        key: 'personal',
+        name: 'Personal',
+        body: 'mine',
+        provenance: who,
+      });
+      await s.createPage({ parentId: personal.id, key: 'child', name: 'Child', body: 'mine too', provenance: who });
+      const theirs = (await page('other/theirs'))!;
+      const other = (await page('other'))!;
+      const seen: unknown[] = [];
+      await run([], async ctx => {
+        for (const p of [personal, theirs]) {
+          seen.push(await ctx.knowledge!.getPage({ id: p.id }));
+          seen.push(await ctx.knowledge!.pageActivity(p.id));
+        }
+        seen.push(await ctx.knowledge!.getPage({ path: ['personal'] }));
+        seen.push(await ctx.knowledge!.getPage({ path: ['other', 'theirs'] }));
+        seen.push(await ctx.knowledge!.listPages({ under: personal.id }));
+        seen.push(await ctx.knowledge!.listPages({ under: other.id }));
+      });
+      expect(seen).toEqual([null, { events: [] }, null, { events: [] }, null, null, { pages: [] }, { pages: [] }]);
     });
 
     it("reads a page's activity, telling a person's edit from the importer's write", async () => {

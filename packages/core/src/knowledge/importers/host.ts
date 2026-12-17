@@ -136,9 +136,9 @@ export interface KnowledgeImporterHost {
     sourceIds: string[];
   }): Promise<Record<string, KnowledgeImporterItemView>>;
   /**
-   * One read of the binding's target scope for `ctx.knowledge`, as principal `importer:<bindingId>`
-   * holding `viewer` on that scope only: the grant is computed from the binding's target at each
-   * call, never stored. Pages outside the scope read as missing. Refuses a run that isn't running.
+   * One read of the binding's target for `ctx.knowledge`: the target page and the pages under it,
+   * as principal `importer:<bindingId>` holding `viewer` on the target scope only. The grant is
+   * computed from the binding's target at each call, never stored. Any other page reads as missing. Refuses a run that isn't running.
    * A host without it leaves `ctx.knowledge` undefined.
    * @experimental
    */
@@ -183,7 +183,7 @@ export interface KnowledgeImporterItemView {
   edited: boolean;
 }
 
-/** A page of the target scope as `ctx.knowledge` reads it. JSON-safe. @experimental */
+/** A page of the target subtree as `ctx.knowledge` reads it. JSON-safe. @experimental */
 export interface KnowledgeImporterPageView {
   id: string;
   parentId: string | null;
@@ -198,7 +198,7 @@ export interface KnowledgeImporterPageView {
   updatedBy: string;
 }
 
-/** One change to a page of the target scope, newest first. JSON-safe. @experimental */
+/** One change to a page of the target subtree, newest first. JSON-safe. @experimental */
 export interface KnowledgeImporterActivityView {
   id: string;
   action: string;

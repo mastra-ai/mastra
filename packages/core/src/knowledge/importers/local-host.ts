@@ -41,6 +41,7 @@ import {
   KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY,
   KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY,
   KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY,
+  knowledgeImportBodyHash,
   parseKnowledgeImportTarget,
 } from './sink';
 import type { KnowledgeImportEmbedJob } from './sink';
@@ -275,6 +276,19 @@ function transient(error: unknown): boolean {
   );
 }
 
+/** How often a read of items tries again while a flush keeps changing them under it. */
+const MAX_KNOWLEDGE_IMPORT_READ_ATTEMPTS = 5;
+
+const sameNodes = (a: KnowledgeImporterNodeRecord[], b: KnowledgeImporterNodeRecord[]) => {
+  const key = (nodes: KnowledgeImporterNodeRecord[]) =>
+    JSON.stringify(
+      nodes
+        .map(({ updatedAt: _updatedAt, ...node }) => node)
+        .sort((x, y) => (x.sourceId < y.sourceId ? -1 : x.sourceId > y.sourceId ? 1 : 0)),
+    );
+  return key(a) === key(b);
+};
+
 function hostError(error: unknown): unknown {
   if (error instanceof KnowledgeImporterHostConflictError || error instanceof KnowledgeImporterHostError) return error;
   if (error instanceof KnowledgeImporterRunStateError) return runStateConflict(error);
@@ -287,14 +301,16 @@ function hostError(error: unknown): unknown {
 }
 
 /**
- * The body as the item sent it, as the sink tells an edit: a body with link markers is stored whole
- * as `linkSection`, so its template stands only while the page still equals that render; any other
- * body stands while the page still ends with the links section the sink appended after a blank line.
+ * The body as the item sent it. The page is edited once its body no longer hashes to what the sink
+ * last wrote. Unedited, a body with link markers is its template, and any other body is the page body
+ * without the links section the sink appended after a blank line. A node saved before body hashes
+ * falls back to that section alone: such a page counts as edited only once the section changed.
  */
 function sentBody(
-  node: Pick<KnowledgeImporterNodeRecord, 'template' | 'linkSection'>,
+  node: Pick<KnowledgeImporterNodeRecord, 'template' | 'linkSection' | 'bodyHash'>,
   body: string,
 ): { body: string; edited: boolean } {
+  if (node.bodyHash && knowledgeImportBodyHash(body) !== node.bodyHash) return { body, edited: true };
   if (node.template !== null) {
     return body === node.linkSection ? { body: node.template, edited: false } : { body, edited: true };
   }
@@ -1067,15 +1083,31 @@ export function createLocalKnowledgeImporterHost(
         // No prototype, so a sourceId such as `__proto__` is a key like any other.
         const out: Record<string, KnowledgeImporterItemView> = Object.create(null);
         if (!scope || !unique.length) return out;
-        const nodes = importers.getNodes
-          ? await importers.getNodes(bindingId, unique)
-          : (await Promise.all(unique.map(id => importers.getNode(bindingId, id)))).filter(n => !!n);
+        const readNodes = async () =>
+          importers.getNodes
+            ? await importers.getNodes(bindingId, unique)
+            : (await Promise.all(unique.map(id => importers.getNode(bindingId, id)))).filter(n => !!n);
+        const readPages = async (of: KnowledgeImporterNodeRecord[]) =>
+          new Map(
+            (await Promise.all(of.map(node => storage.getPage({ id: node.pageId, read: 'all' })))).flatMap(page =>
+              page ? [[page.id, page] as const] : [],
+            ),
+          );
+        // Nodes and pages are separate reads, and a flush can commit between them. Every flush that
+        // writes a body saves its node too, so the pages match the nodes once the nodes read the same
+        // after the pages as before them.
+        let nodes = await readNodes();
+        let pages = await readPages(nodes);
+        for (let attempt = 1; ; attempt++) {
+          const again = await readNodes();
+          if (sameNodes(nodes, again)) break;
+          if (attempt >= MAX_KNOWLEDGE_IMPORT_READ_ATTEMPTS) {
+            throw new KnowledgeImporterHostError('The items changed while they were read; read them again.', 503);
+          }
+          nodes = again;
+          pages = await readPages(nodes);
+        }
         if (!nodes.length) return out;
-        const pages = new Map(
-          (await Promise.all(nodes.map(node => storage.getPage({ id: node.pageId, read: 'all' })))).flatMap(page =>
-            page ? [[page.id, page] as const] : [],
-          ),
-        );
         for (const node of nodes) {
           const page = pages.get(node.pageId);
           // Inside the target scope only, so the read never shows a page the scope's viewer can't see.
@@ -1121,15 +1153,24 @@ export function createLocalKnowledgeImporterHost(
       try {
         const { storage, scope, target } = await readableTarget(runId, generation);
         // `importer:<bindingId>` holds viewer on the target scope and nothing else: reads go through
-        // the store's own read check with just that scope, so a page elsewhere reads as missing.
+        // the store's own read check with just that scope. Within it, only the target page and the
+        // pages under it are the binding's to read; any other page reads as missing.
         if (!scope) {
           if (request.op === 'getPage') return { op: 'getPage', page: null };
           if (request.op === 'listPages') return { op: 'listPages', pages: [] };
           return { op: 'pageActivity', events: [] };
         }
         const read: KnowledgeReadScope = { addresses: [target.scope], prefixes: [], children: [] };
-        const inScope = (page: KnowledgePage | null) =>
+        const anchor = await storage.getPageByPath({ scopeId: scope.id, path: target.path, read });
+        const live = (page: KnowledgePage | null) =>
           page && page.scopeId === scope.id && !page.deletedAt && !page.mergedInto ? page : null;
+        const inTarget = async (page: KnowledgePage | null) => {
+          const at = live(page);
+          if (!at || !live(anchor)) return null;
+          if (at.id === anchor!.id) return at;
+          const parents = at.parentId ? await storage.getPageParents({ parentId: at.parentId, read }) : [];
+          return parents.some(parent => parent.id === anchor!.id) ? at : null;
+        };
         if (request.op === 'getPage') {
           const page =
             'id' in request
@@ -1137,13 +1178,13 @@ export function createLocalKnowledgeImporterHost(
               : request.path.length
                 ? await storage.getPageByPath({ scopeId: scope.id, path: request.path, read })
                 : null;
-          const visible = inScope(page);
+          const visible = await inTarget(page);
           return { op: 'getPage', page: visible ? pageView(visible) : null };
         }
         if (request.op === 'listPages') {
           const under = request.under
-            ? inScope(await storage.getPage({ id: request.under, read }))
-            : inScope(await storage.getPageByPath({ scopeId: scope.id, path: target.path, read }));
+            ? await inTarget(await storage.getPage({ id: request.under, read }))
+            : live(anchor);
           if (!under) return { op: 'listPages', pages: [] };
           const out = await storage.listChildPages({
             parentId: under.id,
@@ -1153,11 +1194,12 @@ export function createLocalKnowledgeImporterHost(
           });
           return {
             op: 'listPages',
-            pages: out.pages.filter(page => inScope(page)).map(pageView),
+            pages: out.pages.flatMap(page => (live(page) ? [pageView(page)] : [])),
             ...(out.nextCursor ? { nextCursor: out.nextCursor } : {}),
           };
         }
-        if (!inScope(await storage.getPage({ id: request.pageId, read }))) return { op: 'pageActivity', events: [] };
+        if (!(await inTarget(await storage.getPage({ id: request.pageId, read }))))
+          return { op: 'pageActivity', events: [] };
         const out = await storage.listPageActivity({
           read,
           pageId: request.pageId,

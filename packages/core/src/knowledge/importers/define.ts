@@ -58,8 +58,9 @@ export interface KnowledgeImporterItems {
 }
 
 /**
- * Read-only Knowledge on the binding's target scope, as principal `importer:<bindingId>` with
- * `viewer` there and nothing elsewhere: a page outside the scope reads as missing. Writes still go
+ * Read-only Knowledge on the binding's target: the target page and the pages under it, read as
+ * principal `importer:<bindingId>` with `viewer` on the target scope. Any other page, in that scope
+ * or another, reads as missing. Writes still go
  * through `ctx.items` only. @experimental
  */
 export interface KnowledgeImporterReader {
@@ -105,7 +106,7 @@ export interface KnowledgeImporterContext<TSettings = unknown, TSlot extends str
   fetch: (input: string | URL, init?: RequestInit) => Promise<Response>;
   state: KnowledgeImporterStateStore;
   items: KnowledgeImporterItems;
-  /** Read-only Knowledge on the target scope; undefined on a host without `readKnowledge`. @experimental */
+  /** Read-only Knowledge on the target page and its subtree; undefined on a host without `readKnowledge`. @experimental */
   knowledge?: KnowledgeImporterReader;
   /**
    * This pass stopped at its own cap with more to read (its cursor is saved). The runner calls

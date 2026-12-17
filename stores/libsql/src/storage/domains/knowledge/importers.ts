@@ -54,6 +54,7 @@ export const KNOWLEDGE_IMPORTER_DDL = [
     linkSection TEXT,
     template TEXT,
     fingerprint TEXT,
+    bodyHash TEXT,
     stub INTEGER NOT NULL DEFAULT 0,
     adopted INTEGER NOT NULL DEFAULT 0,
     unsettled INTEGER NOT NULL DEFAULT 0,
@@ -168,6 +169,7 @@ const toNode = (row: Row): KnowledgeImporterNodeRecord => ({
   linkSection: row.linkSection === null ? null : String(row.linkSection),
   template: row.template == null ? null : String(row.template),
   fingerprint: row.fingerprint == null ? null : String(row.fingerprint),
+  bodyHash: row.bodyHash == null ? null : String(row.bodyHash),
   stub: Number(row.stub) === 1,
   adopted: Number(row.adopted) === 1,
   unsettled: Number(row.unsettled) === 1,
@@ -206,9 +208,9 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   async init(): Promise<void> {
     await this.#transaction(async tx => {
       for (const statement of KNOWLEDGE_IMPORTER_DDL) await tx.execute(statement);
-      // Node tables from before item templates and fingerprints.
+      // Node tables from before item templates, fingerprints and body hashes.
       const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
-      for (const column of ['template', 'fingerprint']) {
+      for (const column of ['template', 'fingerprint', 'bodyHash']) {
         if (!columns.rows.some(row => String(row.name) === column)) {
           await tx.execute(`ALTER TABLE "${T.nodes}" ADD COLUMN ${column} TEXT`);
         }
@@ -496,13 +498,13 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     try {
       await this.#transaction(async tx => {
         await tx.execute({
-          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, template, fingerprint, updatedAt)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, template, fingerprint, bodyHash, updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (bindingId, sourceId) DO UPDATE SET
                   pageId = excluded.pageId, kind = excluded.kind, parentSourceId = excluded.parentSourceId,
                   aliases = excluded.aliases, unresolvedLinks = excluded.unresolvedLinks, links = excluded.links,
                   linkSection = excluded.linkSection, stub = excluded.stub, adopted = excluded.adopted,
-                  unsettled = excluded.unsettled, template = excluded.template, fingerprint = excluded.fingerprint,
+                  unsettled = excluded.unsettled, template = excluded.template, fingerprint = excluded.fingerprint, bodyHash = excluded.bodyHash,
                   updatedAt = excluded.updatedAt`,
           args: [
             node.bindingId,
@@ -519,6 +521,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
             node.unsettled ? 1 : 0,
             node.template ?? null,
             node.fingerprint ?? null,
+            node.bodyHash ?? null,
             Date.now(),
           ],
         });
@@ -562,17 +565,17 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
         await tx.execute({ sql: `DELETE FROM "${T.nodes}" WHERE ${inKeys}`, args: [all] });
         if (!saves.length) return;
         await tx.execute({
-          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, template, fingerprint, updatedAt)
+          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, template, fingerprint, bodyHash, updatedAt)
                 SELECT json_extract(value, '$.b'), json_extract(value, '$.s'), json_extract(value, '$.page'), json_extract(value, '$.kind'),
                   json_extract(value, '$.parent'), json_extract(value, '$.aliases'), json_extract(value, '$.unresolved'), json_extract(value, '$.links'),
                   json_extract(value, '$.section'), json_extract(value, '$.stub'), json_extract(value, '$.adopted'), json_extract(value, '$.unsettled'),
-                  json_extract(value, '$.template'), json_extract(value, '$.fingerprint'), ?
+                  json_extract(value, '$.template'), json_extract(value, '$.fingerprint'), json_extract(value, '$.bodyHash'), ?
                 FROM json_each(?) WHERE true
                 ON CONFLICT (bindingId, sourceId) DO UPDATE SET
                   pageId = excluded.pageId, kind = excluded.kind, parentSourceId = excluded.parentSourceId,
                   aliases = excluded.aliases, unresolvedLinks = excluded.unresolvedLinks, links = excluded.links,
                   linkSection = excluded.linkSection, stub = excluded.stub, adopted = excluded.adopted,
-                  unsettled = excluded.unsettled, template = excluded.template, fingerprint = excluded.fingerprint,
+                  unsettled = excluded.unsettled, template = excluded.template, fingerprint = excluded.fingerprint, bodyHash = excluded.bodyHash,
                   updatedAt = excluded.updatedAt`,
           args: [
             Date.now(),
@@ -592,6 +595,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
                 unsettled: node.unsettled ? 1 : 0,
                 template: node.template ?? null,
                 fingerprint: node.fingerprint ?? null,
+                bodyHash: node.bodyHash ?? null,
               })),
             ),
           ],

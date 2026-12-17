@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { estimateTokenCount } from 'tokenx';
 
@@ -239,6 +239,18 @@ export function parseKnowledgeImportTarget(target: string): { scope: string; pat
   }
   return { scope, path };
 }
+
+/** The hash a node keeps of the page body the sink wrote, so a later edit to it can be told. */
+export const knowledgeImportBodyHash = (body: string): string => createHash('sha256').update(body).digest('hex');
+
+/**
+ * A node's body hash after the sink rewrites its links section: the new body's when the page still
+ * held what the sink last wrote, else the old one, so a person's edit stays told.
+ */
+const rehashed = (node: KnowledgeImporterNodeRecord, before: KnowledgePage, after: KnowledgePage) =>
+  node.bodyHash && knowledgeImportBodyHash(before.body ?? '') === node.bodyHash
+    ? knowledgeImportBodyHash(after.body ?? '')
+    : (node.bodyHash ?? null);
 
 const LINK_MARKER_OPEN = '\uE000';
 const LINK_MARKER_CLOSE = '\uE001';
@@ -997,6 +1009,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       const out = await relink(node, current.page);
       await importers.saveNode({
         ...node,
+        bodyHash: rehashed(node, current.page, out.page),
         linkSection: out.section,
         unresolvedLinks: out.unresolved,
         unsettled: (await misplacedAt(node, out.page, current.outside)) || out.unresolved.length > 0,
@@ -1144,6 +1157,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     let formerName: string | undefined;
     let relinked: Relinked[] = [];
     let rewrote = false;
+    let relinkedFrom: KnowledgePage | undefined;
     let adopted = existing?.adopted ?? false;
 
     // A page someone else wrote at the item's path is taken over: it keeps its id and children, and
@@ -1259,6 +1273,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       // A declare keeps the body, so its links section is written again here from where its targets
       // are now: it may be waiting on a repair a move deferred, and saving the node settles it.
       if (!hasBody) {
+        relinkedFrom = page;
         const out = await relink(existing, page);
         page = out.page;
         rewrote = out.changed;
@@ -1294,6 +1309,16 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       linkSection: rendered ? rendered.section : (existing?.linkSection ?? null),
       template: hasBody ? (rendered as Rendered).template : (existing?.template ?? null),
       fingerprint: hasBody ? ((item as KnowledgeImportItem).fingerprint ?? null) : (existing?.fingerprint ?? null),
+      // The body this item sent, or the empty one the sink created; a declare onto a page it already
+      // had carries the hash on, and one that took over a page leaves it unknown.
+      bodyHash:
+        hasBody || change === 'created'
+          ? knowledgeImportBodyHash(page.body ?? '')
+          : existing
+            ? relinkedFrom
+              ? rehashed(existing, relinkedFrom, page)
+              : (existing.bodyHash ?? null)
+            : null,
       stub: false,
       adopted,
       unsettled: misplaced || (rendered ? rendered.unresolved : (existing?.unresolvedLinks ?? [])).length > 0,
@@ -2073,6 +2098,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
 
     // Its links section, for targets that arrived or moved since it was written.
+    const before = page;
     const out = await relink(node, page);
     page = out.page;
     if (out.changed) {
@@ -2081,6 +2107,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
     await importers.saveNode({
       ...node,
+      bodyHash: rehashed(node, before, page),
       linkSection: out.section,
       unresolvedLinks: out.unresolved,
       unsettled: misplaced || out.unresolved.length > 0,
