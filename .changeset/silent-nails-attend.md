@@ -2,4 +2,4 @@
 '@mastra/deployer': patch
 ---
 
-Improved Node.js development builds by reusing the packaged server. Production builds are unchanged.
+Improved Node.js development startup and reload times. Production builds are unchanged.
