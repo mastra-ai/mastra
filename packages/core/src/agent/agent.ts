@@ -14194,7 +14194,8 @@ export class Agent<
       });
       const { output, cleanup: createdStreamCleanup, ready } = stream;
       streamCleanup = createdStreamCleanup;
-      this.#rememberDurableRunRelease(runId, performCleanup);
+      // A terminal event during setup can release the segment before it is registered here.
+      if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
       // Now that the recovered output exists, let the cleanup closure above
       // revoke its continuation.
       cleanupOutput = output;
@@ -15077,7 +15078,8 @@ export class Agent<
         messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
       });
       streamCleanup = createdStreamCleanup;
-      this.#rememberDurableRunRelease(runId, performCleanup);
+      // A terminal event during setup can release the segment before it is registered here.
+      if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
 
       const producedThreadStream = this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
       // Install thread controls and lease renewal before shared dispatch can hand renewal to a worker.
@@ -16027,7 +16029,8 @@ export class Agent<
       messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
     });
     streamCleanup = createdStreamCleanup;
-    this.#rememberDurableRunRelease(runId, performCleanup);
+    // A terminal event during setup can release the segment before it is registered here.
+    if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
 
     // Wait for subscription to be ready, then resume workflow
     const requestContext = resolvedOptions.requestContext;
