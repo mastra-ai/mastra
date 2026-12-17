@@ -102,6 +102,7 @@ async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = f
   });
   /** What reached the broker, in append order. */
   const appended: string[] = [];
+  let idleBSignalId: string | undefined;
   pubsub.publish = async (topic: string, event: any) => {
     if (holdFirstAdmission && event.data?.type === 'user-message-admitted' && !admissionHeld) {
       // The first append fails transiently and the backend retries it until the test lets it land, as Redis Streams'
@@ -121,11 +122,11 @@ async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = f
     if (event.data?.type === 'signal-enqueued' && JSON.stringify(event.data.signal).includes('idle B')) {
       pubsub.pause();
     }
-    if (
-      event.data?.type === 'user-message-presentation' &&
-      event.data.chunk.data.metadata?.status === 'pending' &&
-      JSON.stringify(event.data.chunk).includes('idle B')
-    ) {
+    if (event.data?.type === 'signal-enqueued' && JSON.stringify(event.data.signal).includes('idle B')) {
+      idleBSignalId = event.data.signal.id;
+    }
+    // The owner's admission, not the follower's own queued presentation.
+    if (event.data?.type === 'user-message-admitted' && event.data.signalId === idleBSignalId) {
       admitted();
     }
   };
@@ -183,7 +184,7 @@ async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = f
       // The run goes on and has more to publish to the thread; none of it may reach the broker ahead of the admission.
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(appended).not.toContain('user-message-admitted');
-      expect(appended).not.toContain('presentation:pending:B');
+      expect(appended.filter(type => type === 'run-registered')).toHaveLength(2);
       expect(completed).toHaveLength(1);
       releaseAdmission();
     }
@@ -192,7 +193,8 @@ async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = f
     // The owner admits and runs the forward, and its runs end and are trimmed while the forwarder lags.
     await vi.waitFor(() => expect(idleBRuns()).toBe(1), { timeout: 2_000 });
     await vi.waitFor(() => expect(pubsub.owners.size).toBe(0), { timeout: 2_000 });
-    await waitForCondition(() => completed.length === 2, 2_000);
+    // The cancelled run, the follow-up that admits queued "idle B", and the turn "idle B" gets after it.
+    await waitForCondition(() => completed.length === 3, 2_000);
     // The admitting run's trim has landed: only its terminal events are left under its run ID.
     await waitForCondition(
       () =>
@@ -214,7 +216,8 @@ async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = f
     await vi.waitFor(() => expect(pubsub.owners.size).toBe(0));
     expect(idleBRuns()).toBe(1);
     expect(appended.indexOf('user-message-admitted')).toBeGreaterThan(-1);
-    expect(appended.indexOf('user-message-admitted')).toBeLessThan(appended.lastIndexOf('presentation:pending:B'));
+    // "idle B" now waits for its own turn (#32093): the admission reaches the broker before that turn registers.
+    expect(appended.indexOf('user-message-admitted')).toBeLessThan(appended.lastIndexOf('run-registered'));
     // The checks ran: the watcher kept the copy held through them instead of queueing it again.
     expect(forwarderLeaseChecks).toBeGreaterThanOrEqual(leaseChecks);
     if (leaseChecks >= 2) {

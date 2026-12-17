@@ -1,4 +1,5 @@
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
+import { WorkflowRunResourceIdContext } from '@mastra/playground-ui/domains/workflows/workflow/workflow-run-resource-id';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -86,7 +87,9 @@ function WorkflowTriggerHarness({ onSubmit }: { onSubmit: () => void }) {
         onSubmit();
       }}
     >
-      <WorkflowRunActions workflowId={WORKFLOW_ID} resourceId={resourceId} setResourceId={setResourceId} />
+      <WorkflowRunResourceIdContext value={{ resourceId, setResourceId }}>
+        <WorkflowRunActions workflowId={WORKFLOW_ID} />
+      </WorkflowRunResourceIdContext>
       <output data-testid="resource-id">{resourceId}</output>
     </form>
   );

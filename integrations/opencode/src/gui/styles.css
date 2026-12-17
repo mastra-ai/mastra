@@ -1,0 +1,210 @@
+/* The app's theme variables (OpenCode packages/ui/src); the sheet applies to the whole document. */
+
+.mastra-om-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px;
+  max-width: 360px;
+  font-size: 12px;
+  line-height: var(--line-height-compact, 16px);
+  color: var(--v2-text-text-base);
+}
+
+.mastra-om-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.mastra-om-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.mastra-om-heading {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-summary,
+.mastra-om-muted {
+  margin: 0;
+  color: var(--v2-text-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mastra-om-hint {
+  margin: 0;
+  color: var(--v2-text-text-faint);
+}
+
+.mastra-om-error {
+  margin: 0;
+  color: var(--v2-state-fg-danger);
+}
+
+.mastra-om-block {
+  display: block;
+  margin-top: 4px;
+}
+
+.mastra-om-rows {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.mastra-om-rows dt {
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-rows dd {
+  margin: 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.mastra-om-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--v2-font-family-code, monospace);
+}
+
+.mastra-om-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mastra-om-activity li {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mastra-om-age {
+  flex-shrink: 0;
+  min-width: 2.5em;
+  color: var(--v2-text-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.mastra-om-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mastra-om-entry {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mastra-om-activity li[data-kind='failure'] .mastra-om-entry {
+  color: var(--v2-state-fg-danger);
+}
+
+.mastra-om-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--v2-border-border-muted);
+}
+
+.mastra-om-actions button {
+  white-space: nowrap;
+}
+
+.mastra-om-observations {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--v2-text-text-base);
+}
+
+/* Wrapped lines hang by a small fixed indent; each depth adds one more. */
+.mastra-om-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.mastra-om-list li {
+  padding-left: calc(var(--mastra-om-depth) * 16px + 1em);
+  text-indent: -1em;
+}
+
+.mastra-om-list .mastra-om-date {
+  margin-top: 8px;
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-list .mastra-om-step {
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-list .mastra-om-date:first-child {
+  margin-top: 0;
+}
+
+.mastra-om-high {
+  color: var(--v2-state-fg-danger);
+}
+
+.mastra-om-medium {
+  color: var(--v2-state-fg-warning);
+}
+
+.mastra-om-low {
+  color: var(--v2-state-fg-success);
+}
+
+.mastra-om-done {
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-more p {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+}
+
+/* The host's collapsible: a chevron that points right while closed. */
+.mastra-om-more summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-more:not([open]) .mastra-om-chevron {
+  transform: rotate(-90deg);
+}
+
+/* Under the summary's text: the small chevron's 14px and the 4px gap. */
+.mastra-om-more > :not(summary) {
+  margin-inline-start: 18px;
+}
+
+/* The host sets a settings-row text input to 100% of its parent; the grid column gives it a width. */
+.mastra-om-field {
+  display: grid;
+  grid-template-columns: 96px auto;
+  align-items: center;
+  gap: 6px;
+}

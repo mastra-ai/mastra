@@ -7,6 +7,6 @@ vi.mock('./run-tui.js', () => ({ runTui }));
 it('the mastracode bin boots with runTui and no launcher options', async () => {
   await import('./main.js');
 
-  expect(runTui).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(runTui).toHaveBeenCalledTimes(1));
   expect(runTui).toHaveBeenCalledWith();
 });

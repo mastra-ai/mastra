@@ -7,6 +7,8 @@ import { useState } from 'react';
 import { useAddTagToResults } from './use-add-tag-to-results';
 import { useExperimentTagVocabulary } from './use-experiment-tag-vocabulary';
 
+const resultCount = (count: number) => `${count} result${count > 1 ? 's' : ''}`;
+
 export interface UseExperimentResultsSelectionArgs {
   datasetId: string;
   experimentId: string;
@@ -42,10 +44,13 @@ export function useExperimentResultsSelection({ datasetId, experimentId, results
     } finally {
       setIsFlagging(false);
     }
+    // The results that failed stay selected, so the user can try them again.
+    const failed = selection.selectedIds.size - flaggedIds.size;
     if (flaggedIds.size > 0) {
       selection.deselect(flaggedIds);
-      toast(`${flaggedIds.size} result${flaggedIds.size > 1 ? 's' : ''} flagged for review`);
+      toast(`${resultCount(flaggedIds.size)} flagged for review`);
     }
+    if (failed > 0) toast.error(`Could not flag ${resultCount(failed)} for review`);
   };
 
   return {

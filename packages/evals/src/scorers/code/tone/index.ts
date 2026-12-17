@@ -1,6 +1,7 @@
 import { createScorer } from '@mastra/core/evals';
 import Sentiment from 'sentiment';
 import { getTextContentFromMastraDBMessage } from '../../utils';
+import { getStepOutputText, isAgentRun } from '../step-text';
 
 interface ToneScorerConfig {
   referenceTone?: string;
@@ -18,7 +19,9 @@ export function createToneScorer(config: ToneScorerConfig = {}) {
   })
     .preprocess(async ({ run }) => {
       const sentiment = new Sentiment();
-      const agentMessage: string = run.output?.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
+      const agentMessage = isAgentRun(run)
+        ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : getStepOutputText(run.output);
       const responseSentiment = sentiment.analyze(agentMessage);
 
       if (referenceTone) {

@@ -4,6 +4,11 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { createBoardRegistry } from '../boards/index.js';
+import type { BoardRegistry } from '../boards/index.js';
+import { boardRegistryOf } from '../boards/registry.js';
+import { compileStoredBoard } from '../boards/stored-board.js';
+import { workSeedWithTriage } from '../boards/work-seeds.js';
+import { workBoard } from '../boards/work.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { FactoryDeferredDecisionRecord } from '../storage/domains/work-items/base.js';
@@ -34,16 +39,17 @@ async function setup({
   transition,
   actorProfile,
   interactive = true,
-  intakeOrder = false,
+  withoutRules = false,
+  boards = createBoardRegistry(),
 }: {
+  boards?: BoardRegistry;
   interactive?: boolean;
-  /** Files by intake order over the project's stored rules, which start out empty. */
-  intakeOrder?: boolean;
+  /** Starts the project with no intake rules, not even the default ones. */
+  withoutRules?: boolean;
   transition?: Transition;
   actorProfile?: FactoryToolScope['actorProfile'];
 } = {}) {
   const seed = await createFactoryStorageForTests();
-  const boards = createBoardRegistry();
   // Two linked repositories, so a card that names neither is ambiguous. Only
   // the reads the repository check makes are stubbed.
   const linked = [
@@ -87,14 +93,11 @@ async function setup({
       boardEngine: { requestMove: transitionService.transition },
       auditRecorder,
       sessions: { getSourceControlBySessionId: async () => sourceControl },
-      // Without intake rules to read, the route list, as before intake order.
-      ...(intakeOrder
-        ? { intakeRoutes: seed.boards, intakeEvaluator: 'intake-order' as const }
-        : { intakeEvaluator: 'route-list' as const }),
+      intakeRoutes: seed.boards,
     },
   ) as Record<string, { requireApproval?: boolean; execute: (input: unknown, context: unknown) => Promise<unknown> }>;
   const run = <T>(name: string, input: unknown) => tools[name]!.execute(input, {}) as Promise<T>;
-  if (intakeOrder) {
+  if (withoutRules) {
     const project = { orgId: 'org-1', factoryProjectId: 'project-1' };
     for (const route of (await seed.boards.listIntakeRoutes(project)).toReversed()) {
       await seed.boards.deleteIntakeRoute(project, route.id, { expectedRevision: route.revision });
@@ -134,7 +137,7 @@ function failedDecision(overrides: Partial<FactoryDeferredDecisionRecord> = {}):
 
 describe('factory_create_work_item', () => {
   it('files on the board the person names when no intake rule takes the item', async () => {
-    const { run, workItems } = await setup({ intakeOrder: true });
+    const { run, workItems } = await setup({ withoutRules: true });
     await expect(run('factory_create_work_item', { title: 'Odd one', description: 'x' })).rejects.toThrow(
       /Pick the board/,
     );
@@ -148,6 +151,32 @@ describe('factory_create_work_item', () => {
       board: 'work',
       stages: ['intake'],
     });
+  });
+
+  it('files on a renamed board by the name people see, and refuses a name two boards share', async () => {
+    const renamed = (key: string, name: string) =>
+      compileStoredBoard({ ...workSeedWithTriage(), key, name }, workBoard);
+    const { run, workItems } = await setup({
+      withoutRules: true,
+      boards: boardRegistryOf([renamed('work', 'Open source')]),
+    });
+    const created = await run<{ id: string }>('factory_create_work_item', {
+      title: 'Odd one',
+      description: 'x',
+      board: 'OPEN source',
+    });
+    expect(await workItems.getForProject('org-1', 'project-1', created.id)).toMatchObject({
+      board: 'work',
+      stages: ['intake'],
+    });
+
+    const shared = await setup({
+      withoutRules: true,
+      boards: boardRegistryOf([renamed('work', 'Platform'), renamed('platform-two', 'Platform')]),
+    });
+    await expect(
+      shared.run('factory_create_work_item', { title: 'Odd one', description: 'x', board: 'platform' }),
+    ).rejects.toThrow(/matches more than one board; use its id instead: work \(Platform\), platform-two \(Platform\)/);
   });
 
   it('stamps the caller’s name and avatar on what it records, so the board can show who filed and moved it', async () => {
@@ -443,7 +472,7 @@ describe('approval', () => {
         'factory_start_session',
         'factory_answer_approval',
         'factory_switch_session_model',
-        'factory_recreate_sandbox',
+        'restart_sandbox',
         'factory_sandbox_port_url',
         'factory_list_side_sessions',
         'factory_subscribe_session',
@@ -528,6 +557,54 @@ describe('factory_transition_work_item', () => {
     await expect(run('factory_transition_work_item', { workItem: item.id, stage: 'triage' })).rejects.toThrow();
 
     expect(await workItems.listWorkItemSubscribers({ orgId: 'org-1', workItemId: item.id })).toEqual([]);
+  });
+
+  it('moves the card into the same-named stage of another board by its displayed name, as the person', async () => {
+    const renamed = (key: string, name: string) =>
+      compileStoredBoard({ ...workSeedWithTriage(), key, name }, workBoard);
+    const { run, fileItem, transitionService } = await setup({
+      boards: boardRegistryOf([renamed('work', 'Platform'), renamed('open-source', 'Open source')]),
+    });
+    const { item } = await fileItem('project-1', 'Wrong board');
+    expect(item.stages).toEqual(['intake']);
+
+    const result = await run('factory_transition_work_item', {
+      workItem: item.id,
+      board: 'Open source',
+      stage: 'intake',
+    });
+
+    expect(result).toEqual({
+      workItemId: item.id,
+      url: null,
+      board: 'open-source',
+      stage: 'intake',
+      revision: item.revision + 1,
+    });
+    expect(transitionService.transition).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workItemId: item.id,
+        board: 'open-source',
+        stage: 'intake',
+        actor: { type: 'human', id: 'user-1' },
+      }),
+    );
+    expect(transitionService.transition.mock.calls[0]![0]).not.toHaveProperty('reenter');
+  });
+
+  it('refuses a cross-board move when nobody signed in started the turn', async () => {
+    const renamed = (key: string, name: string) =>
+      compileStoredBoard({ ...workSeedWithTriage(), key, name }, workBoard);
+    const { run, fileItem, transitionService } = await setup({
+      interactive: false,
+      boards: boardRegistryOf([renamed('work', 'Platform'), renamed('open-source', 'Open source')]),
+    });
+    const { item } = await fileItem('project-1', 'Wrong board');
+
+    await expect(
+      run('factory_transition_work_item', { workItem: item.id, board: 'open-source', stage: 'triage' }),
+    ).rejects.toThrow(/to another board needs a person/);
+    expect(transitionService.transition).not.toHaveBeenCalled();
   });
 
   it("returns the board's refusal as an error", async () => {
@@ -740,10 +817,10 @@ describe("a card's work requested from a chat", () => {
       ...createFactoryWorkItemTools(toolScope, {
         workItems: seed.workItems,
         boards,
-        boardEngine: new DispatcherBoardEngine({ transitionService: service }),
+        boardEngine: new DispatcherBoardEngine({ transitionService: service, workItems: seed.workItems, boards }),
         auditRecorder: { record: vi.fn(async () => null) } as never,
         sessions: { getSourceControlBySessionId: async () => null },
-        intakeEvaluator: 'route-list',
+        intakeRoutes: seed.boards,
       }),
       ...createFactoryReadTools(toolScope, { workItems: seed.workItems, audit: seed.audit, boards }),
     } as Record<string, { execute: (input: unknown, context: unknown) => Promise<unknown> }>;

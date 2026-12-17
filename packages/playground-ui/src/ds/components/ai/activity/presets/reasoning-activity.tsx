@@ -21,9 +21,7 @@ export function ReasoningActivity({ defaultOpen = true, ...content }: ReasoningA
       defaultOpen={defaultOpen}
       aria-label="Reasoning"
     >
-      {hasReasoningText(content) && (
-        <ReasoningText content={content} className="text-caption text-muted-foreground [&_p]:my-0.5" />
-      )}
+      {hasReasoningText(content) && <ReasoningText content={content} size="caption" />}
     </ActivityItem>
   );
 }

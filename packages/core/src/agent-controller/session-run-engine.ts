@@ -12,6 +12,7 @@ import type { AgentThreadSubscription } from '../agent/types';
 import { getErrorFromUnknown, MastraError } from '../error';
 import { isLeaseProvider } from '../events/pubsub';
 import { describeNonSuccessFinishReason } from '../loop/shared/non-success-finish-reason';
+import { omEventFromChunk } from '../memory/om-events';
 import type { RequestContext } from '../request-context';
 import type { GoalEvaluationPayload, IsTaskCompletePayload } from '../stream/types';
 import { getTransformedToolPayload, hasTransformedToolPayload } from '../tools/payload-transform';
@@ -117,10 +118,6 @@ function getString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-function getNumber(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
 function getOptionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
@@ -139,13 +136,6 @@ function getPayload(chunk: StreamChunk): StreamChunkPayload {
 
 function getDataRecord(chunk: StreamChunk): Record<string, unknown> | undefined {
   return 'data' in chunk ? getRecord(chunk.data) : undefined;
-}
-
-function getNestedRecord(
-  record: Record<string, unknown> | undefined,
-  key: string,
-): Record<string, unknown> | undefined {
-  return record ? getRecord(record[key]) : undefined;
 }
 
 function isTaskCompletePayload(value: unknown): value is IsTaskCompletePayload {
@@ -174,16 +164,6 @@ function getOperationType(value: unknown): 'observation' | 'reflection' {
   return value === 'reflection' ? 'reflection' : 'observation';
 }
 
-function getActivationTrigger(value: unknown): 'ttl' | 'threshold' | 'provider_change' | undefined {
-  if (value === 'ttl' || value === 'threshold' || value === 'provider_change') return value;
-  return undefined;
-}
-
-function getOmStatus(value: unknown): 'idle' | 'running' | 'complete' {
-  if (value === 'running' || value === 'complete') return value;
-  return 'idle';
-}
-
 function formatToolProgressOutput(progress: unknown): string {
   if (typeof progress === 'string') return progress.endsWith('\n') ? progress : `${progress}\n`;
   if (typeof progress !== 'object' || progress === null) return `${String(progress)}\n`;
@@ -199,6 +179,7 @@ const ABORT_STREAM_GRACE_MS = 5_000;
 
 /** `agent_end.abortReason` when an observational-memory failure stopped the run. */
 const MEMORY_FAILURE_ABORT_REASON = 'memory-failure';
+const MAX_UNRESUMABLE_APPROVALS = 100;
 const abortBailed = Symbol('abort-bailed');
 
 /**
@@ -245,6 +226,8 @@ type StreamState = {
   announcedReasoningSpans: Set<string>;
   messageIdObserved: boolean;
   toolPartById: Map<string, number>;
+  /** Tool calls this invocation already settled as denied on abort; the agent's own denial chunk for them is skipped. */
+  abortDeniedToolCallIds: Set<string>;
   /** Response ids offered by `step-start` — an id binds to at most one display message. */
   offeredResponseIds: Set<string>;
   completedToolPrelude: boolean;
@@ -423,6 +406,7 @@ export class SessionRunEngine {
       announcedReasoningSpans: new Set(),
       messageIdObserved: false,
       toolPartById: new Map<string, number>(),
+      abortDeniedToolCallIds: new Set<string>(),
       offeredResponseIds: new Set<string>(),
       completedToolPrelude: false,
       pendingModelFallbackParts: [],
@@ -526,6 +510,9 @@ export class SessionRunEngine {
 
   /** Set when the observer or reflector stopped the run, so its end says why. */
   #memoryFailureAbort = false;
+  // Approvals this engine failed to resume because it has no snapshot for the run (parked by another engine,
+  // e.g. before a rollback from evented to plain). Replays of their prompts are ignored so they can't hold the chat.
+  readonly #unresumableApprovals = new Set<string>();
 
   #takeAbortReason(reason?: string): string | undefined {
     return this.#memoryFailureAbort ? MEMORY_FAILURE_ABORT_REASON : reason;
@@ -883,6 +870,8 @@ export class SessionRunEngine {
       case 'tool-output-denied': {
         const payload = getPayload(chunk);
         const toolCallId = getString(payload.toolCallId) ?? '';
+        // An abort already settled this call and emitted its tool_end.
+        if (state.abortDeniedToolCallIds.delete(toolCallId)) break;
         const toolName = getString(payload.toolName) ?? '';
         const approval = getRecord(payload.approval);
         const reason = getString(approval?.reason);
@@ -956,7 +945,8 @@ export class SessionRunEngine {
 
         if (
           binding.runId &&
-          this.#machinery.getRunScope(binding.runId)?.get(SOURCE_APPROVAL_CALLS_KEY)?.has(toolCallId)
+          (this.#unresumableApprovals.has(`${binding.runId}:${toolCallId}`) ||
+            this.#machinery.getRunScope(binding.runId)?.get(SOURCE_APPROVAL_CALLS_KEY)?.has(toolCallId))
         )
           break;
 
@@ -1099,10 +1089,24 @@ export class SessionRunEngine {
               );
             }
           } catch (error) {
+            // The stop that claimed this gate has done all it will. Release whoever waits on it instead of leaving
+            // them to time out; its teardown is not fired here.
+            deferredAbortOrigin?.settle?.();
             // The gate was released when the answer was accepted. If the resume
             // failed while the run is still parked on this call, re-arm the gate
-            // so the answer can be retried instead of being lost.
+            // so the answer can be retried instead of being lost. A run this
+            // engine has no snapshot for can never be resumed here, so retrying
+            // would hold the chat on an answer that cannot succeed.
+            const unresumable = error instanceof MastraError && error.id === 'AGENT_RESUME_NO_SNAPSHOT_FOUND';
+            if (unresumable && binding.runId) {
+              this.#unresumableApprovals.add(`${binding.runId}:${toolCallId}`);
+              // Bounded: dropping an old entry only lets that prompt show once more and fail the same way.
+              if (this.#unresumableApprovals.size > MAX_UNRESUMABLE_APPROVALS) {
+                this.#unresumableApprovals.delete(this.#unresumableApprovals.values().next().value!);
+              }
+            }
             if (
+              unresumable ||
               deferredAbort ||
               binding.abortSignal?.aborted ||
               this.#session.run.bindingGeneration() !== armedBindingGeneration ||
@@ -1116,11 +1120,11 @@ export class SessionRunEngine {
           }
 
           if (deferredAbort) {
-            // The denial chunk the agent emits for this decline can never reach
+            // The denial chunk the agent emits for this decline may never reach
             // us: we are blocking the consumer loop that would read it, and the
             // teardown below ends the loop. Settle the call locally so the
             // display state shows the denied result instead of a call stuck
-            // mid-flight.
+            // mid-flight; if the chunk is still consumed, it is skipped.
             this.settleToolCallAsDenied(state, { toolCallId, toolName, args: toolArgs });
             this.#session.completeDeferredAbort(deferredAbortOrigin);
           }
@@ -1346,118 +1350,21 @@ export class SessionRunEngine {
 
       // Observational Memory data parts
       // NOTE: OM data parts arrive in { type, data: { ... } } form — NOT { type, payload }
-      case 'data-om-status': {
-        const d = getDataRecord(chunk);
-        const w = getRecord(d?.windows);
-        if (d && w) {
-          const active = getNestedRecord(w, 'active');
-          const msgs = getNestedRecord(active, 'messages');
-          const obs = getNestedRecord(active, 'observations');
-          const buffered = getNestedRecord(w, 'buffered');
-          const buffObs = getNestedRecord(buffered, 'observations');
-          const buffRef = getNestedRecord(buffered, 'reflection');
-
-          this.#session.emit({
-            type: 'om_status',
-            windows: {
-              active: {
-                messages: { tokens: getNumber(msgs?.tokens, 0), threshold: getNumber(msgs?.threshold, 0) },
-                observations: { tokens: getNumber(obs?.tokens, 0), threshold: getNumber(obs?.threshold, 0) },
-              },
-              buffered: {
-                observations: {
-                  status: getOmStatus(buffObs?.status),
-                  chunks: getNumber(buffObs?.chunks, 0),
-                  messageTokens: getNumber(buffObs?.messageTokens, 0),
-                  projectedMessageRemoval: getNumber(buffObs?.projectedMessageRemoval, 0),
-                  observationTokens: getNumber(buffObs?.observationTokens, 0),
-                },
-                reflection: {
-                  status: getOmStatus(buffRef?.status),
-                  inputObservationTokens: getNumber(buffRef?.inputObservationTokens, 0),
-                  observationTokens: getNumber(buffRef?.observationTokens, 0),
-                },
-              },
-            },
-            recordId: getString(d.recordId) ?? '',
-            threadId: getString(d.threadId) ?? '',
-            stepNumber: getNumber(d.stepNumber, 0),
-            generationCount: getNumber(d.generationCount, 0),
-          });
-        }
-        break;
-      }
-      case 'data-om-observation-start': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          const operationType = getOperationType(payload.operationType);
-          if (operationType === 'observation') {
-            this.#session.emit({
-              type: 'om_observation_start',
-              cycleId,
-              operationType,
-              tokensToObserve: getNumber(payload.tokensToObserve, 0),
-            });
-          } else {
-            this.#session.emit({
-              type: 'om_reflection_start',
-              cycleId,
-              tokensToReflect: getNumber(payload.tokensToObserve, 0),
-            });
-          }
-        }
-        break;
-      }
-      case 'data-om-observation-end': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          if (payload.operationType === 'reflection') {
-            this.#session.emit({
-              type: 'om_reflection_end',
-              cycleId,
-              durationMs: getNumber(payload.durationMs, 0),
-              compressedTokens: getNumber(payload.observationTokens, 0),
-              observations: getString(payload.observations),
-            });
-          } else {
-            this.#session.emit({
-              type: 'om_observation_end',
-              cycleId,
-              durationMs: getNumber(payload.durationMs, 0),
-              tokensObserved: getNumber(payload.tokensObserved, 0),
-              observationTokens: getNumber(payload.observationTokens, 0),
-              observations: getString(payload.observations),
-              currentTask: getString(payload.currentTask),
-              suggestedResponse: getString(payload.suggestedResponse),
-            });
-          }
-        }
-        break;
-      }
-      case 'data-om-observation-failed': {
-        const payload = getDataRecord(chunk);
+      case 'data-om-status':
+      case 'data-om-observation-start':
+      case 'data-om-observation-end':
+      case 'data-om-observation-failed':
+      case 'data-om-buffering-start':
+      case 'data-om-buffering-end':
+      case 'data-om-buffering-failed':
+      case 'data-om-activation':
+      case 'data-om-thread-update': {
+        const event = omEventFromChunk(chunk, this.#session.thread.getId() ?? undefined);
+        if (event) this.#session.emit(event);
+        // Only a final observation/reflection failure can stop the run; buffering is background work.
+        const payload = chunk.type === 'data-om-observation-failed' ? getDataRecord(chunk) : undefined;
         if (payload) {
           const operationType = getOperationType(payload.operationType);
-          const error = getString(payload.error) ?? 'Unknown error';
-
-          if (operationType === 'reflection') {
-            this.#session.emit({
-              type: 'om_reflection_failed',
-              cycleId: getString(payload.cycleId) ?? 'unknown',
-              error,
-              durationMs: getNumber(payload.durationMs, 0),
-            });
-          } else {
-            this.#session.emit({
-              type: 'om_observation_failed',
-              cycleId: getString(payload.cycleId) ?? 'unknown',
-              error,
-              durationMs: getNumber(payload.durationMs, 0),
-            });
-          }
-
           // A retrying marker reports one failed attempt of a cycle OM is still working on;
           // only the cycle's final failure may stop the run.
           const retrying = Object.hasOwn(payload, 'retrying') && payload.retrying === true;
@@ -1468,55 +1375,9 @@ export class SessionRunEngine {
               payload.failurePolicy !== 'continue' ||
               payload.failureKind !== (operationType === 'reflection' ? 'reflector-model' : 'observer-model'))
           ) {
-            this.abortForOmFailure({ operationType, stage: 'run', error });
+            this.abortForOmFailure({ operationType, stage: 'run', error: getString(payload.error) ?? 'Unknown error' });
             return { message: state.currentMessage };
           }
-        }
-        break;
-      }
-      // Async buffering lifecycle
-      case 'data-om-buffering-start': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          this.#session.emit({
-            type: 'om_buffering_start',
-            cycleId,
-            operationType: getOperationType(payload.operationType),
-            tokensToBuffer: getNumber(payload.tokensToBuffer, 0),
-          });
-        }
-        break;
-      }
-      case 'data-om-buffering-end': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          this.#session.emit({
-            type: 'om_buffering_end',
-            cycleId,
-            operationType: getOperationType(payload.operationType),
-            tokensBuffered: getNumber(payload.tokensBuffered, 0),
-            bufferedTokens: getNumber(payload.bufferedTokens, 0),
-            observations: getString(payload.observations),
-          });
-        }
-        break;
-      }
-      case 'data-om-buffering-failed': {
-        const payload = getDataRecord(chunk);
-        if (payload) {
-          const operationType = getOperationType(payload.operationType);
-          const error = getString(payload.error) ?? 'Unknown error';
-
-          this.#session.emit({
-            type: 'om_buffering_failed',
-            cycleId: getString(payload.cycleId) ?? 'unknown',
-            operationType,
-            error,
-          });
-          // Buffering is background work: memory keeps the failed input pending and the
-          // synchronous threshold observation enforces failurePolicy, so the turn continues.
         }
         break;
       }
@@ -1549,44 +1410,6 @@ export class SessionRunEngine {
         }
         break;
       }
-      case 'data-om-activation': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          this.#session.emit({
-            type: 'om_activation',
-            cycleId,
-            operationType: getOperationType(payload.operationType),
-            chunksActivated: getNumber(payload.chunksActivated, 0),
-            tokensActivated: getNumber(payload.tokensActivated, 0),
-            observationTokens: getNumber(payload.observationTokens, 0),
-            messagesActivated: getNumber(payload.messagesActivated, 0),
-            generationCount: getNumber(payload.generationCount, 0),
-            triggeredBy: getActivationTrigger(payload.triggeredBy),
-            lastActivityAt: getOptionalNumber(payload.lastActivityAt),
-            ttlExpiredMs: getOptionalNumber(payload.ttlExpiredMs),
-            activateAfterIdle: getOptionalNumber(getRecord(payload.config)?.activateAfterIdle),
-            previousModel: getString(payload.previousModel),
-            currentModel: getString(payload.currentModel),
-          });
-        }
-        break;
-      }
-      case 'data-om-thread-update': {
-        const payload = getDataRecord(chunk);
-        const newTitle = getString(payload?.newTitle);
-        if (payload && newTitle) {
-          this.#session.emit({
-            type: 'om_thread_title_updated',
-            cycleId: getString(payload.cycleId) ?? 'unknown',
-            threadId: getString(payload.threadId) ?? this.#session.thread.getId() ?? 'unknown',
-            oldTitle: getString(payload.oldTitle),
-            newTitle,
-          });
-        }
-        break;
-      }
-
       case 'data-mastracode-tool-progress': {
         const d = (chunk as any).data as Record<string, any> | undefined;
         if (d?.toolCallId && d?.progress !== undefined) {
@@ -1751,13 +1574,14 @@ export class SessionRunEngine {
   /**
    * Mark a tool call as denied on the in-flight assistant message and notify
    * subscribers, mirroring what the `tool-output-denied` chunk would do. Used
-   * when the run is torn down before that chunk can be consumed (abort while a
-   * tool-approval gate is parked).
+   * when the run is torn down while a tool-approval gate is parked, before that
+   * chunk is consumed; the chunk is skipped if it still arrives.
    */
   private settleToolCallAsDenied(
     state: StreamState,
     { toolCallId, toolName, args }: { toolCallId: string; toolName: string; args: unknown },
   ): void {
+    state.abortDeniedToolCallIds.add(toolCallId);
     const toolInvocation: MastraToolInvocationPart['toolInvocation'] = {
       state: 'output-denied',
       toolCallId,
@@ -1945,7 +1769,7 @@ export class SessionRunEngine {
     const { resourceId, threadId } = binding;
     const agent = this.#session.stream.getAgent({ subscription }) ?? this.#machinery.getAgent();
     let currentRun: StreamState | undefined;
-    let requestContext!: RequestContext;
+    let requestContext: RequestContext | undefined;
     let bailed = false;
 
     const consume = async (): Promise<void> => {
@@ -1963,7 +1787,7 @@ export class SessionRunEngine {
         if (runId && runId === abortedRunId) continue;
         if (runId && abortedRunId) this.#session.stream.clearAbortedRun();
 
-        if (!currentRun) {
+        if (!currentRun || !requestContext) {
           currentRun = this.createStreamState(threadId, resourceId);
           this.#session.run.nextOperation();
           this.#session.run.ensureAbortController();
@@ -2029,6 +1853,8 @@ export class SessionRunEngine {
               abortReason: aborted ? getString(getRecord(chunk.payload)?.reason) : undefined,
             });
             currentRun = undefined;
+            // The subscription stays open between runs; release its per-run context.
+            requestContext = undefined;
             if (aborted) {
               // The thread subscription remains live across runs. Ignore any
               // trailing chunks from the aborted run while continuing to drain
@@ -2039,6 +1865,7 @@ export class SessionRunEngine {
         } catch (error) {
           await this.handleSubscribedStreamError(error, resourceId, threadId);
           currentRun = undefined;
+          requestContext = undefined;
         }
       }
     };

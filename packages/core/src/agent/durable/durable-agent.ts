@@ -534,6 +534,14 @@ export class DurableAgent<
     return this.#wrappedAgent.__listLLMRequestProcessors(requestContext, errorProcessorOverrides);
   }
 
+  override __openPreparationScope(requestContext: any) {
+    return this.#wrappedAgent.__openPreparationScope(requestContext);
+  }
+
+  override __pausePreparationScope(requestContext: any) {
+    return this.#wrappedAgent.__pausePreparationScope(requestContext);
+  }
+
   // --- Sub-agents ---
   override listAgents(options?: any) {
     return this.#wrappedAgent.listAgents(options);
@@ -582,6 +590,10 @@ export class DurableAgent<
   // --- Tool payload transform & goal ---
   override getToolPayloadTransform() {
     return this.#wrappedAgent.getToolPayloadTransform();
+  }
+
+  override getToolSchemaCompat() {
+    return this.#wrappedAgent.getToolSchemaCompat();
   }
 
   override __getGoalConfig() {
@@ -776,7 +788,6 @@ export class DurableAgent<
       this.executionEngine.workflow ??
       this.executionEngine.getWorkflow({
         maxSteps: this.#maxSteps,
-        workflowEngine: this.workflowEngine,
         storesRunsInJournal: this.storesRunsInJournal,
         shouldPersistSnapshot: this.userShouldPersistSnapshot,
         logger: this.logger,

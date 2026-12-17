@@ -6,11 +6,13 @@ import type { PendingApprovalRecord } from './stream-helpers';
 import {
   ToolTracker,
   chunkToFallbackMessage,
+  cleanBufferedText,
   editOrPostMessage,
   postFileAttachment,
   postStreamError,
   postTripwire,
   renderBuiltInToolEvent,
+  settledApprovalCard,
 } from './stream-helpers';
 import type { PostableMessage, ToolDisplayEvent, ToolDisplayFn } from './types';
 
@@ -127,9 +129,9 @@ export async function runStaticDriver({
   const toolMessageIds = new Map<string, string | undefined>();
 
   const flushText = async () => {
-    // Strip zero-width chars (U+200B, U+200C, U+200D, U+FEFF) that LLMs
-    // sometimes emit, then post the accumulated text as a single message.
-    const cleaned = textBuffer.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    // `cleanBufferedText` removes U+200B/U+FEFF everywhere and trims
+    // whitespace/ZWNJ/ZWJ only at the edges, so internal joiners survive.
+    const cleaned = cleanBufferedText(textBuffer);
     if (cleaned) {
       try {
         await chatThread.post(textFormat === 'plain' ? cleaned : { markdown: cleaned });
@@ -259,6 +261,11 @@ export async function runStaticDriver({
       });
       // Pop any approval-card stash so it doesn't leak across runs.
       const approvalStash = takePendingApproval(enr.toolCallId);
+      if (toolDisplay === 'hidden' && !toolDisplayFn) {
+        const settled = settledApprovalCard(approvalStash, { ...enr, completed: !chunk.payload.isError });
+        if (settled) await editOrPost(settled.messageId, settled.message);
+        continue;
+      }
 
       // `messageId` falls back to the approval card when the resumed run
       // arrives via the subscription stream without ever firing `tool-call`
@@ -293,6 +300,11 @@ export async function runStaticDriver({
         error: chunk.payload.error,
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
+      if (toolDisplay === 'hidden' && !toolDisplayFn) {
+        const settled = settledApprovalCard(approvalStash, { ...enr, completed: false });
+        if (settled) await editOrPost(settled.messageId, settled.message);
+        continue;
+      }
 
       const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
       toolMessageIds.delete(enr.toolCallId);

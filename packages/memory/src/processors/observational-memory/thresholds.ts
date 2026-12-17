@@ -51,6 +51,8 @@ export function calculateDynamicThreshold(
  * Resolve bufferTokens config value.
  * Values in (0, 1) are treated as ratios of the message threshold.
  * e.g. bufferTokens: 0.25 with messageTokens: 20_000 → 5_000
+ * Ratios resolve to at least 1 and below the threshold, so tiny thresholds
+ * (e.g. messageTokens: 2) don't round to 0 or up to the threshold itself.
  */
 export function resolveBufferTokens(
   bufferTokens: number | false | undefined,
@@ -59,7 +61,8 @@ export function resolveBufferTokens(
   if (bufferTokens === false) return undefined;
   if (bufferTokens === undefined) return undefined;
   if (bufferTokens > 0 && bufferTokens < 1) {
-    return Math.round(getMaxThreshold(messageTokens) * bufferTokens);
+    const threshold = getMaxThreshold(messageTokens);
+    return Math.max(1, Math.min(Math.round(threshold * bufferTokens), threshold - 1));
   }
   return bufferTokens;
 }

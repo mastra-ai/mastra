@@ -49,6 +49,7 @@ export interface PullRequest {
   baseBranch: string;
   headBranch: string;
   headSha: string;
+  headRepositoryExternalId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -84,6 +85,10 @@ export interface CreatePullRequestInput {
   draft?: boolean;
   /** End user the write should be attributed to, when the provider supports acting on a user's behalf. */
   actingUserId?: string;
+  /** Linked Factory user to assign, independently of the repository credential owner. */
+  assigneeUserId?: string;
+  /** Additional linked Factory participants, such as the bound card's creator. */
+  additionalAssigneeUserIds?: string[];
 }
 
 export interface UpdatePullRequestInput extends PullRequestRef {
@@ -295,6 +300,13 @@ export interface VersionControl {
   getRepositoriesAccess?(input: { orgId: string; repositoryIds: string[] }): Promise<RepositoriesAccess | undefined>;
   listPullRequests(input: ListPullRequestsInput): Promise<PullRequestPage>;
   getPullRequest(input: PullRequestRef): Promise<PullRequest | null>;
+  /** Verified provider logins for CLI guidance; never infer accounts from display names. */
+  getPullRequestAssigneeLogins?(userIds: string[]): Promise<string[]>;
+  /**
+   * Whether `login` is the account Factory's builder opens change requests as on this connection.
+   * Optional: a provider without it never counts a change request as Factory's.
+   */
+  isFactoryAuthor?(input: { connection: IntegrationConnection; login: string }): Promise<boolean>;
   createPullRequest(input: CreatePullRequestInput): Promise<PullRequest>;
   updatePullRequest(input: UpdatePullRequestInput): Promise<PullRequest>;
   closePullRequest(input: PullRequestRef): Promise<PullRequest>;

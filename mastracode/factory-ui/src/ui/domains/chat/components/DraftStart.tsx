@@ -4,61 +4,27 @@ import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconRobot } from '@mastra/playground-ui/icons/central/IconRobot';
-import { cn } from '@mastra/playground-ui/utils/cn';
-import type { ReactNode } from 'react';
-import { Link, useLocation } from 'react-router';
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
-import { traySurface } from '../../../ui/tray';
 import { MODEL_DEFAULTS_LABELS } from '../../settings/components/models/routing/model-routes';
-import { MODEL_DEFAULTS_ANCHORS, settingsSectionPath } from '../../settings/settingsSections';
-import type { ModelDefaultsAnchor } from '../../settings/settingsSections';
-import { reservedSpaceClass } from '../../workspace-viewer/layout';
-import { useChatTranscript } from '../context/useChatTranscript';
+import { MODEL_DEFAULTS_ANCHORS } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionSettings';
+import type { ModelDefaultsAnchor } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionSettings';
+import { reservedSpaceClass } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import type { DraftModelGuards, MissingCredentialGuard } from '../hooks/useDraftModelGuards';
-import { useGlobalShortcuts } from '../hooks/useGlobalShortcuts';
-import { ComposerPanel } from './ComposerPanel';
-import { TranscriptEntries } from './Transcript';
+import { draftPageClass } from '@mastra/playground-ui/domains/factory/card-session';
 
 const draftStartClass = 'flex min-w-0 w-full flex-col items-stretch gap-6';
 
-export const draftPageClass = 'mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-10 px-4 pt-[14vh] pb-16 md:px-6';
-
-export function DraftStart({
-  heading,
-  guards,
-  starters,
-  children,
-}: {
-  heading: ReactNode;
-  guards: DraftModelGuards;
-  starters?: ReactNode;
-  children?: ReactNode;
-}) {
-  useGlobalShortcuts();
-  const { transcript } = useChatTranscript();
-  const location = useLocation();
+/** What went wrong before a new session could start: its configuration failed to load, or a route sent it back here. */
+export function DraftStartNotices({ configurationError }: { configurationError: Error | undefined }) {
+  const { location } = useSessionHost();
   const routeErrorNotice = readRouteErrorNotice(location.state);
-  const noticeEntries = transcript.entries.filter(entry => entry.kind === 'notice');
-  const hasNotices = Boolean(routeErrorNotice) || noticeEntries.length > 0;
 
   return (
-    // `cqw` in the reserved width measures the nearest container: the main area, as under ChatShell.
-    <div className="@container">
-      <div className={reservedSpaceClass.page}>
-        <div className={draftPageClass}>
-          <div className="flex w-full min-w-0 flex-col items-center gap-4">
-            <DraftComposer heading={heading} guards={guards} starters={starters} />
-            {hasNotices && (
-              <div className="flex w-full flex-col gap-4">
-                {routeErrorNotice && <Notice variant="destructive">{routeErrorNotice}</Notice>}
-                <TranscriptEntries entries={noticeEntries} onApprove={() => undefined} onRespond={() => undefined} />
-              </div>
-            )}
-          </div>
-          {children}
-        </div>
-      </div>
-    </div>
+    <>
+      {configurationError && <ConfigurationErrorNotice error={configurationError} />}
+      {routeErrorNotice && <Notice variant="destructive">{routeErrorNotice}</Notice>}
+    </>
   );
 }
 
@@ -72,45 +38,30 @@ export function ConfigurationErrorNotice({ error }: { error: Error }) {
   return <Notice variant="destructive">Failed to load session configuration: {error.message}</Notice>;
 }
 
-function DraftComposer({
-  heading,
-  guards: { activeFactory, defaultsAnchor, missingModel, missingCredential, configurationError },
-  starters,
+/** Takes a draft's page while no model can run its session: a draft would only fail to start. */
+export function DraftModelGuard({
+  guards: { defaultsAnchor, missingModel, missingCredential },
 }: {
-  heading: ReactNode;
   guards: DraftModelGuards;
-  starters: ReactNode;
 }) {
-  if (activeFactory && missingModel) {
-    return (
-      <section className={draftStartClass} aria-label="Model setup required">
-        <MissingModelState factoryId={activeFactory.id} anchor={defaultsAnchor} />
-      </section>
-    );
-  }
-
-  if (activeFactory && missingCredential) {
-    return (
-      <section className={draftStartClass} aria-label="Provider credential required">
-        <MissingCredentialState factoryId={activeFactory.id} anchor={defaultsAnchor} guard={missingCredential} />
-      </section>
-    );
-  }
-
   return (
-    <section className={draftStartClass} aria-labelledby="draft-start-heading">
-      <Txt as="h2" variant="title" tone="ink" id="draft-start-heading" className="m-0">
-        {heading}
-      </Txt>
-      {configurationError && <ConfigurationErrorNotice error={configurationError} />}
-
-      {activeFactory && (
-        <div className={cn(traySurface, 'flex flex-col gap-1.5 p-1.5')}>
-          <ComposerPanel composerVariant="textarea" />
-          {starters}
+    // `cqw` in the reserved width measures the nearest container: the main area, as under ChatShell.
+    <div className="@container">
+      <div className={reservedSpaceClass.page}>
+        <div className={draftPageClass}>
+          {missingModel && (
+            <section className={draftStartClass} aria-label="Model setup required">
+              <MissingModelState anchor={defaultsAnchor} />
+            </section>
+          )}
+          {missingCredential && (
+            <section className={draftStartClass} aria-label="Provider credential required">
+              <MissingCredentialState anchor={defaultsAnchor} guard={missingCredential} />
+            </section>
+          )}
         </div>
-      )}
-    </section>
+      </div>
+    </div>
   );
 }
 
@@ -123,15 +74,8 @@ function missingCredentialDescription(guard: MissingCredentialGuard, anchor: Mod
   return `${requirement} Add your own key for ${providerName} under ${MODEL_DEFAULTS_LABELS.personal} in Models settings.`;
 }
 
-function MissingCredentialState({
-  factoryId,
-  anchor,
-  guard,
-}: {
-  factoryId: string;
-  anchor: ModelDefaultsAnchor;
-  guard: MissingCredentialGuard;
-}) {
+function MissingCredentialState({ anchor, guard }: { anchor: ModelDefaultsAnchor; guard: MissingCredentialGuard }) {
+  const { LinkComponent, links } = useSessionHost();
   return (
     <EmptyState
       as="h2"
@@ -139,15 +83,16 @@ function MissingCredentialState({
       titleSlot={`You don't have access to ${providerDisplayName(guard.provider)}`}
       descriptionSlot={missingCredentialDescription(guard, anchor)}
       actionSlot={
-        <Link to={settingsSectionPath(factoryId, 'models', anchor)} className={buttonVariants({ variant: 'primary' })}>
+        <LinkComponent href={links.settings('models', anchor)} className={buttonVariants({ variant: 'primary' })}>
           Open Models settings
-        </Link>
+        </LinkComponent>
       }
     />
   );
 }
 
-function MissingModelState({ factoryId, anchor }: { factoryId: string; anchor: ModelDefaultsAnchor }) {
+function MissingModelState({ anchor }: { anchor: ModelDefaultsAnchor }) {
+  const { LinkComponent, links } = useSessionHost();
   return (
     <EmptyState
       as="h2"
@@ -159,9 +104,9 @@ function MissingModelState({ factoryId, anchor }: { factoryId: string; anchor: M
           : `Chats in this Factory run on your own keys. Connect a provider or choose a model under ${MODEL_DEFAULTS_LABELS.personal} in Models settings.`
       }
       actionSlot={
-        <Link to={settingsSectionPath(factoryId, 'models', anchor)} className={buttonVariants({ variant: 'primary' })}>
+        <LinkComponent href={links.settings('models', anchor)} className={buttonVariants({ variant: 'primary' })}>
           Open Models settings
-        </Link>
+        </LinkComponent>
       }
     />
   );

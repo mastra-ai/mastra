@@ -1,6 +1,7 @@
 import type { MastraClient } from '@mastra/client-js';
-import type { UseQueryResult } from '@tanstack/react-query';
-import { useQuery } from '@tanstack/react-query';
+import type { InfiniteData, UseInfiniteQueryResult, UseQueryResult } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useEffect } from 'react';
 import { useMastraClient } from '../../mastra-client-context';
 import type { MastraQueryOptions } from '../shared/query-options';
 
@@ -23,6 +24,34 @@ export const useExperiments = <TData = ListExperimentsResponse>({
     queryFn: () => client.listExperiments(pagination),
     ...queryOptions,
   });
+};
+
+type ExperimentRecord = ListExperimentsResponse['experiments'][number];
+
+// Large pages, so a summary over every experiment needs few requests.
+const ALL_EXPERIMENTS_PER_PAGE = 100;
+
+/**
+ * Every experiment across all datasets, flattened, e.g. to count each dataset's experiments. Pages load one
+ * after another and `data` holds the experiments loaded so far, from the first page on: the list is complete
+ * once `hasNextPage` is false. A page that fails stops the paging until `refetch` loads the experiments again.
+ */
+export const useAllExperiments = (): UseInfiniteQueryResult<ExperimentRecord[], Error> => {
+  const client = useMastraClient();
+  const query = useInfiniteQuery({
+    queryKey: ['experiments', 'all'],
+    queryFn: ({ pageParam }) => client.listExperiments({ page: pageParam, perPage: ALL_EXPERIMENTS_PER_PAGE }),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, _, lastPageParam) => (lastPage.pagination.hasMore ? lastPageParam + 1 : undefined),
+    select: (data: InfiniteData<ListExperimentsResponse, number>) => data.pages.flatMap(page => page.experiments),
+  });
+  const { hasNextPage, isFetchingNextPage, fetchNextPage, error } = query;
+
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && !error) void fetchNextPage();
+  }, [error, fetchNextPage, hasNextPage, isFetchingNextPage]);
+
+  return query;
 };
 
 /**

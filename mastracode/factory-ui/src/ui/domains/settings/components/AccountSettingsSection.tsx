@@ -2,12 +2,13 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { CopyField } from '@mastra/playground-ui/components/CopyField';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { PreferencesSection } from '@mastra/playground-ui/domains/factory';
+import type { PreferencesNotifications } from '@mastra/playground-ui/domains/factory';
 import { useApiConfig } from '../../../../api/config';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import { clearMastraCodeStorage, redirectToLogout } from '../../auth/services/auth';
 import { SettingsContainer, SettingsItem, SettingsRow, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
 
-import { PreferencesSettings } from './SettingsPanel.parts';
 import { SettingsSubsection } from './SettingsSubsection';
 import { IconArrowBoxLeft } from '@mastra/playground-ui/icons/central/IconArrowBoxLeft';
 
@@ -36,7 +37,7 @@ function AccountValue({ children }: { children: string }) {
   );
 }
 
-export function AccountSettingsSection() {
+export function AccountSettingsSection({ notifications }: { notifications?: PreferencesNotifications }) {
   const auth = useFactoryAuth();
   const { baseUrl } = useApiConfig();
   const signedIn = !!auth.data?.authEnabled && auth.data.authenticated;
@@ -50,7 +51,7 @@ export function AccountSettingsSection() {
   return (
     <>
       <ProfileSubsection auth={auth} />
-      <PreferencesSettings />
+      <PreferencesSection notifications={notifications} />
       {signedIn && (
         <SettingsSubsection scope="personal" title="Session">
           <SettingsContainer>

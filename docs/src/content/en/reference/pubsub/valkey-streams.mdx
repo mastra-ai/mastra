@@ -15,21 +15,39 @@ Use it for Valkey deployments. Use [`RedisStreamsPubSub`](/reference/pubsub/redi
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/valkey-streams
+npm install @mastra/valkey-streams @mastra/valkey @valkey/valkey-glide@2.5.2
 ```
+
+`@mastra/valkey` and `@valkey/valkey-glide` provide the shared server cache in the usage example. The GLIDE version must match the one `@mastra/valkey` uses, or the client types don't match.
 
 ## Usage example
 
+Set a server cache that every process shares together with the pubsub: agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run from an offset work through any process. Replicas of one deployment use the same `keyPrefix` values, and another deployment on the same Valkey needs its own on both the pubsub and the cache.
+
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { ValkeyServerCache } from '@mastra/valkey'
 import { ValkeyStreamsPubSub } from '@mastra/valkey-streams'
+import { GlideClient } from '@valkey/valkey-glide'
+
+// One GLIDE configuration for the pubsub and the cache, so both reach the same Valkey.
+// The top-level await below needs an ES module entry point, as in projects created with create-mastra.
+const valkey = {
+  addresses: [
+    { host: process.env.VALKEY_HOST ?? 'localhost', port: Number(process.env.VALKEY_PORT ?? 6379) },
+  ],
+}
 
 export const mastra = new Mastra({
-  pubsub: new ValkeyStreamsPubSub({
-    url: 'valkey://localhost:6379',
-  }),
+  pubsub: new ValkeyStreamsPubSub({ valkeyOptions: valkey, keyPrefix: 'mastra:my-app' }),
+  cache: new ValkeyServerCache(
+    { client: await GlideClient.createClient(valkey) },
+    { keyPrefix: 'mastra:my-app:cache:' },
+  ),
 })
 ```
+
+Add `credentials` or `useTLS` to that configuration when the server needs them.
 
 ## Constructor parameters
 
@@ -90,22 +108,31 @@ export const mastra = new Mastra({
     name: 'reclaimIdleMs',
     type: 'number',
     description:
-      'Minimum idle time before an event can be reclaimed. Keep it at 30000 or more for evented workflows: a step event reclaimed sooner can be dropped as a duplicate.',
+      "Minimum idle time before an event can be reclaimed. Keep this well above typical processing time to avoid double delivery. The orchestration worker's heartbeat resets an event's idle time every `leaseRenewIntervalMs` (10 seconds by default). Keep `reclaimIdleMs` above that interval, or an evented workflow step that's still running can be delivered again.",
     isOptional: true,
     defaultValue: '60000',
   },
   {
     name: 'maxDeliveryAttempts',
     type: 'number',
-    description: 'Maximum nack redeliveries. Pass `Infinity` to disable the cap.',
+    description:
+      'Maximum times an event is delivered through `nack` redeliveries before it is dropped. Pass `Infinity` to disable the cap. Evented workflows read this cap and fail a run on its last delivery; with `Infinity` they fall back to failing it after 3 deliveries.',
     isOptional: true,
     defaultValue: '5',
+  },
+  {
+    name: 'redeliveryDelayMs',
+    type: 'number',
+    description:
+      "Base delay before an event a subscriber nacks is redelivered. The delay doubles with each delivery attempt, up to 30 seconds, so a handler that fails during a brief outage of something it depends on doesn't use up `maxDeliveryAttempts` within milliseconds. `unsubscribe()` and `close()` end a pending delay early. Events in `uncappedEventTypes` retry after 50 ms, doubling up to 1 second, instead. `0` redelivers immediately.",
+    isOptional: true,
+    defaultValue: '1000',
   },
   {
     name: 'inFlightTimeoutMs',
     type: 'number',
     description:
-      'How long a handler may hold an event without acking or nacking before the reclaim loop nacks it on its behalf. The event is republished with an incremented `deliveryAttempt`, so `maxDeliveryAttempts` still applies. Set this to recover hung handlers in single-consumer groups. `0` disables it.',
+      "How long a handler may hold an event without acking or nacking before the reclaim loop nacks it on its behalf. The event is republished with an incremented `deliveryAttempt`, so `maxDeliveryAttempts` still applies. Set this to recover hung handlers in single-consumer groups. The reclaim loop checks the timeout on each pass, and the orchestration worker's heartbeat resets it every `leaseRenewIntervalMs` (10 seconds by default). Keep it above that interval, or an evented workflow step that's still running can be delivered again. `0` disables it.",
     isOptional: true,
     defaultValue: '0',
   },
@@ -124,7 +151,7 @@ export const mastra = new Mastra({
 
 Use `startFrom: "latest"` to skip retained entries when a group is first created. The default, `"earliest"`, reads retained entries first.
 
-When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
+When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. The republish waits for a backoff that starts at `redeliveryDelayMs` and doubles with each attempt. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
 
 A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. In a single-consumer group there's no sibling to do that, so set `inFlightTimeoutMs` to have the subscription nack the event itself after that long.
 

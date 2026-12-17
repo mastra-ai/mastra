@@ -1,38 +1,47 @@
+import { FACTORY_GITHUB_EVENTS, testsField, workItemBranch, workItemBranchSource } from '@internal/factory-contract';
+import type {
+  ExternalWorkItemSource,
+  FactoryGithubEventName,
+  FactoryGithubRuleContext,
+  FactoryRuleItemContext,
+} from '@internal/factory-contract';
 import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DispatcherBoardEngine } from '../../board-engine/engine.js';
-import {
-  boardRegistryOf,
-  createBoardRegistry,
-  defineBoard,
-  UNTRUSTED_PULL_REQUESTS_KEY,
-} from '../../boards/index.js';
+import { boardRegistryOf, createBoardRegistry, defineBoard, UNTRUSTED_PULL_REQUESTS_KEY } from '../../boards/index.js';
 import { ProjectBoardCache, toBoardSource } from '../../boards/project-boards.js';
 import { reviewBoard } from '../../boards/review.js';
-import { autoStartingBoards, createTestBoard, createTriageWorkRegistry, selfReviewWorkBoard } from '../../boards/test-utils.js';
-import { DEFAULT_INTAKE_ROUTES, LINKED_PULL_REQUEST_ROUTE, PULL_REQUEST_INTAKE_ROUTE } from '../../boards/work-routes.js';
+import { PULL_REQUEST_TRUST_MIGRATION } from '../../boards/route-trust-migration.js';
+import {
+  autoStartingBoards,
+  createTestBoard,
+  createTriageWorkRegistry,
+  selfReviewWorkBoard,
+} from '../../boards/test-utils.js';
+import {
+  DEFAULT_INTAKE_ROUTES,
+  LINKED_PULL_REQUEST_ROUTE,
+  PULL_REQUEST_CLOSED_ISSUE_ROUTE,
+  PULL_REQUEST_INTAKE_ROUTE,
+} from '../../boards/work-routes.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryStartCoordinator } from '../../rules/start-coordinator.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
-import { FACTORY_GITHUB_EVENTS } from '../../rules/types.js';
-import type { FactoryGithubEventName, FactoryGithubRuleContext, FactoryRuleItemContext } from '../../rules/types.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
-import type { ExternalWorkItemSource } from '../../storage/domains/work-items/base.js';
 import {
-  asProjectFromBeforeIntakeEvaluator,
+  asProjectWithDerivedIntakeOrder,
   createFactoryStorageForTests,
   createIsolatedFactoryPostgresForTests,
   finishQueuedRunsForTests,
 } from '../../storage/test-utils.js';
-import { workItemBranch, workItemBranchSource } from '../../work-item-branch.js';
 import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
 import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
 import { KeptCards } from '../kept-cards.js';
 import { GithubAppIdentity } from './app-identity.js';
-import { defaultGithubRules, resolveGithubRules } from './default-rules.js';
-import type { GithubRuleOverrides } from './default-rules.js';
+import { defaultGithubRules } from './default-rules.js';
+import type { GithubEventRules } from './default-rules.js';
 import { linkedGithubProjectRepositoryIds, linkedGithubSlugsByOrg } from './issue-intake.js';
 import {
   createGithubPullRequestDiscovery,
@@ -45,7 +54,7 @@ import {
 import type { ReconcileIssueState, ReconcilePullRequestState, ReconcileRepository } from './rules.js';
 import { changeRequestTargetKey } from './subscriptions.js';
 
-async function setup(permission: string | undefined, rules?: GithubRuleOverrides, storage?: FactoryStorage) {
+async function setup(permission: string | undefined, rules?: Partial<GithubEventRules>, storage?: FactoryStorage) {
   const seeded = storage ? await createFactoryStorageForTests(storage) : await createFactoryStorageForTests();
   const workItems = seeded.workItems;
   const sourceControl = seeded.sourceControl.forIntegration('github');
@@ -81,7 +90,7 @@ async function setup(permission: string | undefined, rules?: GithubRuleOverrides
   });
   await seeded.intake.saveConfig({ orgId: 'org-1', config: { github: { enabled: true, sourceIds: ['acme/repo'] } } });
   const github = {
-    rules: resolveGithubRules(rules),
+    rules: { ...defaultGithubRules, ...rules },
     slug: 'factory-app',
     getRepositoryCollaboratorPermission: vi.fn().mockResolvedValue(permission),
   } as unknown as GithubIntegration;
@@ -255,7 +264,7 @@ function issueEdited(deliveryId: string) {
 }
 
 /** A deployment that opts back into starting triage on issue comments. */
-const triageOnComment: GithubRuleOverrides = {
+const triageOnComment: Partial<GithubEventRules> = {
   issueCommentCreated: context =>
     context.item
       ? {
@@ -314,17 +323,26 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub provider
     const boards = createTriageWorkRegistry();
     const configVersion = 'provider-split';
     const service = new GithubRules({
-      github, sourceControl, integrationStorage, projects, intake, storage: workItems, boards, configVersion,
+      github,
+      sourceControl,
+      integrationStorage,
+      projects,
+      intake,
+      storage: workItems,
+      boards,
+      configVersion,
     });
     const dispatcher = new FactoryDecisionDispatcher({
       controller: {
-        getSession: async () => { throw new Error('Ingest must not open a session.'); },
+        getSession: async () => {
+          throw new Error('Ingest must not open a session.');
+        },
         listActiveThreadRuns: () => [],
       },
       transitionService: new FactoryTransitionService({ storage: workItems, boards, configVersion }),
       storage: workItems,
       boards,
-      intakeEvaluator: 'route-list',
+      intakeRoutes: seeded.boards,
       ownerId: 'provider-ingest-worker',
     });
     const opened = issueOpened('provider-split-opened', '2020-01-01T00:00:00Z');
@@ -339,8 +357,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub provider
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
     const [card] = await workItems.list({ orgId: 'org-1', factoryProjectId: project.id });
     expect(card?.workItem).toMatchObject({
-      provider: 'github', key: 'acme/repo#42', title: 'Issue 42', state: 'open',
-      labels: ['bug'], author: 'reporter',
+      provider: 'github',
+      key: 'acme/repo#42',
+      title: 'Issue 42',
+      state: 'open',
+      labels: ['bug'],
+      author: 'reporter',
     });
     const [board] = await storage.ops.findMany('factory_board_items', {});
     const [work] = await storage.ops.findMany('factory_work_items', {});
@@ -348,8 +370,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub provider
     expect(board).toMatchObject({ id: card!.id, work_item_id: card!.workItem.id, metadata: { authorTrusted: true } });
     expect(work).toMatchObject({ id: card!.workItem.id, title: 'Issue 42' });
     expect(source).toMatchObject({
-      work_item_id: card!.workItem.id, provider: 'github', key: 'acme/repo#42',
-      state: 'open', labels: ['bug'], author: 'reporter',
+      work_item_id: card!.workItem.id,
+      provider: 'github',
+      key: 'acme/repo#42',
+      state: 'open',
+      labels: ['bug'],
+      author: 'reporter',
     });
     expect(card!.workItem.sources).toHaveLength(1);
     expect(card!.workItem.sources[0]).toMatchObject({ id: source!.id, workItemId: work!.id });
@@ -385,6 +411,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       factoryPullRequest?: boolean;
       pullRequest?: { state?: string; merged?: boolean };
       deliveries?: number;
+      stage?: string;
     }) {
       const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
         'read',
@@ -405,7 +432,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             url: 'https://github.com/acme/repo/issues/42',
           },
           title: 'Issue 42',
-          stages: ['execute'],
+          stages: [input.stage ?? 'execute'],
           sessions: {},
           metadata: {},
         },
@@ -482,10 +509,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       for (let delivered = 0; delivered < (input.deliveries ?? 1); delivered++) {
         results.push(await service.ingest(delivery));
       }
-      const messages = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
-        record => record.decision.type === 'sendMessage',
-      );
-      return { results, messages, workItemId: work.item.id };
+      const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+      const messages = decisions.filter(record => record.decision.type === 'sendMessage');
+      return { results, decisions, messages, workItemId: work.item.id };
     }
 
     it('wakes the builder on a Factory-sent commented review that requests changes on its pull request', async () => {
@@ -500,6 +526,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             idempotencyKey: expect.stringMatching(/:address-review-feedback$/),
             message: expect.stringContaining('#pullrequestreview-99'),
           }),
+        }),
+      ]);
+    });
+
+    it('sends a card resting in Review back to Building only once no run is in flight on it', async () => {
+      // The reviewer that posted this review still records its verdict before the card moves.
+      const { decisions } = await ingestReview({ body: requestChanges, stage: 'pr-review' });
+      expect(decisions).toEqual([
+        expect.objectContaining({
+          decision: expect.objectContaining({ type: 'transition', stage: 'execute', afterRun: true }),
         }),
       ]);
     });
@@ -691,7 +727,7 @@ describe('GithubRules', () => {
   });
 
   it('persists only replacement decisions', async () => {
-    const handler = vi.fn<NonNullable<GithubRuleOverrides['issueClosed']>>(context => ({
+    const handler = vi.fn<NonNullable<Partial<GithubEventRules>['issueClosed']>>(context => ({
       type: 'transition',
       board: 'work',
       stage: 'canceled',
@@ -720,6 +756,27 @@ describe('GithubRules', () => {
     expect(decisions[0]?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'canceled' });
   });
 
+  it('keeps the first decision when a later delivery returns the same idempotency key', async () => {
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', {
+      issueClosed: () => ({ type: 'transition', board: 'work', stage: 'canceled', idempotencyKey: 'stable-close-key' }),
+    });
+    await createLinkedIssue(workItems, project.id);
+    const service = new GithubRules({
+      github,
+      sourceControl,
+      integrationStorage,
+      projects,
+      intake,
+      storage: workItems,
+      boards: createTriageWorkRegistry(),
+      configVersion: 'custom-github-v2',
+    });
+    await expect(service.ingest(issueClosed('delivery-1', 'completed'))).resolves.toEqual({ status: 'committed' });
+    await expect(service.ingest(issueClosed('delivery-2', 'completed'))).resolves.toEqual({ status: 'committed' });
+    const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+    expect(decisions.map(decision => decision.idempotencyKey)).toEqual(['stable-close-key']);
+  });
+
   it('records disabled ingress without decisions and still evaluates unrelated events', async () => {
     const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', {
       issueOpened: null,
@@ -744,7 +801,10 @@ describe('GithubRules', () => {
     });
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'done' });
+    expect(decisions[0]?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'completed' },
+    });
   });
 
   it('commits one trusted issue intake decision and replays immutable delivery ingress', async () => {
@@ -791,7 +851,10 @@ describe('GithubRules', () => {
 
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'done' });
+    expect(decisions[0]?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'completed' },
+    });
   });
 
   it('cancels an issue-backed work card when its issue closes as not planned', async () => {
@@ -814,10 +877,13 @@ describe('GithubRules', () => {
 
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'canceled' });
+    expect(decisions[0]?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'canceled' },
+    });
   });
 
-  it('closes a custom-board card into the terminal phase its board declares for closed sources', async () => {
+  it("hands a custom-board card's closed source to the project's routes, with the close reason", async () => {
     const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
     await workItems.upsert({
       orgId: 'org-1',
@@ -840,7 +906,6 @@ describe('GithubRules', () => {
       id: 'release',
       title: 'Release',
       initialPhase: 'queued',
-      sourceClosed: { completed: 'shipped', canceled: 'dropped' },
       phases: {
         queued: { title: 'Queued', kind: 'resting', outcomes: { ship: 'shipped', drop: 'dropped' } },
         shipped: { title: 'Shipped', kind: 'terminal' },
@@ -862,15 +927,9 @@ describe('GithubRules', () => {
       status: 'committed',
     });
 
+    // A route on work_item.closed decides the phase; with none, the card stays in Queued.
     expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      {
-        decision: {
-          type: 'transition',
-          board: 'release',
-          stage: 'dropped',
-          message: { text: 'GitHub issue #42 was closed (not_planned); this Release card was moved to Dropped.' },
-        },
-      },
+      { decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: 'canceled' } } },
     ]);
   });
 
@@ -1010,9 +1069,11 @@ describe('GithubRules', () => {
       await service.ingest(issueComment('deleted', 'delivery-comment-deleted'));
 
       // Triage does not run again: the edit and the two new comments only point the card's session at them.
-      expect(
-        (await workItems.listDeferredDecisions('org-1', project.id)).map(record => record.decision.type),
-      ).toEqual(['signalActivity', 'signalActivity', 'signalActivity']);
+      expect((await workItems.listDeferredDecisions('org-1', project.id)).map(record => record.decision.type)).toEqual([
+        'signalActivity',
+        'signalActivity',
+        'signalActivity',
+      ]);
       expect(await workItems.get({ orgId: 'org-1', id: card.id })).toMatchObject({
         stages: [stage],
         revision: card.revision,
@@ -1036,9 +1097,9 @@ describe('GithubRules', () => {
       configVersion,
     });
     await service.ingest(issueComment('created', 'delivery-before-move'));
-    expect(
-      (await workItems.listDeferredDecisions('org-1', project.id)).map(record => record.decision.type),
-    ).toEqual(['signalActivity']);
+    expect((await workItems.listDeferredDecisions('org-1', project.id)).map(record => record.decision.type)).toEqual([
+      'signalActivity',
+    ]);
     await finishQueuedRunsForTests(workItems);
 
     const moved = await new FactoryTransitionService({ storage: workItems, configVersion, boards }).transition({
@@ -1062,7 +1123,10 @@ describe('GithubRules', () => {
   });
 
   it('re-evaluates against the fresh revision when a concurrent write makes the commit stale', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', triageOnComment);
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
+      'write',
+      triageOnComment,
+    );
     await createLinkedIssue(workItems, project.id);
     const original = workItems.commitRuleEvaluation.bind(workItems);
     const commit = vi
@@ -1093,7 +1157,10 @@ describe('GithubRules', () => {
   });
 
   it('fails the delivery after repeated stale commits so a redelivery can process it', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', triageOnComment);
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
+      'write',
+      triageOnComment,
+    );
     await createLinkedIssue(workItems, project.id);
     const commit = vi.spyOn(workItems, 'commitRuleEvaluation').mockResolvedValue({ status: 'stale' });
     const service = new GithubRules({
@@ -1116,7 +1183,10 @@ describe('GithubRules', () => {
   });
 
   it('ignores a marked handoff comment authored by the configured GitHub App', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', triageOnComment);
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
+      'write',
+      triageOnComment,
+    );
     await createLinkedIssue(workItems, project.id);
     const service = new GithubRules({
       github,
@@ -1147,7 +1217,10 @@ describe('GithubRules', () => {
     // slug names a *different*, self-hosted App. Recognition therefore has to
     // come from the resolved identity. Without it Factory's own handoff woke
     // triage and cancelled the run that had just written it.
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', triageOnComment);
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
+      'write',
+      triageOnComment,
+    );
     await createLinkedIssue(workItems, project.id);
     const service = new GithubRules({
       github: {
@@ -1180,7 +1253,10 @@ describe('GithubRules', () => {
   it('still lets a comment rule see a human handoff comment when the identity is resolved', async () => {
     // The guard must key on authorship, not on the marker: a human quoting the
     // marker to add a lead still reaches a deployment's comment rule.
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', triageOnComment);
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
+      'write',
+      triageOnComment,
+    );
     await createLinkedIssue(workItems, project.id);
     const service = new GithubRules({
       github: {
@@ -1231,7 +1307,7 @@ describe('GithubRules', () => {
     { permission: 'read', createdAt: '2030-01-01T00:00:00Z' },
     { permission: 'write', createdAt: '2000-01-01T00:00:00Z' },
   ])('keeps noncandidate arrivals at Intake ($permission, $createdAt)', async ({ permission, createdAt }) => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(permission);
+    const { boards: storedBoards, github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(permission);
     const configVersion = 'guarded-intake';
     const transitionService = new FactoryTransitionService({
       storage: workItems,
@@ -1253,7 +1329,7 @@ describe('GithubRules', () => {
       transitionService,
       storage: workItems,
       boards: autoStartingBoards(createTriageWorkRegistry()),
-      intakeEvaluator: 'route-list',
+      intakeRoutes: storedBoards,
       ownerId: 'worker-guard',
     });
 
@@ -1261,7 +1337,7 @@ describe('GithubRules', () => {
     await dispatcher.runOnce(new Date('2030-01-01T00:00:01Z'));
     await dispatcher.runOnce(new Date('2030-01-01T00:00:02Z'));
     const [item] = await workItems.list({ orgId: 'org-1', factoryProjectId: project.id });
-    expect(item).toMatchObject({ stages: ['intake'], metadata: { autoStartCandidate: false } });
+    expect(item).toMatchObject({ stages: ['intake'] });
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions).toHaveLength(1);
     expect(decisions[0]).toMatchObject({ status: 'succeeded', decision: { type: 'upsertLinkedWorkItem' } });
@@ -1270,7 +1346,7 @@ describe('GithubRules', () => {
   });
 
   it('keeps a trusted post-Factory issue in Intake without queueing a run', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
+    const { boards: storedBoards, github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
     const configVersion = 'trusted-arrival-intake';
     const boards = createTriageWorkRegistry();
     const service = new GithubRules({
@@ -1288,7 +1364,7 @@ describe('GithubRules', () => {
       transitionService: new FactoryTransitionService({ storage: workItems, configVersion, boards }),
       storage: workItems,
       boards: autoStartingBoards(boards),
-      intakeEvaluator: 'route-list',
+      intakeRoutes: storedBoards,
       ownerId: 'worker-guard',
     });
 
@@ -1296,7 +1372,7 @@ describe('GithubRules', () => {
     await dispatcher.runOnce(new Date('2030-01-01T00:00:01Z'));
 
     const [item] = await workItems.list({ orgId: 'org-1', factoryProjectId: project.id });
-    expect(item).toMatchObject({ stages: ['intake'], metadata: { authorTrusted: true, autoStartCandidate: true } });
+    expect(item).toMatchObject({ stages: ['intake'], metadata: { authorTrusted: true } });
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions).toHaveLength(1);
     expect(decisions[0]?.decision.type).toBe('upsertLinkedWorkItem');
@@ -1304,7 +1380,7 @@ describe('GithubRules', () => {
   });
 
   it('moves a trusted issue through Intake to Triage with one investigation and rematerializes it after deletion', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project, projectRepository } =
+    const { boards: storedBoards, github, sourceControl, integrationStorage, workItems, projects, intake, project, projectRepository } =
       await setup('write');
     const configVersion = 'test-web-policy';
     const transitionService = new FactoryTransitionService({
@@ -1397,7 +1473,7 @@ describe('GithubRules', () => {
     const coordinator = new FactoryStartCoordinator(
       controller as never,
       workItems,
-      new DispatcherBoardEngine({ transitionService }),
+      new DispatcherBoardEngine({ transitionService, workItems, boards: createTriageWorkRegistry() }),
       sourceControl,
     );
     const primeCredentials = vi.fn(async () => {});
@@ -1406,7 +1482,7 @@ describe('GithubRules', () => {
       transitionService,
       storage: workItems,
       boards: autoStartingBoards(createTriageWorkRegistry()),
-      intakeEvaluator: 'route-list',
+      intakeRoutes: storedBoards,
       ownerId: 'worker-1',
       primeCredentials,
       prepareBinding: async ({ record, item, role }) => {
@@ -1605,8 +1681,16 @@ describe('GithubRules', () => {
   });
 
   it('materializes and starts the first Review pass when a trusted maintainer requests Factory', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project, boards: storedBoards } =
-      await setup('write');
+    const {
+      github,
+      sourceControl,
+      integrationStorage,
+      workItems,
+      projects,
+      intake,
+      project,
+      boards: storedBoards,
+    } = await setup('write');
     const configVersion = 'factory-config-v1';
     const service = new GithubRules({
       github,
@@ -1663,7 +1747,7 @@ describe('GithubRules', () => {
     expect(card).toMatchObject({
       title: 'PR 17',
       stages: ['pr-review'],
-      metadata: { authorTrusted: true, factoryAuthored: false, autoStartCandidate: true },
+      metadata: { authorTrusted: true, factoryAuthored: false },
       workItem: expect.objectContaining({ metadata: expect.objectContaining({ author: 'pr-author' }) }),
     });
     expect(await workItems.listDeferredDecisions('org-1', project.id)).toEqual(
@@ -1683,8 +1767,16 @@ describe('GithubRules', () => {
   });
 
   it("materializes a Review card from Factory's exact PR comment command", async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project, boards: storedBoards } =
-      await setup('write');
+    const {
+      github,
+      sourceControl,
+      integrationStorage,
+      workItems,
+      projects,
+      intake,
+      project,
+      boards: storedBoards,
+    } = await setup('write');
     const configVersion = 'factory-config-v1';
     const service = new GithubRules({
       github,
@@ -1719,7 +1811,7 @@ describe('GithubRules', () => {
     expect(card).toMatchObject({
       title: 'PR 17',
       stages: ['pr-review'],
-      metadata: { authorTrusted: true, factoryAuthored: false, autoStartCandidate: true },
+      metadata: { authorTrusted: true, factoryAuthored: false },
       workItem: expect.objectContaining({ metadata: expect.objectContaining({ author: 'pr-author' }) }),
     });
     expect(await workItems.listDeferredDecisions('org-1', project.id)).toEqual(
@@ -1743,8 +1835,20 @@ describe('GithubRules', () => {
     expect(await workItems.list({ orgId: 'org-1', factoryProjectId: project.id })).toHaveLength(1);
   });
 
-  it('does not materialize a Review card when an untrusted actor requests Factory', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('read');
+  // The request files the pull request like any arrival, and the project's routes place it: the
+  // requester's trust is the card's, so an outsider's request waits in Intake and starts nothing.
+  it('files the pull request in Intake, starting nothing, when an untrusted actor requests Factory', async () => {
+    const {
+      github,
+      sourceControl,
+      integrationStorage,
+      workItems,
+      projects,
+      intake,
+      project,
+      boards: storedBoards,
+    } = await setup('read');
+    const configVersion = 'factory-config-v1';
     const service = new GithubRules({
       github,
       sourceControl,
@@ -1753,7 +1857,19 @@ describe('GithubRules', () => {
       intake,
       storage: workItems,
       boards: createTriageWorkRegistry(),
-      configVersion: 'factory-config-v1',
+      configVersion,
+    });
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: { getSession: vi.fn(async () => undefined) } as never,
+      transitionService: new FactoryTransitionService({
+        storage: workItems,
+        configVersion,
+        boards: createTriageWorkRegistry(),
+      }),
+      storage: workItems,
+      boards: autoStartingBoards(createTriageWorkRegistry()),
+      intakeRoutes: storedBoards,
+      ownerId: 'worker-1',
     });
 
     await expect(
@@ -1780,13 +1896,22 @@ describe('GithubRules', () => {
         },
       }),
     ).resolves.toEqual({ status: 'committed' });
-    expect(await workItems.list({ orgId: 'org-1', factoryProjectId: project.id })).toEqual([]);
-    expect(await workItems.listDeferredDecisions('org-1', project.id)).toEqual([]);
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    const [card] = await workItems.list({ orgId: 'org-1', factoryProjectId: project.id });
+    expect(card).toMatchObject({ stages: ['intake'], metadata: { authorTrusted: false } });
+    expect(
+      (await workItems.listDeferredDecisions('org-1', project.id)).filter(
+        entry => entry.decision.type === 'invokeSkill',
+      ),
+    ).toEqual([]);
 
     await expect(
       service.ingest(pullRequestComment('delivery-comment-review-untrusted', { sender: 'contributor' })),
     ).resolves.toEqual({ status: 'committed' });
-    expect(await workItems.list({ orgId: 'org-1', factoryProjectId: project.id })).toEqual([]);
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:01Z'));
+    expect(await workItems.list({ orgId: 'org-1', factoryProjectId: project.id })).toMatchObject([
+      { id: card!.id, stages: ['intake'] },
+    ]);
   });
 
   it('ignores comment commands until Factory can resolve its own GitHub identity', async () => {
@@ -2290,7 +2415,10 @@ describe('GithubRules', () => {
     await expect(service.ingest(pullRequest('synchronize', 'delivery-push-intake'))).resolves.toEqual({
       status: 'committed',
     });
-    expect(await workItems.listDeferredDecisions('org-1', project.id)).toEqual([]);
+    // The push only reaches the routes, as an event: nothing starts on the card from the handler.
+    const queued = await workItems.listDeferredDecisions('org-1', project.id);
+    expect(queued.map(entry => entry.decision.type)).toEqual(['transition']);
+    expect(queued[0]!.decision).toMatchObject({ event: { type: 'pull_request.synchronized', actorTrusted: true } });
   });
 
   describe('recording the pushed head against a review verdict', () => {
@@ -2404,7 +2532,10 @@ describe('GithubRules', () => {
       await service.ingest(push('delivery-head-untrusted', pushedHeadSha));
 
       expect(await metadataOf(reviewId)).toMatchObject({ pullRequestHeadSha: pushedHeadSha });
-      expect(await workItems.listDeferredDecisions('org-1', project.id)).toEqual([]);
+      // The push reaches the routes marked as an outsider's: only a route asking for that moves the card.
+      const queued = await workItems.listDeferredDecisions('org-1', project.id);
+      expect(queued.map(entry => entry.decision.type)).toEqual(['transition']);
+      expect(queued[0]!.decision).toMatchObject({ event: { type: 'pull_request.synchronized', actorTrusted: false } });
     });
 
     it('ignores a push delivered after a newer one', async () => {
@@ -2876,7 +3007,7 @@ describe('GithubRules', () => {
     const coordinator = new FactoryStartCoordinator(
       controller as never,
       workItems,
-      new DispatcherBoardEngine({ transitionService }),
+      new DispatcherBoardEngine({ transitionService, workItems, boards: createTriageWorkRegistry() }),
       sourceControl,
     );
     const prepared = await coordinator.prepare({
@@ -3242,19 +3373,16 @@ describe('GithubRules', () => {
       return wake;
     }
 
-    it.each(['issue_comment', 'pull_request_review'] as const)(
-      'marks a %s a person sent as human',
-      async event => {
-        const wake = await ingestReply(event, { login: 'maintainer', type: 'User' });
-        expect(wake?.actor).toEqual({
-          type: 'github',
-          login: 'maintainer',
-          trusted: true,
-          factoryAuthored: false,
-          human: true,
-        });
-      },
-    );
+    it.each(['issue_comment', 'pull_request_review'] as const)('marks a %s a person sent as human', async event => {
+      const wake = await ingestReply(event, { login: 'maintainer', type: 'User' });
+      expect(wake?.actor).toEqual({
+        type: 'github',
+        login: 'maintainer',
+        trusted: true,
+        factoryAuthored: false,
+        human: true,
+      });
+    });
 
     it.each(['issue_comment', 'pull_request_review'] as const)(
       'does not mark a %s a trusted review bot sent as human',
@@ -3326,7 +3454,7 @@ describe('GithubRules', () => {
         }),
         expect.objectContaining({
           workItemId: work.item.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
       ]),
     );
@@ -3379,7 +3507,7 @@ describe('GithubRules', () => {
       expect.objectContaining({
         decision: expect.objectContaining({
           type: 'upsertLinkedWorkItem',
-          metadata: expect.objectContaining({ factoryAuthored: false, autoStartCandidate: false }),
+          metadata: expect.objectContaining({ factoryAuthored: false }),
         }),
       }),
     ]);
@@ -3542,7 +3670,12 @@ describe('GithubRules', () => {
     });
 
     await service.ingest(pullRequest('opened', 'delivery-branch-link'));
-    const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+    const queued = await workItems.listDeferredDecisions('org-1', project.id);
+    // The opening also reaches the card's routes, as an outsider's, which only move it for someone with write access.
+    expect(queued.filter(entry => entry.decision.type === 'transition').map(entry => entry.decision.event)).toEqual([
+      expect.objectContaining({ type: 'pull_request.opened', actorTrusted: false, pullRequestWorking: false }),
+    ]);
+    const decisions = queued.filter(entry => entry.decision.type !== 'transition');
     expect(decisions).toEqual([
       expect.objectContaining({
         workItemId: work.item.id,
@@ -3727,7 +3860,7 @@ describe('GithubRules', () => {
     expect(cards.find(card => card.id === work.item.id)).toMatchObject({
       board: 'work',
       stages: ['review'],
-      workItem: expect.objectContaining({ metadata: expect.objectContaining({labels: ['bug']}) }),
+      workItem: expect.objectContaining({ metadata: expect.objectContaining({ labels: ['bug'] }) }),
     });
     expect(cards.find(card => card.id === work.item.id)?.stageHistory).toMatchObject([
       { stage: 'execute', exitedBy: 'factory-rule-dispatcher' },
@@ -3776,11 +3909,13 @@ describe('GithubRules', () => {
     expect(decisions).toEqual([
       expect.objectContaining({
         workItemId: card.item.id,
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+        decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
       }),
     ]);
     // The card must read merged straight away, not only after the next sweep.
-    expect((await workItems.get({ orgId: 'org-1', id: card.item.id }))).toMatchObject({ workItem: { metadata: {state: 'closed', merged: true} } });
+    expect(await workItems.get({ orgId: 'org-1', id: card.item.id })).toMatchObject({
+      workItem: { metadata: { state: 'closed', merged: true } },
+    });
   });
 
   it('closes the merged Review card and the work item it was opened from', async () => {
@@ -3831,11 +3966,11 @@ describe('GithubRules', () => {
       expect.arrayContaining([
         expect.objectContaining({
           workItemId: card.item.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
         expect.objectContaining({
           workItemId: work.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
       ]),
     );
@@ -3910,10 +4045,8 @@ describe('GithubRules', () => {
       await expect(service.ingest(merged)).resolves.toEqual({ status: 'committed' });
       const decisions = await workItems.listDeferredDecisions('org-1', project.id);
       return {
-        reviewCardDone: decisions.some(d => d.workItemId === card.item.id && d.decision.type === 'transition'),
-        workDone: decisions.some(
-          d => d.workItemId !== card.item.id && d.decision.type === 'transition' && d.decision.stage === 'done',
-        ),
+        reviewCardDone: decisions.some(d => d.workItemId === card.item.id && d.decision.type === 'routeEvent'),
+        workDone: decisions.some(d => d.workItemId !== card.item.id && d.decision.type === 'routeEvent'),
       };
     }
 
@@ -3957,7 +4090,12 @@ describe('GithubRules', () => {
     opened.payload.pull_request.head.ref = headBranch;
 
     await service.ingest(opened);
-    const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+    const queued = await workItems.listDeferredDecisions('org-1', project.id);
+    // The opening also reaches the card's routes, as an outsider's, which only move it for someone with write access.
+    expect(queued.filter(entry => entry.decision.type === 'transition').map(entry => entry.decision.event)).toEqual([
+      expect.objectContaining({ type: 'pull_request.opened', actorTrusted: false, pullRequestWorking: false }),
+    ]);
+    const decisions = queued.filter(entry => entry.decision.type !== 'transition');
     expect(decisions).toEqual([
       expect.objectContaining({
         workItemId: work.id,
@@ -4056,11 +4194,11 @@ describe('GithubRules', () => {
       expect.arrayContaining([
         expect.objectContaining({
           workItemId: work.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
         expect.objectContaining({
           workItemId: card.item.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
       ]),
     );
@@ -4189,10 +4327,7 @@ describe('GithubRules and the shared board list', () => {
       ['issueCommentEdited', issueComment('edited', 'shared-comment-edited')],
       ['issueCommentDeleted', issueComment('deleted', 'shared-comment-deleted')],
       // A trusted author's pull request that closes the issue looks for the card it belongs on.
-      [
-        'pullRequestOpened',
-        pullRequestEvent('opened', 'shared-pr-opened-new', { pull_request: { number: 18 } }),
-      ],
+      ['pullRequestOpened', pullRequestEvent('opened', 'shared-pr-opened-new', { pull_request: { number: 18 } })],
       ['pullRequestOpened', pullRequestEvent('opened', 'shared-pr-opened')],
       ['pullRequestUpdated', pullRequestEvent('synchronize', 'shared-pr-updated')],
       ['pullRequestReopened', pullRequestEvent('reopened', 'shared-pr-reopened')],
@@ -4305,7 +4440,10 @@ describe('GithubRules issue intake selection', () => {
       status: 'committed',
     });
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
-    expect(decisions.at(-1)?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'done' });
+    expect(decisions.at(-1)?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'completed' },
+    });
   });
 
   it('collects every linked repository per org to seed the selection', async () => {
@@ -4412,8 +4550,15 @@ describe('GithubRules issue labels', () => {
     {
       case: "a person's change is one work_item.updated per delivery that changed something",
       before: [],
-      deliveries: [['labeled', ['bug'], 'maintainer'], ['labeled', ['bug', 'Ship'], 'maintainer'], ['labeled', ['bug', 'Ship'], 'maintainer']],
-      updates: [{ added: ['bug'], fromCardSession: false }, { added: ['Ship'], fromCardSession: false }],
+      deliveries: [
+        ['labeled', ['bug'], 'maintainer'],
+        ['labeled', ['bug', 'Ship'], 'maintainer'],
+        ['labeled', ['bug', 'Ship'], 'maintainer'],
+      ],
+      updates: [
+        { added: ['bug'], fromCardSession: false },
+        { added: ['Ship'], fromCardSession: false },
+      ],
       labels: ['bug', 'Ship'],
     },
     {
@@ -4424,16 +4569,24 @@ describe('GithubRules issue labels', () => {
       labels: ['bug', 'status: auto-triaged'],
     },
     {
-      case: "a change only to the labels Factory manages is none, whoever makes it",
+      case: 'a change only to the labels Factory manages is none, whoever makes it',
       before: ['bug', 'status: needs approval'],
-      deliveries: [['unlabeled', ['bug'], 'factory-app[bot]'], ['labeled', ['bug', 'Status: Auto-Triaged'], 'maintainer']],
+      deliveries: [
+        ['unlabeled', ['bug'], 'factory-app[bot]'],
+        ['labeled', ['bug', 'Status: Auto-Triaged'], 'maintainer'],
+      ],
       updates: [],
       labels: ['bug', 'Status: Auto-Triaged'],
     },
   ] as const)('$case', async ({ before, deliveries, updates, labels }) => {
     const { service, workItems, project } = await setupRoutes();
     const item = await createLinkedIssue(workItems, project.id);
-    await workItems.update({ orgId: 'org-1', id: item.id, userId: 'user-1', patch: { metadata: { labels: [...before] } } });
+    await workItems.update({
+      orgId: 'org-1',
+      id: item.id,
+      userId: 'user-1',
+      patch: { metadata: { labels: [...before] } },
+    });
     for (const [index, [action, after, sender]] of deliveries.entries()) {
       const delivery = issueLabels(action, [...after], `label-${index}`);
       (delivery.payload.sender as Record<string, unknown>).login = sender;
@@ -4444,7 +4597,10 @@ describe('GithubRules issue labels', () => {
       .map(entry => entry.decision)
       .filter(decision => decision.type === 'routeEvent');
     expect(
-      decisions.map(decision => ({ added: decision.event.labels?.added, fromCardSession: decision.fromCardSession === true })),
+      decisions.map(decision => ({
+        added: decision.event.labels?.added,
+        fromCardSession: decision.fromCardSession === true,
+      })),
     ).toEqual(updates);
     expect((await workItems.get({ orgId: 'org-1', id: item.id }))?.workItem.labels).toEqual(labels);
   });
@@ -4469,7 +4625,11 @@ describe('GithubRules issue labels', () => {
     "hands a pull request's label and assignee changes to its %s as pull_request.updated",
     async where => {
       const { service, workItems, project } = await setupRoutes();
-      const pullRequestSource = { integrationId: 'github', type: 'pull-request', url: 'https://github.com/acme/repo/pull/17' };
+      const pullRequestSource = {
+        integrationId: 'github',
+        type: 'pull-request',
+        url: 'https://github.com/acme/repo/pull/17',
+      };
       const card =
         where === 'own card'
           ? (
@@ -4501,8 +4661,18 @@ describe('GithubRules issue labels', () => {
         labels: labels.map(name => ({ name })),
         assignees: assignees.map(login => ({ login })),
       });
-      await service.ingest(pullRequestChanged('labeled', 'pr-label', { label: { name: 'ready' }, pull_request: current(['bug', 'ready'], ['ada']) }));
-      await service.ingest(pullRequestChanged('unassigned', 'pr-unassign', { assignee: { login: 'ada' }, pull_request: current(['bug', 'ready'], []) }));
+      await service.ingest(
+        pullRequestChanged('labeled', 'pr-label', {
+          label: { name: 'ready' },
+          pull_request: current(['bug', 'ready'], ['ada']),
+        }),
+      );
+      await service.ingest(
+        pullRequestChanged('unassigned', 'pr-unassign', {
+          assignee: { login: 'ada' },
+          pull_request: current(['bug', 'ready'], []),
+        }),
+      );
 
       const events = (await workItems.listDeferredDecisions('org-1', project.id, { workItemId: card.id }))
         .filter(entry => entry.decision.type === 'routeEvent')
@@ -4511,8 +4681,14 @@ describe('GithubRules issue labels', () => {
       // trust; the maintainer who made the change is the event's actor either way.
       const pullRequest =
         where === 'own card'
-          ? { pullRequestTrusted: false, actorTrusted: true }
-          : { pullRequest: 'pull-request:github:10:pull-request:17', pullRequestTrusted: true, actorTrusted: true };
+          ? { pullRequestTrusted: false, pullRequestWorking: true, actorTrusted: true }
+          : {
+              pullRequest: 'pull-request:github:10:pull-request:17',
+              pullRequestTrusted: true,
+              // The issue card's one open linked pull request is the one it works on.
+              pullRequestWorking: true,
+              actorTrusted: true,
+            };
       expect(events).toEqual([
         { type: 'pull_request.updated', labels: { added: ['ready'], removed: [] }, ...pullRequest },
         { type: 'pull_request.updated', assignees: { added: [], removed: ['ada'] }, ...pullRequest },
@@ -4520,7 +4696,10 @@ describe('GithubRules issue labels', () => {
       if (where === 'own card') {
         // Routes read the card's labels and assignees: they are the pull request's current ones.
         const stored = (await workItems.get({ orgId: 'org-1', id: card.id }))!;
-        expect({ labels: stored.workItem.labels, assignees: stored.workItem.metadata?.assignees }).toEqual({ labels: ['bug', 'ready'], assignees: [] });
+        expect({ labels: stored.workItem.labels, assignees: stored.workItem.metadata?.assignees }).toEqual({
+          labels: ['bug', 'ready'],
+          assignees: [],
+        });
       }
     },
   );
@@ -4553,7 +4732,11 @@ describe('GithubRules issue labels', () => {
         },
         'admin',
       );
-      const boards = new ProjectBoardCache({ codeRegistry: createTriageWorkRegistry(), storage: base.boards, recheckMs: 0 });
+      const boards = new ProjectBoardCache({
+        codeRegistry: createTriageWorkRegistry(),
+        storage: base.boards,
+        recheckMs: 0,
+      });
       const service = new GithubRules({
         github: base.github,
         sourceControl: base.sourceControl,
@@ -4568,7 +4751,11 @@ describe('GithubRules issue labels', () => {
         controller: {} as never,
         storage: base.workItems,
         boards,
-        transitionService: new FactoryTransitionService({ storage: base.workItems, boards, configVersion: 'factory-config-v1' }),
+        transitionService: new FactoryTransitionService({
+          storage: base.workItems,
+          boards,
+          configVersion: 'factory-config-v1',
+        }),
         intakeRoutes: base.boards,
         ownerId: 'pull-request-label-trust',
       });
@@ -4622,7 +4809,9 @@ describe('GithubRules issue labels', () => {
       await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
       await dispatcher.runOnce(new Date('2030-01-01T00:01:01Z'));
 
-      expect((await base.workItems.get({ orgId: 'org-1', id: card.id }))?.stages).toEqual(moves ? ['done'] : card.stages);
+      expect((await base.workItems.get({ orgId: 'org-1', id: card.id }))?.stages).toEqual(
+        moves ? ['done'] : card.stages,
+      );
     },
   );
 
@@ -4639,7 +4828,11 @@ describe('GithubRules issue labels', () => {
       },
       'admin',
     );
-    const boards = new ProjectBoardCache({ codeRegistry: createTriageWorkRegistry(), storage: base.boards, recheckMs: 0 });
+    const boards = new ProjectBoardCache({
+      codeRegistry: createTriageWorkRegistry(),
+      storage: base.boards,
+      recheckMs: 0,
+    });
     const service = new GithubRules({
       github: base.github,
       sourceControl: base.sourceControl,
@@ -4654,7 +4847,11 @@ describe('GithubRules issue labels', () => {
       controller: {} as never,
       storage: base.workItems,
       boards,
-      transitionService: new FactoryTransitionService({ storage: base.workItems, boards, configVersion: 'factory-config-v1' }),
+      transitionService: new FactoryTransitionService({
+        storage: base.workItems,
+        boards,
+        configVersion: 'factory-config-v1',
+      }),
       intakeRoutes: base.boards,
       ownerId: 'pull-request-label-identity',
     });
@@ -4704,7 +4901,11 @@ describe('GithubRules issue labels', () => {
       },
       'admin',
     );
-    const boards = new ProjectBoardCache({ codeRegistry: createTriageWorkRegistry(), storage: base.boards, recheckMs: 0 });
+    const boards = new ProjectBoardCache({
+      codeRegistry: createTriageWorkRegistry(),
+      storage: base.boards,
+      recheckMs: 0,
+    });
     const service = new GithubRules({
       github: base.github,
       sourceControl: base.sourceControl,
@@ -4720,13 +4921,18 @@ describe('GithubRules issue labels', () => {
       controller: {} as never,
       storage: base.workItems,
       boards,
-      transitionService: new FactoryTransitionService({ storage: base.workItems, boards, configVersion: 'factory-config-v1' }),
+      transitionService: new FactoryTransitionService({
+        storage: base.workItems,
+        boards,
+        configVersion: 'factory-config-v1',
+      }),
       intakeRoutes: base.boards,
-      intakeEvaluator: 'intake-order',
       ownerId: 'not-routed-labels',
     });
 
-    await service.ingest(kind === 'issue' ? issueOpened('opened-unmatched') : pullRequest('opened', 'opened-unmatched'));
+    await service.ingest(
+      kind === 'issue' ? issueOpened('opened-unmatched') : pullRequest('opened', 'opened-unmatched'),
+    );
     await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
     expect(await base.workItems.list(scope)).toEqual([]);
     expect((await base.boards.listNotRouted(scope)).notRouted).toHaveLength(1);
@@ -4735,30 +4941,57 @@ describe('GithubRules issue labels', () => {
 
   // A label on an item intake turned away runs intake again: open ones only, judged by their own author.
   it.each([
-    { kind: 'issue', state: 'open', author: 'maintainer', filed: [{ board: 'work', source: 'issue', authorTrusted: true }] },
+    {
+      kind: 'issue',
+      state: 'open',
+      author: 'maintainer',
+      filed: [{ board: 'work', source: 'issue', authorTrusted: true }],
+    },
     { kind: 'issue', state: 'closed', author: 'maintainer', filed: [] },
-    { kind: 'issue', state: 'open', author: 'outsider', filed: [{ board: 'work', source: 'issue', authorTrusted: false }] },
-    { kind: 'pull_request', state: 'open', author: 'contributor', filed: [{ board: 'work', source: 'pull-request', authorTrusted: false }] },
+    {
+      kind: 'issue',
+      state: 'open',
+      author: 'outsider',
+      filed: [{ board: 'work', source: 'issue', authorTrusted: false }],
+    },
+    {
+      kind: 'pull_request',
+      state: 'open',
+      author: 'contributor',
+      filed: [{ board: 'work', source: 'pull-request', authorTrusted: false }],
+    },
     { kind: 'pull_request', state: 'closed', author: 'contributor', filed: [] },
-  ] as const)("files a Not routed $kind that is labelled to match a board while $state, by $author", async ({ kind, state, author, filed }) => {
-    const { base, scope, service, dispatcher } = await notRoutedIssue(kind);
-    base.github.getRepositoryCollaboratorPermission.mockImplementation(async (_id: number, _repo: string, login: string) =>
-      login === 'maintainer' ? 'write' : 'read',
-    );
-    const delivery =
-      kind === 'issue' ? issueLabels('labeled', ['ship'], 'labelled-ship', state) : pullRequest('opened', 'labelled-ship');
-    const item = (kind === 'issue' ? delivery.payload.issue : delivery.payload.pull_request) as Record<string, unknown>;
-    Object.assign(delivery.payload, { action: 'labeled', label: { name: 'ship' } });
-    Object.assign(item, { state, labels: [{ name: 'ship' }], user: { login: author } });
-    await service.ingest(delivery);
-    await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
+  ] as const)(
+    'files a Not routed $kind that is labelled to match a board while $state, by $author',
+    async ({ kind, state, author, filed }) => {
+      const { base, scope, service, dispatcher } = await notRoutedIssue(kind);
+      base.github.getRepositoryCollaboratorPermission.mockImplementation(
+        async (_id: number, _repo: string, login: string) => (login === 'maintainer' ? 'write' : 'read'),
+      );
+      const delivery =
+        kind === 'issue'
+          ? issueLabels('labeled', ['ship'], 'labelled-ship', state)
+          : pullRequest('opened', 'labelled-ship');
+      const item = (kind === 'issue' ? delivery.payload.issue : delivery.payload.pull_request) as Record<
+        string,
+        unknown
+      >;
+      Object.assign(delivery.payload, { action: 'labeled', label: { name: 'ship' } });
+      Object.assign(item, { state, labels: [{ name: 'ship' }], user: { login: author } });
+      await service.ingest(delivery);
+      await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
 
-    const cards = await base.workItems.list(scope);
-    expect(
-      cards.map(card => ({ board: card.board, source: card.externalSource?.type, authorTrusted: card.metadata?.authorTrusted })),
-    ).toEqual(filed);
-    expect((await base.boards.listNotRouted(scope)).notRouted).toHaveLength(filed.length === 0 ? 1 : 0);
-  });
+      const cards = await base.workItems.list(scope);
+      expect(
+        cards.map(card => ({
+          board: card.board,
+          source: card.externalSource?.type,
+          authorTrusted: card.metadata?.authorTrusted,
+        })),
+      ).toEqual(filed);
+      expect((await base.boards.listNotRouted(scope)).notRouted).toHaveLength(filed.length === 0 ? 1 : 0);
+    },
+  );
 
   it('leaves a labelled issue with no card alone when intake never turned it away', async () => {
     const { service, workItems, project } = await setupRoutes();
@@ -4774,21 +5007,27 @@ describe('GithubRules issue labels', () => {
     { kind: 'issue', author: 'outsider', authorTrusted: false },
     { kind: 'pull request', author: 'maintainer', authorTrusted: true },
     { kind: 'pull request', author: 'outsider', authorTrusted: false },
-  ] as const)("files a reopened $kind with no card like a new one, by $author", async ({ kind, author, authorTrusted }) => {
-    const { service, workItems, project, github } = await setupRoutes();
-    github.getRepositoryCollaboratorPermission.mockImplementation(async (_id: number, _repo: string, login: string) =>
-      login === 'outsider' ? 'read' : 'write',
-    );
-    const reopened = kind === 'issue' ? issueOpened('reopened-no-card') : pullRequest('opened', 'reopened-no-card');
-    const item = (kind === 'issue' ? reopened.payload.issue : reopened.payload.pull_request) as Record<string, unknown>;
-    Object.assign(reopened.payload, { action: 'reopened', sender: { login: 'maintainer' } });
-    Object.assign(item, { state: 'open', user: { login: author } });
-    await expect(service.ingest(reopened)).resolves.toEqual({ status: 'committed' });
-    const decisions = await workItems.listDeferredDecisions('org-1', project.id);
-    expect(decisions.map(entry => entry.decision)).toEqual([
-      expect.objectContaining({ type: 'upsertLinkedWorkItem', metadata: expect.objectContaining({ authorTrusted }) }),
-    ]);
-  });
+  ] as const)(
+    'files a reopened $kind with no card like a new one, by $author',
+    async ({ kind, author, authorTrusted }) => {
+      const { service, workItems, project, github } = await setupRoutes();
+      github.getRepositoryCollaboratorPermission.mockImplementation(
+        async (_id: number, _repo: string, login: string) => (login === 'outsider' ? 'read' : 'write'),
+      );
+      const reopened = kind === 'issue' ? issueOpened('reopened-no-card') : pullRequest('opened', 'reopened-no-card');
+      const item = (kind === 'issue' ? reopened.payload.issue : reopened.payload.pull_request) as Record<
+        string,
+        unknown
+      >;
+      Object.assign(reopened.payload, { action: 'reopened', sender: { login: 'maintainer' } });
+      Object.assign(item, { state: 'open', user: { login: author } });
+      await expect(service.ingest(reopened)).resolves.toEqual({ status: 'committed' });
+      const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+      expect(decisions.map(entry => entry.decision)).toEqual([
+        expect.objectContaining({ type: 'upsertLinkedWorkItem', metadata: expect.objectContaining({ authorTrusted }) }),
+      ]);
+    },
+  );
 
   it('drops a label delivery older than the last one applied, so a late add never undoes a removal', async () => {
     const { service, workItems, project } = await setupRoutes();
@@ -4851,7 +5090,7 @@ describe('GithubRules issue labels', () => {
       expect(await workItems.get({ orgId: 'org-1', id: item.id })).toMatchObject({
         board: item.board,
         stages: ['planning'],
-        workItem: expect.objectContaining({ metadata: expect.objectContaining({labels: ['release']}) }),
+        workItem: expect.objectContaining({ metadata: expect.objectContaining({ labels: ['release'] }) }),
       });
     },
   );
@@ -4891,7 +5130,7 @@ describe('GithubRules issue labels', () => {
       expect(await workItems.get({ orgId: 'org-1', id: item.id })).toMatchObject({
         board: item.board,
         stages: ['planning'],
-        workItem: expect.objectContaining({ metadata: expect.objectContaining({assignees: [...after]}) }),
+        workItem: expect.objectContaining({ metadata: expect.objectContaining({ assignees: [...after] }) }),
       });
       expect((await workItems.listDeferredDecisions('org-1', project.id)).map(entry => entry.decision)).toEqual([
         {
@@ -4919,7 +5158,9 @@ describe('GithubRules issue labels', () => {
 
     await expect(service.ingest(newer)).resolves.toEqual({ status: 'committed' });
     await expect(service.ingest(older)).resolves.toEqual({ status: 'ignored' });
-    expect((await workItems.get({ orgId: 'org-1', id: created.id }))).toMatchObject({ workItem: { metadata: {assignees: [], githubAssigneesUpdatedAt: '2030-01-01T00:00:02Z'} } });
+    expect(await workItems.get({ orgId: 'org-1', id: created.id })).toMatchObject({
+      workItem: { metadata: { assignees: [], githubAssigneesUpdatedAt: '2030-01-01T00:00:02Z' } },
+    });
   });
 
   it('advances the stored time on a newer no-op so a delayed older unassigned cannot overwrite it', async () => {
@@ -4938,7 +5179,9 @@ describe('GithubRules issue labels', () => {
 
     await expect(service.ingest(newerNoop)).resolves.toEqual({ status: 'committed' });
     await expect(service.ingest(delayed)).resolves.toEqual({ status: 'ignored' });
-    expect((await workItems.get({ orgId: 'org-1', id: created.id }))).toMatchObject({ workItem: { metadata: {assignees: ['alice'], githubAssigneesUpdatedAt: '2030-01-01T00:00:03Z'} } });
+    expect(await workItems.get({ orgId: 'org-1', id: created.id })).toMatchObject({
+      workItem: { metadata: { assignees: ['alice'], githubAssigneesUpdatedAt: '2030-01-01T00:00:03Z' } },
+    });
   });
 
   it('ignores assignee changes for issues without a card and on pull requests', async () => {
@@ -4985,8 +5228,7 @@ describe('GithubRules with intake routes', () => {
       ownerId: 'worker-intake-routes',
     });
     const scope = { orgId: 'org-1', factoryProjectId: base.project.id };
-    // These cases pin the route list, which a project from before the evaluator setting keeps.
-    await asProjectFromBeforeIntakeEvaluator(base.storage, scope);
+    await asProjectWithDerivedIntakeOrder(base.storage, scope);
     if (!withDefaultRoute) {
       // Last first, so no delete moves (and re-revisions) a route still to delete.
       for (const defaultRoute of (await base.boards.listIntakeRoutes(scope)).toReversed()) {
@@ -5018,7 +5260,12 @@ describe('GithubRules with intake routes', () => {
     /** The reconcile sweep saw issue 42's labels drift and replays it as "opened". */
     const replayLabels = async (labels: string[]) => {
       const repository = { id: 10, fullName: 'acme/repo', installationId: 7 };
-      const state = { title: 'Issue 42', url: 'https://github.com/acme/repo/issues/42', state: 'open' as const, labels };
+      const state = {
+        title: 'Issue 42',
+        url: 'https://github.com/acme/repo/issues/42',
+        state: 'open' as const,
+        labels,
+      };
       await expect(service.ingest(reconciledIssueRelabeledEvent(repository, 42, state))).resolves.toEqual({
         status: 'committed',
       });
@@ -5036,13 +5283,12 @@ describe('GithubRules with intake routes', () => {
     expect(item?.stageHistory.map(entry => entry.stage)).toEqual(['intake', 'triage']);
   });
 
-  it("leaves an outside author's issue in Work › Intake", async () => {
-    const { open } = await setupIntake('read');
-    expect(await open('untrusted-unrouted')).toMatchObject({
-      board: 'work',
-      stages: ['intake'],
-      metadata: { authorTrusted: false },
-    });
+  it("files no card for an outside author's issue no rule takes, and lists it Not routed", async () => {
+    const { open, boards, scope } = await setupIntake('read');
+    expect(await open('untrusted-unrouted')).toBeUndefined();
+    expect((await boards.listNotRouted(scope, {})).notRouted).toMatchObject([
+      { outcome: 'not_routed', sourceKey: expect.stringContaining('42'), evaluator: 'intake-order' },
+    ]);
   });
 
   it('files a labelled issue on the board a route for that label names', async () => {
@@ -5075,8 +5321,8 @@ describe('GithubRules with intake routes', () => {
     });
   });
 
-  it('leaves a card no route placed where it is when GitHub reports a label change', async () => {
-    const { open, relabel } = await setupIntake('read');
+  it('leaves a card the catch-all rule placed where it is when GitHub reports a label change', async () => {
+    const { open, relabel } = await setupIntake('read', { withDefaultRoute: true });
     await open('unrouted-then-labeled');
     expect(await relabel('labeled-release', ['release'])).toMatchObject({
       board: 'work',
@@ -5104,7 +5350,10 @@ describe('GithubRules with intake routes', () => {
       stages: ['intake'],
       metadata: { authorTrusted: false, intakeRouteId: expect.any(String) },
     });
-    expect(await relabel('outsider-relabelled', ['release', 'bug'])).toMatchObject({ board: 'work', stages: ['intake'] });
+    expect(await relabel('outsider-relabelled', ['release', 'bug'])).toMatchObject({
+      board: 'work',
+      stages: ['intake'],
+    });
   });
 });
 
@@ -5178,7 +5427,8 @@ describe('GithubRules with outside work in Intake', () => {
     it(`starts nothing when a maintainer pushes to ${author}'s pull request resting in Intake`, async () => {
       const { deliver } = await setupCard({ permission: 'write', source: 'pull-request', stage: 'intake', metadata });
       const { decisions, item } = await deliver(pullRequest('synchronize', 'delivery-push'));
-      expect(decisions).toEqual([]);
+      // The push reaches the routes, and the default one leaves a card resting in Intake alone.
+      expect(decisions.map(entry => [entry.decision.type, entry.status])).toEqual([['transition', 'succeeded']]);
       expect(item?.stages).toEqual(['intake']);
     });
 
@@ -5205,6 +5455,8 @@ describe('GithubRules with outside work in Intake', () => {
         type: 'pull_request.synchronized',
         pullRequestTrusted: 'authorTrusted' in metadata && metadata.authorTrusted,
         actorTrusted: true,
+        // It is the card's own pull request.
+        pullRequestWorking: true,
       });
       // The maintainer's push vouches for the re-review: it is released, never parked for a
       // second approval, whoever wrote the pull request.
@@ -5444,7 +5696,7 @@ describe('createGithubPullRequestReconciler', () => {
     expect(decisions).toEqual([
       expect.objectContaining({
         workItemId: card.item.id,
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+        decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
       }),
     ]);
 
@@ -5514,7 +5766,7 @@ describe('createGithubPullRequestReconciler', () => {
       orgId: 'org-1',
       factoryProjectId: context.project.id,
       workItemId: card.item.id,
-      ingress: { identity: 'settled-proposal'},
+      ingress: { identity: 'settled-proposal' },
       expectedRevision: card.item.revision,
       actor: { type: 'system', id: 'rules' },
       outcome: { status: 'accepted' },
@@ -5556,7 +5808,7 @@ describe('createGithubPullRequestReconciler', () => {
     await reconcile([repositoryTarget]);
     expect(fetchPullRequest).toHaveBeenCalledTimes(2);
     await expect(context.workItems.get({ orgId: 'org-1', id: card.item.id })).resolves.toMatchObject({
-      workItem: expect.objectContaining({ metadata: expect.objectContaining({state: 'closed', merged: true}) }),
+      workItem: expect.objectContaining({ metadata: expect.objectContaining({ state: 'closed', merged: true }) }),
     });
     expect(
       (await context.workItems.listDeferredDecisions('org-1', context.project.id)).find(
@@ -5585,7 +5837,7 @@ describe('createGithubPullRequestReconciler', () => {
       orgId: 'org-1',
       factoryProjectId: context.project.id,
       workItemId: card.item.id,
-      ingress: { identity: 'failed-before-settlement'},
+      ingress: { identity: 'failed-before-settlement' },
       expectedRevision: card.item.revision,
       actor: { type: 'system', id: 'rules' },
       outcome: { status: 'accepted' },
@@ -5647,7 +5899,7 @@ describe('createGithubPullRequestReconciler', () => {
       orgId: 'org-1',
       factoryProjectId: context.project.id,
       workItemId: card.item.id,
-      ingress: { identity: 'failed-on-unknown-board'},
+      ingress: { identity: 'failed-on-unknown-board' },
       expectedRevision: card.item.revision,
       actor: { type: 'system', id: 'rules' },
       outcome: { status: 'accepted' },
@@ -5751,7 +6003,16 @@ describe('createGithubPullRequestReconciler', () => {
 
     expect(fetchPullRequest).toHaveBeenCalledTimes(1);
     await expect(context.workItems.get({ orgId: 'org-1', id: card.item.id })).resolves.toMatchObject({
-      workItem: expect.objectContaining({ metadata: expect.objectContaining({state: 'closed', draft: false, merged: false, assignees: ['assignee'], requestedReviewers: ['reviewer'], labels: ['bug']}) }),
+      workItem: expect.objectContaining({
+        metadata: expect.objectContaining({
+          state: 'closed',
+          draft: false,
+          merged: false,
+          assignees: ['assignee'],
+          requestedReviewers: ['reviewer'],
+          labels: ['bug'],
+        }),
+      }),
     });
   });
 
@@ -5770,7 +6031,16 @@ describe('createGithubPullRequestReconciler', () => {
 
     expect(fetchPullRequest).toHaveBeenCalledTimes(1);
     await expect(context.workItems.get({ orgId: 'org-1', id: card.item.id })).resolves.toMatchObject({
-      workItem: expect.objectContaining({ metadata: expect.objectContaining({author: 'pr-author', state: 'closed', draft: false, merged: true, assignees: ['assignee'], requestedReviewers: ['reviewer']}) }),
+      workItem: expect.objectContaining({
+        metadata: expect.objectContaining({
+          author: 'pr-author',
+          state: 'closed',
+          draft: false,
+          merged: true,
+          assignees: ['assignee'],
+          requestedReviewers: ['reviewer'],
+        }),
+      }),
     });
   });
 
@@ -5809,10 +6079,30 @@ describe('createGithubPullRequestReconciler', () => {
     });
 
     await expect(context.workItems.get({ orgId: 'org-1', id: missing.item.id })).resolves.toMatchObject({
-      metadata: {repository: 'acme/repo'}, workItem: expect.objectContaining({ metadata: expect.objectContaining({author: 'author-18', state: 'open', draft: false, merged: false, assignees: ['assignee-18'], requestedReviewers: ['reviewer-18']}) }),
+      metadata: { repository: 'acme/repo' },
+      workItem: expect.objectContaining({
+        metadata: expect.objectContaining({
+          author: 'author-18',
+          state: 'open',
+          draft: false,
+          merged: false,
+          assignees: ['assignee-18'],
+          requestedReviewers: ['reviewer-18'],
+        }),
+      }),
     });
     await expect(context.workItems.get({ orgId: 'org-1', id: stale.item.id })).resolves.toMatchObject({
-      metadata: {repository: 'acme/repo'}, workItem: expect.objectContaining({ metadata: expect.objectContaining({author: 'author-19', state: 'open', draft: true, merged: false, assignees: ['assignee-19'], requestedReviewers: ['reviewer-19']}) }),
+      metadata: { repository: 'acme/repo' },
+      workItem: expect.objectContaining({
+        metadata: expect.objectContaining({
+          author: 'author-19',
+          state: 'open',
+          draft: true,
+          merged: false,
+          assignees: ['assignee-19'],
+          requestedReviewers: ['reviewer-19'],
+        }),
+      }),
     });
     expect(await context.workItems.listDeferredDecisions('org-1', context.project.id)).toHaveLength(0);
   });
@@ -5850,7 +6140,8 @@ describe('createGithubPullRequestReconciler', () => {
       const refreshed = await context.workItems.get({ orgId: 'org-1', id: item.id });
       const clearsSettled = reconciliation === 'merged' || reconciliation === 'closed';
       expect(refreshed!.revision).toBe(item.revision + (clearsSettled ? 1 : 0));
-      if (reconciliation === undefined) expect(refreshed!.metadata).not.toHaveProperty('factoryPullRequestReconciliation');
+      if (reconciliation === undefined)
+        expect(refreshed!.metadata).not.toHaveProperty('factoryPullRequestReconciliation');
       else expect(refreshed!.metadata?.factoryPullRequestReconciliation).toBeNull();
     },
   );
@@ -5942,7 +6233,8 @@ describe('createGithubPullRequestReconciler', () => {
     await createReconciler(context, fetchPullRequest)([repositoryTarget]);
 
     await expect(context.workItems.get({ orgId: 'org-1', id: card.item.id })).resolves.toMatchObject({
-      metadata: {authorTrusted: true}, workItem: expect.objectContaining({ metadata: expect.objectContaining({merged: true}) }),
+      metadata: { authorTrusted: true },
+      workItem: expect.objectContaining({ metadata: expect.objectContaining({ merged: true }) }),
     });
   });
 
@@ -6056,7 +6348,7 @@ describe('createGithubPullRequestReconciler', () => {
     expect(decisions).toEqual([
       expect.objectContaining({
         workItemId: card.item.id,
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'canceled' }),
+        decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.closed' }) }),
       }),
     ]);
 
@@ -6150,12 +6442,8 @@ describe('createGithubPullRequestReconciler', () => {
       failed: 1,
       errors: [{ repository: 'acme/repo', pullRequestNumber: 17, error: 'Decision cleanup failed' }],
     });
-    expect(await context.workItems.listDeferredDecisions('org-1', context.project.id)).toEqual([
-      expect.objectContaining({
-        workItemId: card.item.id,
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
-      }),
-    ]);
+    // The card is already Done, so the merge queues no move for the routes.
+    expect(await context.workItems.listDeferredDecisions('org-1', context.project.id)).toEqual([]);
     await expect(reconcile([repositoryTarget])).resolves.toMatchObject({ merged: 1, failed: 0 });
     expect(cleanup).toHaveBeenCalledTimes(2);
     await expect(context.workItems.get({ orgId: 'org-1', id: card.item.id })).resolves.toMatchObject({
@@ -6191,7 +6479,7 @@ describe('createGithubPullRequestReconciler', () => {
     const decisions = await context.workItems.listDeferredDecisions('org-1', context.project.id);
     expect(decisions).toEqual([
       expect.objectContaining({
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+        decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
       }),
     ]);
   });
@@ -6416,7 +6704,10 @@ describe('createGithubPullRequestReconciler', () => {
       vi.spyOn(boards, 'load');
     });
 
-    function createDiscovery(context: Awaited<ReturnType<typeof setup>>, listOpenPullRequests: ReturnType<typeof vi.fn>) {
+    function createDiscovery(
+      context: Awaited<ReturnType<typeof setup>>,
+      listOpenPullRequests: ReturnType<typeof vi.fn>,
+    ) {
       const options = {
         github: context.github,
         sourceControl: context.sourceControl,
@@ -6772,8 +7063,8 @@ function reviewPhase(board: 'work' | 'review'): 'pr-review' | 'review' {
 }
 
 describe('pull request cards on the Work board', () => {
-  /** Pass `withRoutes` to place arrivals by the default intake routes every project starts with. */
-  async function workBoardHarness(permission: string | undefined, { withRoutes = false } = {}) {
+  /** Arrivals are placed by the default intake routes every project starts with. */
+  async function workBoardHarness(permission: string | undefined) {
     const harness = await setup(permission);
     const configVersion = 'factory-config-v1';
     // A project with a card stored on the retired Review board is still served that board.
@@ -6797,8 +7088,7 @@ describe('pull request cards on the Work board', () => {
       }),
       storage: harness.workItems,
       boards: autoStartingBoards(boards),
-      // Without intake rules to read, the route list, as before intake order.
-      ...(withRoutes ? { intakeRoutes: harness.boards } : { intakeEvaluator: 'route-list' as const }),
+      intakeRoutes: harness.boards,
       ownerId: 'worker-1',
     });
     let tick = 0;
@@ -6907,14 +7197,19 @@ describe('pull request cards on the Work board', () => {
     },
   );
 
-  it('gives an authored pull request its own card when the authoring card has no source of its own', async () => {
+  it('files an authored pull request on a card with no source of its own, which stays what it was', async () => {
     const harness = await workBoardHarness('read');
     const { workId } = await authoredPullRequest(harness, null);
 
-    // A card with no source would become the pull request's only source; it never takes one.
+    // The pull request is the card's only source and still not what the card is: no second card,
+    // and the card enters PR review as the work it was filed as.
     const cards = await harness.cards();
-    expect(cards).toHaveLength(2);
-    expect(cards.find(entry => entry.id === workId)?.workItem.sources).toEqual([]);
+    expect(cards).toHaveLength(1);
+    expect(cards.find(entry => entry.id === workId)).toMatchObject({ board: 'work', stages: ['pr-review'] });
+    expect(cards.find(entry => entry.id === workId)?.externalSource ?? null).toBeNull();
+    expect(cards.find(entry => entry.id === workId)?.workItem.sources.map(source => source.sourceType)).toEqual([
+      'pull-request',
+    ]);
   });
 
   it('keeps a GitHub pull request off a GitLab card', async () => {
@@ -6986,25 +7281,8 @@ describe('pull request cards on the Work board', () => {
     },
   );
 
-  it('files an untrusted pull request in Work intake without starting a review', async () => {
-    const harness = await workBoardHarness('read');
-    await expect(harness.service.ingest(pullRequest('opened', 'delivery-open'))).resolves.toEqual({
-      status: 'committed',
-    });
-    await harness.dispatch();
-
-    const [card, ...rest] = await harness.cards();
-    expect(rest).toEqual([]);
-    expect(card).toMatchObject({
-      board: 'work',
-      stages: ['intake'],
-      metadata: { authorTrusted: false, factoryAuthored: false, autoStartCandidate: false },
-    });
-    expect((await harness.decisions()).filter(entry => entry.decision.type === 'invokeSkill')).toEqual([]);
-  });
-
   it("files a maintainer's pull request straight into PR review by the default routes, and reviews it", async () => {
-    const harness = await workBoardHarness('write', { withRoutes: true });
+    const harness = await workBoardHarness('write');
     await harness.service.ingest(pullRequest('opened', 'delivery-open'));
     await harness.dispatch();
 
@@ -7018,18 +7296,22 @@ describe('pull request cards on the Work board', () => {
   });
 
   it("leaves an outside author's pull request in Intake by the default routes, without starting a review", async () => {
-    const harness = await workBoardHarness('read', { withRoutes: true });
+    const harness = await workBoardHarness('read');
     await harness.service.ingest(pullRequest('opened', 'delivery-open'));
     await harness.dispatch();
 
     expect(await harness.cards()).toEqual([
-      expect.objectContaining({ board: 'work', stages: ['intake'], metadata: expect.objectContaining({ authorTrusted: false }) }),
+      expect.objectContaining({
+        board: 'work',
+        stages: ['intake'],
+        metadata: expect.objectContaining({ authorTrusted: false }),
+      }),
     ]);
     expect((await harness.decisions()).filter(entry => entry.decision.type === 'invokeSkill')).toEqual([]);
   });
 
   it('files a Factory-authored pull request on the card that authored it, which the routes never place', async () => {
-    const harness = await workBoardHarness('read', { withRoutes: true });
+    const harness = await workBoardHarness('read');
     const { workId } = await authoredPullRequest(harness);
 
     // Attached by the authoring card's own evaluation, so no intake route runs. A pull request
@@ -7125,7 +7407,7 @@ describe('pull request cards on the Work board', () => {
     },
   );
 
-  it.each(['work', 'review'] as const)('re-reviews a push to a reviewed pull request card on %s', async board => {
+  it.each(['work'] as const)('re-reviews a push to a reviewed pull request card on %s', async board => {
     const harness = await workBoardHarness('write');
     const card = await lonePullRequestCard(harness, board, reviewPhase(board), { reviewVerdict: 'approve' });
 
@@ -7151,6 +7433,78 @@ describe('pull request cards on the Work board', () => {
     });
   });
 
+  // The guard that kept a fork's author from starting Factory runs on their code now lives only in
+  // the project's routes. Neither a fresh project's default routes nor an older project's stored
+  // ones (whose hidden gate the migration writes into their conditions) may let someone without
+  // write access re-run a review on a reviewed pull request, by pushing or by requesting one.
+  it.each([
+    ['a new project', false],
+    ['an older project whose push and review-request rules kept outsiders out by a hidden gate', true],
+  ] as const)(
+    'starts no review run when someone without write access pushes to or requests review of a reviewed pull request, in %s',
+    async (_project, olderRules) => {
+      const harness = await workBoardHarness('read');
+      const scope = { orgId: 'org-1', factoryProjectId: harness.project.id };
+      await harness.boards.listIntakeRoutes(scope);
+      if (olderRules) {
+        // As Factory stored them before routes decided trust: no conditions, the gate NULL and out of sight.
+        const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
+        for (const name of ['Pushes to a reviewed pull request re-review it', 'Requested reviews go to Review']) {
+          await harness.storage.ops.updateMany(
+            'factory_intake_routes',
+            { ...where, name },
+            { when_condition: null, outsider_pull_requests_gated: null },
+          );
+        }
+        await harness.storage.ops.updateMany('factory_intake_route_locks', where, { route_migrations: null });
+      }
+      const card = await lonePullRequestCard(harness, 'work', 'pr-review', {
+        authorTrusted: false,
+        reviewVerdict: 'request changes',
+      });
+
+      await harness.service.ingest(pullRequest('synchronize', 'delivery-outsider-push'));
+      await harness.dispatch();
+      await harness.service.ingest({
+        event: 'pull_request',
+        deliveryId: 'delivery-outsider-review-request',
+        payload: {
+          ...pullRequest('synchronize', 'unused').payload,
+          action: 'review_requested',
+          requested_reviewer: { login: 'factory-app[bot]' },
+        },
+      } as never);
+      await harness.dispatch();
+
+      expect(await harness.workItems.get({ orgId: 'org-1', id: card.id })).toMatchObject({ stages: ['pr-review'] });
+      expect((await harness.decisions()).filter(entry => entry.decision.type === 'invokeSkill')).toEqual([]);
+
+      // A maintainer's push to the same pull request still re-reviews it: the routes narrow, not switch off.
+      vi.mocked(harness.github.getRepositoryCollaboratorPermission).mockResolvedValue('write');
+      await harness.service.ingest(pullRequest('synchronize', 'delivery-maintainer-push'));
+      await harness.dispatch();
+      expect((await harness.decisions()).filter(entry => entry.decision.type === 'invokeSkill')).toEqual([
+        expect.objectContaining({ decision: expect.objectContaining({ role: 'review', skillName: 'factory-review' }) }),
+      ]);
+    },
+  );
+
+  // Only routes move a card on a push, and the default ones are Work's: a card left on the retired
+  // Review board isn't re-reviewed on a push. A maintainer can still request a review.
+  it('does not re-review a push to a reviewed pull request card left on the retired Review board', async () => {
+    const harness = await workBoardHarness('write');
+    const card = await lonePullRequestCard(harness, 'review', 'review', { reviewVerdict: 'approve' });
+
+    await harness.service.ingest(pullRequest('synchronize', 'delivery-push'));
+    await harness.dispatch();
+
+    expect(await harness.workItems.get({ orgId: 'org-1', id: card.id })).toMatchObject({
+      board: 'review',
+      stages: ['review'],
+    });
+    expect((await harness.decisions()).filter(entry => entry.decision.type === 'invokeSkill')).toEqual([]);
+  });
+
   it.each(['work', 'review'] as const)('does not re-review a push to a %s pull request card in intake', async board => {
     const harness = await workBoardHarness('write');
     const card = await lonePullRequestCard(harness, board, 'intake');
@@ -7158,35 +7512,52 @@ describe('pull request cards on the Work board', () => {
     await harness.service.ingest(pullRequest('synchronize', 'delivery-push'));
     await harness.dispatch();
 
-    expect(await harness.decisions()).toEqual([]);
+    expect((await harness.decisions()).filter(entry => entry.decision.type !== 'transition')).toEqual([]);
     expect(await harness.workItems.get({ orgId: 'org-1', id: card.id })).toMatchObject({
       board,
       stages: ['intake'],
     });
   });
 
-  it.each(['work', 'review'] as const)(
-    'moves a merged pull request card to Done on %s, and a closed one to Canceled',
-    async board => {
-      const merged = await workBoardHarness('read');
-      const mergedCard = await lonePullRequestCard(merged, board, reviewPhase(board));
-      await merged.service.ingest(pullRequest('closed', 'delivery-merge', true));
-      await merged.dispatch();
-      expect(await merged.workItems.get({ orgId: 'org-1', id: mergedCard.id })).toMatchObject({
-        board: 'work',
-        stages: ['done'],
-      });
+  it('moves a merged pull request card to Done on work, and a closed one to Canceled', async () => {
+    const merged = await workBoardHarness('read');
+    const mergedCard = await lonePullRequestCard(merged, 'work', reviewPhase('work'));
+    await merged.service.ingest(pullRequest('closed', 'delivery-merge', true));
+    await merged.dispatch();
+    expect(await merged.workItems.get({ orgId: 'org-1', id: mergedCard.id })).toMatchObject({
+      board: 'work',
+      stages: ['done'],
+    });
 
-      const closed = await workBoardHarness('read');
-      const closedCard = await lonePullRequestCard(closed, board, 'intake');
-      await closed.service.ingest(pullRequest('closed', 'delivery-close'));
-      await closed.dispatch();
-      expect(await closed.workItems.get({ orgId: 'org-1', id: closedCard.id })).toMatchObject({
-        board: 'work',
-        stages: ['canceled'],
-      });
-    },
-  );
+    const closed = await workBoardHarness('read');
+    const closedCard = await lonePullRequestCard(closed, 'work', 'intake');
+    await closed.service.ingest(pullRequest('closed', 'delivery-close'));
+    await closed.dispatch();
+    expect(await closed.workItems.get({ orgId: 'org-1', id: closedCard.id })).toMatchObject({
+      board: 'work',
+      stages: ['canceled'],
+    });
+  });
+
+  it('leaves a pull request card on the retired Review board where it is when it merges or closes: no route targets that board', async () => {
+    const merged = await workBoardHarness('read');
+    const mergedCard = await lonePullRequestCard(merged, 'review', reviewPhase('review'));
+    await merged.service.ingest(pullRequest('closed', 'delivery-merge', true));
+    await merged.dispatch();
+    expect(await merged.workItems.get({ orgId: 'org-1', id: mergedCard.id })).toMatchObject({
+      board: 'review',
+      stages: ['review'],
+    });
+
+    const closed = await workBoardHarness('read');
+    const closedCard = await lonePullRequestCard(closed, 'review', 'intake');
+    await closed.service.ingest(pullRequest('closed', 'delivery-close'));
+    await closed.dispatch();
+    expect(await closed.workItems.get({ orgId: 'org-1', id: closedCard.id })).toMatchObject({
+      board: 'review',
+      stages: ['intake'],
+    });
+  });
 
   it.each(['work', 'review'] as const)(
     "re-enters review when Factory's review command lands on a reviewed %s card",
@@ -7201,14 +7572,15 @@ describe('pull request cards on the Work board', () => {
         board: 'work',
         stages: ['pr-review'],
       });
-      expect(
-        (await harness.decisions()).find(entry => entry.decision.type === 'invokeSkill')?.decision,
-      ).toMatchObject({ role: 'review', skillName: 'factory-review' });
+      expect((await harness.decisions()).find(entry => entry.decision.type === 'invokeSkill')?.decision).toMatchObject({
+        role: 'review',
+        skillName: 'factory-review',
+      });
     },
   );
 
   it("files a pull request a maintainer asks Factory to review into Work's PR review phase through its intake route", async () => {
-    const harness = await workBoardHarness('write', { withRoutes: true });
+    const harness = await workBoardHarness('write');
 
     await harness.service.ingest(pullRequestComment('delivery-command'));
     await harness.dispatch();
@@ -7322,7 +7694,10 @@ describe('GithubRules board events', () => {
     expect(decisions.map(entry => entry.decision)).toEqual([
       expect.objectContaining({ type: 'routeEvent', event: { type: 'work_item.reopened' } }),
     ]);
-    expect(await workItems.get({ orgId: 'org-1', id: card.id })).toMatchObject({ stages: ['done'], revision: card.revision });
+    expect(await workItems.get({ orgId: 'org-1', id: card.id })).toMatchObject({
+      stages: ['done'],
+      revision: card.revision,
+    });
   });
 });
 
@@ -7331,7 +7706,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     id: 'release',
     title: 'Release',
     initialPhase: 'queued',
-    sourceClosed: { completed: 'shipped', canceled: 'dropped' },
     phases: {
       queued: { title: 'Queued', kind: 'resting', outcomes: { ship: 'shipped', drop: 'dropped' } },
       shipped: { title: 'Shipped', kind: 'terminal' },
@@ -7347,7 +7721,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     };
   }
 
-  async function harness(input: { board?: string; stages: string[]; rules?: GithubRuleOverrides; pullRequest?: true }) {
+  async function harness(input: { board?: string; stages: string[]; rules?: Partial<GithubEventRules>; pullRequest?: true }) {
     const seeded = await setup(
       'write',
       input.rules,
@@ -7446,7 +7820,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     expect(card.stages).toEqual(['planning']);
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions.map(entry => [entry.decision.type, entry.status])).toEqual([
-      ['transition', 'superseded'],
+      ['routeEvent', 'superseded'],
       ['routeEvent', 'succeeded'],
     ]);
   });
@@ -7491,11 +7865,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     expect(card.stageHistory.map(entry => entry.by)).not.toContain(`intake-route:${issueClose.id}`);
   });
 
-  it('moves a reopened pull request\'s own card by a pull_request.reopened route', async () => {
+  it("moves a reopened pull request's own card by a pull_request.reopened route", async () => {
     const { deliver, storedBoards, scope } = await harness({ stages: ['canceled'], pullRequest: true });
     const reopened = await storedBoards.createIntakeRoute(
       scope,
-      { name: 'Reopened pull requests go back to Review', on: ['pull_request.reopened'], when: null, target: { boardKey: 'work', phaseKey: 'pr-review' } },
+      {
+        name: 'Reopened pull requests go back to Review',
+        on: ['pull_request.reopened'],
+        when: null,
+        target: { boardKey: 'work', phaseKey: 'pr-review' },
+      },
       'admin',
     );
     const delivery = pullRequest('opened', 'pr-reopened-routes');
@@ -7518,25 +7897,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     expect((await deliver(issueClosed('edited-route', 'completed'))).stages).toEqual(['canceled']);
   });
 
-  it('keeps the move of an override that reuses the stock close handler, whatever the routes say', async () => {
-    const { deliver, route, storedBoards, scope } = await harness({
-      stages: ['planning'],
-      rules: { issueClosed: context => defaultGithubRules.issueClosed!(context) },
-    });
-    const done = await route('Closed issues go to Done');
-    await storedBoards.updateIntakeRoute(
-      scope,
-      done.id,
-      { target: { boardKey: 'work', phaseKey: 'canceled' } },
-      { expectedRevision: done.revision, actor: 'admin' },
-    );
-    // The override answered with the board's own close move (Done); the edited route is not asked.
-    const closed = await deliver(issueClosed('wrapped-default', 'completed'));
-    expect(closed.stages).toEqual(['done']);
-    expect(closed.stageHistory.at(-1)?.by).not.toMatch(/^intake-route:/);
-  });
-
-  it("leaves a closed card where it is when the close routes are disabled, without the board's own close move", async () => {
+  it('leaves a closed card where it is when the close routes are disabled: nothing else moves it', async () => {
     const { deliver, route, storedBoards, scope, workItems, project } = await harness({ stages: ['planning'] });
     for (const name of ['Closed issues go to Done', 'Issues closed as not planned go to Canceled']) {
       const closeRoute = await route(name);
@@ -7549,17 +7910,17 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     }
     expect((await deliver(issueClosed('disabled-route', 'completed'))).stages).toEqual(['planning']);
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
-    expect(decisions.map(entry => [entry.decision.type, entry.status])).toEqual([['transition', 'succeeded']]);
+    expect(decisions.map(entry => [entry.decision.type, entry.status])).toEqual([['routeEvent', 'succeeded']]);
   });
 
-  it("closes a card on a board no route handles closes for into the board's own closed phase", async () => {
+  it('leaves a card on a board no route handles closes for where it is', async () => {
     const { deliver } = await harness({ board: 'release', stages: ['queued'] });
-    expect((await deliver(issueClosed('release-closed', 'not_planned'))).stages).toEqual(['dropped']);
+    expect((await deliver(issueClosed('release-closed', 'not_planned'))).stages).toEqual(['queued']);
   });
 });
 
 describe('GithubRules activity signals', () => {
-  async function service(permission: string, rules?: GithubRuleOverrides) {
+  async function service(permission: string, rules?: Partial<GithubEventRules>) {
     const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
       permission,
       rules,
@@ -7610,7 +7971,7 @@ describe('GithubRules activity signals', () => {
     expect(JSON.stringify(decisions)).not.toContain('Issue 42');
   });
 
-  it("marks a comment from someone without write access as untrusted, and points at an edit to the issue", async () => {
+  it('marks a comment from someone without write access as untrusted, and points at an edit to the issue', async () => {
     const env = await service('read');
     await env.rules.ingest(linkedComment('comment-untrusted'));
     await env.rules.ingest(issueEdited('edit-1'));
@@ -7625,14 +7986,10 @@ describe('GithubRules activity signals', () => {
     ]);
   });
 
-  it("does not point a session at Factory's own comments, nor at comments a deployment handles itself", async () => {
+  it("does not point a session at Factory's own comments", async () => {
     const own = await service('write');
     await own.rules.ingest(linkedComment('comment-own', { sender: 'factory-app[bot]' }));
     expect(await own.decisions()).toEqual([]);
-
-    const handled = await service('write', { issueCommentCreated: () => undefined });
-    await handled.rules.ingest(linkedComment('comment-handled'));
-    expect(await handled.decisions()).toEqual([]);
   });
 });
 
@@ -7739,11 +8096,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     const sourceTypes = (card: { workItem: { sources: Array<{ sourceType: string }> } }) =>
       card.workItem.sources.map(source => source.sourceType);
     const reviewsStarted = async (h: Awaited<ReturnType<typeof harness>>, workItemId: string) =>
-      (await h.decisions()).filter(
-        entry => entry.decision.type === 'invokeSkill' && entry.workItemId === workItemId,
-      );
+      (await h.decisions()).filter(entry => entry.decision.type === 'invokeSkill' && entry.workItemId === workItemId);
 
-    it("files a maintainer's \"Fixes #42\" pull request on issue 42's card, which goes to PR review", async () => {
+    it('files a maintainer\'s "Fixes #42" pull request on issue 42\'s card, which goes to PR review', async () => {
       const h = await harness('write');
       const issue = await h.issueCard(42, 'intake');
 
@@ -7779,7 +8134,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(relatedCardsIn(cards)(holder).map(card => card.id)).toEqual([second.id]);
     });
 
-    it("links an outsider's \"Fixes #42\" pull request to issue 42's card, untrusted, and moves or runs nothing", async () => {
+    it('links an outsider\'s "Fixes #42" pull request to issue 42\'s card, untrusted, and moves or runs nothing', async () => {
       const h = await harness('read');
       const issue = await h.issueCard(42, 'intake');
 
@@ -7794,20 +8149,97 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect((await h.decisions()).filter(entry => entry.decision.type === 'invokeSkill')).toEqual([]);
     });
 
-    it("keeps issue 42's card in PR review when an outsider closes their linked pull request unmerged", async () => {
+    // An older project's close rule sent any issue card back to Intake, and the close handler skipped
+    // an outsider's linked pull request nobody picked. The skip is the rule's condition now; the
+    // project's next read writes it into the stored rule.
+    const projects = ['a new project', "an older project whose close rule predates it"] as const;
+    async function closeRuleOf(h: Awaited<ReturnType<typeof harness>>, project: (typeof projects)[number]) {
+      const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
+      const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
+      await h.boards.listIntakeRoutes(scope);
+      if (project !== 'a new project') {
+        await h.storage.ops.updateMany(
+          'factory_intake_routes',
+          { ...where, name: PULL_REQUEST_CLOSED_ISSUE_ROUTE.name },
+          {
+            when_condition: {
+              operator: 'AND',
+              conditions: [{ field: 'source.kind', operator: 'not_equals', value: 'pull_request' }],
+            },
+          },
+        );
+        await h.storage.ops.updateMany('factory_intake_route_locks', where, {
+          route_migrations: [PULL_REQUEST_TRUST_MIGRATION],
+        });
+      }
+      return async () =>
+        (await h.boards.listIntakeRoutes(scope)).find(route => route.name === PULL_REQUEST_CLOSED_ISSUE_ROUTE.name)
+          ?.when;
+    }
+
+    it.each(projects)(
+      "keeps issue 42's card in PR review when an outsider closes their linked pull request unmerged, on %s",
+      async project => {
+        const h = await harness('read');
+        const closeRule = await closeRuleOf(h, project);
+        const issue = await h.issueCard(42, 'pr-review');
+        await h.ingest(openedPullRequest(17, 'Fixes #42'));
+
+        await h.ingest(openedPullRequest(17, 'Fixes #42', 'delivery-close-17', 'closed'));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ id: issue.id, stages: ['pr-review'] });
+        expect(testsField((await closeRule()) ?? null, 'pullRequest.working')).toBe(true);
+      },
+    );
+
+    it.each(projects)(
+      "moves issue 42's card back to Intake once the pull request a person picked closes unmerged, on %s",
+      async project => {
+        const h = await harness('read');
+        await closeRuleOf(h, project);
+        const issue = await h.issueCard(42, 'pr-review');
+        await h.ingest(openedPullRequest(17, 'Fixes #42'));
+        const linked = (await h.cards())[0]!;
+        await h.workItems.update({
+          orgId: 'org-1',
+          id: issue.id,
+          userId: 'user-1',
+          patch: { metadata: { ...linked.metadata, openPullRequestNumber: 17 } },
+          expectedRevision: linked.revision,
+        });
+
+        await h.ingest(openedPullRequest(17, 'Fixes #42', 'delivery-close-17', 'closed'));
+
+        expect((await h.cards())[0]).toMatchObject({ id: issue.id, stages: ['intake'] });
+      },
+    );
+
+    // With no route on the close, nothing moves the card, whoever's pull request closed.
+    async function withoutCloseRoutes(h: Awaited<ReturnType<typeof harness>>) {
+      const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
+      for (const route of await h.boards.listIntakeRoutes(scope)) {
+        if (route.on.includes('pull_request.closed')) {
+          await h.boards.deleteIntakeRoute(scope, route.id, { expectedRevision: route.revision });
+        }
+      }
+    }
+
+    it("keeps issue 42's card in PR review when an outsider closes their linked pull request on a board with no close route", async () => {
       const h = await harness('read');
+      await withoutCloseRoutes(h);
       const issue = await h.issueCard(42, 'pr-review');
       await h.ingest(openedPullRequest(17, 'Fixes #42'));
 
       await h.ingest(openedPullRequest(17, 'Fixes #42', 'delivery-close-17', 'closed'));
 
-      const cards = await h.cards();
-      expect(cards).toHaveLength(1);
-      expect(cards[0]).toMatchObject({ id: issue.id, stages: ['pr-review'] });
+      expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['pr-review'] })]);
     });
 
-    it("moves issue 42's card back to Intake once the pull request a person picked closes unmerged", async () => {
+    it("keeps issue 42's card in PR review when the pull request a person picked closes on a board with no close route", async () => {
       const h = await harness('read');
+      await withoutCloseRoutes(h);
       const issue = await h.issueCard(42, 'pr-review');
       await h.ingest(openedPullRequest(17, 'Fixes #42'));
       const linked = (await h.cards())[0]!;
@@ -7821,7 +8253,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
       await h.ingest(openedPullRequest(17, 'Fixes #42', 'delivery-close-17', 'closed'));
 
-      expect((await h.cards())[0]).toMatchObject({ id: issue.id, stages: ['intake'] });
+      // No route takes the close, so nothing moves the card.
+      expect((await h.cards())[0]).toMatchObject({ id: issue.id, stages: ['pr-review'] });
     });
 
     const repositoryIsAcme: RuleGroup = {
@@ -7837,9 +8270,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       conditions: [{ field: 'pullRequest.trusted', operator: 'equals', value: true }],
     };
     // A card-move rule decides outsiders' pull requests itself: one meant only for maintainers says
-    // so with a `pullRequest.trusted` condition. Only a rule stored before rules decided
-    // (`outsider_pull_requests_gated` NULL) keeps the old gate: there an outsider's linked pull
-    // request moves the issue's card only by a rule that tests the pull request's trust.
+    // so with a `pullRequest.trusted` condition. A rule stored before rules decided
+    // (`outsider_pull_requests_gated` NULL) had a hidden gate; on the project's next read it is
+    // written into the rule's conditions, so an outsider's linked pull request still moves the
+    // issue's card only by a rule that tests the pull request's trust.
     it.each([
       ['an outsider', 'read', 'testing nothing', null, false, ['pr-review']],
       ['an outsider', 'read', 'testing the repository', repositoryIsAcme, false, ['pr-review']],
@@ -7848,7 +8282,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       ['a maintainer', 'write', 'testing the repository', repositoryIsAcme, false, ['pr-review']],
       ['an outsider', 'read', "testing for an outsider's pull request", outsidersOnly, false, ['pr-review']],
       ['an outsider', 'read', 'testing nothing, stored before rules decided', null, true, ['intake']],
-      ['an outsider', 'read', 'testing the repository, stored before rules decided', repositoryIsAcme, true, ['intake']],
+      [
+        'an outsider',
+        'read',
+        'testing the repository, stored before rules decided',
+        repositoryIsAcme,
+        true,
+        ['intake'],
+      ],
       ['a maintainer', 'write', 'testing nothing, stored before rules decided', null, true, ['pr-review']],
       [
         'an outsider',
@@ -7856,6 +8297,24 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         "testing for an outsider's pull request, stored before rules decided",
         outsidersOnly,
         true,
+        // Older rules on an opening now say whose opening moves a card: only someone with write access.
+        ['intake'],
+      ],
+      // One an admin had let outsiders match: no hidden gate, but runs still waited for a person.
+      [
+        'an outsider',
+        'read',
+        'testing nothing, stored before rules decided, let outsiders match',
+        null,
+        'ungated',
+        ['intake'],
+      ],
+      [
+        'a maintainer',
+        'write',
+        'testing nothing, stored before rules decided, let outsiders match',
+        null,
+        'ungated',
         ['pr-review'],
       ],
     ] as const)(
@@ -7873,8 +8332,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           'factory_intake_routes',
           { ...where, name: PULL_REQUEST_INTAKE_ROUTE.name },
           // NULL is what a rule stored before the column existed reads as: it was never backfilled.
-          { when_condition: when, ...(legacy ? { outsider_pull_requests_gated: null } : {}) },
+          {
+            when_condition: when,
+            ...(legacy ? { outsider_pull_requests_gated: legacy === 'ungated' ? false : null } : {}),
+          },
         );
+        // A project from before the gates became conditions: the next read writes them in.
+        if (legacy) await h.storage.ops.updateMany('factory_intake_route_locks', where, { route_migrations: null });
         const issue = await h.issueCard(42, 'intake');
 
         await h.ingest(openedPullRequest(17, 'Fixes #42'));
@@ -7883,20 +8347,24 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         expect(cards).toHaveLength(1);
         expect(cards[0]).toMatchObject({ id: issue.id, stages });
         expect(sourceTypes(cards[0]!)).toEqual(['issue', 'pull-request']);
-        // Factory leaves the stored rule as the project has it.
-        const stored = (await h.boards.listIntakeRoutes(scope)).find(route => route.name === PULL_REQUEST_INTAKE_ROUTE.name);
-        expect(stored?.when).toEqual(when);
-        expect(stored?.outsiderPullRequestsGated).toBe(legacy ? true : undefined);
+        // Factory leaves a rule stored since as the project has it; an older one shows its gate as a condition.
+        const stored = (await h.boards.listIntakeRoutes(scope)).find(
+          route => route.name === PULL_REQUEST_INTAKE_ROUTE.name,
+        );
+        if (!legacy) expect(stored?.when).toEqual(when);
+        else {
+          expect(testsField(stored!.when, 'pullRequest.trusted')).toBe(legacy !== 'ungated');
+          expect(testsField(stored!.when, 'actor.trusted')).toBe(true);
+        }
       },
     );
 
-    // Moving the card is the rule's call; running Factory on the pull request's code is a
-    // person's. The review that moving an outsider's linked pull request into the auto-starting
-    // phase queues parks as a proposal for approval; a maintainer's is released on its own — no
-    // session is bound here, so the released run shows as a start attempt retrying, where the
-    // parked one never attempts at all.
+    // The rule is the only gate: no hidden check holds the run back once a rule an admin wrote with
+    // no trust condition moves the card into the auto-starting phase, whoever's pull request it is.
+    // That is why the default rules and the migrated ones state their trust conditions. No session
+    // is bound here, so the released run shows as a start attempt retrying.
     it.each([
-      ['parks the review', 'an outsider', 'read', { status: 'proposed', attempts: 0, lastError: null }],
+      ['starts the review', 'an outsider', 'read', { status: 'retry', failureCode: 'session_unavailable' }],
       ['starts the review', 'a maintainer', 'write', { status: 'retry', failureCode: 'session_unavailable' }],
     ] as const)(
       "%s a stored Review rule testing nothing queues when %s's linked pull request moves issue 42's card into the auto-starting Review phase",
@@ -8012,27 +8480,47 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             payload: {
               ...base,
               action: 'submitted',
-              review: { id: 2, state: 'changes_requested', body: 'Not yet', html_url: `${pullRequest.html_url}#r2`, user: sender },
+              review: {
+                id: 2,
+                state: 'changes_requested',
+                body: 'Not yet',
+                html_url: `${pullRequest.html_url}#r2`,
+                user: sender,
+              },
               pull_request: pullRequest,
             },
           },
           {
             event: 'pull_request',
             deliveryId: 'push',
-            payload: { ...base, action: 'synchronize', pull_request: { ...pullRequest, head: { ref: 'feature-17', sha: 'b'.repeat(40) } } },
+            payload: {
+              ...base,
+              action: 'synchronize',
+              pull_request: { ...pullRequest, head: { ref: 'feature-17', sha: 'b'.repeat(40) } },
+            },
           },
           {
             event: 'pull_request',
             deliveryId: 'review-request',
-            payload: { ...base, action: 'review_requested', requested_reviewer: { login: 'factory-app[bot]' }, pull_request: pullRequest },
+            payload: {
+              ...base,
+              action: 'review_requested',
+              requested_reviewer: { login: 'factory-app[bot]' },
+              pull_request: pullRequest,
+            },
           },
         ]) {
           await h.service.ingest(delivery as never);
           await h.dispatch();
         }
 
-        const after = (await h.decisions()).slice(before);
-        expect(after.filter(entry => entry.workItemId === issue.id).map(entry => entry.decision.type)).toEqual([]);
+        // A push or review request reaches the card's routes as an event at most; the default routes
+        // don't move the card for an outsider's linked pull request nobody picked, so nothing runs.
+        const after = (await h.decisions()).slice(before).filter(entry => entry.workItemId === issue.id);
+        expect(after.filter(entry => entry.decision.type !== 'transition')).toEqual([]);
+        for (const entry of after) {
+          expect(entry.decision).toMatchObject({ event: { pullRequestTrusted: false, pullRequestWorking: false } });
+        }
         const [card] = await h.cards();
         expect(card).toMatchObject({ id: issue.id, stages: [stage] });
         expect(card!.metadata.pullRequestHeadSha).toBeUndefined();
@@ -8178,7 +8666,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       const card = (await h.cards()).find(entry => entry.id === issue.id)!;
       expect(card.stages).toEqual(['pr-review']);
       expect(card.metadata?.openPullRequestNumber).toBe(17);
-      expect(card.workItem.sources.find(source => source.sourceType === 'pull-request')).toMatchObject({ state: 'open' });
+      expect(card.workItem.sources.find(source => source.sourceType === 'pull-request')).toMatchObject({
+        state: 'open',
+      });
     });
 
     it('gives a pull request its own card when the issue it fixes is already Done', async () => {
@@ -8211,7 +8701,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     it("follows the project's card-move rule for linked pull requests: edited, it moves a planned issue; deleted, nothing moves", async () => {
       const h = await harness('write');
       const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
-      const route = (await h.boards.listIntakeRoutes(scope)).find(entry => entry.name === 'Trusted pull requests take a waiting issue to Review')!;
+      const route = (await h.boards.listIntakeRoutes(scope)).find(
+        entry => entry.name === 'Trusted pull requests take a waiting issue to Review',
+      )!;
       await h.boards.updateIntakeRoute(
         scope,
         route.id,
@@ -8270,7 +8762,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       const cards = await h.cards();
       expect(cards).toHaveLength(2);
       expect(sourceTypes(cards.find(card => card.id === first.id)!)).toEqual(['issue', 'pull-request']);
-      expect(cards.find(card => card.id === second.id)).toMatchObject({ stages: ['intake'], revision: second.revision });
+      expect(cards.find(card => card.id === second.id)).toMatchObject({
+        stages: ['intake'],
+        revision: second.revision,
+      });
     });
 
     it('keeps a pull request on its own card when an edit later adds "Fixes #42", and replays add nothing', async () => {
@@ -8397,9 +8892,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await pullRequestStates()).toEqual(['open', 'open']);
     });
 
-    const builderSession = { threadId: 'thread-work', sessionId: 'session-work', branch: 'factory/issue-42-build', startedBy: 'user-1' };
+    const builderSession = {
+      threadId: 'thread-work',
+      sessionId: 'session-work',
+      branch: 'factory/issue-42-build',
+      startedBy: 'user-1',
+    };
 
-    it("links someone else's \"Fixes #42\" pull request to the card once its builder has started, but never as the card's own", async () => {
+    it('links someone else\'s "Fixes #42" pull request to the card once its builder has started, but never as the card\'s own', async () => {
       const h = await harness('write');
       const issue = await h.issueCard(42, 'execute', { work: builderSession });
 
@@ -8461,7 +8961,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           stages: ['execute'],
           sessions: { work: builderSession } as never,
           // How linking records an outside author's pull request on the card.
-          metadata: { ...linked.metadata, [UNTRUSTED_PULL_REQUESTS_KEY]: ['github:pull-request:github:10:pull-request:17'] },
+          metadata: {
+            ...linked.metadata,
+            [UNTRUSTED_PULL_REQUESTS_KEY]: ['github:pull-request:github:10:pull-request:17'],
+          },
         },
       });
       await h.ingest(openedPullRequest(18, 'Implements #42.', undefined, 'opened', false, builderSession.branch));
@@ -8477,7 +8980,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 );
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
-  'a pull request opened from the head self-review approved, on %s',
+  'a pull request self-review opened, on %s',
   backend => {
     const APPROVED_HEAD = 'a'.repeat(40);
 
@@ -8569,18 +9072,266 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await h.stages()).toEqual(['pr-review']);
     });
 
-    it('leaves the card in self-review when the pull request opens from a head it never approved', async () => {
+    it('moves the card at whatever head Factory opened the pull request: self-review approves by opening it', async () => {
       const h = await harness({ permission: 'read', provenance: true });
       await h.openPullRequest('b'.repeat(40));
-      expect(await h.stages()).toEqual(['review']);
+      expect(await h.stages()).toEqual(['pr-review']);
     });
 
     it("leaves the card in self-review for an outsider's pull request on its branch, even at the approved head", async () => {
       const h = await harness({ permission: 'read', provenance: false });
       await h.openPullRequest(APPROVED_HEAD);
-      // The branch alone matches the card, so the rule itself must refuse to move it.
-      expect(await h.moves()).toEqual([]);
+      // The branch alone matches the card: the opening reaches the routes as an outsider's, and the
+      // default route only moves the card for someone with write access.
+      expect((await h.moves()).map(entry => entry.decision.event)).toEqual([
+        expect.objectContaining({ type: 'pull_request.opened', actorTrusted: false, pullRequestWorking: false }),
+      ]);
       expect(await h.stages()).toEqual(['review']);
+    });
+  },
+);
+
+describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
+  'a Factory pull request joins the card that wrote it, whatever the card was filed from, on %s',
+  backend => {
+    const APPROVED_HEAD = 'a'.repeat(40);
+    const FACTORY_LOGIN = 'factory-app[bot]';
+
+    /** A card nobody filed from an issue: created by hand or from a Slack thread. */
+    const sourceless = { title: 'Rate limit the API', sourceTypes: [] as string[] };
+    /** A card filed from a Dependabot alert, as the alert sync stamps it. */
+    const dependabotAlert = {
+      title: 'lodash: prototype pollution',
+      externalSource: {
+        integrationId: 'github',
+        type: 'dependabot-alert',
+        externalId: 'acme/repo#dependabot-5',
+        url: 'https://github.com/acme/repo/security/dependabot/5',
+      },
+      metadata: { identifier: 'acme/repo#dependabot-5', repository: 'acme/repo', number: 5, author: 'dependabot' },
+      sourceTypes: ['dependabot-alert'],
+    };
+
+    /** `permission` is what GitHub answers for the pull request's author. */
+    async function harness(permission: string) {
+      const seeded = await setup(
+        permission,
+        undefined,
+        backend === 'postgres'
+          ? await createIsolatedFactoryPostgresForTests(postgresUrl!)
+          : new LibSQLFactoryStorage({ id: 'github-authoring-card', url: ':memory:' }),
+      );
+      // Work as a project stored it with its self-review phase: execute -> review (self-review) -> pr-review.
+      const boards = autoStartingBoards(olderWork());
+      const configVersion = 'authoring-card';
+      const service = new GithubRules({
+        github: seeded.github,
+        sourceControl: seeded.sourceControl,
+        integrationStorage: seeded.integrationStorage,
+        projects: seeded.projects,
+        intake: seeded.intake,
+        storage: seeded.workItems,
+        boards,
+        configVersion,
+      });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: { getSession: vi.fn(async () => undefined) } as never,
+        transitionService: new FactoryTransitionService({ storage: seeded.workItems, configVersion, boards }),
+        storage: seeded.workItems,
+        boards,
+        intakeRoutes: seeded.boards,
+        ownerId: 'worker-1',
+      });
+      const card = async (
+        from: { title: string; externalSource?: Record<string, string>; metadata?: Record<string, unknown> },
+        stage: string,
+        metadata: Record<string, unknown> = {},
+      ) =>
+        (
+          await seeded.workItems.upsert({
+            orgId: 'org-1',
+            userId: 'user-1',
+            factoryProjectId: seeded.project.id,
+            input: {
+              board: 'work',
+              ...(from.externalSource ? { externalSource: from.externalSource as never } : {}),
+              title: from.title,
+              stages: [stage],
+              sessions: {},
+              metadata: { ...from.metadata, state: 'open', ...metadata },
+            },
+          })
+        ).item;
+      let tick = 0;
+      /** Factory recorded that a session of `workItemId` opened pull request #17. */
+      const provenance = (workItemId: string) =>
+        seeded.integrationStorage.subscriptions.create({
+          orgId: 'org-1',
+          targetKey: 'factory-pr-provenance:10:17',
+          threadId: 'thread-work',
+          status: 'active',
+          data: { kind: 'factory-pr-provenance', factoryProjectId: seeded.project.id, workItemId },
+        });
+      const deliver = async (
+        action: 'opened' | 'closed',
+        author: string,
+        headBranch: string,
+        headSha = 'b'.repeat(40),
+      ) => {
+        const delivery = pullRequest(action, `delivery-${action}`, action === 'closed');
+        delivery.payload.sender = { login: author, type: author.endsWith('[bot]') ? 'Bot' : 'User' } as never;
+        delivery.payload.pull_request.user = { login: author };
+        delivery.payload.pull_request.head = { ref: headBranch, sha: headSha } as never;
+        await service.ingest(delivery);
+        for (let pass = 0; pass < 3; pass++) {
+          await dispatcher.runOnce(new Date(Date.parse('2030-01-01T00:00:00Z') + 1000 * tick++));
+        }
+      };
+      const open = (author: string, headBranch: string, headSha?: string) =>
+        deliver('opened', author, headBranch, headSha);
+      const merge = (author: string, headBranch: string) => deliver('closed', author, headBranch);
+      const cards = () => seeded.workItems.list({ orgId: 'org-1', factoryProjectId: seeded.project.id });
+      return { card, provenance, open, merge, cards };
+    }
+
+    const sourceTypes = (card: { workItem: { sources: Array<{ sourceType: string }> } }) =>
+      card.workItem.sources.map(source => source.sourceType);
+    /** The branch a session on the card builds on. */
+    const branchOf = (card: Card) =>
+      workItemBranch({
+        id: card.id,
+        source: workItemBranchSource(card.externalSource),
+        metadata: card.workItem.metadata,
+      });
+
+    describe.each([
+      ['a card with no source', sourceless],
+      ['a card filed from a Dependabot alert', dependabotAlert],
+    ])('written from %s', (_name, from) => {
+      it('files the pull request Factory recorded opening on the card, which goes from build to PR review', async () => {
+        const h = await harness('read');
+        const work = await h.card(from, 'execute');
+        await h.provenance(work.id);
+
+        await h.open(FACTORY_LOGIN, branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ id: work.id, stages: ['pr-review'] });
+        expect(sourceTypes(cards[0]!)).toEqual([...from.sourceTypes, 'pull-request']);
+      });
+
+      it('leaves the card what it was filed as, and finishes it when the pull request merges', async () => {
+        const h = await harness('read');
+        const work = await h.card(from, 'execute');
+        await h.provenance(work.id);
+        await h.open(FACTORY_LOGIN, branchOf(work));
+
+        // The pull request is on the card without becoming what the card is: a card the pull
+        // request took over would read as an outsider's pull request and build on another branch.
+        const [joined] = await h.cards();
+        expect(joined!.externalSource?.type).toBe(from.externalSource?.type);
+        expect(joined!.title).toBe(from.title);
+        expect(branchOf(joined!)).toBe(branchOf(work));
+
+        await h.merge(FACTORY_LOGIN, branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ id: work.id, stages: ['done'] });
+      });
+
+      it('moves the card from self-review to PR review when the pull request opens at the head it approved', async () => {
+        const h = await harness('read');
+        const work = await h.card(from, 'review', {
+          selfReviewVerdict: 'approve',
+          selfReviewedHeadSha: APPROVED_HEAD,
+        });
+        await h.provenance(work.id);
+
+        await h.open(FACTORY_LOGIN, branchOf(work), APPROVED_HEAD);
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ id: work.id, stages: ['pr-review'] });
+        expect(sourceTypes(cards[0]!)).toEqual([...from.sourceTypes, 'pull-request']);
+      });
+
+      it("files Factory's pull request on the card by the card's own branch when no opening was recorded", async () => {
+        const h = await harness('read');
+        const work = await h.card(from, 'execute');
+
+        await h.open(FACTORY_LOGIN, branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ id: work.id, stages: ['pr-review'] });
+        expect(sourceTypes(cards[0]!)).toEqual([...from.sourceTypes, 'pull-request']);
+      });
+
+      it.each([
+        ['an outsider', 'read'],
+        ['a maintainer', 'write'],
+      ])("gives %s's pull request on the card's branch a card of its own", async (_who, permission) => {
+        const h = await harness(permission);
+        const work = await h.card(from, 'execute');
+
+        await h.open('contributor', branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(2);
+        const authoring = cards.find(card => card.id === work.id)!;
+        expect(sourceTypes(authoring)).toEqual(from.sourceTypes);
+        expect(cards.find(card => card.id !== work.id)!.workItem.sources[0]).toMatchObject({
+          sourceType: 'pull-request',
+        });
+      });
+    });
+
+    // The project links several repositories; the alert is another repository's (`acme/other`),
+    // and the pull request is `acme/repo`'s.
+    it.each([
+      ['Factory recorded opening it from the card', true],
+      ["it is on the card's own branch", false],
+    ])(
+      "keeps a pull request off another repository's Dependabot alert card, though %s",
+      async (_why, recorded) => {
+        const h = await harness('read');
+        const work = await h.card(
+          {
+            ...dependabotAlert,
+            externalSource: {
+              ...dependabotAlert.externalSource,
+              externalId: 'acme/other#dependabot-5',
+              url: 'https://github.com/acme/other/security/dependabot/5',
+            },
+            metadata: { ...dependabotAlert.metadata, identifier: 'acme/other#dependabot-5', repository: 'acme/other' },
+          },
+          'execute',
+        );
+        if (recorded) await h.provenance(work.id);
+
+        await h.open(FACTORY_LOGIN, branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(2);
+        const alert = cards.find(card => card.id === work.id)!;
+        expect(alert).toMatchObject({ stages: ['execute'] });
+        expect(sourceTypes(alert)).toEqual(['dependabot-alert']);
+      },
+    );
+
+    it("gives Factory's pull request a card of its own when the card that wrote it is already Done", async () => {
+      const h = await harness('read');
+      const work = await h.card(sourceless, 'done');
+      await h.provenance(work.id);
+
+      await h.open(FACTORY_LOGIN, branchOf(work));
+
+      const cards = await h.cards();
+      expect(cards).toHaveLength(2);
+      expect(cards.find(card => card.id === work.id)).toMatchObject({ stages: ['done'] });
+      expect(sourceTypes(cards.find(card => card.id === work.id)!)).toEqual([]);
     });
   },
 );

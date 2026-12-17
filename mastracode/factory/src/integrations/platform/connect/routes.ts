@@ -19,6 +19,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 
 import type { Context } from 'hono';
+import { z } from 'zod';
 import { loose } from '../../../routes/route.js';
 import type { RouteAuth } from '../../../routes/route.js';
 import type { PlatformConnectBinding } from '../foundation/connect-binding.js';
@@ -26,6 +27,13 @@ import { platformErrorMessage, platformErrorStatus } from '../platform-connect.j
 import { connectToolExclusion, offersSessionTools } from './session-tools.js';
 
 type RouteContext = Context;
+
+/**
+ * Optional connect-session body. `params` are connection settings the form
+ * collected, such as a self-hosted GitLab instance's `hostname`; the platform
+ * requires some of them before it mints the session.
+ */
+const connectSessionBodySchema = z.object({ params: z.record(z.string(), z.string()).optional() });
 
 /**
  * One provider the Factory SPA may connect through these routes. Platform
@@ -314,7 +322,12 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
               ...(connection.connectedAt ? { connectedAt: connection.connectedAt } : {}),
             }));
           const needsLinking = provider.binding.needsLinking;
-          return c.json({ connections, ...(needsLinking.length > 0 ? { needsLinking } : {}) });
+          const detached = provider.binding.detached;
+          return c.json({
+            connections,
+            ...(needsLinking.length > 0 ? { needsLinking } : {}),
+            ...(detached.length > 0 ? { detached } : {}),
+          });
         } catch (err) {
           return platformError(c, err);
         }
@@ -329,10 +342,27 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
         if (!provider) return c.json({ error: 'unknown_provider' }, 404);
         const resolved = await resolveOrgTenant(c, auth);
         if ('response' in resolved) return resolved.response;
+        // Clients that collect no settings send no body. Anything else must be valid JSON.
+        const raw = await c.req.text();
+        let input: unknown = {};
+        if (raw.trim()) {
+          try {
+            input = JSON.parse(raw);
+          } catch {
+            return c.json({ error: 'invalid_body', message: 'Body must be valid JSON.' }, 400);
+          }
+        }
+        const body = connectSessionBodySchema.safeParse(input);
+        if (!body.success) {
+          return c.json({ error: 'invalid_body', message: 'params must be an object of string values.' }, 400);
+        }
+        const params = body.data.params;
         try {
           // Through the project route, so the new connection is born linked
           // to the Factory project and its events are published to it.
-          const session = await provider.binding.connect.createConnectSession(provider.integrationId);
+          const session = await provider.binding.connect.createConnectSession(provider.integrationId, {
+            ...(params ? { connectionConfig: params } : {}),
+          });
           provider.binding.invalidateConnections();
           c.header('Cache-Control', 'no-store');
           return c.json(session, 201);
@@ -379,6 +409,8 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
         const c = loose(rawContext);
         const provider = providerFromParam(c, providers);
         if (!provider) return c.json({ error: 'unknown_provider' }, 404);
+        // Providers that link only through their own flow (Linear's migration) never link org connections.
+        if (!provider.binding.linkOrgConnectionsAtBoot) return c.json({ error: 'linking_not_supported' }, 404);
         const resolved = await resolveOrgTenant(c, auth);
         if ('response' in resolved) return resolved.response;
         if (!(await auth.isOrganizationAdmin(c, resolved.tenant.orgId))) {
@@ -391,8 +423,11 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
           );
         }
         try {
-          const result = await provider.binding.linkOrgConnections();
-          return c.json(result);
+          // An admin's explicit request also links connections someone detached.
+          const { linked, needsLinking, detached } = await provider.binding.linkOrgConnections({
+            relinkDetached: true,
+          });
+          return c.json({ linked, needsLinking, detached });
         } catch (err) {
           return platformError(c, err);
         }

@@ -274,8 +274,23 @@ export class MessageStateManager {
     state: ReturnType<typeof this.serializeSourceTracking>,
     messages: MastraDBMessage[],
   ): void {
-    const deserializeSet = (ids: string[]) =>
-      new Set(ids.map(id => messages.find(m => m.id === id)).filter(Boolean) as MastraDBMessage[]);
+    // Index once so restoring the eight source-id lists stays linear (#32481).
+    // First id wins, matching the previous find() lookup.
+    const messagesById = new Map<string, MastraDBMessage>();
+    for (const message of messages) {
+      if (!messagesById.has(message.id)) {
+        messagesById.set(message.id, message);
+      }
+    }
+
+    const deserializeSet = (ids: string[]) => {
+      const resolved: MastraDBMessage[] = [];
+      for (const id of ids) {
+        const message = messagesById.get(id);
+        if (message) resolved.push(message);
+      }
+      return new Set(resolved);
+    };
 
     this.memoryMessages = deserializeSet(state.memoryMessages);
     this.newUserMessages = deserializeSet(state.newUserMessages);
@@ -368,6 +383,11 @@ export interface SerializedMessageListState {
   prunedResponseMessageIds?: string[];
   /** Where the latest loop-iteration boundary sits, so a restored list scopes final-step text the same way. */
   lastStepBoundary?: { messageId: string; partIndex: number };
+  /**
+   * Live processor splits, as current message id -> earlier message id, so a list restored
+   * elsewhere (e.g. a remote memory processor) still coalesces them in cloneForPersistence.
+   */
+  responseMessageSplits?: Record<string, string>;
   /**
    * Messages this run already wrote to the semantic recall index, as message id -> hash of the
    * embedded text. Absent when nothing was embedded, and in snapshots written before it existed.

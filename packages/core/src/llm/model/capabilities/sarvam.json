@@ -1,15 +1,47 @@
 {
-  "attachment": ["deepseekv4.1-flash-1017", "deepseekv4.1-flash-1017-interactive", "gemma4", "glm5.3-flash"],
+  "attachment": [
+    "deepseekv4.1-flash-1017",
+    "deepseekv4.1-flash-1017-interactive",
+    "deepseekv4.1-flash-1214",
+    "gemma4",
+    "glm5.3-flash",
+    "qwen38-27b"
+  ],
   "temperature": [
     "deepseekv4.1-flash-1017",
     "deepseekv4.1-flash-1017-interactive",
+    "deepseekv4.1-flash-1214",
     "gemma4",
     "glm5.3",
     "glm5.3-flash",
+    "qwen38-27b",
+    "sarvam-105b",
+    "sarvam-105b-conversations"
+  ],
+  "structuredOutput": [
+    "deepseekv4.1-flash-1017",
+    "deepseekv4.1-flash-1017-interactive",
+    "deepseekv4.1-flash-1214",
+    "gemma4",
+    "glm5.3",
+    "glm5.3-flash",
+    "qwen38-27b",
     "sarvam-105b",
     "sarvam-105b-conversations"
   ],
   "reasoning": {
+    "deepseekv4.1-flash-1017-interactive": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseekv4.1-flash-1214": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "sarvam-105b": [
       {
         "type": "toggle"
@@ -19,10 +51,10 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "deepseekv4.1-flash-1017": [
+    "glm5.3": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
     "gemma4": [
@@ -31,19 +63,18 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseekv4.1-flash-1017-interactive": [
+    "qwen38-27b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "deepseekv4.1-flash-1017": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
       }
     ],
     "glm5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "glm5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

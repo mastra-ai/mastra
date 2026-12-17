@@ -8,15 +8,22 @@ import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import { queryKeys } from '../../../../../api/keys';
 import { createQueryClient } from '../../../../../query-client';
-import type { WorkspaceFileIndex, WorkspaceTreeEntry } from '../../../../../api/types';
-import type { TimelineEntry } from '../../../chat/services/transcript';
-import { useRefreshWorkspaceFilesOnToolCalls } from '../../useRefreshWorkspaceFilesOnToolCalls';
+import type { WorkspaceFileIndex, WorkspaceTreeEntry } from '@internal/factory-contract';
+import { useWorkspaceRefresh } from '@mastra/react/hooks/factory';
+import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { useOnWorkspaceFilesChanged } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/useOnWorkspaceFilesChanged';
 import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
 
 const TREE_URL = `${TEST_BASE_URL}/web/workspace/tree`;
 const FILE_URL = `${TEST_BASE_URL}/web/workspace/file`;
 const FILES_URL = `${TEST_BASE_URL}/web/workspace/files`;
 const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
+
+/** The session's file-change signal wired to the shared workspace refresh, as the host wires it. */
+function useRefreshFilesOnToolCalls(workspacePath: string, transcript: readonly TimelineEntry[]) {
+  useOnWorkspaceFilesChanged(workspacePath, transcript, useWorkspaceRefresh().onWorkspaceFilesChanged);
+}
+
 const WORKSPACE = 'session-1';
 
 const TREE: Record<string, WorkspaceTreeEntry[]> = {
@@ -129,7 +136,7 @@ const FINISHED_WRITE: TimelineEntry = {
 };
 
 function ViewerBesideTranscript({ transcript }: { transcript: readonly TimelineEntry[] }) {
-  useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, transcript);
+  useRefreshFilesOnToolCalls(WORKSPACE, transcript);
   return <WorkspaceViewerPanel workspacePath={WORKSPACE} />;
 }
 
@@ -216,14 +223,17 @@ describe('Go to file', () => {
     expect(screen.queryByText(/No files match/)).not.toBeInTheDocument();
   });
 
-  it('offers to wake the sandbox instead of saying nothing matches when the index could not be read', async () => {
-    installHandlers({ index: { workspacePath: WORKSPACE, available: false, paths: [], truncated: false } });
+  it('says the sandbox is unreachable instead of saying nothing matches when the index could not be read', async () => {
+    installHandlers({
+      index: { workspacePath: WORKSPACE, available: false, reason: 'attach-failed', paths: [], truncated: false },
+    });
     const user = userEvent.setup();
     renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'agent');
 
-    expect(await screen.findByRole('button', { name: 'Wake sandbox' })).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't reach the sandbox.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     expect(screen.queryByText(/No files match/)).not.toBeInTheDocument();
     expect(screen.queryByRole('option')).not.toBeInTheDocument();
   });

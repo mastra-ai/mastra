@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 import { ThreadStatePG } from './index';
 

@@ -7,7 +7,7 @@ description: "Browse Hostinger Router model IDs, capabilities, context windows, 
 
 # <img src="https://models.dev/logos/hostinger-router.svg" alt="Hostinger Router logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Hostinger Router
 
-Access 8 Hostinger Router models through Mastra's model router. Authentication is handled automatically using the `HOSTINGER_ROUTER_API_KEY` environment variable.
+Access 7 Hostinger Router models through Mastra's model router. Authentication is handled automatically using the `HOSTINGER_ROUTER_API_KEY` environment variable.
 
 Learn more in the [Hostinger Router documentation](https://www.hostinger.com/ai-router).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -54,8 +54,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 13.2,
-    "outputCost": 66
+    "inputCost": 12,
+    "outputCost": 60
   },
   {
     "model": "hostinger-router/claude-haiku-4.5",
@@ -66,8 +66,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 200000,
     "maxOutput": 64000,
-    "inputCost": 1.32,
-    "outputCost": 6.6
+    "inputCost": 1.2,
+    "outputCost": 6
   },
   {
     "model": "hostinger-router/claude-opus-5",
@@ -78,20 +78,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 6.6,
-    "outputCost": 33
-  },
-  {
-    "model": "hostinger-router/claude-sonnet-4.5",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 64000,
-    "inputCost": 3.96,
-    "outputCost": 19.8
+    "inputCost": 6,
+    "outputCost": 30
   },
   {
     "model": "hostinger-router/claude-sonnet-4.6",
@@ -101,7 +89,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 128000,
+    "maxOutput": 64000,
     "inputCost": 3.6,
     "outputCost": 18
   },
@@ -114,8 +102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 2.64,
-    "outputCost": 13.2
+    "inputCost": 2.4,
+    "outputCost": 12
   },
   {
     "model": "hostinger-router/deepseek-v4.1-flash",
@@ -124,7 +112,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1048576,
+    "contextWindow": 1000000,
     "maxOutput": 393216,
     "inputCost": 0.36,
     "outputCost": 1.44
@@ -137,9 +125,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 1048576,
-    "inputCost": 3.96,
-    "outputCost": 19.8
+    "maxOutput": 128000,
+    "inputCost": 3.6,
+    "outputCost": 18
   }
 ]}
 />
@@ -156,6 +144,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://router.hostinger.com/v1",
     id: "hostinger-router/claude-fable-5",
@@ -175,8 +164,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "hostinger-router/kimi-k3"
       : "hostinger-router/claude-fable-5";

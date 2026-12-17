@@ -4,7 +4,7 @@ export {
   type PlatformAccessToken,
   type PlatformClientOptions,
   type PlatformProxyError,
-  type SandboxProvider,
+  type PlatformRequestOptions,
 } from './client.js';
 export { PlatformFilesystem, type PlatformFilesystemOptions } from './filesystem.js';
 export {
@@ -16,6 +16,9 @@ export {
   type PipInstallOptions,
   type SandboxTemplateBuildOptions,
   type SandboxTemplateBuildResult,
+  type SandboxTemplateBuildStatus,
+  type SandboxTemplateBuildLogEntry,
+  type GetSandboxTemplateBuildStatusOptions,
   type SandboxTemplateBuilder,
   type SandboxTemplateMethod,
   type SetEnvsOptions,
@@ -29,7 +32,6 @@ export {
   type PlatformSandboxOptions,
   type PlatformSandboxNetworkIsolation,
   type PlatformSandboxTemplate,
-  type SandboxAddressRegistry,
   type SandboxPortAuthCookie,
   type SandboxTemplatePending,
 } from './sandbox.js';
@@ -46,11 +48,3 @@ export {
   type PlatformFactorySandboxOptions,
   type PlatformFactorySandboxSettings,
 } from './factory-sandbox.js';
-export {
-  execViaPrivateNetwork,
-  PrivateNetExecHttpError,
-  type PrivateNetExecOptions,
-  type PrivateNetExecResult,
-  type PrivateNetFetch,
-} from './private-net-exec.js';
-export { InProcessSandboxAddressRegistry } from './address-registry.js';

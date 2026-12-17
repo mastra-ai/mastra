@@ -31,7 +31,7 @@ overrides:
   better-auth: ^1.7.22
   '@better-auth/drizzle-adapter@<1.7.7': 1.7.22
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': 1.32.1
-  '@ai-sdk/provider-utils@>=3.0.0 <3.0.38': 3.0.46
+  '@ai-sdk/provider-utils@>=3.0.0 <3.0.38': 3.0.48
   es-toolkit@<1.52.0: 1.52.0
   fast-copy@<4.1.1: 4.1.1
   ioredis@>=5.0.0 <6.0.0: 6.0.0
@@ -43,6 +43,4 @@ overrides:
   # Vanta 2026-10-09: GHSA-8r5x-fm3f-whwj, GHSA-p8wg-vrv2-v86f (critical), GHSA-xw65-4hp5-5hc7 / AIKIDO-2026-258160, -970464, -869467; @verdaccio/hooks pins handlebars 4.7.9
   'handlebars@<4.7.10': 4.7.10
 patchedDependencies:
-  # minimatch 11 removed makeRe(); match package-access patterns with minimatch() instead
-  '@verdaccio/core@8.4.0': patches/@verdaccio__core@8.4.0.patch
   'body-parser@1.20.9': patches/body-parser@1.20.9.patch

@@ -70,7 +70,6 @@
  * outcome is still persisted. See `clientToolOutcomes` in
  * `packages/core/src/agent/message-list/message-list.ts`.
  */
-import type { Processor } from '..';
 import type { MastraDBMessage, MastraMessagePart, MessageList } from '../../agent';
 import type { MastraToolInvocationPart } from '../../agent/message-list';
 import { MessageMerger } from '../../agent/message-list/merge';
@@ -81,6 +80,7 @@ import {
 import { parseMemoryRequestContext } from '../../memory';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage } from '../../storage';
+import type { Processor } from '../index';
 
 /**
  * A client returning tool outcomes usually doesn't know the id of the stored message that holds

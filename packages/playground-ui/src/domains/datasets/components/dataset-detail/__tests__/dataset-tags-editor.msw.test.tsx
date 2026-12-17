@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import type { DatasetRecord, UpdateDatasetParams } from '@mastra/client-js';
+import { useDataset, useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { DatasetTagsEditor } from '../dataset-tags-editor';
+import { DatasetTagsEditorSkeleton } from '../dataset-tags-editor-skeleton';
 import { buildDataset, buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
+import { getAllDatasetTags } from '@/domains/datasets/components/datasets-list/helpers';
 import { expectComputedTag, expectInheritsTagForeground } from '@/test/computed-tag';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
 const DATASET_ID = 'ds-tags';
@@ -36,17 +40,38 @@ beforeEach(() => {
       ),
     ),
     http.get(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}`, () => HttpResponse.json(current)),
-    http.patch(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}`, async ({ request }) => {
-      const body = (await request.json()) as Omit<UpdateDatasetParams, 'datasetId'>;
-      patchBodies.push(body);
-      current = { ...current, ...body };
-      return HttpResponse.json(current);
-    }),
+    http.patch<never, Omit<UpdateDatasetParams, 'datasetId'>>(
+      `${TEST_BASE_URL}/api/datasets/${DATASET_ID}`,
+      async ({ request }) => {
+        const body = await request.json();
+        patchBodies.push(body);
+        current = { ...current, ...body };
+        return HttpResponse.json(current);
+      },
+    ),
   );
 });
 
+/** The editor as a host renders it: the host loads the dataset and every known tag, and saves the tags. */
+function StudioTagsEditor() {
+  const { data: dataset } = useDataset({ datasetId: DATASET_ID });
+  const datasets = useDatasets();
+  const { updateDataset } = useDatasetMutations();
+  if (!dataset) return null;
+  if (datasets.isLoading || !datasets.data) return <DatasetTagsEditorSkeleton tags={dataset.tags ?? []} />;
+  return (
+    <DatasetTagsEditor
+      tags={dataset.tags ?? []}
+      knownTags={getAllDatasetTags(datasets.data.datasets)}
+      onTagsChange={async tags => {
+        await updateDataset.mutateAsync({ datasetId: DATASET_ID, tags });
+      }}
+    />
+  );
+}
+
 function renderEditor() {
-  return renderWithProviders(<DatasetTagsEditor datasetId={DATASET_ID} />);
+  return renderWithProviders(<StudioTagsEditor />);
 }
 
 async function openCombobox() {
@@ -62,6 +87,31 @@ function selectOption(option: HTMLElement) {
 }
 
 describe('DatasetTagsEditor', () => {
+  describe('when the host hands it the tags', () => {
+    it('sends no request of its own', () => {
+      const requests = recordRequests();
+
+      renderWithProviders(
+        <DatasetTagsEditor tags={['alpha']} knownTags={['alpha', 'beta']} onTagsChange={async () => {}} />,
+      );
+
+      expect(screen.getByRole('button', { name: 'Remove tag alpha' })).toBeDefined();
+      expect(requests).toEqual([]);
+    });
+  });
+
+  describe('when the host is still loading the known tags', () => {
+    it('shows the current tags with a disabled picker', () => {
+      renderWithProviders(<DatasetTagsEditorSkeleton tags={['alpha']} />);
+
+      expect(screen.getByTestId('dataset-tags-editor').textContent).toContain('alpha');
+      expect(
+        screen.getByRole('combobox').hasAttribute('disabled') ||
+          screen.getByRole('combobox').getAttribute('aria-disabled') === 'true',
+      ).toBe(true);
+    });
+  });
+
   describe('given a dataset tagged "alpha" among datasets tagged "beta" and "gamma"', () => {
     it('renders the current tags as removable badges', async () => {
       renderEditor();

@@ -7,16 +7,31 @@
  */
 
 import { createHash } from 'node:crypto';
-import type { AnyExportedSpan, ModelGenerationAttributes, ScoreEvent, SpanErrorInfo } from '@mastra/core/observability';
-import { SpanType } from '@mastra/core/observability';
+import { isDeepStrictEqual } from 'node:util';
+import type {
+  AnyExportedSpan,
+  MappingAttributes,
+  ModelGenerationAttributes,
+  ModelInferenceAttributes,
+  ModelStepAttributes,
+  ModelStepResult,
+  ScoreEvent,
+  SpanErrorInfo,
+  ToolCallAttributes,
+  TracingEvent,
+} from '@mastra/core/observability';
+import { SpanType, TracingEventType } from '@mastra/core/observability';
 import { omitKeys } from '@mastra/core/utils';
 import { TrackingExporter } from '@mastra/observability';
 import type { TraceData, TrackingExporterConfig } from '@mastra/observability';
 import type { ClientConfig, RunTreeConfig } from 'langsmith';
-import { Client, RunTree } from 'langsmith';
+import { Client, LS_MESSAGE_VIEW_EXCLUDE, RunTree } from 'langsmith';
 import type { KVMap } from 'langsmith/schemas';
 import type { LangSmithMetadataInput } from './helpers';
-import { formatUsageMetrics } from './metrics';
+import { messageOfCall, messagesOfCall, toChatMessages, toResultText, toText, waitsForTools } from './messages';
+import type { Conversation } from './messages';
+import { addUsage, formatUsageMetrics, usageLeft } from './metrics';
+import type { LangSmithUsageMetrics } from './metrics';
 
 export interface LangSmithExporterConfig extends ClientConfig, TrackingExporterConfig {
   /** LangSmith client instance */
@@ -74,6 +89,26 @@ type LangSmithEvent = RunTree;
 type LangSmithMetadata = LangSmithMetadataInput;
 type LangSmithTraceData = TraceData<LangSmithRoot, LangSmithSpan, LangSmithEvent, LangSmithMetadata>;
 
+/** Key prefix for the per-trace `Conversation` of a MODEL_GENERATION. */
+const CONVERSATION = 'conversation:';
+/** Per-trace key of the spans the conversation is recorded from that started and have not been finished. */
+const OPEN_SPANS = 'openSpans';
+/** Per-trace key of the spans each model span waits for, by its span id. */
+const WAITS_FOR = 'waitsFor';
+/** Per-trace key of the parent and type of each span whose parent started here, by span id. */
+const SPAN_TREE = 'spanTree';
+/** Spans `recordConversation` reads. */
+const CONVERSATION_SPANS = new Set<SpanType>([
+  SpanType.MODEL_INFERENCE,
+  SpanType.MODEL_STEP,
+  SpanType.TOOL_CALL,
+  SpanType.MCP_TOOL_CALL,
+  SpanType.PROVIDER_TOOL_CALL,
+  SpanType.MAPPING,
+]);
+/** How long a model span's end waits for the ends of the spans its run is built from. */
+const SPAN_END_WAIT_MS = 30_000;
+
 // Default span type for all spans
 const DEFAULT_SPAN_TYPE = 'chain';
 
@@ -122,6 +157,15 @@ export class LangSmithExporter extends TrackingExporter<
   #defaultProjectName: string;
   /** LangSmith project (session) ids by name: `createFeedback` requires one and run queries are scoped to one. */
   #projectIdByName = new Map<string, Promise<string | undefined>>();
+  /** Ended model spans waiting for the spans their runs are built from, by span id. */
+  #waiting = new Map<
+    string,
+    { span: AnyExportedSpan; traceData: LangSmithTraceData; timer: ReturnType<typeof setTimeout> }
+  >();
+  /** Released model spans still being sent, which flush() and shutdown() wait for. */
+  #sending = new Set<Promise<void>>();
+  /** Set when shutdown() starts; later events are dropped, as the base exporter drops them. */
+  #isShutDown = false;
 
   constructor(config: LangSmithExporterConfig = {}) {
     // Resolve env vars BEFORE calling super (config is readonly in base class)
@@ -194,12 +238,19 @@ export class LangSmithExporter extends TrackingExporter<
    * caller continues.
    */
   protected override async _flush(): Promise<void> {
+    await this.#sendWaiting();
     await this.#flushClient();
+  }
+
+  override async shutdown(): Promise<void> {
+    this.#isShutDown = true;
+    await super.shutdown();
   }
 
   /** Spans aborted by shutdown() were only queued on the client; send them before releasing state. */
   protected override async _postShutdown(): Promise<void> {
     try {
+      await this.#sendWaiting();
       await this.#flushClient();
     } finally {
       this.#rootRunByTraceId.clear();
@@ -338,7 +389,6 @@ export class LangSmithExporter extends TrackingExporter<
     traceData: LangSmithTraceData;
   }): Promise<LangSmithSpan | undefined> {
     const { span, traceData } = args;
-
     const parent = span.isRootSpan ? undefined : traceData.getParent(args);
 
     if (!span.isRootSpan && !parent) {
@@ -374,7 +424,7 @@ export class LangSmithExporter extends TrackingExporter<
     }
 
     // use start-time as end-time to make an event span.
-    await langSmithSpan.end({ endTime: args.span.startTime.getTime() });
+    await langSmithSpan.end(undefined, undefined, args.span.startTime.getTime());
     await langSmithSpan.patchRun();
     return langSmithSpan;
   }
@@ -383,8 +433,135 @@ export class LangSmithExporter extends TrackingExporter<
     await this.handleSpanUpdateOrEnd({ ...args, isEnd: false });
   }
 
+  /**
+   * Notes which spans of its generation had ended when a model call started, or when the
+   * generation ended: its run is built from them. Events arrive here in the order they happen,
+   * before an async customSpanFormatter or a slow parent build can reorder them.
+   */
+  override async exportTracingEvent(event: TracingEvent): Promise<void> {
+    const span = event.exportedSpan;
+    const isStart = event.type === TracingEventType.SPAN_STARTED;
+    const isEnd = event.type === TracingEventType.SPAN_ENDED;
+    if ((isStart || isEnd) && !span.isEvent && !this.isDisabled && !this.#isShutDown) {
+      const traceData = this.getTraceData({ traceId: span.traceId, method: 'exportTracingEvent' });
+      const tree = this.#spanTree(traceData);
+      // A span whose parent a spanFilter dropped is never built here, so nothing waits for it.
+      if (isStart && (span.isRootSpan || !span.parentSpanId || tree.has(span.parentSpanId))) {
+        tree.set(span.id, { parentSpanId: span.parentSpanId, type: span.type });
+      }
+      const open = this.#openSpans(traceData);
+      const generationId =
+        isEnd && span.type === SpanType.MODEL_GENERATION
+          ? span.id
+          : isStart && span.type === SpanType.MODEL_INFERENCE
+            ? this.#generationOf(span.id, tree)
+            : undefined;
+      if (generationId) {
+        // Not the spans of a sub-agent's generation: they belong to another conversation.
+        const ended = [...open].filter(([id, hasEnded]) => hasEnded && this.#generationOf(id, tree) === generationId);
+        if (ended.length > 0)
+          this.#waitsFor(traceData).set(
+            span.id,
+            ended.map(([id]) => id),
+          );
+      }
+      if (CONVERSATION_SPANS.has(span.type) && (isStart ? tree.has(span.id) : open.has(span.id))) {
+        open.set(span.id, isEnd);
+      }
+    }
+    await super.exportTracingEvent(event);
+  }
+
+  #spanTree(traceData: LangSmithTraceData): Map<string, { parentSpanId?: string; type: SpanType }> {
+    let tree = traceData.getExtraValue(SPAN_TREE) as Map<string, { parentSpanId?: string; type: SpanType }> | undefined;
+    if (!tree) traceData.setExtraValue(SPAN_TREE, (tree = new Map()));
+    return tree;
+  }
+
+  #generationOf(spanId: string, tree: Map<string, { parentSpanId?: string; type: SpanType }>): string | undefined {
+    for (let id = tree.get(spanId)?.parentSpanId; id; id = tree.get(id)?.parentSpanId) {
+      if (tree.get(id)?.type === SpanType.MODEL_GENERATION) return id;
+    }
+    return undefined;
+  }
+
   protected override async _finishSpan(args: { span: AnyExportedSpan; traceData: LangSmithTraceData }): Promise<void> {
-    await this.handleSpanUpdateOrEnd({ ...args, isEnd: true });
+    const { span, traceData } = args;
+    // LangSmith takes one update per run, and the ends of the spans a model run is built from can
+    // reach the exporter after its own (an async customSpanFormatter, runs sent one by one).
+    if (this.#isWaiting(span.id, traceData)) {
+      const timer = setTimeout(() => this.#release(span.id), SPAN_END_WAIT_MS);
+      timer.unref?.();
+      this.#waiting.set(span.id, { span, traceData, timer });
+      return;
+    }
+    await this.#finish(span, traceData);
+  }
+
+  async #finish(span: AnyExportedSpan, traceData: LangSmithTraceData): Promise<void> {
+    const sent = this.handleSpanUpdateOrEnd({ span, traceData, isEnd: true });
+    // Not after `sent` settles: the next model call may start meanwhile.
+    this.recordConversation(span, traceData);
+    this.#waitsFor(traceData).delete(span.id);
+    if (this.#openSpans(traceData).delete(span.id)) {
+      for (const waiting of this.#waiting.values()) {
+        if (waiting.traceData === traceData && !this.#isWaiting(waiting.span.id, traceData)) {
+          this.#release(waiting.span.id);
+        }
+      }
+    }
+    await sent;
+  }
+
+  /** Spans the conversation is recorded from that have started and not been finished, and whether they ended. */
+  #openSpans(traceData: LangSmithTraceData): Map<string, boolean> {
+    let spans = traceData.getExtraValue(OPEN_SPANS) as Map<string, boolean> | undefined;
+    if (!spans) traceData.setExtraValue(OPEN_SPANS, (spans = new Map()));
+    return spans;
+  }
+
+  #waitsFor(traceData: LangSmithTraceData): Map<string, string[]> {
+    let waitsFor = traceData.getExtraValue(WAITS_FOR) as Map<string, string[]> | undefined;
+    if (!waitsFor) traceData.setExtraValue(WAITS_FOR, (waitsFor = new Map()));
+    return waitsFor;
+  }
+
+  /** Whether a span its run is built from has ended and not been finished here yet. */
+  #isWaiting(spanId: string, traceData: LangSmithTraceData): boolean {
+    const open = this.#openSpans(traceData);
+    const spanIds = this.#waitsFor(traceData).get(spanId) ?? [];
+    return spanIds.some(id => open.has(id));
+  }
+
+  /** Sends a waiting span with what has been recorded so far; flush() and shutdown() wait for it. */
+  #release(spanId: string): void {
+    const waiting = this.#waiting.get(spanId);
+    if (!waiting) return;
+    this.#waiting.delete(spanId);
+    clearTimeout(waiting.timer);
+    const sent = this.#finish(waiting.span, waiting.traceData).catch(error => {
+      this.logger.error('LangSmith exporter: failed to finish a model span', { error, spanId });
+    });
+    this.#sending.add(sent);
+    void sent.finally(() => this.#sending.delete(sent));
+  }
+
+  /** Calls before generations and in the order they started, so each token is still counted once. */
+  #releaseAll(traceData?: LangSmithTraceData): void {
+    const spans = [...this.#waiting.values()]
+      .filter(waiting => !traceData || waiting.traceData === traceData)
+      .map(({ span }) => span);
+    spans.sort(
+      (a, b) =>
+        Number(a.type === SpanType.MODEL_GENERATION) - Number(b.type === SpanType.MODEL_GENERATION) ||
+        a.startTime.getTime() - b.startTime.getTime(),
+    );
+    for (const span of spans) this.#release(span.id);
+  }
+
+  async #sendWaiting(): Promise<void> {
+    this.#releaseAll();
+    while (this.#sending.size > 0) await Promise.all(this.#sending);
   }
 
   protected override async _abortSpan(args: {
@@ -392,7 +569,10 @@ export class LangSmithExporter extends TrackingExporter<
     traceData: LangSmithTraceData;
     reason: SpanErrorInfo;
   }): Promise<void> {
-    const { span, reason } = args;
+    const { span, traceData, reason } = args;
+    // Its trace is dropped (shutdown, too many traces), so nothing it waits for will end.
+    this.#openSpans(traceData).clear();
+    this.#releaseAll(traceData);
     span.error = reason.message;
     span.metadata = {
       ...span.metadata,
@@ -417,10 +597,20 @@ export class LangSmithExporter extends TrackingExporter<
 
     const updatePayload = this.buildRunTreePayload(span, traceData);
 
+    // LangSmith gets the inputs when a run starts. A tool result or a replayed call can arrive
+    // just after the next model call has started, so send its inputs again if they changed.
+    const resendInputs =
+      span.type === SpanType.MODEL_INFERENCE &&
+      updatePayload.inputs != null &&
+      !isDeepStrictEqual(updatePayload.inputs, langSmithSpan.inputs);
+
     langSmithSpan.metadata = {
       ...langSmithSpan.metadata,
       ...updatePayload.metadata,
     };
+    if (updatePayload.run_type != null) {
+      langSmithSpan.run_type = updatePayload.run_type;
+    }
     if (updatePayload.inputs != null) {
       langSmithSpan.inputs = updatePayload.inputs;
     }
@@ -431,9 +621,9 @@ export class LangSmithExporter extends TrackingExporter<
       langSmithSpan.error = updatePayload.error;
     }
 
-    // Add new_token event for TTFT tracking on MODEL_GENERATION spans
-    if (span.type === SpanType.MODEL_GENERATION) {
-      const modelAttr = (span.attributes ?? {}) as ModelGenerationAttributes;
+    // Add new_token event for TTFT tracking on model spans
+    if (span.type === SpanType.MODEL_GENERATION || span.type === SpanType.MODEL_INFERENCE) {
+      const modelAttr = (span.attributes ?? {}) as ModelGenerationAttributes | ModelInferenceAttributes;
       if (modelAttr.completionStartTime !== undefined) {
         langSmithSpan.addEvent({
           name: 'new_token',
@@ -445,13 +635,8 @@ export class LangSmithExporter extends TrackingExporter<
     // LangSmith accepts one update per run, so updates only mutate the local
     // RunTree and the single patch is sent on end with the final state.
     if (isEnd) {
-      // End the span with the correct endTime
-      if (span.endTime) {
-        await langSmithSpan.end({ endTime: span.endTime.getTime() });
-      } else {
-        await langSmithSpan.end();
-      }
-      await langSmithSpan.patchRun();
+      await langSmithSpan.end(undefined, undefined, span.endTime?.getTime());
+      await langSmithSpan.patchRun(resendInputs ? { excludeInputs: false } : undefined);
     }
   }
 
@@ -515,6 +700,88 @@ export class LangSmithExporter extends TrackingExporter<
     return typeof own === 'string' && own ? own : undefined;
   }
 
+  /** The conversation of the MODEL_GENERATION that `span` is or belongs to, when this process exported it. */
+  private findConversation(span: AnyExportedSpan, traceData: LangSmithTraceData): Conversation | undefined {
+    let id = span.type === SpanType.MODEL_GENERATION ? span.id : span.parentSpanId;
+    while (id) {
+      const conversation = traceData.getExtraValue(CONVERSATION + id) as Conversation | undefined;
+      if (conversation) return conversation;
+      id = traceData.getParentId({ spanId: id });
+    }
+    return undefined;
+  }
+
+  /** Keep an ended model call or tool result, so the next call of the generation can be sent with it. */
+  private recordConversation(span: AnyExportedSpan, traceData: LangSmithTraceData): void {
+    const conversation = this.findConversation(span, traceData);
+    if (!conversation) return;
+
+    switch (span.type) {
+      case SpanType.MODEL_INFERENCE: {
+        // Its step may already have been rejected while it waited for earlier spans.
+        if (conversation.rejectedSteps.has(span.parentSpanId)) break;
+        const message = !span.errorInfo && span.output ? messageOfCall(span.output as ModelStepResult) : undefined;
+        if (message) conversation.calls.push({ stepId: span.parentSpanId, message });
+        break;
+      }
+      case SpanType.MODEL_STEP:
+        // A processor rejected this step's answer, so the next call is sent without it.
+        if ((span.attributes as ModelStepAttributes | undefined)?.finishReason === 'retry') {
+          conversation.rejectedSteps.add(span.id);
+          conversation.calls = conversation.calls.filter(call => call.stepId !== span.id);
+        } else if (!span.errorInfo && span.output && span.endTime) {
+          const message = messageOfCall(span.output as ModelStepResult);
+          if (message) conversation.steps.push({ id: span.id, endTime: span.endTime, message });
+        }
+        break;
+      case SpanType.TOOL_CALL:
+      case SpanType.MCP_TOOL_CALL:
+      case SpanType.PROVIDER_TOOL_CALL: {
+        const toolCallId = (span.attributes as ToolCallAttributes | undefined)?.toolCallId;
+        const result = span.errorInfo ? span.errorInfo.message : span.output;
+        // What `toModelOutput` made of the result is what the model got, also when this end comes later.
+        if (toolCallId && result !== undefined && !conversation.mappedToolCalls.has(toolCallId)) {
+          conversation.toolResults.set(toolCallId, toText(result));
+        }
+        break;
+      }
+      case SpanType.MAPPING: {
+        // Ends after the tool call, with what `toModelOutput` made of its result.
+        const { mappingType, toolCallId } = (span.attributes ?? {}) as MappingAttributes;
+        if (mappingType === 'toModelOutput' && toolCallId && span.output != null) {
+          conversation.toolResults.set(toolCallId, toResultText(span.output));
+          conversation.mappedToolCalls.add(toolCallId);
+        }
+      }
+    }
+  }
+
+  /**
+   * The usage a model span's run is counted with, or undefined when the run does not stand for a
+   * model call. LangSmith sums usage over nested `llm` runs, so each token belongs to one of them:
+   * to its MODEL_INFERENCE, or to the MODEL_GENERATION around it when that call was not exported
+   * (generateLegacy, SDK agents, filtered spans, another process).
+   */
+  private countedUsage(
+    span: AnyExportedSpan,
+    conversation: Conversation | undefined,
+  ): LangSmithUsageMetrics | undefined {
+    const attributes = span.attributes as ModelGenerationAttributes | ModelInferenceAttributes | undefined;
+    const usage = formatUsageMetrics(attributes?.usage);
+
+    if (span.type === SpanType.MODEL_INFERENCE) {
+      // A resumed run replays the call it was suspended on, with the usage it had and no response.
+      if (span.endTime && span.metadata?.resumed && !attributes?.completionStartTime) return undefined;
+      if (conversation?.ended) return undefined;
+      if (conversation && span.endTime) conversation.counted = addUsage(conversation.counted ?? {}, usage);
+      return usage;
+    }
+
+    if (!conversation || !span.endTime) return usage;
+    conversation.ended = true;
+    return conversation.counted ? usageLeft(usage, conversation.counted) : usage;
+  }
+
   private buildRunTreePayload(
     span: AnyExportedSpan,
     traceData: LangSmithTraceData,
@@ -573,8 +840,56 @@ export class LangSmithExporter extends TrackingExporter<
 
     const attributes = (span.attributes ?? {}) as Record<string, any>;
 
-    if (span.type === SpanType.MODEL_GENERATION) {
-      const modelAttr = attributes as ModelGenerationAttributes;
+    if (span.type === SpanType.MODEL_GENERATION || span.type === SpanType.MODEL_INFERENCE) {
+      const modelAttr = attributes as ModelGenerationAttributes | ModelInferenceAttributes;
+      const isInference = span.type === SpanType.MODEL_INFERENCE;
+      if (isNew && !isInference) {
+        const conversation: Conversation = {
+          input: toChatMessages(span.input?.messages),
+          calls: [],
+          steps: [],
+          toolResults: new Map(),
+          mappedToolCalls: new Set(),
+          rejectedSteps: new Set(),
+        };
+        traceData.setExtraValue(CONVERSATION + span.id, conversation);
+      }
+      const conversation = this.findConversation(span, traceData);
+      const usage = this.countedUsage(span, conversation);
+      payload.run_type = usage ? 'llm' : DEFAULT_SPAN_TYPE;
+      payload.metadata.usage_metadata = usage;
+
+      // Otherwise LangSmith guesses the format from the provider, whatever the messages look like.
+      payload.metadata.ls_message_format = 'completions';
+
+      if (isInference && conversation) {
+        // The span's own input is a preview that only names tool calls and results.
+        const messages = messagesOfCall(conversation, span);
+        if (messages) payload.inputs = { ...payload.inputs, messages };
+      }
+
+      // The answer as a message, which is how LangSmith recognizes it. A call that waits for tools
+      // and wrote nothing is left as it is: LangSmith pairs it with their results from the next
+      // call's input.
+      const text: unknown = payload.outputs?.text;
+      if (usage && text && !(isInference && waitsForTools(payload.outputs!))) {
+        payload.outputs = { ...payload.outputs, role: 'assistant', content: text };
+      } else if (usage && text && isInference) {
+        // Text before tool calls: one message with them, as the next call replays it.
+        payload.outputs = { ...payload.outputs, ...messageOfCall(payload.outputs as ModelStepResult) };
+      }
+
+      // Not part of the conversation: a generation whose calls already show it, and the call
+      // that names the thread, whose input is a transcript. When a filter dropped the call that
+      // gave the answer, only the generation holds it: its text, which ends with the answer, then
+      // does not end with the last exported call's.
+      const lastText = conversation?.calls.at(-1)?.message.content;
+      const isAnswerShown =
+        typeof text === 'string' && typeof lastText === 'string' && !!lastText && text.endsWith(lastText);
+      const holdsAnswer = usage && text && !isAnswerShown;
+      const isShownByCalls = !isInference && conversation?.counted && !holdsAnswer;
+      const isTitle = 'resultType' in modelAttr && modelAttr.resultType === 'title_generation';
+      if (isShownByCalls || isTitle) payload.metadata[LS_MESSAGE_VIEW_EXCLUDE] = true;
 
       // See: https://docs.langchain.com/langsmith/log-llm-trace
       if (modelAttr.model !== undefined) {
@@ -589,9 +904,6 @@ export class LangSmithExporter extends TrackingExporter<
         // LangSmith eg “openai”, “anthropic”, etc.
         payload.metadata.ls_provider = modelAttr.provider;
       }
-
-      // Usage/token info goes to metrics
-      payload.metadata.usage_metadata = formatUsageMetrics(modelAttr.usage);
 
       // Model parameters go to metadata
       if (modelAttr.parameters !== undefined) {

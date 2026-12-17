@@ -37,6 +37,10 @@ import type {
   QueueAgentSignalParams,
   SubscribeAgentThreadParams,
   AbortAgentThreadParams,
+  AgentThreadObjectiveParams,
+  AgentThreadObjectiveResponse,
+  SetAgentThreadObjectiveParams,
+  UpdateAgentThreadObjectiveParams,
   CancelQueuedAgentMessagesParams,
   CancelQueuedAgentMessagesResponse,
   ListAgentSuspendedRunsParams,
@@ -413,9 +417,14 @@ export class AgentVoice extends BaseResource {
    * Convert speech to text using the agent's voice provider
    * @param audio - Audio data to transcribe
    * @param options - Optional provider-specific options
+   * @param requestContext - Optional request context to pass as query parameter
    * @returns Promise containing the transcribed text
    */
-  listen(audio: Blob, options?: Record<string, any>): Promise<RouteResponse<'POST /agents/:agentId/voice/listen'>> {
+  listen(
+    audio: Blob,
+    options?: Record<string, any>,
+    requestContext?: RequestContext | Record<string, any>,
+  ): Promise<RouteResponse<'POST /agents/:agentId/voice/listen'>> {
     const formData = new FormData();
     formData.append('audio', audio);
 
@@ -423,7 +432,7 @@ export class AgentVoice extends BaseResource {
       formData.append('options', JSON.stringify(options));
     }
 
-    return this.request(`/agents/${this.agentId}/voice/listen`, {
+    return this.request(`/agents/${this.agentId}/voice/listen${requestContextQueryString(requestContext)}`, {
       method: 'POST',
       body: formData,
     });
@@ -796,6 +805,7 @@ export class Agent extends BaseResource {
     streamResponse.processDataStream = async ({
       onChunk,
       reconnect,
+      idleTimeoutMs,
     }: ProcessAgentThreadStreamOptions<WITH_RUN_STATUS>) => {
       if (unsubscribed) return;
       processStarted = true;
@@ -1001,6 +1011,10 @@ export class Agent extends BaseResource {
           } catch (error) {
             agent.deleteLatestSignalRuntimeOptions({ resourceId, threadId });
             console.error('Error running client-tool continuation:', error);
+            // Surface the failure to the caller instead of swallowing it, so a
+            // rejected continuation rejects processDataStream with the original
+            // error rather than reconnecting or resolving as if it succeeded.
+            throw error;
           } finally {
             agent.deleteSignalRuntimeOptions(runId);
           }
@@ -1040,6 +1054,7 @@ export class Agent extends BaseResource {
               stream: response.body as ReadableStream<Uint8Array>,
               onChunk: guardedOnChunk,
               signal: processAbortController.signal,
+              idleTimeoutMs,
             });
           } catch (error) {
             if (typeof error === 'object' && error !== null && (error as any)[onChunkErrorSentinel]) {
@@ -1119,6 +1134,39 @@ export class Agent extends BaseResource {
         ...(expectedRunId === undefined ? {} : { expectedRunId }),
       },
     });
+  }
+
+  private objectivePath({ threadId, resourceId }: AgentThreadObjectiveParams): string {
+    const query = resourceId ? `?${new URLSearchParams({ resourceId })}` : '';
+    return `/agents/${this.agentId}/threads/${encodeURIComponent(threadId)}/objective${query}`;
+  }
+
+  /** Reads the goal objective of a memory thread. */
+  getObjective(params: AgentThreadObjectiveParams): Promise<AgentThreadObjectiveResponse> {
+    return this.request<AgentThreadObjectiveResponse>(this.objectivePath(params));
+  }
+
+  /** Sets a new goal objective on a memory thread; the agent's goal judge evaluates it after each turn. */
+  setObjective(params: SetAgentThreadObjectiveParams): Promise<AgentThreadObjectiveResponse> {
+    const { threadId, resourceId, ...body } = params;
+    return this.request<AgentThreadObjectiveResponse>(this.objectivePath({ threadId, resourceId }), {
+      method: 'PUT',
+      body,
+    });
+  }
+
+  /** Updates the judge model, run budget or status of a thread's goal. */
+  updateObjective(params: UpdateAgentThreadObjectiveParams): Promise<AgentThreadObjectiveResponse> {
+    const { threadId, resourceId, ...body } = params;
+    return this.request<AgentThreadObjectiveResponse>(this.objectivePath({ threadId, resourceId }), {
+      method: 'PATCH',
+      body,
+    });
+  }
+
+  /** Removes the goal from a memory thread. */
+  clearObjective(params: AgentThreadObjectiveParams): Promise<AgentThreadObjectiveResponse> {
+    return this.request<AgentThreadObjectiveResponse>(this.objectivePath(params), { method: 'DELETE' });
   }
 
   /** Cancels pending thread signals and propagates requested IDs through shared PubSub. */
@@ -2395,7 +2443,9 @@ export class Agent extends BaseResource {
           while (true) {
             cancellationAbort.signal.throwIfAborted();
             const result = await this.abortRun(processedParams.runId, { signal: cancellationAbort.signal });
-            if (result.aborted) return;
+            // A finished run cannot be stopped and the server marks it terminal; retrying would never
+            // change the answer, so stop the loop the same way an acknowledged abort does.
+            if (result.aborted || result.reason === 'finished') return;
             await new Promise<void>((resolve, reject) => {
               const onAbort = () => {
                 clearTimeout(timer);

@@ -1553,6 +1553,38 @@ describe('Scorer Utils', () => {
         expect(result.matchedSteps).toBe(1);
       });
 
+      it('should match toolArgs whose keys are in a different order, at any depth', () => {
+        const a = {
+          steps: [
+            { stepType: 'tool_call' as const, name: 'search', toolArgs: { q: 'hi', filter: { lang: 'en', year: 1 } } },
+          ],
+        };
+        const b = {
+          steps: [
+            { stepType: 'tool_call' as const, name: 'search', toolArgs: { filter: { year: 1, lang: 'en' }, q: 'hi' } },
+          ],
+        };
+
+        expect(compareTrajectories(a, b).score).toBe(1);
+      });
+
+      it('should match an Error in toolResult whose props are in a different order, and keep boxed numbers apart', () => {
+        const step = (toolResult: Record<string, unknown>) => ({
+          stepType: 'tool_call' as const,
+          name: 'fetch',
+          toolResult,
+        });
+        const error = Object.assign(new Error('boom'), { status: 500, code: 'E1' });
+
+        expect(
+          compareTrajectories({ steps: [step({ error })] }, { steps: [step({ error: { code: 'E1', status: 500 } })] })
+            .score,
+        ).toBe(1);
+        expect(
+          compareTrajectories({ steps: [step({ n: new Number(1) })] }, { steps: [step({ n: new Number(2) })] }).score,
+        ).toBe(0);
+      });
+
       it('should not match steps with different toolArgs', () => {
         const a = { steps: [{ stepType: 'tool_call' as const, name: 'search', toolArgs: { q: 'hello' } }] };
         const b = { steps: [{ stepType: 'tool_call' as const, name: 'search', toolArgs: { q: 'world' } }] };
@@ -1666,6 +1698,49 @@ describe('Scorer Utils', () => {
         const result = compareTrajectories(a, b, { ordering: 'unordered' });
         expect(result.score).toBe(1);
         expect(result.extraSteps).toEqual(['extra']);
+      });
+
+      it('should give the same score in any order of loose and specific expected steps', () => {
+        const actual: Trajectory = {
+          steps: [
+            { stepType: 'tool_call', name: 'search', toolArgs: { q: 'dogs' } },
+            { stepType: 'tool_call', name: 'search', toolArgs: { q: 'cats' } },
+          ],
+        };
+        const anySearch: ExpectedStep = { name: 'search' };
+        const dogSearch: ExpectedStep = { stepType: 'tool_call', name: 'search', toolArgs: { q: 'dogs' } };
+
+        for (const steps of [
+          [anySearch, dogSearch],
+          [dogSearch, anySearch],
+        ]) {
+          const result = compareTrajectories(actual, { steps }, { ordering: 'unordered' });
+          expect(result.score).toBe(1);
+          expect(result.missingSteps).toEqual([]);
+        }
+      });
+
+      it('should compare tool results field by field when their toJSON depends on the key', () => {
+        // toJSON gets '' for a field value and the field name when the whole step is serialized
+        const result = (value: string) => ({ toJSON: (key: string) => (key === '' ? value : 'same') });
+        const call = (q: number, toolResult: Record<string, unknown>): ToolCallStep => ({
+          stepType: 'tool_call',
+          name: 'fetch',
+          toolArgs: { q },
+          toolResult,
+        });
+        const actual: Trajectory = { steps: [call(1, result('A')), call(1, result('B')), call(2, result('B'))] };
+        const anyQ1: ExpectedStep = { stepType: 'tool_call', name: 'fetch', toolArgs: { q: 1 } };
+        const resultA: ExpectedStep = { stepType: 'tool_call', name: 'fetch', toolResult: result('A') };
+        const resultB: ExpectedStep = { stepType: 'tool_call', name: 'fetch', toolResult: result('B') };
+
+        for (const steps of [
+          [anyQ1, resultA, resultB],
+          [anyQ1, resultB, resultA],
+          [resultB, anyQ1, resultA],
+        ]) {
+          expect(compareTrajectories(actual, { steps }, { ordering: 'unordered' }).score).toBe(1);
+        }
       });
     });
 
@@ -2060,6 +2135,17 @@ describe('Scorer Utils', () => {
       expect(result.redundantCalls).toHaveLength(1);
       expect(result.redundantCalls[0]!.name).toBe('search');
       expect(result.score).toBeLessThan(1);
+    });
+
+    it('should flag a repeated tool call whose args keys are in a different order', () => {
+      const trajectory: Trajectory = {
+        steps: [
+          { stepType: 'tool_call' as const, name: 'weather', toolArgs: { city: 'NYC', unit: 'C' } },
+          { stepType: 'tool_call' as const, name: 'weather', toolArgs: { unit: 'C', city: 'NYC' } },
+        ],
+      };
+      const result = checkTrajectoryEfficiency(trajectory, { noRedundantCalls: true });
+      expect(result.redundantCalls).toEqual([{ name: 'weather', index: 1 }]);
     });
 
     it('should not flag different consecutive tool calls as redundant', () => {

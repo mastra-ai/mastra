@@ -6,7 +6,7 @@ import { focusRingOffset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Avatar> = {
-  title: 'Elements/Avatar',
+  title: 'Design System/Elements/Avatar',
   component: Avatar,
   parameters: {
     layout: 'centered',
@@ -54,7 +54,7 @@ export const Basic: Story = {
 export const Sizes: Story = {
   render: () => (
     <div className="flex items-center gap-6">
-      {(['xs', 'inline', 'sm', 'control', 'md', 'lg'] as const).map(size => (
+      {(['xs', 'inline', 'sm', 'control', 'md', 'lg', 'xl'] as const).map(size => (
         <Avatar key={size} size={size}>
           <Avatar.Image src={people.alex.src} alt={`${people.alex.name}, ${size}`} />
           <Avatar.Fallback>{people.alex.initials}</Avatar.Fallback>
@@ -164,9 +164,19 @@ export const FromName: Story = {
   argTypes: {
     size: {
       control: { type: 'select' },
-      options: ['xs', 'sm', 'control', 'md', 'lg'],
+      options: ['xs', 'sm', 'control', 'md', 'lg', 'xl'],
     },
   },
+};
+
+export const InitialSizes: Story = {
+  render: () => (
+    <div className="flex items-center gap-6">
+      {(['xs', 'inline', 'sm', 'control', 'md', 'lg', 'xl'] as const).map(size => (
+        <Avatar key={size} name="Rhys Sullivan" size={size} />
+      ))}
+    </div>
+  ),
 };
 
 export const OnSurfaces: Story = {

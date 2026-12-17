@@ -15,8 +15,6 @@ import type {
 export const FACTORY_ID = 'fp-1';
 export const PROJECT_URL = `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`;
 
-type Evaluator = IntakeOrderResponse['evaluator'];
-
 let nextId = 1;
 
 /** A rule id as the server makes them: a UUID. The same name always gives the same id. */
@@ -34,7 +32,7 @@ export function rule(fields: Partial<IntakeRouteInfo> & Pick<IntakeRouteInfo, 'n
     enabled: true,
     position: 0,
     when: null,
-    target: { boardKey: 'work', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null },
+    target: { boardKey: 'work', phaseKey: null, moveToBoardKey: null },
     on: ['work_item.opened'],
     revision: 1,
     createdBy: 'ada',
@@ -47,7 +45,7 @@ export function rule(fields: Partial<IntakeRouteInfo> & Pick<IntakeRouteInfo, 'n
 }
 
 function catchesEveryNewCard(route: IntakeRouteInfo) {
-  return route.enabled && route.when === null && route.on.includes('work_item.opened') && !route.target.joinClosedIssue;
+  return route.enabled && route.when === null && route.on.includes('work_item.opened');
 }
 
 /**
@@ -57,13 +55,11 @@ function catchesEveryNewCard(route: IntakeRouteInfo) {
 export function serveRules({
   rules,
   canEdit = true,
-  evaluator = 'intake-order',
   order = ['work', 'release'],
   skipped = [],
 }: {
   rules: IntakeRouteInfo[];
   canEdit?: boolean;
-  evaluator?: Evaluator;
   order?: string[];
   skipped?: IntakeSkippedResponse['skipped'];
 }) {
@@ -85,10 +81,6 @@ export function serveRules({
           name: boards.find(board => board.id === boardKey)?.title ?? boardKey,
         })),
         origin: 'explicit',
-        evaluator,
-        evaluatorSource: 'project',
-        projectEvaluator: evaluator,
-        comparison: { compared: 0, differing: 0, notRouted: 0 },
         canEdit,
       } satisfies IntakeOrderResponse),
     ),
@@ -115,7 +107,6 @@ export function serveRules({
         target: {
           boardKey: body.target.boardKey,
           phaseKey: body.target.phaseKey ?? null,
-          joinClosedIssue: body.target.joinClosedIssue ?? false,
           moveToBoardKey: body.target.moveToBoardKey ?? null,
         },
       });
@@ -158,7 +149,7 @@ export function serveRules({
       if (body.expectedRevision !== current.revision) {
         return HttpResponse.json({ error: 'revision_mismatch', message: 'The rule changed.' }, { status: 409 });
       }
-      if (evaluator === 'intake-order' && body.target && body.target.boardKey !== current.target.boardKey) {
+      if (body.target && body.target.boardKey !== current.target.boardKey) {
         return HttpResponse.json(
           {
             error: 'intake_route_board_fixed',
@@ -167,18 +158,15 @@ export function serveRules({
           { status: 422 },
         );
       }
-      const { expectedRevision: _revision, target, outsiderPullRequestsGated, ...rest } = body;
+      const { expectedRevision: _revision, target, ...rest } = body;
       const updated: IntakeRouteInfo = {
         ...current,
         ...rest,
         when: rest.when === undefined ? current.when : rest.when,
-        // As the server does: only an explicit `false` clears the older rule's outsider gate.
-        ...(outsiderPullRequestsGated === false ? { outsiderPullRequestsGated: undefined } : {}),
         target: target
           ? {
               boardKey: target.boardKey,
               phaseKey: target.phaseKey ?? null,
-              joinClosedIssue: target.joinClosedIssue ?? current.target.joinClosedIssue,
               moveToBoardKey:
                 target.moveToBoardKey === undefined ? current.target.moveToBoardKey : target.moveToBoardKey,
             }

@@ -22,6 +22,7 @@ export const coreFeatures = new Set<string>([
   'datasets',
   // Dataset item data can be permanently purged from history and linked experiment results.
   'dataset-item-purge',
+  'dataset-item-version-check',
   'observability:v1.13.2',
   'observability-delta-polling',
   // Shared span-type-aware input, output, and error preview formatting.
@@ -39,6 +40,7 @@ export const coreFeatures = new Set<string>([
   'knowledge-pages',
   // KnowledgeStorage.importers: importer bookkeeping beside the pages, and its error classes.
   'knowledge-importers',
+  'knowledge-sequences',
   // Experiments can be deleted, including experiments orphaned by dataset
   // deletion, and the deletion cascades to the experiment's observability traces.
   'experiment-deletion',

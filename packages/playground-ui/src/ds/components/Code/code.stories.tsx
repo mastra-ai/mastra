@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Code } from './code';
 
 const meta: Meta<typeof Code> = {
-  title: 'Elements/Code',
+  title: 'Design System/Elements/Code',
   component: Code,
   decorators: [
     Story => (
@@ -44,4 +44,35 @@ export const Json: Story = {
 
 export const Python: Story = {
   render: () => <Code code={`def forecast(city: str) -> dict:\n    return {"city": city, "temp": 21}`} lang="python" />,
+};
+
+const logLines = [
+  '[12:04:31] fetch https://api.example.com/v1/weather?city=Paris&units=metric&lang=en&include=hourly,daily,alerts',
+  '[12:04:32] 200 OK in 412ms',
+  '[12:04:32] parsed 48 hourly entries',
+].join('\n');
+
+/** `inset` sets the code in its own box; `overflow="wrap"` breaks a long line, and a `max-h-*` scrolls. */
+export const InsetLog: Story = {
+  render: () => (
+    <div className="flex w-120 flex-col gap-4">
+      <Code code={logLines} size="caption" overflow="wrap" inset className="max-h-20" />
+      <Code code={logLines} size="caption" overflow="scroll" inset />
+    </div>
+  ),
+};
+
+/** `tone` inks the code: `destructive` for an error, `muted` for a detail. `size="meta"` for a dense block. */
+export const Tones: Story = {
+  render: () => (
+    <div className="flex w-120 flex-col gap-4">
+      <Code
+        code="TypeError: Cannot read properties of undefined (reading 'id')"
+        size="caption"
+        tone="destructive"
+        inset
+      />
+      <Code code={'{\n  "retry": 3\n}'} lang="json" size="meta" tone="muted" />
+    </div>
+  ),
 };

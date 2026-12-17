@@ -1,23 +1,25 @@
-import type { ModelSelectionRequest } from '@mastra/factory/model-packs';
+import type { ModelSelectionRequest } from '@internal/factory-contract';
 import type { AgentControllerEvent, MastraDBMessage } from '@mastra/client-js';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useEffect } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { useSwitchAgentControllerThreadMutation } from '../../../../../hooks/useAgentControllerThreadMutations';
-import { ChatSessionContext } from '../../context/ChatSessionContext';
-import { ChatConnectionContext } from '../../context/ChatConnectionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatModelsProvider } from '../../context/ChatModelsProvider';
+import { ChatSessionActionsProvider } from '../../context/ChatSessionActionsProvider';
 import { ChatThinkingProvider } from '../../context/ChatThinkingProvider';
-import { ChatTranscriptContext } from '../../context/ChatTranscriptContext';
+import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
 import { useAgentControllerTranscript } from '../../hooks/useAgentControllerTranscript';
 import { AGENT_CONTROLLER_ID } from '../../services/constants';
-import { TranscriptEntries } from '../Transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 
 const SIGN_IN_REJECTED = 'Anthropic rejected the stored sign-in.';
 
@@ -107,23 +109,33 @@ function ErrorSession({
             loadMore: { hasMore: false, isLoading: false },
           }}
         >
-          <ChatModelsProvider>
-            <ChatThinkingProvider>
-              <TranscriptEntries entries={transcript.entries} onApprove={() => {}} onRespond={() => {}} />
-            </ChatThinkingProvider>
-          </ChatModelsProvider>
+          <ChatSessionActionsProvider>
+            <ChatModelsProvider>
+              <ChatThinkingProvider>
+                <TranscriptEntries entries={transcript.entries} onApprove={() => {}} onRespond={() => {}} />
+              </ChatThinkingProvider>
+            </ChatModelsProvider>
+          </ChatSessionActionsProvider>
         </ChatTranscriptContext.Provider>
       </ChatConnectionContext.Provider>
     </ChatSessionContext.Provider>
   );
   return (
     <MemoryRouter initialEntries={['/factories/factory-1/sessions/session-1']}>
-      <Routes>
-        <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<p>New session draft</p>} />
-        <Route path="*" element={session} />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<p>New session draft</p>} />
+          <Route path="*" element={session} />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>
   );
+}
+
+/** Switches the open picker to another provider, from the menu under its list: it lists one provider's models at a time. */
+async function showProvider(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(await screen.findByRole('button', { name: /^Provider/ }));
+  await user.click(await screen.findByRole('menuitem', { name: new RegExp(name) }));
 }
 
 function recordModelSwitches() {
@@ -286,6 +298,7 @@ describe('chat run errors', () => {
       expect(await screen.findByRole('link', { name: 'Review credentials' })).toBeVisible();
 
       await user.click(await screen.findByRole('button', { name: 'Change model' }));
+      await showProvider(user, 'Anthropic');
       await user.click(await screen.findByRole('option', { name: /Claude Opus 4\.5/ }));
 
       await waitFor(() =>
@@ -331,6 +344,7 @@ describe('chat run errors', () => {
         HttpResponse.json({
           remaining: 0,
           unlimited: false,
+          outOfCredits: true,
           canAddCredits: true,
           addCreditsUrl: 'https://projects.mastra.ai/add-credits/org-1',
         }),
@@ -519,7 +533,7 @@ describe('chat run errors on an account limit', () => {
     stubCredential('organization');
     renderWithProviders(<ErrorSession messages={[rateLimited]} modelId="anthropic/claude-opus-5-5" />);
 
-    await expectCredentialHolder('Shared by the organization');
+    await expectCredentialHolder('Card work uses the organization’s keys');
   });
 
   it('tells the chat owner the limit belongs to their own subscription', async () => {
@@ -547,9 +561,10 @@ describe('chat run errors on an account limit', () => {
     const { rerender } = renderWithProviders(
       <ErrorSession messages={[rateLimited]} modelId="anthropic/claude-opus-5-5" />,
     );
-    await expectCredentialHolder('Shared by the organization');
+    await expectCredentialHolder('Card work uses the organization’s keys');
 
     await user.click(await screen.findByRole('button', { name: 'Change model' }));
+    await showProvider(user, 'OpenAI');
     await user.click(await screen.findByRole('option', { name: /gpt-5\.5/i }));
     await waitFor(() => expect(modelSwitches).toMatchObject([{ kind: 'model', modelId: 'openai/gpt-5.5' }]));
     rerender(<ErrorSession messages={[rateLimited]} modelId="openai/gpt-5.5" />);

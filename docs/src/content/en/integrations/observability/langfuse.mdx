@@ -13,7 +13,7 @@ packages:
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/langfuse@latest
+npm install @mastra/langfuse@latest @mastra/observability@latest
 ```
 
 ## Configuration
@@ -79,6 +79,20 @@ export const mastra = new Mastra({
   }),
 })
 ```
+
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your Langfuse project and confirm you can see a trace for the agent run, with generations and tool calls nested under the agent span.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ## Configuration options
 
@@ -215,6 +229,7 @@ Metadata on the root span is also forwarded. Mastra sets `runId` and `resourceId
 Notes:
 
 - The reserved `prompt` key is used for [prompt linking](#prompt-linking) and isn't forwarded as trace metadata.
+- The reserved `skills` key is used for [skill tracing](#skill-tracing) when its value is a list of objects with a `name`, and isn't forwarded as trace metadata. Any other `skills` value is forwarded like a custom key.
 - The reserved identity keys `agentId`, `agentName`, `workflowId`, and `workflowName` are set from the root span and take precedence over custom values with the same name.
 - Keys under `langfuse` take precedence over root span metadata with the same name.
 - Values are sent as strings, because Langfuse maps trace metadata attributes as strings. Numbers, booleans, and objects are serialized with JSON. Langfuse Cloud restores them to their original types on ingestion.
@@ -264,7 +279,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
   instructions: prompt.compile(), // Use the prompt text from Langfuse
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   defaultGenerateOptions: {
     tracingOptions: buildTracingOptions(
       withLangfusePrompt({ name: prompt.name, version: prompt.version }),
@@ -294,9 +309,29 @@ The prompt object requires both `name` and `version`:
 
 When set on a `MODEL_GENERATION` span, the Langfuse exporter automatically links the generation to the corresponding prompt.
 
+## Skill tracing
+
+[Langfuse Skill Management](https://langfuse.com/docs/skill-management/overview) shows which skills a model call could use. To report them, set a `skills` array under `langfuse` in your tracing metadata:
+
+```typescript
+const result = await agent.generate('Can I get a refund?', {
+  tracingOptions: {
+    metadata: {
+      langfuse: {
+        skills: [{ name: 'refund-policy', version: 2 }],
+      },
+    },
+  },
+})
+```
+
+The exporter sends the list to Langfuse as `langfuse.observation.skills_available` on each span of the run. Add `version` to link a skill to a saved Langfuse skill version. A skill without `version` is reported by name only.
+
+Langfuse detects loaded skills from the tool calls in the trace. The `skill` and `skill_read` tools of [workspace skills](/docs/sandbox/skills) use the tool names and inputs that Langfuse recognizes.
+
 ## Import existing traces into Mastra Platform
 
-The Mastra CLI can import historical trace observations from Langfuse Cloud or a self-hosted Langfuse v4 or later instance. This is separate from configuring the exporter on this page. See [Import existing traces](/docs/mastra-platform/observability/overview#import-existing-traces) for credentials, dry runs, resume, verification, and current limits.
+The Mastra CLI can import historical trace observations from Langfuse Cloud or a self-hosted Langfuse v4 or later instance. This is separate from configuring the exporter on this page. See [Import existing traces](/docs/mastra-platform/observability/import-traces) for credentials, dry runs, resume, verification, and current limits.
 
 ## Related
 

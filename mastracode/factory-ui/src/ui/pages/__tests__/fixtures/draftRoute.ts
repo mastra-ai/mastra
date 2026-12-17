@@ -1,9 +1,8 @@
-import type { ModelSelectionRequest } from '@mastra/factory/model-packs';
+import type { ModelSelectionRequest } from '@internal/factory-contract';
 import { http, HttpResponse } from 'msw';
 
 import { listedRepository } from '../../../../../e2e/ui/factory-projects';
-import { server } from '../../../../../e2e/ui/msw-server';
-import { TEST_BASE_URL } from '../../../../../e2e/ui/render';
+import { server, TEST_BASE_URL } from '../../../../../e2e/ui/msw-server';
 import type { WorkItemStarters } from '../../../../api/types';
 import type { SessionModelTarget } from '../../../../hooks/useSessionModel';
 import type { FactoryUserSession } from '../../../domains/workspaces/services/user-sessions';

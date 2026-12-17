@@ -1,2 +1,1 @@
-export { formatDuration } from './formatDuration';
-export { relativeTime } from './relativeTime';
+export { formatDuration } from '@mastra/playground-ui/domains/factory';

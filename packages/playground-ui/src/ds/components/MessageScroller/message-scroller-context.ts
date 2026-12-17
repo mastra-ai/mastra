@@ -32,6 +32,7 @@ export type MessageScrollerActionsContextValue = {
   setContentElement: (element: HTMLDivElement | null) => void;
   setRootElement: (element: HTMLDivElement | null) => void;
   setViewportElement: (element: HTMLDivElement | null) => void;
+  stopFollowing: () => void;
   syncAfterScroll: () => void;
 };
 

@@ -50,6 +50,7 @@ import { listFilesTool } from './list-files';
 import { lspInspectTool } from './lsp-inspect';
 import { mkdirTool } from './mkdir';
 import { readFileTool } from './read-file';
+import { createRestartSandboxTool } from './restart-sandbox';
 import { searchInputSchema, searchTool } from './search';
 import type {
   WorkspaceToolsConfig,
@@ -688,6 +689,14 @@ export async function createWorkspaceTools(
         targets: { sandbox: true },
       });
       await addTool(WORKSPACE_TOOLS.SANDBOX.KILL_PROCESS, () => killProcessTool, { targets: { sandbox: true } });
+    }
+
+    if (workspace.sandbox.restart) {
+      await addTool(
+        WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX,
+        () => createRestartSandboxTool({ id: WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX }),
+        { targets: { sandbox: true } },
+      );
     }
 
     // Computer (desktop) tools — only when the sandbox supports the computer

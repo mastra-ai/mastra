@@ -985,4 +985,44 @@ describe('suspended run in-memory TTL', () => {
     await watcher.waitFor('run-completed', 'run-1');
     expect(runtime.getThreadState({ threadId: 'thread-1', resourceId: RESOURCE_ID }, pubsub)).toBe('idle');
   });
+
+  it('does not replay the suspended half of a run that resumed and finished', async () => {
+    const watcher = await watchThread(pubsub, 'thread-1');
+    await registerSuspendedRun('run-1', 'thread-1', watcher);
+    const suspendedRegistration = watcher.find('run-registered', 'run-1')!;
+
+    const resumed = createFakeRun('run-1');
+    await runtime.registerRun(
+      fakeAgent,
+      resumed.output,
+      { memory: { thread: 'thread-1', resource: RESOURCE_ID } },
+      pubsub,
+    );
+    resumed.emitFinishPart();
+    resumed.settle('success');
+    await watcher.waitFor('run-completed', 'run-1');
+
+    const subscription = await runtime.subscribeToThread(
+      fakeAgent,
+      { resourceId: RESOURCE_ID, threadId: 'thread-1' },
+      pubsub,
+    );
+    try {
+      // A retained backend redelivers the suspended half's registration to a new
+      // subscriber. Its messages are saved, so it must not be streamed again.
+      await pubsub.publish(threadTopic(RESOURCE_ID, 'thread-1'), {
+        type: suspendedRegistration.type,
+        runId: suspendedRegistration.runId,
+        data: suspendedRegistration.data,
+      });
+      const iterator = subscription.stream[Symbol.asyncIterator]();
+      const next = await Promise.race([
+        iterator.next(),
+        new Promise(resolve => setTimeout(() => resolve('nothing'), 100)),
+      ]);
+      expect(next).toBe('nothing');
+    } finally {
+      subscription.unsubscribe();
+    }
+  });
 });

@@ -60,6 +60,21 @@ export const dataListRowStyles = [
 export const dataListRowStaticStyles = ['grid grid-cols-subgrid gap-4 px-3', ...dataListRowOuterStyles] as const;
 
 /**
+ * Where a row's cells sit.
+ *
+ * - `list` (default): on the list's `columns`, so each column lines up down the list.
+ * - `own`: on the row's own tracks, read from `--data-list-row-columns` (a grid template, which may change per
+ *   breakpoint), so one wide badge or action never narrows every other row's title. Each such row is a tile of its
+ *   own: rounded, at least 40px tall, 12px between tracks and 4px between lines when its cells stack. On a phone,
+ *   where such a row usually stacks its cells, it gets 8px above and below.
+ */
+export type DataListRowTracks = 'list' | 'own';
+
+/** A row on its own tracks; also what a placeholder for one wears, so the two take the same room. */
+export const dataListOwnTracksRowStyles =
+  'grid grid-cols-(--data-list-row-columns) min-h-10 items-center gap-x-3 gap-y-1 rounded-lg px-3 py-1 max-sm:py-2';
+
+/**
  * Row actions that stay out of the way until the row is hovered or focused.
  * Opacity, not display, so the column keeps its width and nothing shifts. A
  * coarse pointer never hovers, so there they stay visible — hidden controls
@@ -69,6 +84,33 @@ export const dataListRowActionRevealStyles =
   'opacity-0 pointer-coarse:opacity-100 group-focus-within/data-list-row:opacity-100 group-hover/data-list-row:opacity-100';
 
 export type DataListSticky = 'start';
+
+/**
+ * Where a column's content sits across its track. Give the column's header cell and every body cell the same
+ * value, so the title stays over its values: `end` for figures read by magnitude, `center` for a short mark
+ * (a check, a count, a badge, an icon button).
+ */
+export type DataListAlign = 'start' | 'center' | 'end';
+
+/** Header cells lay their content out as a flex row. */
+export const dataListTopCellAlignStyles: Record<DataListAlign, string> = {
+  start: '',
+  center: 'justify-center text-center',
+  end: 'justify-end text-end',
+};
+
+/** Body cells are a one-track grid, so their items are placed with `justify-items`. */
+export const dataListCellAlignStyles: Record<DataListAlign, string> = {
+  start: '',
+  center: 'justify-items-center text-center',
+  end: 'justify-items-end text-end',
+};
+
+/**
+ * A cell clips what overflows its column. One that holds a control (a link, a button, a menu or tooltip trigger)
+ * stops clipping, so the control's focus ring and hover fill show in full; its content has to fit the column.
+ */
+export const dataListInteractiveCellStyles = 'overflow-visible';
 
 export const dataListStickyStartStyles = [
   'data-list-sticky-start sticky left-0 z-10 isolate self-stretch overflow-visible',

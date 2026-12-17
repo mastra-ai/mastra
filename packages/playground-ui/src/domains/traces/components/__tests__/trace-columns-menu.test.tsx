@@ -2,18 +2,38 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_TRACE_COLUMN_PREFERENCES } from '../../trace-list-columns';
+import { DEFAULT_TRACE_COLUMN_PREFERENCES, TRACE_COLUMN_CATALOGS } from '../../trace-list-columns';
+import type { TraceColumnPreferences } from '../../trace-list-columns';
 import { TraceColumnsMenu } from '../trace-columns-menu';
 
-const defaultProps = {
-  preferences: DEFAULT_TRACE_COLUMN_PREFERENCES,
-  onToggleColumn: vi.fn(),
-  onAddCustomColumn: vi.fn(),
-  onRemoveCustomColumn: vi.fn(),
-  onAddMetadataColumn: vi.fn(),
-  onRemoveMetadataColumn: vi.fn(),
-  onReset: vi.fn(),
+const CATALOG = TRACE_COLUMN_CATALOGS.traces;
+const NO_KEYS: readonly string[] = [];
+const onChange = vi.fn<(next: TraceColumnPreferences) => void>();
+/** The selection the menu handed back last. */
+const lastSelection = () => onChange.mock.lastCall?.[0];
+
+type MenuProps = {
+  value?: TraceColumnPreferences;
+  usageDisabledReason?: string;
+  metadataKeys?: readonly string[];
 };
+
+/** The traces list's picker, composed from its sections as a host does. */
+function Menu({ value = DEFAULT_TRACE_COLUMN_PREFERENCES, usageDisabledReason, metadataKeys = NO_KEYS }: MenuProps) {
+  return (
+    <TraceColumnsMenu
+      value={value}
+      onChange={onChange}
+      dialog={<TraceColumnsMenu.MetadataDialog keys={metadataKeys} />}
+    >
+      <TraceColumnsMenu.Standard columns={CATALOG.standardColumns} />
+      <TraceColumnsMenu.Usage disabledReason={usageDisabledReason} />
+      <TraceColumnsMenu.Custom />
+      <TraceColumnsMenu.Metadata canAdd />
+      <TraceColumnsMenu.Reset defaults={CATALOG.defaults} />
+    </TraceColumnsMenu>
+  );
+}
 
 afterEach(() => {
   cleanup();
@@ -23,14 +43,14 @@ afterEach(() => {
 describe('TraceColumnsMenu', () => {
   describe('when it renders', () => {
     it('shows an icon-only trigger named Columns', () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       const trigger = screen.getByRole('button', { name: 'Columns' });
       expect(trigger.textContent).toBe('');
     });
 
     it('explains the trigger in a tooltip on hover', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       await userEvent.hover(screen.getByRole('button', { name: 'Columns' }));
 
@@ -40,7 +60,7 @@ describe('TraceColumnsMenu', () => {
 
   describe('when usage metrics are unavailable', () => {
     it('explains why the usage columns are disabled', async () => {
-      render(<TraceColumnsMenu {...defaultProps} usageDisabledReason="Metrics are unavailable." />);
+      render(<Menu usageDisabledReason="Metrics are unavailable." />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
@@ -52,7 +72,7 @@ describe('TraceColumnsMenu', () => {
 
   describe('the standard columns', () => {
     it('ticks the ones already showing and leaves the rest clear', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
@@ -68,28 +88,28 @@ describe('TraceColumnsMenu', () => {
       expect(screen.queryByRole('menuitemcheckbox', { name: 'Entity' })).toBeNull();
     });
 
-    it('reports the column the user toggled', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+    it('hands back the selection without the column the user unticked', async () => {
+      render(<Menu />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
       fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'Duration' }));
 
-      expect(defaultProps.onToggleColumn).toHaveBeenCalledWith('duration');
+      expect(lastSelection()?.visibleColumns).not.toContain('duration');
     });
 
     it('resets on request', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Reset to defaults' }));
 
-      expect(defaultProps.onReset).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenLastCalledWith(CATALOG.defaults);
     });
   });
 
   describe('when opened', () => {
     it('lists the environment and end time columns alongside the standard ones', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
@@ -100,8 +120,8 @@ describe('TraceColumnsMenu', () => {
   });
 
   describe('the custom columns', () => {
-    it('offers every pinnable trace property and reports the one toggled on', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+    it('offers every pinnable trace property and adds the one ticked', async () => {
+      render(<Menu />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
@@ -114,16 +134,11 @@ describe('TraceColumnsMenu', () => {
       expect(screen.queryByRole('menuitemcheckbox', { name: /start/i })).toBeNull();
 
       fireEvent.click(threadId);
-      expect(defaultProps.onAddCustomColumn).toHaveBeenCalledWith('threadId');
+      expect(lastSelection()?.customColumns).toContain('threadId');
     });
 
     it('ticks the ones already showing and removes one on click', async () => {
-      render(
-        <TraceColumnsMenu
-          {...defaultProps}
-          preferences={{ visibleColumns: [], customColumns: ['threadId'], metadataKeys: [] }}
-        />,
-      );
+      render(<Menu value={{ visibleColumns: [], customColumns: ['threadId'], metadataKeys: [] }} />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
@@ -131,13 +146,13 @@ describe('TraceColumnsMenu', () => {
       expect(threadId.getAttribute('aria-checked')).toBe('true');
 
       fireEvent.click(threadId);
-      expect(defaultProps.onRemoveCustomColumn).toHaveBeenCalledWith('threadId');
+      expect(lastSelection()?.customColumns).not.toContain('threadId');
     });
   });
 
   describe('the usage columns', () => {
     it('offers them freely, and says nothing, when metrics are available', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
@@ -146,11 +161,11 @@ describe('TraceColumnsMenu', () => {
       expect(screen.queryByRole('note')).toBeNull();
 
       fireEvent.click(inputTokens);
-      expect(defaultProps.onToggleColumn).toHaveBeenCalledWith('inputTokens');
+      expect(lastSelection()?.visibleColumns).toContain('inputTokens');
     });
 
     it('names every usage column it can show', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
@@ -187,12 +202,7 @@ describe('TraceColumnsMenu', () => {
     };
 
     it('lists the keys already showing, ticked, and removes one on click', async () => {
-      render(
-        <TraceColumnsMenu
-          {...defaultProps}
-          preferences={{ visibleColumns: ['input'], customColumns: [], metadataKeys: ['tenantId', 'region'] }}
-        />,
-      );
+      render(<Menu value={{ visibleColumns: ['input'], customColumns: [], metadataKeys: ['tenantId', 'region'] }} />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
@@ -203,12 +213,12 @@ describe('TraceColumnsMenu', () => {
       expect(screen.getByRole('menuitemcheckbox', { name: 'region' })).toBeTruthy();
 
       fireEvent.click(tenantId);
-      expect(defaultProps.onRemoveMetadataColumn).toHaveBeenCalledWith('tenantId');
+      expect(lastSelection()?.metadataKeys).toEqual(['region']);
     });
 
     describe('when metadata keys were discovered', () => {
       it('lists the discovered keys as options', async () => {
-        render(<TraceColumnsMenu {...defaultProps} availableMetadataKeys={['region', 'tenantId']} />);
+        render(<Menu metadataKeys={['region', 'tenantId']} />);
 
         await openAddDialog();
         await openKeyList();
@@ -219,10 +229,9 @@ describe('TraceColumnsMenu', () => {
 
       it('hides keys that are already visible columns', async () => {
         render(
-          <TraceColumnsMenu
-            {...defaultProps}
-            availableMetadataKeys={['region', 'tenantId']}
-            preferences={{ visibleColumns: [], customColumns: [], metadataKeys: ['tenantId'] }}
+          <Menu
+            metadataKeys={['region', 'tenantId']}
+            value={{ visibleColumns: [], customColumns: [], metadataKeys: ['tenantId'] }}
           />,
         );
 
@@ -234,30 +243,30 @@ describe('TraceColumnsMenu', () => {
       });
 
       it('adds the selected key', async () => {
-        render(<TraceColumnsMenu {...defaultProps} availableMetadataKeys={['region', 'tenantId']} />);
+        render(<Menu metadataKeys={['region', 'tenantId']} />);
 
         await openAddDialog();
         await openKeyList();
         await pickOption('region');
         fireEvent.click(screen.getByRole('button', { name: 'Add column' }));
 
-        expect(defaultProps.onAddMetadataColumn).toHaveBeenCalledWith('region');
+        expect(lastSelection()?.metadataKeys).toContain('region');
       });
     });
 
     describe('when no metadata keys were discovered', () => {
       it('still lets the user type a custom key', async () => {
-        render(<TraceColumnsMenu {...defaultProps} />);
+        render(<Menu />);
 
         await openAddDialog();
         await typeCustomKey('tenantId');
         fireEvent.click(screen.getByRole('button', { name: 'Add column' }));
 
-        expect(defaultProps.onAddMetadataColumn).toHaveBeenCalledWith('tenantId');
+        expect(lastSelection()?.metadataKeys).toContain('tenantId');
       });
 
       it('shows the typed key in the field before it is added', async () => {
-        render(<TraceColumnsMenu {...defaultProps} />);
+        render(<Menu />);
 
         const field = await openAddDialog();
         await typeCustomKey('tenantId');
@@ -267,33 +276,28 @@ describe('TraceColumnsMenu', () => {
     });
 
     it('refuses a key that is already showing', async () => {
-      render(
-        <TraceColumnsMenu
-          {...defaultProps}
-          preferences={{ visibleColumns: ['input'], customColumns: [], metadataKeys: ['tenantId'] }}
-        />,
-      );
+      render(<Menu value={{ visibleColumns: ['input'], customColumns: [], metadataKeys: ['tenantId'] }} />);
 
       await openAddDialog();
       await typeCustomKey('tenantId');
       fireEvent.click(screen.getByRole('button', { name: 'Add column' }));
 
       expect(screen.getByRole('alert').textContent).toBe('That metadata column is already visible.');
-      expect(defaultProps.onAddMetadataColumn).not.toHaveBeenCalled();
+      expect(onChange).not.toHaveBeenCalled();
     });
 
     it('refuses an empty key', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       await openAddDialog();
       fireEvent.click(screen.getByRole('button', { name: 'Add column' }));
 
       expect(screen.getByRole('alert').textContent).toBe('Enter a metadata key.');
-      expect(defaultProps.onAddMetadataColumn).not.toHaveBeenCalled();
+      expect(onChange).not.toHaveBeenCalled();
     });
 
     it('points the field at its own error message while one stands', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       const field = await openAddDialog();
       expect(field.getAttribute('aria-describedby')).toBeNull();
@@ -306,7 +310,7 @@ describe('TraceColumnsMenu', () => {
     });
 
     it('clears the error as soon as a key is picked', async () => {
-      render(<TraceColumnsMenu {...defaultProps} availableMetadataKeys={['region']} />);
+      render(<Menu metadataKeys={['region']} />);
 
       await openAddDialog();
       fireEvent.click(screen.getByRole('button', { name: 'Add column' }));
@@ -318,7 +322,7 @@ describe('TraceColumnsMenu', () => {
     });
 
     it('closes the dialog once the column is added', async () => {
-      render(<TraceColumnsMenu {...defaultProps} availableMetadataKeys={['region']} />);
+      render(<Menu metadataKeys={['region']} />);
 
       await openAddDialog();
       await openKeyList();
@@ -329,7 +333,7 @@ describe('TraceColumnsMenu', () => {
     });
 
     it('forgets the complaint it made when the dialog is dismissed', async () => {
-      render(<TraceColumnsMenu {...defaultProps} />);
+      render(<Menu />);
 
       await openAddDialog();
       fireEvent.click(screen.getByRole('button', { name: 'Add column' }));
@@ -346,7 +350,7 @@ describe('TraceColumnsMenu', () => {
     });
 
     it('forgets what was picked when the dialog is dismissed', async () => {
-      render(<TraceColumnsMenu {...defaultProps} availableMetadataKeys={['region']} />);
+      render(<Menu metadataKeys={['region']} />);
 
       await openAddDialog();
       await openKeyList();

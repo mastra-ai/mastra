@@ -1,11 +1,31 @@
 import { createHash } from 'node:crypto';
 
-import { closeReason, isPullRequestEvent, listChange, updateEventFacts } from '../../boards/board-events.js';
-import type { BoardEventFacts } from '../../boards/board-events.js';
+import {
+  authorTrusted,
+  closeReason,
+  isPullRequestEvent,
+  listChange,
+  pointedPullRequest,
+  primarySource,
+  updateEventFacts,
+  workItemBranch,
+  workItemBranchSource,
+} from '@internal/factory-contract';
+import type {
+  BoardEventFacts,
+  ExternalWorkItemSource,
+  FactoryGithubEventName,
+  FactoryGithubRuleContext,
+  FactoryPullRequestHome,
+  FactoryRuleActor,
+  FactoryRuleDecision,
+  FactorySignalActivityDecision,
+  WorkItemSourceRow,
+} from '@internal/factory-contract';
 import {
   boardEventHandlers,
   boardForWorkItem,
-  cardBoardFlow,
+  pullRequestReviewPhase,
   eventBoardId,
   isTerminalWorkItem,
   cardOwnsBranch,
@@ -15,11 +35,12 @@ import {
   isPullRequestCard,
   trustedPullRequestSource,
   rulePhaseField,
-  withBoardClosure,
-  withBoardFlow,
+  withPullRequestLoop,
+  workingPullRequest,
   workItemPhaseSemantics,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
+import { OUTCOME_RECORDS_METADATA_KEY, settledOutcomeRecords } from '../../boards/phase-outcomes.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { ProjectBoardSource } from '../../boards/project-boards.js';
 import { cardLabels } from '../../boards/relocate.js';
@@ -35,15 +56,6 @@ import {
   withPullRequestTrust,
 } from '../../rules/event-rules.js';
 import type { CardUpdateStatus, NotRoutedLookup } from '../../rules/event-rules.js';
-import type {
-  FactoryGithubEventName,
-  FactoryGithubRuleContext,
-  FactoryPullRequestHome,
-  FactoryRuleActor,
-  FactoryRuleDecision,
-  FactorySignalActivityDecision,
-} from '../../rules/types.js';
-import { authorTrusted } from '../../rules/types.js';
 import { assertFactoryDecisionTarget, validateFactoryRuleDecisions } from '../../rules/validation.js';
 import type { StoredBoardScope } from '../../storage/domains/boards/base.js';
 import type { IntakeStorage } from '../../storage/domains/intake/base.js';
@@ -53,14 +65,11 @@ import type {
   ExternalRepositoryProjectTarget,
   SourceControlStorageHandle,
 } from '../../storage/domains/source-control/base.js';
-import type { Card, ExternalWorkItemSource, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
+import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import {
   FACTORY_PULL_REQUEST_RECONCILIATION_KEY,
   WorkItemUpdateConflictError,
 } from '../../storage/domains/work-items/base.js';
-import { primarySource } from '../../storage/domains/work-items/work-item-schema.js';
-import type { WorkItemSourceRow } from '../../storage/domains/work-items/work-item-schema.js';
-import { workItemBranch, workItemBranchSource } from '../../work-item-branch.js';
 import type { IntegrationContext, IntegrationHooks } from '../base.js';
 import { closingIssueNumbers } from '../closing-references.js';
 import { storageCards } from '../kept-cards.js';
@@ -161,7 +170,10 @@ function parseFactoryReviewCommand(
  * a session is not woken by what it wrote.
  */
 export function activitySignalFor(
-  context: Pick<FactoryGithubRuleContext, 'event' | 'item' | 'actor' | 'ingress' | 'repository' | 'issue' | 'issueComment'>,
+  context: Pick<
+    FactoryGithubRuleContext,
+    'event' | 'item' | 'actor' | 'ingress' | 'repository' | 'issue' | 'issueComment'
+  >,
 ): FactorySignalActivityDecision | undefined {
   const event =
     context.event === 'issueCommentCreated'
@@ -208,6 +220,29 @@ function openedByAuthor(
  * Whether the delivery's pull request comes from someone with write access, or from Factory: its
  * own card's stamp, the stamp recorded when it joined the card, else its author acting now.
  */
+/**
+ * Whether the delivery's pull request is the one its card works on: the pull request's own card,
+ * Factory's own pull request, the one the card's session opened, or the linked one the card works
+ * on. An outsider's pull request linked to an issue's card is not, until a person picks it.
+ */
+export function githubPullRequestWorking(
+  context: Pick<FactoryGithubRuleContext, 'pullRequest' | 'item' | 'repository'>,
+): boolean {
+  const { pullRequest, item } = context;
+  if (!pullRequest || !item) return false;
+  if (isPullRequestCard(item) || pullRequest.factoryAuthored) return true;
+  return worksOnPullRequest(item, context.repository.id, context.repository.fullName, pullRequest.number);
+}
+
+/** Whether an issue card points at, or works on, the repository's pull request `number`. */
+function worksOnPullRequest(
+  item: Parameters<typeof workingPullRequest>[0],
+  repositoryId: number, repositoryName: string, number: number): boolean {
+  if (pointedPullRequest(item) === number) return true;
+  const working = workingPullRequest(item);
+  return working !== undefined && isRepositoryPullRequest(working, repositoryId, repositoryName, number);
+}
+
 export function githubPullRequestTrusted(
   context: Pick<FactoryGithubRuleContext, 'pullRequest' | 'item' | 'repository' | 'actor'>,
 ): boolean {
@@ -240,7 +275,10 @@ export function boardEventFor(context: Pick<FactoryGithubRuleContext, 'event' | 
       return { type: 'pull_request.reopened' };
     case 'issueClosed': {
       const stateReason = context.issue?.stateReason;
-      return { type: 'work_item.closed', reason: closeReason(stateReason === 'not_planned' || stateReason === 'duplicate') };
+      return {
+        type: 'work_item.closed',
+        reason: closeReason(stateReason === 'not_planned' || stateReason === 'duplicate'),
+      };
     }
     default:
       return undefined;
@@ -337,8 +375,20 @@ function sameRepositoryHeadBranch(pullRequest: Record<string, unknown> | undefin
   return string(head?.ref);
 }
 
+/**
+ * The repository a Dependabot alert card's alert was raised in: the one in its alert URL, or the
+ * one the alert sync recorded on the card. Such a card has no issue URL and no repository id.
+ */
+function dependabotAlertRepository(item: Card): string | undefined {
+  if (item.externalSource?.type !== 'dependabot-alert') return undefined;
+  const match = /^https?:\/\/[^/]+\/(.+)\/security\/dependabot\/\d+(?:[/?#]|$)/.exec(item.externalSource.url ?? '');
+  return match?.[1] ?? string(item.workItem.metadata?.repository);
+}
+
 /** A card attributed to a different repository than the pull request's. */
 function cardInOtherRepository(item: Card, repositoryId: number, repositoryFullName: string): boolean {
+  const alertRepository = dependabotAlertRepository(item);
+  if (alertRepository !== undefined) return alertRepository.toLowerCase() !== repositoryFullName.toLowerCase();
   const attributed =
     /^https?:\/\/[^/]+\/.+\/(?:issues|pull)\/\d+(?:[/?#]|$)/.test(item.externalSource?.url ?? '') ||
     typeof item.workItem.metadata?.githubRepositoryId === 'number';
@@ -675,9 +725,8 @@ export class GithubRules {
       actor: { ...actor },
       // A pull request update carries who made it: run approval reads the actor, not the author.
       // Factory's own app is never a collaborator; its authorship is its trust signal.
-      event:
-        isPullRequestEvent(event.type) ?
-          { ...event, actorTrusted: actor.type === 'github' && (actor.trusted || actor.factoryAuthored) }
+      event: isPullRequestEvent(event.type)
+        ? { ...event, actorTrusted: actor.type === 'github' && (actor.trusted || actor.factoryAuthored) }
         : event,
       fromCardSession,
     });
@@ -783,8 +832,7 @@ export class GithubRules {
     const holders = [
       card,
       ...shared.filter(
-        item =>
-          item.id !== card.id && attachedPullRequestSource(item, repositoryId, repositoryName, pullRequestNumber),
+        item => item.id !== card.id && attachedPullRequestSource(item, repositoryId, repositoryName, pullRequestNumber),
       ),
     ];
     const reopened = await Promise.all(
@@ -861,9 +909,12 @@ export class GithubRules {
       null,
     );
     // A pull request intake turned away arrives again, now that it may match a board's rule.
-    if (!item) return this.#intakeIfNotRouted(parsed, repositoryId, repositoryName, project, pullRequestNumber, 'pull-request');
+    if (!item)
+      return this.#intakeIfNotRouted(parsed, repositoryId, repositoryName, project, pullRequestNumber, 'pull-request');
     const ownCard = item.externalSource?.type === 'pull-request';
-    const attached = ownCard ? undefined : attachedPullRequestSource(item, repositoryId, repositoryName, pullRequestNumber);
+    const attached = ownCard
+      ? undefined
+      : attachedPullRequestSource(item, repositoryId, repositoryName, pullRequestNumber);
     if (!ownCard && !attached) return { status: 'ignored' };
     const labelChange = action === 'labeled' || action === 'unlabeled';
     const delta =
@@ -880,6 +931,7 @@ export class GithubRules {
           ...event,
           pullRequest: attached.externalId,
           pullRequestTrusted: trustedPullRequestSource(item, attached),
+          pullRequestWorking: worksOnPullRequest(item, repositoryId, repositoryName, pullRequestNumber),
         },
       );
       return { status: queued === 'committed' || queued === 'replayed' ? 'committed' : 'ignored' };
@@ -911,7 +963,7 @@ export class GithubRules {
       repositoryName,
       project,
       item,
-      event && { ...event, pullRequestTrusted: authorTrusted(item.metadata) },
+      event && { ...event, pullRequestTrusted: authorTrusted(item.metadata), pullRequestWorking: true },
     );
     // Queued before the new lists are recorded: if queueing fails, a redelivery still sees the change.
     if (queued === 'ignored') return { status: 'ignored' };
@@ -928,7 +980,6 @@ export class GithubRules {
     }
     return { status: queued === 'unchanged' ? 'ignored' : 'committed' };
   }
-
 
   /** `issues` and `pull_request` actions that are not rule events but still update an existing card. */
   #cardSyncHandler(parsed: ParsedGithubWebhook): CardSyncHandler | undefined {
@@ -979,7 +1030,15 @@ export class GithubRules {
     const opened = openedByAuthor(parsed, item);
     if (!opened) return { status: 'ignored' };
     const event = kind === 'issue' ? 'issueOpened' : 'pullRequestOpened';
-    return this.#ingestProject(opened.arrival, event, installationId, repositoryId, repositoryName, opened.login, project);
+    return this.#ingestProject(
+      opened.arrival,
+      event,
+      installationId,
+      repositoryId,
+      repositoryName,
+      opened.login,
+      project,
+    );
   }
 
   async ingest(parsed: ParsedGithubWebhook): Promise<{ status: 'ignored' | 'committed' | 'replayed' | 'missing' }> {
@@ -1160,8 +1219,7 @@ export class GithubRules {
         ? undefined
         : resolvedItem;
     // An issue or pull request reopened with no card is filed as if its author had just opened it.
-    const reopenedItem =
-      event === 'issueReopened' ? issue : event === 'pullRequestReopened' ? pullRequest : undefined;
+    const reopenedItem = event === 'issueReopened' ? issue : event === 'pullRequestReopened' ? pullRequest : undefined;
     if (reopenedItem && !resolvedItem && string(reopenedItem.state) === 'open') {
       const opened = openedByAuthor(parsed, reopenedItem);
       if (!opened) return { status: 'ignored' };
@@ -1260,9 +1318,8 @@ export class GithubRules {
               },
               board: boardForWorkItem(item),
               itemRevision: item.revision,
-              ...withBoardClosure(this.#boards(project), item),
               ...rulePhaseField(this.#boards(project), item),
-              ...withBoardFlow(this.#boards(project), item),
+              ...withPullRequestLoop(this.#boards(project), item),
             }
           : {}),
         ...(intake ? { intake } : {}),
@@ -1361,9 +1418,7 @@ export class GithubRules {
       const boardEvent = boardEventFor(context);
       if (boardEvent) context.boardEvent = boardEvent;
 
-      const ownedByDeployment = deploymentOwnsEvent(
-        this.options.github.rules,
-        boardEventHandlers(this.#boards(project), eventBoardId(context), 'github'),
+      const ownedByDeployment = deploymentOwnsEvent(boardEventHandlers(this.#boards(project), eventBoardId(context), 'github'),
         event,
       );
       const rule = selectEventRule(
@@ -1409,8 +1464,10 @@ export class GithubRules {
         const trusted = githubPullRequestTrusted(context);
         // An unknown actor — a polled or system delivery — vouches for nothing. Factory's own
         // app is never a collaborator, so its authorship is its trust signal, as everywhere else.
-        const actorTrusted = context.actor.type === 'github' && (context.actor.trusted || context.actor.factoryAuthored);
-        decisions = decisions.map(entry => withPullRequestTrust(entry, trusted, actorTrusted));
+        const actorTrusted =
+          context.actor.type === 'github' && (context.actor.trusted || context.actor.factoryAuthored);
+        const working = githubPullRequestWorking(context);
+        decisions = decisions.map(entry => withPullRequestTrust(entry, { trusted, actorTrusted, working }));
       }
 
       const committed = await this.options.storage.commitRuleEvaluation({
@@ -1556,7 +1613,8 @@ export class GithubRules {
         const recordedState = reviewCard ? reviewCard.workItem.state : attached?.state;
         const stillOpen =
           companionStatus === 'replayed'
-            ? (reviewCard !== undefined || attached !== undefined) && !['closed', 'merged'].includes(recordedState ?? '')
+            ? (reviewCard !== undefined || attached !== undefined) &&
+              !['closed', 'merged'].includes(recordedState ?? '')
             : !['closed', 'merged'].includes(recordedState ?? '');
         if (!stillOpen) return;
         // Only a pull request the card wrote is the one it has out. One filed there because it
@@ -1566,9 +1624,7 @@ export class GithubRules {
         const ownedByCard =
           home?.reason === 'authored' ||
           (home === undefined &&
-            (attached === undefined ||
-              pullRequestFactoryAuthored ||
-              cardOwnsBranch(authoringItem, headBranch)));
+            (attached === undefined || pullRequestFactoryAuthored || cardOwnsBranch(authoringItem, headBranch)));
         if (!ownedByCard) return;
         // The head comes along so a head recorded for an earlier pull
         // request cannot mark this one's verdict outdated.
@@ -1612,9 +1668,13 @@ export class GithubRules {
           // merging must not clear a verdict that belongs to its successor.
           const recorded = card.metadata?.openPullRequestNumber;
           const ownsCard = typeof recorded !== 'number' || recorded === pullRequestNumber;
+          const settledReviews = settledOutcomeRecords(card.metadata, pullRequestNumber);
           const settled = {
             ...(ownsCard && event === 'pullRequestMerged' && typeof card.metadata?.reviewVerdict === 'string'
               ? { reviewVerdict: null }
+              : {}),
+            ...(ownsCard && event === 'pullRequestMerged' && settledReviews
+              ? { [OUTCOME_RECORDS_METADATA_KEY]: settledReviews }
               : {}),
             // With several pull requests on the card, the newest one its sessions opened is out next;
             // someone else's pull request never becomes the card's own.
@@ -1711,7 +1771,10 @@ export class GithubRules {
    * those. A GitHub card must also belong to this repository; a card from another integration (Jira,
    * Linear, incident.io) carries no repository of its own to match against, so it is taken as it is.
    * In order: the card that authored it (on a board that reviews pull requests), by provenance or session branch,
-   * when the pull request is Factory-authored or its author is trusted; it is filed there. Then,
+   * when the pull request is Factory-authored or its author is trusted; it is filed there. Factory's
+   * own pull request is its card's whatever the card was filed from — nothing (created by hand or
+   * from a Slack thread) or a source that is no issue (a Dependabot alert) — unless the card is
+   * another repository's. Then,
    * whoever opened it, the card of the first issue its description says it closes; it links to that
    * one. Linking runs nothing: an outsider's pull request is recorded as untrusted there.
    */
@@ -1740,13 +1803,23 @@ export class GithubRules {
           cardBelongsToRepository(item, input.repositoryId, input.repositoryName)),
     );
     if (filed) return undefined;
+    const open = (card: Card) =>
+      card.externalSource?.type !== 'pull-request' &&
+      card.externalSource?.integrationId !== 'gitlab' &&
+      !isTerminalWorkItem(this.#boards(input), card);
     const eligible = (card: Card) =>
       card.externalSource != null &&
-      card.externalSource.type !== 'pull-request' &&
-      card.externalSource.integrationId !== 'gitlab' &&
-      !isTerminalWorkItem(this.#boards(input), card) &&
+      open(card) &&
       (card.externalSource.integrationId !== 'github' ||
         cardBelongsToRepository(card, input.repositoryId, input.repositoryName));
+    // Factory wrote the pull request from the card, so the card needs no issue in this repository
+    // to vouch for it; a card that names another repository still keeps to that one.
+    const wroteIt = (card: Card) =>
+      input.factoryAuthored
+        ? open(card) &&
+          (card.externalSource?.integrationId !== 'github' ||
+            !cardInOtherRepository(card, input.repositoryId, input.repositoryName))
+        : eligible(card);
     const closed = closingIssueNumbers(input.body, { provider: 'github', repository: input.repositoryName }).flatMap(
       issueNumber => {
         const card = items.find(
@@ -1764,8 +1837,8 @@ export class GithubRules {
     if (
       (input.factoryAuthored || input.authorTrusted) &&
       input.matchedItem &&
-      eligible(input.matchedItem) &&
-      cardBoardFlow(this.#boards(input), input.matchedItem).pullRequestReview !== undefined
+      wroteIt(input.matchedItem) &&
+      pullRequestReviewPhase(this.#boards(input).get(boardForWorkItem(input.matchedItem))) !== undefined
     ) {
       return { card: input.matchedItem, reason: 'authored', alsoCloses: alsoCloses(input.matchedItem) };
     }
@@ -2400,10 +2473,14 @@ export function createGithubPullRequestReconciler(
           for (const item of items) {
             const unansweredAuthor = authorAwaitingTrust(item, repository);
             if (unansweredAuthor) unanswered.push({ item, author: unansweredAuthor });
-            if (item.externalSource?.type !== 'pull-request' && !isTerminalWorkItem(toBoardSource(options.boards).forProject(item), item)) {
+            if (
+              item.externalSource?.type !== 'pull-request' &&
+              !isTerminalWorkItem(toBoardSource(options.boards).forProject(item), item)
+            ) {
               for (const source of pullRequestSources(item)) {
                 const number = attachedPullRequestNumber(source, repository);
-                if (number !== undefined && !['closed', 'merged'].includes(source.state ?? '')) attachedOpen.add(number);
+                if (number !== undefined && !['closed', 'merged'].includes(source.state ?? ''))
+                  attachedOpen.add(number);
               }
             }
             const pullRequestNumber = reconcilablePullRequestNumber(item, repository);
@@ -2493,7 +2570,8 @@ export function createGithubPullRequestReconciler(
           if (state.state !== 'closed') continue;
           const cleanupFailures = new Set<string>();
           for (const card of cards) {
-            if (workItemPhaseSemantics(toBoardSource(options.boards).forProject(card), card)?.kind !== 'terminal') continue;
+            if (workItemPhaseSemantics(toBoardSource(options.boards).forProject(card), card)?.kind !== 'terminal')
+              continue;
             try {
               await options.storage.supersedeDecisionsForWorkItem({
                 orgId: card.orgId,

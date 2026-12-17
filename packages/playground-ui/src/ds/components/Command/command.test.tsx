@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import * as React from 'react';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './command';
@@ -251,5 +252,158 @@ describe('Command', () => {
     const betaItem = beta;
     const alphaItem = alpha;
     expect(Boolean(betaItem.compareDocumentPosition(alphaItem) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
+  it('ranks the best match first, across groups', async () => {
+    render(
+      <CommandDialog open onOpenChange={() => {}}>
+        <CommandInput placeholder="Search commands" />
+        <CommandList>
+          <CommandGroup heading="Pages">
+            <CommandItem value="Shipping settings">Shipping settings</CommandItem>
+          </CommandGroup>
+          <CommandGroup heading="Projects">
+            <CommandItem value="mothership p1">mothership</CommandItem>
+            <CommandItem value="shipyard p2">shipyard</CommandItem>
+          </CommandGroup>
+        </CommandList>
+      </CommandDialog>,
+    );
+
+    const input = screen.getByPlaceholderText('Search commands');
+    const shownOptions = () => screen.getAllByRole('option').map(option => option.textContent);
+
+    // `shipy` hides mothership; deleting the `y` brings it back, below the better match.
+    fireEvent.change(input, { target: { value: 'shipy' } });
+    await waitFor(() => expect(shownOptions()).toEqual(['shipyard']));
+    fireEvent.change(input, { target: { value: 'ship' } });
+    await waitFor(() => expect(shownOptions()).toEqual(['Shipping settings', 'shipyard', 'mothership']));
+
+    // Clearing the search puts every row back where the source has it.
+    fireEvent.change(input, { target: { value: '' } });
+    await waitFor(() => expect(shownOptions()).toEqual(['Shipping settings', 'mothership', 'shipyard']));
+  });
+
+  it('selects the best match when a row comes back into view above it', async () => {
+    render(
+      <CommandDialog open onOpenChange={() => {}}>
+        <CommandInput placeholder="Search commands" />
+        <CommandList>
+          <CommandGroup heading="Projects">
+            <CommandItem value="mothership p1">mothership</CommandItem>
+            <CommandItem value="shipyard p2">shipyard</CommandItem>
+          </CommandGroup>
+        </CommandList>
+      </CommandDialog>,
+    );
+    const input = screen.getByPlaceholderText('Search commands');
+
+    fireEvent.change(input, { target: { value: 'shipy' } });
+    await waitFor(() => expect(screen.queryByText('mothership')).toBeNull());
+    fireEvent.change(input, { target: { value: 'ship' } });
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['shipyard', 'mothership']);
+      expect(screen.getByRole('option', { selected: true }).textContent).toBe('shipyard');
+    });
+  });
+
+  it('keeps the row a user moved to when more rows arrive under the same search', async () => {
+    function LateRows({ late }: { late: boolean }) {
+      return (
+        <CommandDialog open onOpenChange={() => {}}>
+          <CommandInput placeholder="Search commands" />
+          <CommandList>
+            <CommandGroup heading="Projects">
+              {late && <CommandItem value="ship">ship</CommandItem>}
+              <CommandItem value="shipyard">shipyard</CommandItem>
+              <CommandItem value="mothership">mothership</CommandItem>
+            </CommandGroup>
+          </CommandList>
+        </CommandDialog>
+      );
+    }
+    const { rerender } = render(<LateRows late={false} />);
+    const input = screen.getByPlaceholderText('Search commands');
+    const selectedRow = () => screen.getByRole('option', { selected: true }).textContent;
+
+    fireEvent.change(input, { target: { value: 'ship' } });
+    await waitFor(() => expect(selectedRow()).toBe('shipyard'));
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    await waitFor(() => expect(selectedRow()).toBe('mothership'));
+
+    // A better match arrives late, as debounced server results do: it ranks first but takes no selection.
+    rerender(<LateRows late />);
+    await waitFor(() => expect(screen.getAllByRole('option').map(option => option.textContent)[0]).toBe('ship'));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(selectedRow()).toBe('mothership');
+  });
+
+  it('starts on the row named by defaultValue', () => {
+    render(
+      <Command defaultValue="second">
+        <CommandList>
+          <CommandItem value="first">first</CommandItem>
+          <CommandItem value="second">second</CommandItem>
+        </CommandList>
+      </Command>,
+    );
+
+    expect(screen.getByRole('option', { selected: true }).textContent).toBe('second');
+  });
+
+  it('keeps rows mounted while a search runs and remounts them only when it clears', async () => {
+    const mounts: string[] = [];
+    function Row({ name }: { name: string }) {
+      React.useEffect(() => {
+        mounts.push(name);
+      }, [name]);
+      return <>{name}</>;
+    }
+    render(
+      <CommandDialog open onOpenChange={() => {}}>
+        <CommandInput placeholder="Search commands" />
+        <CommandList>
+          <CommandGroup heading="Pages">
+            <CommandItem value="Settings">
+              <Row name="Settings" />
+            </CommandItem>
+          </CommandGroup>
+        </CommandList>
+      </CommandDialog>,
+    );
+    const input = screen.getByPlaceholderText('Search commands');
+    await waitFor(() => expect(mounts).toEqual(['Settings']));
+
+    fireEvent.change(input, { target: { value: 's' } });
+    fireEvent.change(input, { target: { value: 'set' } });
+    await waitFor(() => expect(screen.getByRole('option').textContent).toBe('Settings'));
+    expect(mounts).toEqual(['Settings']);
+
+    fireEvent.change(input, { target: { value: '' } });
+    await waitFor(() => expect(mounts).toEqual(['Settings', 'Settings']));
+  });
+
+  it('puts rows back in source order when a host clears a controlled search', async () => {
+    function ControlledSearch({ search }: { search: string }) {
+      return (
+        <Command>
+          <CommandInput placeholder="Search commands" value={search} />
+          <CommandList>
+            <CommandItem value="mothership">mothership</CommandItem>
+            <CommandItem value="shipyard">shipyard</CommandItem>
+            <CommandItem value="other">other</CommandItem>
+          </CommandList>
+        </Command>
+      );
+    }
+    const rows = () => screen.getAllByRole('option').map(option => option.textContent);
+    const { rerender } = render(<ControlledSearch search="" />);
+
+    rerender(<ControlledSearch search="ship" />);
+    await waitFor(() => expect(rows()).toEqual(['shipyard', 'mothership']));
+
+    rerender(<ControlledSearch search="" />);
+    await waitFor(() => expect(rows()).toEqual(['mothership', 'shipyard', 'other']));
   });
 });

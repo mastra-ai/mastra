@@ -344,6 +344,9 @@ export interface WorkspaceSandbox extends SandboxLifecycle<SandboxInfo> {
   /** Provider type identifier */
   readonly provider: string;
 
+  /** Native pipefail support guaranteed by the shell used for string commands; unset if unknown. */
+  readonly nativePipefail?: boolean;
+
   /**
    * The provider's physical, reattachable sandbox id, resolved after the VM is
    * started (connected or created). Distinct from `id`, which is the logical
@@ -370,6 +373,16 @@ export interface WorkspaceSandbox extends SandboxLifecycle<SandboxInfo> {
    * checkpoint) know to skip them.
    */
   readonly supportsCheckpoints?: boolean;
+
+  /**
+   * Reboot the sandbox's environment, keeping its files.
+   *
+   * For recovering from an environment too busy to answer: running processes
+   * and memory are dropped, files on disk are kept. Works even when commands
+   * time out. Rejects with a 404 or 410 error when the environment is gone.
+   * Optional; providers that can't reboot leave it unset.
+   */
+  restart?(): Promise<void>;
 
   /**
    * Get instructions describing how this sandbox works.

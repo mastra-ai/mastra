@@ -24,7 +24,7 @@ const step1 = createStep({
   execute: async ({ inputData, mastra }) => {
     const { message } = inputData
 
-    const testAgent = mastra.getAgent('testAgent')
+    const testAgent = mastra.getAgentById('test-agent')
     const response = await testAgent.generate(
       `Convert this message into bullet points: ${message}`,
       {
@@ -137,7 +137,7 @@ The `structuredOutput.schema` option accepts any Standard JSON Schema. The agent
 
 Add an agent directly with `.agent()` instead of wrapping it in `createStep()`. It accepts the same options as `createStep(agent, options)`, plus an agent ID string in place of the instance:
 
-```typescript {9} title="src/mastra/workflows/test-workflow.ts"
+```typescript {8} title="src/mastra/workflows/test-workflow.ts"
 import { testAgent } from '../agents/test-agent'
 import { createWorkflow } from '@mastra/core/workflows'
 
@@ -225,11 +225,15 @@ Visit [Input Data Mapping](/docs/workflows/control-flow#input-data-mapping) for 
 
 Add a tool directly with `.tool()` instead of wrapping it in `createStep()`. It accepts a tool instance or a registered tool ID string, plus step-level `retries` and `metadata`:
 
-```typescript {6} title="src/mastra/workflows/test-workflow.ts"
+```typescript title="src/mastra/workflows/test-workflow.ts"
 import { testTool } from '../tools/test-tool'
 import { createWorkflow } from '@mastra/core/workflows'
 
-export const testWorkflow = createWorkflow({}).then(step1).tool(testTool).commit()
+export const testWorkflow = createWorkflow({})
+  .then(step1)
+  // highlight-next-line
+  .tool(testTool)
+  .commit()
 ```
 
 Like `.agent()`, `.tool()` records a declarative entry, so the workflow can be persisted as a [dynamic workflow](/docs/workflows/dynamic-workflows). Visit [Workflow.tool()](/reference/workflows/workflow-methods/tool) for all parameters.

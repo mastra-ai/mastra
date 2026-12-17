@@ -63,7 +63,7 @@ function setup(callIds?: string[]) {
   const model = makeModel(callIds);
   // The `user` each model step resolves with: hosts gate model credentials on it.
   const modelUsers: unknown[] = [];
-  const makeController = async (storage: InMemoryStore) => {
+  const makeController = async (storage: InMemoryStore, initialState?: Record<string, unknown>) => {
     const agent = new Agent({
       id: 'a',
       name: 'a',
@@ -78,6 +78,7 @@ function setup(callIds?: string[]) {
       workspace: createMockWorkspace(),
       id: 'c',
       storage,
+      ...(initialState ? { initialState: initialState as never } : {}),
       modes: [{ id: 'default', name: 'Default', default: true, agent }],
     });
     await controller.init();
@@ -184,6 +185,40 @@ describe('tool approval follows policy changes', () => {
     await new Promise(r => setTimeout(r, 200));
     expect(counter.executed).toBe(1);
   });
+
+  // Technical: auto-approve (`yolo`) lives in session memory and Mastra Code starts
+  // sessions with it on, so a session rebuilt by another controller has it on again.
+  // The post-create pass must not take that default as the answer. (COR-1675)
+  it.each(['after a restart', 'on a second process during a deploy'] as const)(
+    'keeps a call parked with auto-approve off waiting when the session reopens %s',
+    async when => {
+      const { counter, makeController } = setup();
+      const storage = new InMemoryStore();
+      const first = await makeController(storage, { yolo: true });
+      const session = await first.createSession({ id: 's', ownerId: 'o' });
+      await session.state.set({ yolo: false } as never);
+      const threadId = session.thread.getId();
+      const rec = recordEvents(session);
+      void session.sendMessage({ content: 'go' });
+      expect(await until(rec.approvalRequired)).toBe(true);
+      if (when === 'after a restart') await first.destroy();
+
+      const second = await makeController(storage, { yolo: true });
+      const reopened = await second.createSession({ id: 's', ownerId: 'o', threadId } as never);
+      await new Promise(r => setTimeout(r, 300));
+
+      expect(counter.executed).toBe(0);
+      // The call is still waiting, and the user's answer runs it once.
+      if (when === 'after a restart') {
+        await reopened.respondToPersistedToolApproval({ toolCallId: 'call-1', approved: true });
+      } else {
+        session.respondToToolApproval({ decision: 'approve', toolCallId: 'call-1' });
+      }
+      expect(await until(() => counter.executed === 1)).toBe(true);
+      await new Promise(r => setTimeout(r, 200));
+      expect(counter.executed).toBe(1);
+    },
+  );
 
   it('runs both calls when one step parks two approvals and the tool becomes allowed', async () => {
     const { counter, makeController } = setup(['call-1', 'call-2']);

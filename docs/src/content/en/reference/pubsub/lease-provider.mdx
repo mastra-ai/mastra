@@ -21,13 +21,17 @@ You don't construct a `LeaseProvider` directly. Configure a pub/sub backend that
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { Redis } from 'ioredis'
 
 export const mastra = new Mastra({
   // RedisStreamsPubSub implements both PubSub and LeaseProvider
   pubsub: new RedisStreamsPubSub({
     url: process.env.REDIS_URL,
   }),
+  // Every process shares the agent run streams it holds
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
 })
 ```
 

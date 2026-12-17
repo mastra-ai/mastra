@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Logo } from './logo';
 
 const meta: Meta<typeof Logo> = {
-  title: 'Elements/Logo',
+  title: 'Design System/Elements/Logo',
   component: Logo,
   parameters: {
     layout: 'centered',

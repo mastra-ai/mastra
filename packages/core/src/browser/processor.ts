@@ -1,3 +1,4 @@
+import { parseMemoryRequestContext } from '../memory/types';
 import type {
   ComputeStateSignalArgs,
   ComputeStateSignalResult,
@@ -65,10 +66,12 @@ export interface BrowserContext {
 export class BrowserContextProcessor {
   readonly id = 'browser-context';
   readonly stateId = 'browser';
+  readonly #stateSignal: boolean;
 
   constructor(options: { stateSignal?: boolean } = {}) {
+    this.#stateSignal = options.stateSignal !== false;
     // State signals are persisted per thread, so memory-less agents must not expose the hook.
-    if (options.stateSignal === false) {
+    if (!this.#stateSignal) {
       Object.defineProperty(this, 'computeStateSignal', { value: undefined });
     }
   }
@@ -86,11 +89,16 @@ export class BrowserContextProcessor {
       lines.push('The browser is running in visible mode (not headless).');
     }
 
-    if (ctx.sessionId) {
+    // The session id changes with each process. When a thread can carry the browser state signal
+    // it travels there, so this system text stays the same and the prompt cache survives a restart.
+    const memoryContext = parseMemoryRequestContext(args.requestContext);
+    const stateCarriesSessionId = this.#stateSignal && Boolean(memoryContext?.thread?.id && memoryContext.resourceId);
+    if (ctx.sessionId && !stateCarriesSessionId) {
       lines.push(`Session ID: ${ctx.sessionId}`);
     }
 
-    // For CLI providers, include CDP URL for context (injection handles the mechanics)
+    // For CLI providers, include CDP URL for context (injection handles the mechanics). It stays out
+    // of the state signal, which is stored on the thread, because the URL can carry credentials.
     if (ctx.providerType === 'cli' && ctx.cdpUrl) {
       lines.push(`CDP WebSocket URL: ${ctx.cdpUrl}`);
     }
@@ -174,18 +182,21 @@ type BrowserState = {
   activeUrlChangeSource?: 'agent' | 'user';
   pageMetadata?: Record<string, string | number | boolean | null | undefined>;
   closeReason?: 'agent' | 'user' | 'process_restart' | 'error';
+  sessionId?: string;
 };
 
 function getBrowserState(ctx: BrowserContext): BrowserState {
+  const open = ctx.isOpen ?? true;
   return {
     processId: BROWSER_PROCESS_ID,
-    open: ctx.isOpen ?? true,
+    open,
     ...(ctx.currentUrl ? { activeUrl: ctx.currentUrl } : {}),
     ...(ctx.pageTitle ? { pageTitle: ctx.pageTitle } : {}),
     ...(typeof ctx.tabCount === 'number' ? { tabCount: ctx.tabCount } : {}),
     ...(ctx.activeUrlChangeSource ? { activeUrlChangeSource: ctx.activeUrlChangeSource } : {}),
     ...(ctx.pageMetadata ? { pageMetadata: ctx.pageMetadata } : {}),
     ...(ctx.closeReason ? { closeReason: ctx.closeReason } : {}),
+    ...(open && ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
   };
 }
 
@@ -319,6 +330,12 @@ function getChangedBrowserState(previous: BrowserState | undefined, current: Bro
     }
   }
 
+  // A browser that loses its session id, by closing or while open, must say so, or the model keeps
+  // using the old one after a reopen without an id.
+  if (previous.sessionId && !current.sessionId) {
+    changed.sessionId = undefined;
+  }
+
   if (previous.activeUrl !== current.activeUrl && current.activeUrlChangeSource) {
     changed.activeUrlChangeSource = current.activeUrlChangeSource;
   }
@@ -344,6 +361,7 @@ function formatBrowserStateSnapshot(state: BrowserState): string {
   if (state.pageMetadata && Object.keys(state.pageMetadata).length > 0) {
     parts.push(`Page metadata: ${JSON.stringify(state.pageMetadata)}.`);
   }
+  if (state.sessionId) parts.push(`Session ID: ${state.sessionId}.`);
   return parts.join(' ');
 }
 
@@ -361,6 +379,9 @@ function formatBrowserStateDelta(delta: Partial<BrowserState>): string {
   if (typeof delta.tabCount === 'number') parts.push(`${delta.tabCount} open ${delta.tabCount === 1 ? 'tab' : 'tabs'}`);
   if (delta.pageMetadata && Object.keys(delta.pageMetadata).length > 0) {
     parts.push(`page metadata changed to ${JSON.stringify(delta.pageMetadata)}`);
+  }
+  if ('sessionId' in delta) {
+    parts.push(delta.sessionId ? `session ID changed to ${delta.sessionId}` : 'session ID is no longer available');
   }
   return `changed: ${parts.join('; ')}`;
 }

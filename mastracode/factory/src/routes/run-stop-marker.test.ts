@@ -1,6 +1,6 @@
 import { ABORT_AGENT_CONTROLLER_SESSION_ROUTE } from '@mastra/server/handlers/agent-controller';
 import { Hono } from 'hono';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -30,9 +30,13 @@ async function bindSession(workItems: WorkItemsStorage, orgId: string) {
   return binding;
 }
 
-async function setup() {
+async function setupWithBinding() {
   const { workItems } = await createFactoryStorageForTests();
-  const binding = await bindSession(workItems, ORG_ID);
+  return { workItems, binding: await bindSession(workItems, ORG_ID) };
+}
+
+async function setup() {
+  const { workItems, binding } = await setupWithBinding();
   const aborted: string[] = [];
   const app = new Hono();
   app.use('*', createRunStopMarker({ auth: signedInToOrg1, workItems: () => workItems }));
@@ -95,6 +99,7 @@ describe('createRunStopMarker', () => {
           requestRunBindingStop: async () => {
             throw new Error('storage down');
           },
+          listRunBindingsForSession: async () => [],
         }),
       }),
     );
@@ -107,5 +112,70 @@ describe('createRunStopMarker', () => {
 
     expect(response.status).toBe(200);
     expect(aborted).toEqual(['session-1']);
+  });
+
+  it('tells the board engine of the stop once the abort succeeded, for each card the session was running, and who stopped it', async () => {
+    const { workItems, binding } = await setupWithBinding();
+    // The card's phase run going on the session, as the dispatcher leased it; a decision of another
+    // role, or no run at all, names nothing.
+    const decisions = vi.spyOn(workItems, 'listDeferredDecisions');
+    decisions.mockImplementation(async (_orgId, _project, filter) =>
+      filter?.workItemId === binding.workItemId && filter.statuses?.includes('leased')
+        ? [
+            { decision: { type: 'invokeSkill', role: 'review', idempotencyKey: 'ingress-1:review:check' } },
+            { decision: { type: 'invokeSkill', role: 'work', idempotencyKey: 'ingress-2:execute:build' } },
+          ].map(record => record as unknown as Awaited<ReturnType<WorkItemsStorage['listDeferredDecisions']>>[number])
+        : [],
+    );
+    const heard: unknown[] = [];
+    let running = false;
+    const app = new Hono();
+    app.use(
+      '*',
+      createRunStopMarker({
+        auth: signedInToOrg1,
+        workItems: () => workItems,
+        boardEngine: () => ({ runStopped: async (seat, by) => void heard.push({ seat, by }) }),
+        runInFlight: async sessionId => running && sessionId === 'session-1',
+      }),
+    );
+    let fails = false;
+    app.post(ABORT_ROUTE, c => (fails ? c.json({ error: 'no such session' }, 404) : c.json({ success: true })));
+
+    // Nothing going on the session (a run waiting out its retry): the Stop stops nothing.
+    await app.request('/api/agent-controller/code/sessions/session-1/abort', { method: 'POST' });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(heard).toEqual([]);
+
+    running = true;
+    // A run going with no leased run decision of the card's role is no phase run of the card: not told.
+    decisions.mockResolvedValueOnce([]);
+    await app.request('/api/agent-controller/code/sessions/session-1/abort', { method: 'POST' });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(heard).toEqual([]);
+
+    await app.request('/api/agent-controller/code/sessions/session-1/abort', {
+      method: 'POST',
+      headers: { 'user-agent': 'test-browser' },
+    });
+    await vi.waitFor(() =>
+      expect(heard).toEqual([
+        {
+          seat: {
+            orgId: ORG_ID,
+            factoryProjectId: 'project-1',
+            workItemId: binding.workItemId,
+            role: 'work',
+            runKey: 'ingress-2:execute:build',
+          },
+          by: { userId: 'user-1', actorProfile: undefined, context: { userAgent: 'test-browser' } },
+        },
+      ]),
+    );
+
+    fails = true;
+    await app.request('/api/agent-controller/code/sessions/session-1/abort', { method: 'POST' });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(heard).toHaveLength(1);
   });
 });

@@ -21,6 +21,8 @@ export interface TableProps extends ComponentProps<'table'> {
   variant?: TableVariant;
   columnDividers?: boolean;
   style?: CSSProperties;
+  /** The table's `Table.Pagination`, which always sits 16px under the table. */
+  footer?: ReactNode;
 }
 
 const rowSize = {
@@ -56,11 +58,18 @@ function TableFrame({ variant, size = 'default', className, columnDividers, ...p
   return <table className={cn('w-full', rowSize[size], className)} {...props} />;
 }
 
-export function Table({ variant = 'default', ...props }: TableProps) {
-  return (
+export function Table({ variant = 'default', footer, ...props }: TableProps) {
+  const table = (
     <TableVariantContext value={variant}>
       <TableFrame variant={variant} {...props} />
     </TableVariantContext>
+  );
+  if (!footer) return table;
+  return (
+    <div className="flex flex-col gap-4">
+      {table}
+      {footer}
+    </div>
   );
 }
 

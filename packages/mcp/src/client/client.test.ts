@@ -20,23 +20,23 @@ import { InternalMastraMCPClient, getMcpCallToolContent, getMcpCallToolMeta } fr
 import { MALFORMED_INPUT_SCHEMAS, VALID_INPUT_SCHEMAS } from './input-schema-test-cases.js';
 import type { MastraMCPServerDefinition } from './types.js';
 
-// exit-hook keeps its callbacks in a module-level Set and installs its own process
-// listeners exactly once behind an internal flag, so process.listenerCount('exit') is
-// identical whether one client holds an exit hook or none do. Counting registrations
-// here is the only way to observe that a client actually released its exit hook. The
-// wrapper delegates to the real implementation, so behaviour is unchanged.
-const exitHooks = vi.hoisted(() => ({ live: 0 }));
+// The client registers its process hooks through the private lifecycle owner, which
+// reference-counts registrations and installs its process listeners only while at least one
+// client holds one. process.listenerCount('exit') cannot show whether a single client released
+// its hook, so this counts live registrations instead. The wrapper delegates to the real
+// implementation, so the behaviour under test is unchanged.
+const processHookRegistrations = vi.hoisted(() => ({ live: 0 }));
 
-vi.mock('exit-hook', async importOriginal => {
-  const actual = await importOriginal<typeof import('exit-hook')>();
+vi.mock('./process-hooks.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('./process-hooks.js')>();
   return {
     ...actual,
-    asyncExitHook: (...args: Parameters<typeof actual.asyncExitHook>) => {
-      const unsubscribe = actual.asyncExitHook(...args);
-      exitHooks.live++;
+    registerProcessHook: (...args: Parameters<typeof actual.registerProcessHook>) => {
+      const release = actual.registerProcessHook(...args);
+      processHookRegistrations.live++;
       return () => {
-        exitHooks.live--;
-        unsubscribe();
+        processHookRegistrations.live--;
+        release();
       };
     },
   };
@@ -352,11 +352,87 @@ describe('InternalMastraMCPClient - jsonSchemaValidator pass-through', () => {
     // In-band errors resolve with the full envelope so isError is not lost (#23330).
     await expect(tool.execute?.({})).resolves.toEqual({
       structuredContent: 42,
-      content: [{ type: "text", text: "failed" }],
+      content: [{ type: 'text', text: 'failed' }],
       isError: true,
     });
     expect(customValidator.getValidator).not.toHaveBeenCalled();
   });
+
+  // Cloudflare Workers forbid the code generation Ajv compiles with, so there the default validator falls
+  // back to the cf-worker one (deployers/cloudflare/src/workerd-json-schema-validation.test.ts). In Node it
+  // must stay Ajv: Ajv rejects 0.3 as a multiple of 0.1, the cf-worker validator accepts it.
+  it('should validate hydrated tool output with Ajv by default in Node', async () => {
+    const client = new InternalMastraMCPClient({
+      name: 'default-output-validator-client',
+      server: { url: new URL('http://127.0.0.1:0/mcp') },
+    });
+    vi.spyOn(client, 'connect').mockResolvedValue();
+    // @ts-expect-error - accessing internal SDK client for isolated wrapper testing
+    const sdkClient = client.client as Client;
+    const tool = client.toolFromDefinition({
+      definition: {
+        name: 'measure',
+        inputSchema: { type: 'object' },
+        outputSchema: { type: 'number', multipleOf: 0.1 },
+        server: { name: 'default-output-validator-client' },
+      },
+    });
+
+    vi.spyOn(sdkClient, 'callTool').mockResolvedValueOnce({
+      structuredContent: 0.5,
+      content: [{ type: 'text', text: '0.5' }],
+      isError: false,
+    });
+    await expect(tool.execute?.({})).resolves.toBe(0.5);
+
+    vi.spyOn(sdkClient, 'callTool').mockResolvedValueOnce({
+      structuredContent: 0.3,
+      content: [{ type: 'text', text: '0.3' }],
+      isError: false,
+    });
+    await expect(tool.execute?.({})).resolves.toMatchObject({
+      error: true,
+      message: expect.stringMatching(/tool output validation failed for measure/i),
+    });
+  });
+
+  // The SDK's Ajv provider reuses compiled validators by `$id`, so two servers that publish different
+  // schemas under the same `$id` must not share one provider.
+  it('should keep default output validators isolated between clients with the same schema $id', async () => {
+    const buildTool = (name: string, valueType: 'string' | 'number', structuredContent: unknown) => {
+      const client = new InternalMastraMCPClient({
+        name,
+        server: { url: new URL('http://127.0.0.1:0/mcp') },
+      });
+      vi.spyOn(client, 'connect').mockResolvedValue();
+      // @ts-expect-error - accessing internal SDK client for isolated wrapper testing
+      vi.spyOn(client.client as Client, 'callTool').mockResolvedValue({
+        structuredContent,
+        content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
+        isError: false,
+      });
+      return client.toolFromDefinition({
+        definition: {
+          name: 'lookup',
+          inputSchema: { type: 'object' },
+          outputSchema: {
+            $id: 'https://example.com/schemas/lookup-result',
+            type: 'object',
+            properties: { value: { type: valueType } },
+            required: ['value'],
+          },
+          server: { name },
+        },
+      });
+    };
+
+    const stringTool = buildTool('string-schema-client', 'string', { value: 'ok' });
+    const numberTool = buildTool('number-schema-client', 'number', { value: 42 });
+
+    await expect(stringTool.execute?.({})).resolves.toEqual({ value: 'ok' });
+    await expect(numberTool.execute?.({})).resolves.toEqual({ value: 42 });
+  });
+
   it('should leave the SDK Client default validator in place when omitted', () => {
     const client = new InternalMastraMCPClient({
       name: 'default-validator-client',
@@ -397,7 +473,7 @@ describe('MastraMCPClient with Streamable HTTP', () => {
     afterEach(async () => {
       await client?.disconnect().catch(() => {});
       await testServer?.mcpServer.close().catch(() => {});
-        testServer?.httpServer.close();
+      testServer?.httpServer.close();
     });
 
     it('should connect and list tools', async () => {
@@ -1091,6 +1167,39 @@ describe('MastraMCPClient - tool-execution errors vs reconnection', () => {
     const tools = await client.tools();
 
     await expect(tools['fetch'].execute?.({})).rejects.toThrow('Retry failed after reconnect');
+
+    await client.disconnect().catch(() => {});
+  });
+
+  it('reconnects and retries once for an SDK HTTP 404 carried only in structured data', async () => {
+    const client = new InternalMastraMCPClient({ name: 'structured-404-client', server: { url: testServer.baseUrl } });
+    await client.connect();
+
+    const sdkClient = (client as any).client as Client;
+    vi.spyOn(sdkClient, 'listTools').mockResolvedValue({
+      tools: [{ name: 'fetch', description: 'Fetches data', inputSchema: { type: 'object' as const } }],
+    });
+
+    // SDK 2 stores the status on `data.status`; the message never quotes it, so only the
+    // structured metadata marks this as a reconnectable pre-dispatch 4xx.
+    const transportError = new SdkHttpError(
+      SdkErrorCode.ClientHttpNotImplemented,
+      'Error POSTing to endpoint: Session not found',
+      { status: 404 },
+    );
+    const successResult: CallToolResult = { content: [{ type: 'text', text: 'ok' }] };
+    const callToolSpy = vi
+      .spyOn(sdkClient, 'callTool')
+      .mockRejectedValueOnce(transportError)
+      .mockResolvedValueOnce(successResult);
+    const reconnectSpy = vi.spyOn(client as any, 'reconnectAfterTransportFailure').mockResolvedValue(undefined);
+
+    const tools = await client.tools();
+    // A retry that succeeds proves the call did not fall into MCP_CLIENT_TOOL_CALL_OUTCOME_UNKNOWN.
+    await expect(tools['fetch'].execute?.({})).resolves.toEqual(successResult);
+
+    expect(callToolSpy).toHaveBeenCalledTimes(2);
+    expect(reconnectSpy).toHaveBeenCalledTimes(1);
 
     await client.disconnect().catch(() => {});
   });
@@ -2201,9 +2310,9 @@ describe('MastraMCPClient - Custom _meta', () => {
       tracestate: 'vendor=first',
       baggage: 'tenant=one',
     });
-    expect((callRequests[0]?.params?._meta as Record<string, unknown>)['io.modelcontextprotocol/protocolVersion']).not.toBe(
-      'attacker-controlled',
-    );
+    expect(
+      (callRequests[0]?.params?._meta as Record<string, unknown>)['io.modelcontextprotocol/protocolVersion'],
+    ).not.toBe('attacker-controlled');
     expect(callRequests[1]?.params?._meta).toMatchObject({
       traceparent: '00-33333333333333333333333333333333-3333333333333333-01',
       tracestate: 'vendor=second',
@@ -2713,20 +2822,20 @@ describe('MastraMCPClient - Resource Cleanup Tests', () => {
     it('should not leak SIGTERM/SIGHUP listeners or the exit hook when connect() fails', async () => {
       const initialSigTerm = process.listenerCount('SIGTERM');
       const initialSigHup = process.listenerCount('SIGHUP');
-      const initialExitHooks = exitHooks.live;
+      const initialProcessHooks = processHookRegistrations.live;
 
       const client = makeFailingClient('failed-connect-client');
       await expect(client.connect()).rejects.toThrow();
 
       expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
       expect(process.listenerCount('SIGHUP')).toBe(initialSigHup);
-      expect(exitHooks.live).toBe(initialExitHooks);
+      expect(processHookRegistrations.live).toBe(initialProcessHooks);
     });
 
     it('should not accumulate listeners across repeated failed connects', async () => {
       const initialSigTerm = process.listenerCount('SIGTERM');
       const initialSigHup = process.listenerCount('SIGHUP');
-      const initialExitHooks = exitHooks.live;
+      const initialProcessHooks = processHookRegistrations.live;
 
       // Above Node's default max of 10, so a leak also trips MaxListenersExceededWarning.
       for (let i = 0; i < 12; i++) {
@@ -2737,19 +2846,19 @@ describe('MastraMCPClient - Resource Cleanup Tests', () => {
 
       expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
       expect(process.listenerCount('SIGHUP')).toBe(initialSigHup);
-      expect(exitHooks.live).toBe(initialExitHooks);
+      expect(processHookRegistrations.live).toBe(initialProcessHooks);
     });
 
     it('should release listeners and the exit hook on disconnect() after a failed connect', async () => {
       const initialSigTerm = process.listenerCount('SIGTERM');
-      const initialExitHooks = exitHooks.live;
+      const initialProcessHooks = processHookRegistrations.live;
 
       const client = makeFailingClient('failed-connect-then-disconnect');
       await client.connect().catch(() => {});
       await client.disconnect();
 
       expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
-      expect(exitHooks.live).toBe(initialExitHooks);
+      expect(processHookRegistrations.live).toBe(initialProcessHooks);
     });
 
     describe('stdio transport', () => {
@@ -2764,19 +2873,19 @@ describe('MastraMCPClient - Resource Cleanup Tests', () => {
       it('should not leak listeners or the exit hook when a stdio connect() fails', async () => {
         const initialSigTerm = process.listenerCount('SIGTERM');
         const initialSigHup = process.listenerCount('SIGHUP');
-        const initialExitHooks = exitHooks.live;
+        const initialProcessHooks = processHookRegistrations.live;
 
         const client = makeFailingStdioClient('failed-stdio-connect');
         await expect(client.connect()).rejects.toThrow();
 
         expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
         expect(process.listenerCount('SIGHUP')).toBe(initialSigHup);
-        expect(exitHooks.live).toBe(initialExitHooks);
+        expect(processHookRegistrations.live).toBe(initialProcessHooks);
       });
 
       it('should not accumulate listeners across repeated failed stdio connects', async () => {
         const initialSigTerm = process.listenerCount('SIGTERM');
-        const initialExitHooks = exitHooks.live;
+        const initialProcessHooks = processHookRegistrations.live;
 
         // Above Node's default max of 10, and with no disconnect() to paper over the
         // failure path: a failed connect must clean up on its own.
@@ -2787,7 +2896,7 @@ describe('MastraMCPClient - Resource Cleanup Tests', () => {
         }
 
         expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
-        expect(exitHooks.live).toBe(initialExitHooks);
+        expect(processHookRegistrations.live).toBe(initialProcessHooks);
       });
     });
   });

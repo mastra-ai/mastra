@@ -8,8 +8,9 @@
 // Import types from AI SDK packages
 import type { AnthropicProviderOptions } from '@ai-sdk/anthropic-v6';
 import type { DeepSeekLanguageModelChatOptions } from '@ai-sdk/deepseek-v7';
-import type { GoogleGenerativeAIProviderOptions } from '@ai-sdk/google-v6';
-import type { OpenAIResponsesProviderOptions } from '@ai-sdk/openai-v6';
+import type { GoogleGenerativeAIProviderOptions } from '@ai-sdk/google-v7';
+import type { OpenAIResponsesProviderOptions as OpenAIResponsesProviderOptionsV6 } from '@ai-sdk/openai-v6';
+import type { OpenAIResponsesProviderOptions } from '@ai-sdk/openai-v7';
 import type { SharedV2ProviderOptions } from '@ai-sdk/provider-v5';
 import type { SharedV3ProviderOptions } from '@ai-sdk/provider-v6';
 import type { SharedV4ProviderOptions } from '@ai-sdk/provider-v7';
@@ -29,8 +30,11 @@ export type DeepSeekChatOptions = Omit<DeepSeekLanguageModelChatOptions, 'thinki
   reasoningEffort?: DeepSeekLanguageModelChatOptions['reasoningEffort'] | 'medium' | 'xhigh';
 };
 
-// Alias for consistency
-export type GoogleProviderOptions = GoogleGenerativeAIProviderOptions;
+// Types come from v7 because v6's declarations fail strict consumers without skipLibCheck (TS2411), but the
+// built-in Google provider runs on v6, which rejects 'AUDIO' response modalities.
+export type GoogleProviderOptions = Omit<GoogleGenerativeAIProviderOptions, 'responseModalities'> & {
+  responseModalities?: ('TEXT' | 'IMAGE')[];
+};
 export type OpenAITransport = 'auto' | 'websocket' | 'fetch';
 export type ResponsesWebSocketOptions = {
   /**
@@ -70,7 +74,7 @@ export type AzureWebSocketOptions = Omit<ResponsesWebSocketOptions, 'url'> & {
    */
   url?: string;
 };
-export type AzureProviderOptions = OpenAIResponsesProviderOptions & {
+export type AzureProviderOptions = OpenAIResponsesProviderOptionsV6 & {
   /**
    * Select the transport used for streaming responses.
    * - `fetch` uses HTTP streaming.
@@ -106,7 +110,7 @@ export type DeepSeekProviderOptions = DeepSeekChatOptions;
  * });
  * ```
  */
-export type ProviderOptions = (SharedV2ProviderOptions | SharedV3ProviderOptions) & {
+export type ProviderOptions = (SharedV2ProviderOptions | SharedV3ProviderOptions | SharedV4ProviderOptions) & {
   anthropic?: AnthropicProviderOptions & Record<string, any>;
   deepseek?: DeepSeekProviderOptions & Record<string, any>;
   google?: GoogleProviderOptions & Record<string, any>;
