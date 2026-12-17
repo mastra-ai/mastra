@@ -561,9 +561,10 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
   resultHidden?: boolean;
   /**
    * The result as the stream emitted it, set only when an output processor changed it. Run hooks
-   * report this value, as plain reports the emitted tool-result chunk.
+   * report this value, as plain reports the emitted tool-result chunk. It's wrapped so a result a
+   * processor emptied stays set once serialized.
    */
-  emittedResult?: unknown;
+  emittedResult?: { value: unknown };
   /**
    * Non-transient data-* chunks emitted by output processors via
    * writer.custom() during this tool call. The tool-call step's messageList

@@ -243,7 +243,7 @@ const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
   // gets the result; callbacks must not report a result the stream never emitted.
   resultHidden: z.boolean().optional(),
   // The result as the stream emitted it, when an output processor changed it.
-  emittedResult: z.unknown().optional(),
+  emittedResult: z.object({ value: z.unknown() }).optional(),
   tripwire: z
     .object({
       reason: z.string(),
@@ -1756,6 +1756,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   modelOutputComputed: true,
                 }
               : undefined;
+          let emittedResult: { value: unknown } | undefined;
           if (pubsub) {
             try {
               const resultChunk = await applyToolPayloadTransformToChunk(
@@ -1790,6 +1791,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 messageList,
                 processorObservabilityContext,
                 collectProcessorDataPart,
+                chunk => {
+                  if (chunk.type !== 'tool-result' || chunk.payload.toolCallId !== toolCallId) return;
+                  emittedResult = chunk.payload.result === result ? undefined : { value: chunk.payload.result };
+                },
               );
             } catch (emitError) {
               if (emitError instanceof DurableOutputProcessorError) {
@@ -1801,6 +1806,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           return {
             ...typedInput,
             result,
+            ...(emittedResult ? { emittedResult } : {}),
             ...(validationErrorOutput ?? {}),
             ...(processorDataParts.length ? { processorDataParts } : {}),
           };
@@ -3576,7 +3582,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         let transformMetadata: DurableToolCallOutput['transformMetadata'];
         let resultEmitted = false;
         let resultHidden = false;
-        let emittedResult: unknown;
+        let emittedResult: { value: unknown } | undefined;
         if (pubsub && !wasSuspended) {
           try {
             const resultChunk = await applyToolPayloadTransformToChunk(
@@ -3614,7 +3620,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               chunk => {
                 if (chunk.type !== 'tool-result' || chunk.payload.toolCallId !== toolCallId) return;
                 resultEmitted = true;
-                emittedResult = chunk.payload.result === result ? undefined : chunk.payload.result;
+                emittedResult = chunk.payload.result === result ? undefined : { value: chunk.payload.result };
               },
             );
           } catch (emitError) {
@@ -3654,7 +3660,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
           modelOutputComputed,
           ...(resultHidden ? { resultHidden: true } : {}),
-          ...(emittedResult !== undefined ? { emittedResult } : {}),
+          ...(emittedResult ? { emittedResult } : {}),
           ...(approvalGrant ?? {}),
           ...(processorDataParts.length ? { processorDataParts } : {}),
           ...(transformMetadata ? { transformMetadata } : {}),

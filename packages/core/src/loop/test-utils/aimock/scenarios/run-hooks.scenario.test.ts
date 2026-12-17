@@ -750,6 +750,72 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     ]);
   });
 
+  itFailsOnInngest('report a tool result an output processor emptied as the stream emitted it', async () => {
+    const log: Logged[] = [];
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: [
+        {
+          id: 'empty-lookup',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+            part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: undefined } } : part,
+        },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', hasToolResult: false }, { toolCalls: [lookupCall] });
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    expect(log[0]!.event.toolResults).toHaveLength(1);
+    expect(log[0]!.event.toolResults![0]).toMatchObject({ toolCallId: 'call_lookup', toolName: 'lookup' });
+    expect(log[0]!.event.toolResults![0]!.result).toBeUndefined();
+  });
+
+  itFailsOnInngest('report the result of a call beforeApproval rejected as the stream emitted it', async () => {
+    const log: Logged[] = [];
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look up a status.',
+      inputSchema: z.object({ query: z.string() }),
+      requireApproval: true,
+      beforeApproval: async () => ({ proceed: false, output: 'No such entry.' }),
+      execute: async () => ({ status: 'ok' }),
+    });
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: [
+        {
+          id: 'redact-lookup',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+            part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: '[redacted]' } } : part,
+        },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', hasToolResult: false }, { toolCalls: [lookupCall] });
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    expect(log[0]!.event.toolResults).toEqual([
+      { toolCallId: 'call_lookup', toolName: 'lookup', result: '[redacted]' },
+    ]);
+  });
+
   itFailsOnInngest('leave out a tool call that failed, as the stream emitted no result for it', async () => {
     const log: Logged[] = [];
     const lookup = createTool({
