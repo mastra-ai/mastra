@@ -63,7 +63,7 @@ for (let round = 1; published.length > 0; round++) {
       `Still on npmjs after ${MAX_ROUNDS} version rounds: ${published.map(name => `${name}@${versionOf(name)}`).join(', ')}`,
     );
   }
-  // A unique name: in pre mode, .changeset/pre.json records consumed changesets by name and skips them.
+  // A unique name: in pre mode, consumed changesets move to .changeset/pre/ and a reused name would collide there.
   writeFileSync(
     join(root, `.changeset/mcp-compat-version-packages-regression-${Date.now()}-${round}.md`),
     `---\n${published.map(name => `'${name}': patch`).join('\n')}\n---\n\nMCP compat regression check: simulate a version-packages PR.\n`,

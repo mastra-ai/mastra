@@ -528,7 +528,7 @@ jobs:
       - name: Add tags
         if: ${{ !inputs.dry_run }}
         run: |
-          pnpm changeset-cli tag
+          pnpm changeset-cli git-tag
           # GitHub validates rulesets per pushed ref and rejects the whole push with
           # "Timed out validating the rule" when a release has ~80 tags, so push the
           # release's tags in small batches and retry a batch that fails.

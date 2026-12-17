@@ -48,9 +48,11 @@ jobs:
               pull_number: prNumber,
             });
 
-            // Filter to only changeset files early
+            // Filter to only changeset files early. Pre mode moves already-released changesets
+            // into .changeset/pre/, which is not a new bump.
             const changesetFiles = files.filter(
               file => file.filename.startsWith('.changeset/') && 
+                      !file.filename.startsWith('.changeset/pre/') &&
                       file.filename.endsWith('.md') &&
                       file.status !== 'removed'
             );
