@@ -147,18 +147,7 @@ unsubscribe()
 
 Returns: `() => void`
 
-Run lifecycle updates arrive as `run_status` events with the authoritative `runId`, a status of `running`, `suspended`, `interrupted`, `success`, `failed`, or `aborted`, and an optional retained `failure`. Retained statuses are replayed when the Session reconnects to its thread.
-
-```typescript
-const unsubscribe = session.subscribe(event => {
-  if (event.type === 'run_status') {
-    console.log(event.runId, event.status)
-    if (event.status === 'failed') console.error(event.failure)
-  }
-})
-```
-
-Use `getRunStatus()` for a point-in-time lookup when no subscriber is attached.
+Listen for `run_status` events to track runs on the current thread. Each event includes `runId`, `status`, and, for failed runs, `failure` when available. When you reconnect to a thread, you may also receive retained statuses for earlier runs. Use [`getRunStatus()`](#getrunstatus) to check a specific run without subscribing.
 
 When a processor such as Mastra Code's model rotation emits a `data-mastracode-model-fallback` part after moving a request to a fallback model, the reply gets that part under the same message ID the reply is saved with. The part is held until the reply's `step-start` arrives, so it isn't sent if the stream ends before then. If the reply hasn't started yet, the part arrives in its `message_start` event. Otherwise it arrives in a `message_update` event of type `part`, with its index. Its data holds `from` and `to` (each with `entryId` and `label`), `reason` (`'pool-exhausted'` or `'persistent-outage'`), `at`, and an optional `failure.kind`. To check a stored failure kind at runtime, compare it against `PROVIDER_FAILURE_KINDS` from `@mastra/core/error`:
 
@@ -212,26 +201,22 @@ Returns: `Promise<MastraMemory | undefined>`. Returns `undefined` when the curre
 
 #### `sendMessage({ content, files?, requestContext?, author?, signalId? })`
 
-Send a user message and wait for the run to finish, suspend, fail, or abort. The session creates a thread first when no thread is active. Pass `author` when the host has authenticated the sender. Returns `Promise<void>`.
+Send a user message and wait for the run to finish, suspend, fail, or abort. The session creates a thread first when no thread is active. Pass `author` when the host has authenticated the sender.
 
 ```typescript
 await session.sendMessage({
   content: 'Summarize this file.',
   files: [{ data: fileContents, mediaType: 'text/plain', filename: 'notes.txt' }],
   author: { id: 'user-123' },
-})
-```
-
-Pass a stable `signalId` when the application needs to look up the admitted run during execution or after reconnecting. Reuse the same value only for retries of the same application submission.
-
-```typescript
-await session.sendMessage({
-  content: 'Place my order.',
-  signalId: 'order-command-123',
+  signalId: 'notes-summary-1',
 })
 ```
 
 The author persists under `content.metadata.signal.author`. Read it with `getMessageAuthor(message)` from `@mastra/core/agent`. When `requestContext` carries `MASTRA_MESSAGE_AUTHOR_KEY`, the session uses that value if `author` is omitted. See [Reserved keys](/docs/server/request-context#reserved-keys).
+
+Pass a stable `signalId` to look up the run with [`getRunStatus()`](#getrunstatus). Use a different ID for each new message.
+
+Returns: `Promise<void>`
 
 #### `queueMessage({ content, files?, requestContext?, author? })`
 
@@ -281,46 +266,28 @@ Returns: `string | null`
 
 #### `getRunStatus()`
 
-Read the retained status of a run on the Session's current thread. Pass exactly one of `runId` or `signalId`.
+Check a run on the current thread. Pass either the `runId` from a `run_status` event or the `signalId` you passed to `sendMessage()`:
 
 ```typescript
-const status = await session.getRunStatus({ runId })
+const run = await session.getRunStatus({ signalId: 'notes-summary-1' })
 
-if (status?.status === 'failed') {
-  console.error(status.failure)
+if (run?.status === 'failed') {
+  console.error(run.failure)
 }
 ```
 
-Use `signalId` when the caller assigned the message identity before sending and needs to resolve the admitted run ID:
+If you already know the run ID, use `session.getRunStatus({ runId })` instead. The method throws if you pass both IDs, omit both IDs, or have no active thread.
 
-```typescript
-const status = await session.getRunStatus({
-  signalId: 'order-command-123',
-})
-```
+Returns: `Promise<SessionRunStatus | undefined>`
 
-Returns:
-
-```typescript
-type SessionRunStatus =
-  | {
-      runId: string
-      status: 'running' | 'success' | 'failed' | 'aborted' | 'suspended' | 'interrupted'
-      failure?: unknown
-    }
-  | undefined
-```
+The result includes `runId`, an optional `failure` for failed runs, and one of these `status` values:
 
 - `running`: The run is active.
-- `suspended`: The run is parked until suspended work receives a response.
-- `interrupted`: A durable run stopped during a shutdown or ownership handoff and may continue under the same run ID.
-- `success`, `failed`, or `aborted`: The run reached a terminal outcome.
+- `suspended`: The run is waiting for a response before it can resume.
+- `interrupted`: The run stopped during shutdown or a change of ownership and can resume with the same `runId`.
+- `success`, `failed`, or `aborted`: The run finished successfully, failed, or was canceled.
 
-`getRunStatus()` reads the thread journal without loading message history. It returns `undefined` if the backend can't read retained events, the identity is unknown, or the required entries have expired. A lookup by `signalId` also returns `undefined` if the journal doesn't yet contain the mapping to a run. This doesn't mean the send failed.
-
-Redis Streams and Valkey Streams support lookup after a restart while they retain the required entries. Message and suspension storage alone don't provide run status.
-
-The method throws when both identities or neither identity is supplied, or when the Session has no active thread.
+The method reads retained thread events without loading message history. It returns `undefined` if the ID is unknown, the backend doesn't support retained event reads, or the required events have expired. A lookup by `signalId` can also return `undefined` before Mastra records the corresponding `runId`. This doesn't mean the send failed.
 
 #### `abort()`
 
