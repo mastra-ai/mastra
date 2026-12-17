@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createClient } from '@libsql/client';
 import { expect, it, vi } from 'vitest';
 import * as clients from '../shared/create-client';
 import { LibSQLStore, VaultLibSQL } from '../storage';
@@ -135,5 +136,39 @@ it('keeps other domains available without trusting an injected file client for V
     expect(() => new VaultLibSQL({ client })).toThrow(/primary client/);
   } finally {
     await store.close();
+  }
+});
+
+it('adds delegateAgentId to grant tables created before delegation existed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vault-libsql-upgrade-'));
+  const url = `file:${join(dir, 'vault.db')}`;
+  const legacy = new LibSQLStore({ id: 'legacy', url });
+  try {
+    await legacy.init();
+    const vault = await legacy.getStore('vault');
+    if (!vault) throw new Error('Vault storage missing');
+    const raw = createClient({ url });
+    await raw.execute('ALTER TABLE "mastra_vault_grants" DROP COLUMN "delegateAgentId"');
+    raw.close();
+    await vault.init();
+    const grant = {
+      id: 'g',
+      orgId: 'org',
+      ownerKind: 'user' as const,
+      ownerId: 'alice',
+      label: 'github',
+      hosts: ['api.github.com'],
+      credential: { type: 'static' as const, header: 'authorization' },
+      delegateAgentId: 'agent-a',
+      createdAt: new Date(),
+      keyId: 'key',
+      mac: 'mac',
+    };
+    await vault.insertGrant(grant);
+    const [stored] = await vault.listActiveGrants({ orgId: 'org', ownerKind: 'user', ownerId: 'alice' });
+    expect(stored?.delegateAgentId).toBe('agent-a');
+  } finally {
+    await legacy.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

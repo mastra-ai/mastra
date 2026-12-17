@@ -144,3 +144,33 @@ it('preserves retired sessions, grant isolation and binding fences across Postgr
     }
   }
 });
+
+it('adds delegateAgentId to grant tables created before delegation existed', async () => {
+  const schemaName = `vault_${randomUUID().replaceAll('-', '')}`;
+  const connectionString = process.env.DB_URL || 'postgresql://postgres:postgres@localhost:5434/mastra';
+  const admin = new Pool({ connectionString });
+  try {
+    const vault = new VaultPG({ pool: admin, schemaName });
+    await vault.init();
+    await admin.query(`ALTER TABLE "${schemaName}"."mastra_vault_grants" DROP COLUMN "delegateAgentId"`);
+    await new VaultPG({ pool: admin, schemaName }).init();
+    await vault.insertGrant({
+      id: 'g',
+      orgId: 'org',
+      ownerKind: 'user',
+      ownerId: 'alice',
+      label: 'github',
+      hosts: ['api.github.com'],
+      credential: { type: 'static', header: 'authorization' },
+      delegateAgentId: 'agent-a',
+      createdAt: new Date(),
+      keyId: 'key',
+      mac: 'mac',
+    });
+    const [stored] = await vault.listActiveGrants({ orgId: 'org', ownerKind: 'user', ownerId: 'alice' });
+    expect(stored?.delegateAgentId).toBe('agent-a');
+  } finally {
+    await admin.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    await admin.end();
+  }
+});
