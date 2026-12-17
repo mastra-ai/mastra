@@ -806,6 +806,44 @@ describe('Knowledge reembed()', () => {
       expect(itemVectors()).toEqual(ids);
     });
 
+    it('respects SDK byte limits and stops serial item calls at a payment refusal', async () => {
+      await seedSequence(3);
+      const calls: string[][] = [];
+      let refused = false;
+      const model = {
+        specificationVersion: 'v4' as const,
+        provider: 'test',
+        modelId: 'byte-limit',
+        maxEmbeddingsPerCall: 10,
+        supportsParallelCalls: true,
+        [Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall')]: 10,
+        async doEmbed({ values }: { values: string[] }) {
+          if (values[0]?.startsWith('message')) {
+            calls.push(values);
+            if (!refused && values.includes('message 1')) {
+              refused = true;
+              throw retryable(402);
+            }
+          }
+          return { embeddings: values.map(() => [1, 0, 0, 0]), warnings: [] };
+        },
+      };
+      const client = new Knowledge({
+        storage,
+        scopes: knowledgeMemoryScopes(),
+        vector,
+        embedder: model,
+        embedderOptions: { maxRetries: 1 },
+      });
+      const options = { scope: 'org:acme', pauseOnPaymentRequired: true };
+      const paused = await client.reembed(options);
+      expect(paused.paymentRequired).toBe(true);
+      expect(calls).toEqual([['message 2'], ['message 1']]);
+      const resumed = await client.reembed({ ...options, cursor: paused.nextCursor });
+      expect(resumed.failed).toEqual([]);
+      expect(calls.slice(2)).toEqual([['message 1'], ['message 0']]);
+    });
+
     it('stops SDK retries on a retryable payment refusal during embedMany', async () => {
       await seedSequence(3);
       state.inputs = [];
