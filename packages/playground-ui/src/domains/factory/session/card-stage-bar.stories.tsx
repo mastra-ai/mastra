@@ -53,3 +53,11 @@ type Story = StoryObj<typeof CardStageBar>;
 export const InWorkingPhase: Story = {};
 
 export const Moving: Story = { args: { moving: true } };
+
+/** A project agent runs Planning, so the pill and the phase's option name it; Factory's default agent goes unnamed. */
+export const RunByProjectAgent: Story = {
+  args: {
+    current: { ...planning, agent: 'Gavin' },
+    track: [backlog, { ...planning, agent: 'Gavin' }, execute, done],
+  },
+};

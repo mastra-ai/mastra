@@ -623,3 +623,146 @@ describe('card session', () => {
     expect(screen.queryByText('Fix the login redirect')).toBeNull();
   });
 });
+
+// A board whose Planning phase a project agent runs, and whose Build phase Factory's default code agent runs.
+const agentBoard: InstalledBoardInfo = {
+  ...board,
+  phases: [
+    {
+      id: 'backlog',
+      name: 'Backlog',
+      title: 'Backlog',
+      kind: 'resting',
+      nextPhases: ['planning'],
+      transitions: [{ outcome: null, to: 'planning' }],
+    },
+    {
+      id: 'planning',
+      name: 'Planning',
+      title: 'Planning',
+      kind: 'working',
+      context: 'plan',
+      agentId: 'gavin',
+      nextPhases: ['build'],
+      transitions: [{ outcome: null, to: 'build' }],
+    },
+    {
+      id: 'build',
+      name: 'Build',
+      title: 'Build',
+      kind: 'working',
+      context: 'work',
+      agentId: 'code-agent',
+      nextPhases: [],
+      transitions: [],
+    },
+  ],
+};
+
+const projectAgents: BoardCatalogResponse['agents'] = [
+  { id: 'code-agent', name: 'Code agent' },
+  { id: 'gavin', name: 'Gavin' },
+];
+
+/** Serves `agentBoard`, with the catalog's agents unless the server is older than phase agents. */
+function serveAgentBoard(agents: BoardCatalogResponse['agents']) {
+  server.use(
+    http.get(`${API}/boards`, () =>
+      HttpResponse.json({ boards: [agentBoard], ...(agents ? { agents } : {}) } satisfies BoardCatalogResponse),
+    ),
+  );
+}
+
+const threadHost = (overrides: Partial<SessionHost> = {}) =>
+  sessionHost({ routeKind: 'user-thread', sessionId: THREAD, threadId: THREAD, ...overrides });
+
+describe('the agents a card session names', () => {
+  it("names the project agent that runs the card's phase in the stage pill, and in its menu", async () => {
+    serveCard({ ...card, stages: ['planning'], sessions: { plan: { sessionId: THREAD, threadId: THREAD } } });
+    serveAgentBoard(projectAgents);
+    const user = userEvent.setup();
+    renderHost(threadHost(), <CardThreadPage />);
+
+    const stageBar = await screen.findByRole('group', { name: 'Card stage' });
+    const trigger = await within(stageBar).findByRole('button', { name: 'Change stage from Planning, run by Gavin' });
+    expect(within(trigger).getByText('Gavin')).toBeTruthy();
+
+    await user.click(trigger);
+    expect(await screen.findByRole('menuitemradio', { name: 'Planning, run by Gavin, current stage' })).toBeTruthy();
+    // Factory's own code agent runs Build, as it runs every phase that names no agent: nothing to tell apart.
+    expect(screen.getByRole('menuitemradio', { name: 'Move to Build' }).textContent).not.toContain('Code agent');
+  });
+
+  it("names no agent for a phase Factory's default code agent runs", async () => {
+    serveCard({ ...card, stages: ['build'], sessions: { work: { sessionId: THREAD, threadId: THREAD } } });
+    serveAgentBoard(projectAgents);
+    renderHost(threadHost(), <CardThreadPage />);
+
+    const stageBar = await screen.findByRole('group', { name: 'Card stage' });
+    expect(await within(stageBar).findByRole('button', { name: 'Change stage from Build' })).toBeTruthy();
+    expect(within(stageBar).queryByText(/Code agent/)).toBeNull();
+  });
+
+  it('names no agent when the server is older than phase agents', async () => {
+    serveCard({ ...card, stages: ['planning'], sessions: { plan: { sessionId: THREAD, threadId: THREAD } } });
+    serveAgentBoard(undefined);
+    renderHost(threadHost(), <CardThreadPage />);
+
+    const stageBar = await screen.findByRole('group', { name: 'Card stage' });
+    const trigger = await within(stageBar).findByRole('button', { name: 'Change stage from Planning' });
+    expect(trigger.textContent).not.toContain('gavin');
+  });
+
+  it("names the host's agent at the top left of a session with no card", async () => {
+    serveCard(card);
+    renderHost(threadHost({ agentName: 'Gavin' }), <CardThreadPage />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Gavin' })).toBeTruthy();
+  });
+
+  it("names the host's agent after the card's session title, where the card holds a session per phase", async () => {
+    serveCard({
+      ...card,
+      stages: ['build'],
+      sessions: {
+        plan: { sessionId: 'session-plan', threadId: 'thread-plan' },
+        work: { sessionId: THREAD, threadId: THREAD },
+      },
+    });
+    serveAgentBoard(projectAgents);
+    renderHost(threadHost({ agentName: 'Gavin' }), <CardThreadPage />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Build session Gavin' })).toBeTruthy();
+  });
+
+  it("names the host's agent over a card's draft, and asks it in the empty composer", async () => {
+    serveCard(card);
+    renderHost({ ...draftHost(), agentName: 'Gavin' }, <CardDraftPage />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Gavin' })).toBeTruthy();
+    const composer = await screen.findByRole('textbox', { name: 'Message' });
+    expect(composer.getAttribute('placeholder')).toBe('Ask Gavin');
+  });
+
+  it('keeps the header and composer of a host that names no agent', async () => {
+    serveCard({
+      ...card,
+      stages: ['build'],
+      sessions: {
+        plan: { sessionId: 'session-plan', threadId: 'thread-plan' },
+        work: { sessionId: THREAD, threadId: THREAD },
+      },
+    });
+    serveAgentBoard(projectAgents);
+    const { unmount } = renderHost(threadHost(), <CardThreadPage />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Build session' })).toBeTruthy();
+    unmount();
+
+    serveCard(card);
+    renderHost(draftHost(), <CardDraftPage />);
+    const composer = await screen.findByRole('textbox', { name: 'Message' });
+    expect(composer.getAttribute('placeholder')).toBe('Ask Mastra Code');
+    await screen.findByRole('group', { name: 'Card stage' });
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+  });
+});
