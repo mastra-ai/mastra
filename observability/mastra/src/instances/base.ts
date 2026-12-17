@@ -976,6 +976,16 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     // The span ended but was filtered out, so no bridge will see its end event.
     // Tell the bridge directly so it can drop the state it created for this span.
     this.releaseBridgeSpan(span);
+
+    // Exporters that opened the span on its start event still wait for its end.
+    if (span instanceof BaseSpan && span.startExported && span.endTime) {
+      this.observabilityBus.emitSpanFilteredEvent({
+        type: 'span_filtered',
+        traceId: span.traceId,
+        spanId: span.id,
+        endTime: span.endTime,
+      });
+    }
   }
 
   /**

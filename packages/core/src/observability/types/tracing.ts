@@ -2338,6 +2338,19 @@ export type TracingEvent =
   | { type: TracingEventType.SPAN_ENDED; exportedSpan: AnyExportedSpan };
 
 /**
+ * Sent to exporters when a span ends and its end is not exported, after its
+ * start was exported. It has no span data. An exporter that opens a span on its
+ * start event uses it to close that span.
+ */
+export interface SpanFilteredEvent {
+  type: 'span_filtered';
+  traceId: string;
+  spanId: string;
+  /** When the span ended */
+  endTime: Date;
+}
+
+/**
  * Interface for span processors
  */
 export interface SpanOutputProcessor {
