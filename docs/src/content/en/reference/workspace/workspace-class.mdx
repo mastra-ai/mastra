@@ -318,11 +318,12 @@ Tool names must be unique across all workspace tools. Setting a custom name that
 
 Set `description` on an individual tool config to change the description the agent reads. Use a string to replace the built-in text, or a function to adapt it. The function runs when tools are listed and receives `defaultDescription` (the built-in text of the variant actually registered, for example `execute_command` with or without background support), plus `requestContext` and `workspace`. Only the description changes: the tool's name, input schema, and behavior stay the same.
 
-```typescript {6-12}
-import { Workspace, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+```typescript {7-13}
+import { Workspace, LocalFilesystem, LocalSandbox, WORKSPACE_TOOLS } from '@mastra/core/workspace'
 
 const workspace = new Workspace({
-  sandbox,
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  sandbox: new LocalSandbox({ workingDirectory: './workspace' }),
   tools: {
     [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
       description: 'Run a shell command in the sandbox. It has no network access.',
