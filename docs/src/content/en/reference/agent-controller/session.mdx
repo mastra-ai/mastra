@@ -197,15 +197,24 @@ Returns: `Promise<MastraMemory | undefined>`. Returns `undefined` when the curre
 
 ### Messages and run control
 
-#### `sendMessage({ content, files?, requestContext?, author? })`
+#### `sendMessage({ content, files?, requestContext?, author?, signalId? })`
 
-Send a user message. The session creates a thread first when no thread is active. Pass `author` when the host has authenticated the sender.
+Send a user message and wait for the run to finish, suspend, fail, or abort. The session creates a thread first when no thread is active. Pass `author` when the host has authenticated the sender. Returns `Promise<void>`.
 
 ```typescript
 await session.sendMessage({
   content: 'Summarize this file.',
   files: [{ data: fileContents, mediaType: 'text/plain', filename: 'notes.txt' }],
   author: { id: 'user-123' },
+})
+```
+
+Pass a stable `signalId` when the application needs to look up the admitted run during execution or after reconnecting. Reuse the same value only for retries of the same application submission.
+
+```typescript
+await session.sendMessage({
+  content: 'Place my order.',
+  signalId: 'order-command-123',
 })
 ```
 
@@ -249,13 +258,54 @@ await session.followUp({
 
 #### `getCurrentRunId()`
 
-Return the active stream run identifier, the tracked run identifier, or `null` while idle.
+Return the active stream run identifier, the tracked run identifier, or `null` while idle. This method reads process-local state. Use `getRunStatus()` when you need to look up a known run after reconnecting or recreating a Session.
 
 ```typescript
 const runId = session.getCurrentRunId()
 ```
 
 Returns: `string | null`
+
+#### `getRunStatus({ runId?, signalId?, requestContext? })`
+
+Read the retained status of a run on the Session's current thread. Pass exactly one of `runId` or `signalId`.
+
+```typescript
+const status = await session.getRunStatus({ runId })
+
+if (status?.status === 'failed') {
+  console.error(status.failure)
+}
+```
+
+Use `signalId` when the caller assigned the message identity before sending and needs to resolve the admitted run ID:
+
+```typescript
+const status = await session.getRunStatus({
+  signalId: 'order-command-123',
+})
+```
+
+Returns:
+
+```typescript
+type SessionRunStatus =
+  | {
+      runId: string
+      status: 'running' | 'success' | 'failed' | 'aborted' | 'suspended' | 'interrupted'
+      failure?: unknown
+    }
+  | undefined
+```
+
+- `running`: The run is active.
+- `suspended`: The run is parked until suspended work receives a response.
+- `interrupted`: A durable run stopped during a shutdown or ownership handoff and may continue under the same run ID.
+- `success`, `failed`, or `aborted`: The run reached a terminal outcome.
+
+The method returns `undefined` when the identity is unknown or its lifecycle events are no longer retained. Historical lookup depends on a PubSub backend that retains and replays thread events across process replacement. In-memory or live-only PubSub implementations can't provide cross-restart lookup. Message and suspension storage don't replace this PubSub requirement.
+
+The method throws when both identities or neither identity is supplied, or when the Session has no active thread.
 
 #### `abort()`
 

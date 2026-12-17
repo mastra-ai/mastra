@@ -593,6 +593,15 @@ export interface SessionMachinery {
     threadId: string;
     requestContext?: RequestContext;
   }): Promise<AgentThreadSubscription<any, true>>;
+  /** Read a retained run outcome from a fresh thread subscription. */
+  getRunStatus(input: {
+    agent?: Agent;
+    resourceId: string;
+    threadId: string;
+    runId?: string;
+    signalId?: string;
+    requestContext?: RequestContext;
+  }): Promise<SessionRunStatus | undefined>;
   /** Build the per-call stream options (instructions, memory, toolsets, abort signal, tracing). */
   buildStreamOptions(input: {
     requestContext?: RequestContext;
@@ -5184,6 +5193,30 @@ export class SessionBus {
   }
 }
 
+export type SessionMessageInput = {
+  content: string;
+  files?: Array<{ data: string; mediaType: string; filename?: string }>;
+  tracingContext?: TracingContext;
+  tracingOptions?: TracingOptions;
+  requestContext?: RequestContext;
+  /**
+   * @internal The request context the session's FGA check authorizes this message with,
+   * when it differs from the context the run gets. Defaults to `requestContext`.
+   */
+  authorizationRequestContext?: RequestContext;
+  untilIdle?: boolean | { maxIdleMs?: number };
+  author?: MessageAuthor;
+  scopes?: string[];
+  /** Stable routing identity. Reuse it when retrying the same application submission. */
+  signalId?: string;
+};
+
+export type SessionRunStatus = {
+  runId: string;
+  status: 'running' | 'success' | 'failed' | 'aborted' | 'suspended' | 'interrupted';
+  failure?: unknown;
+};
+
 /**
  * A process-local host for `{ id, resourceId, tags, active threadId }`.
  * It is not the durable conversation record: mode, model, persisted state,
@@ -5645,6 +5678,35 @@ export class Session<TState = unknown> {
    */
   getCurrentRunId(): string | null {
     return this.stream.activeRunId() ?? this.run.getRunId();
+  }
+
+  /** Read the retained status of a run on the session's current thread. */
+  async getRunStatus(input: {
+    runId?: string;
+    signalId?: string;
+    requestContext?: RequestContext;
+  }): Promise<SessionRunStatus | undefined> {
+    if ((!input.runId && !input.signalId) || (input.runId && input.signalId)) {
+      throw new Error('Provide exactly one of runId or signalId');
+    }
+    const threadId = this.thread.getId();
+    if (!threadId) throw new Error('Cannot get run status without an active thread');
+    const status = await this.machinery.getRunStatus({
+      resourceId: this.identity.getResourceId(),
+      threadId,
+      ...input,
+    });
+    if (
+      status?.status === 'running' &&
+      this.suspensions.listForRun({
+        resourceId: this.identity.getResourceId(),
+        threadId,
+        runId: status.runId,
+      }).length > 0
+    ) {
+      return { runId: status.runId, status: 'suspended' };
+    }
+    return status;
   }
 
   /**
@@ -6292,6 +6354,7 @@ export class Session<TState = unknown> {
     input:
       | AgentSignalInput
       | {
+          id?: string;
           content: AgentSignalContents;
           ifActive?: { behavior?: AgentSignalActiveBehavior; attributes?: AgentSignalAttributes };
           ifIdle?: { behavior?: AgentSignalIdleBehavior; attributes?: AgentSignalAttributes };
@@ -6394,6 +6457,7 @@ export class Session<TState = unknown> {
     const submitted = createSignal(
       'content' in input
         ? {
+            id: input.id,
             type: 'user',
             tagName: 'user',
             contents: input.content,
@@ -6717,21 +6781,8 @@ export class Session<TState = unknown> {
     untilIdle,
     author,
     scopes,
-  }: {
-    content: string;
-    files?: Array<{ data: string; mediaType: string; filename?: string }>;
-    tracingContext?: TracingContext;
-    tracingOptions?: TracingOptions;
-    requestContext?: RequestContext;
-    /**
-     * @internal The request context the session's FGA check authorizes this message with,
-     * when it differs from the context the run gets. Defaults to `requestContext`.
-     */
-    authorizationRequestContext?: RequestContext;
-    untilIdle?: boolean | { maxIdleMs?: number };
-    author?: MessageAuthor;
-    scopes?: string[];
-  }): Promise<void> {
+    signalId,
+  }: SessionMessageInput): Promise<void> {
     let admitted = () => {};
     if (scopes) {
       const previous = this.#scopedSendTail;
@@ -6752,8 +6803,9 @@ export class Session<TState = unknown> {
           untilIdle,
           author,
           scopes,
+          signalId,
         },
-        () => admitted(),
+        admitted,
       );
     } finally {
       admitted();
@@ -6771,6 +6823,7 @@ export class Session<TState = unknown> {
       untilIdle?: boolean | { maxIdleMs?: number };
       author?: MessageAuthor;
       scopes?: string[];
+      signalId?: string;
     },
     onAdmitted: () => void,
   ): Promise<void> {
@@ -6780,6 +6833,7 @@ export class Session<TState = unknown> {
       const wasActive = this.stream.isActive();
       const signal = this.sendSignal(
         {
+          id: input.signalId,
           content: this.createMessageInput({ content, files }),
           tracingContext: input.tracingContext,
           tracingOptions: input.tracingOptions,

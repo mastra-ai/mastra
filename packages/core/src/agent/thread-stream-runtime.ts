@@ -9083,6 +9083,11 @@ export class AgentThreadStreamRuntime {
     /** Runs whose own replay yielded their error part. */
     const failureYieldedStreamIds = new Set<string>();
     const settledRunIds = new Map<string, string>();
+    const runStatuses = new Map<
+      string,
+      { streamId: string; status: ThreadRunStatusChunk['payload']['status']; failure?: unknown }
+    >();
+    const admittedRunIdsBySignalId = new Map<string, string>();
     const reportedSuspensions = new Set<string>();
     const reportedInterruptions = new Set<string>();
     const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk> = [];
@@ -9133,6 +9138,7 @@ export class AgentThreadStreamRuntime {
       } else {
         settledRunIds.set(runId, streamId);
       }
+      runStatuses.set(runId, { streamId, status, ...(failure ? { failure } : {}) });
       if (!options.withRunStatus) return;
       statuses.push({
         streamId,
@@ -9561,6 +9567,10 @@ export class AgentThreadStreamRuntime {
         settledSignalIds.add(data.signalId);
         return;
       }
+      if (data.type === 'user-message-admitted') {
+        admittedRunIdsBySignalId.set(data.signalId, data.admittedRunId);
+        return;
+      }
       if ('streamId' in data && data.streamId !== undefined && supersededStreamIds.has(data.streamId)) return;
       // Output or an end from a discardable registration's stream shows it ran: it answers the run's suspension now.
       if (
@@ -9591,6 +9601,15 @@ export class AgentThreadStreamRuntime {
         const registrationRedelivery = handledRegistrationEventIds.has(event.id);
         handledRegistrationEventIds.add(event.id);
         const firstRegistration = !registeredSeqsByRunId.get(data.runId)?.has(data.streamId);
+        if (firstRegistration) {
+          const priorStatus = runStatuses.get(data.runId);
+          if (
+            priorStatus?.streamId !== data.streamId &&
+            (priorStatus?.status === 'suspended' || priorStatus?.status === 'interrupted')
+          ) {
+            runStatuses.delete(data.runId);
+          }
+        }
         noteRunHalf(data.runId, {
           streamId: data.streamId,
           streamSeq: data.streamSeq,
@@ -10303,6 +10322,17 @@ export class AgentThreadStreamRuntime {
 
     return {
       activeRunId,
+      __getRunStatus: input => {
+        const runId = input.runId ?? (input.signalId ? admittedRunIdsBySignalId.get(input.signalId) : undefined);
+        if (!runId) return undefined;
+        const outcome = runStatuses.get(runId);
+        if (outcome) {
+          const { status, failure } = outcome;
+          return { runId, status, ...(failure ? { failure } : {}) };
+        }
+        if (activeRunId() === runId) return { runId, status: 'running' };
+        return undefined;
+      },
       __getCurrentRunRequestContext: () => {
         const record = activeReaderStreamId ? state.threadRunsByStreamId.get(activeReaderStreamId) : undefined;
         return record ? record.streamOptions.requestContext : currentRunRequestContext;
@@ -11372,6 +11402,13 @@ export class AgentThreadStreamRuntime {
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: localAcceptance.runId };
         }
         if (localAcceptance.error) throw new Error(localAcceptance.error);
+        if (signal.type === 'user') {
+          await this.#publishAndWait(pubsub, reservedKey, {
+            type: 'user-message-admitted',
+            signalId: signal.id,
+            admittedRunId: localAcceptance.runId,
+          });
+        }
         if (!localAcceptance.output) {
           // The signal joined a run that was still in flight, so nothing ran here.
           return { action: 'deliver' as const, runId: localAcceptance.runId };
@@ -11509,6 +11546,13 @@ export class AgentThreadStreamRuntime {
       // that outlive the TTL, then kick off the stream.
       this.#startLeaseRenewal(resolvedPubSub, reservedKey, reservedRunId, threadLeaseOwner(reservedRunId));
       try {
+        if (signal.type === 'user') {
+          await this.#publishAndWait(pubsub, reservedKey, {
+            type: 'user-message-admitted',
+            signalId: signal.id,
+            admittedRunId: reservedRunId,
+          });
+        }
         const output = toModelOutput<OUTPUT>(
           await agent.stream(signal, {
             // The woken run stays open until its background tasks finish, unless the app sets

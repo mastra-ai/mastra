@@ -102,6 +102,34 @@ The controller, Session, and thread have different lifetimes:
 
 A Session is live state. Arbitrary [`session.state`](/reference/agent-controller/session#state), permission grants, pending approvals, and active runs don't automatically survive process recreation. Thread messages and selected thread settings, including the active mode and the current model, can persist through storage, but switching modes doesn't change the model.
 
+### Track a run after reconnecting
+
+Assign a stable `signalId` before sending so the application can recover the admitted run during execution or after reconnecting:
+
+```typescript
+const signalId = 'order-command-123'
+
+const send = session.sendMessage({
+  content: 'Place my order.',
+  signalId,
+})
+
+const status = await session.getRunStatus({ signalId })
+await send
+```
+
+The status includes the authoritative `runId` and reports `running`, `suspended`, `interrupted`, `success`, `failed`, or `aborted`. Failed runs include the retained failure when one is available. Before admission, `getRunStatus()` returns `undefined`. Retry the lookup using the same `signalId`.
+
+After recreating the controller and Session on the same thread, use the same identity:
+
+```typescript
+const status = await session.getRunStatus({
+  signalId: 'order-command-123',
+})
+```
+
+Cross-restart lookup requires a PubSub backend that retains and replays thread lifecycle events. Storage still persists messages and suspended runs, but it doesn't provide the general run-outcome journal used by `getRunStatus()`. See the [`Session` reference](/reference/agent-controller/session#getrunstatus-runid-signalid-requestcontext-) for the full contract.
+
 ## Sessions and threads
 
 `createSession()` is get-or-create by session `id`. The `resourceId` names who owns the session's threads and resource-scoped memory. When you omit `id`, it defaults to `resourceId`:

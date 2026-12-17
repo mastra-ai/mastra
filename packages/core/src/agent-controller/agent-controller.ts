@@ -615,6 +615,20 @@ export class AgentController<TState = {}> {
           withInitialHistory: true,
           requestContext: await this.buildRequestContext(session, requestContext),
         }),
+      getRunStatus: async ({ agent, resourceId, threadId, runId, signalId, requestContext }) => {
+        const subscription = await (agent ?? this.getCurrentAgent(session)).subscribeToThread({
+          resourceId,
+          threadId,
+          withInitialHistory: true,
+          withRunStatus: true,
+          requestContext: await this.buildRequestContext(session, requestContext),
+        });
+        try {
+          return subscription.__getRunStatus?.({ runId, signalId });
+        } finally {
+          subscription.unsubscribe();
+        }
+      },
       buildStreamOptions: input => this.buildAgentMessageStreamOptions({ session, ...input }),
       buildSharedRunOptions: requestContext => this.buildSharedRunOptions(session, requestContext),
       resolveModeActiveTools: (modeId, requestContext) => this.resolveModeActiveTools(session, modeId, requestContext),
