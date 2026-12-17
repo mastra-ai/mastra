@@ -1,11 +1,12 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
 import { Vault, HmacGrantSigner } from './index';
 import type { VaultGrant, VaultAuditRecord } from './index';
 
-async function setup(revokeOnForward = true) {
+async function setup(revokeOnForward = true, resolve?: import('./index').CredentialSource['resolve']) {
   const db = new InMemoryStore();
   await db.init();
   const store = await db.getStore('vault');
@@ -36,9 +37,11 @@ async function setup(revokeOnForward = true) {
     sources: [
       {
         id: 'github',
-        async resolve() {
-          return { headers: { authorization: `private-${++resolved}` }, expiresAt: new Date(Date.now() + 300000) };
-        },
+        resolve:
+          resolve ??
+          (async () => {
+            return { headers: { authorization: `private-${++resolved}` }, expiresAt: new Date(Date.now() + 300000) };
+          }),
       },
     ],
     onAudit(event) {
@@ -54,6 +57,7 @@ async function setup(revokeOnForward = true) {
   });
   const request = { method: 'GET', url: new URL('https://api.example.com/user?code=sensitive') };
   return {
+    store,
     engine,
     grant,
     token,
@@ -96,13 +100,21 @@ it('rejects mismatched policy grants and invalid signatures', async () => {
 });
 it('stops dispatch when policy changes during audit and omits sensitive data', async () => {
   const { engine, token, request, events } = await setup();
+  using dispatch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
   const response = await engine.fetch({ token, request: new Request(request.url) });
+  expect(dispatch).not.toHaveBeenCalled();
   expect(response.status).toBe(403);
   expect(events.map(e => e.phase)).toEqual(['forward', 'result']);
   expect(JSON.stringify(events)).not.toMatch(/sensitive|private-/);
 });
 it('replays a capped upload with one refreshed credential and filters headers both ways', async () => {
-  const { engine, token, request, events } = await setup(false);
+  const refreshes: boolean[] = [];
+  const { engine, token, request, events } = await setup(false, async ({ request, forceRefresh }) => {
+    request.url.hostname = 'other.example.com';
+    refreshes.push(forceRefresh);
+    if (refreshes.length > 1 && !forceRefresh) throw new Error('stale');
+    return { headers: { authorization: `private-${refreshes.length}` } };
+  });
   const received: unknown[] = [];
   const server = createServer(async (req, res) => {
     let data = '';
@@ -115,8 +127,14 @@ it('replays a capped upload with one refreshed credential and filters headers bo
       req.headers['x-mastra-vault-token'],
       data,
     ]);
-    res.writeHead(received.length === 1 ? 401 : 200, { 'set-cookie': 'secret', authorization: 'secret' });
-    res.end('done');
+    res.writeHead(received.length === 1 ? 401 : 200, {
+      'content-encoding': 'gzip',
+      'content-length': gzipSync('done').length,
+      'set-cookie': 'secret',
+      authorization: 'secret',
+    });
+
+    res.end(gzipSync('done'));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -139,6 +157,9 @@ it('replays a capped upload with one refreshed credential and filters headers bo
       }),
     });
     expect(result.status).toBe(200);
+    expect(refreshes).toEqual([false, true]);
+    expect(result.headers.has('content-encoding')).toBe(false);
+    expect(result.headers.has('content-length')).toBe(false);
     expect(await result.text()).toBe('done');
     expect(result.headers.has('set-cookie')).toBe(false);
     expect(result.headers.has('authorization')).toBe(false);
@@ -183,4 +204,68 @@ it('admits one concurrent session creator per ID', async () => {
   expect((await Promise.allSettled([create(), create()])).filter(result => result.status === 'fulfilled')).toHaveLength(
     1,
   );
+});
+
+it.each([false, true])('blocks expiry during resolution (retry: %s)', async retry => {
+  using dispatch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 401 }));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const { engine, token, request } = await setup(false, async ({ forceRefresh }) => {
+      if (forceRefresh === retry) vi.setSystemTime(Date.now() + 400000);
+      return { headers: { authorization: 'private' } };
+    });
+    expect((await engine.fetch({ token, request: new Request(request.url) })).status).toBe(401);
+    expect(dispatch).toHaveBeenCalledTimes(Number(retry));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('preserves HEAD representation headers', async () => {
+  using dispatch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { headers: { 'content-encoding': 'gzip', 'content-length': '50' } }));
+  const { engine, token, request } = await setup(false);
+  const result = await engine.fetch({ token, request: new Request(request.url, { method: 'HEAD' }) });
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(result.headers.get('content-encoding')).toBe('gzip');
+  expect(result.headers.get('content-length')).toBe('50');
+});
+it('validates stored credentials and matches wildcard subdomains only', async () => {
+  const { store, token } = await setup();
+  const engine = new Vault({
+    storage: store,
+    encryptionKey: 'e'.repeat(32),
+    signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
+    sources: [
+      {
+        id: 'github',
+        async resolve() {
+          return { headers: { authorization: 'private' } };
+        },
+      },
+    ],
+  });
+  const input = {
+    orgId: 'org',
+    projectId: 'project',
+    environmentId: 'prod',
+    userId: 'alice',
+    hosts: ['*.example.com'],
+    label: 'test',
+  };
+  for (const value of [new Map(), new Date(), NaN, undefined])
+    await expect(
+      engine.grants.create({ ...input, credential: { type: 'source', source: 'github', params: { nested: [value] } } }),
+    ).rejects.toThrow(/JSON/);
+  await expect(
+    engine.grants.create({ ...input, credential: { type: 'static', header: 'bad name', secret: 'secret' } }),
+  ).rejects.toThrow();
+  await engine.grants.create({
+    ...input,
+    credential: { type: 'source', source: 'github', params: { nested: [true, null, 1] } },
+  });
+  for (const host of ['api.example.com', 'example.com', 'notexample.com'])
+    expect((await engine.check({ token, request: { method: 'GET', url: new URL(`https://${host}`) } })).ok).toBe(
+      host === 'api.example.com',
+    );
 });
