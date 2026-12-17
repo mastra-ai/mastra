@@ -258,6 +258,17 @@ type ControlAtDispatch = { ready?: boolean; missedAborts?: number; storedRun?: W
  */
 type PrefetchedRun = { control: ControlAtDispatch; run: Promise<WorkflowRunState | null | undefined> };
 
+/**
+ * A storage v2 event's data as its dispatch filled it in from the stored run, for the durable agent hooks that run
+ * after the delivery: the event leaves out step results and state, and the handler may have deleted the run.
+ */
+type DispatchedData = { data?: Record<string, any> };
+
+/** `event` with the data its dispatch read, when that dispatch filled it in. */
+function withDispatchedData(event: Event, { data }: DispatchedData): Event {
+  return data ? { ...event, data } : event;
+}
+
 /** A `workflow.fail` still to publish. `failRun` overrides the run of the event that failed. */
 type PendingFailure = { error: Error; publishAttempts: number; failRun?: Omit<ProcessorArgs, 'workflow'> };
 
@@ -305,9 +316,6 @@ export class WorkflowEventProcessor extends EventProcessor {
   // Delivery keys the processor gave up on without publishing a compensating terminal for their run. Keyed like
   // deliveryAttempts so a redelivery of the same event still sees it, and evicted with its TERMINAL_SENTINEL entry.
   #abandonedUnpublished = new Set<string>();
-  // A storage v2 event's data as its dispatch filled it in from the stored run. The durable agent hooks that run after
-  // the dispatch read it: the event leaves out step results and state, and the handler may have deleted the run.
-  #hydratedData = new WeakMap<Event, Record<string, any>>();
   // Runs whose workflow.start this processor handled. Their abort controller and
   // parent link belong to the start path and live until cleanupRun; for other
   // runs, the step path drops both once its last step releases the run.
@@ -5917,9 +5925,10 @@ export class WorkflowEventProcessor extends EventProcessor {
     const context = new RequestContext<unknown>(Object.entries(event.data?.requestContext ?? {}));
     if (!isStorageFencedExecution(context, event.runId, event.data?.parentWorkflow)) {
       await carryEndedSegment(this.mastra, event);
-      const result = await this.#handle(event);
+      const dispatched: DispatchedData = {};
+      const result = await this.#handle(event, undefined, dispatched);
       if (result.ok) {
-        endFailedIteration(this.mastra, this.#asDispatched(event));
+        endFailedIteration(this.mastra, withDispatchedData(event, dispatched));
         // No settle runs for a claim without run fencing, and the starting process that settles it may be gone, so a
         // produced stream ends here, with the failure part nothing else in this process writes. The thread lease stays
         // with the starting process, which releases it, or lets it expire. A failure the dispatch dropped because the
@@ -5933,11 +5942,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       if (await retrySettledDurableExecution(this.mastra, event)) return { ok: true };
       const prefetched = this.#prefetchRun(event);
       const execute = async () => {
-        const result = await this.#handle(event, prefetched);
+        const dispatched: DispatchedData = {};
+        const result = await this.#handle(event, prefetched, dispatched);
         if (result.ok) {
-          const dispatched = this.#asDispatched(event);
-          endFailedIteration(this.mastra, dispatched);
-          await settleEventedDurableExecution(this.mastra, dispatched);
+          const hookEvent = withDispatchedData(event, dispatched);
+          endFailedIteration(this.mastra, hookEvent);
+          await settleEventedDurableExecution(this.mastra, hookEvent);
         }
         // No delivery is left to settle an abandoned root terminal, so stop renewing its claim.
         else if (!result.retry)
@@ -5955,12 +5965,6 @@ export class WorkflowEventProcessor extends EventProcessor {
       this.mastra.getLogger()?.warn('WorkflowEventProcessor.handle: durable execution delivery failed', { error });
       return { ok: false, retry: true };
     }
-  }
-
-  /** `event` with the data its dispatch read, which on storage v2 holds the stored run's step results and state. */
-  #asDispatched(event: Event): Event {
-    const data = this.#hydratedData.get(event);
-    return data ? { ...event, data } : event;
   }
 
   /**
@@ -6008,7 +6012,11 @@ export class WorkflowEventProcessor extends EventProcessor {
    * finish publication, or the cleanup after them is retried without spending
    * the budget.
    */
-  async #handle(event: Event, prefetched?: PrefetchedRun): Promise<{ ok: true } | { ok: false; retry: boolean }> {
+  async #handle(
+    event: Event,
+    prefetched?: PrefetchedRun,
+    dispatched?: DispatchedData,
+  ): Promise<{ ok: true } | { ok: false; retry: boolean }> {
     // Build a stable retry key once per call. If event.id is missing we fall
     // back to a deterministic composite of type/runId/workflowId/executionPath
     // so the same logical event lands in the same bucket on each redelivery
@@ -6101,7 +6109,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         });
       }
 
-      await this.#dispatch(event, prefetched);
+      await this.#dispatch(event, prefetched, dispatched);
       this.deliveryAttempts.delete(eventKey);
       return { ok: true };
     } catch (err) {
@@ -6300,11 +6308,11 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
   }
 
-  async #dispatch(event: Event, prefetched?: PrefetchedRun) {
+  async #dispatch(event: Event, prefetched?: PrefetchedRun, dispatched?: DispatchedData) {
     const storageVersion = storageVersionOf(event.data);
     return runInStorageScope(
       storageVersion,
-      () => this.#dispatchInScope(event, storageVersion, prefetched),
+      () => this.#dispatchInScope(event, storageVersion, prefetched, dispatched),
       data => this.#pastLastEntry(data),
       data => this.#stampedStepIdOf(data),
     );
@@ -6409,7 +6417,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     );
   }
 
-  async #dispatchInScope(event: Event, storageVersion: 1 | 2, prefetched?: PrefetchedRun) {
+  async #dispatchInScope(event: Event, storageVersion: 1 | 2, prefetched?: PrefetchedRun, dispatched?: DispatchedData) {
     const { type } = event;
     let { data } = event;
 
@@ -6420,7 +6428,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     if (type === 'workflow.step.run') control.storedRun = currentState ?? null;
     if (storageVersion === 2) {
       data = hydrateEventData(type, data, currentState);
-      this.#hydratedData.set(event, data);
+      if (dispatched) dispatched.data = data;
     }
     const { sentStartedBy, ...eventData } = data as Record<string, any>;
     const workflowData = { ...(eventData as Omit<ProcessorArgs, 'workflow'>), eventId: event.id };
