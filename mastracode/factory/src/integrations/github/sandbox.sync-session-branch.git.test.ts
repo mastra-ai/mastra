@@ -218,15 +218,15 @@ describe('syncing a session checkout after the code host rebased its branch', ()
     const failure = await sync({ expectedHeadSha: remoteHead, pushedHeads: [pushedHead] }).catch(error => error);
 
     expect(failure).toBeInstanceOf(Error);
-    // Names the file and how to finish, since the head is already fetched.
+    // A retry must still check for new work after the collision is removed.
     expect(failure.message).toContain('local.env');
-    expect(failure.message).toContain(`git checkout -B ${BRANCH} ${remoteHead}`);
+    expect(failure.message).toContain('Resume checkout sync');
     expect(await readFile(path.join(checkout, 'local.env'), 'utf8')).toBe('SESSION_SECRET=keep-me\n');
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
 
     // Following the message finishes the sync.
     await rm(path.join(checkout, 'local.env'));
-    git(checkout, 'checkout', '-B', BRANCH, remoteHead);
+    await sync({ expectedHeadSha: remoteHead, pushedHeads: [pushedHead] });
     expect(await readFile(path.join(checkout, 'local.env'), 'utf8')).toBe('FROM_REMOTE=1\n');
   });
 

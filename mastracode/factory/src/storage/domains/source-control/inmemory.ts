@@ -10,6 +10,7 @@ import type {
   ProjectRepository,
   ProjectSourceControlConnection,
   SessionBranchKey,
+  SetPendingRebaseInput,
   SetProjectRepositoryBuildStatusInput,
   SourceControlInstallation,
   SourceControlRepository,
@@ -640,6 +641,12 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
         row => row.sessionId === input.sessionId && row.projectRepositoryId === input.projectRepositoryId,
       );
       if (existing) {
+        if (
+          (input.branch !== undefined && input.branch !== existing.branch) ||
+          (input.changeRequestId !== undefined && input.changeRequestId !== existing.changeRequestId)
+        ) {
+          delete existing.pendingRebase;
+        }
         if (input.branch !== undefined) {
           existing.branch = input.branch;
           existing.pushedAt = input.pushedAt ?? now;
@@ -666,6 +673,20 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
       };
       this.sessionRepositoriesRows.push(created);
       return created;
+    },
+    setPendingRebase: async ({ id, branch, changeRequestId, expectedId, attempt }: SetPendingRebaseInput) => {
+      const row = this.sessionRepositoriesRows.find(candidate => candidate.id === id);
+      if (
+        !row ||
+        row.branch !== branch ||
+        row.changeRequestId !== changeRequestId ||
+        (row.pendingRebase?.id ?? null) !== expectedId
+      )
+        return false;
+      if (attempt) row.pendingRebase = { ...attempt };
+      else delete row.pendingRebase;
+      row.updatedAt = new Date();
+      return true;
     },
     listBySession: async ({ sessionId }: { sessionId: string }): Promise<SourceControlSessionRepository[]> =>
       this.sessionRepositoriesRows.filter(row => row.sessionId === sessionId),

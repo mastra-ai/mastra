@@ -112,6 +112,9 @@ export interface MergePullRequestResult {
   sha: string | null;
 }
 
+/** The provider refused the request or confirmed that the rebase failed. */
+export class RebaseFailed extends Error {}
+
 export interface RebasePullRequestResult {
   /** The head before the rebase. Equal to `headSha` when the branch was already up to date. */
   previousHeadSha: string;
@@ -350,6 +353,10 @@ export interface VersionControl {
     input: PullRequestRef & {
       expectedHeadSha?: string;
       expectedBranches?: Pick<PullRequest, 'baseBranch' | 'headBranch' | 'headRepositoryExternalId'>;
+      /** Persist the verified tips before the provider can accept the rewrite. */
+      beforeSubmit?: (tips: { previousHeadSha: string; targetSha: string }) => Promise<void>;
+      /** Only check this earlier attempt. Never submit another rewrite. */
+      resume?: { previousHeadSha: string; targetSha: string };
     },
   ): Promise<RebasePullRequestResult>;
   listComments(input: ListPullRequestCommentsInput): Promise<PullRequestCommentPage>;

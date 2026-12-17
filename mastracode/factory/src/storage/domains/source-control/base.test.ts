@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { ensureFactorySourceSession } from '../../../session/factory-session.js';
 
 import { FactoryProjectsStorage } from '../projects/base.js';
-import { SessionOwnershipMismatchError, SourceControlStorage } from './base.js';
+import { SOURCE_CONTROL_SCHEMAS, SessionOwnershipMismatchError, SourceControlStorage } from './base.js';
 import type { ProjectRepository, SourceControlStorageHandle } from './base.js';
 import { SourceControlStorageInMemory } from './inmemory.js';
 
@@ -1211,6 +1211,76 @@ describe('SourceControlStorage', () => {
       expect(await github.sessionRepositories.listBySession({ sessionId: session.sessionId })).toEqual([]);
       expect(await backend.ops.findMany('source_control_session_repositories', {})).toHaveLength(0);
     });
+
+    it('adds rebase recovery to an existing session repository without losing its merge request', async () => {
+      const storage = new LibSQLFactoryStorage({ id: 'legacy-rebase', url: ':memory:' });
+      onTestFinished(() => storage.close());
+      const table = SOURCE_CONTROL_SCHEMAS.find(schema => schema.name === 'source_control_session_repositories')!;
+      const columns = { ...table.columns };
+      delete columns.pending_rebase;
+      await storage.ensureCollections([{ ...table, columns }]);
+      const key = { sessionId: 'existing', projectRepositoryId: 'link' };
+      await storage.ops.insertOne(table.name, {
+        session_id: key.sessionId,
+        project_repository_id: key.projectRepositoryId,
+        branch: 'feature',
+        change_request_id: '17',
+        created_at: new Date(),
+        updated_at: new Date(),
+        pushed_at: new Date(),
+      });
+      const domain = storage.registerDomain(new SourceControlStorage());
+      await storage.init();
+      const repos = domain.forIntegration('gitlab').sessionRepositories;
+      const rows = await repos.listBySession(key);
+      expect(rows).toMatchObject([{ changeRequestId: '17', branch: 'feature' }]);
+      expect(rows[0]).not.toHaveProperty('pendingRebase');
+      const attempt = {
+        id: randomUUID(),
+        actorId: 'owner',
+        previousHeadSha: 'a'.repeat(40),
+        targetSha: 'b'.repeat(40),
+      };
+      expect(
+        await repos.setPendingRebase({
+          id: rows[0]!.id,
+          branch: 'feature',
+          changeRequestId: '17',
+          expectedId: null,
+          attempt,
+        }),
+      ).toBe(true);
+      await expect(repos.listBySession(key)).resolves.toMatchObject([{ pendingRebase: attempt }]);
+    });
+
+    it.each(['database', 'memory'])(
+      'scopes rebase recovery to the same attempt, branch and merge request (%s)',
+      async backend => {
+        const repos = (backend === 'database' ? gitlab : new SourceControlStorageInMemory('gitlab'))
+          .sessionRepositories;
+        const key = { sessionId: 'session', projectRepositoryId: 'link' };
+        const branch = 'feat/x';
+        const changeRequestId = '17';
+        const { id } = await repos.upsert({ ...key, branch, changeRequestId });
+        const ref = { id, branch, changeRequestId };
+        const attempt = {
+          id: randomUUID(),
+          actorId: 'owner',
+          previousHeadSha: 'a'.repeat(40),
+          targetSha: 'b'.repeat(40),
+        };
+        expect(await repos.setPendingRebase({ ...ref, expectedId: null, attempt })).toBe(true);
+        expect(
+          await repos.setPendingRebase({ ...ref, expectedId: null, attempt: { ...attempt, id: randomUUID() } }),
+        ).toBe(false);
+        expect(await repos.setPendingRebase({ ...ref, expectedId: randomUUID(), attempt: null })).toBe(false);
+        expect((await repos.upsert({ ...key, branch })).pendingRebase).toEqual(attempt);
+        expect((await repos.upsert({ ...key, changeRequestId: '18' })).pendingRebase).toBeUndefined();
+        expect(await repos.setPendingRebase({ ...ref, expectedId: null, attempt })).toBe(false);
+        expect(await repos.setPendingRebase({ ...ref, changeRequestId: '18', expectedId: null, attempt })).toBe(true);
+        expect((await repos.upsert({ ...key, branch: 'replacement' })).pendingRebase).toBeUndefined();
+      },
+    );
 
     it('session repository upserts keep every field the input omits', async () => {
       const project = await createProject();

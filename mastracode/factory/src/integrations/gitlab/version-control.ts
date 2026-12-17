@@ -1,5 +1,5 @@
 import type { IntegrationConnection } from '../../capabilities/connection.js';
-import { RebasePendingError } from '../../capabilities/version-control.js';
+import { RebaseFailed, RebasePendingError } from '../../capabilities/version-control.js';
 import type {
   CommitCheckStatus,
   PullRequest,
@@ -142,7 +142,7 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     const context = await deps.contextForConnection(input.connection);
     const mergeRequestIid = requirePositiveId(input.pullRequestId, 'merge request');
     const before = await context.api.getMergeRequest(input.sourceId, mergeRequestIid);
-    if (before.state !== 'opened') throw new Error('Only an open merge request can be rebased.');
+    if (!input.resume && before.state !== 'opened') throw new Error('Only an open merge request can be rebased.');
     const expected = input.expectedBranches;
     if (
       expected &&
@@ -156,11 +156,12 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     const sourceProject = before.source_project_id == null ? input.sourceId : String(before.source_project_id);
     const readHead = () => context.api.getBranchHead(sourceProject, before.source_branch);
     // Capture the target before the last source check. The target can advance again during the job.
-    const targetSha = await context.api.getBranchHead(input.sourceId, before.target_branch);
-    const previousHeadSha = await readHead();
+    const targetSha = input.resume?.targetSha ?? (await context.api.getBranchHead(input.sourceId, before.target_branch));
+    const previousHeadSha = input.resume?.previousHeadSha ?? (await readHead());
     if (
-      previousHeadSha !== before.sha ||
-      (input.expectedHeadSha !== undefined && previousHeadSha !== input.expectedHeadSha)
+      !input.resume &&
+      (previousHeadSha !== before.sha ||
+        (input.expectedHeadSha !== undefined && previousHeadSha !== input.expectedHeadSha))
     ) {
       throw new Error('The merge request changed while checking the session branch. Review the latest push and try again.');
     }
@@ -201,8 +202,11 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
       if (current.diverged_commits_count === 0 && (await context.api.isAncestor(sourceProject, targetSha, headSha))) {
         return { previousHeadSha, headSha };
       }
+      // A queued job may not be visible yet. An unchanged branch alone cannot prove failure.
+      const reason = current.merge_error?.trim();
+      if (!reason) return null;
       throw new RebaseFailed(
-        `GitLab could not rebase this merge request: ${current.merge_error?.trim() || 'it did not report a reason'}. Rebase the branch by hand and resolve any conflicts.`,
+        `GitLab could not rebase this merge request: ${reason}. Rebase the branch by hand and resolve any conflicts.`,
       );
     };
     // Keep the checkout held through transient read failures while the branch may still move.
@@ -230,15 +234,20 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         cause,
       });
 
-    try {
-      await context.api.rebaseMergeRequest(input.sourceId, mergeRequestIid);
-    } catch (error) {
-      // GitLab refused a 4xx request. A timeout, dropped connection or gateway failure may
-      // have lost the acknowledgement after the job was queued. Poll without resubmitting.
-      if (!(error instanceof GitLabApiError)) throw error;
-      if (error.status !== null && error.status < 500 && error.status !== 408) throw error;
-      awaitingAcknowledgement = true;
-      throw pending(error);
+    if (!input.resume) {
+      await input.beforeSubmit?.({ previousHeadSha, targetSha });
+      try {
+        await context.api.rebaseMergeRequest(input.sourceId, mergeRequestIid);
+      } catch (error) {
+        // A timeout, dropped connection or gateway failure can lose the acknowledgement
+        // after the job was queued. Only a definite rejection rules out a rewrite.
+        if (!(error instanceof GitLabApiError)) throw error;
+        if (error.status !== null && error.status < 500 && error.status !== 408) {
+          throw new RebaseFailed(error.message, { cause: error });
+        }
+        awaitingAcknowledgement = true;
+        throw pending(error);
+      }
     }
 
     const deadline = Date.now() + (deps.rebasePolling?.timeoutMs ?? REBASE_TIMEOUT_MS);
@@ -251,7 +260,7 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         throw pending(error);
       }
       if (outcome) return outcome;
-      if (Date.now() >= deadline) throw pending();
+      if (input.resume || Date.now() >= deadline) throw pending();
       await pause();
     }
   };
@@ -717,9 +726,6 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     publishCommitCheck,
   };
 }
-
-/** GitLab finished its rebase job and the branch is not rebased. */
-class RebaseFailed extends Error {}
 
 const GITLAB_COMMIT_STATUS_DESCRIPTION_LIMIT = 255;
 

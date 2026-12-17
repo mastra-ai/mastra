@@ -345,9 +345,53 @@ describe('Rebasing a merge request from the workspace panel', () => {
     expect(screen.queryByRole('button', { name: 'Rebase merge request' })).toBeNull();
   });
 
+  it('offers recovery when polling stops and disables a stale resume confirmation', async () => {
+    const { server, client } = await startRebaseGitLabFinishesLater();
+    server.setBackgroundRebase({ id: 'attempt-1', status: 'recoverable' });
+    await vi.advanceTimersByTimeAsync(PENDING_REBASE_REFRESH_MS);
+    await screen.findByText(
+      'Factory stopped waiting for GitLab. Choose Resume checkout sync to check the rebase again.',
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Resume checkout sync' }));
+    const dialog = await screen.findByRole('alertdialog');
+    server.setBackgroundRebase({ id: 'attempt-2', status: 'recoverable' });
+    await client.invalidateQueries({ queryKey: queryKeys.sessionChangeRequest(SESSION_ID) });
+    await within(dialog).findByRole('alert');
+    expect(within(dialog).getByRole('button', { name: 'Resume checkout sync' })).toBeDisabled();
+    expect(server.rebase).toBe(1);
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitForMutationsIdle(client);
+  });
+
+  it('resumes the saved attempt after restart even when GitLab no longer requests a rebase', async () => {
+    const attempt = installHandlers({ needsRebase: false });
+    const id = '0950d963-e49e-4dd5-86b0-db107490946e';
+    attempt.setBackgroundRebase({ id, status: 'recoverable' });
+    const submissions: unknown[] = [];
+    server.use(
+      http.post(REBASE_URL, async ({ request }) => {
+        submissions.push(await request.json());
+        attempt.setBackgroundRebase({ id, status: 'synced', headSha: 'b'.repeat(40) });
+        return HttpResponse.json({ rebased: true, headSha: 'b'.repeat(40), checkoutSynced: true });
+      }),
+    );
+    const { client } = renderPanel();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Resume checkout sync' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('without starting another rebase');
+    expect(submissions).toHaveLength(0);
+    await user.click(within(dialog).getByRole('button', { name: 'Resume checkout sync' }));
+    await screen.findByText('Rebased the merge request. The session is on the rebased branch.');
+    await waitForMutationsIdle(client);
+    expect(submissions).toEqual([{ resumeAttemptId: id }]);
+    expect(screen.queryByRole('button', { name: 'Resume checkout sync' })).toBeNull();
+  });
+
   it('shows how to finish the checkout when a rebase GitLab finished later could not be followed', async () => {
     const { server, client } = await startRebaseGitLabFinishesLater();
-    const recovery = 'Move or delete .env, then run `git checkout -B factory/add-export bbbb` in the checkout.';
+    const recovery = 'Move .env aside, then choose Resume checkout sync in the workspace.';
 
     server.setBackgroundRebase({ id: 'attempt-1', status: 'unsynced', headSha: 'b'.repeat(40), error: recovery });
     await vi.advanceTimersByTimeAsync(PENDING_REBASE_REFRESH_MS);
@@ -393,7 +437,7 @@ describe('Rebasing a merge request from the workspace panel', () => {
 
   it('keeps what to do next on screen when GitLab rebased but the session checkout could not follow', async () => {
     const recovery =
-      'The remote branch now tracks files this checkout holds as untracked or ignored local files: .env. Move or delete them, then run `git checkout -B factory/add-export bbbb` in the checkout.';
+      'The remote branch now tracks files this checkout holds as untracked or ignored local files: .env. Move them aside, then choose Resume checkout sync in the workspace.';
     const counts = installHandlers({
       rebase: () =>
         HttpResponse.json({ rebased: true, headSha: 'b'.repeat(40), checkoutSynced: false, error: recovery }),

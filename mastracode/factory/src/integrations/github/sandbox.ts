@@ -879,7 +879,7 @@ export async function syncSessionBranchToRemote(
     }
     if (lines.some(line => line && !line.startsWith('# '))) {
       throw new MaterializeError(
-        'The session checkout has uncommitted changes. Commit and push them, or discard them, then try again.',
+        'The session checkout has uncommitted changes. Stash your changes or save them on a separate branch before retrying.',
         'pull-failed',
       );
     }
@@ -918,7 +918,7 @@ export async function syncSessionBranchToRemote(
   }
   if (!pushed) {
     throw new MaterializeError(
-      `The session branch '${branch}' has commits that were never pushed. Push them, then try again.`,
+      `The session branch '${branch}' has commits that were never pushed. Save them on a separate branch and review the session branch before retrying.`,
       'pull-failed',
     );
   }
@@ -946,9 +946,8 @@ export async function syncSessionBranchToRemote(
         .map(line => line.trim())
         .filter(Boolean)
         .join(', ');
-      // The new head is already fetched, so the checkout can be finished without credentials.
       throw new MaterializeError(
-        `The remote branch now tracks files this checkout holds as untracked or ignored local files: ${files}. Move or delete them, then run \`git checkout -B ${branch} ${expectedHeadSha}\` in the checkout.`,
+        `The remote branch now tracks files this checkout holds as untracked or ignored local files: ${files}. Move them aside, then choose Resume checkout sync in the workspace.`,
         'pull-failed',
       );
     }

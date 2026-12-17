@@ -14,7 +14,7 @@ import { z } from 'zod';
 import { operationRoute, requestCaller } from '../api/http.js';
 import { defineOperation, json, OperationError } from '../api/operation.js';
 import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
-import { RebasePendingError } from '../capabilities/version-control.js';
+import { RebaseFailed, RebasePendingError } from '../capabilities/version-control.js';
 import type { PullRequest, VersionControl } from '../capabilities/version-control.js';
 import { reclaimDeletedSessionSandbox } from '../integrations/github/sandbox-release.js';
 import { syncSessionBranchToRemote } from '../integrations/github/sandbox.js';
@@ -38,6 +38,7 @@ import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { MemorySettingsStorage } from '../storage/domains/memory-settings/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type {
+  PendingSessionRebase,
   ProjectRepository,
   SourceControlSession,
   SourceControlStorageHandle,
@@ -618,7 +619,7 @@ async function resolveSessionChangeRequest(
   ) {
     return null;
   }
-  return { ref, repository, pullRequest };
+  return { ref, repository, pullRequest, row };
 }
 
 function toSessionChangeRequest(provider: string, pullRequest: PullRequest): SessionChangeRequest {
@@ -639,12 +640,10 @@ function errorMessage(error: unknown): string {
 }
 
 /**
- * A rebase the code host had not finished when its request ended, by session.
- * It lives in this process, like the checkout hold it keeps, so the session's
- * panel can follow it to its result; a restart forgets it.
+ * Transient panel messages. Recovery depends only on the session repository,
+ * so losing this cache or reaching the polling deadline cannot lose the pushed tip.
  */
 type BackgroundRebase = { id: string } & (
-  | { status: 'pending' }
   | { status: 'synced'; headSha: string }
   | { status: 'unsynced'; headSha: string; error: string }
   | { status: 'failed'; error: string }
@@ -653,11 +652,13 @@ type BackgroundRebase = { id: string } & (
 /** How long a finished background rebase stays readable, so a panel opened a little later still learns of it. */
 const BACKGROUND_REBASE_RETENTION_MS = 15 * 60_000;
 
-const rebaseConfirmation = z.object({
-  expectedChangeRequestId: z.string().min(1).optional(),
-  expectedBaseBranch: z.string().min(1).optional(),
-  expectedHeadSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i),
-});
+const rebaseConfirmation = z
+  .strictObject({
+    expectedChangeRequestId: z.string().min(1).optional(),
+    expectedBaseBranch: z.string().min(1).optional(),
+    expectedHeadSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i),
+  })
+  .or(z.strictObject({ resumeAttemptId: z.string().uuid() }));
 
 /**
  * The session's newest conversation. A session id is chosen by its creator, so threads found only
@@ -681,7 +682,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
     backgroundRebases.set(sessionId, result);
     // The panel may never open again. An old timer must not evict a later attempt.
     setTimeout(() => {
-      if (backgroundRebases.get(sessionId)?.id === result.id) backgroundRebases.delete(sessionId);
+      if (backgroundRebases.get(sessionId) === result) backgroundRebases.delete(sessionId);
     }, BACKGROUND_REBASE_RETENTION_MS).unref();
   };
   const resolveOwnerProfiles = createSessionOwnerProfileResolver(options.users);
@@ -974,7 +975,15 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           const canRebase =
             canRebaseChangeRequest(options, readable.sourceControl) &&
             (await sessionManagePermission(resolved, resolved.tenant, readable.session)) === 'allowed';
-          const rebase = backgroundRebases.get(readable.session.id);
+          const pending = found.row.pendingRebase;
+          const cached = backgroundRebases.get(readable.session.id);
+          let rebase: BackgroundRebase | { id: string; status: 'pending' | 'recoverable' } | undefined = cached;
+          if (pending) {
+            if (isCheckoutHeld(readable.session.sessionId)) rebase = { id: pending.id, status: 'pending' };
+            else if (cached?.id !== pending.id) rebase = { id: pending.id, status: 'recoverable' };
+          } else if (cached?.status === 'unsynced') {
+            rebase = undefined;
+          }
           return c.json({
             changeRequest: toSessionChangeRequest(readable.sourceControl.integrationId, found.pullRequest),
             canRebase,
@@ -1033,23 +1042,33 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           return c.json({ error: errorMessage(error) }, 502);
         }
         if (!found) return c.json({ error: 'This session has no change request to rebase.' }, 409);
-        if (found.pullRequest.state !== 'open' || found.pullRequest.merged) {
+        const { ref, repository, row } = found;
+        const resume = row.pendingRebase;
+        if (!resume && (found.pullRequest.state !== 'open' || found.pullRequest.merged)) {
           return c.json({ error: 'The change request is no longer open.' }, 409);
         }
-        const { ref, repository } = found;
-        const previousHeadSha = found.pullRequest.headSha;
+        const previousHeadSha = resume?.previousHeadSha ?? found.pullRequest.headSha;
         // The workspace sends the tip shown when its confirmation opened. A bodyless
         // caller requests the current tip, still checked against the sandbox and GitLab.
         if (c.req.raw.body) {
           const confirmation = rebaseConfirmation.safeParse(await c.req.json().catch(() => null));
           if (!confirmation.success) return c.json({ error: 'Invalid rebase confirmation.' }, 400);
-          const { expectedHeadSha, expectedBaseBranch, expectedChangeRequestId } = confirmation.data;
-          if (
-            expectedHeadSha.toLowerCase() !== previousHeadSha.toLowerCase() ||
-            (expectedBaseBranch !== undefined && expectedBaseBranch !== found.pullRequest.baseBranch) ||
-            (expectedChangeRequestId !== undefined && expectedChangeRequestId !== found.pullRequest.id)
-          ) {
-            return c.json({ error: 'Review the updated change request and confirm the rebase again.' }, 409);
+          if ('resumeAttemptId' in confirmation.data) {
+            if (confirmation.data.resumeAttemptId !== resume?.id) {
+              return c.json({ error: 'This rebase is no longer awaiting checkout sync. Refresh the workspace.' }, 409);
+            }
+          } else {
+            const { expectedHeadSha, expectedBaseBranch, expectedChangeRequestId } = confirmation.data;
+            // A retry can come from the original confirmation or a client that
+            // refreshed the merge request after the rewrite. Neither supplies proof of a push.
+            const expected = expectedHeadSha.toLowerCase();
+            if (
+              (expected !== previousHeadSha.toLowerCase() && expected !== found.pullRequest.headSha.toLowerCase()) ||
+              (expectedBaseBranch !== undefined && expectedBaseBranch !== found.pullRequest.baseBranch) ||
+              (expectedChangeRequestId !== undefined && expectedChangeRequestId !== found.pullRequest.id)
+            ) {
+              return c.json({ error: 'Review the updated change request and confirm the rebase again.' }, 409);
+            }
           }
         }
 
@@ -1100,38 +1119,63 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
             return c.json({ error: errorMessage(error) }, 500);
           }
 
-          // Before anything changes on the code host: the checkout must hold nothing the code host lacks.
-          try {
-            await syncSessionBranchToRemote(sandbox, workdir, {
-              branch: session.branch,
-              expectedHeadSha: previousHeadSha,
-              access,
-            });
-          } catch (error) {
-            return c.json({ error: errorMessage(error) }, 409);
+          // Only a fresh submission needs preflight. After a rewrite, the old pushed
+          // commit is no longer an ancestor of the remote tip. Recovery must verify the
+          // provider's outcome first, then run the same guarded checkout sync below.
+          if (!resume) {
+            try {
+              await syncSessionBranchToRemote(sandbox, workdir, {
+                branch: session.branch,
+                expectedHeadSha: previousHeadSha,
+                access,
+              });
+            } catch (error) {
+              return c.json({ error: errorMessage(error) }, 409);
+            }
           }
 
-          // The code host is rebased: record it, then move the checkout onto the rebased branch.
+          const id = resume?.id ?? randomUUID();
+          const actorId = resume?.actorId ?? resolved.tenant.userId;
+          let attempt = resume;
+          const save = async (next: PendingSessionRebase | null) => {
+            const changed = await match.sourceControl.sessionRepositories.setPendingRebase({
+              id: row.id,
+              branch: session.branch,
+              changeRequestId: ref.pullRequestId,
+              expectedId: attempt?.id ?? null,
+              attempt: next,
+            });
+            if (!changed) throw new Error('The session branch or rebase changed. Refresh the workspace.');
+            attempt = next ?? undefined;
+          };
+
           const followRebase = async (headSha: string) => {
-            await options.audit
-              ?.record({
-                orgId: session.orgId,
-                actorId: resolved.tenant.userId,
-                action: 'factory.session.change_request_rebased',
-                targets: [
-                  { type: 'session', id: session.id, name: session.title ?? session.branch },
-                  { type: 'pull_request', id: found.pullRequest.url },
-                ],
-                metadata: { provider, repository: repository.slug, branch: session.branch, previousHeadSha, headSha },
-                factoryProjectId: session.factoryProjectId ?? undefined,
-                projectRepositoryId: session.projectRepositoryId ?? undefined,
-              })
-              .catch(error => {
-                console.warn('[Factory Sessions] Failed to record the change request rebase', {
-                  sessionId: session.sessionId,
-                  error,
+            // Check that this is still the same attempt before touching the checkout.
+            // A retry after a blocked sync must not record a second rebase.
+            if (!attempt) throw new Error('Missing the saved rebase attempt.');
+            const confirmed = attempt.headSha !== undefined;
+            await save({ ...attempt, headSha });
+            if (!confirmed) {
+              await options.audit
+                ?.record({
+                  orgId: session.orgId,
+                  actorId,
+                  action: 'factory.session.change_request_rebased',
+                  targets: [
+                    { type: 'session', id: session.id, name: session.title ?? session.branch },
+                    { type: 'pull_request', id: found.pullRequest.url },
+                  ],
+                  metadata: { provider, repository: repository.slug, branch: session.branch, previousHeadSha, headSha },
+                  factoryProjectId: session.factoryProjectId ?? undefined,
+                  projectRepositoryId: session.projectRepositoryId ?? undefined,
+                })
+                .catch(error => {
+                  console.warn('[Factory Sessions] Failed to record the change request rebase', {
+                    sessionId: session.sessionId,
+                    error,
+                  });
                 });
-              });
+            }
             try {
               await syncSessionBranchToRemote(sandbox, workdir, {
                 branch: session.branch,
@@ -1147,13 +1191,30 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
               });
               return { rebased: true, headSha, checkoutSynced: false as const, error: errorMessage(error) };
             }
+            await save(null);
             return { rebased: true, headSha, checkoutSynced: true as const };
+          };
+
+          // Keep the durable attempt on a deadline, a provider read error or a
+          // storage failure. Only a definite failure rules out a later rewrite.
+          const handleFailure = async (error: unknown) => {
+            if (error instanceof RebaseFailed && attempt && !attempt.headSha) {
+              try {
+                await save(null);
+                return true;
+              } catch (storageError) {
+                console.error('[Factory Sessions] Failed to clear a refused rebase', storageError);
+              }
+            }
+            return false;
           };
 
           let headSha: string;
           try {
             ({ headSha } = await rebasePullRequest({
               ...ref,
+              resume,
+              beforeSubmit: tips => save({ ...tips, id, actorId }),
               expectedHeadSha: previousHeadSha,
               expectedBranches: {
                 baseBranch: found.pullRequest.baseBranch,
@@ -1162,39 +1223,47 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
               },
             }));
           } catch (error) {
-            if (!(error instanceof RebasePendingError)) return c.json({ error: errorMessage(error) }, 409);
-            // The code host may have queued the rebase and could still rewrite the branch after this request ends.
-            // Letting go now would strand the checkout on the replaced head, so the hold stays and the
-            // checkout follows whenever the code host finishes; the agent waits until then.
+            if (!(error instanceof RebasePendingError)) {
+              await handleFailure(error);
+              return c.json({ error: errorMessage(error) }, 409);
+            }
+            // The hold lasts until the background wait ends. The saved attempt
+            // outlives it if GitLab still has no answer by then.
             handedOff = true;
-            const id = randomUUID();
-            backgroundRebases.set(session.id, { id, status: 'pending' });
-            void error
-              .waitForOutcome()
-              .then(outcome => followRebase(outcome.headSha))
-              .then(
-                (result): BackgroundRebase =>
+            backgroundRebases.delete(session.id);
+            const finish = async () => {
+              try {
+                const outcome = await error.waitForOutcome();
+                const result = await followRebase(outcome.headSha);
+                rememberResult(
+                  session.id,
                   result.checkoutSynced
                     ? { id, status: 'synced', headSha: result.headSha }
                     : { id, status: 'unsynced', headSha: result.headSha, error: result.error },
-                (outcomeError): BackgroundRebase => {
-                  console.error('[Factory Sessions] A change request rebase did not finish', {
-                    sessionId: session.sessionId,
-                    error: outcomeError,
-                  });
-                  return { id, status: 'failed', error: errorMessage(outcomeError) };
-                },
-              )
-              .then(settled => {
-                rememberResult(session.id, settled);
-              })
-              .finally(release);
+                );
+              } catch (outcomeError) {
+                if (await handleFailure(outcomeError)) {
+                  rememberResult(session.id, { id, status: 'failed', error: errorMessage(outcomeError) });
+                }
+                console.error('[Factory Sessions] A change request rebase did not finish', {
+                  sessionId: session.sessionId,
+                  error: outcomeError,
+                });
+              } finally {
+                release();
+              }
+            };
+            void finish();
             return c.json({ rebased: false, pending: true }, 202);
           }
-          // A refused retry must leave the previous checkout recovery instructions available.
-          const result = await followRebase(headSha);
-          backgroundRebases.delete(session.id);
-          return c.json(result);
+          try {
+            const result = await followRebase(headSha);
+            if (!result.checkoutSynced && resume?.headSha) return c.json({ error: result.error }, 409);
+            backgroundRebases.delete(session.id);
+            return c.json(result);
+          } catch (error) {
+            return c.json({ error: errorMessage(error) }, 500);
+          }
         } finally {
           if (!handedOff) release();
         }

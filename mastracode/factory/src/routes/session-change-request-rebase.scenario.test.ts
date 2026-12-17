@@ -7,13 +7,14 @@ import type { ProviderStatus } from '@mastra/core/workspace';
 import { FactorySandbox, MastraSandbox } from '@mastra/core/workspace';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { GitLabApiClient } from '../integrations/gitlab/api.js';
 import { buildGitLabVersionControl } from '../integrations/gitlab/version-control.js';
 import { SessionRetirementCoordinator } from '../sandbox/session-retirement.js';
 import { FactoryCheckoutHoldProcessor } from '../session/checkout-hold.js';
 import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
-import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { createSharedFactoryDatabaseForTests } from '../storage/test-utils.js';
 import { createProjectSessionsReader } from './project-sessions.js';
 import { buildSourceControlSessionRoutes } from './source-control-sessions.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
@@ -37,13 +38,14 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   let source: { source_branch: string; source_project_id: number | null };
   let targetBranch: string;
   let staleDiff: boolean;
-  let afterPreflight: (() => void) | undefined;
+  let afterPreflight: (() => void | Promise<void>) | undefined;
   let agentWorking: boolean;
   let gitlabRequests: string[];
   /** Runs when GitLab accepts a rebase, while its background job is still going. */
-  let whileGitLabRebases: (() => void) | undefined;
+  let whileGitLabRebases: (() => void | Promise<void>) | undefined;
   /** When set, GitLab accepts a rebase but its background job only runs once `finishGitLabJob` is called. */
   let slowGitLabJob: boolean;
+  let jobVisible: boolean;
   let finishGitLabJob: (() => void) | undefined;
   /** How many merge request reads GitLab fails after it accepted a rebase. */
   let failedReadsAfterRebase: number;
@@ -52,6 +54,8 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   let sourceControl: SourceControlStorageHandle;
   let session: SourceControlSession;
   let app: Hono;
+  let restartFactory: () => Promise<void>;
+  let polling: { intervalMs: number; timeoutMs: number; pendingTimeoutMs: number };
   /** A Factory server over the same storage and sandbox, deployed as described. */
   let factoryServer: (deployment?: Partial<RouteOptions>) => Hono;
 
@@ -119,7 +123,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         if (slowGitLabJob) finishGitLabJob = job;
         else job();
         accepted = true;
-        whileGitLabRebases?.();
+        await whileGitLabRebases?.();
         if (lostAcknowledgement === 'disconnect') throw new TypeError('Connection reset');
         if (lostAcknowledgement === 'gateway') return json({ message: 'Bad Gateway' }, 502);
         return json({ rebase_in_progress: true }, 202);
@@ -143,7 +147,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         merge_status: 'can_be_merged',
         detailed_merge_status: behind ? 'need_rebase' : 'mergeable',
         diverged_commits_count: Number(git(origin, 'rev-list', '--count', `refs/heads/${BRANCH}..refs/heads/main`)),
-        rebase_in_progress: finishGitLabJob !== undefined,
+        rebase_in_progress: jobVisible && finishGitLabJob !== undefined,
         merge_error: mergeError,
         created_at: '2026-12-01T00:00:00Z',
         updated_at: '2026-12-02T00:00:00Z',
@@ -172,6 +176,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     gitlabRequests = [];
     whileGitLabRebases = undefined;
     slowGitLabJob = false;
+    jobVisible = true;
     finishGitLabJob = undefined;
     failedReadsAfterRebase = 0;
     lostAcknowledgement = undefined;
@@ -198,24 +203,37 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     git(host, 'commit', '-am', 'B');
     git(host, 'push', 'origin', 'main');
 
-    const seed = await createFactoryStorageForTests();
+    const database = await createSharedFactoryDatabaseForTests();
+    let seed = await database.connect('initial');
+    polling = { intervalMs: 1, timeoutMs: 200, pendingTimeoutMs: 20_000 };
+    const fetchImpl = fakeGitLab();
     sourceControl = seed.sourceControl.forIntegration('gitlab');
     const connection = { type: 'oauth' as const, accessToken: 'gitlab-connection:connection-1' };
-    const api = new GitLabApiClient({
-      baseUrl: 'https://gitlab.example.com',
-      accessToken: 'glpat-secret',
-      fetchImpl: fakeGitLab(),
-    });
-    const versionControl = buildGitLabVersionControl({
-      contextForConnection: async () => ({
-        api,
-        connection,
-        host: 'gitlab.example.com',
-        repositoryAccessToken: async () => 'glpat-secret',
-      }),
-      rebasePolling: { intervalMs: 1, timeoutMs: 200, pendingTimeoutMs: 20_000 },
-    });
-    versionControl.initialize({ storage: sourceControl });
+    function createVersionControl() {
+      const api = new GitLabApiClient({
+        baseUrl: 'https://gitlab.example.com',
+        accessToken: 'glpat-secret',
+        fetchImpl,
+      });
+      const versionControl = buildGitLabVersionControl({
+        contextForConnection: async () => ({
+          api,
+          connection,
+          host: 'gitlab.example.com',
+          repositoryAccessToken: async () => 'glpat-secret',
+        }),
+        rebasePolling: polling,
+      });
+      versionControl.initialize({ storage: sourceControl });
+      return versionControl;
+    }
+    let versionControl = createVersionControl();
+    restartFactory = async () => {
+      seed = await database.connect('restarted');
+      sourceControl = seed.sourceControl.forIntegration('gitlab');
+      versionControl = createVersionControl();
+      app = factoryServer();
+    };
     const installation = await versionControl.registerInstallation({
       orgId: 'org-1',
       userId: 'user-1',
@@ -274,7 +292,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         });
         if (result.error) throw result.error;
         if (command === 'git' && args.includes('fetch') && afterPreflight) {
-          afterPreflight();
+          await afterPreflight();
           afterPreflight = undefined;
         }
         return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
@@ -648,6 +666,155 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
 
   // Technical: GitLab's job outlives the request's wait. Releasing the hold then would leave the
   // checkout on the replaced head, and a retry would refuse it as "never pushed".
+  it('refuses to submit when the session changed merge requests before the attempt could be saved', async () => {
+    afterPreflight = async () => {
+      await sourceControl.sessionRepositories.upsert({
+        sessionId: session.sessionId,
+        projectRepositoryId: session.projectRepositoryId!,
+        changeRequestId: '18',
+      });
+    };
+
+    expect((await rebase()).status).toBe(409);
+    expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
+    expect(remoteHead()).toBe(pushedHead);
+    await agentReachesItsNextStep();
+  });
+
+  it('resumes after a restart between the remote rewrite and a clean checkout without dropping local edits', async () => {
+    const file = path.join(checkout, 'feature.txt');
+    whileGitLabRebases = () => writeFile(file, 'in progress\n');
+    await expect((await rebase()).json()).resolves.toMatchObject({ checkoutSynced: false });
+    await restartFactory();
+    expect((await rebase()).status).toBe(409);
+    expect(await readFile(file, 'utf8')).toBe('in progress\n');
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+    git(checkout, 'stash', 'push');
+    const result = await request('/rebase', {
+      method: 'POST',
+      body: JSON.stringify({ expectedHeadSha: remoteHead() }),
+    });
+    await expect(result.json()).resolves.toMatchObject({ checkoutSynced: true });
+    git(checkout, 'stash', 'pop');
+    expect(await readFile(file, 'utf8')).toBe('in progress\n');
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+    expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
+    expect(audited).toHaveLength(1);
+  });
+
+  async function expirePolling() {
+    slowGitLabJob = true;
+    polling.timeoutMs = 0;
+    polling.pendingTimeoutMs = 0;
+    expect((await rebase()).status).toBe(202);
+    await agentReachesItsNextStep();
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+  }
+
+  const resume = (resumeAttemptId: string) =>
+    request('/rebase', { method: 'POST', body: JSON.stringify({ resumeAttemptId }) });
+
+  it('resumes after the polling deadline without submitting another rebase, even if the target advanced', async () => {
+    await expirePolling();
+    const {
+      rebase: { id },
+    } = z
+      .object({
+        rebase: z.object({ status: z.literal('recoverable'), id: z.string().uuid() }),
+      })
+      .parse(await (await request('')).json());
+    expect((await resume(id)).status).toBe(202);
+    await agentReachesItsNextStep();
+    finishGitLabJob!();
+    git(host, 'checkout', 'main');
+    git(host, 'commit', '--allow-empty', '-m', 'Next target');
+    git(host, 'push', 'origin', 'main');
+    staleDiff = true;
+
+    const result = await resume(id);
+    expect(result.status).toBe(200);
+    await expect(result.json()).resolves.toMatchObject({ checkoutSynced: true, headSha: remoteHead() });
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+    expect((await resume(id)).status).toBe(409);
+    expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
+    expect(audited).toHaveLength(1);
+  });
+
+  it('keeps the attempt when GitLab initially reports an idle branch after accepting the request', async () => {
+    jobVisible = false;
+    await expirePolling();
+    finishGitLabJob!();
+    await expect((await rebase()).json()).resolves.toMatchObject({ checkoutSynced: true });
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+    expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
+  });
+
+  it('recovers a lost acknowledgement after a restart using the pushed tip saved before submission', async () => {
+    lostAcknowledgement = 'disconnect';
+    let atSubmission: unknown;
+    whileGitLabRebases = async () => {
+      atSubmission = await sourceControl.sessionRepositories.listBySession({ sessionId: session.sessionId });
+    };
+    await expirePolling();
+    expect(atSubmission).toMatchObject([{ pendingRebase: { previousHeadSha: pushedHead } }]);
+    await restartFactory();
+    // A dropped response can precede even the first visible sign of GitLab's job.
+    jobVisible = false;
+    expect((await rebase()).status).toBe(202);
+    await agentReachesItsNextStep();
+    finishGitLabJob!();
+    await expect((await request('')).json()).resolves.toMatchObject({
+      changeRequest: { needsRebase: false },
+      rebase: { status: 'recoverable' },
+    });
+    expect((await rebase(MEMBER)).status).toBe(403);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+    const result = await rebase();
+    expect(result.status).toBe(200);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+    expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
+    expect(audited).toEqual([
+      expect.objectContaining({
+        metadata: expect.objectContaining({ previousHeadSha: pushedHead, headSha: remoteHead() }),
+      }),
+    ]);
+    await expect((await request('')).json()).resolves.not.toHaveProperty('rebase');
+    git(checkout, 'commit', '--allow-empty', '-m', 'After restart');
+    git(checkout, 'push', 'origin', BRANCH);
+  });
+
+  it('preserves unpushed commits made after the polling deadline and keeps recovery available across restarts', async () => {
+    await expirePolling();
+    await writeFile(path.join(checkout, 'feature.txt'), 'my work\n');
+    git(checkout, 'commit', '-am', 'Local work');
+    const localHead = git(checkout, 'rev-parse', 'HEAD');
+    finishGitLabJob!();
+
+    // A client cannot supply its own proof that this new tip was pushed.
+    const forged = await request('/rebase', {
+      method: 'POST',
+      body: JSON.stringify({ expectedHeadSha: remoteHead(), previousHeadSha: localHead }),
+    });
+    expect(forged.status).toBe(400);
+    const blocked = await rebase();
+    await expect(blocked.json()).resolves.toMatchObject({
+      checkoutSynced: false,
+      error: expect.stringMatching(/never pushed/),
+    });
+    await restartFactory();
+    expect((await rebase()).status).toBe(409);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(localHead);
+    expect(await readFile(path.join(checkout, 'feature.txt'), 'utf8')).toBe('my work\n');
+    // Preserve the work on a separate branch before retrying checkout sync.
+    git(checkout, 'branch', 'saved-work');
+    git(checkout, 'checkout', '-B', BRANCH, pushedHead);
+    await expect((await rebase()).json()).resolves.toMatchObject({ checkoutSynced: true });
+    expect(git(checkout, 'rev-parse', 'saved-work')).toBe(localHead);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+    expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
+    expect(audited).toHaveLength(1);
+  });
+
   it('follows a rebase GitLab only finishes after Factory stopped waiting on it', async () => {
     slowGitLabJob = true;
 
@@ -763,12 +930,12 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         id: expect.any(String),
         status: 'unsynced',
         headSha: remoteHead(),
-        error: expect.stringMatching(/notes\.txt.*git checkout -B/s),
+        error: expect.stringMatching(/notes\.txt.*Resume checkout sync/s),
       },
     });
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
     expect(await readFile(path.join(checkout, 'notes.txt'), 'utf8')).toBe('local scratch\n');
-    // The old checkout fails preflight on retry. The first attempt's recovery steps still apply.
+    // The collision still blocks sync on retry. The original recovery steps still apply.
     const retry = await rebase();
     expect(retry.status).toBe(409);
     expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
@@ -852,6 +1019,8 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     expect(remoteHead()).toBe(pushedHead);
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
     expect(audited).toEqual([]);
+    await restartFactory();
+    await expect((await request('')).json()).resolves.not.toHaveProperty('rebase');
   });
 
   it('refuses a teammate who neither owns the session nor administers the organization', async () => {

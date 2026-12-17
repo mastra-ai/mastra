@@ -210,6 +210,7 @@ export const SOURCE_CONTROL_SCHEMAS: CollectionSchema[] = [
       branch: { type: 'text' },
       change_request_id: { type: 'text', nullable: true },
       change_request_url: { type: 'text', nullable: true },
+      pending_rebase: { type: 'json', nullable: true },
       pushed_at: { type: 'timestamp' },
       created_at: { type: 'timestamp' },
       updated_at: { type: 'timestamp' },
@@ -413,6 +414,24 @@ export interface CreateSourceControlSessionInput {
   baseBranch: string;
 }
 
+/** Server-verified commits for one rebase, retained until the checkout has followed it. */
+export interface PendingSessionRebase {
+  id: string;
+  actorId: string;
+  previousHeadSha: string;
+  targetSha: string;
+  /** Set once the provider confirms the rewrite, before trying to move the checkout. */
+  headSha?: string;
+}
+
+export interface SetPendingRebaseInput {
+  id: string;
+  branch: string;
+  changeRequestId: string;
+  expectedId: string | null;
+  attempt: PendingSessionRebase | null;
+}
+
 /** One repository a session pushed to; the branch and change request it holds there. */
 export interface SourceControlSessionRepository {
   id: string;
@@ -421,6 +440,7 @@ export interface SourceControlSessionRepository {
   branch: string;
   changeRequestId: string | null;
   changeRequestUrl: string | null;
+  pendingRebase?: PendingSessionRebase;
   pushedAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -607,6 +627,8 @@ export interface SourceControlStorageHandle {
   readonly sessionRepositories: {
     /** Insert, or on `(session, link)` conflict update branch, change request and push time. */
     upsert(input: UpsertSessionRepositoryInput): Promise<SourceControlSessionRepository>;
+    /** A stale request must never clear or overwrite a newer attempt. */
+    setPendingRebase(input: SetPendingRebaseInput): Promise<boolean>;
     listBySession(args: { sessionId: string }): Promise<SourceControlSessionRepository[]>;
   };
 }
@@ -764,6 +786,7 @@ interface SessionRepositoryDbRow extends Record<string, unknown> {
   branch: string;
   change_request_id: string | null;
   change_request_url: string | null;
+  pending_rebase: PendingSessionRebase | null;
   pushed_at: Date;
   created_at: Date;
   updated_at: Date;
@@ -777,6 +800,7 @@ function toSessionRepository(row: SessionRepositoryDbRow): SourceControlSessionR
     branch: row.branch,
     changeRequestId: row.change_request_id,
     changeRequestUrl: row.change_request_url,
+    ...(row.pending_rebase ? { pendingRebase: row.pending_rebase } : {}),
     pushedAt: row.pushed_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1890,8 +1914,15 @@ export class SourceControlStorage extends FactoryStorageDomain {
           if (input.changeRequestId !== undefined) changes.change_request_id = input.changeRequestId;
           if (input.changeRequestUrl !== undefined) changes.change_request_url = input.changeRequestUrl;
           const update = async () => {
-            await db().updateMany(SESSION_REPOSITORIES, key, changes);
-            const row = await db().findOne<SessionRepositoryDbRow>(SESSION_REPOSITORIES, key);
+            const row = await db().updateAtomic<SessionRepositoryDbRow>(SESSION_REPOSITORIES, key, current => {
+              if (
+                (input.branch !== undefined && input.branch !== current.branch) ||
+                (input.changeRequestId !== undefined && input.changeRequestId !== current.change_request_id)
+              ) {
+                changes.pending_rebase = null;
+              }
+              return changes;
+            });
             if (!row) throw new Error('Session repository row vanished during upsert.');
             return toSessionRepository(row);
           };
@@ -1914,6 +1945,19 @@ export class SourceControlStorage extends FactoryStorageDomain {
             if (!(error instanceof UniqueViolationError)) throw error;
             return update();
           }
+        },
+        setPendingRebase: async ({ id, branch, changeRequestId, expectedId, attempt }) => {
+          let changed = false;
+          await db().updateAtomic<SessionRepositoryDbRow>(
+            SESSION_REPOSITORIES,
+            { id, branch, change_request_id: changeRequestId },
+            row => {
+              if ((row.pending_rebase?.id ?? null) !== expectedId) return null;
+              changed = true;
+              return { pending_rebase: attempt, updated_at: new Date() };
+            },
+          );
+          return changed;
         },
         listBySession: async ({ sessionId }) =>
           (

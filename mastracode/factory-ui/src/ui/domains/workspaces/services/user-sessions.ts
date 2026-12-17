@@ -91,11 +91,13 @@ export async function recreateSessionSandbox(
 /** A rebase the code host had not finished when the request that started it was answered. */
 export type SessionBackgroundRebase = { id: string } & (
   | { status: 'pending' }
+  /** Factory stopped waiting and can resume checking this attempt. */
+  | { status: 'recoverable' }
   /** The session's checkout is on the rebased branch. */
   | { status: 'synced'; headSha: string }
   /** The code host rebased, but the checkout could not follow; `error` says how to finish it. */
   | { status: 'unsynced'; headSha: string; error: string }
-  /** The code host could not rebase, or never finished. */
+  /** The code host refused the rebase or reported a failure. */
   | { status: 'failed'; error: string }
 );
 
@@ -127,7 +129,7 @@ export async function getSessionChangeRequest(baseUrl: string, sessionId: string
 
 export type RebasedSessionChangeRequest =
   | {
-      /** The code host took the rebase but has not finished; the session follows on its own when it does. */
+      /** Factory is still polling for the outcome of the rebase. */
       pending: true;
     }
   | {
@@ -142,7 +144,7 @@ export type RebasedSessionChangeRequest =
 export type RebaseConfirmation = Pick<
   NonNullable<SessionChangeRequestState['changeRequest']>,
   'id' | 'headSha' | 'baseBranch'
->;
+> & { resumeAttemptId?: string };
 
 export async function rebaseSessionChangeRequest(
   baseUrl: string,
@@ -153,11 +155,15 @@ export async function rebaseSessionChangeRequest(
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      expectedHeadSha: confirmation.headSha,
-      expectedBaseBranch: confirmation.baseBranch,
-      expectedChangeRequestId: confirmation.id,
-    }),
+    body: JSON.stringify(
+      confirmation.resumeAttemptId
+        ? { resumeAttemptId: confirmation.resumeAttemptId }
+        : {
+            expectedHeadSha: confirmation.headSha,
+            expectedBaseBranch: confirmation.baseBranch,
+            expectedChangeRequestId: confirmation.id,
+          },
+    ),
   });
   const body: { headSha?: string; checkoutSynced?: boolean; pending?: boolean; error?: string } = await res
     .json()

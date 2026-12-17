@@ -44,12 +44,21 @@ export function RebaseChangeRequestAction({ target, state }: RebaseChangeRequest
   // A rebase the code host was still running when the request was answered settles later, and
   // only the change request read says how. Follow it to its result.
   const background = state?.rebase;
-  const [settled, setSettled] = useState<Exclude<SessionBackgroundRebase, { status: 'pending' | 'synced' }>>();
+  const [settled, setSettled] =
+    useState<Exclude<SessionBackgroundRebase, { status: 'pending' | 'synced' | 'recoverable' }>>();
   const followedId = useRef<string | undefined>(undefined);
   const reportedId = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!background) return;
+    if (background.status === 'recoverable') {
+      if (followedId.current === background.id) {
+        followedId.current = undefined;
+        toast('Factory stopped waiting for GitLab. Choose Resume checkout sync to check the rebase again.');
+      }
+      return;
+    }
     if (background.status === 'pending') {
+      reportedId.current = undefined;
       followedId.current = background.id;
       return;
     }
@@ -74,20 +83,24 @@ export function RebaseChangeRequestAction({ target, state }: RebaseChangeRequest
         : undefined;
   const failed = settled?.status === 'failed' ? settled : undefined;
 
+  const resumeAttemptId =
+    background?.status === 'recoverable' || background?.status === 'unsynced' ? background.id : undefined;
   const offered =
     state?.canRebase === true &&
-    changeRequest?.needsRebase === true &&
-    Boolean(changeRequest.headSha) &&
-    changeRequest.state === 'open' &&
-    !changeRequest.merged &&
-    // Already rebasing: the result arrives through the change request.
-    background?.status !== 'pending';
+    changeRequest &&
+    (resumeAttemptId !== undefined ||
+      (changeRequest.needsRebase &&
+        Boolean(changeRequest.headSha) &&
+        changeRequest.state === 'open' &&
+        !changeRequest.merged &&
+        background?.status !== 'pending'));
   const open = confirmation !== undefined || settled !== undefined;
   const changed =
     confirmation !== undefined &&
     (!offered ||
       confirmation.id !== changeRequest?.id ||
-      confirmation.headSha !== changeRequest.headSha ||
+      confirmation.resumeAttemptId !== resumeAttemptId ||
+      (!resumeAttemptId && confirmation.headSha !== changeRequest.headSha) ||
       confirmation.baseBranch !== changeRequest.baseBranch);
   const displayed = confirmation ?? changeRequest;
   // Stay mounted while the dialog shows a result, even after the refetch says no rebase is needed.
@@ -97,12 +110,17 @@ export function RebaseChangeRequestAction({ target, state }: RebaseChangeRequest
     if (mutation.isPending) return;
     if (next) mutation.reset();
     setSettled(undefined);
-    setConfirmation(next && changeRequest ? changeRequest : undefined);
+    setConfirmation(next && changeRequest ? { ...changeRequest, resumeAttemptId } : undefined);
   };
 
   return (
     <>
-      <Button size="icon-sm" variant="ghost" tooltip={`Rebase ${noun}`} onClick={() => setDialogOpen(true)}>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        tooltip={resumeAttemptId ? 'Resume checkout sync' : `Rebase ${noun}`}
+        onClick={() => setDialogOpen(true)}
+      >
         <IconBranch />
       </Button>
       <AlertDialog open={open} onOpenChange={setDialogOpen}>
@@ -144,18 +162,25 @@ export function RebaseChangeRequestAction({ target, state }: RebaseChangeRequest
         ) : (
           <AlertDialog.Content>
             <AlertDialog.Header>
-              <AlertDialog.Title>Rebase {noun}?</AlertDialog.Title>
+              <AlertDialog.Title>
+                {confirmation?.resumeAttemptId ? 'Resume checkout sync?' : `Rebase ${noun}?`}
+              </AlertDialog.Title>
               <AlertDialog.Description>
-                {`This rebases the ${noun}'s branch onto ${displayed?.baseBranch ? `the latest ${displayed.baseBranch}` : 'its target branch'} and moves this session onto the rebased branch.`}
+                {confirmation?.resumeAttemptId
+                  ? 'Factory will check the previous GitLab rebase and update this checkout if it finished, without starting another rebase.'
+                  : `This rebases the ${noun}'s branch onto ${displayed?.baseBranch ? `the latest ${displayed.baseBranch}` : 'its target branch'} and moves this session onto the rebased branch.`}
               </AlertDialog.Description>
             </AlertDialog.Header>
             <AlertDialog.Body className="flex flex-col gap-2">
+              {!confirmation?.resumeAttemptId && (
+                <Txt variant="body-sm">
+                  The current branch tip is <code>{displayed?.headSha?.slice(0, 8)}</code>. Ask teammates to pause
+                  pushes until the rebase finishes. GitLab may also rewrite commits pushed during the rebase.
+                </Txt>
+              )}
               <Txt variant="body-sm">
-                The current branch tip is <code>{displayed?.headSha?.slice(0, 8)}</code>. Ask teammates to pause pushes
-                until the rebase finishes. GitLab may also rewrite commits pushed during the rebase.
-              </Txt>
-              <Txt variant="body-sm">
-                Uncommitted tracked changes or unpushed commits in this session stop the rebase.
+                Uncommitted tracked changes or unpushed commits in this session stop the{' '}
+                {confirmation?.resumeAttemptId ? 'sync' : 'rebase'}.
               </Txt>
               {mutation.error ? (
                 <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
@@ -177,7 +202,7 @@ export function RebaseChangeRequestAction({ target, state }: RebaseChangeRequest
                 }}
                 loading={mutation.isPending}
               >
-                Rebase
+                {confirmation?.resumeAttemptId ? 'Resume checkout sync' : 'Rebase'}
               </Button>
             </AlertDialog.Footer>
           </AlertDialog.Content>
