@@ -619,6 +619,18 @@ describe('suspended-run discovery', () => {
       });
     }, 30000);
 
+    it('rejects invalid pagination inputs when listing from storage without an agent', async () => {
+      const workflows = await new InMemoryStore().getStore('workflows');
+      if (!workflows) throw new Error('Missing workflows store');
+
+      await expect(listStoredSuspendedRuns(workflows, { perPage: 0, page: 0 })).rejects.toMatchObject({
+        id: 'AGENT_LIST_SUSPENDED_RUNS_INVALID_PER_PAGE',
+      });
+      await expect(listStoredSuspendedRuns(workflows, { perPage: 1, page: -1 })).rejects.toMatchObject({
+        id: 'AGENT_LIST_SUSPENDED_RUNS_INVALID_PAGE',
+      });
+    });
+
     it('filters by fromDate and toDate', async () => {
       const { agent } = createSuspendedSetup();
       await suspendRun(agent, 'thread-1', 'resource-1');

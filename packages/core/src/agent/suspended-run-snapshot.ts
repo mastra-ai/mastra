@@ -1,3 +1,4 @@
+import { ErrorCategory, ErrorDomain, MastraError } from '../error';
 import type { WorkflowsStorage } from '../storage/domains/workflows/base';
 import { getSnapshotMemoryInfo } from '../storage/domains/workflows/snapshot-memory-info';
 import type { WorkflowRunState } from '../workflows/types';
@@ -186,6 +187,26 @@ export async function listStoredSuspendedRuns(
   options: AgentListSuspendedRunsOptions & { agentId?: string; loopWorkflowName?: string } = {},
 ): Promise<AgentListSuspendedRunsResult> {
   const { threadId, resourceId, fromDate, toDate, perPage, page, agentId, loopWorkflowName } = options;
+
+  if (perPage !== undefined && (!Number.isInteger(perPage) || perPage <= 0)) {
+    throw new MastraError({
+      id: 'AGENT_LIST_SUSPENDED_RUNS_INVALID_PER_PAGE',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text: 'listSuspendedRuns() requires perPage to be a positive integer.',
+      details: { perPage },
+    });
+  }
+  if (page !== undefined && (!Number.isInteger(page) || page < 0)) {
+    throw new MastraError({
+      id: 'AGENT_LIST_SUSPENDED_RUNS_INVALID_PAGE',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text: 'listSuspendedRuns() requires page to be a non-negative integer.',
+      details: { page },
+    });
+  }
+
   // resourceId is a storage column and threadId is a best-effort JSON-path
   // filter, so push both down to narrow the query where the adapter supports
   // them. The in-process checks below stay as the correctness backstop:

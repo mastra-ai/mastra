@@ -10662,27 +10662,6 @@ export class Agent<
    * ```
    */
   async listSuspendedRuns(options: AgentListSuspendedRunsOptions = {}): Promise<AgentListSuspendedRunsResult> {
-    const { perPage, page } = options;
-
-    if (perPage !== undefined && (!Number.isInteger(perPage) || perPage <= 0)) {
-      throw new MastraError({
-        id: 'AGENT_LIST_SUSPENDED_RUNS_INVALID_PER_PAGE',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.USER,
-        text: `Agent "${this.name}" listSuspendedRuns() requires perPage to be a positive integer.`,
-        details: { agentName: this.name, perPage },
-      });
-    }
-    if (page !== undefined && (!Number.isInteger(page) || page < 0)) {
-      throw new MastraError({
-        id: 'AGENT_LIST_SUSPENDED_RUNS_INVALID_PAGE',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.USER,
-        text: `Agent "${this.name}" listSuspendedRuns() requires page to be a non-negative integer.`,
-        details: { agentName: this.name, page },
-      });
-    }
-
     const workflowsStore = await this.#plainEngine().workflowsStore(this.#mastra);
 
     if (!workflowsStore) {
