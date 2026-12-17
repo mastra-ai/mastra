@@ -36,9 +36,17 @@ const token = 'test-gitlab-credential';
 const owner = { workosId: 'owner', organizationId: 'org' };
 const run = promisify(execFile);
 
+// Invoking tests from a hook must never redirect a fixture command to the caller's repository.
+function gitEnvironment() {
+  const env = { ...process.env };
+  const local = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' });
+  for (const name of local.trim().split('\n')) delete env[name];
+  return env;
+}
+
 // Serve a real Git repository over authenticated smart HTTPS. Only GitLab's MR API
 // is simulated. In particular Git itself enforces leases and protected refs.
-async function serveGit(root: string) {
+async function serveGit(root: string, env: NodeJS.ProcessEnv) {
   const cert = join(root, 'server.crt');
   const key = join(root, 'server.key');
   execFileSync(
@@ -78,7 +86,7 @@ async function serveGit(root: string) {
     const output = execFileSync('git', ['http-backend'], {
       input: body,
       env: {
-        ...process.env,
+        ...env,
         GIT_PROJECT_ROOT: root,
         GIT_HTTP_EXPORT_ALL: '1',
         REMOTE_USER: 'oauth2',
@@ -110,12 +118,13 @@ async function serveGit(root: string) {
 async function scenario() {
   const root = await mkdtemp(join(tmpdir(), 'factory-rewrite-'));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
-  const { baseUrl, cert, requests } = await serveGit(root);
+  const cleanEnv = gitEnvironment();
+  const { baseUrl, cert, requests } = await serveGit(root, cleanEnv);
   const origin = join(root, 'acme/app.git');
   const checkout = join(root, 'app');
   const host = join(root, 'host');
   const env = {
-    ...process.env,
+    ...cleanEnv,
     HOME: root,
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
