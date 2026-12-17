@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { GithubSignalSubscriptionRow } from '../../github/subscriptions.js';
 import type { dispatchGithubWebhook, GithubWebhookDispatchIntegration } from '../../github/webhook.js';
+import { GithubEventDeliveryIncompleteError } from './events.js';
 import type { GithubEventDeliveryConfig } from './events.js';
 import { legacyGithubEventHandler } from './legacy-events.js';
 import type { LegacyGithubEvent } from './legacy-events.js';
@@ -86,6 +88,8 @@ function setup(
     modes?: Record<string, PlatformGithubModeRecord>;
     github?: GithubWebhookDispatchIntegration;
     ingestFactoryEvent?: GithubEventDeliveryConfig['ingestFactoryEvent'];
+    controller?: GithubEventDeliveryConfig['controller'];
+    realDispatch?: boolean;
   } = {},
 ) {
   const dispatch = vi.fn<typeof dispatchGithubWebhook>().mockResolvedValue({
@@ -100,7 +104,12 @@ function setup(
     options.links ?? [{ installationId: 7, repositoryId: 101, orgId: 'org-1' }],
   );
   const handle = legacyGithubEventHandler({
-    delivery: { controller: {} as never, github, ingestFactoryEvent, dispatch },
+    delivery: {
+      controller: options.controller ?? ({} as never),
+      github,
+      ingestFactoryEvent,
+      ...(options.realDispatch ? {} : { dispatch }),
+    },
     repositories,
     modes: new PlatformGithubModes(() => modeStorage(options.modes)),
   });
@@ -219,20 +228,6 @@ describe('legacy GitHub App events', () => {
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(log.debug).toHaveBeenCalledWith('Platform GitHub: skipped a replayed legacy GitHub App delivery', {
       deliveryId: 'handled',
-    });
-  });
-
-  it('logs failed subscription deliveries without failing the event, so one bad target does not block the log', async () => {
-    const { route, dispatch, log } = setup();
-    dispatch.mockResolvedValueOnce({ delivered: 1, failed: 1, skipped: 0, ignored: false });
-    await expect(
-      route(legacyEvent('pull_request', repositoryPayload('synchronize'), { deliveryId: 'd-1' })),
-    ).resolves.toBeUndefined();
-    expect(log.warn).toHaveBeenCalledWith('Platform GitHub event completed with failed subscription deliveries', {
-      deliveryId: 'd-1',
-      repositoryId: 101,
-      delivered: 1,
-      failed: 1,
     });
   });
 
@@ -400,6 +395,104 @@ describe('legacy GitHub App events', () => {
       expect(log.debug).toHaveBeenCalledWith(
         'Platform GitHub event dropped: sender not authorized',
         expect.objectContaining({ sender: 'openswebot', repository: 'acme/repo', kind: 'review-changes-requested' }),
+      );
+    });
+  });
+
+  describe('a comment whose wake fails for one of its sessions', () => {
+    function subscribed(id: string): GithubSignalSubscriptionRow {
+      return {
+        id,
+        orgId: 'org-1',
+        targetKey: 'change-request:7:101:34',
+        sessionId: `session-${id}`,
+        resourceId: 'resource-1',
+        threadId: `thread-${id}`,
+        status: 'open',
+        data: {
+          installationExternalId: '7',
+          projectRepositoryId: 'project-repository-1',
+          repositoryExternalId: '101',
+          repositorySlug: 'acme/repo',
+          changeRequestId: '34',
+          ownerId: 'owner-1',
+          source: 'explicit-tool',
+          subscribedByUserId: 'user-1',
+        },
+        createdAt: new Date('2026-07-13T00:00:00Z'),
+        updatedAt: new Date('2026-07-13T00:00:00Z'),
+      };
+    }
+
+    function wakes(failB: (attempt: number) => boolean) {
+      const sent = { a: 0, b: 0 };
+      const session = (id: 'a' | 'b') => ({
+        thread: { getId: () => `thread-${id}`, switch: vi.fn() },
+        sendNotificationSignal: vi.fn(async () => {
+          sent[id] += 1;
+          if (id === 'b' && failB(sent.b)) throw new Error('signal store unavailable');
+          return { record: { id: `n-${id}` }, decision: { action: 'deliver' } };
+        }),
+      });
+      const sessions = { 'session-a': session('a'), 'session-b': session('b') };
+      const controller = {
+        queryThreadById: async ({ threadId }: { threadId: string }) => ({ id: threadId, resourceId: 'resource-1' }),
+        getSession: async (sessionId: keyof typeof sessions) => sessions[sessionId],
+      } as never;
+      const github = createGithub({
+        integrationStorage: {
+          subscriptions: { listByTarget: async () => [subscribed('a'), subscribed('b')], updateStatus: vi.fn() },
+        } as never,
+        sourceControlStorage: {
+          sessions: {
+            getBySessionId: async () => ({
+              userId: 'user-1',
+              orgId: 'org-1',
+              projectRepositoryId: 'project-repository-1',
+            }),
+          },
+        } as never,
+      });
+      return { sent, ...setup({ controller, github, realDispatch: true }) };
+    }
+
+    const comment = (deliveryId: string) =>
+      legacyEvent(
+        'issue_comment',
+        repositoryPayload('created', {
+          sender: { login: 'ada' },
+          issue: { number: 34, pull_request: { url: 'https://api.github.test/pr/34' } },
+          comment: { html_url: 'https://github.com/acme/repo/pull/34#issuecomment-1' },
+        }),
+        { deliveryId },
+      );
+
+    it('retries the session that failed, without waking the one already reached again', async () => {
+      const { route, sent } = wakes(attempt => attempt === 1);
+
+      await expect(route(comment('delivery-comment'))).rejects.toBeInstanceOf(GithubEventDeliveryIncompleteError);
+      expect(sent).toEqual({ a: 1, b: 1 });
+
+      await route(comment('delivery-comment'));
+      expect(sent).toEqual({ a: 1, b: 2 });
+
+      // Delivered to both, so a replay is skipped.
+      await route(comment('delivery-comment'));
+      expect(sent).toEqual({ a: 1, b: 2 });
+    });
+
+    it('gives up after three attempts, so one broken session does not hold the log', async () => {
+      const { route, sent, log } = wakes(() => true);
+
+      await expect(route(comment('delivery-stuck'))).rejects.toBeInstanceOf(GithubEventDeliveryIncompleteError);
+      await expect(route(comment('delivery-stuck'))).rejects.toBeInstanceOf(GithubEventDeliveryIncompleteError);
+      await route(comment('delivery-stuck'));
+      await route(comment('delivery-stuck'));
+
+      expect(sent).toEqual({ a: 1, b: 3 });
+      expect(log.error).toHaveBeenCalledWith(
+        'Platform GitHub event gave up on failed subscription deliveries',
+        expect.objectContaining({ deliveryId: 'delivery-stuck', failed: 1, attempts: 3 }),
       );
     });
   });

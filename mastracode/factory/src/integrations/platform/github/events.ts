@@ -32,6 +32,25 @@ const AUTHOR_GATED_KINDS = new Set([
 ]);
 const AUTHORIZED_PERMISSIONS = new Set<GithubRepositoryPermission>(['admin', 'maintain', 'write']);
 const PERMISSION_CHECK_TIMEOUT_MS = 5_000;
+/** Attempts at a delivery that fails for some subscriptions, before it is given up. */
+const DELIVERY_ATTEMPTS = 3;
+const RETRIED_DELIVERIES_LIMIT = 1_000;
+
+/**
+ * Per delivery config, the deliveries still failing for some subscriptions: the subscriptions each
+ * already reached, so a retry wakes only the rest, and how many attempts it has had.
+ */
+const retriedDeliveries = new WeakMap<
+  GithubEventDeliveryConfig,
+  Map<string, { reached: Set<string>; attempts: number }>
+>();
+
+export class GithubEventDeliveryIncompleteError extends Error {
+  constructor(deliveryId: string, failed: number) {
+    super(`GitHub delivery ${deliveryId} failed for ${failed} subscription(s); it will be retried.`);
+    this.name = 'GithubEventDeliveryIncompleteError';
+  }
+}
 
 export type GithubEventLogger = Pick<IMastraLogger, 'debug' | 'warn' | 'error'>;
 
@@ -79,8 +98,10 @@ export function githubEventInstallationId(event: ParsedGithubWebhook): number | 
 
 /**
  * Feeds one webhook to Factory: the rules engine for the events it ingests,
- * then the pull request subscription dispatcher. Throws when ingest fails so
- * the events worker retries; ingest and delivery are idempotent per delivery id.
+ * then the pull request subscription dispatcher. Throws when ingest fails, or
+ * when a subscription's wake fails, so the events worker retries; ingest is
+ * idempotent per delivery id, and a retry wakes only the subscriptions not yet
+ * reached. A delivery still failing after three attempts is given up.
  *
  * Only `orgIds`' projects and subscriptions see it: when orgs on different apps
  * link the same repository, each app's copy of the webhook belongs to its own
@@ -103,12 +124,16 @@ export async function deliverGithubEvent(
   }
   const dispatch = config.dispatch ?? dispatchGithubWebhook;
   const github = config.github;
+  let retried = retriedDeliveries.get(config);
+  if (!retried) retriedDeliveries.set(config, (retried = new Map()));
+  const retry = retried.get(event.deliveryId) ?? { reached: new Set<string>(), attempts: 0 };
   const result = await dispatch(event, {
     controller: config.controller,
     listSubscriptions: async (target, options) =>
-      (await listPullRequestSubscriptionsForWebhook(target, options, github.integrationStorage)).filter(row =>
-        orgIds.includes(row.orgId),
+      (await listPullRequestSubscriptionsForWebhook(target, options, github.integrationStorage)).filter(
+        row => orgIds.includes(row.orgId) && !retry.reached.has(row.id),
       ),
+    onTargetDelivered: subscription => retry.reached.add(subscription.id),
     retireSubscription: (id, status) => retirePullRequestSubscription(id, status, github.integrationStorage),
     github,
     isAuthorizedSender: notification => isAuthorizedSender(github, notification),
@@ -138,14 +163,27 @@ export async function deliverGithubEvent(
       });
     },
   });
-  if (result.failed > 0) {
-    logger?.warn('Platform GitHub event completed with failed subscription deliveries', {
-      deliveryId: event.deliveryId,
-      repositoryId: githubEventRepositoryId(event),
-      delivered: result.delivered,
-      failed: result.failed,
-    });
+  retried.delete(event.deliveryId);
+  if (result.failed === 0) return;
+  retry.attempts += 1;
+  const details = {
+    deliveryId: event.deliveryId,
+    repositoryId: githubEventRepositoryId(event),
+    delivered: result.delivered,
+    failed: result.failed,
+    attempts: retry.attempts,
+  };
+  if (retry.attempts >= DELIVERY_ATTEMPTS) {
+    logger?.error('Platform GitHub event gave up on failed subscription deliveries', details);
+    return;
   }
+  logger?.warn('Platform GitHub event failed for some subscriptions; retrying them', details);
+  if (retried.size >= RETRIED_DELIVERIES_LIMIT) {
+    const oldest = retried.keys().next();
+    if (!oldest.done) retried.delete(oldest.value);
+  }
+  retried.set(event.deliveryId, retry);
+  throw new GithubEventDeliveryIncompleteError(event.deliveryId, result.failed);
 }
 
 async function isAuthorizedSender(

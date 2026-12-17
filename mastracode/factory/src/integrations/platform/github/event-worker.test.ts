@@ -510,12 +510,16 @@ describe('PlatformGithubEventWorker', () => {
     await worker.stop();
   });
 
-  it('advances the cursor when one subscription fails so the bad target does not poison later events', async () => {
+  it('retries an event that fails for a subscription on later polls, then moves past it so it does not poison later events', async () => {
     const settings = createSettingsStorage();
     const dispatch = vi
       .fn<typeof dispatchGithubWebhook>()
-      .mockResolvedValueOnce({ delivered: 1, failed: 1, skipped: 0, ignored: false })
-      .mockResolvedValue({ delivered: 1, failed: 0, skipped: 0, ignored: false });
+      .mockImplementation(async event => ({
+        delivered: 1,
+        failed: event.deliveryId === 'delivery-1' ? 1 : 0,
+        skipped: 0,
+        ignored: false,
+      }));
     const eventCursors: string[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async input => {
       const url = new URL(String(input));
@@ -560,26 +564,25 @@ describe('PlatformGithubEventWorker', () => {
     await worker.start();
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(eventCursors[0]).toContain('afterTimestamp=');
-    expect(eventCursors[1]).toContain('afterEventId=1001-0');
-    expect(eventCursors[2]).toContain('afterEventId=1002-0');
+    // The first attempt fails, so the cursor stays and the next poll reads the event again.
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(settings.read()?.repositories['101']).not.toHaveProperty('afterEventId');
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(dispatch.mock.calls.map(([event]) => event.deliveryId)).toEqual([
+      'delivery-1',
+      'delivery-1',
+      'delivery-1',
+      'delivery-2',
+    ]);
     expect(settings.read()).toEqual({
       version: 1,
       repositories: { '101': { afterEventId: '1002-0' } },
     });
-    expect(deps.logger.warn).toHaveBeenCalledWith(
-      'Platform GitHub event completed with failed subscription deliveries',
-      {
-        repositoryId: 101,
-        deliveryId: 'delivery-1',
-        delivered: 1,
-        failed: 1,
-      },
-    );
-    expect(deps.logger.error).not.toHaveBeenCalledWith(
-      'Platform GitHub repository event polling failed',
-      expect.anything(),
+    expect(deps.logger.error).toHaveBeenCalledWith(
+      'Platform GitHub event gave up on failed subscription deliveries',
+      expect.objectContaining({ repositoryId: 101, deliveryId: 'delivery-1', failed: 1, attempts: 3 }),
     );
     await worker.stop();
   });

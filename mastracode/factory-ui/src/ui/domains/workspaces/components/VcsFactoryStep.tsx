@@ -92,7 +92,8 @@ export function VcsFactoryStep({
   const githubSwitch = useGithubSwitchQuery(offerApps);
   const awaitingSwitch = offerApps && githubSwitch.isPending;
   const switchStatus = offerApps && githubSwitch.data?.mode === 'legacy' ? githubSwitch.data : undefined;
-  const movingFromLegacy = (githubStatus.data?.installations.length ?? 0) > 0;
+  // Status lists only usable legacy installations; the plan also counts suspended ones the switch still moves.
+  const movingFromLegacy = switchStatus?.plan?.moving === true || (githubStatus.data?.installations.length ?? 0) > 0;
   const gitlabStatus = useGitLabStatusQuery();
   const gitlabConfigured = Boolean(gitlabStatus.data?.enabled && gitlabStatus.data.configured);
   const anyHostReady = connected || gitlabConfigured;

@@ -50,6 +50,11 @@ export interface GithubSwitchPlan {
   installations: PlatformGithubConnectInstallation[];
   /** The storage moves the switch makes. */
   moves: SourceControlInstallationMove[];
+  /**
+   * Whether the switch moves anything the org has on the legacy app, so an admin must confirm it: a stored
+   * installation with linked repositories, in whatever state its installation is, or a row the switch re-points.
+   */
+  moving: boolean;
 }
 
 /**
@@ -127,7 +132,8 @@ export function planGithubSwitch(input: {
     missing.accounts.length === 0 &&
     missing.repositories.length === 0 &&
     missing.unreadable.length === 0;
-  return { ready, missing, installations, moves };
+  const moving = moves.length > 0 || input.legacy.some(row => row.linkedRepositories.length > 0);
+  return { ready, missing, installations, moves, moving };
 }
 
 /** The account a legacy installation row belongs to: its recorded name, else its repositories' owner. */

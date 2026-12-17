@@ -360,6 +360,26 @@ describe('Switching GitHub to the GitHub app', () => {
       expect(calls.switches).toBe(1);
     });
 
+    // A suspended legacy installation isn't listed in status, but its projects still move with the switch.
+    it('asks before switching when the plan moves projects that status does not list', async () => {
+      const world: World = {
+        githubStatus: fresh,
+        switchStatus: {
+          mode: 'legacy',
+          switchedAt: null,
+          connections: [{ id: 'conn-github', status: 'active', accountLogin: 'acme' }],
+          available: [],
+          plan: { ready: true, missing: noneMissing(), moving: true },
+        },
+      };
+      const calls = serve(world);
+      renderSourceControl();
+
+      await waitFor(() => expect(within(sourceControl()).getByText('Switch to the GitHub app')).toBeInTheDocument());
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(calls.switches).toBe(0);
+    });
+
     it('offers to try again when switching fails', async () => {
       let refuse = true;
       const calls = serve({

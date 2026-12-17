@@ -134,7 +134,8 @@ export function GithubAppsSwitchRows() {
   const status = query.data;
   if (!status) return <IntegrationItem provider="github" name="GitHub" description={GITHUB_ADMIN_REQUIRED} />;
   if (status.mode !== 'legacy') return null;
-  const moving = github.installations.length > 0;
+  // Status lists only usable legacy installations; the plan also counts suspended ones the switch still moves.
+  const moving = status.plan?.moving === true || github.installations.length > 0;
   return (
     <>
       <GithubAppRow status={status} />

@@ -200,6 +200,7 @@ describe('GitHub app switch', () => {
       missing: { app: true, accounts: [], repositories: [], unreadable: [] },
       installations: [],
       moves: [],
+      moving: false,
     });
     const installed = planGithubSwitch({
       scans: [
@@ -214,6 +215,7 @@ describe('GitHub app switch', () => {
       legacy: [],
     });
     expect(installed.ready).toBe(true);
+    expect(installed.moving).toBe(false);
     expect(installed.installations).toEqual([
       { accountLogin: 'acme', accountType: 'Organization', installationId: 900, connectionId: 'conn-github' },
     ]);
@@ -237,6 +239,20 @@ describe('GitHub app switch', () => {
         },
       },
     });
+  });
+
+  // Status lists only usable legacy installations, so the admin's confirmation can't hang on it: a suspended
+  // installation's linked repositories still move.
+  it('says the switch moves projects linked through a stored legacy installation, whatever its state', () => {
+    const legacy = [
+      {
+        installation: { id: 'inst-1', externalId: '7', accountName: 'acme' },
+        linkedRepositories: [{ externalId: '101', slug: 'acme/app' }],
+      },
+    ] as unknown as Parameters<typeof planGithubSwitch>[0]['legacy'];
+    expect(planGithubSwitch({ scans: [], legacy }).moving).toBe(true);
+    const unlinked = legacy.map(row => ({ ...row, linkedRepositories: [] }));
+    expect(planGithubSwitch({ scans: [], legacy: unlinked }).moving).toBe(false);
   });
 
   it('reports the connected app, and nothing in the way, once it reaches every linked repository', async () => {

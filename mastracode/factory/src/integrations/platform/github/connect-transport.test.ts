@@ -336,6 +336,36 @@ describe('ConnectGithubTransport', () => {
       expect(await tokens.userToken('org-1', 'user-9')).toBeNull();
     });
 
+    it('never hands out a deleted PAT that a lookup read just before the delete', async () => {
+      const { platform } = await harness();
+      let pat: string | null = 'pat-old';
+      let release!: () => void;
+      const reading = new Promise<void>(resolve => (release = resolve));
+      let entered!: () => void;
+      const read = new Promise<void>(resolve => (entered = resolve));
+      const tokens = new GithubConnectTokens(platform.connect(), {
+        userPat: async () => {
+          const value = pat;
+          if (value === 'pat-old') {
+            entered();
+            await reading;
+          }
+          return value;
+        },
+      });
+
+      const stale = tokens.userToken('org-1', 'user-3');
+      await read;
+      // The PAT route deletes the PAT while the lookup still holds what it read.
+      pat = null;
+      tokens.invalidateUser('org-1', 'user-3');
+      expect(await tokens.userToken('org-1', 'user-3')).toBeNull();
+      // The old lookup finishes last, and must not cache what it read.
+      release();
+      expect(await stale).toEqual({ source: 'pat', token: 'pat-old' });
+      expect(await tokens.userToken('org-1', 'user-3')).toBeNull();
+    });
+
     it('reads a PAT only in the org it was pasted in', async () => {
       const { tokens } = await harness({ pats: { 'user-3': 'hubot' } });
 

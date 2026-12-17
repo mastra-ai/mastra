@@ -30,7 +30,12 @@ export interface GithubSwitchStatus {
   /** The org's active app connections, made through Mastra Connect elsewhere, that Factory can use as they are. */
   available: GithubSwitchConnection[];
   /** What the switch still needs. Absent once the org has switched. */
-  plan?: { ready: boolean; missing: GithubSwitchMissing };
+  plan?: {
+    ready: boolean;
+    missing: GithubSwitchMissing;
+    /** Whether the switch moves anything the org has on the legacy app, listed in status or not. */
+    moving?: boolean;
+  };
 }
 
 export interface OwnGithub {

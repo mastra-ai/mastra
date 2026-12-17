@@ -79,7 +79,7 @@ function serve(world: World) {
     const missing = { ...(stored.plan?.missing ?? noneMissing()), app };
     const ready =
       !app && missing.accounts.length === 0 && missing.repositories.length === 0 && missing.unreadable.length === 0;
-    return { ...stored, connections, plan: { ready, missing } };
+    return { ...stored, connections, plan: { ...stored.plan, ready, missing } };
   };
   server.use(
     http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(world.githubStatus)),
@@ -250,23 +250,23 @@ describe('Onboarding GitHub on the GitHub app', () => {
 
   // Switching moves every project in the org and can't be undone, so an org with anything on the legacy app
   // switches only once the admin confirms. Its legacy installation isn't offered or used here any more.
-  for (const [label, legacy] of [
-    ['connected', { connected: true, reason: 'ready' as const }],
-    ['disconnected', {}],
+  // A suspended legacy installation isn't listed in status, but the switch still moves the projects linked
+  // through it, as the plan says.
+  const listed = [{ installationId: 7, accountLogin: 'acme', accountType: 'Organization' as const }];
+  for (const [label, legacy, moving] of [
+    ['connected', { connected: true, reason: 'ready' as const, installations: listed }, undefined],
+    ['disconnected', { installations: listed }, undefined],
+    ['suspended', { installations: [] }, true],
   ] as const) {
     it(`asks an org with a ${label} legacy installation to confirm the switch, and never offers the legacy app`, async () => {
       const calls = serve({
-        githubStatus: {
-          ...notConnected,
-          ...legacy,
-          installations: [{ installationId: 7, accountLogin: 'acme', accountType: 'Organization' }],
-        },
+        githubStatus: { ...notConnected, ...legacy, installations: [...legacy.installations] },
         switchStatus: {
           mode: 'legacy',
           switchedAt: null,
           connections: [activeApp()],
           available: [],
-          plan: { ready: true, missing: noneMissing() },
+          plan: { ready: true, missing: noneMissing(), ...(moving ? { moving } : {}) },
         },
       });
       renderStep();

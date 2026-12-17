@@ -1666,29 +1666,33 @@ describe('PlatformGithubIntegration', () => {
     expect(JSON.stringify(integration.diagnostics())).not.toContain(config.accessToken);
   });
 
-  it('maps pull request relevance from the Platform reconcile response', async () => {
+  it("maps pull request relevance from the legacy route's response, leaving out what it doesn't say", async () => {
+    // The platform's legacy route answers in its normalized shape (`parsePullRequest`), without labels or
+    // who merged; a sweep must not read those as empty and clear them on the card.
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
       json({
+        number: 34,
         title: 'Ship intake',
-        html_url: 'https://github.com/acme/app/pull/34',
+        body: null,
         state: 'closed',
-        draft: false,
+        htmlUrl: 'https://github.com/acme/app/pull/34',
         merged: true,
-        created_at: '2026-07-01T00:00:00Z',
-        user: { login: 'ada' },
-        assignees: [{ login: 'linus' }],
-        requested_reviewers: [{ login: 'margaret' }],
-        labels: [{ name: 'bug' }, 'urgent'],
-        merged_by: { login: 'grace' },
-        head: { ref: 'feat/intake' },
-        base: { ref: 'main' },
+        mergeable: null,
+        draft: false,
+        head: { ref: 'feat/intake', sha: 'abc' },
+        base: { ref: 'main', repo: { id: 101, fullName: 'acme/app' } },
+        user: { login: 'ada', avatarUrl: null, htmlUrl: null },
+        assignees: ['linus'],
+        requestedReviewers: ['margaret'],
+        createdAt: '2026-07-01T00:00:00Z',
+        updatedAt: '2026-07-02T00:00:00Z',
       }),
     );
     const integration = createIntegration(fetchImpl);
 
     await expect(
       integration.fetchPullRequestState({ installationId: 7, repository: 'acme/app', number: 34 }),
-    ).resolves.toEqual({
+    ).resolves.toStrictEqual({
       title: 'Ship intake',
       url: 'https://github.com/acme/app/pull/34',
       state: 'closed',
@@ -1696,12 +1700,10 @@ describe('PlatformGithubIntegration', () => {
       merged: true,
       assignees: ['linus'],
       requestedReviewers: ['margaret'],
-      labels: ['bug', 'urgent'],
       headBranch: 'feat/intake',
       baseBranch: 'main',
       author: 'ada',
       createdAt: '2026-07-01T00:00:00Z',
-      mergedBy: 'grace',
     });
     expect(String(fetchImpl.mock.calls[0]?.[0])).toBe(
       'https://platform.example.com/v1/server/github/repos/acme/app/pulls/34',
