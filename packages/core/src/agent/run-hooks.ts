@@ -86,10 +86,11 @@ export type RunTitleGeneratedEvent = RunHookEvent & {
  * Set them on the Agent, on Mastra, or both. Mastra's run first, then the Agent's; Mastra's also
  * run for every agent registered on it, including sub-agents, so branch on `agentId` when needed.
  *
- * The step that reaches an event waits for its hooks. A hook that throws or takes longer than
- * 30 seconds is tried again, up to 3 times; after that the failure is logged and the run continues.
- * A durable engine can deliver the same event more than once, so make hooks idempotent, using
- * `eventId` to skip events already handled.
+ * The step that reaches an event waits for its hooks. A hook that throws is tried up to 3 times;
+ * after that the failure is logged and the run continues. A hook that hasn't settled within 30
+ * seconds isn't tried again: the run logs it and continues without waiting, while that call keeps
+ * running. A durable engine can deliver the same event more than once, so make hooks idempotent,
+ * using `eventId` to skip events already handled.
  */
 export type RunHooks = {
   /** Called after each model step, including the tool calls the step made. A step that fails is reported by `onError` instead. */
@@ -123,11 +124,13 @@ export function runHookLevels(
   return [mastra?.__getRunHooks?.(), agent?.__getRunHooks?.()].filter((hooks): hooks is RunHooks => !!hooks);
 }
 
+class RunHookTimeoutError extends Error {}
+
 async function attempt(hook: () => unknown) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(
-      () => reject(new Error(`did not settle within ${ATTEMPT_TIMEOUT_MS / 1000} seconds`)),
+      () => reject(new RunHookTimeoutError(`did not settle within ${ATTEMPT_TIMEOUT_MS / 1000} seconds`)),
       ATTEMPT_TIMEOUT_MS,
     );
   });
@@ -153,14 +156,16 @@ export async function fireRunHooks<K extends RunHookName>(
         await attempt(() => hook(event));
         break;
       } catch (error) {
-        if (tries >= ATTEMPTS) {
+        // A timed-out call is still running, so trying again would run the hook twice at once.
+        const timedOut = error instanceof RunHookTimeoutError;
+        if (timedOut || tries >= ATTEMPTS) {
           try {
-            logger?.error(`Run hook ${name} failed ${ATTEMPTS} times; the run continues without it`, {
-              eventId: event.eventId,
-              agentId: event.agentId,
-              runId: event.runId,
-              error,
-            });
+            logger?.error(
+              timedOut
+                ? `Run hook ${name} did not settle within ${ATTEMPT_TIMEOUT_MS / 1000} seconds; the run continues without waiting for it`
+                : `Run hook ${name} failed ${ATTEMPTS} times; the run continues without it`,
+              { eventId: event.eventId, agentId: event.agentId, runId: event.runId, error },
+            );
           } catch {
             // A failing logger must not stop the next level's hook or fail the run.
           }
