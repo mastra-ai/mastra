@@ -382,7 +382,7 @@ async function buildToolsForSegment(
         clientTools: options?.clientTools as ToolsInput | undefined,
         toolsets,
         delegation: entry.delegation,
-        methodType: entry.methodType ?? 'stream',
+        methodType: entry.methodType ?? options?.methodType ?? 'stream',
         backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
         backgroundTaskPolicy: options?.backgroundTaskPolicy,
         model: entry.model,
@@ -824,6 +824,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
           memoryConfig: input.state.memoryConfig,
           autoResumeSuspendedTools: input.options?.autoResumeSuspendedTools,
           clientTools: input.options?.clientTools as ToolsInput | undefined,
+          methodType: input.options?.methodType,
           backgroundTaskEnabled: Boolean(backgroundTasks!.backgroundTaskManager),
           backgroundTaskPolicy: input.options?.backgroundTaskPolicy,
           prepareSpanParent: restore.span,
@@ -929,6 +930,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // The entry now carries real runtime state — drop the placeholder mark
       // so sibling steps in this process trust it instead of rebuilding.
       isPlaceholder: false,
+      ...(input.options?.methodType ? { methodType: input.options.methodType } : {}),
       tools,
       // The tools write to the context they were built on (the delegation bail flag), so later steps read
       // the flag there.
@@ -1182,6 +1184,7 @@ async function buildRunTools(
         memoryConfig: state.memoryConfig,
         autoResumeSuspendedTools: execOptions?.autoResumeSuspendedTools,
         clientTools: execOptions?.clientTools as ToolsInput | undefined,
+        methodType: execOptions?.methodType,
         backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
         backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
         prepareSpanParent: restore.span,
@@ -1239,6 +1242,7 @@ async function buildRunTools(
     // The segment label goes with the tools, so a step of a later segment rebuilds them for its caller.
     const toolsSegment = getStepSegment(runId, requestContext);
     const patch: Partial<RunRegistryEntry> = {
+      methodType: execOptions?.methodType,
       tools,
       toolsRequestContext: resolveRequestContext,
       toolsSegment,
@@ -1274,6 +1278,7 @@ async function buildRunTools(
       // have created the entry, unmarked. Readers of the mark must see the same. It is still not
       // hydrated: that needs a model, which only a model step adds.
       if (isAbortListenerSeed(existing)) existing.isPlaceholder = undefined;
+      existing.methodType ??= execOptions?.methodType;
       existing.workspace ??= workspace;
       existing.memory ??= memory;
       existing.saveQueueManager ??= saveQueueManager;

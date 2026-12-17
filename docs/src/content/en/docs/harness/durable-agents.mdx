@@ -260,6 +260,8 @@ Call `cleanup()` from the process that started the run to release its resources 
 
 When you don't call `cleanup()` yourself, Mastra calls it `cleanupTimeoutMs` after the run finishes, errors, or is aborted. The default is 30 seconds, so completed-run replay is limited to that window unless you configure a different value or call `cleanup()` sooner. Detaching an observer or reaching a plain `idleTimeoutMs` doesn't start this timer. Set `cleanupTimeoutMs: 0` to turn the timer off. The cache's own TTL and eviction still apply.
 
+`generate()` returns no `cleanup()` handle. The timer releases a finished `generate()` run, which stays [readable by run ID](/docs/agents/resumable-streams#reconnect-to-a-generate-call) until then. With `cleanupTimeoutMs: 0`, `generate()` releases a finished run before it returns, so the run can't be observed afterwards. A `generate()` that returns `finishReason: 'suspended'` keeps its run, with or without the timer, so you can observe it and continue it with `resumeGenerate()`.
+
 To stop watching a run from `observe()` without clearing it, call `detach()` or leave the loop.
 
 ## Tool approval

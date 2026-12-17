@@ -303,6 +303,7 @@ export function serializeToolsetToolNames(
  * Extract serializable options from agent execution options
  */
 export function serializeDurableOptions(options: {
+  methodType?: SerializableDurableOptions['methodType'];
   clientTools?: SerializableDurableOptions['clientTools'];
   toolsetToolNames?: string[];
   maxSteps?: number;
@@ -346,6 +347,7 @@ export function serializeDurableOptions(options: {
   }
 
   return {
+    methodType: options.methodType,
     clientTools: options.clientTools,
     toolsetToolNames: options.toolsetToolNames,
     maxSteps: options.maxSteps,

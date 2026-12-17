@@ -168,9 +168,12 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   abortLocalExecution(runId: string, registry: ExtendedRunRegistry | undefined, mastra: Mastra | undefined): boolean {
-    const controller = (registry?.get(runId) ?? getRunRegistryEntry(runId, mastra))?.abortController;
-    if (controller && !controller.signal.aborted) controller.abort(new Error('Aborted'));
-    return !!controller;
+    const entry = registry?.get(runId) ?? getRunRegistryEntry(runId, mastra);
+    const controller = entry?.abortController;
+    // A finished run keeps its entry until cleanup, while its workers may still be saving what it produced.
+    if (!controller || entry.ended) return false;
+    if (!controller.signal.aborted) controller.abort(new Error('Aborted'));
+    return true;
   }
 
   /** The default engine runs steps under the caller's controller, so aborting it stops them. */

@@ -232,6 +232,11 @@ export class DurableRunRuntime {
       const currentFence = getRunRegistryEntry(runId, this.#mastra)?.executionFence;
       // A continuation can finish an earlier reader after resume replaced its execution.
       if (currentFence && currentFence !== executionFence) return;
+      if (status === 'finished') {
+        for (const entry of [this.registry.get(runId), getRunRegistryEntry(runId, this.#mastra)]) {
+          if (entry?.executionFence === executionFence) entry.ended = true;
+        }
+      }
       // The workers settle a run this process detached from. Its terminal event can arrive after the
       // detach, and the reader still delivers it.
       if (executionFence.detached) return;

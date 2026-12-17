@@ -2187,7 +2187,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                         maxRetries: 0,
                       },
                       includeRawChunks: execOptions.includeRawChunks,
-                      methodType: 'stream',
+                      methodType: execOptions.methodType ?? 'stream',
                       structuredOutput: structuredOutput as any,
                       onRequestFailed: () => {
                         modelRequestRejected = true;

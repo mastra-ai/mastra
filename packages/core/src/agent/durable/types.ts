@@ -246,6 +246,11 @@ export interface SerializableClientTool {
  * Options for durable agent execution (serializable subset)
  */
 export interface SerializableDurableOptions {
+  /**
+   * The method that started the run. A `generate` run calls the provider's non-streaming method on
+   * every step, including after another worker recovers it. Runs saved without it stream.
+   */
+  methodType?: 'stream' | 'generate';
   /** Call-time client tools, keyed by tool name, for cross-process rebuilds */
   clientTools?: Record<string, SerializableClientTool>;
   /**
@@ -1185,6 +1190,13 @@ export interface RunRegistryEntry {
    * that execution segment ends.
    */
   executionFence?: ExecutionFence;
+  /**
+   * Set once this process's reader saw the run reach a final status. The entry
+   * stays until cleanup so the run can be read again, but nothing in it can
+   * still be stopped.
+   * @internal
+   */
+  ended?: boolean;
   /** The evented engine may dispatch this execution to another process. */
   eventedExecution?: boolean;
   /**

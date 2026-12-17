@@ -6,6 +6,7 @@ import { Agent, MessageList } from '@mastra/core/agent';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes, createDurableAgent } from '@mastra/core/agent/durable';
 import type { DurableAgent } from '@mastra/core/agent/durable';
 import { matchesPermission } from '@mastra/core/auth/ee';
+import { InMemoryServerCache } from '@mastra/core/cache';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import { MastraGateway, PROVIDER_REGISTRY } from '@mastra/core/llm';
@@ -19,6 +20,7 @@ import {
   RequestContext,
 } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
+import { createMockModel, MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { createTool } from '@mastra/core/tools';
 import { LocalFilesystem, Workspace } from '@mastra/core/workspace';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -6796,4 +6798,288 @@ describe('toAgentStreamChunks', () => {
     } as any);
     expect((withoutCause as { payload: Record<string, unknown> }).payload).not.toHaveProperty('stopCause');
   });
+});
+
+describe('GENERATE_AGENT_ROUTE client disconnect', () => {
+  function gatedModel(text: string) {
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const providerEntered = new Promise<void>(resolve => {
+      entered = resolve;
+    });
+    const model = createMockModel({ mockText: text }) as any;
+    for (const method of ['doGenerate', 'doStream'] as const) {
+      const original = model[method].bind(model);
+      model[method] = async (options: unknown) => {
+        entered();
+        await gate;
+        return original(options);
+      };
+    }
+    return { model, release, providerEntered };
+  }
+
+  async function readUntil(stream: ReadableStream<any>, stop: (chunk: any) => boolean) {
+    const chunks: any[] = [];
+    const reader = stream.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        if (stop(value)) break;
+      }
+    } finally {
+      await reader.cancel();
+    }
+    return chunks;
+  }
+
+  function ownerContext() {
+    const requestContext = new RequestContext();
+    requestContext.set(MASTRA_RESOURCE_ID_KEY, 'owner');
+    return requestContext;
+  }
+
+  it('keeps a durable thread run going after the client disconnects so another server can hand back its answer', async () => {
+    const { model, release, providerEntered } = gatedModel('Shared answer');
+    const storage = new InMemoryStore();
+    const cache = new InMemoryServerCache({ ttlMs: 60_000 });
+    const pubsub = new EventEmitterPubSub();
+    const memory = new MockMemory({ storage });
+    const workerA = createDurableAgent({
+      agent: new Agent({ id: 'reconnect-agent', name: 'reconnect', instructions: 'Answer.', model, memory }),
+    });
+    const workerB = createDurableAgent({
+      agent: new Agent({
+        id: 'reconnect-agent',
+        name: 'reconnect',
+        instructions: 'Answer.',
+        model: createMockModel({ mockText: 'Unused' }),
+        memory: new MockMemory({ storage }),
+      }),
+    });
+    // Two servers sharing storage, a replay cache and a PubSub transport.
+    const first = new Mastra({ agents: { 'reconnect-agent': workerA }, storage, pubsub, cache, logger: false });
+    const second = new Mastra({ agents: { 'reconnect-agent': workerB }, storage, pubsub, cache, logger: false });
+    await memory.createThread({ threadId: 'reconnect-thread', resourceId: 'owner', title: 'Reconnect' });
+    const disconnected = new AbortController();
+    try {
+      const generating = GENERATE_AGENT_ROUTE.handler({
+        mastra: first,
+        agentId: 'reconnect-agent',
+        requestContext: ownerContext(),
+        abortSignal: disconnected.signal,
+        messages: 'Hello',
+        memory: { thread: 'reconnect-thread', resource: 'owner' },
+        runId: 'reconnect-run',
+      } as any);
+      await providerEntered;
+      disconnected.abort();
+
+      // The client comes back through another server and finds its run on the thread.
+      const subscription = (await SUBSCRIBE_AGENT_THREAD_ROUTE.handler({
+        mastra: second,
+        agentId: 'reconnect-agent',
+        requestContext: ownerContext(),
+        abortSignal: new AbortController().signal,
+        resourceId: 'owner',
+        threadId: 'reconnect-thread',
+        withRunStatus: true,
+      } as any)) as ReadableStream<any>;
+      release();
+      const threadChunks = await readUntil(subscription, chunk => chunk.type === 'thread-run-status');
+      const status = threadChunks.at(-1);
+      expect(status).toMatchObject({ type: 'thread-run-status', payload: { status: 'success' } });
+
+      expect(status.runId).toBe('reconnect-run');
+      const result = (await generating) as any;
+      expect(result.text).toBe('Shared answer');
+      expect(result.runId).toBe('reconnect-run');
+
+      const observed = (await OBSERVE_AGENT_STREAM_ROUTE.handler({
+        mastra: second,
+        agentId: 'reconnect-agent',
+        runId: 'reconnect-run',
+        requestContext: ownerContext(),
+        abortSignal: new AbortController().signal,
+      } as any)) as ReadableStream<any>;
+      const events = await readUntil(observed, chunk => chunk.type === 'finish');
+      expect(events.at(-1)).toMatchObject({
+        type: 'finish',
+        payload: {
+          output: { text: 'Shared answer', usage: { inputTokens: result.usage.inputTokens } },
+          stepResult: { reason: 'stop' },
+        },
+      });
+    } finally {
+      release();
+      await first.shutdown();
+      await second.shutdown();
+      await pubsub.close();
+    }
+  }, 20_000);
+
+  it.each([
+    ['durable', (agent: Agent) => createDurableAgent({ agent })],
+    ['plain', (agent: Agent) => agent],
+  ])(
+    'keeps a %s run going after the client disconnects so the caller can read its answer by run ID',
+    async (_kind, wrap) => {
+      const { model, release, providerEntered } = gatedModel('Kept answer');
+      const agent = wrap(new Agent({ id: 'detached-agent', name: 'detached', instructions: 'Answer.', model }));
+      const mastra = new Mastra({
+        agents: { 'detached-agent': agent as any },
+        storage: new InMemoryStore(),
+        logger: false,
+      });
+      const disconnected = new AbortController();
+      try {
+        const generating = GENERATE_AGENT_ROUTE.handler({
+          mastra,
+          agentId: 'detached-agent',
+          requestContext: ownerContext(),
+          abortSignal: disconnected.signal,
+          messages: 'Hello',
+          runId: 'detached-run',
+        } as any);
+        await providerEntered;
+        disconnected.abort();
+
+        const observed = (await OBSERVE_AGENT_STREAM_ROUTE.handler({
+          mastra,
+          agentId: 'detached-agent',
+          runId: 'detached-run',
+          requestContext: ownerContext(),
+          abortSignal: new AbortController().signal,
+        } as any)) as ReadableStream<any>;
+        release();
+        const events = await readUntil(observed, chunk => chunk.type === 'finish');
+        expect(events.at(-1)).toMatchObject({
+          type: 'finish',
+          payload: { output: { text: 'Kept answer' }, stepResult: { reason: 'stop' } },
+        });
+        await expect(generating).resolves.toMatchObject({ text: 'Kept answer', finishReason: 'stop' });
+      } finally {
+        release();
+        await mastra.shutdown();
+      }
+    },
+    20_000,
+  );
+
+  it.each([
+    ['durable', (agent: Agent) => createDurableAgent({ agent })],
+    ['plain', (agent: Agent) => agent],
+  ])(
+    'cancels a %s run started without a run ID when the client disconnects, since the caller cannot come back for it',
+    async (_kind, wrap) => {
+      let providerSignal: AbortSignal | undefined;
+      let entered!: () => void;
+      const providerEntered = new Promise<void>(resolve => (entered = resolve));
+      // Never answers on its own; only an abort ends the call.
+      const hang = async ({ abortSignal }: { abortSignal?: AbortSignal }): Promise<never> => {
+        providerSignal = abortSignal;
+        entered();
+        return new Promise((_, reject) => abortSignal?.addEventListener('abort', () => reject(abortSignal.reason)));
+      };
+      const model = new MastraLanguageModelV2Mock({ doGenerate: hang, doStream: hang });
+      const agent = wrap(new Agent({ id: 'anonymous-agent', name: 'anonymous', instructions: 'Answer.', model }));
+      const mastra = new Mastra({
+        agents: { 'anonymous-agent': agent as any },
+        storage: new InMemoryStore(),
+        logger: false,
+      });
+      const disconnected = new AbortController();
+      try {
+        const generating = GENERATE_AGENT_ROUTE.handler({
+          mastra,
+          agentId: 'anonymous-agent',
+          requestContext: ownerContext(),
+          abortSignal: disconnected.signal,
+          messages: 'Hello',
+        } as any);
+        await providerEntered;
+        expect(providerSignal?.aborted).toBe(false);
+        disconnected.abort();
+        await expect.poll(() => providerSignal?.aborted, { timeout: 5000 }).toBe(true);
+        await generating.catch(() => undefined);
+      } finally {
+        await mastra.shutdown();
+      }
+    },
+    20_000,
+  );
+
+  it('tells a client aborting a durable generate run that already answered that the run finished', async () => {
+    const agent = createDurableAgent({
+      agent: new Agent({
+        id: 'answered-agent',
+        name: 'answered',
+        instructions: 'Answer.',
+        model: createMockModel({ mockText: 'Done' }),
+      }),
+    });
+    const mastra = new Mastra({ agents: { 'answered-agent': agent }, storage: new InMemoryStore(), logger: false });
+    try {
+      await expect(
+        GENERATE_AGENT_ROUTE.handler({
+          mastra,
+          agentId: 'answered-agent',
+          requestContext: ownerContext(),
+          abortSignal: new AbortController().signal,
+          messages: 'Hello',
+          runId: 'answered-run',
+        } as any),
+      ).resolves.toMatchObject({ text: 'Done' });
+
+      // The run is still readable by run ID, but there is nothing left to stop.
+      await expect(
+        ABORT_AGENT_RUN_ROUTE.handler({
+          mastra,
+          agentId: 'answered-agent',
+          runId: 'answered-run',
+          requestContext: ownerContext(),
+        } as any),
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
+    } finally {
+      await mastra.shutdown();
+    }
+  }, 20_000);
+
+  // The run ID would keep a run going on an agent with streams on, so only `durable: false` cancels this one.
+  it('cancels the run when the agent has resumable streams turned off', async () => {
+    const { model, release, providerEntered } = gatedModel('Unwanted answer');
+    const agent = new Agent({
+      id: 'streamless-agent',
+      name: 'streamless',
+      instructions: 'Answer.',
+      model,
+      durable: false,
+    });
+    const mastra = new Mastra({ agents: { 'streamless-agent': agent }, storage: new InMemoryStore(), logger: false });
+    const disconnected = new AbortController();
+    try {
+      const generating = GENERATE_AGENT_ROUTE.handler({
+        mastra,
+        agentId: 'streamless-agent',
+        requestContext: ownerContext(),
+        abortSignal: disconnected.signal,
+        messages: 'Hello',
+        runId: 'streamless-run',
+      } as any);
+      await providerEntered;
+      disconnected.abort();
+      release();
+
+      const result = (await generating) as any;
+      expect(result.text).not.toBe('Unwanted answer');
+    } finally {
+      release();
+      await mastra.shutdown();
+    }
+  }, 20_000);
 });

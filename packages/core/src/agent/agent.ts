@@ -11086,11 +11086,11 @@ export class Agent<
     if (agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()) && this.#producesThreadStream(false)) {
       void this.#stopParkedProducedRun(runId);
     }
+    // A run that ended stays registered until its cleanup window closes, with nothing left to stop.
+    const entry = this.executionRunRegistry.get(runId) ?? getRunRegistryEntry(runId, this.#mastra);
     return (
       this.#engine().abortsRemoteExecutors &&
-      (this.executionRunRegistry.has(runId) ||
-        getRunRegistryEntry(runId, this.#mastra) !== undefined ||
-        agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()))
+      ((entry !== undefined && !entry.ended) || agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()))
     );
   }
 
@@ -15000,11 +15000,14 @@ export class Agent<
         }
       };
 
+      const releaseReader = () => {
+        agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
+        streamCleanup?.();
+      };
       const runCleanup = createRunCleanup({
         scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
         release: () => {
-          agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
-          streamCleanup?.();
+          releaseReader();
           releaseRunState();
         },
         // Generate's timer releases state without disposing its draining reader.
@@ -15179,7 +15182,14 @@ export class Agent<
       // background. Tearing down the reader first would drop it, leaving the
       // output unsettled and the thread busy forever (#25974).
       const cleanup = () => {
-        if (methodType === 'generate' || runCleanup.done || output.status !== 'running') return performCleanup();
+        // generate() has read its answer, but the run log stays until the cleanup timer, so a caller whose
+        // request dropped can still read the answer by run ID. Without a timer it is released now.
+        if (methodType === 'generate') {
+          runCleanup.schedule();
+          if (!runCleanup.scheduled) return performCleanup();
+          return releaseReader();
+        }
+        if (runCleanup.done || output.status !== 'running') return performCleanup();
         void Promise.race([workflowExecution, executionFence.whenSettled])
           .then(() => this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub.flush())
           .then(() => waitForEventDelivery())

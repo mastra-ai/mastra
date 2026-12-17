@@ -18,6 +18,7 @@ import type { Mastra } from '../../mastra';
 import { getRunRegistryEntry, setRunRegistryEntry } from './run-registry';
 import { getRunStreamPublisher } from './run-stream-publisher';
 import type { RunRegistryEntry } from './types';
+import { hasRunEnded } from './workflows/shared/background-results';
 
 export {
   publishAbortRequest,
@@ -87,7 +88,10 @@ export async function ensureRemoteAbortListener(
   const listener = getRunStreamPublisher(runId, entry, mastra).listenForAbort(
     pubsub,
     () => {
-      const controller = getRunRegistryEntry(runId, mastra)?.abortController ?? entry.abortController;
+      const current = getRunRegistryEntry(runId, mastra);
+      // The run's reader saw it finish, or this process ended it and is only finishing work like title generation.
+      if ((current ?? entry).ended || hasRunEnded(runId, mastra)) return false;
+      const controller = current?.abortController ?? entry.abortController;
       if (controller && !controller.signal.aborted) controller.abort(new Error('Aborted'));
     },
     // Only the run's current LLM step listens; between steps a hint is dropped, and the row waits for a drain.

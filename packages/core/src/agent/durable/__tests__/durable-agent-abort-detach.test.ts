@@ -46,6 +46,16 @@ function textParts(text: string) {
 /** Answers with `text`; `onCall` fires when the model is reached. */
 function answeringModel(text = 'answer', onCall?: () => void): LanguageModelV2 {
   return new MockLanguageModelV2({
+    doGenerate: async () => {
+      onCall?.();
+      return {
+        content: [{ type: 'text', text }],
+        finishReason: 'stop',
+        usage: TEXT_USAGE,
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+      };
+    },
     doStream: async () => {
       onCall?.();
       return {
@@ -59,11 +69,10 @@ function answeringModel(text = 'answer', onCall?: () => void): LanguageModelV2 {
 
 /** Fails during execution, so the run settles by error rather than finishing. */
 function failingModel(message = 'model exploded'): LanguageModelV2 {
-  return new MockLanguageModelV2({
-    doStream: async () => {
-      throw new Error(message);
-    },
-  }) as unknown as LanguageModelV2;
+  const fail = async (): Promise<never> => {
+    throw new Error(message);
+  };
+  return new MockLanguageModelV2({ doGenerate: fail, doStream: fail }) as unknown as LanguageModelV2;
 }
 
 type AbortListenerTracker = {
