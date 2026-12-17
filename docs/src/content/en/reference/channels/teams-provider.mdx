@@ -27,7 +27,7 @@ const supportAgent = new Agent({
   id: 'support',
   name: 'Support agent',
   instructions: 'Help users with product questions.',
-  model: 'openai/gpt-5-mini',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const teams = new TeamsProvider({
@@ -117,8 +117,8 @@ Direct credentials (`appId`/`appPassword`) and `tokenResolver` are mutually excl
     name: 'appType',
     type: "'MultiTenant' | 'SingleTenant'",
     isOptional: true,
-    defaultValue: "'MultiTenant'",
-    description: 'Bot application audience. Provisioned bots default to MultiTenant.',
+    description:
+      'Bot application audience. Delegated provisioning defaults to SingleTenant. Pre-registered bots default to SingleTenant when `appTenantId` is set and MultiTenant otherwise.',
   },
   {
     name: 'storage',

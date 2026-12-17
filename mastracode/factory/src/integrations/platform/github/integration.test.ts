@@ -2,10 +2,11 @@ import { RequestContext } from '@mastra/core/request-context';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry } from '../../../boards/index.js';
-
 import { groupedRepositoryAccess } from '../../../environment/repository-access.js';
+
 import type { SourceControlStorageHandle } from '../../../storage/domains/source-control/base.js';
 import type { IntegrationContext } from '../../base.js';
+import { defaultGithubRules } from '../../github/default-rules.js';
 
 import { registerGithubRefreshTarget } from '../../github/token-refresh.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
@@ -326,13 +327,20 @@ describe('PlatformGithubIntegration', () => {
     await expect(integration.intake.getIssue({ connection, sourceId: 'acme/app', issueId: '99' })).resolves.toBeNull();
   });
 
-  it('exposes the base repository id and head ref through the octokit pulls shim', async () => {
+  it('exposes the number, URL, base repository id and head ref through the octokit pulls shim, so provenance can verify the pull request', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(json(pullRequest));
     const integration = createIntegration(fetchImpl);
 
     await expect(
       integration.getInstallationOctokit(7).pulls.get({ owner: 'acme', repo: 'app', pull_number: 34 }),
-    ).resolves.toEqual({ data: { base: { repo: { id: 101 } }, head: { ref: 'feat/intake' } } });
+    ).resolves.toEqual({
+      data: {
+        number: 34,
+        html_url: 'https://github.com/acme/app/pull/34',
+        base: { repo: { id: 101 } },
+        head: { ref: 'feat/intake' },
+      },
+    });
     expect(String(fetchImpl.mock.calls[0]?.[0])).toContain('/repos/acme/app/pulls/34');
   });
 
@@ -488,6 +496,57 @@ describe('PlatformGithubIntegration', () => {
     }
   });
 
+  it('authors an OAuth review straight to GitHub as that user, without Connect or an acting user', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      json(
+        {
+          id: 55,
+          html_url: 'https://github.com/acme/app/pull/34#pullrequestreview-55',
+          body: 'LGTM',
+          state: 'APPROVED',
+          commit_id: 'abc123',
+          submitted_at: '2026-07-03T00:00:00Z',
+          user: { login: 'separate-reviewer', avatar_url: null, html_url: 'https://github.com/separate-reviewer' },
+        },
+        201,
+      ),
+    );
+    const integration = createIntegration(fetchImpl);
+
+    await expect(
+      integration.versionControl.createReview({
+        connection: { type: 'oauth', accessToken: 'ghp_reviewer' },
+        sourceId: 'acme/app',
+        pullRequestId: '34',
+        commitId: 'abc123',
+        event: 'approve',
+        body: 'LGTM',
+      }),
+    ).resolves.toEqual({
+      id: '55',
+      url: 'https://github.com/acme/app/pull/34#pullrequestreview-55',
+      author: 'separate-reviewer',
+      body: 'LGTM',
+      state: 'approved',
+      commitId: 'abc123',
+      submittedAt: '2026-07-03T00:00:00Z',
+    });
+
+    // One call, to GitHub — never the Platform Connect proxy under the App identity.
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(String(url)).toBe('https://api.github.com/repos/acme/app/pulls/34/reviews');
+    expect(init?.method).toBe('POST');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.authorization).toBe('token ghp_reviewer');
+    expect(headers).not.toHaveProperty('x-acting-user-id');
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      body: 'LGTM',
+      commit_id: 'abc123',
+      event: 'APPROVE',
+    });
+  });
+
   it('publishes commit checks through the platform check-run route', async () => {
     const head = 'cd1e5903851234567890abcdef1234567890abcd';
     const fetchImpl = vi
@@ -634,6 +693,7 @@ describe('PlatformGithubIntegration', () => {
         contents: 'write',
         issues: 'write',
         pull_requests: 'write',
+        workflows: 'write',
         checks: 'read',
         actions: 'read',
         statuses: 'read',
@@ -641,6 +701,166 @@ describe('PlatformGithubIntegration', () => {
     });
     expect(JSON.parse(String((fetchImpl.mock.calls[3]?.[1] as RequestInit).body))).toEqual({ assignees: ['grace'] });
   });
+
+  it.each([true, false])('uses the linked requester separately from credentials (connected=%s)', async connected => {
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      const url = String(input);
+      if (url.endsWith('/pulls')) return json(pullRequest);
+      if (url.includes('/user-connection?')) {
+        expect(url).toContain('userId=slack-requester');
+        return json({ connected, githubUsername: connected ? 'grace' : null });
+      }
+      if (url.endsWith('/token')) return json({ token: 'installation-token' });
+      if (url.endsWith('/issues/34/assignees')) return json({ assignees: [{ login: 'existing' }, { login: 'grace' }] });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const integration = createIntegration(fetchImpl);
+    const created = await integration.versionControl.createPullRequest({
+      connection: { type: 'app-installation', installationId: 7 },
+      sourceId: 'acme/app',
+      title: 'Slack request',
+      baseBranch: 'main',
+      headBranch: 'feat/intake',
+      actingUserId: 'credential-owner',
+      assigneeUserId: 'slack-requester',
+    });
+    expect(created.id).toBe('34');
+    expect(new Headers((fetchImpl.mock.calls[0]?.[1] as RequestInit).headers).get('x-acting-user-id')).toBe(
+      'credential-owner',
+    );
+    if (connected) {
+      expect(created.assignees).toEqual(['existing', 'grace']);
+      expect(JSON.parse(String((fetchImpl.mock.calls[3]?.[1] as RequestInit).body))).toEqual({ assignees: ['grace'] });
+    } else {
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it.each([false, true])('assigns CLI-created PRs to the Slack requester (delegated=%s)', async delegated => {
+    const seed = await createPlatformStorageForTests();
+    const sourceControl = seed.sourceControl.forIntegration('github');
+    const userId = delegated ? 'slack-requester' : 'credential-owner';
+    const project = await seed.projects.create({ orgId: 'org-1', userId, input: { name: 'App' } });
+    const installation = await sourceControl.installations.upsert({
+      orgId: 'org-1',
+      connectedByUserId: userId,
+      externalId: '7',
+    });
+    const repository = await sourceControl.repositories.upsert({
+      orgId: 'org-1',
+      input: {
+        installationId: installation.id,
+        externalId: '101',
+        slug: 'acme/app',
+        defaultBranch: 'main',
+      },
+    });
+    const connection = await sourceControl.connections.create({
+      orgId: 'org-1',
+      factoryProjectId: project.id,
+      installationId: installation.id,
+      createdByUserId: userId,
+    });
+    const link = await sourceControl.projectRepositories.link({
+      orgId: 'org-1',
+      connectionId: connection.id,
+      repositoryId: repository.id,
+    });
+    await sourceControl.sessions.create({
+      sessionId: 'session-1',
+      projectRepositoryId: link.id,
+      factoryProjectId: project.id,
+      orgId: 'org-1',
+      userId,
+      branch: 'feat/intake',
+      baseBranch: 'main',
+    });
+    const assignments: unknown[] = [];
+    const lookups: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/user-connection?')) {
+        lookups.push(url);
+        return json({ connected: true, githubUsername: 'grace' });
+      }
+      if (url.endsWith('/token')) return json({ token: 'installation-token' });
+      if (url.endsWith('/issues/34/assignees')) {
+        assignments.push(JSON.parse(String(init?.body)));
+        return json({ assignees: [{ login: 'existing' }, { login: 'grace' }] });
+      }
+      if (url.endsWith('/pulls/34')) return json(pullRequest);
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const integration = createIntegration(fetchImpl);
+    integration.initialize?.({ storage: seed.integrations.forIntegration('github') });
+    integration.versionControl.initialize({ storage: sourceControl });
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: userId, organizationId: 'org-1' });
+    if (!delegated) requestContext.set('mastra__factorySlackSender', { userId: 'slack-requester', orgId: 'org-1' });
+    requestContext.set('controller', {
+      sessionId: 'session-1',
+      threadId: 'thread-1',
+      resourceId: project.id,
+      session: { id: 'session-1', ownerId: userId, modeId: 'build' },
+      getState: () => ({ factoryProjectId: project.id }),
+    });
+    await integration.postToolObserver({
+      toolContext: {
+        toolName: 'execute_command',
+        input: { command: 'gh pr create --title "Slack request" --body "Done"' },
+        output: { exitCode: 0, stdout: pullRequest.htmlUrl },
+      },
+      requestContext,
+    });
+    expect(lookups).toEqual([]);
+    expect(assignments).toEqual([]);
+    expect(await sourceControl.sessionRepositories.listBySession({ sessionId: 'session-1' })).toEqual([
+      expect.objectContaining({ changeRequestId: '34', projectRepositoryId: link.id }),
+    ]);
+  });
+
+  it.each([
+    { creator: 'creator', login: 'ada', expected: ['grace', 'ada'] },
+    { creator: 'starter', login: 'grace', expected: ['grace'] },
+    { creator: 'creator', login: 'GRACE', expected: ['GRACE'] },
+    { creator: 'unlinked', login: null, expected: ['grace'] },
+  ])(
+    'assigns verified participants at creation without replacing assignees: $creator/$login',
+    async ({ creator, login, expected }) => {
+      const lookups: string[] = [];
+      const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/pulls')) return json(pullRequest);
+        if (url.includes('/user-connection?')) {
+          const id = new URL(url).searchParams.get('userId')!;
+          lookups.push(id);
+          return json({
+            connected: id === 'starter' || Boolean(login),
+            githubUsername: id === 'starter' ? 'grace' : login,
+          });
+        }
+        if (url.endsWith('/token')) return json({ token: 'installation-token' });
+        if (url.endsWith('/issues/34/assignees')) {
+          expect(JSON.parse(String(init?.body))).toEqual({ assignees: expected });
+          return json({ assignees: ['existing', ...expected].map(login => ({ login })) });
+        }
+        throw new Error('Unexpected request: ' + url);
+      });
+      const integration = createIntegration(fetchImpl);
+      const created = await integration.versionControl.createPullRequest({
+        connection: { type: 'app-installation', installationId: 7 },
+        sourceId: 'acme/app',
+        title: 'Ship it',
+        baseBranch: 'main',
+        headBranch: 'feat/intake',
+        actingUserId: 'credential-owner',
+        assigneeUserId: 'starter',
+        additionalAssigneeUserIds: [creator, creator],
+      });
+      expect(lookups).toEqual([...new Set(['starter', creator])]);
+      expect(created.assignees).toEqual(['existing', ...expected]);
+    },
+  );
 
   it('does not claim an assignment when GitHub silently ignores the requested user', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async input => {
@@ -845,10 +1065,100 @@ describe('PlatformGithubIntegration', () => {
         contents: 'write',
         issues: 'write',
         pull_requests: 'write',
+        workflows: 'write',
         checks: 'read',
         actions: 'read',
         statuses: 'read',
       },
+    });
+  });
+
+  describe('when the installation has not granted the workflows permission', () => {
+    // The exact body Platform's token route sends (as plain `application/json`) when GitHub refuses a mint.
+    const TOKEN_MINT_REJECTED = {
+      type: 'github_app_token_mint_failed',
+      title: 'GitHub Rejected the Token Request',
+      status: 502,
+      detail:
+        'GitHub rejected the installation token request. Verify the requested repositories and permissions are granted to the installation.',
+    };
+    async function seedRepository(fetchImpl: typeof fetch) {
+      const { sourceControl } = await createPlatformStorageForTests();
+      const integration = createIntegration(fetchImpl);
+      integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
+      const installation = await integration.versionControl.registerInstallation({
+        orgId: 'org-1',
+        userId: 'user-1',
+        installation: { externalId: '7', accountName: 'acme', accountType: 'Organization' },
+      });
+      const [repository] = await integration.versionControl.registerRepositories({
+        orgId: 'org-1',
+        installationId: installation.id,
+        repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+      });
+      return { integration, repositoryId: repository!.id };
+    }
+
+    it('mints the token without workflows instead of failing', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(json(TOKEN_MINT_REJECTED, 502))
+        .mockResolvedValueOnce(json({ token: 'ghs_without_workflows', expiresAt: '2026-07-21T18:00:00Z' }));
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId })).resolves.toEqual({
+        cloneUrl: 'https://github.com/acme/app.git',
+        authorization: { scheme: 'bearer', token: 'ghs_without_workflows' },
+      });
+      const requested = fetchImpl.mock.calls.map(call => JSON.parse(String((call[1] as RequestInit).body)).permissions);
+      expect(requested).toHaveLength(2);
+      expect(requested[0]).toMatchObject({ workflows: 'write' });
+      expect(requested[1]).toEqual({
+        contents: 'write',
+        issues: 'write',
+        pull_requests: 'write',
+        checks: 'read',
+        actions: 'read',
+        statuses: 'read',
+      });
+    });
+
+    it('surfaces the original refusal when the retry fails too', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(json(TOKEN_MINT_REJECTED, 502))
+        .mockResolvedValueOnce(json({ type: 'github_app_token_rate_limited', detail: 'Slow down.' }, 429));
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(
+        integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
+      ).rejects.toMatchObject({ status: 502, detail: TOKEN_MINT_REJECTED.detail });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets a dead installation on the retry reach reinstall recovery', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(json(TOKEN_MINT_REJECTED, 502))
+        .mockResolvedValueOnce(json({ detail: 'Installation not found' }, 404));
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(
+        integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
+      ).rejects.toMatchObject({ status: 404 });
+    });
+
+    it.each([
+      ['a generic 502', json({ detail: 'Bad gateway' }, 502)],
+      ['a 422', json({ detail: 'The permissions requested are not granted to this installation.' }, 422)],
+    ])('does not retry %s', async (_name, response) => {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response);
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(
+        integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
+      ).rejects.toMatchObject({ status: response.status });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -896,6 +1206,7 @@ describe('PlatformGithubIntegration', () => {
           contents: 'write',
           issues: 'write',
           pull_requests: 'write',
+          workflows: 'write',
           checks: 'read',
           actions: 'read',
           statuses: 'read',
@@ -1031,6 +1342,7 @@ describe('PlatformGithubIntegration', () => {
         contents: 'write',
         issues: 'write',
         pull_requests: 'write',
+        workflows: 'write',
         checks: 'read',
         actions: 'read',
         statuses: 'read',
@@ -1394,20 +1706,14 @@ describe('PlatformGithubIntegration', () => {
     );
   });
 
-  it('isolates frozen constructor rules and rejects unknown events', () => {
-    const handler = vi.fn();
-    const rules = { issueOpened: handler, issueClosed: null };
-    const first = new PlatformGithubIntegration({ rules });
-    rules.issueOpened = vi.fn();
-    const second = new PlatformGithubIntegration();
-    expect(first.rules.issueOpened).toBe(handler);
-    expect(first.rules.issueClosed).toBeNull();
-    expect(second.rules.issueOpened).not.toBe(handler);
-    expect(second.rules.issueClosed).toBeTypeOf('function');
-    expect(Object.isFrozen(first.rules)).toBe(true);
-    expect(first.rules).not.toBe(second.rules);
-    // @ts-expect-error Verify JavaScript configuration validation.
-    expect(() => new PlatformGithubIntegration({ rules: { unknown: null } })).toThrow();
+  it('rejects the removed rules option', () => {
+    expect(() => new PlatformGithubIntegration({ rules: {} } as never)).toThrow(
+      "PlatformGithubIntegration: 'rules' was removed.",
+    );
+  });
+
+  it('runs the built-in rules', () => {
+    expect(new PlatformGithubIntegration().rules).toBe(defaultGithubRules);
   });
 
   it('imports a linked repository backlog through GitHub rules', async () => {
@@ -1423,8 +1729,10 @@ describe('PlatformGithubIntegration', () => {
     vi.stubGlobal('fetch', fetchImpl);
     const onIssue = vi.fn();
     const onPullRequest = vi.fn();
-    const integration = new PlatformGithubIntegration({
-      rules: { issueOpened: onIssue, pullRequestOpened: onPullRequest },
+    const integration = new PlatformGithubIntegration();
+    // Integrations always run their built-in handlers; swap two in to record what reaches them.
+    Object.defineProperty(integration, 'rules', {
+      value: Object.freeze({ ...defaultGithubRules, issueOpened: onIssue, pullRequestOpened: onPullRequest }),
     });
     const sourceControl = seed.sourceControl.forIntegration('github');
     const project = await seed.projects.create({

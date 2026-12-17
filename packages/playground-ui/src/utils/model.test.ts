@@ -86,4 +86,10 @@ describe('formatProviderName', () => {
     expect(formatProviderName('fireworks-ai')).toBe('Fireworks AI');
     expect(formatProviderName('acme-labs')).toBe('Acme Labs');
   });
+
+  it('names vendors as Gateway model ids spell them', () => {
+    expect(formatProviderName('x-ai')).toBe('xAI');
+    expect(formatProviderName('meta-llama')).toBe('Meta');
+    expect(formatProviderName('mistralai')).toBe('Mistral');
+  });
 });

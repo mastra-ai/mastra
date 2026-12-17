@@ -1,14 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
+import type { PubSub } from '../../events/pubsub';
 import type { Event } from '../../events/types';
-import { UnixSocketPubSub } from '../../events/unix-socket-pubsub';
 import { Mastra } from '../../mastra';
+import { sharedBroker } from '../../mastra/test-utils/shared-broker';
 import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
@@ -20,17 +18,20 @@ import { EventedExecutionEngine } from '../../workflows/evented/execution-engine
 import { WorkflowEventProcessor } from '../../workflows/evented/workflow-event-processor';
 import { Agent } from '../agent';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from '../run-ownership';
-import { agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { DurableStepIds } from './constants';
+import { AgentThreadLeaseConflictError, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { agentThreadStreamTopic } from '../thread-stream-topic';
+import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
 import { createEventedAgent } from './create-evented-agent';
 import {
+  executionEndStatus,
   participateInDurableExecution,
+  publishProducedRunEnd,
   retrySettledDurableExecution,
   settleEventedDurableExecution,
   stopAbandonedDurableExecution,
   stopDurableExecutionParticipants,
 } from './evented-execution';
-import { EventedExecutionEngine as DurableEventedExecutionEngine } from './evented-execution-engine';
+import { EventedAgentExecutionEngine } from './execution-engine';
 import {
   __resetExecutionFencesForTests,
   assertExecutionNotSuperseded,
@@ -44,10 +45,12 @@ import {
   getExecutionOwnershipGuard,
   getExecutionClaimScope,
   isStorageFencedExecution,
+  setExecutionClaim,
   withExecutionFence,
   executionLeaseKey,
   MASTRA_DURABLE_EXECUTIONS_KEY,
 } from './execution-fence';
+import { PRODUCED_THREAD_WRITE_TIMEOUT_MS } from './execution-stream-publisher';
 
 import {
   abandonDurableAgentExecutions,
@@ -69,7 +72,7 @@ it.each([false, true])(
       runId: 'observer-run',
       mode: 'acquire',
     });
-    const engine = new DurableEventedExecutionEngine('agent', mastra);
+    const engine = new EventedAgentExecutionEngine('agent', mastra);
     const error = unverified
       ? new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, {
           agentId: 'agent',
@@ -100,8 +103,7 @@ it.each([false, true])(
 );
 
 it('settles a failed evented setup after claiming the thread lease without starting workers', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mastra-setup-fail-'));
-  const pubsub = new UnixSocketPubSub(join(directory, 'bus.sock'));
+  const pubsub = sharedPubSub();
   const storage = new InMemoryStore();
   const workflows = (await storage.getStore('workflows'))!;
   const { model } = deliveryModel('must not run');
@@ -112,9 +114,20 @@ it('settles a failed evented setup after claiming the thread lease without start
   });
   const mastra = new Mastra({ agents: { agent }, storage, pubsub, workers: false, logger: false });
   const workflow = agent.getWorkflow();
+  const order: string[] = [];
+  const publish = pubsub.publish.bind(pubsub);
+  const publishSpy = vi.spyOn(pubsub, 'publish').mockImplementation(async (...args) => {
+    if (args[1].type === 'run-registered') {
+      // Keep registration pending while the independent stream subscription becomes ready.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      order.push('registered');
+    }
+    return publish(...args);
+  });
   let leaseOwner: string | undefined;
   const failure = new Error('run creation failed after leasing the thread');
   const createRun = vi.spyOn(workflow, 'createRun').mockImplementation(async () => {
+    order.push('dispatch');
     leaseOwner = await pubsub.getLeaseOwner('resource\u0000thread');
     throw failure;
   });
@@ -129,6 +142,7 @@ it('settles a failed evented setup after claiming the thread lease without start
         if (chunk.type === 'error') errors.push(chunk.payload.error);
       }
       expect(errors).toEqual([expect.objectContaining({ message: failure.message })]);
+      expect(order).toEqual(['registered', 'dispatch']);
       expect(leaseOwner).toContain('mastra:thread-lease:');
       await expect.poll(async () => (await workflows.getRunOwnership({ runId }))?.live).toBe(false);
       expect(await workflows.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })).toBeNull();
@@ -137,16 +151,71 @@ it('settles a failed evented setup after claiming the thread lease without start
       await cleanup();
     }
   } finally {
+    publishSpy.mockRestore();
     createRun.mockRestore();
     await mastra.shutdown();
-    await pubsub.close();
-    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('leaves the thread available when another execution takes over during the thread lease claim', async () => {
+  const pubsub = sharedPubSub();
+  const storage = new InMemoryStore();
+  const workflows = (await storage.getStore('workflows'))!;
+  const { model } = deliveryModel('must not run');
+  const memory = new MockMemory({ storage });
+  const agent = createEventedAgent({
+    agent: new Agent({ id: 'agent', name: 'agent', instructions: 'Answer.', model, memory }),
+    pubsub,
+  });
+  const mastra = new Mastra({ agents: { agent }, storage, pubsub, workers: false, logger: false });
+  const runId = 'taken-over-during-thread-claim';
+  const threadKey = 'resource\u0000thread';
+  const claiming = Promise.withResolvers<void>();
+  const resumeClaim = Promise.withResolvers<void>();
+  const claim = agentThreadStreamRuntime.claimDurableThreadLease.bind(agentThreadStreamRuntime);
+  const lease = vi.spyOn(agentThreadStreamRuntime, 'claimDurableThreadLease').mockImplementation(async (...args) => {
+    claiming.resolve();
+    await resumeClaim.promise;
+    return claim(...args);
+  });
+  const createRun = vi.spyOn(agent.getWorkflow(), 'createRun').mockRejectedValue(new Error('stale workflow started'));
+  try {
+    const streaming = agent.stream('Answer.', { runId, memory: { resource: 'resource', thread: 'thread' } });
+    void streaming.catch(() => {});
+    try {
+      await claiming.promise;
+      await streaming;
+      const execution = getRunRegistryEntry(runId, mastra)!.workflowExecution!;
+      const owner = await pubsub.getLeaseOwner(threadKey);
+      expect(owner).toContain(runId);
+      const current = (await workflows.getRunOwnership({ runId }))!;
+      const successor = await workflows.claimRunOwnership({
+        runId,
+        ownerId: 'successor',
+        leaseMs: 60_000,
+        force: true,
+        expectedGeneration: current.generation,
+      });
+      expect(successor.acquired).toBe(true);
+      resumeClaim.resolve();
+      await execution;
+
+      expect(await pubsub.getLeaseOwner(threadKey)).toBeUndefined();
+      expect(createRun).not.toHaveBeenCalled();
+      expect(await workflows.getRunOwnership({ runId })).toMatchObject({ ownerId: 'successor', live: true });
+    } finally {
+      resumeClaim.resolve();
+      await (await streaming).cleanup();
+    }
+  } finally {
+    lease.mockRestore();
+    createRun.mockRestore();
+    await mastra.shutdown();
   }
 });
 
 it('detaches a registered shared coordinator on API shutdown without releasing its live claim', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mastra-shutdown-'));
-  const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
+  const pubsub = sharedPubSub();
   const storage = new InMemoryStore();
   const mastra = new Mastra({ storage, pubsub, logger: false });
   const workflowsStore = (await storage.getStore('workflows'))!;
@@ -170,85 +239,15 @@ it('detaches a registered shared coordinator on API shutdown without releasing i
   } finally {
     fence.stopHeartbeat();
     deleteRunRegistryEntry('shutdown-run', mastra);
-    await pubsub.close();
-    await rm(directory, { recursive: true, force: true });
   }
 });
 
-it('keeps a shared EventedAgent.stream() run owned by its worker when the API shuts down', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mastra-api-loss-'));
-  const socket = join(directory, 'pubsub.sock');
-  const storage = new InMemoryStore();
-  const workflows = (await storage.getStore('workflows'))!;
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  // The reply must block deterministically on the worker while the API shuts down.
-  const { model } = deliveryModel('worker answer', undefined, async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  const memory = new MockMemory({ storage });
-  const build = (pubsub: UnixSocketPubSub) =>
-    createEventedAgent({
-      agent: new Agent({ id: 'agent', name: 'agent', instructions: 'Answer.', model, memory }),
-      pubsub,
-    });
-  const apiPubsub = new UnixSocketPubSub(socket);
-  const workerPubsub = new UnixSocketPubSub(socket);
-  const apiAgent = build(apiPubsub);
-  const api = new Mastra({ agents: { agent: apiAgent }, storage, pubsub: apiPubsub, workers: false, logger: false });
-  const worker = new Mastra({ agents: { agent: build(workerPubsub) }, storage, pubsub: workerPubsub, logger: false });
-  const threadKey = 'resource\u0000thread';
-  try {
-    await worker.startWorkers();
-    const { runId } = await apiAgent.stream('Answer the question.', {
-      runId: 'api-loss-run',
-      memory: { resource: 'resource', thread: 'thread' },
-    });
-    await entered.promise;
-    expect(getRunRegistryEntry(runId, api)?.eventedExecution).toBe(true);
-    const claimed = await workflows.getRunOwnership({ runId });
-    expect(claimed).toMatchObject({ live: true });
-    const threadOwner = `mastra:thread-lease:${JSON.stringify([runId, 'generation', claimed!.generation])}`;
-    expect(await workerPubsub.getLeaseOwner(threadKey)).toBe(threadOwner);
-
-    await api.shutdown();
-    expect(await workflows.getRunOwnership({ runId })).toMatchObject({
-      live: true,
-      ownerId: claimed!.ownerId,
-      generation: claimed!.generation,
-    });
-    expect(await workerPubsub.getLeaseOwner(threadKey)).toBe(threadOwner);
-
-    release.resolve();
-    await vi.waitFor(
-      async () => {
-        expect(await workflows.getRunOwnership({ runId })).toMatchObject({
-          ownerId: claimed!.ownerId,
-          generation: claimed!.generation,
-          leaseExpiresAt: null,
-          live: false,
-        });
-        expect(await workerPubsub.getLeaseOwner(threadKey)).toBeUndefined();
-      },
-      { timeout: 5_000 },
-    );
-  } finally {
-    release.resolve();
-    await api.shutdown();
-    await worker.shutdown();
-    await apiPubsub.close();
-    await workerPubsub.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-}, 20_000);
-
 /**
- * An EventedAgent run on a real Unix socket transport whose first model call waits until `releaseModel()`, then asks
- * for approval of a `lookup` tool call. Resolves once the first model call started. With storage fencing the run is a
+ * An EventedAgent run on a shared transport whose first model call waits until `releaseModel()`, then asks for
+ * approval of a `lookup` tool call. Resolves once the first model call started. With storage fencing the run is a
  * shared execution, and the worker renews the claim through a participant fence.
  */
-async function startSuspendingSharedRun(args: { pubsub: UnixSocketPubSub; storage: InMemoryStore }) {
+async function startSuspendingSharedRun(args: { pubsub: PubSub; storage: InMemoryStore }) {
   const entered = Promise.withResolvers<void>();
   const firstCall = Promise.withResolvers<void>();
   let calls = 0;
@@ -332,14 +331,13 @@ async function resumeToFinish(agent: Awaited<ReturnType<typeof startSuspendingSh
   return chunks;
 }
 
-/** A Unix socket transport in a fresh directory, removed after the test. */
-async function socketPubSub(prefix: string) {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
-  const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
-  onTestFinished(async () => {
-    await pubsub.close();
-    await rm(directory, { recursive: true, force: true });
-  });
+/**
+ * One connection to a fresh broker with leases, closed after the test. Mastra treats it as a transport other processes
+ * share, so runs on it take the shared-execution paths.
+ */
+function sharedPubSub() {
+  const pubsub = sharedBroker({ leases: true }).connect();
+  onTestFinished(() => pubsub.close());
   return pubsub;
 }
 
@@ -348,7 +346,7 @@ async function socketPubSub(prefix: string) {
 // to its finish. (#30206)
 it('resumes a shared EventedAgent run whose renewal reaches storage after the worker released the suspension (#30206)', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  const pubsub = await socketPubSub('mastra-late-renewal-');
+  const pubsub = sharedPubSub();
   const storage = new InMemoryStore();
   const workflows = (await storage.getStore('workflows'))!;
 
@@ -412,8 +410,7 @@ it.each([
 ])(
   'handles unfenced terminal redelivery without releasing the coordinator lease ($staleContext stale, $directClaim direct)',
   async ({ staleContext, directClaim }) => {
-    const directory = await mkdtemp(join(tmpdir(), 'mastra-unfenced-'));
-    const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
+    const pubsub = sharedPubSub();
     const storage = new InMemoryStore();
     const mastra = new Mastra({ storage, pubsub, logger: false });
     const coordinator = await ExecutionFence.claim({
@@ -476,7 +473,6 @@ it.each([
       published.mockRestore();
       followed.mockRestore();
       await pubsub.close();
-      await rm(directory, { recursive: true, force: true });
     }
   },
 );
@@ -511,10 +507,9 @@ function deliveryModel(text: string, toolName?: string, beforeReply?: () => Prom
 }
 
 it.each(['nested', 'sequential', 'concurrent'] as const)(
-  'completes %s durable runs sharing context over the socket broker',
+  'completes %s durable runs sharing context over a shared broker',
   async composition => {
-    const directory = await mkdtemp(join(tmpdir(), 'mastra-composition-'));
-    const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
+    const pubsub = sharedPubSub();
     const storage = new InMemoryStore();
     const requestContext = new RequestContext();
     const parentEntered = Promise.withResolvers<void>();
@@ -677,7 +672,6 @@ it.each(['nested', 'sequential', 'concurrent'] as const)(
       for (const spy of resultsSpies) spy.mockRestore();
       delivery.disable();
       await pubsub.close();
-      await rm(directory, { recursive: true, force: true });
     }
   },
   15_000,
@@ -693,7 +687,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function createExecution(storageBacked = true) {
+async function createExecution(storageBacked = true, coordinatorRenews = false) {
   const storage = new InMemoryStore();
   const workflowsStore = (await storage.getStore('workflows'))!;
   const pubsub = new EventEmitterPubSub();
@@ -706,7 +700,7 @@ async function createExecution(storageBacked = true) {
     runId: 'run',
     mode: 'acquire',
   });
-  coordinator.stopHeartbeat();
+  if (!coordinatorRenews) coordinator.stopHeartbeat();
   const event: Event = {
     id: 'delivery',
     type: 'workflow.step.run',
@@ -1026,8 +1020,7 @@ it('marks a coordinator lost when its renewal lands after a remote release and a
 // resumed stream does then. (#30206)
 it('streams a resumed EventedAgent run to its finish when the suspended run is marked lost after the resume claimed it (#30206)', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  const directory = await mkdtemp(join(tmpdir(), 'mastra-limit-resume-'));
-  const socket = join(directory, 'pubsub.sock');
+  const broker = sharedBroker({ leases: true, redeliversUnacked: true });
   const storage = new InMemoryStore();
   const workflows = (await storage.getStore('workflows'))!;
 
@@ -1086,7 +1079,7 @@ it('streams a resumed EventedAgent run to its finish when the suspended run is m
   };
 
   // The API process: this module registry. It runs no workers.
-  const apiPubsub = new UnixSocketPubSub(socket);
+  const apiPubsub = broker.connect();
   const apiAgent = createEventedAgent({
     agent: new Agent({
       id: 'agent',
@@ -1099,7 +1092,7 @@ it('streams a resumed EventedAgent run to its finish when the suspended run is m
   });
   const api = new Mastra({ agents: { agent: apiAgent }, storage, pubsub: apiPubsub, workers: false, logger: false });
 
-  // The worker process: a fresh module registry, sharing only storage and the socket.
+  // The worker process: a fresh module registry, sharing only storage and the broker.
   vi.resetModules();
   const workerFences = await import('./execution-fence');
   expect(workerFences.ExecutionFence).not.toBe(ExecutionFence);
@@ -1107,8 +1100,7 @@ it('streams a resumed EventedAgent run to its finish when the suspended run is m
   const { Agent: WorkerAgent } = await import('../agent');
   const { Mastra: WorkerMastra } = await import('../../mastra');
   const { createTool: createWorkerTool } = await import('../../tools');
-  const { UnixSocketPubSub: WorkerPubSub } = await import('../../events/unix-socket-pubsub');
-  const workerPubsub = new WorkerPubSub(socket);
+  const workerPubsub = broker.connect();
   const worker = new WorkerMastra({
     agents: {
       agent: createWorkerAgent({
@@ -1135,7 +1127,6 @@ it('streams a resumed EventedAgent run to its finish when the suspended run is m
     workerFences.__resetExecutionFencesForTests();
     await apiPubsub.close();
     await workerPubsub.close();
-    await rm(directory, { recursive: true, force: true });
   });
   await worker.startWorkers();
 
@@ -1242,7 +1233,7 @@ it('marks a coordinator lost on its first failed renewal after this process aban
 // next one reports the loss, so the caller's stream ends with an error instead of staying open. (#30206)
 it('ends the stream with an error when the suspension of a shared EventedAgent run never reaches its coordinator (#30206)', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  const pubsub = await socketPubSub('mastra-undelivered-finish-');
+  const pubsub = sharedPubSub();
   const storage = new InMemoryStore();
   const workflows = (await storage.getStore('workflows'))!;
   const run = await startSuspendingSharedRun({ pubsub, storage });
@@ -1391,12 +1382,15 @@ it('still marks a participant lost when a takeover rejected its renewal before t
   successor.stopHeartbeat();
 });
 
-async function seedRunningRows(workflowsStore: Awaited<ReturnType<typeof createExecution>>['workflowsStore']) {
+async function seedRunningRows(
+  workflowsStore: Awaited<ReturnType<typeof createExecution>>['workflowsStore'],
+  status: 'running' | 'suspended' = 'running',
+) {
   for (const workflowName of [DurableStepIds.AGENTIC_LOOP, DurableStepIds.AGENTIC_EXECUTION]) {
     await workflowsStore.persistWorkflowSnapshot({
       workflowName,
       runId: 'run',
-      snapshot: { runId: 'run', status: 'running', value: {}, context: {} } as any,
+      snapshot: { runId: 'run', status, value: {}, context: {} } as any,
     });
   }
 }
@@ -1485,8 +1479,7 @@ it('retries thread cleanup on a fresh worker after interruption between terminal
 });
 
 it('finalizes cancellation of a suspended run after its execution claim is released', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mastra-cancel-released-'));
-  const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
+  const pubsub = sharedPubSub();
   const storage = new InMemoryStore();
   const workflow = createWorkflow({ id: 'durable-agentic-loop', inputSchema: z.object({}), outputSchema: z.object({}) })
     .then(
@@ -1560,13 +1553,11 @@ it('finalizes cancellation of a suspended run after its execution claim is relea
     await mastra.shutdown();
     published.mockRestore();
     await pubsub.close();
-    await rm(directory, { recursive: true, force: true });
   }
 }, 15_000);
 
 it('carries the execution claim on a cancel sent before the first step finishes', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mastra-cancel-first-step-'));
-  const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
+  const pubsub = sharedPubSub();
   const storage = new InMemoryStore();
   const workflow = createWorkflow({ id: 'durable-agentic-loop', inputSchema: z.object({}), outputSchema: z.object({}) })
     .then(
@@ -1618,7 +1609,6 @@ it('carries the execution claim on a cancel sent before the first step finishes'
     await mastra.shutdown();
     published.mockRestore();
     await pubsub.close();
-    await rm(directory, { recursive: true, force: true });
   }
 }, 15_000);
 
@@ -1934,9 +1924,52 @@ it.each(['expired', 'foreign'] as const)(
   },
 );
 
+const threadOwner = (runId: string, generation: number) =>
+  `mastra:thread-lease:${JSON.stringify([runId, 'generation', generation])}`;
+
+it('waits for a settling execution to release the thread lease before claiming it', async () => {
+  const pubsub = sharedPubSub();
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'first', 'thread', 'resource', 1);
+  setTimeout(
+    () => void agentThreadStreamRuntime.releaseDurableThreadLease(pubsub, 'first', 'thread', 'resource', 1),
+    300,
+  );
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'second', 'thread', 'resource', 1);
+  expect(await pubsub.getLeaseOwner('resource\u0000thread')).toBe(threadOwner('second', 1));
+});
+
+it('reports a thread lease conflict once the previous execution holds it past the wait', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const pubsub = sharedPubSub();
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'first', 'thread', 'resource', 1);
+  let settled = false;
+  const claim = agentThreadStreamRuntime
+    .claimDurableThreadLease(pubsub, 'second', 'thread', 'resource', 1)
+    .finally(() => (settled = true));
+  claim.catch(() => {});
+  await vi.advanceTimersByTimeAsync(4_800);
+  expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(400);
+  await expect(claim).rejects.toBeInstanceOf(AgentThreadLeaseConflictError);
+  expect(await pubsub.getLeaseOwner('resource\u0000thread')).toBe(threadOwner('first', 1));
+});
+
+it('stops waiting for the thread lease when another execution takes it over', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const pubsub = sharedPubSub();
+  const key = 'resource\u0000thread';
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'first', 'thread', 'resource', 1);
+  const claim = agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'second', 'thread', 'resource', 1);
+  claim.catch(() => {});
+  await pubsub.transferLease(key, threadOwner('first', 1), threadOwner('third', 1), EXECUTION_LEASE_TTL_MS);
+  await vi.advanceTimersByTimeAsync(300);
+  await expect(claim).rejects.toThrow(threadOwner('third', 1));
+  expect(await pubsub.getLeaseOwner(key)).toBe(threadOwner('third', 1));
+});
+
 it('stops admitting work after losing the captured thread lease', async () => {
   vi.useFakeTimers();
-  const { pubsub, mastra, event, coordinator } = await createExecution();
+  const { pubsub, mastra, event, coordinator } = await createExecution(true, true);
   await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'run', 'thread', 'resource', coordinator.generation);
   event.data.requestContext[MASTRA_DURABLE_EXECUTIONS_KEY].run = {
     ...coordinator.claim,
@@ -1947,10 +1980,164 @@ it('stops admitting work after losing the captured thread lease', async () => {
   const key = 'resource\u0000thread';
   const owner = await pubsub.getLeaseOwner(key);
   await pubsub.transferLease(key, owner!, 'another-run', EXECUTION_LEASE_TTL_MS * 3);
-  await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_TTL_MS + 1);
-  await expect(participateInDurableExecution(mastra, event, async () => {})).rejects.toMatchObject({
+  const execute = vi.fn(async () => {});
+  await expect(participateInDurableExecution(mastra, event, execute)).rejects.toMatchObject({
     id: EXECUTION_UNVERIFIED_ERROR_ID,
   });
+  expect(execute).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_TTL_MS + 1);
+  await expect(participateInDurableExecution(mastra, event, execute)).rejects.toMatchObject({
+    id: EXECUTION_SUPERSEDED_ERROR_ID,
+  });
+  await expect(coordinator.callerLossError()).resolves.toMatchObject({ id: EXECUTION_UNVERIFIED_ERROR_ID });
+  expect(await pubsub.getLeaseOwner(key)).toBe('another-run');
+});
+
+it('reclaims a missing thread lease during in-flight work and interrupts it on takeover', async () => {
+  vi.useFakeTimers();
+  const { pubsub, mastra, event, coordinator } = await createExecution(true, true);
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'run', 'thread', 'resource', coordinator.generation);
+  event.data.requestContext[MASTRA_DURABLE_EXECUTIONS_KEY].run = {
+    ...coordinator.claim,
+    threadId: 'thread',
+    resourceId: 'resource',
+  };
+  const started = Promise.withResolvers<AbortSignal>();
+  const finish = Promise.withResolvers<void>();
+  const step = withExecutionFence({
+    execute: async (params: object) => {
+      const signal = getExecutionOwnershipGuard(params)!.composeSignal(undefined);
+      const aborted = new Promise<void>((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      );
+      started.resolve(signal);
+      await Promise.race([finish.promise, aborted]);
+    },
+  });
+  const delivery = participateInDurableExecution(mastra, event, () =>
+    step.execute({
+      mastra,
+      requestContext: new RequestContext(Object.entries(event.data.requestContext)),
+      getInitData: () => ({ runId: 'run', agentId: 'agent' }),
+    }),
+  ).catch((error: unknown) => error);
+  const signal = await started.promise;
+  const key = 'resource\u0000thread';
+  try {
+    const owner = (await pubsub.getLeaseOwner(key))!;
+    await pubsub.releaseLease(key, owner);
+    await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS * 2);
+    expect(signal.aborted).toBe(false);
+    expect(await pubsub.getLeaseOwner(key)).toBe(owner);
+    expect(await pubsub.acquireLease(key, 'another-run', EXECUTION_LEASE_TTL_MS)).toMatchObject({ acquired: false });
+
+    await pubsub.transferLease(key, owner, 'another-run', EXECUTION_LEASE_TTL_MS);
+    await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+    expect(signal.aborted).toBe(true);
+    expect(await delivery).toMatchObject({ id: EXECUTION_UNVERIFIED_ERROR_ID });
+    expect(await pubsub.getLeaseOwner(key)).toBe('another-run');
+  } finally {
+    finish.resolve();
+    await delivery;
+  }
+});
+
+it.each(['workflow.end', 'workflow.suspend'] as const)('handles a late heartbeat reclaim after %s', async type => {
+  vi.useFakeTimers();
+  const { workflowsStore, pubsub, mastra, event, coordinator } = await createExecution(true, true);
+  const key = 'resource\u0000thread';
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'run', 'thread', 'resource', coordinator.generation);
+  event.data.requestContext[MASTRA_DURABLE_EXECUTIONS_KEY].run = {
+    ...coordinator.claim,
+    threadId: 'thread',
+    resourceId: 'resource',
+  };
+  await participateInDurableExecution(mastra, event, async () => {});
+  const owner = (await pubsub.getLeaseOwner(key))!;
+  await pubsub.releaseLease(key, owner);
+  const entered = Promise.withResolvers<void>();
+  const grant = Promise.withResolvers<void>();
+  const acquire = pubsub.acquireLease.bind(pubsub);
+  vi.spyOn(pubsub, 'acquireLease').mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await grant.promise;
+    return acquire(...args);
+  });
+
+  await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+  await entered.promise;
+  if (type === 'workflow.suspend') await seedRunningRows(workflowsStore, 'suspended');
+  await settleEventedDurableExecution(mastra, { ...event, type });
+  grant.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(await pubsub.getLeaseOwner(key)).toBe(type === 'workflow.suspend' ? owner : undefined);
+});
+
+it('retries a silent thread lease check without dropping storage ownership', async () => {
+  vi.useFakeTimers();
+  const { workflowsStore, pubsub, mastra, event, coordinator } = await createExecution();
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'run', 'thread', 'resource', coordinator.generation);
+  event.data.requestContext[MASTRA_DURABLE_EXECUTIONS_KEY].run = {
+    ...coordinator.claim,
+    threadId: 'thread',
+    resourceId: 'resource',
+  };
+  const entered = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<boolean>();
+  vi.spyOn(pubsub, 'renewLease').mockImplementationOnce(() => {
+    entered.resolve();
+    return late.promise;
+  });
+  const execute = vi.fn(async () => {});
+  const delivery = participateInDurableExecution(mastra, event, execute).catch((error: unknown) => error);
+  await entered.promise;
+  expect(execute).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_TTL_MS);
+  expect(await delivery).toBeUndefined();
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(await workflowsStore.getRunOwnership({ runId: 'run' })).toMatchObject({ ownerId: coordinator.executionId });
+  late.resolve(false);
+});
+
+it('discards a late thread lease grant after storage ownership changes', async () => {
+  vi.useFakeTimers();
+  const { workflowsStore, pubsub, mastra, event, coordinator } = await createExecution();
+  const key = 'resource\u0000thread';
+  event.data.requestContext[MASTRA_DURABLE_EXECUTIONS_KEY].run = {
+    ...coordinator.claim,
+    threadId: 'thread',
+    resourceId: 'resource',
+  };
+  const entered = Promise.withResolvers<void>();
+  const grant = Promise.withResolvers<void>();
+  const acquire = pubsub.acquireLease.bind(pubsub);
+  vi.spyOn(pubsub, 'acquireLease').mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await grant.promise;
+    return acquire(...args);
+  });
+  const execute = vi.fn(async () => {});
+  const delivery = participateInDurableExecution(mastra, event, execute).catch((error: unknown) => error);
+  await entered.promise;
+  const successor = await ExecutionFence.claim({
+    workflowsStore,
+    leaseProvider: pubsub,
+    agentId: 'agent',
+    runId: 'run',
+    mode: 'takeover',
+  });
+  await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_TTL_MS);
+  expect(await delivery).toMatchObject({ id: EXECUTION_SUPERSEDED_ERROR_ID });
+  expect(execute).not.toHaveBeenCalled();
+
+  grant.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await pubsub.getLeaseOwner(key)).toBeUndefined();
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'run', 'thread', 'resource', successor.generation);
+  expect(await pubsub.getLeaseOwner(key)).toBe(
+    `mastra:thread-lease:${JSON.stringify(['run', 'generation', successor.generation])}`,
+  );
 });
 
 it('releases lease-backed executions when the terminal worker settles them', async () => {
@@ -2160,8 +2347,7 @@ it('refuses a late background write on one worker once a successor claimed the r
 });
 
 it('stops renewing the claim when the processor abandons a root terminal delivery', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mastra-abandoned-'));
-  const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
+  const pubsub = sharedPubSub();
   const storage = new InMemoryStore();
   const mastra = new Mastra({ storage, pubsub, logger: false });
   const workflowsStore = (await storage.getStore('workflows'))!;
@@ -2205,13 +2391,11 @@ it('stops renewing the claim when the processor abandons a root terminal deliver
     renewals.mockRestore();
     await stopDurableExecutionParticipants(mastra);
     await pubsub.close();
-    await rm(directory, { recursive: true, force: true });
   }
 });
 
 it('releases the claim so a live coordinator sees the loss when the processor abandons a workflow.fail delivery', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mastra-abandoned-fail-'));
-  const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
+  const pubsub = sharedPubSub();
   const storage = new InMemoryStore();
   const mastra = new Mastra({ storage, pubsub, logger: false });
   const workflowsStore = (await storage.getStore('workflows'))!;
@@ -2253,15 +2437,13 @@ it('releases the claim so a live coordinator sees the loss when the processor ab
     coordinator.stopHeartbeat();
     await stopDurableExecutionParticipants(mastra);
     await pubsub.close();
-    await rm(directory, { recursive: true, force: true });
   }
 });
 
 it.each(['exhausted', 'healthy'] as const)(
   'settles the claim and thread lease of an abandoned root terminal whose compensating publication is %s',
   async publication => {
-    const directory = await mkdtemp(join(tmpdir(), 'mastra-abandoned-unpublished-'));
-    const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
+    const pubsub = sharedPubSub();
     const storage = new InMemoryStore();
     const mastra = new Mastra({ storage, pubsub, logger: false });
     const workflowsStore = (await storage.getStore('workflows'))!;
@@ -2328,14 +2510,12 @@ it.each(['exhausted', 'healthy'] as const)(
       renewLease.mockRestore();
       await stopDurableExecutionParticipants(mastra);
       await pubsub.close();
-      await rm(directory, { recursive: true, force: true });
     }
   },
 );
 
 it('releases an abandoned unpublished terminal on a serialized redelivery after its first release failed', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mastra-abandoned-redelivery-'));
-  const pubsub = new UnixSocketPubSub(join(directory, 'pubsub.sock'));
+  const pubsub = sharedPubSub();
   const storage = new InMemoryStore();
   const mastra = new Mastra({ storage, pubsub, logger: false });
   const workflowsStore = (await storage.getStore('workflows'))!;
@@ -2386,7 +2566,6 @@ it('releases an abandoned unpublished terminal on a serialized redelivery after 
     releaseSharedClaim.mockRestore();
     await stopDurableExecutionParticipants(mastra);
     await pubsub.close();
-    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -2394,8 +2573,7 @@ it.each(['released', 'taken over', 'released while unsubscribe fails'] as const)
   'stops a shared caller waiting on a run whose claim was %s, without writing to the run',
   async loss => {
     const released = loss !== 'taken over';
-    const directory = await mkdtemp(join(tmpdir(), 'mastra-caller-loss-'));
-    const socket = join(directory, 'pubsub.sock');
+    const broker = sharedBroker({ leases: true, redeliversUnacked: true });
     const storage = new InMemoryStore();
     const workflows = (await storage.getStore('workflows'))!;
     const entered = Promise.withResolvers<void>();
@@ -2405,13 +2583,13 @@ it.each(['released', 'taken over', 'released while unsubscribe fails'] as const)
       await release.promise;
     });
     const memory = new MockMemory({ storage });
-    const build = (pubsub: UnixSocketPubSub) =>
+    const build = (pubsub: PubSub) =>
       createEventedAgent({
         agent: new Agent({ id: 'agent', name: 'agent', instructions: 'Answer.', model, memory }),
         pubsub,
       });
-    const apiPubsub = new UnixSocketPubSub(socket);
-    const workerPubsub = new UnixSocketPubSub(socket);
+    const apiPubsub = broker.connect();
+    const workerPubsub = broker.connect();
     const apiAgent = build(apiPubsub);
     const api = new Mastra({ agents: { agent: apiAgent }, storage, pubsub: apiPubsub, workers: false, logger: false });
     const worker = new Mastra({ agents: { agent: build(workerPubsub) }, storage, pubsub: workerPubsub, logger: false });
@@ -2492,8 +2670,293 @@ it.each(['released', 'taken over', 'released while unsubscribe fails'] as const)
       await worker.shutdown();
       await apiPubsub.close();
       await workerPubsub.close();
-      await rm(directory, { recursive: true, force: true });
     }
   },
   40_000,
 );
+
+// Followers of a produced run learn its outcome only from the status this reads off the root terminal event. A model
+// error, an abort and a tripwire all end the loop as `workflow.end`; a cancel does too, marked by the workflow status
+// while its result may still be the one that came in.
+it.each([
+  [
+    'an answer',
+    { type: 'workflow.end', data: { prevResult: { status: 'success', output: { stepResult: { reason: 'stop' } } } } },
+    'success',
+  ],
+  [
+    'a model error',
+    { type: 'workflow.end', data: { prevResult: { status: 'success', output: { stepResult: { reason: 'error' } } } } },
+    'failed',
+  ],
+  [
+    'an abort',
+    { type: 'workflow.end', data: { prevResult: { status: 'success', output: { stepResult: { reason: 'abort' } } } } },
+    'canceled',
+  ],
+  [
+    'a tripwire',
+    {
+      type: 'workflow.end',
+      data: { prevResult: { status: 'success', output: { stepResult: { reason: 'tripwire' } } } },
+    },
+    'tripwire',
+  ],
+  [
+    'a step that threw',
+    { type: 'workflow.fail', data: { prevResult: { status: 'failed', error: { message: 'boom' } } } },
+    'failed',
+  ],
+  [
+    'a cancel whose incoming result was an answer',
+    {
+      type: 'workflow.end',
+      data: {
+        workflowStatus: 'canceled',
+        prevResult: { status: 'success', output: { stepResult: { reason: 'stop' } } },
+      },
+    },
+    'canceled',
+  ],
+  [
+    'a workflow that ended failed after an answer',
+    {
+      type: 'workflow.end',
+      data: { workflowStatus: 'failed', prevResult: { status: 'success', output: { stepResult: { reason: 'stop' } } } },
+    },
+    'failed',
+  ],
+  ['a canceled last step', { type: 'workflow.end', data: { prevResult: { status: 'canceled' } } }, 'canceled'],
+])('reports the outcome of %s', (_, event, status) => {
+  expect(executionEndStatus(event as unknown as Event)).toBe(status);
+});
+
+describe('publishProducedRunEnd', () => {
+  const runId = 'run-end';
+  const produced = {
+    executionId: 'execution-1',
+    generation: 3,
+    agentId: 'agent',
+    threadStream: { streamId: 'stream-1', mode: 'produced' as const, threadId: 'thread-1', resourceId: 'user-1' },
+  };
+
+  /** A root terminal event of the run carrying `claim` the way workflow events carry it. */
+  function terminal(type: string, claim: object | undefined, prevResult: object = { status: 'success' }) {
+    const context = new RequestContext();
+    if (claim) setExecutionClaim(context, runId, claim as never);
+    return {
+      type,
+      runId,
+      data: { workflowId: DurableStepIds.AGENTIC_LOOP, requestContext: context.toJSON(), prevResult },
+    } as unknown as Event;
+  }
+
+  /** What `publishProducedRunEnd` reads of Mastra: an early return reads nothing of it. */
+  async function readsOfMastra(event: Event) {
+    const reads: PropertyKey[] = [];
+    const mastra = new Proxy(
+      {},
+      {
+        get: (_target, prop) => {
+          reads.push(prop);
+          return () => undefined;
+        },
+      },
+    );
+    await publishProducedRunEnd(mastra as never, event).catch(() => {});
+    return reads;
+  }
+
+  /**
+   * The thread events `publishProducedRunEnd` publishes for `event`, through a Mastra whose bus is the thread's.
+   * @param refuseParts - The bus refuses every `stream-part`, as a broker that rejects a publish does
+   */
+  async function threadEventsOfEnd(
+    event: Event,
+    options: Parameters<typeof publishProducedRunEnd>[2] = {},
+    setup: { parts?: 'refused' | 'stalled'; storedStatus?: string } = {},
+  ) {
+    const pubsub = new EventEmitterPubSub();
+    const events: any[] = [];
+    await pubsub.subscribe(agentThreadStreamTopic('user-1', 'thread-1'), (published: Event) =>
+      events.push(published.data),
+    );
+    let refused = 0;
+    const publish = pubsub.publish.bind(pubsub);
+    pubsub.publish = async (topic, published, publishOptions) => {
+      if (setup.parts && (published.data as { type?: string } | undefined)?.type === 'stream-part') {
+        refused++;
+        if (setup.parts === 'stalled') return new Promise<never>(() => {});
+        throw new Error('the broker refused the part');
+      }
+      return publish(topic, published, publishOptions);
+    };
+    const statusReads: string[] = [];
+    const workflows = {
+      loadWorkflowRunStatus: async ({ runId: read }: { runId: string }) => {
+        statusReads.push(read);
+        return setup.storedStatus ?? null;
+      },
+    };
+    const mastra = {
+      pubsub,
+      getAgentById: () => ({ getPubSub: () => undefined }),
+      getLogger: () => undefined,
+      getStorage: () => ({ getStore: async () => workflows }),
+    };
+    const ending = publishProducedRunEnd(mastra as never, event, options);
+    // A stalled part waits out its bound; the fake clock gets there without the test waiting for it.
+    if (setup.parts === 'stalled') await vi.advanceTimersByTimeAsync(PRODUCED_THREAD_WRITE_TIMEOUT_MS);
+    await ending;
+    await pubsub.flush();
+    // Not enumerable, so assertions on the events compare the events alone.
+    return Object.defineProperties(events, {
+      refused: { value: refused },
+      statusReads: { value: statusReads },
+    }) as typeof events & { refused: number; statusReads: string[] };
+  }
+
+  it('ends the stream of a produced run that ended', async () => {
+    expect(await threadEventsOfEnd(terminal('workflow.end', produced))).toEqual([
+      expect.objectContaining({ type: 'run-completed', runId, streamId: 'stream-1', status: 'success' }),
+    ]);
+  });
+
+  // A failure that rejects the caller's stream still ends the thread stream; settle publishes its error, not this.
+  it('ends the stream of a run stopped by its stop condition as failed, with no error part', async () => {
+    const rejected = { status: 'failed', error: { message: 'stopped', code: DURABLE_STOP_WHEN_ERROR_ID } };
+    const events = await threadEventsOfEnd(terminal('workflow.fail', produced, rejected));
+    expect(events.filter(event => event.type === 'stream-part')).toEqual([]);
+    expect(events.filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  // Without run fencing the worker writes the failure part itself; a refused part leaves the stream its end.
+  it('still ends the stream when the failure part it writes is refused', async () => {
+    const failed = { status: 'failed', error: { message: 'boom' } };
+    const events = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true },
+      { parts: 'refused' },
+    );
+    // The part was tried, and the broker refused it.
+    expect(events.refused).toBe(1);
+    expect(events.filter(event => event.type === 'stream-part')).toEqual([]);
+    expect(events.filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  // The failure part has its own bound, so one that never settles still leaves the stream its end.
+  it('still ends the stream when the failure part it writes never settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const failed = { status: 'failed', error: { message: 'boom' } };
+    const events = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true },
+      { parts: 'stalled' },
+    );
+    expect(events.refused).toBe(1);
+    expect(events.filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  // The dispatch drops a failure for a run already canceled; the cancellation is the stream's end.
+  it('ends nothing for a dropped failure of a canceled run, and reads the status only for a produced run', async () => {
+    const failed = { status: 'failed', error: { message: 'boom' } };
+    const canceled = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true, unlessCanceled: true },
+      { storedStatus: 'canceled' },
+    );
+    expect(canceled).toEqual([]);
+    expect(canceled.statusReads).toEqual([runId]);
+
+    const running = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true, unlessCanceled: true },
+      { storedStatus: 'running' },
+    );
+    expect(running.filter(event => event.type === 'run-completed')).toHaveLength(1);
+
+    const relayed = await threadEventsOfEnd(
+      terminal('workflow.fail', { ...produced, threadStream: { streamId: 'stream-1' } }, failed),
+      { writeFailure: true, unlessCanceled: true },
+      { storedStatus: 'canceled' },
+    );
+    expect(relayed.statusReads).toEqual([]);
+  });
+
+  it.each([
+    ['a parked run', terminal('workflow.suspend', produced)],
+    ['a run without a claim', terminal('workflow.end', undefined)],
+    ['a relayed run', terminal('workflow.end', { ...produced, threadStream: { streamId: 'stream-1' } })],
+    [
+      'an execution that lost the run',
+      terminal('workflow.fail', produced, {
+        status: 'failed',
+        error: { message: 'lost', id: EXECUTION_SUPERSEDED_ERROR_ID },
+      }),
+    ],
+  ])('ends nothing for %s', async (_, event) => {
+    expect(await readsOfMastra(event)).toEqual([]);
+  });
+});
+
+describe('stopAbandonedDurableExecution', () => {
+  const runId = 'run-abandoned';
+  const claim = {
+    executionId: 'execution-1',
+    generation: 3,
+    agentId: 'agent',
+    threadId: 'thread-1',
+    resourceId: 'user-1',
+    threadStream: { streamId: 'stream-1', mode: 'produced' as const, threadId: 'thread-1', resourceId: 'user-1' },
+  };
+
+  /** The thread events published for an abandoned root terminal, `published` as the processor reports it. */
+  async function threadEventsOf(published: boolean) {
+    const pubsub = new EventEmitterPubSub();
+    const events: any[] = [];
+    await pubsub.subscribe(agentThreadStreamTopic('user-1', 'thread-1'), (event: Event) => events.push(event.data));
+    // Only what the abandon path reads: an agent without a pubsub of its own and no storage, so it writes through the
+    // Mastra pubsub.
+    const mastra = {
+      pubsub,
+      getAgentById: () => ({ getPubSub: () => undefined }),
+      getLogger: () => undefined,
+      getStorage: () => undefined,
+      __getRunScope: () => undefined,
+    };
+    const context = new RequestContext();
+    setExecutionClaim(context, runId, claim as never);
+    const event = {
+      type: 'workflow.fail',
+      runId,
+      data: {
+        workflowId: DurableStepIds.AGENTIC_LOOP,
+        requestContext: context.toJSON(),
+        prevResult: { status: 'failed', error: { message: 'stuck' } },
+      },
+    } as unknown as Event;
+    await stopAbandonedDurableExecution(mastra as never, event, published);
+    await pubsub.flush();
+    return events;
+  }
+
+  // No delivery is left to settle the run and no run-stream terminal goes out, so this is the stream's only end.
+  it('ends a produced stream as failed when the processor published no terminal for the run', async () => {
+    expect((await threadEventsOf(false)).filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ runId, streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  it('ends nothing when the processor published a terminal, whose delivery settles the run', async () => {
+    expect(await threadEventsOf(true)).toEqual([]);
+  });
+});

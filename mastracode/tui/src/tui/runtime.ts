@@ -24,6 +24,8 @@ export type TuiSession = Pick<
   | 'respondToToolSuspension'
   | 'abort'
   | 'getCurrentRunId'
+  | 'getGrants'
+  | 'revokeCategoryGrant'
 > & {
   readonly identity: Pick<LocalSession['identity'], 'getResourceId' | 'getDefaultResourceId' | 'getId' | 'getOwnerId'>;
   readonly thread: Pick<
@@ -33,6 +35,10 @@ export type TuiSession = Pick<
     | 'create'
     | 'switch'
     | 'clone'
+    | 'branch'
+    | 'getParent'
+    | 'listBranches'
+    | 'getBranchInfo'
     | 'rename'
     | 'listMessages'
     | 'listActiveMessages'

@@ -8,7 +8,7 @@ import { Icon } from '@/ds/icons/Icon';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { cn } from '@/lib/utils';
 
-const badgeLabel = 'shrink-0 text-placeholder';
+const badgeLabel = 'shrink-0 text-muted-foreground';
 
 /** One field of the signal as a badge: a faint label, then its value, truncated with the full text on hover. */
 function SignalDetail({ label, value }: { label: string; value: string }) {
@@ -38,7 +38,7 @@ function SignalId({ id }: { id: string }) {
             />
           }
         >
-          <Badge variant="neutral" emphasis="subtle" size="sm" className="group-hover:bg-fill">
+          <Badge variant="neutral" emphasis="subtle" size="sm" interactive>
             <span className={badgeLabel}>Signal id</span>
             {id.slice(0, 6)}
             <Icon size="xs">{isCopied ? <IconCheckmark2Medium /> : <IconSquareBehindSquare1 />}</Icon>

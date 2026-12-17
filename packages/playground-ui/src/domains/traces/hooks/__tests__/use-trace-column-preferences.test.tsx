@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { MastraReactProvider } from '@mastra/react';
+import { useTraceColumnPreferencesStorageKey } from '@mastra/react/hooks/traces';
 import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TRACE_COLUMN_PREFERENCES, TRACE_COLUMN_CATALOGS } from '../../trace-list-columns';
+import type { TraceColumnScope } from '../../trace-list-columns';
 import { useTraceColumnPreferences } from '../use-trace-column-preferences';
+
+/** The hook as a host calls it: its picks kept per server, under the key `@mastra/react` builds for it. */
+function useHostColumns(scope?: TraceColumnScope) {
+  return useTraceColumnPreferences({ scope, storageKey: useTraceColumnPreferencesStorageKey(scope) });
+}
 
 function createMemoryStorage(): Storage {
   const values = new Map<string, string>();
@@ -42,7 +49,7 @@ describe('useTraceColumnPreferences', () => {
   describe('when a project customizes its columns', () => {
     it('restores that project without leaking the selection to another project', () => {
       const projectA = makeWrapper('http://project-a.test');
-      const firstVisit = renderHook(() => useTraceColumnPreferences(), { wrapper: projectA });
+      const firstVisit = renderHook(() => useHostColumns(), { wrapper: projectA });
 
       act(() => {
         firstVisit.result.current.toggleColumn('duration');
@@ -52,7 +59,7 @@ describe('useTraceColumnPreferences', () => {
       });
       firstVisit.unmount();
 
-      const returnVisit = renderHook(() => useTraceColumnPreferences(), { wrapper: projectA });
+      const returnVisit = renderHook(() => useHostColumns(), { wrapper: projectA });
       expect(returnVisit.result.current.preferences).toEqual({
         visibleColumns: ['type', 'input', 'output', 'estimatedCost'],
         customColumns: [],
@@ -60,7 +67,7 @@ describe('useTraceColumnPreferences', () => {
       });
 
       const projectB = makeWrapper('http://project-b.test');
-      const otherProject = renderHook(() => useTraceColumnPreferences(), { wrapper: projectB });
+      const otherProject = renderHook(() => useHostColumns(), { wrapper: projectB });
       expect(otherProject.result.current.preferences).toEqual({
         visibleColumns: ['type', 'input', 'output', 'duration', 'estimatedCost'],
         customColumns: [],
@@ -70,22 +77,22 @@ describe('useTraceColumnPreferences', () => {
 
     it('keeps the spans selection apart from the traces selection', () => {
       const wrapper = makeWrapper('http://project-a.test');
-      const spans = renderHook(() => useTraceColumnPreferences({ scope: 'spans' }), { wrapper });
+      const spans = renderHook(() => useHostColumns('spans'), { wrapper });
 
       act(() => {
         spans.result.current.addCustomColumn('threadId');
       });
       spans.unmount();
 
-      const traces = renderHook(() => useTraceColumnPreferences(), { wrapper });
+      const traces = renderHook(() => useHostColumns(), { wrapper });
       expect(traces.result.current.preferences.customColumns).toEqual([]);
 
-      const spansAgain = renderHook(() => useTraceColumnPreferences({ scope: 'spans' }), { wrapper });
+      const spansAgain = renderHook(() => useHostColumns('spans'), { wrapper });
       expect(spansAgain.result.current.preferences.customColumns).toEqual(['threadId']);
     });
 
     it('starts spans from their own defaults and resets back to them', () => {
-      const { result } = renderHook(() => useTraceColumnPreferences({ scope: 'spans' }), {
+      const { result } = renderHook(() => useHostColumns('spans'), {
         wrapper: makeWrapper('http://project-a.test'),
       });
       expect(result.current.preferences).toEqual(TRACE_COLUMN_CATALOGS.spans.defaults);
@@ -102,7 +109,7 @@ describe('useTraceColumnPreferences', () => {
     });
 
     it('keeps back-to-back updates made before React rerenders', () => {
-      const { result } = renderHook(() => useTraceColumnPreferences(), {
+      const { result } = renderHook(() => useHostColumns(), {
         wrapper: makeWrapper('http://project-a.test'),
       });
 
@@ -119,7 +126,7 @@ describe('useTraceColumnPreferences', () => {
     });
 
     it('keys storage on the project URL and the default API prefix', () => {
-      const { result } = renderHook(() => useTraceColumnPreferences(), {
+      const { result } = renderHook(() => useHostColumns(), {
         wrapper: makeWrapper('http://project-a.test'),
       });
 
@@ -131,7 +138,7 @@ describe('useTraceColumnPreferences', () => {
     });
 
     it('falls back to the page origin when the client has no base URL', () => {
-      const { result } = renderHook(() => useTraceColumnPreferences(), {
+      const { result } = renderHook(() => useHostColumns(), {
         wrapper: ({ children }: { children: ReactNode }) => <MastraReactProvider>{children}</MastraReactProvider>,
       });
 
@@ -144,7 +151,7 @@ describe('useTraceColumnPreferences', () => {
     });
 
     it('separates projects that share a host but not an API prefix', () => {
-      const defaultPrefix = renderHook(() => useTraceColumnPreferences(), {
+      const defaultPrefix = renderHook(() => useHostColumns(), {
         wrapper: makeWrapper('http://project-a.test'),
       });
 
@@ -153,7 +160,7 @@ describe('useTraceColumnPreferences', () => {
       });
       defaultPrefix.unmount();
 
-      const otherPrefix = renderHook(() => useTraceColumnPreferences(), {
+      const otherPrefix = renderHook(() => useHostColumns(), {
         wrapper: makeWrapper('http://project-a.test', '/custom-api'),
       });
 
@@ -163,7 +170,7 @@ describe('useTraceColumnPreferences', () => {
 
   describe('when the columns are edited', () => {
     const renderPreferences = () =>
-      renderHook(() => useTraceColumnPreferences(), { wrapper: makeWrapper('http://project-a.test') });
+      renderHook(() => useHostColumns(), { wrapper: makeWrapper('http://project-a.test') });
 
     it('removes a metadata column without touching the others', () => {
       const { result } = renderPreferences();
@@ -188,7 +195,7 @@ describe('useTraceColumnPreferences', () => {
     describe('when a custom column is added', () => {
       it('persists it across remounts and ignores duplicates', () => {
         const wrapper = makeWrapper('http://project-a.test');
-        const firstVisit = renderHook(() => useTraceColumnPreferences(), { wrapper });
+        const firstVisit = renderHook(() => useHostColumns(), { wrapper });
 
         act(() => {
           firstVisit.result.current.addCustomColumn('threadId');
@@ -198,7 +205,7 @@ describe('useTraceColumnPreferences', () => {
         expect(firstVisit.result.current.preferences.customColumns).toEqual(['threadId', 'resourceId']);
         firstVisit.unmount();
 
-        const returnVisit = renderHook(() => useTraceColumnPreferences(), { wrapper });
+        const returnVisit = renderHook(() => useHostColumns(), { wrapper });
         expect(returnVisit.result.current.preferences.customColumns).toEqual(['threadId', 'resourceId']);
 
         act(() => {
@@ -230,7 +237,7 @@ describe('useTraceColumnPreferences', () => {
 
     it('replaces the whole selection and persists it across remounts', () => {
       const wrapper = makeWrapper('http://project-a.test');
-      const firstVisit = renderHook(() => useTraceColumnPreferences(), { wrapper });
+      const firstVisit = renderHook(() => useHostColumns(), { wrapper });
       const next = {
         visibleColumns: ['duration'] as const,
         customColumns: ['traceId'] as const,
@@ -243,7 +250,7 @@ describe('useTraceColumnPreferences', () => {
       expect(firstVisit.result.current.preferences).toEqual(next);
       firstVisit.unmount();
 
-      const returnVisit = renderHook(() => useTraceColumnPreferences(), { wrapper });
+      const returnVisit = renderHook(() => useHostColumns(), { wrapper });
       expect(returnVisit.result.current.preferences).toEqual(next);
     });
   });
@@ -256,7 +263,7 @@ describe('useTraceColumnPreferences', () => {
     it('does not write anything until the columns are edited', () => {
       const setItem = vi.spyOn(window.localStorage, 'setItem');
 
-      const { unmount } = renderHook(() => useTraceColumnPreferences(), {
+      const { unmount } = renderHook(() => useHostColumns(), {
         wrapper: makeWrapper('http://project-a.test'),
       });
       unmount();
@@ -270,7 +277,7 @@ describe('useTraceColumnPreferences', () => {
         <MastraReactProvider baseUrl={baseUrl}>{children}</MastraReactProvider>
       );
 
-      const { result, rerender } = renderHook(() => useTraceColumnPreferences(), { wrapper: Wrapper });
+      const { result, rerender } = renderHook(() => useHostColumns(), { wrapper: Wrapper });
 
       act(() => {
         result.current.toggleColumn('duration');
@@ -304,7 +311,7 @@ describe('useTraceColumnPreferences', () => {
         throw new Error('SecurityError');
       });
 
-      const { result } = renderHook(() => useTraceColumnPreferences(), {
+      const { result } = renderHook(() => useHostColumns(), {
         wrapper: makeWrapper('http://project-a.test'),
       });
 
@@ -316,7 +323,7 @@ describe('useTraceColumnPreferences', () => {
         throw new Error('QuotaExceededError');
       });
 
-      const { result } = renderHook(() => useTraceColumnPreferences(), {
+      const { result } = renderHook(() => useHostColumns(), {
         wrapper: makeWrapper('http://project-a.test'),
       });
 

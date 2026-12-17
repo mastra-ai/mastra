@@ -1,6 +1,6 @@
 {
   "name": "@mastra/auth-better-auth",
-  "version": "1.1.12",
+  "version": "1.1.13",
   "description": "Mastra Better Auth integration - self-hosted authentication",
   "type": "module",
   "main": "dist/index.js",
@@ -28,7 +28,7 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@libsql/kysely-libsql": "^0.4.1",
-    "better-auth": "^1.7.22"
+    "better-auth": "^1.7.30"
   },
   "peerDependencies": {
     "hono": "^4.0.0"
@@ -37,15 +37,16 @@
     "@internal/auth": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.d.*ts.map"
   ],
   "homepage": "https://mastra.ai",
   "repository": {

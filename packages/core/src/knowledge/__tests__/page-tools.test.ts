@@ -242,6 +242,30 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     expect(KNOWLEDGE_WRITE_INSTRUCTIONS).toMatch(/page bodies in markdown/);
   });
 
+  it('tells the model, in the same words everywhere, to link with the full ref it was given', () => {
+    const link =
+      'Link a page with the `ref` a Knowledge result or pinned page shows for it, as in [[org:acme#policies/refund]] or [[org:acme#policies/refund|refund policy]] with a display label; never invent a scope address or write a bare [[a/b]] path.';
+    const body = (
+      standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }) as {
+        properties: Record<string, { description?: string }>;
+      }
+    ).properties.body!.description;
+    expect(KNOWLEDGE_WRITE_INSTRUCTIONS).toContain(link);
+    expect(body).toContain(link);
+    expect(tools.knowledge_note!.description).toContain(link);
+    expect(tools.knowledge_note!.description).not.toContain('[[Page Name]]');
+  });
+
+  it('tells the model what list child counts and pin delivery mean', () => {
+    const list = tools.knowledge_list!.description!;
+    expect(list).toContain('child pages and child scopes');
+    expect(list).toMatch(/list again with `from` set to its ref, or raise `depth`/);
+    expect(list).toMatch(/separate from `more`/);
+    const pin = tools.knowledge_pin!.description!;
+    expect(pin).toContain('the scopes it holds on that turn');
+    expect(pin).toContain('no option picks pins for one turn or call');
+  });
+
   it('tells the model a read from a line is sized by the token cap, not by limit', () => {
     const read = (
       standardSchemaToJSONSchema(tools.knowledge_read!.inputSchema as never, { io: 'input' }) as {
@@ -578,6 +602,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(own).toEqual({
         role: 'owner',
         reasons: [{ principal: 'agent:acme:alex', role: 'owner', rule: 'agent:$orgId:$agentId', via: 'self' }],
+        denials: [],
       });
 
       // Unmaterialized scopes are explained from their declarations alone.
@@ -597,6 +622,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(await runtime.explainAccess(actors.support!, { page: internal.page.id })).toEqual({
         role: null,
         reasons: [],
+        denials: [],
         page: { id: internal.page.id, scope: 'account:acme:x/internal' },
         reason: 'hidden',
       });
@@ -606,6 +632,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(await runtime.explainAccess(actors.support!, { page: 'no-such-page' })).toEqual({
         role: null,
         reasons: [],
+        denials: [],
         reason: 'missing',
       });
       expect(await runtime.explainAccess(actors.support!, { page: 'account:acme:x/internal#nope' })).toMatchObject({
@@ -617,6 +644,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(await runtime.explainAccess(actors.bot!, { scope: 'kb-internal:acme' })).toEqual({
         role: null,
         reasons: [],
+        denials: [],
         reason: 'no-rule',
       });
     });

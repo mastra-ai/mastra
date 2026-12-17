@@ -55,7 +55,8 @@ class CrossProcessToolStepPubSub extends EventEmitterPubSub {
       // The tool step belongs to the nested execution workflow; the registry is
       // keyed by the agent run, the only run in these tests.
       const step = this.toolSteps++;
-      for (const [runId, entry] of [...globalRunRegistry.entries()]) {
+      for (const runId of [...globalRunRegistry.keys()]) {
+        const entry = globalRunRegistry.get(runId)!;
         if (this.boundary === 'starting-process-tools') {
           // The starting process keeps the list its LLM step built, assistant message included.
           this.startingList ??= entry.messageList;

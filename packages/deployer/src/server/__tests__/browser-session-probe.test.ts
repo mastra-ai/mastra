@@ -13,7 +13,7 @@ describe('deployer browser session probe', () => {
       const actual = await vi.importActual<typeof MastraHono>('@mastra/hono');
       return {
         ...actual,
-        // Simulate `@hono/node-ws` / `ws` not being installed
+        // Simulate `ws` not being installed
         setupBrowserStream: vi.fn().mockResolvedValue(null),
       };
     });

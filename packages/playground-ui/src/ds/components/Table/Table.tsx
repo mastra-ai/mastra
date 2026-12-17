@@ -21,6 +21,8 @@ export interface TableProps extends ComponentProps<'table'> {
   variant?: TableVariant;
   columnDividers?: boolean;
   style?: CSSProperties;
+  /** The table's `Table.Pagination`, which always sits 16px under the table. */
+  footer?: ReactNode;
 }
 
 const rowSize = {
@@ -56,11 +58,18 @@ function TableFrame({ variant, size = 'default', className, columnDividers, ...p
   return <table className={cn('w-full', rowSize[size], className)} {...props} />;
 }
 
-export function Table({ variant = 'default', ...props }: TableProps) {
-  return (
+export function Table({ variant = 'default', footer, ...props }: TableProps) {
+  const table = (
     <TableVariantContext value={variant}>
       <TableFrame variant={variant} {...props} />
     </TableVariantContext>
+  );
+  if (!footer) return table;
+  return (
+    <div className="flex flex-col gap-4">
+      {table}
+      {footer}
+    </div>
   );
 }
 
@@ -69,7 +78,7 @@ export type TableHeaderProps = ComponentProps<'thead'> & {
 };
 
 const insideHeaderStyles = [
-  '[&>tr>th]:border-b [&>tr>th]:bg-background [&>tr>th]:bg-clip-padding',
+  '[&>tr>th]:border-b [&>tr>th]:bg-row [&>tr>th]:bg-clip-padding',
   '[&>tr>th:first-child]:rounded-tl-lg [&>tr>th:last-child]:rounded-tr-lg',
 ];
 
@@ -120,7 +129,7 @@ const insetHeadClass = cn(
 );
 
 const legacyHeadClass =
-  'h-full text-left text-meta tracking-wide whitespace-nowrap text-placeholder uppercase first:pl-3 last:pr-3';
+  'h-full text-left text-meta tracking-wide whitespace-nowrap text-muted-foreground uppercase first:pl-3 last:pr-3';
 
 export const Th = ({ className, children, align, ...props }: ThProps) => {
   const variant = useTableVariant();

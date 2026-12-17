@@ -17,12 +17,11 @@ import type {
   TracingEvent,
   LogEvent,
   CreateSpanOptions,
-  SpanType,
   SpanIds,
   InitExporterOptions,
   SpanLink,
 } from '@mastra/core/observability';
-import { TracingEventType } from '@mastra/core/observability';
+import { SpanType, TracingEventType } from '@mastra/core/observability';
 import { BaseExporter, getExternalParentId } from '@mastra/observability';
 import type { BaseExporterConfig } from '@mastra/observability';
 import { SpanConverter, convertLog, getSpanKind } from '@mastra/otel-exporter';
@@ -42,6 +41,12 @@ function toOtelLinks(links: SpanLink[]): Link[] {
     .map(link => ({ traceId: link.traceId, spanId: link.spanId, traceFlags: TraceFlags.SAMPLED, isRemote: true }))
     .filter(context => isSpanContextValid(context))
     .map(context => ({ context }));
+}
+
+/** The span a scorer run scored, which core records in the scorer run's metadata. */
+function scoredSpanLink(metadata: Record<string, any> | undefined): SpanLink[] {
+  const { targetTraceId: traceId, targetSpanId: spanId } = metadata ?? {};
+  return typeof traceId === 'string' && typeof spanId === 'string' ? [{ traceId, spanId }] : [];
 }
 
 type LogsApi = { getLoggerProvider(): LoggerProvider };
@@ -264,8 +269,14 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
    */
   createSpan(options: CreateSpanOptions<SpanType>): SpanIds | undefined {
     try {
+      // A scorer run with no Mastra parent is its own trace. A live scorer starts after the
+      // scored run, still inside that run's async context, so the ambient context would put
+      // it in the scored run's trace as a second root span. It links to the scored span instead.
+      const startsOwnTrace = options.type === SpanType.SCORER_RUN && !options.parent;
+      const links = [...(options.links ?? []), ...(startsOwnTrace ? scoredSpanLink(options.metadata) : [])];
+
       // Determine parent context
-      let parentOtelContext = otelContext.active();
+      let parentOtelContext = startsOwnTrace ? otelTrace.deleteSpan(otelContext.active()) : otelContext.active();
       let usedPersistedParent = false;
 
       // Get external parent ID (walks up chain to find non-internal parent)
@@ -302,7 +313,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
         {
           kind: getSpanKind(options.type),
           ...(options.startTime ? { startTime: options.startTime } : {}),
-          ...(options.links?.length ? { links: toOtelLinks(options.links) } : {}),
+          ...(links.length ? { links: toOtelLinks(links) } : {}),
         },
         parentOtelContext,
       );
@@ -340,7 +351,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
       this.otelSpanMap.set(spanId, {
         otelSpan,
         otelContext: spanContext,
-        ...(options.links?.length ? { startLinks: new Set(options.links.map(linkKey)) } : {}),
+        ...(links.length ? { startLinks: new Set(links.map(linkKey)) } : {}),
       });
 
       // Get parentSpanId from parent context if available

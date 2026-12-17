@@ -31,12 +31,12 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
-  WORKSPACE_SETUP_MARKER_PATH,
-  guardedSetupCommand,
-  repoCloneCommand,
+  SETUP_MARKER_PATH,
+  guardedRepoSteps,
+  repoHelperInstallCommand,
   repoSetupMarkerPath,
-  setupMarkerCommand,
   setupMarkerContent,
+  workspaceSetupSteps,
 } from '@internal/workspace';
 
 import { Template } from 'e2b';
@@ -116,7 +116,7 @@ export interface RepositoryAccess {
   /**
    * Credential for private repositories. `scheme` describes the credential
    * itself; git over https accepts only basic auth, so a bearer token is
-   * presented as `x-access-token:<token>` (see {@link gitAuthFlag}).
+   * presented as `x-access-token:<token>` (the build helper sends it as a per-call git header).
    */
   authorization?: { scheme: 'bearer'; token: string };
 }
@@ -188,15 +188,18 @@ export interface RepoTemplateOptions {
    * `repos` only. Command(s) run at the working directory after every
    * repository is set up (install a shared toolchain, link packages). A
    * failure fails the build. `.mastra-sandbox/workspace-setup` records the
-   * digest of the commands that ran, even when there were none.
+   * digest of the commands that ran; without commands it is not written.
    */
   workspaceSetupCommand?: string | string[];
   /**
    * `repos` only. When true a failing per-repository setup command records
    * that repository's directory name in `.mastra-sandbox/setup-failed` (one
-   * line per repository) and the build continues; clone, pin, workspace and
-   * marker steps still fail the build. Default
-   * false: any failure fails the build.
+   * line per repository), and a repository that can't be cloned, fetched or
+   * checked out writes git's error to `.mastra-sandbox/clone-failed/<repo>` and
+   * skips its setup and marker; either way the build continues. Workspace and
+   * marker steps still fail the build. A per-repository marker means "every step
+   * ran", so consumers check the failure lists first. Default false: any failure
+   * fails the build.
    */
   continueOnSetupFailure?: boolean;
   /**
@@ -565,16 +568,6 @@ function assertCloneUrl(cloneUrl: string): void {
   }
 }
 
-/**
- * In-shell git auth flag: computes a basic-auth header from the build env
- * var at execution time. The stored command contains only the env-var
- * REFERENCE — the token value never appears in the command string, and no
- * credential is written to the build filesystem.
- */
-function gitAuthFlag(tokenEnv: string): string {
-  return `-c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$${tokenEnv}" | base64 -w0)"`;
-}
-
 function buildRepoTemplateSpec(
   identity: RepoTemplateIdentity,
   repos: ResolvedRepository[],
@@ -603,36 +596,41 @@ function buildRepoTemplateSpec(
   // layout as the other templates (no cache benefit here, every build env is
   // one step ahead of every clone).
   const ordered = [...repos.filter(repo => !repo.token), ...repos.filter(repo => repo.token)];
+  // The guarded steps call the build helper, installed once before them.
+  if (continueOnFailure && ordered.length > 0) template = template.runCmd(repoHelperInstallCommand());
+  // Every repository is cloned, then checked out, before any setup runs: build steps
+  // cache in a chain, so a push never reruns a clone and a changed setup command
+  // never reruns a checkout.
+  const clones: string[] = [];
+  const checkouts: string[] = [];
+  const setups: string[] = [];
   for (const repo of ordered) {
     const { repoDir, sha, tokenEnv } = repo;
     const cloneUrl = normalizeCloneUrl(repo.cloneUrl);
-    const auth = tokenEnv ? `${gitAuthFlag(tokenEnv)} ` : '';
     const setupCommands = normalizeSetupCommands(repo.setupCommand);
     // Each command gets its own cached build layer. Same shallow clone Factory
     // makes at session start when no image provided one, so both paths yield
     // the same checkout.
-    template = template.runCmd(repoCloneCommand({ cloneUrl, destination: repoDir, ...(tokenEnv ? { tokenEnv } : {}) }));
-    if (sha) {
-      // GitHub serves fetches of reachable shas, so pinning after a default
-      // clone is reliable without full-history flags.
-      template = template
-        .runCmd(`git -C "${repoDir}" ${auth}fetch origin ${sha}`)
-        .runCmd(`git -C "${repoDir}" checkout ${sha}`);
-    }
-    // Build steps use fresh shells, so each setup command needs its own `cd`.
-    for (const command of setupCommands) {
-      template = template.runCmd(guardedSetupCommand({ repoDir, command, continueOnFailure }));
-    }
-    // Last for this repository, so it only exists once every step above ran.
+    // Build steps use fresh shells, so each setup command needs its own `cd`;
+    // the marker is last, so it only exists once every step above ran. With
+    // the guard on, a repository that can't be cloned fails on its own.
     const content = setupMarkerContent(setupCommands);
-    template = template.runCmd(
-      isList ? setupMarkerCommand(content, repoSetupMarkerPath(repoDir)) : setupMarkerCommand(content),
-    );
+    const steps = guardedRepoSteps({
+      repoDir,
+      cloneUrl,
+      ...(tokenEnv ? { tokenEnv } : {}),
+      ...(sha ? { sha } : {}),
+      setupCommands,
+      marker: { path: isList ? repoSetupMarkerPath(repoDir) : SETUP_MARKER_PATH, content },
+      continueOnFailure,
+    });
+    clones.push(...steps.clone);
+    checkouts.push(...steps.checkout);
+    setups.push(...steps.setup);
   }
+  for (const step of [...clones, ...checkouts, ...setups]) template = template.runCmd(step);
   if (isList) {
-    const workspaceCommands = normalizeSetupCommands(identity.workspaceSetupCommand);
-    for (const command of workspaceCommands) template = template.runCmd(command);
-    template = template.runCmd(setupMarkerCommand(setupMarkerContent(workspaceCommands), WORKSPACE_SETUP_MARKER_PATH));
+    for (const step of workspaceSetupSteps(identity.workspaceSetupCommand)) template = template.runCmd(step);
   }
 
   return {

@@ -6,7 +6,7 @@ import type {
   AiMessageType,
   UIMessageWithMetadata,
 } from '../../agent';
-import { isSupportedLanguageModel } from '../../agent';
+import { isSupportedLanguageModel } from '../../agent/utils';
 import { MastraError } from '../../error';
 import { validateAndSaveScore } from '../../mastra/hooks';
 import type { ObservabilityContext } from '../../observability';
@@ -292,6 +292,22 @@ export function runEvals<TWorkflow extends AnyWorkflow>(config: {
       steps?: Record<string, Record<string, any>>;
       trajectory?: Record<string, any>;
     };
+  }) => void | Promise<void>;
+  concurrency?: number;
+}): Promise<RunEvalsResult>;
+
+// Agent with per-turn assertions only: every item uses `turns`, so top-level gates and scorers are optional
+export function runEvals<TAgent extends Agent>(config: {
+  data: (RunEvalsDataItem<TAgent> & { turns: EvalTurn[] })[];
+  /** Gates: scorers that must score 1.0 for the run to pass. */
+  gates?: MastraScorer<any, any, any, any>[];
+  scorers?: ScorerEntry[];
+  target: TAgent;
+  targetOptions?: RunEvalsAgentOptions;
+  onItemComplete?: (params: {
+    item: RunEvalsDataItem<TAgent>;
+    targetResult: Awaited<ReturnType<Agent['generate']>>;
+    scorerResults: Record<string, any>; // Flat structure: { scorerName: result }
   }) => void | Promise<void>;
   concurrency?: number;
 }): Promise<RunEvalsResult>;

@@ -1,10 +1,11 @@
+import { MastraConnectError } from '@mastra/connect';
 import type { ConnectClient } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import { Octokit } from '@octokit/rest';
+
 import type { IntegrationConnection } from '../../../capabilities/connection.js';
 import type {
   CreateIntakeCommentInput,
@@ -45,6 +46,7 @@ import type {
   VersionControl,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
+import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
 import type {
   SourceControlInstallation,
@@ -55,8 +57,8 @@ import { attachDependabotRules } from '../../dependabot/rules.js';
 import { createDependabotSync } from '../../dependabot/sync.js';
 import type { DependabotSync, GithubDependabotAlert } from '../../dependabot/sync.js';
 import { GithubAppIdentity } from '../../github/app-identity.js';
-import type { GithubEventRules, GithubRuleOverrides } from '../../github/default-rules.js';
-import { resolveGithubRules } from '../../github/default-rules.js';
+import type { GithubEventRules } from '../../github/default-rules.js';
+import { defaultGithubRules } from '../../github/default-rules.js';
 import type {
   GithubIntegration,
   GithubRepositoryPermission,
@@ -239,7 +241,7 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
   }
 }
 
-const REPOSITORY_TOKEN_PERMISSIONS = {
+const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
   contents: 'write',
   issues: 'write',
   pull_requests: 'write',
@@ -248,6 +250,12 @@ const REPOSITORY_TOKEN_PERMISSIONS = {
   actions: 'read',
   statuses: 'read',
 } as const;
+
+/**
+ * GitHub rejects pushes that touch `.github/workflows/` without `workflows`. Installations that
+ * have not accepted it yet fall back to {@link BASE_REPOSITORY_TOKEN_PERMISSIONS}.
+ */
+const REPOSITORY_TOKEN_PERMISSIONS = { ...BASE_REPOSITORY_TOKEN_PERMISSIONS, workflows: 'write' } as const;
 
 /** The Platform mints one installation token for at most this many named repositories. */
 const MAX_REPOSITORIES_PER_TOKEN = 10;
@@ -504,11 +512,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         const repositoryName = splitRepository(repository.slug).repo;
 
         try {
-          const token = await this.#client.request<{ token: string }>(
-            'POST',
-            `${API_PREFIX}/github-app/installations/${installationId}/token`,
-            { body: { repositories: [repositoryName], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-          );
+          const token = await this.#requestInstallationToken(installationId, [repositoryName]);
           const access: RepositoryAccess = {
             cloneUrl,
             authorization: { scheme: 'bearer', token: token.token },
@@ -539,11 +543,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
             let token: { token: string };
             try {
-              token = await this.#client.request<{ token: string }>(
-                'POST',
-                `${API_PREFIX}/github-app/installations/${candidateInstallationId}/token`,
-                { body: { repositories: [repositoryName], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-              );
+              token = await this.#requestInstallationToken(candidateInstallationId, [repositoryName]);
             } catch (candidateErr) {
               if (isDeadInstallation(candidateErr)) continue;
               throw candidateErr;
@@ -587,15 +587,9 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         const installationId = parsePositiveInteger(installation.externalId);
         if (installationId === null) throw new Error('GitHub installation id is invalid.');
 
-        const token = await this.#client.request<{ token: string }>(
-          'POST',
-          `${API_PREFIX}/github-app/installations/${installationId}/token`,
-          {
-            body: {
-              repositories: found.map(repository => splitRepository(repository.slug).repo),
-              permissions: REPOSITORY_TOKEN_PERMISSIONS,
-            },
-          },
+        const token = await this.#requestInstallationToken(
+          installationId,
+          found.map(repository => splitRepository(repository.slug).repo),
         );
         const authorization = { scheme: 'bearer' as const, token: token.token };
         const expiresAt = Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS;
@@ -618,6 +612,8 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    isFactoryAuthor: async ({ login }) => this.isFactoryCommentAuthor(login),
+    getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#updatePullRequest({ ...input, state: 'closed' }),
@@ -646,15 +642,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   constructor(
     options: {
-      /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-      rules?: GithubRuleOverrides;
       /** GitHub App slug used to recognize Factory's own webhook writes. */
       slug?: string;
       /** Connect client, or options for one; defaults to the platform environment. */
       connect?: PlatformConnectOption;
     } = {},
   ) {
-    this.#rules = resolveGithubRules(options.rules);
+    assertNoRuleOverrides('PlatformGithubIntegration', options);
+    this.#rules = defaultGithubRules;
     this.#client = createPlatformConnectClient(options.connect);
     this.#endpointHost = new URL(this.#client.baseUrl).host;
     this.#slug = options.slug;
@@ -1360,20 +1355,44 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return searched ?? find(await this.listInstallationRepos(installationId));
   }
 
+  /**
+   * Mints an installation token with {@link REPOSITORY_TOKEN_PERMISSIONS}. An installation that has
+   * not accepted the `workflows` permission rejects that request outright, so retry without it
+   * rather than lose every token for the installation. If the retry fails too, the original
+   * failure surfaces.
+   */
+  async #requestInstallationToken(installationId: number, repositories: string[]): Promise<{ token: string }> {
+    const path = `${API_PREFIX}/github-app/installations/${installationId}/token`;
+    try {
+      return await this.#client.request<{ token: string }>('POST', path, {
+        body: { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
+      });
+    } catch (err) {
+      if (!isTokenMintRejected(err)) throw err;
+      let token: { token: string };
+      try {
+        token = await this.#client.request<{ token: string }>('POST', path, {
+          body: { repositories, permissions: BASE_REPOSITORY_TOKEN_PERMISSIONS },
+        });
+      } catch (retryErr) {
+        // A dead installation must still reach the reinstall recovery in `getRepositoryAccess`.
+        throw isDeadInstallation(retryErr) ? retryErr : err;
+      }
+      logPlatformWarn('GitHub installation has not granted the workflows permission; minted without it', {
+        installationId,
+      });
+      return token;
+    }
+  }
+
   async mintInstallationToken(installationId: number): Promise<string> {
     const repositories = await this.listInstallationRepos(installationId);
     if (repositories.length === 0 || repositories.length > MAX_REPOSITORIES_PER_TOKEN) {
       throw new Error('Platform GitHub token minting requires between one and ten installation repositories.');
     }
-    const result = await this.#client.request<{ token: string }>(
-      'POST',
-      `${API_PREFIX}/github-app/installations/${installationId}/token`,
-      {
-        body: {
-          repositories: repositories.map(repository => repository.name),
-          permissions: REPOSITORY_TOKEN_PERMISSIONS,
-        },
-      },
+    const result = await this.#requestInstallationToken(
+      installationId,
+      repositories.map(repository => repository.name),
     );
     return result.token;
   }
@@ -1409,7 +1428,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
             'GET',
             repositoryPath(`${owner}/${repo}`, `pulls/${pull_number}`),
           );
-          return { data: { base: { repo: { id: data.base.repo.id } }, head: { ref: data.head.ref } } };
+          return {
+            data: {
+              number: data.number,
+              html_url: data.htmlUrl,
+              base: { repo: { id: data.base.repo.id } },
+              head: { ref: data.head.ref },
+            },
+          };
         },
       },
     } as unknown as ReturnType<GithubIntegration['getInstallationOctokit']>;
@@ -1561,38 +1587,59 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       ...actingUser(input.actingUserId),
     });
     const created = parsePullRequest(result);
-    if (input.actingUserId && input.connection.type === 'app-installation') {
-      try {
-        const user = await this.#fetchUserConnection(input.actingUserId);
-        const login = user.githubUsername;
-        if (user.connected && login) {
-          const { owner, repo } = splitRepository(input.sourceId);
-          const { token } = await this.#client.request<{ token: string }>(
-            'POST',
-            `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
-            { body: { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-          );
-          const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
-          const { data } = await octokit.issues.addAssignees({
-            owner,
-            repo,
-            issue_number: result.number,
-            assignees: [login],
-          });
-          if (!data.assignees?.some(assignee => assignee.login?.toLowerCase() === login.toLowerCase())) {
-            logPlatformWarn('GitHub did not assign the PR opener', { url: created.url, login });
-          } else {
-            created.assignees = data.assignees.flatMap(assignee => (assignee.login ? [assignee.login] : []));
-          }
-        }
-      } catch (error) {
-        logPlatformWarn('Failed to assign the PR opener', {
-          url: created.url,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
+    const assignees = await this.#assignPullRequest(
+      input,
+      result.number,
+      [input.assigneeUserId ?? input.actingUserId, ...(input.additionalAssigneeUserIds ?? [])].filter(
+        (id): id is string => Boolean(id),
+      ),
+      created.url,
+    );
+    if (assignees) created.assignees = assignees;
     return created;
+  }
+
+  async #pullRequestAssigneeLogins(userIds: string[]): Promise<string[]> {
+    const logins = new Map<string, string>();
+    for (const userId of new Set(userIds)) {
+      const user = await this.#fetchUserConnection(userId);
+      if (user.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
+    }
+    return [...logins.values()];
+  }
+
+  async #assignPullRequest(
+    input: Pick<CreatePullRequestInput, 'connection' | 'sourceId'>,
+    number: number,
+    userIds: string[],
+    url: string,
+  ) {
+    if (userIds.length === 0 || input.connection.type !== 'app-installation') return;
+    try {
+      const logins = await this.#pullRequestAssigneeLogins(userIds);
+      if (logins.length === 0) return;
+      const { owner, repo } = splitRepository(input.sourceId);
+      const { token } = await this.#requestInstallationToken(input.connection.installationId, [repo]);
+      const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
+      const { data } = await octokit.issues.addAssignees({
+        owner,
+        repo,
+        issue_number: number,
+        assignees: logins,
+      });
+      const assigned = data.assignees?.flatMap(assignee => (assignee.login ? [assignee.login] : [])) ?? [];
+      for (const login of logins) {
+        if (!assigned.some(assignee => assignee.toLowerCase() === login.toLowerCase())) {
+          logPlatformWarn('GitHub did not assign a requested PR assignee', { url, login });
+        }
+      }
+      return assigned;
+    } catch (error) {
+      logPlatformWarn('Failed to assign PR participants', {
+        url,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   async #updatePullRequest(input: UpdatePullRequestInput) {
@@ -1687,6 +1734,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #createReview(input: CreateReviewInput) {
+    // A user OAuth token — a reviewer's PAT — authors the review as that user
+    // directly, so a separate account can approve a pull request the App
+    // opened. Connect signs the request as the installation and names an acting
+    // user, which cannot approve the App's own pull request, so an OAuth
+    // connection goes straight to GitHub with no acting-user header.
+    if (input.connection.type === 'oauth') {
+      return parseReview(await this.#createReviewWithToken(input, input.connection.accessToken));
+    }
     const review = await this.#client.request<GithubReview>(
       'POST',
       `${pullRequestPath(input, input.pullRequestId)}/reviews`,
@@ -1696,6 +1751,31 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       },
     );
     return parseReview(review);
+  }
+
+  /** Create a review as the user the token belongs to, by calling GitHub directly. */
+  async #createReviewWithToken(input: CreateReviewInput, accessToken: string): Promise<GithubReview> {
+    const { owner, repo } = splitRepository(input.sourceId);
+    const octokit = new Octokit({ auth: accessToken, request: { timeout: 15_000 } });
+    const { data } = await octokit.pulls.createReview({
+      owner,
+      repo,
+      pull_number: requirePositiveId(input.pullRequestId, 'pull request'),
+      body: input.body,
+      commit_id: input.commitId,
+      event: input.event ? reviewEvent(input.event) : undefined,
+    });
+    return {
+      id: data.id,
+      htmlUrl: data.html_url,
+      body: data.body ?? null,
+      state: data.state as GithubReview['state'],
+      commitId: data.commit_id ?? null,
+      submittedAt: data.submitted_at ?? null,
+      user: data.user
+        ? { login: data.user.login, avatarUrl: data.user.avatar_url ?? null, htmlUrl: data.user.html_url ?? null }
+        : null,
+    };
   }
 
   async #publishCommitCheck(input: PublishCommitCheckInput): Promise<CommitCheck> {
@@ -2031,4 +2111,15 @@ function isNotFound(error: unknown): boolean {
 function isDeadInstallation(error: unknown): boolean {
   const status = platformErrorStatus(error);
   return status === 404 || status === 409;
+}
+
+// The Platform token endpoint hides GitHub's 422 "permissions requested are not granted" behind
+// an opaque 502 `github_app_token_mint_failed`, sent as plain JSON so `problemCode` stays unset.
+// The same answer follows GitHub 5xx retries Platform gave up on, so this can also match an outage.
+const TOKEN_MINT_REJECTED_PROBLEM = 'github_app_token_mint_failed';
+const TOKEN_MINT_REJECTED_DETAIL = 'GitHub rejected the installation token request';
+
+function isTokenMintRejected(error: unknown): boolean {
+  if (platformErrorStatus(error) !== 502 || !(error instanceof MastraConnectError)) return false;
+  return error.problemCode === TOKEN_MINT_REJECTED_PROBLEM || !!error.detail?.startsWith(TOKEN_MINT_REJECTED_DETAIL);
 }

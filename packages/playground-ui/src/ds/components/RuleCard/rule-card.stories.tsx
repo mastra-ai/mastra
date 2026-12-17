@@ -19,7 +19,7 @@ import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horiz
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 
 const meta: Meta<typeof RuleCard> = {
-  title: 'Elements/RuleCard',
+  title: 'Design System/Elements/RuleCard',
   component: RuleCard,
   parameters: {
     layout: 'padded',
@@ -78,7 +78,7 @@ function Route({ step, initialName }: { step: string; initialName: string }) {
 
 export const Default: Story = {
   render: () => (
-    <ol aria-label="Intake routes" className="flex max-w-2xl flex-col gap-5">
+    <ol aria-label="Intake routes" className="flex max-w-2xl flex-col gap-4">
       <li>
         <Route step="If" initialName="Bugs" />
       </li>

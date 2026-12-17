@@ -11,7 +11,7 @@ import PropertiesTable from "@site/src/components/PropertiesTable";
 
 Framework-agnostic handler for streaming agent chat in AI SDK-compatible format. Use this function directly when you need to handle chat streaming outside Hono or Mastra's own [apiRoutes](/docs/server/custom-api-routes) feature.
 
-`handleChatStream()` returns a `ReadableStream` that you can wrap with [`createUIMessageStreamResponse()`](https://ai-sdk.dev/docs/reference/ai-sdk-ui/create-ui-message-stream-response).
+`handleChatStream()` returns a promise that resolves to a `ReadableStream`. Await it, then wrap the stream with [`createUIMessageStreamResponse()`](https://ai-sdk.dev/docs/reference/ai-sdk-ui/create-ui-message-stream-response).
 
 `handleChatStream()` defaults to AI SDK v5 for backward compatibility. Pass the version that matches your installed AI SDK, such as `version: 'v7'` for AI SDK v7.
 
@@ -55,6 +55,10 @@ export async function POST(req: Request) {
   return createUIMessageStreamResponse({ stream })
 }
 ```
+
+## Cancelling on disconnect
+
+`handleChatStream()` doesn't read the incoming request, so it doesn't cancel the generation when the client disconnects. To cancel it, pass the request's signal in `params`, for example `params: { ...params, abortSignal: req.signal }`. If the agent has memory with message history enabled and `readOnly` isn't set, Mastra still saves the user message and the assistant text produced before the cancellation, see [Aborted runs and saved messages](/docs/memory/memory-processors#aborted-runs-and-saved-messages).
 
 ## Keeping connections alive
 

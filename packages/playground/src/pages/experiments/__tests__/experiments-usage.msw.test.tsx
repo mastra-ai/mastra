@@ -2,7 +2,7 @@ import type { DatasetExperiment, GetObservabilityCapabilitiesResponse } from '@m
 import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import ExperimentsPage from '..';
+import ExperimentsPage from '../index';
 import {
   renamedPostgresWithMetrics,
   storageWithoutMetrics,

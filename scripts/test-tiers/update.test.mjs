@@ -6,13 +6,23 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   addJobKeys,
+  failedJobKeys,
+  passedOnRetry,
+  failureVerdicts,
   boundedGh,
   applyCatches,
   applyVersioningFailures,
+  classifyJobFailure,
   classifyPrFailure,
   compareFiles,
   failingFilesFromLog,
+  fileListFailures,
   isTransientGhError,
+  JOB_WIDE_FILES,
+  jobWideSummary,
+  markRunWideJobFailures,
+  onlyOwnChanges,
+  ownChangedFiles,
   projectRootsFromConfigs,
   gitDiffFiles,
   inspectRuns,
@@ -23,7 +33,9 @@ import {
   prRuns,
   recordPrFailures,
   retryTransient,
+  RUN_WIDE_JOBS,
   runsToInspect,
+  scrubJobWideCatches,
   settleDay,
   syncFiles,
   waitingRunReady,
@@ -99,12 +111,15 @@ test('a catch restarts the clock and brings an out file in', () => {
     since: '2026-12-02',
     last_failure: '2026-12-02',
     reason: 'pr-catch',
+    admitted_by: 'pr-catch',
   });
   assert.deepEqual(t.files['packages/core/src/b.test.ts'], {
     tier: 'in',
     since: '2026-09-10',
     last_failure: '2026-11-05',
     reason: 'pr-catch',
+    admitted_by: 'pr-fail',
+    prior_last_failure: '2026-09-10',
   });
   // The caught file is no longer 30 days clean on the day the old clock would have run out.
   assert.deepEqual(moveOut(t, '2026-11-10'), []);
@@ -333,6 +348,465 @@ test('maps CI job names to tier keys', () => {
   assert.deepEqual(key('Workspace Cloud Tests', 'test-cloud (e2b)'), ['job:workspace-cloud/e2b']);
   assert.deepEqual(key('Quality assurance', 'Validate changeset packages'), ['job:qa/changeset-check']);
   assert.deepEqual(key('Prebuild', 'Unit and E2E Tests / Affected UNIT Test'), []);
+});
+
+test('the merged repository-files job fails job:qa/changeset-check only from its changeset steps', () => {
+  const qa = steps => jobKeysFor('Quality assurance', 'Validate repository files', () => '', steps);
+  const step = (name, conclusion) => ({ name, conclusion });
+  const changesetSteps = [
+    step('Check test tier', 'success'),
+    step('Test changeset package validator', 'skipped'),
+    step('Reject unknown or ignored changeset packages', 'success'),
+    step('Check whether this PR adds changesets', 'success'),
+    step('Validate changeset release plan', 'skipped'),
+  ];
+  // Another validator failing doesn't count against the changeset key.
+  assert.deepEqual(qa([step('Run README validator', 'failure'), ...changesetSteps]), {
+    ran: ['job:qa/changeset-check'],
+    failed: [],
+    passed: ['job:qa/changeset-check'],
+  });
+  assert.deepEqual(
+    qa([
+      step('Run README validator', 'success'),
+      ...changesetSteps.with(1, step('Test changeset package validator', 'failure')),
+    ]),
+    { ran: ['job:qa/changeset-check'], failed: ['job:qa/changeset-check'], passed: [] },
+  );
+  assert.deepEqual(qa(changesetSteps.with(4, step('Validate changeset release plan', 'failure'))).failed, [
+    'job:qa/changeset-check',
+  ]);
+  // Setup failed: no changeset step ran.
+  assert.deepEqual(qa(changesetSteps.map(s => step(s.name, 'skipped'))), { ran: [], failed: [], passed: [] });
+});
+
+test('a changeset failure in the merged repository-files job is judged on retry by the changeset steps alone', () => {
+  const step = (name, conclusion) => ({ name, conclusion });
+  const job = (attempt, conclusion, steps) => ({
+    name: 'Validate repository files',
+    workflow_name: 'Quality assurance',
+    run_id: 1,
+    run_attempt: attempt,
+    conclusion,
+    steps,
+  });
+  const keysOf = j => jobKeysFor(j.workflow_name, j.name, () => '', j.steps);
+  const changesets = conclusion =>
+    [
+      'Test changeset package validator',
+      'Reject unknown or ignored changeset packages',
+      'Check whether this PR adds changesets',
+      'Validate changeset release plan',
+    ].map(name => step(name, conclusion));
+  const first = job(1, 'failure', [step('Run README validator', 'success'), ...changesets('failure')]);
+  const key = 'job:qa/changeset-check';
+  assert.deepEqual(keysOf(first).failed, [key]);
+
+  // Attempt 2: every changeset step passes, README fails, so the job is red both times.
+  const recovered = job(2, 'failure', [step('Run README validator', 'failure'), ...changesets('success')]);
+  assert.equal(passedOnRetry(first, key, [first, recovered], keysOf), true);
+
+  // Attempt 2 still fails a changeset step: no recovery.
+  const stillRed = job(2, 'failure', [
+    step('Run README validator', 'failure'),
+    ...changesets('success').with(2, step('Check whether this PR adds changesets', 'failure')),
+  ]);
+  assert.equal(passedOnRetry(first, key, [first, stillRed], keysOf), false);
+
+  // Attempt 2 cancelled before the changeset steps finished: not a pass.
+  const cancelled = job(2, 'cancelled', [step('Run README validator', 'success'), ...changesets('cancelled')]);
+  assert.equal(passedOnRetry(first, key, [first, cancelled], keysOf), false);
+
+  // Attempt 2 skipped every changeset step (setup failed): not a pass, even if the job went green.
+  const skipped = job(2, 'success', changesets('skipped'));
+  assert.equal(passedOnRetry(first, key, [first, skipped], keysOf), false);
+
+  // Attempt 2 is still running a changeset step (no conclusion yet): not a pass until it finishes.
+  const pending = job(2, null, changesets('success').with(3, step('Validate changeset release plan', null)));
+  assert.deepEqual(keysOf(pending).passed, []);
+  assert.equal(passedOnRetry(first, key, [first, pending], keysOf), false);
+});
+
+test('the merged light E2E job fails only the suite whose step failed', () => {
+  // Step names as e2e-tests.yml's e2e-light job reports them in the jobs API.
+  const steps = [
+    { name: 'Set up job', conclusion: 'success' },
+    { name: 'Build', conclusion: 'success' },
+    { name: 'E2E no-bundling: install e2e test dependencies', conclusion: 'success' },
+    { name: 'E2E no-bundling', conclusion: 'failure' },
+    { name: 'E2E create-mastra: install e2e test dependencies', conclusion: 'skipped' },
+    { name: 'E2E create-mastra', conclusion: 'skipped' },
+    { name: 'E2E CommonJS: install e2e test dependencies', conclusion: 'failure' },
+    { name: 'E2E CommonJS', conclusion: 'skipped' },
+    { name: 'E2E npm import: install e2e test dependencies', conclusion: 'success' },
+    { name: 'E2E npm import', conclusion: 'success' },
+    { name: 'E2E deployers: install e2e test dependencies', conclusion: 'success' },
+    { name: 'E2E deployers', conclusion: 'success' },
+    { name: 'E2E Type check: install e2e test type-check', conclusion: 'success' },
+    { name: 'E2E Type check', conclusion: 'success' },
+  ];
+  const keys = jobKeysFor('Prebuild', 'E2E Tests / E2E light suites', () => '', steps);
+  assert.deepEqual(keys.ran, ['job:e2e/commonjs', 'job:e2e/deployers', 'job:e2e/no-bundling', 'job:e2e/type-check']);
+  assert.deepEqual(keys.failed, ['job:e2e/commonjs', 'job:e2e/no-bundling']);
+  assert.deepEqual(keys.passed, ['job:e2e/deployers', 'job:e2e/type-check']);
+  // A job the API returned without steps names no key rather than guessing.
+  assert.deepEqual(jobKeysFor('Prebuild', 'E2E Tests / E2E light suites'), { ran: [], failed: [], passed: [] });
+});
+
+test('a failed shared Build fails the selected light suites it blocked, not the tiered-out ones', () => {
+  // As e2e-light reports a run where Build failed: no-bundling and deployers were selected,
+  // create-mastra was tiered out, and npm import (which needs no build) passed on its own.
+  const steps = [
+    { name: 'Set up job', conclusion: 'success' },
+    { name: 'Download E2E registry artifact', conclusion: 'success' },
+    { name: 'E2E npm import: install e2e test dependencies', conclusion: 'success' },
+    { name: 'E2E npm import', conclusion: 'success' },
+    { name: 'Build', conclusion: 'failure' },
+    { name: 'E2E no-bundling: not run, a prerequisite failed', conclusion: 'failure' },
+    { name: 'E2E no-bundling: install e2e test dependencies', conclusion: 'skipped' },
+    { name: 'E2E no-bundling', conclusion: 'skipped' },
+    { name: 'E2E create-mastra: not run, a prerequisite failed', conclusion: 'skipped' },
+    { name: 'E2E create-mastra: install e2e test dependencies', conclusion: 'skipped' },
+    { name: 'E2E create-mastra', conclusion: 'skipped' },
+    { name: 'E2E deployers: not run, a prerequisite failed', conclusion: 'failure' },
+    { name: 'E2E deployers: install e2e test dependencies', conclusion: 'skipped' },
+    { name: 'E2E deployers', conclusion: 'skipped' },
+  ];
+  const keys = jobKeysFor('Prebuild', 'E2E Tests / E2E light suites', () => '', steps);
+  assert.deepEqual(keys.ran, ['job:e2e/deployers', 'job:e2e/no-bundling']);
+  assert.deepEqual(keys.failed, ['job:e2e/deployers', 'job:e2e/no-bundling']);
+  assert.deepEqual(keys.passed, []);
+});
+
+test('a green retry recovers a light suite whose prerequisite step was skipped', () => {
+  // Build passed, so the prerequisite step was skipped on purpose and the suite ran and passed.
+  const green = [
+    { name: 'Build', conclusion: 'success' },
+    { name: 'E2E no-bundling: not run, a prerequisite failed', conclusion: 'skipped' },
+    { name: 'E2E no-bundling: install e2e test dependencies', conclusion: 'success' },
+    { name: 'E2E no-bundling', conclusion: 'success' },
+    { name: 'E2E deployers: not run, a prerequisite failed', conclusion: 'skipped' },
+    { name: 'E2E deployers: install e2e test dependencies', conclusion: 'success' },
+    { name: 'E2E deployers', conclusion: 'skipped' },
+  ];
+  const keysOf = j => jobKeysFor('Prebuild', j.name, () => '', j.steps);
+  assert.deepEqual(keysOf({ name: 'E2E Tests / E2E light suites', steps: green }).passed, ['job:e2e/no-bundling']);
+  const failed = {
+    name: 'E2E Tests / E2E light suites',
+    run_id: 1,
+    run_attempt: 1,
+    steps: [
+      { name: 'Build', conclusion: 'failure' },
+      { name: 'E2E no-bundling: not run, a prerequisite failed', conclusion: 'failure' },
+      { name: 'E2E deployers: not run, a prerequisite failed', conclusion: 'failure' },
+    ],
+  };
+  const retry = { ...failed, run_attempt: 2, steps: green };
+  assert.equal(passedOnRetry(failed, 'job:e2e/no-bundling', [failed, retry], keysOf), true);
+  // A real skipped test step still isn't a pass.
+  assert.equal(passedOnRetry(failed, 'job:e2e/deployers', [failed, retry], keysOf), false);
+});
+
+test('the merged Mastra Code job fails only the suite whose step failed', () => {
+  const steps = (e2e, om) => [
+    { name: 'Checkout repo', conclusion: 'success' },
+    { name: 'Build Mastra Code', conclusion: e2e },
+    { name: 'Run Mastra Code E2E', conclusion: e2e },
+    { name: 'Upload ACP conformance reports', conclusion: e2e },
+    { name: 'Mastra Code web host OM scenarios: install web host dependencies', conclusion: 'success' },
+    { name: 'Mastra Code web host OM scenarios', conclusion: om },
+  ];
+  const keys = s => jobKeysFor('Prebuild', 'Mastra Code E2E / Mastra Code E2E', () => '', s);
+  assert.deepEqual(keys(steps('success', 'failure')), {
+    ran: ['job:mastracode-e2e', 'job:mastracode-om'],
+    failed: ['job:mastracode-om'],
+    passed: ['job:mastracode-e2e'],
+  });
+  assert.deepEqual(keys(steps('failure', 'success')).failed, ['job:mastracode-e2e']);
+  // Runs from before the merge: the job held only the Mastra Code E2E steps.
+  assert.deepEqual(keys(steps('failure', 'skipped').slice(0, 4)), {
+    ran: ['job:mastracode-e2e'],
+    failed: ['job:mastracode-e2e'],
+    passed: [],
+  });
+  assert.deepEqual(keys(), { ran: ['job:mastracode-e2e'], failed: ['job:mastracode-e2e'] });
+});
+
+test('a merged job retry counts as a flake only for the suites whose own steps passed again', () => {
+  const name = 'E2E Tests / E2E light suites';
+  const job = (id, attempt, runId, conclusion, suites) => ({
+    id,
+    name,
+    run_id: runId,
+    run_attempt: attempt,
+    conclusion,
+    steps: Object.entries(suites).flatMap(([label, c]) => [
+      { name: `E2E ${label}: install e2e test dependencies`, conclusion: c === 'failure' ? 'success' : c },
+      { name: `E2E ${label}`, conclusion: c },
+    ]),
+  });
+  const keysOf = j => jobKeysFor('Prebuild', j.name, () => '', j.steps);
+  const failed = job(1, 1, 10, 'failure', { 'no-bundling': 'failure', CommonJS: 'failure', deployers: 'failure' });
+  const retry = job(2, 2, 10, 'success', { 'no-bundling': 'success', CommonJS: 'skipped', deployers: 'cancelled' });
+  assert.equal(passedOnRetry(failed, 'job:e2e/no-bundling', [failed, retry], keysOf), true);
+  // The job went green, but CommonJS was skipped and deployers cancelled: neither passed.
+  assert.equal(passedOnRetry(failed, 'job:e2e/commonjs', [failed, retry], keysOf), false);
+  assert.equal(passedOnRetry(failed, 'job:e2e/deployers', [failed, retry], keysOf), false);
+  // A later green run of the same head counts only if the suite ran and passed in it.
+  const laterRun = job(3, 1, 11, 'success', { CommonJS: 'success', deployers: 'skipped' });
+  assert.equal(passedOnRetry(failed, 'job:e2e/commonjs', [failed, retry, laterRun], keysOf), true);
+  assert.equal(passedOnRetry(failed, 'job:e2e/deployers', [failed, retry, laterRun], keysOf), false);
+  // An earlier attempt never counts, and whole-job keys still go by the job's conclusion.
+  assert.equal(passedOnRetry(retry, 'job:e2e/no-bundling', [failed, retry], keysOf), false);
+  const store = (id, attempt, conclusion) => ({
+    id,
+    name: 'Combined Store Tests / test (pg)',
+    run_id: 10,
+    run_attempt: attempt,
+    conclusion,
+  });
+  assert.equal(passedOnRetry(store(1, 1, 'failure'), 'job:store/pg', [store(2, 2, 'success')], keysOf), true);
+  assert.equal(passedOnRetry(store(1, 1, 'failure'), 'job:store/pg', [store(2, 2, 'cancelled')], keysOf), false);
+});
+
+test('a merged suite passes only when its own test step ran and succeeded', () => {
+  const light = steps => jobKeysFor('Prebuild', 'E2E Tests / E2E light suites', () => '', steps);
+  // The install went green but the CommonJS test step is absent: no test result, so no pass.
+  assert.deepEqual(light([{ name: 'E2E CommonJS: install e2e test dependencies', conclusion: 'success' }]).passed, []);
+  // Skipped and cancelled test steps are not passes either.
+  for (const conclusion of ['skipped', 'cancelled'])
+    assert.deepEqual(
+      light([
+        { name: 'E2E CommonJS: install e2e test dependencies', conclusion: 'success' },
+        { name: 'E2E CommonJS', conclusion },
+      ]).passed,
+      [],
+    );
+  // A red sibling doesn't stop a suite whose test actually passed.
+  assert.deepEqual(
+    light([
+      { name: 'E2E deployers', conclusion: 'failure' },
+      { name: 'E2E CommonJS: install e2e test dependencies', conclusion: 'success' },
+      { name: 'E2E CommonJS', conclusion: 'success' },
+    ]).passed,
+    ['job:e2e/commonjs'],
+  );
+  const mc = steps => jobKeysFor('Prebuild', 'Mastra Code E2E / Mastra Code E2E', () => '', steps);
+  // OM installed and built but its scenario step never reported; E2E built but never tested.
+  assert.deepEqual(
+    mc([
+      { name: 'Build Mastra Code', conclusion: 'success' },
+      { name: 'Mastra Code web host OM scenarios: install web host dependencies', conclusion: 'success' },
+      { name: 'Mastra Code web host OM scenarios: build web host dependencies', conclusion: 'success' },
+    ]).passed,
+    [],
+  );
+});
+
+test('a green reattempt is inspected so an earlier merged-suite failure is still judged', () => {
+  const runs = [
+    { id: 1, conclusion: 'success', run_attempt: 1 },
+    { id: 7, conclusion: 'success', run_attempt: 2 },
+  ];
+  // A first-attempt green run still isn't fetched.
+  assert.deepEqual(
+    runsToInspect(runs).map(r => r.id),
+    [7],
+  );
+});
+
+test('a grouped container-store job fails only the store whose step failed', () => {
+  const steps = [
+    { name: 'Build grouped storage packages', conclusion: 'success' },
+    { name: 'Run opensearch tests', conclusion: 'success' },
+    { name: 'Stop opensearch containers', conclusion: 'success' },
+    { name: 'Run mssql tests', conclusion: 'failure' },
+    { name: 'Stop mssql containers', conclusion: 'success' },
+    { name: 'Run chroma tests', conclusion: 'skipped' },
+    { name: 'Stop chroma containers', conclusion: 'skipped' },
+    { name: 'Run mysql tests', conclusion: 'success' },
+    { name: 'Stop mysql containers', conclusion: 'failure' },
+  ];
+  assert.deepEqual(
+    jobKeysFor('Prebuild', 'Combined Store Tests / test (containers 1)', () => '', steps),
+    {
+      ran: ['job:store/mssql', 'job:store/mysql', 'job:store/opensearch'],
+      failed: ['job:store/mssql'],
+      passed: ['job:store/mysql', 'job:store/opensearch'],
+    },
+  );
+});
+
+test('a grouped container-store job whose shared build failed fails every store in the group', () => {
+  // Every `Run <store> tests` step is listed, member or not; the build step's name carries the group.
+  const steps = [
+    { name: 'Build grouped storage packages (opensearch mssql mysql)', conclusion: 'failure' },
+    { name: 'Run opensearch tests', conclusion: 'skipped' },
+    { name: 'Run mssql tests', conclusion: 'skipped' },
+    { name: 'Run chroma tests', conclusion: 'skipped' },
+    { name: 'Run mysql tests', conclusion: 'skipped' },
+    { name: 'Run dynamodb tests', conclusion: 'skipped' },
+  ];
+  const all = ['job:store/mssql', 'job:store/mysql', 'job:store/opensearch'];
+  assert.deepEqual(
+    jobKeysFor('Prebuild', 'Combined Store Tests / test (containers 1)', () => '', steps),
+    {
+      ran: all,
+      failed: all,
+      passed: [],
+      prerequisite: all,
+    },
+  );
+});
+
+test('a grouped container-store job whose checkout or setup failed fails its selected stores as a prerequisite', () => {
+  // The job name carries the stores this PR selected, so they are known even when no step ran.
+  const name = 'Combined Store Tests / test (containers 1: opensearch mssql)';
+  const steps = (checkout, setup) => [
+    { name: 'Set up job', conclusion: 'success' },
+    { name: 'Run actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f', conclusion: checkout },
+    { name: 'Setup pnpm and Node.js', conclusion: setup },
+    { name: 'Build grouped storage packages (opensearch mssql)', conclusion: 'skipped' },
+    { name: 'Run opensearch tests', conclusion: 'skipped' },
+    { name: 'Run mssql tests', conclusion: 'skipped' },
+    { name: 'Run chroma tests', conclusion: 'skipped' },
+    { name: 'Run mysql tests', conclusion: 'skipped' },
+  ];
+  // The workflow renders that name from the group's selected stores.
+  const workflow = fs.readFileSync(
+    new URL('../../.github/workflows/test-combined-stores.yml', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    workflow,
+    /name: "test \(containers \$\{\{ matrix\.group\.group \}\}: \$\{\{ join\(matrix\.group\.stores, ' '\) \}\}\)"/,
+  );
+  const selected = ['job:store/mssql', 'job:store/opensearch'];
+  const prerequisite = { ran: selected, failed: selected, passed: [], prerequisite: selected };
+  assert.deepEqual(
+    jobKeysFor('Prebuild', name, () => '', steps('failure', 'skipped')),
+    prerequisite,
+  );
+  assert.deepEqual(
+    jobKeysFor('Prebuild', name, () => '', steps('success', 'failure')),
+    prerequisite,
+  );
+  // Cancelled before any test ran: nothing ran, nothing failed, nothing passed.
+  assert.deepEqual(
+    jobKeysFor('Prebuild', name, () => '', steps('success', 'cancelled')),
+    {
+      ran: [],
+      failed: [],
+      passed: [],
+    },
+  );
+});
+
+test('a grouped store recovers on its own retry even when a sibling store newly fails', () => {
+  const name = 'Combined Store Tests / test (containers 1: mssql mysql)';
+  const job = (id, attempt, runId, mssql, mysql) => ({
+    id,
+    name,
+    run_id: runId,
+    run_attempt: attempt,
+    conclusion: mssql === 'failure' || mysql === 'failure' ? 'failure' : 'success',
+    steps: [
+      { name: 'Build grouped storage packages (mssql mysql)', conclusion: 'success' },
+      { name: 'Run mssql tests', conclusion: mssql },
+      { name: 'Run mysql tests', conclusion: mysql },
+    ],
+  });
+  const keysOf = j => jobKeysFor('Prebuild', j.name, () => '', j.steps);
+  const first = job(1, 1, 10, 'failure', 'success');
+  const retry = job(2, 2, 10, 'success', 'failure');
+  assert.equal(passedOnRetry(first, 'job:store/mssql', [first, retry], keysOf), true);
+  assert.equal(passedOnRetry(retry, 'job:store/mysql', [first, retry], keysOf), false);
+  // A retry that cancelled or skipped the store is not a pass.
+  const cancelled = job(3, 3, 10, 'cancelled', 'success');
+  assert.equal(passedOnRetry(retry, 'job:store/mssql', [retry, cancelled], keysOf), false);
+  // Whole jobs still go by the job's conclusion.
+  const pg = (attempt, conclusion) => ({
+    name: 'Combined Store Tests / test (pg)',
+    run_id: 10,
+    run_attempt: attempt,
+    conclusion,
+  });
+  assert.equal(passedOnRetry(pg(1, 'failure'), 'job:store/pg', [pg(2, 'success')], keysOf), true);
+  assert.equal(passedOnRetry(pg(1, 'failure'), 'job:store/pg', [pg(2, 'cancelled')], keysOf), false);
+});
+
+test('a grouped store recovers in a later green run whose group selected different stores', () => {
+  const keysOf = j => jobKeysFor('Prebuild', j.name, () => '', j.steps);
+  const group = (id, runId, stores, conclusions) => ({
+    id,
+    name: `Combined Store Tests / test (containers 1: ${stores.join(' ')})`,
+    run_id: runId,
+    run_attempt: 1,
+    conclusion: conclusions.includes('failure') ? 'failure' : 'success',
+    steps: [
+      { name: `Build grouped storage packages (${stores.join(' ')})`, conclusion: 'success' },
+      ...stores.map((s, i) => ({ name: `Run ${s} tests`, conclusion: conclusions[i] })),
+    ],
+  });
+  const failed = group(1, 10, ['mssql', 'mysql'], ['failure', 'success']);
+  const later = group(2, 11, ['mssql'], ['success']);
+  assert.equal(passedOnRetry(failed, 'job:store/mssql', [failed, later], keysOf), true);
+  // A store the later group didn't run hasn't recovered.
+  assert.equal(passedOnRetry(failed, 'job:store/mysql', [failed, later], keysOf), false);
+  // The other group never runs this store, and a whole job never counts for a grouped key.
+  const other = { ...group(3, 11, ['redis'], ['success']), name: 'Combined Store Tests / test (containers 2: redis)' };
+  assert.equal(passedOnRetry(failed, 'job:store/redis', [failed, other], keysOf), true);
+  assert.equal(
+    passedOnRetry(
+      failed,
+      'job:store/mssql',
+      [
+        failed,
+        { name: 'Combined Store Tests / test (pg)', run_id: 11, run_attempt: 1, conclusion: 'success', steps: [] },
+      ],
+      keysOf,
+    ),
+    false,
+  );
+});
+
+test('a completed store failure counts even when its grouped job was later cancelled or timed out', () => {
+  const grouped = conclusion => ({
+    name: 'Combined Store Tests / test (containers 1: mssql mysql)',
+    conclusion,
+    steps: [
+      { name: 'Build grouped storage packages (mssql mysql)', conclusion: 'success' },
+      { name: 'Run mssql tests', conclusion: 'failure' },
+      { name: 'Run mysql tests', conclusion: 'cancelled' },
+    ],
+  });
+  const keysOf = j => jobKeysFor('Prebuild', j.name, () => '', j.steps);
+  for (const conclusion of ['failure', 'cancelled', 'timed_out'])
+    assert.deepEqual(failedJobKeys(grouped(conclusion), keysOf(grouped(conclusion))), ['job:store/mssql']);
+  // A whole job blames its key only when the job itself failed, never when it was cancelled.
+  const pg = conclusion => ({ name: 'Combined Store Tests / test (pg)', conclusion });
+  assert.deepEqual(failedJobKeys(pg('failure'), keysOf(pg('failure'))), ['job:store/pg']);
+  assert.deepEqual(failedJobKeys(pg('cancelled'), keysOf(pg('cancelled'))), []);
+});
+
+test('a grouped container-store job killed at its time cap does not count cancelled stores as run', () => {
+  const steps = [
+    { name: 'Build grouped storage packages (opensearch mssql chroma mysql)', conclusion: 'success' },
+    { name: 'Run opensearch tests', conclusion: 'success' },
+    { name: 'Stop opensearch containers', conclusion: 'success' },
+    { name: 'Run mssql tests', conclusion: 'cancelled' },
+    { name: 'Stop mssql containers', conclusion: 'skipped' },
+    { name: 'Run chroma tests', conclusion: 'skipped' },
+    { name: 'Run mysql tests', conclusion: 'skipped' },
+  ];
+  assert.deepEqual(
+    jobKeysFor('Prebuild', 'Combined Store Tests / test (containers 1)', () => '', steps),
+    {
+      ran: ['job:store/opensearch'],
+      failed: [],
+      passed: ['job:store/opensearch'],
+    },
+  );
 });
 
 test('a folded job fails only the packages that started and never finished', () => {
@@ -582,49 +1056,10 @@ test('a waiting run is ready once its branch has a later green run, or its faile
     ...over,
   });
   const seen = { day: '2026-11-10', attempt: 1, waiting: true };
-  const now = '2026-11-20T06:17:00Z';
-  assert.equal(waitingRunReady([failed, green()], failed, seen, now), true);
-  assert.equal(waitingRunReady([failed, green({ head_sha: 'a' })], failed, seen, now), true);
-  assert.equal(waitingRunReady([failed, green({ head_branch: 'y' })], failed, seen, now), false);
-  assert.equal(waitingRunReady([failed, green({ conclusion: 'failure' })], failed, seen, now), false);
-  // A failed job waits 24 hours from when it finished, however old the run is.
-  const job = { ...seen, recheck_after: '2026-11-20T08:00:00Z' };
-  assert.equal(waitingRunReady([failed], failed, job, now), false);
-  assert.equal(waitingRunReady([failed], failed, job, '2026-11-21T06:17:00Z'), true);
-});
-
-test('a rerun whose failed job is too young to call is checked again once it is 24 hours old', () => {
-  const t = tiers({});
-  // Attempt 2 of a Nov 5 run failed a job on Nov 16 at 08:00.
-  const young = {
-    file: 'job:e2e/x',
-    jobId: '9',
-    date: '2026-11-16',
-    verdict: 'unresolved',
-    settlesAt: '2026-11-17T08:00:00Z',
-  };
-  settleDay(
-    t,
-    inspectRuns(t, [run(1, '05', 2)], () => [young], { deadline: Infinity }),
-    '2026-11-16',
-    14,
-    [],
-  );
-  assert.deepEqual(t.inspected_runs, {
-    1: { day: '2026-11-05', attempt: 2, waiting: true, recheck_after: '2026-11-17T08:00:00Z' },
-  });
-  const fetched = [];
-  const on = nowIso =>
-    inspectRuns(t, [run(1, '05', 2)], r => (fetched.push(r.id), [{ ...young, verdict: 'fail' }]), {
-      deadline: Infinity,
-      ready: (r, seen) => waitingRunReady([], r, seen, nowIso),
-    });
-  on('2026-11-17T06:17:00Z');
-  assert.deepEqual(fetched, []);
-  settleDay(t, on('2026-11-18T06:17:00Z'), '2026-11-18', 14, []);
-  assert.deepEqual(fetched, [1]);
-  assert.equal(t.files['job:e2e/x'].tier, 'in');
-  assert.deepEqual(t.inspected_runs, { 1: { day: '2026-11-05', attempt: 2 } });
+  assert.equal(waitingRunReady([failed, green()], failed, seen), true);
+  assert.equal(waitingRunReady([failed, green({ head_sha: 'a' })], failed, seen), true);
+  assert.equal(waitingRunReady([failed, green({ head_branch: 'y' })], failed, seen), false);
+  assert.equal(waitingRunReady([failed, green({ conclusion: 'failure' })], failed, seen), false);
 });
 
 test('a remembered run is never fetched again; remembered runs leave with the window', () => {
@@ -665,38 +1100,6 @@ test('past the deadline the rest waits for tomorrow, and nothing moves out on a 
   );
   const complete = settleDay(t, rest, '2026-11-16', 14, ['packages/core/src/a.test.ts']);
   assert.deepEqual(complete.out, ['packages/core/src/a.test.ts']);
-});
-
-test('a GitHub outage that outlasts the retries ends the day early but keeps what was settled', () => {
-  const t = tiers({});
-  const down = Object.assign(new Error('Command failed'), { stderr: 'gh: Server Error (HTTP 502)' });
-  const result = inspectRuns(
-    t,
-    [run(1, 10), run(2, 11), run(3, 12)],
-    r => {
-      if (r.id === 2) throw down;
-      return [];
-    },
-    { deadline: Infinity },
-  );
-  assert.deepEqual(
-    result.settled.map(r => r.id),
-    [3],
-  );
-  assert.equal(result.left, 2);
-  const gone = Object.assign(new Error('Command failed'), { stderr: 'gh: Not Found (HTTP 404)' });
-  assert.throws(
-    () =>
-      inspectRuns(
-        t,
-        [run(1, 10)],
-        () => {
-          throw gone;
-        },
-        { deadline: Infinity },
-      ),
-    gone,
-  );
 });
 
 test('a rerun of a remembered run is inspected again, and its catch keeps the file in', () => {
@@ -746,6 +1149,221 @@ test('the newest runs are inspected first, so a short day still covers the lates
   });
   assert.deepEqual(fetched, [3]);
   assert.equal(result.left, 2);
+});
+
+const ghDown = () => Object.assign(new Error('gh failed'), { stderr: 'gh: Server Error (HTTP 502)' });
+
+test('a run GitHub keeps failing on is retried after the others, so one 502 does not end the day', () => {
+  const fetched = [];
+  let failuresLeft = 1;
+  const result = inspectRuns(
+    tiers({}),
+    [run(1, 10), run(2, 11), run(3, 12)],
+    r => {
+      fetched.push(r.id);
+      if (r.id === 2 && failuresLeft-- > 0) throw ghDown();
+      return [];
+    },
+    { deadline: Infinity },
+  );
+  assert.deepEqual(fetched, [3, 2, 1, 2]);
+  assert.deepEqual(result.settled.map(r => r.id).sort(), [1, 2, 3]);
+  assert.equal(result.left, 0);
+});
+
+test('a run still failing after its second try is left for the next day, and the rest are inspected', () => {
+  const fetched = [];
+  const result = inspectRuns(
+    tiers({}),
+    [run(1, 10), run(2, 11), run(3, 12)],
+    r => {
+      fetched.push(r.id);
+      if (r.id === 2) throw ghDown();
+      return [];
+    },
+    { deadline: Infinity },
+  );
+  assert.deepEqual(fetched, [3, 2, 1, 2]);
+  assert.deepEqual(result.settled.map(r => r.id).sort(), [1, 3]);
+  assert.equal(result.left, 1);
+});
+
+test('the deadline also stops the retries, and runs still failing count as left', () => {
+  let clock = 0;
+  const fetched = [];
+  const result = inspectRuns(
+    tiers({}),
+    [run(1, 10), run(2, 11), run(3, 12)],
+    r => {
+      clock += 10;
+      fetched.push(r.id);
+      if (r.id !== 3) throw ghDown();
+      return [];
+    },
+    { deadline: 45, now: () => clock },
+  );
+  assert.deepEqual(fetched, [3, 2, 1, 2, 1]);
+  assert.deepEqual(
+    result.settled.map(r => r.id),
+    [3],
+  );
+  assert.equal(result.left, 2);
+});
+
+test('a deadline inside the retries leaves the deferred runs and the unread ones', () => {
+  let clock = 0;
+  const fetched = [];
+  const result = inspectRuns(
+    tiers({}),
+    [run(1, 10), run(2, 11), run(3, 12)],
+    r => {
+      clock += 10;
+      fetched.push(r.id);
+      if (r.id !== 3) throw ghDown();
+      return [];
+    },
+    { deadline: 35, now: () => clock },
+  );
+  assert.deepEqual(fetched, [3, 2, 1, 2]);
+  assert.equal(result.left, 2);
+});
+
+test('a non-transient GitHub error still fails the day', () => {
+  assert.throws(
+    () =>
+      inspectRuns(
+        tiers({}),
+        [run(1, 10)],
+        () => {
+          throw Object.assign(new Error('gh failed'), { stderr: 'gh: Not Found (HTTP 404)' });
+        },
+        { deadline: Infinity },
+      ),
+    /gh failed/,
+  );
+});
+
+// One night of the daily update over `runs`, with run ids in `down` failing every GitHub call.
+const night = (t, runs, date, { down = [], fetched = [], deadline = Infinity, now } = {}) =>
+  settleDay(
+    t,
+    inspectRuns(
+      t,
+      runs,
+      r => {
+        fetched.push(r.id);
+        if (down.includes(r.id)) throw ghDown();
+        return [];
+      },
+      { deadline, ...(now && { now }) },
+    ),
+    date,
+    14,
+    ['packages/core/src/a.test.ts'],
+  );
+const clean = () => ({ tier: 'in', since: '2026-09-01', last_failure: '2026-10-01', reason: 'pr-catch' });
+
+test('a run GitHub fails on for two nights still blocks move-out; on the third it is unreadable and files move out', () => {
+  const t = tiers({ 'packages/core/src/a.test.ts': clean() });
+  const runs = [run(1, 10), run(2, 11)];
+  const first = night(t, runs, '2026-11-16', { down: [2] });
+  assert.deepEqual(first.out, []);
+  assert.equal(first.left, 1);
+  assert.deepEqual(t.inspected_runs[2], {
+    day: '2026-11-11',
+    attempt: 1,
+    deferred: 1,
+    first_deferred: '2026-11-16',
+    last_deferred: '2026-11-16',
+  });
+  const second = night(t, runs, '2026-11-17', { down: [2] });
+  assert.deepEqual(second.out, []);
+  assert.deepEqual(t.inspected_runs[2], {
+    day: '2026-11-11',
+    attempt: 1,
+    deferred: 2,
+    first_deferred: '2026-11-16',
+    last_deferred: '2026-11-17',
+  });
+  const third = night(t, runs, '2026-11-18', { down: [2] });
+  assert.equal(third.left, 0);
+  assert.deepEqual(
+    third.unreadable.map(u => u.run.id),
+    [2],
+  );
+  assert.match(third.unreadable[0].reason, /HTTP 502/);
+  assert.deepEqual(third.out, ['packages/core/src/a.test.ts']);
+  assert.deepEqual(t.inspected_runs[2], {
+    day: '2026-11-11',
+    attempt: 1,
+    deferred: 3,
+    first_deferred: '2026-11-16',
+    last_deferred: '2026-11-18',
+    unreadable: true,
+  });
+});
+
+test('re-runs of the daily update on one date count one deferral; the next date counts the next', () => {
+  const t = tiers({ 'packages/core/src/a.test.ts': clean() });
+  const runs = [run(1, 10), run(2, 11)];
+  for (let i = 0; i < 3; i++) {
+    const again = night(t, runs, '2026-11-16', { down: [2] });
+    assert.equal(again.left, 1);
+    assert.deepEqual(again.unreadable, []);
+    assert.deepEqual(again.out, []);
+  }
+  assert.equal(t.inspected_runs[2].deferred, 1);
+  night(t, runs, '2026-11-17', { down: [2] });
+  assert.equal(t.inspected_runs[2].deferred, 2);
+});
+
+test('an unreadable run is not fetched again for the same attempt; a new attempt is', () => {
+  const t = tiers({});
+  t.inspected_runs = {
+    2: { day: '2026-11-11', attempt: 1, deferred: 3, first_deferred: '2026-11-16', unreadable: true },
+  };
+  const fetched = [];
+  const same = night(t, [run(1, 10), run(2, 11)], '2026-11-19', { fetched });
+  assert.deepEqual(fetched, [1]);
+  assert.deepEqual(same.unreadable, []);
+  const rerun = [];
+  night(t, [run(2, 11, 2)], '2026-11-19', { fetched: rerun });
+  assert.deepEqual(rerun, [2]);
+  assert.deepEqual(t.inspected_runs[2], { day: '2026-11-11', attempt: 2 });
+});
+
+test('a deferred run that reads later settles normally and drops its deferral count', () => {
+  const t = tiers({});
+  const fetched = [];
+  night(t, [run(2, 11)], '2026-11-16', { down: [2] });
+  assert.equal(t.inspected_runs[2].deferred, 1);
+  night(t, [run(2, 11)], '2026-11-17', { fetched });
+  assert.deepEqual(fetched, [2]);
+  assert.deepEqual(t.inspected_runs[2], { day: '2026-11-11', attempt: 1 });
+});
+
+test('runs cut off by the deadline still block move-out and never count as deferrals', () => {
+  const t = tiers({ 'packages/core/src/a.test.ts': clean() });
+  const runs = [run(1, 10), run(2, 11)];
+  for (const date of ['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19']) {
+    const result = night(t, runs, date, { deadline: 0, now: () => 1 });
+    assert.deepEqual(result.out, []);
+    assert.deepEqual(result.unreadable, []);
+    assert.ok(result.left > 0);
+    for (const seen of Object.values(t.inspected_runs)) assert.equal(seen.deferred, undefined);
+  }
+});
+
+test('a run GitHub fails on at the deadline is cut off, not deferred', () => {
+  const t = tiers({ 'packages/core/src/a.test.ts': clean() });
+  let clock = 0;
+  const result = night(t, [run(1, 10), run(2, 11)], '2026-11-16', {
+    down: [2],
+    deadline: 25,
+    now: () => (clock += 10),
+  });
+  assert.deepEqual(result.out, []);
+  assert.equal(t.inspected_runs[2], undefined);
 });
 
 test('the next green run must come from the same repository as the failing run', () => {
@@ -842,6 +1460,141 @@ test('git diff fallback: finds the merge base below the shallow checkout, with l
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// A shallow clone of an origin where a PR (`pr`) failed on `failing`, then merged main, where main
+// had changed packages/core/src/a.ts; `extra` files are committed on the PR after the merge.
+function mergedMainRepo(dir, extra = []) {
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const commit = (cwd, file) => {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, file), `${file} ${Math.random()}`);
+    git(cwd, 'add', '-A');
+    git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', file);
+    return git(cwd, 'rev-parse', 'HEAD');
+  };
+  const origin = path.join(dir, 'origin');
+  fs.mkdirSync(origin);
+  git(origin, 'init', '-q', '-b', 'main');
+  git(origin, 'config', 'uploadpack.allowFilter', 'true');
+  commit(origin, 'packages/core/src/a.ts');
+  git(origin, 'checkout', '-q', '-b', 'pr');
+  const failing = commit(origin, 'packages/memory/src/m.ts');
+  git(origin, 'checkout', '-q', 'main');
+  commit(origin, 'packages/core/src/a.ts');
+  git(origin, 'checkout', '-q', 'pr');
+  git(origin, '-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', '--no-edit', 'main');
+  let green = git(origin, 'rev-parse', 'HEAD');
+  for (const file of extra) green = commit(origin, file);
+  git(origin, 'checkout', '-q', '--orphan', 'unrelated');
+  const unrelated = commit(origin, 'other.ts');
+  git(origin, 'checkout', '-q', 'main');
+  const clone = path.join(dir, 'clone');
+  execFileSync('git', ['clone', '-q', '--depth=1', '--filter=blob:none', `file://${origin}`, clone]);
+  return { clone, failing, green, unrelated };
+}
+
+const failsOnMemory = diffFiles => ({
+  pkgDir: 'packages/memory',
+  rerunPassed: false,
+  nextGreenHead: 'green',
+  diffFiles,
+});
+
+test('own changes: a branch that only merged main fixed on main is not a catch', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiers-own-'));
+  try {
+    const { clone, failing, green } = mergedMainRepo(dir);
+    const diff = gitDiffFiles(failing, green, clone);
+    assert.deepEqual(diff, ['packages/core/src/a.ts']);
+    assert.equal(classifyPrFailure(failsOnMemory(diff)), 'catch');
+    assert.deepEqual(ownChangedFiles(failing, clone), ['packages/memory/src/m.ts']);
+    assert.deepEqual(ownChangedFiles(green, clone), ['packages/memory/src/m.ts']);
+    const own = onlyOwnChanges(diff, ownChangedFiles(failing, clone), ownChangedFiles(green, clone));
+    assert.deepEqual(own, []);
+    assert.equal(classifyPrFailure(failsOnMemory(own)), 'other');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('own changes: the PR changing that core source itself is still a catch', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiers-own-'));
+  try {
+    const { clone, failing, green } = mergedMainRepo(dir, ['packages/core/src/a.ts']);
+    const own = onlyOwnChanges(
+      gitDiffFiles(failing, green, clone),
+      ownChangedFiles(failing, clone),
+      ownChangedFiles(green, clone),
+    );
+    assert.deepEqual(own, ['packages/core/src/a.ts']);
+    assert.equal(classifyPrFailure(failsOnMemory(own)), 'catch');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('own changes: without a merge base the diff is kept unfiltered, and that is logged', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiers-own-'));
+  const logged = [];
+  t.mock.method(console, 'error', (...args) => logged.push(args.join(' ')));
+  try {
+    const { clone, failing, unrelated } = mergedMainRepo(dir);
+    assert.equal(ownChangedFiles(unrelated, clone), null);
+    assert.match(logged.join('\n'), new RegExp(`no merge base with main for ${unrelated}`));
+    const diff = ['packages/core/src/a.ts'];
+    assert.deepEqual(onlyOwnChanges(diff, ownChangedFiles(failing, clone), null), diff);
+    assert.equal(classifyPrFailure(failsOnMemory(onlyOwnChanges(diff, null, null))), 'catch');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('own changes: past the hard limit the git call fails the run instead of falling back', () => {
+  const exec = () => assert.fail('git must not start past the limit');
+  assert.throws(() => ownChangedFiles('abc', '/x', { stopAt: 1_000, now: () => 1_000, exec }), isTransientGhError);
+});
+
+const failingFiles = n => Array.from({ length: n }, (_, i) => `packages/memory/src/f${i}.test.ts`);
+
+test('a job with 20 failing files is job-wide: recorded, but nothing moves in', () => {
+  const files = failingFiles(JOB_WIDE_FILES);
+  const t = tiers(Object.fromEntries(files.map(f => [f, { ...out }])));
+  const failures = fileListFailures(files, {
+    jobId: '9',
+    date: '2026-11-30',
+    ...failsOnMemory(['packages/core/src/a.ts']),
+  });
+  assert.ok(failures.every(f => f.verdict === 'job-wide'));
+  const { tally, caught } = recordPrFailures(t, failures, '2026-12-02');
+  assert.deepEqual(caught, []);
+  assert.deepEqual(tally, { 'job-wide': 20 });
+  for (const f of files) {
+    assert.equal(t.files[f].tier, 'out');
+    assert.deepEqual(t.files[f].pr_failures, { 9: { date: '2026-11-30', verdict: 'job-wide' } });
+  }
+});
+
+test('a job with 19 failing files is classified file by file as before', () => {
+  const files = failingFiles(JOB_WIDE_FILES - 1);
+  const t = tiers(Object.fromEntries(files.map(f => [f, { ...out }])));
+  const failures = fileListFailures(files, {
+    jobId: '9',
+    date: '2026-11-30',
+    ...failsOnMemory(['packages/core/src/a.ts']),
+  });
+  assert.ok(failures.every(f => f.verdict === undefined));
+  const { caught } = recordPrFailures(t, failures, '2026-12-02');
+  assert.deepEqual(caught, [...files].sort());
+});
+
+test('job-wide failures are counted by job for the summary', () => {
+  const failures = [
+    ...fileListFailures(failingFiles(25), { jobId: '1' }),
+    ...fileListFailures(failingFiles(20), { jobId: '2' }),
+    ...fileListFailures(failingFiles(3), { jobId: '3' }),
+  ];
+  assert.deepEqual(jobWideSummary(failures), { jobs: 2, files: 45 });
 });
 
 // A gh stand-in that exits like gh does on a GitHub error, so the retry sees the real error shape.
@@ -985,4 +1738,261 @@ test('the git fallback diff stops at the hard limit too', () => {
     e => isTransientGhError(e),
   );
   assert.equal(calls.length, 3);
+});
+
+test('a whole-job store failure is not a flake because a later green run of the head skipped that store', () => {
+  const keysOf = j => jobKeysFor('Prebuild', j.name, () => '', j.steps ?? []);
+  const job = (run_id, attempt, name, conclusion) => ({ name, run_id, run_attempt: attempt, conclusion, steps: [] });
+  const failed = job(10, 1, 'Combined Store Tests / test (pg)', 'failure');
+  const keys = jobKeysFor('Prebuild', failed.name, () => '', []);
+  // pg moved out between runs, so the later green run of the same head never ran it.
+  const greenWithoutPg = [job(11, 1, 'Combined Store Tests / test (mysql)', 'success')];
+  assert.deepEqual(failureVerdicts(failed, keys, [failed, ...greenWithoutPg], keysOf, true), [
+    { key: 'job:store/pg', verdict: 'fail' },
+  ]);
+  assert.deepEqual(failureVerdicts(failed, keys, [failed, ...greenWithoutPg], keysOf, false), [
+    { key: 'job:store/pg', verdict: 'unresolved' },
+  ]);
+  // pg passing in that later green run, or on a later attempt, is a flake.
+  for (const later of [job(11, 1, failed.name, 'success'), job(10, 2, failed.name, 'success')])
+    assert.deepEqual(failureVerdicts(failed, keys, [failed, later], keysOf, true), [
+      { key: 'job:store/pg', verdict: 'flake' },
+    ]);
+});
+
+test('classifyJobFailure requires a PR source fix to promote a whole job', () => {
+  assert.equal(classifyJobFailure({ rerunPassed: true, nextGreenHead: null, diffFiles: null }), 'flake');
+  assert.equal(classifyJobFailure({ rerunPassed: false, nextGreenHead: null, diffFiles: null }), 'unresolved');
+  assert.equal(
+    classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['packages/core/src/a.ts'] }),
+    'fail',
+  );
+  assert.equal(
+    classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['e2e-tests/monorepo/a.test.ts'] }),
+    'test-fix',
+  );
+  assert.equal(
+    classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['scripts/test-tiers/update.test.mjs'] }),
+    'test-fix',
+  );
+  // Empty own diff (e.g. merged main's fix) or docs-only does not promote the job.
+  assert.equal(classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: [] }), 'other');
+  assert.equal(classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['README.md'] }), 'other');
+});
+
+test('failureVerdicts uses classifyJobFailure when diffContext is supplied', () => {
+  const keysOf = j => jobKeysFor('Prebuild', j.name, () => '', j.steps ?? []);
+  const failed = {
+    name: 'Combined Store Tests / test (pg)',
+    run_id: 10,
+    run_attempt: 1,
+    conclusion: 'failure',
+    steps: [],
+  };
+  const keys = jobKeysFor('Prebuild', failed.name, () => '', []);
+  assert.deepEqual(
+    failureVerdicts(failed, keys, [failed], keysOf, true, { nextGreenHead: undefined, diffFiles: null }),
+    [{ key: 'job:store/pg', verdict: 'unresolved' }],
+  );
+  assert.deepEqual(failureVerdicts(failed, keys, [failed], keysOf, true, { nextGreenHead: 'b', diffFiles: [] }), [
+    { key: 'job:store/pg', verdict: 'other' },
+  ]);
+  assert.deepEqual(
+    failureVerdicts(failed, keys, [failed], keysOf, true, { nextGreenHead: 'b', diffFiles: ['stores/pg/src/a.ts'] }),
+    [{ key: 'job:store/pg', verdict: 'fail' }],
+  );
+});
+
+test('markRunWideJobFailures downgrades non-flake job failures when a run trips >= RUN_WIDE_JOBS keys', () => {
+  const mk = n =>
+    Array.from({ length: n }, (_, i) => ({
+      file: `job:store/s${i}`,
+      jobId: String(i),
+      date: '2026-12-02',
+      verdict: 'fail',
+    }));
+  const under = markRunWideJobFailures(mk(RUN_WIDE_JOBS - 1));
+  assert.ok(under.every(f => f.verdict === 'fail'));
+
+  const mixed = [
+    ...mk(RUN_WIDE_JOBS),
+    { file: 'job:e2e/monorepo', jobId: '99', date: '2026-12-02', verdict: 'flake' },
+    { file: 'job:e2e/deployers', jobId: '100', date: '2026-12-02', verdict: 'unresolved' },
+    { file: 'packages/core/src/a.test.ts', jobId: '101', date: '2026-12-02', verdict: 'catch' },
+  ];
+  const over = markRunWideJobFailures(mixed);
+  assert.equal(over.filter(f => f.verdict === 'job-wide').length, RUN_WIDE_JOBS);
+  assert.equal(over.find(f => f.file === 'job:e2e/monorepo').verdict, 'flake');
+  assert.equal(over.find(f => f.file === 'job:e2e/deployers').verdict, 'unresolved');
+  assert.equal(over.find(f => f.file === 'packages/core/src/a.test.ts').verdict, 'catch');
+});
+
+test('scrubJobWideCatches respects explicit provenance, preserves prior failures, and guards legacy reverts', () => {
+  const files = {};
+  // 20 files admitted solely by `pr-catch` on 2026-11-30 from one wide job
+  for (let i = 0; i < JOB_WIDE_FILES; i++) {
+    files[`packages/core/src/f${i}.test.ts`] = {
+      tier: 'in',
+      since: '2026-11-30',
+      last_failure: '2026-11-30',
+      reason: 'pr-catch',
+      admitted_by: 'pr-catch',
+      pr_failures: { 999: { date: '2026-11-30', verdict: 'catch' } },
+    };
+  }
+  // f0 also had an earlier real catch -> stays in with the real catch date
+  files['packages/core/src/f0.test.ts'].pr_failures['111'] = { date: '2026-11-25', verdict: 'catch' };
+  // f1 was already `in` since 2026-10-20 (admitted_by: 'new') -> keeps `since`, retired by moveOut (>30d clean)
+  files['packages/core/src/f1.test.ts'].since = '2026-10-20';
+  files['packages/core/src/f1.test.ts'].admitted_by = 'new';
+  // f2 was added as `new` on the SAME day (2026-11-30) -> admitted_by: 'new' prevents early revert!
+  files['packages/core/src/f2.test.ts'].admitted_by = 'new';
+  // f3 had a prior versioning-fail on 2026-11-20 -> stays in with restored last_failure 2026-11-20
+  files['packages/core/src/f3.test.ts'].since = '2026-10-15';
+  files['packages/core/src/f3.test.ts'].admitted_by = 'versioning-fail';
+  files['packages/core/src/f3.test.ts'].prior_last_failure = '2026-11-20';
+
+  const t = tiers(files);
+  const res = scrubJobWideCatches(t, '2026-12-07');
+  assert.equal(res.jobs, 1);
+  assert.equal(res.verdicts, JOB_WIDE_FILES);
+  assert.equal(res.revertedOut.length, JOB_WIDE_FILES - 4);
+  assert.equal(res.updated.length, 4);
+
+  // f0 had real catch on 2026-11-25 -> stays in with last_failure 2026-11-25
+  assert.equal(t.files['packages/core/src/f0.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f0.test.ts'].last_failure, '2026-11-25');
+  assert.equal(t.files['packages/core/src/f0.test.ts'].pr_failures['999'].verdict, 'job-wide');
+
+  // f1 was in since 2026-10-20 -> still in until moveOut retires it (>30d clean)
+  assert.equal(t.files['packages/core/src/f1.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f1.test.ts'].last_failure, null);
+  assert.equal(t.files['packages/core/src/f1.test.ts'].reason, 'new');
+
+  // f2 was added as `new` on 2026-11-30 -> NOT reverted out even though since === oldLastFailure
+  assert.equal(t.files['packages/core/src/f2.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f2.test.ts'].since, '2026-11-30');
+  assert.equal(t.files['packages/core/src/f2.test.ts'].reason, 'new');
+  assert.equal(t.files['packages/core/src/f2.test.ts'].last_failure, null);
+
+  // f3 had prior_last_failure 2026-11-20 -> stays in even after moveOut on 2026-12-07
+  assert.equal(t.files['packages/core/src/f3.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f3.test.ts'].last_failure, '2026-11-20');
+  assert.equal(t.files['packages/core/src/f3.test.ts'].reason, 'versioning-fail');
+
+  // f4 was admitted solely by pr-catch -> immediately reverted to out with provenance cleared
+  assert.equal(t.files['packages/core/src/f4.test.ts'].tier, 'out');
+  assert.equal(t.files['packages/core/src/f4.test.ts'].reason, 'scrub-job-wide');
+  assert.equal(t.files['packages/core/src/f4.test.ts'].last_failure, null);
+  assert.equal(t.files['packages/core/src/f4.test.ts'].admitted_by, undefined);
+
+  const movedOut = moveOut(t, '2026-12-07');
+  assert.deepEqual(movedOut, ['packages/core/src/f1.test.ts']);
+  assert.equal(t.files['packages/core/src/f2.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f3.test.ts'].tier, 'in');
+
+  // Idempotent on second run
+  const second = scrubJobWideCatches(t, '2026-12-07');
+  assert.equal(second.jobs, 0);
+  assert.equal(second.verdicts, 0);
+});
+
+test('scrubJobWideCatches preserves legacy entries on daily runs so a later revertLegacy scrub can revert them', () => {
+  const files = {};
+  const half = Math.floor(JOB_WIDE_FILES / 2);
+  for (let i = 0; i < JOB_WIDE_FILES; i++) {
+    files[`packages/core/src/l${i}.test.ts`] = {
+      tier: 'in',
+      since: '2026-11-30',
+      last_failure: '2026-11-30',
+      reason: 'pr-catch',
+      ...(i >= half ? { admitted_by: 'pr-catch' } : {}),
+      pr_failures: { 888: { date: '2026-11-30', verdict: 'catch' } },
+    };
+  }
+  const t = tiers(files);
+
+  // Default (daily automatic run): scrubs explicit-provenance entries, leaves legacy entries intact.
+  const resDefault = scrubJobWideCatches(t, '2026-12-07');
+  assert.equal(resDefault.revertedOut.length, JOB_WIDE_FILES - half);
+  assert.equal(resDefault.updated.length, 0);
+  assert.equal(t.files['packages/core/src/l0.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/l0.test.ts'].pr_failures[888].verdict, 'catch');
+  assert.equal(t.files[`packages/core/src/l${half}.test.ts`].tier, 'out');
+
+  // Later explicit one-time backfill on the SAME tiers object still sees the wide job and reverts
+  // the remaining legacy entries while protecting newly-added files.
+  const resLegacy = scrubJobWideCatches(t, '2026-12-07', JOB_WIDE_FILES, {
+    revertLegacy: true,
+    addedSinceCutoff: new Set(['packages/core/src/l0.test.ts']),
+  });
+  assert.equal(resLegacy.revertedOut.length, half - 1);
+  assert.equal(t.files['packages/core/src/l0.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/l1.test.ts'].tier, 'out');
+
+  // Subsequent runs are idempotent.
+  const resThird = scrubJobWideCatches(t, '2026-12-07', JOB_WIDE_FILES, { revertLegacy: true });
+  assert.equal(resThird.jobs, 0);
+  assert.equal(resThird.verdicts, 0);
+});
+
+test('applyCatches does not invent admitted_by provenance from legacy pr-catch reason', () => {
+  const t = tiers({
+    'packages/core/src/legacy.test.ts': {
+      tier: 'in',
+      since: '2026-11-10',
+      last_failure: '2026-11-20',
+      reason: 'pr-catch',
+    },
+  });
+  applyCatches(t, [{ file: 'packages/core/src/legacy.test.ts', date: '2026-12-07' }]);
+  assert.equal(t.files['packages/core/src/legacy.test.ts'].admitted_by, undefined);
+  assert.equal(t.files['packages/core/src/legacy.test.ts'].prior_last_failure, '2026-11-20');
+});
+
+test('recordPrFailures retains catch verdicts for WINDOW_DAYS while pruning non-catch verdicts at LOOKBACK_DAYS', () => {
+  const t = tiers({
+    'packages/core/src/a.test.ts': {
+      tier: 'in',
+      since: '2026-10-01',
+      last_failure: '2026-11-20',
+      reason: 'pr-catch',
+      pr_failures: {
+        1: { date: '2026-11-20', verdict: 'catch' },
+        2: { date: '2026-11-20', verdict: 'flake' },
+        3: { date: '2026-11-01', verdict: 'catch' },
+      },
+    },
+  });
+  // On 2026-12-07 (17 days after Nov 20): flake is pruned (>14d), Nov 20 catch is kept (<=30d), Nov 1 catch is pruned (>30d).
+  recordPrFailures(t, [], '2026-12-07');
+  assert.deepEqual(t.files['packages/core/src/a.test.ts'].pr_failures, {
+    1: { date: '2026-11-20', verdict: 'catch' },
+  });
+});
+
+test('settleDay skips scrubJobWideCatches when runs are still left uninspected', () => {
+  const files = {};
+  for (let i = 0; i < JOB_WIDE_FILES; i++) {
+    files[`packages/core/src/s${i}.test.ts`] = {
+      tier: 'in',
+      since: '2026-11-30',
+      last_failure: '2026-11-30',
+      reason: 'pr-catch',
+      admitted_by: 'pr-catch',
+      pr_failures: { 777: { date: '2026-11-30', verdict: 'catch' } },
+    };
+  }
+  const t = tiers(files);
+  const res = settleDay(
+    t,
+    { failures: [], settled: [], waiting: [], deferred: [], left: 2 },
+    '2026-12-07',
+    14,
+    Object.keys(files),
+  );
+  assert.equal(res.scrubbed.jobs, 0);
+  assert.equal(res.out.length, 0);
+  assert.equal(t.files['packages/core/src/s0.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/s0.test.ts'].pr_failures['777'].verdict, 'catch');
 });

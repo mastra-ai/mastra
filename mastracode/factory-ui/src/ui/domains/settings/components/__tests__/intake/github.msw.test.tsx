@@ -11,6 +11,7 @@ import {
   renderIntakeSection,
   openSourcePicker,
   baseConfig,
+  openSource,
 } from './fixtures';
 
 describe('IntakeSection github', () => {
@@ -82,7 +83,7 @@ describe('IntakeSection github', () => {
         config: { ...baseConfig(), dependabot: { enabled: false, sourceIds: null } },
       });
       renderIntakeSection();
-      const github = within(await screen.findByRole('region', { name: 'GitHub' }));
+      const github = within(await openSource('GitHub'));
       expect(github.queryByRole('button', { name: / to Dependabot repositories$/ })).not.toBeInTheDocument();
 
       await userEvent.click(github.getByRole('switch', { name: 'Sync Dependabot alerts' }));
@@ -98,7 +99,7 @@ describe('IntakeSection github', () => {
       seedGithubProject();
       useIntakeHandlers();
       renderIntakeSection();
-      await screen.findByRole('region', { name: 'GitHub' });
+      await openSource('GitHub');
       expect(screen.queryByRole('switch', { name: 'Sync Dependabot alerts' })).not.toBeInTheDocument();
     });
   });

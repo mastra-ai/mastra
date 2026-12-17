@@ -1578,6 +1578,145 @@ describe('BackgroundTaskManager', () => {
       }
     });
 
+    // A task that takes its worker down (OOM, native crash) used to be re-pended
+    // by every server that started, without spending a retry, so it crashed each
+    // one in turn. Stale-running recovery must consume a retry like a lapsed pin
+    // does, and fail the task once retries are used up. (#30977)
+    it('spends a retry when it recovers a task whose worker crashed', async () => {
+      const seedStorage = new MockStore();
+      const local = new Mastra({
+        logger: false,
+        storage: seedStorage,
+        backgroundTasks: { enabled: true },
+      });
+
+      const bgStore = await seedStorage.getStore('backgroundTasks');
+      await bgStore!.createTask({
+        id: 'crashed-once',
+        status: 'running',
+        ownerId: 'dead-worker',
+        leaseExpiresAt: new Date(Date.now() - 30_000),
+        toolName: 't',
+        toolCallId: 'c',
+        args: {},
+        agentId: 'a',
+        runId: 'r',
+        retryCount: 0,
+        maxRetries: 1,
+        timeoutMs: 5000,
+        createdAt: new Date(),
+        startedAt: new Date(Date.now() - 60_000),
+      });
+
+      local.backgroundTaskManager!.registerTaskContext(
+        'crashed-once',
+        ctx(async () => 'recovered'),
+      );
+      await local.startWorkers();
+
+      try {
+        await tick(200);
+
+        const task = await local.backgroundTaskManager!.getTask('crashed-once');
+        expect(task?.status).toBe('completed');
+        expect(task?.result).toBe('recovered');
+        expect(task?.retryCount).toBe(1);
+      } finally {
+        await local.backgroundTaskManager?.shutdown();
+        await local.stopWorkers();
+      }
+    });
+
+    it('fails a task whose worker crashed once it has used its retries, instead of running it again (#30977)', async () => {
+      const seedStorage = new MockStore();
+      const local = new Mastra({
+        logger: false,
+        storage: seedStorage,
+        backgroundTasks: { enabled: true },
+      });
+
+      const bgStore = await seedStorage.getStore('backgroundTasks');
+      await bgStore!.createTask({
+        id: 'crashed-twice',
+        status: 'running',
+        ownerId: 'dead-worker',
+        leaseExpiresAt: new Date(Date.now() - 30_000),
+        toolName: 't',
+        toolCallId: 'c',
+        args: {},
+        agentId: 'a',
+        runId: 'r',
+        retryCount: 1,
+        maxRetries: 1,
+        timeoutMs: 5000,
+        createdAt: new Date(),
+        startedAt: new Date(Date.now() - 60_000),
+      });
+
+      const execute = vi.fn(async () => 'ran again');
+      local.backgroundTaskManager!.registerTaskContext('crashed-twice', ctx(execute));
+      await local.startWorkers();
+
+      try {
+        await tick(200);
+
+        const task = await local.backgroundTaskManager!.getTask('crashed-twice');
+        expect(task?.status).toBe('failed');
+        expect(task?.error?.message).toBe('Worker process terminated before task completed');
+        expect(task?.retryCount).toBe(1);
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        await local.backgroundTaskManager?.shutdown();
+        await local.stopWorkers();
+      }
+    });
+
+    it('does not spend a retry when a graceful shutdown handed the task back', async () => {
+      // Shutdown releases the lease of a retryable running task and leaves it
+      // `running` for the next process. A deploy is not the task's fault, so
+      // even a task with no retries left resumes without spending one.
+      const seedStorage = new MockStore();
+      const local = new Mastra({
+        logger: false,
+        storage: seedStorage,
+        backgroundTasks: { enabled: true },
+      });
+
+      const bgStore = await seedStorage.getStore('backgroundTasks');
+      await bgStore!.createTask({
+        id: 'handed-back',
+        status: 'running',
+        toolName: 't',
+        toolCallId: 'c',
+        args: {},
+        agentId: 'a',
+        runId: 'r',
+        retryCount: 1,
+        maxRetries: 1,
+        timeoutMs: 5000,
+        createdAt: new Date(),
+        startedAt: new Date(Date.now() - 60_000),
+      });
+
+      local.backgroundTaskManager!.registerTaskContext(
+        'handed-back',
+        ctx(async () => 'resumed'),
+      );
+      await local.startWorkers();
+
+      try {
+        await tick(200);
+
+        const task = await local.backgroundTaskManager!.getTask('handed-back');
+        expect(task?.status).toBe('completed');
+        expect(task?.result).toBe('resumed');
+        expect(task?.retryCount).toBe(1);
+      } finally {
+        await local.backgroundTaskManager?.shutdown();
+        await local.stopWorkers();
+      }
+    });
+
     it('re-dispatches stale pending tasks on init', async () => {
       const seedStorage = new MockStore();
       const local = new Mastra({
@@ -1989,6 +2128,122 @@ describe('BackgroundTaskManager', () => {
         expect(executorSignal!.aborted).toBe(false);
       } finally {
         release();
+        await local.cleanup();
+      }
+    });
+
+    // Another worker took over the task's dispatch after this owner's lease
+    // lapsed and, with no retries left, failed it. This owner is still running
+    // the tool; its next rejected renewal must stop it, and the failure stays.
+    const failFromAnotherWorker = async (taskId: string) => {
+      const bgStore = await testStorage.getStore('backgroundTasks');
+      await bgStore!.updateTask(taskId, {
+        status: 'failed',
+        error: { message: 'failed by another worker' },
+        completedAt: new Date(),
+        ownerId: undefined,
+        leaseExpiresAt: undefined,
+      });
+    };
+
+    it('aborts a run another worker failed once its lease renewal is rejected', async () => {
+      const local = await makeLocalManager({
+        enabled: true,
+        globalConcurrency: 1,
+        perAgentConcurrency: 1,
+        leaseDurationMs: 3_000,
+        recoverStaleTasksOnStart: false,
+      });
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let executorSignal: AbortSignal | undefined;
+      const published: string[] = [];
+      const onPublished = (event: { type: string }) => {
+        published.push(event.type);
+      };
+      await local.isolatedPubsub.subscribe('background-tasks-result', onPublished);
+
+      try {
+        const { task } = await local.mgr.enqueue(
+          { toolName: 't', toolCallId: 'failed-elsewhere', args: {}, agentId: 'a1', runId: 'r-failed-elsewhere' },
+          ctx(async (_args: unknown, opts: { abortSignal?: AbortSignal }) => {
+            executorSignal = opts.abortSignal;
+            await gate;
+            return 'late result';
+          }),
+        );
+        await vi.waitFor(async () => expect((await local.mgr.getTask(task.id))?.status).toBe('running'));
+        await vi.waitFor(() => expect(executorSignal).toBeDefined());
+
+        await failFromAnotherWorker(task.id);
+
+        await vi.waitFor(() => expect(executorSignal!.aborted).toBe(true), { timeout: 5_000, interval: 50 });
+
+        // Let the aborted run settle: its own terminal write must not replace the failure.
+        release();
+        await tick(300);
+        expect(await local.mgr.getTask(task.id)).toMatchObject({
+          status: 'failed',
+          error: { message: 'failed by another worker' },
+        });
+        expect(published).toContain('task.running');
+        expect(published).not.toContain('task.completed');
+        expect(published).not.toContain('task.failed');
+      } finally {
+        release();
+        await local.isolatedPubsub.unsubscribe('background-tasks-result', onPublished);
+        await local.cleanup();
+      }
+    });
+
+    it('publishes no output from a run after it is aborted, even if the tool ignores the abort', async () => {
+      const local = await makeLocalManager({
+        enabled: true,
+        globalConcurrency: 1,
+        perAgentConcurrency: 1,
+        leaseDurationMs: 3_000,
+        recoverStaleTasksOnStart: false,
+      });
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let emittedAfterAbort = false;
+      const outputs: unknown[] = [];
+      const onPublished = (event: { type: string; data: { chunk?: unknown } }) => {
+        if (event.type === 'task.output') outputs.push(event.data.chunk);
+      };
+      await local.isolatedPubsub.subscribe('background-tasks-result', onPublished);
+
+      try {
+        const { task } = await local.mgr.enqueue(
+          { toolName: 't', toolCallId: 'ignores-abort', args: {}, agentId: 'a1', runId: 'r-ignores-abort' },
+          ctx(
+            async (
+              _args: unknown,
+              opts: { abortSignal?: AbortSignal; onProgress?: (chunk: unknown) => Promise<void> },
+            ) => {
+              await opts.onProgress?.('before');
+              await new Promise<void>(resolve => opts.abortSignal!.addEventListener('abort', () => resolve()));
+              await opts.onProgress?.('after');
+              emittedAfterAbort = true;
+              await gate;
+              return 'late result';
+            },
+          ),
+        );
+        await vi.waitFor(() => expect(outputs).toEqual(['before']));
+
+        await failFromAnotherWorker(task.id);
+
+        await vi.waitFor(() => expect(emittedAfterAbort).toBe(true), { timeout: 5_000, interval: 50 });
+        await tick(100);
+        expect(outputs).toEqual(['before']);
+      } finally {
+        release();
+        await local.isolatedPubsub.unsubscribe('background-tasks-result', onPublished);
         await local.cleanup();
       }
     });

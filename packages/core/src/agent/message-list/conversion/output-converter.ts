@@ -14,6 +14,7 @@ import {
   pairOrphanedToolCalls,
   sanitizeOrphanedToolPairs,
 } from '../utils/provider-compat';
+import { hasReplayableReasoningMetadata } from '../utils/reasoning-metadata';
 import {
   getResponseProviderItemId,
   getResponseProviderItemKey,
@@ -272,10 +273,7 @@ export function sanitizeV5UIMessages(
 
   const getSafeParts = (m: AIV5Type.UIMessage, assistantTurnStillOpen: boolean) =>
     m.parts.filter(p => {
-      // Filter out data-* parts (custom streaming data from writer.custom())
-      // These are Mastra extensions not supported by LLM providers.
-      // If not filtered, convertToModelMessages produces empty content arrays
-      // which causes some models to fail with "must include at least one parts field"
+      // Filter out data-* parts (custom streaming data from writer.custom()).
       if (typeof p.type === 'string' && p.type.startsWith('data-')) {
         return false;
       }
@@ -427,22 +425,48 @@ export function addStartStepPartsForAIV5(messages: AIV5Type.UIMessage[]): AIV5Ty
   return messages;
 }
 
+type AttachmentV4 = NonNullable<UIMessageV4['experimental_attachments']>[number];
+
+/**
+ * AI SDK v4's internal `attachmentsToParts` only accepts `http:`, `https:` and `data:`
+ * URLs. Anything else (provider file IDs like OpenAI "file-...", `gs:`, `s3:`, or an
+ * app-defined scheme) makes it throw, so those attachments are converted by Mastra instead.
+ */
+function isAttachmentSupportedByAIV4(attachment: AttachmentV4): boolean {
+  if (categorizeFileData(attachment.url, attachment.contentType).type === 'providerFileId') return false;
+  try {
+    return ['http:', 'https:', 'data:'].includes(new URL(attachment.url).protocol);
+  } catch {
+    // Let AI SDK v4 report malformed URLs as before.
+    return true;
+  }
+}
+
+function attachmentToCorePart(attachment: AttachmentV4) {
+  const mimeType = attachment.contentType || 'application/octet-stream';
+  if (categorizeFileData(attachment.url, attachment.contentType).type === 'providerFileId') {
+    return { type: 'file' as const, data: attachment.url, mimeType };
+  }
+  // Preserve the absolute URL unchanged, like AI SDK v4 does for http(s) attachments.
+  // Whether the scheme is usable is up to the model provider.
+  const url = new URL(attachment.url);
+  if (mimeType.startsWith('image/')) return { type: 'image' as const, image: url, mimeType };
+  return { type: 'file' as const, data: url, mimeType };
+}
+
 /**
  * Converts AIV4 UI messages to AIV4 Core messages.
  *
- * Provider file IDs (e.g. OpenAI Files API "file-...") stored in
- * `experimental_attachments` would make AI SDK v4's internal `attachmentsToParts`
- * throw `Invalid URL: file-...` inside `convertToCoreMessages`. Strip them before
- * conversion and re-append them as file parts on the resulting user core message
- * so the IDs survive untouched.
+ * Attachments AI SDK v4's `convertToCoreMessages` cannot handle (see
+ * `isAttachmentSupportedByAIV4`) are stripped before conversion and re-appended
+ * as parts on the resulting user core message so they survive untouched.
  */
 export function aiV4UIMessagesToAIV4CoreMessages(messages: UIMessageV4[]): CoreMessageV4[] {
   const sanitized = sanitizeAIV4UIMessages(messages);
 
-  type AttachmentV4 = NonNullable<UIMessageV4['experimental_attachments']>[number];
   // Keyed by the user message's position among user messages: each user UI message
   // converts to exactly one user core message, in order.
-  const fileIdAttachmentsByUserIndex = new Map<number, AttachmentV4[]>();
+  const strippedAttachmentsByUserIndex = new Map<number, AttachmentV4[]>();
   let userIndex = 0;
 
   const prepared = sanitized.map(m => {
@@ -451,13 +475,11 @@ export function aiV4UIMessagesToAIV4CoreMessages(messages: UIMessageV4[]): CoreM
 
     if (!m.experimental_attachments?.length) return m;
 
-    const fileIdAttachments = m.experimental_attachments.filter(
-      a => categorizeFileData(a.url, a.contentType).type === 'providerFileId',
-    );
-    if (!fileIdAttachments.length) return m;
+    const strippedAttachments = m.experimental_attachments.filter(a => !isAttachmentSupportedByAIV4(a));
+    if (!strippedAttachments.length) return m;
 
-    fileIdAttachmentsByUserIndex.set(currentUserIndex, fileIdAttachments);
-    const remaining = m.experimental_attachments.filter(a => !fileIdAttachments.includes(a));
+    strippedAttachmentsByUserIndex.set(currentUserIndex, strippedAttachments);
+    const remaining = m.experimental_attachments.filter(a => !strippedAttachments.includes(a));
     return {
       ...m,
       experimental_attachments: remaining.length ? remaining : undefined,
@@ -465,19 +487,14 @@ export function aiV4UIMessagesToAIV4CoreMessages(messages: UIMessageV4[]): CoreM
   });
 
   const coreMessages = convertToCoreMessagesV4(prepared);
-  if (!fileIdAttachmentsByUserIndex.size) return coreMessages;
+  if (!strippedAttachmentsByUserIndex.size) return coreMessages;
 
   let coreUserIndex = 0;
   return coreMessages.map(coreMessage => {
     if (coreMessage.role !== 'user') return coreMessage;
-    const fileIdAttachments = fileIdAttachmentsByUserIndex.get(coreUserIndex++);
-    if (!fileIdAttachments) return coreMessage;
+    const strippedAttachments = strippedAttachmentsByUserIndex.get(coreUserIndex++);
+    if (!strippedAttachments) return coreMessage;
 
-    const fileParts = fileIdAttachments.map(a => ({
-      type: 'file' as const,
-      data: a.url,
-      mimeType: a.contentType || 'application/octet-stream',
-    }));
     const existingContent =
       typeof coreMessage.content === 'string'
         ? [{ type: 'text' as const, text: coreMessage.content }]
@@ -485,7 +502,7 @@ export function aiV4UIMessagesToAIV4CoreMessages(messages: UIMessageV4[]): CoreM
 
     return {
       ...coreMessage,
-      content: [...existingContent, ...fileParts],
+      content: [...existingContent, ...strippedAttachments.map(attachmentToCorePart)],
     };
   });
 }
@@ -695,31 +712,85 @@ function restoreAssistantFileProviderMetadata(
  */
 export type ToolCallConversionMode = 'response' | 'prompt' | 'prompt-with-suspended';
 
-/**
- * A step that dies after the model starts thinking but before the reasoning
- * signature arrives leaves a step block holding only unsigned reasoning.
- * Providers that require signed thinking (Anthropic, Bedrock) drop such parts,
- * sending `content: []` and failing every later turn with a 400 (#24558).
- */
-const REPLAYABLE_REASONING_KEYS = [
-  'signature',
-  'redactedData',
-  'itemId',
-  'reasoningEncryptedContent',
-  'thoughtSignature',
-];
-
-function hasReplayableReasoningMetadata(providerOptions: AIV5Type.ProviderMetadata | undefined): boolean {
-  return Object.values(providerOptions ?? {}).some(
-    value => !!value && typeof value === 'object' && REPLAYABLE_REASONING_KEYS.some(key => key in value),
-  );
-}
-
 function isUnforwardableReasoningOnlyMessage(message: AIV5Type.ModelMessage): boolean {
   if (message.role !== 'assistant' || !Array.isArray(message.content) || message.content.length === 0) return false;
   return message.content.every(
     part => part.type === 'reasoning' && !hasReplayableReasoningMetadata(part.providerOptions),
   );
+}
+
+type ProviderCustomModelPart = {
+  type: 'custom';
+  kind: string;
+  providerOptions?: AIV5Type.ProviderMetadata;
+};
+
+type ProviderCustomModelMessage = {
+  role: 'assistant';
+  content: ProviderCustomModelPart[];
+};
+
+function getProviderCustomUIPart(part: unknown):
+  | {
+      type: 'custom';
+      kind: string;
+      providerMetadata?: AIV5Type.ProviderMetadata;
+    }
+  | undefined {
+  if (!part || typeof part !== 'object') return undefined;
+  if (
+    !('type' in part) ||
+    part.type !== 'custom' ||
+    !('kind' in part) ||
+    typeof part.kind !== 'string' ||
+    part.kind.length === 0
+  ) {
+    return undefined;
+  }
+  return part as {
+    type: 'custom';
+    kind: string;
+    providerMetadata?: AIV5Type.ProviderMetadata;
+  };
+}
+
+function convertUIMessageWithProviderCustomParts(uiMsg: AIV5Type.UIMessage): AIV5Type.ModelMessage[] {
+  const produced: AIV5Type.ModelMessage[] = [];
+  let regularParts: AIV5Type.UIMessage['parts'] = [];
+
+  const flushRegularParts = () => {
+    if (regularParts.length === 0) return;
+    produced.push(...AIV5.convertToModelMessages([{ ...uiMsg, parts: regularParts }]));
+    regularParts = [];
+  };
+
+  for (const part of uiMsg.parts) {
+    const customPart = getProviderCustomUIPart(part);
+    if (!customPart) {
+      regularParts.push(part);
+      continue;
+    }
+
+    flushRegularParts();
+    if (uiMsg.role === 'assistant') {
+      const message: ProviderCustomModelMessage = {
+        role: 'assistant',
+        content: [
+          {
+            type: 'custom',
+            kind: customPart.kind,
+            ...(customPart.providerMetadata ? { providerOptions: customPart.providerMetadata } : {}),
+          },
+        ],
+      };
+      // AI SDK v5's ModelMessage type predates provider custom parts, even though
+      // newer provider specs accept and emit them at runtime.
+      produced.push(message as unknown as AIV5Type.ModelMessage);
+    }
+  }
+
+  flushRegularParts();
+  return produced;
 }
 
 /**
@@ -744,7 +815,10 @@ export function aiV5UIMessagesToAIV5ModelMessages(
   const converted: AIV5Type.ModelMessage[] = [];
   const dbMessagesById = new Map(dbMessages.map(message => [message.id, message]));
   for (const uiMsg of preprocessed) {
-    const produced = applyProviderToolErrorOutputs(AIV5.convertToModelMessages([uiMsg]), dbMessagesById.get(uiMsg.id));
+    const produced = applyProviderToolErrorOutputs(
+      convertUIMessageWithProviderCustomParts(uiMsg),
+      dbMessagesById.get(uiMsg.id),
+    );
     if (produced.length === 0) continue;
 
     const providerMetadata =

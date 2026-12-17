@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   selectLists: [] as any[],
 }));
 
-vi.mock('@earendil-works/pi-tui', () => {
+const mockUi = vi.hoisted(() => {
   class MockNode {
     children: MockNode[] = [];
 
@@ -42,7 +42,6 @@ vi.mock('@earendil-works/pi-tui', () => {
     constructor(
       public items: { value: string }[],
       _visibleRows?: number,
-      _theme?: unknown,
     ) {
       super();
       mocks.selectLists.push(this);
@@ -65,7 +64,6 @@ vi.mock('@earendil-works/pi-tui', () => {
     constructor(
       public items: { id: string; submenu?: (currentValue: string, done: (value?: string) => void) => MockNode }[],
       _visibleRows?: number,
-      _theme?: unknown,
       _onChange?: (id: string, value: string) => void,
       public onClose?: () => void,
     ) {
@@ -78,17 +76,19 @@ vi.mock('@earendil-works/pi-tui', () => {
     }
   }
 
-  return {
-    Box: MockNode,
-    Container: MockNode,
-    Input: MockInput,
-    SelectList: MockSelectList,
-    SettingsList: MockSettingsList,
-    Spacer: MockNode,
-    Text: MockNode,
-    matchesKey: (data: string, key: string) => data === `<${key}>`,
-  };
+  return { MockNode, MockInput, MockSelectList, MockSettingsList };
 });
+
+vi.mock('@earendil-works/pi-tui', () => ({
+  Box: mockUi.MockNode,
+  Container: mockUi.MockNode,
+  Input: mockUi.MockInput,
+  Spacer: mockUi.MockNode,
+  Text: mockUi.MockNode,
+  matchesKey: (data: string, key: string) => data === `<${key}>`,
+}));
+vi.mock('../menu-list.js', () => ({ MenuList: mockUi.MockSelectList }));
+vi.mock('../settings-menu.js', () => ({ SettingsMenu: mockUi.MockSettingsList }));
 
 import type { SettingsCallbacks, SettingsConfig } from '../settings.js';
 import { SettingsComponent } from '../settings.js';
@@ -111,6 +111,7 @@ function createConfig(overrides: Partial<SettingsConfig> = {}): SettingsConfig {
     experimentalAgent: null,
     backgroundToolsEnabled: false,
     webSearchProvider: 'auto',
+    experimentalCodeMode: false,
     tavilyKeyAvailable: false,
     parallelKeyAvailable: false,
     ...overrides,
@@ -132,6 +133,7 @@ function createCallbacks(overrides: Partial<SettingsCallbacks> = {}): SettingsCa
     onExperimentalAgentChange: vi.fn(),
     onBackgroundToolsChange: vi.fn(),
     onWebSearchProviderChange: vi.fn(),
+    onExperimentalCodeModeChange: vi.fn(),
     onClose: vi.fn(),
     ...overrides,
   };
@@ -280,6 +282,26 @@ describe('SettingsComponent background tools submenu', () => {
   });
 });
 
+describe('SettingsComponent experimental Code Mode submenu', () => {
+  it.each([false, true])('displays and changes the saved setting from %s', async enabled => {
+    const config = createConfig({ experimentalCodeMode: enabled });
+    const callbacks = createCallbacks();
+    new SettingsComponent(config, callbacks);
+    const item = mocks.lastSettingsList.items.find((setting: { id: string }) => setting.id === 'experimentalCodeMode');
+    expect(item.label).toBe('Experimental Code Mode');
+    expect(item.currentValue).toBe(enabled ? 'On' : 'Off');
+    expect(item.description).toContain('restart required');
+    const done = vi.fn();
+    item.submenu('', done);
+    const select = mocks.selectLists.at(-1);
+    expect(select.selectedIndex).toBe(enabled ? 0 : 1);
+    await select.onSelect({ value: enabled ? 'off' : 'on' });
+    expect(callbacks.onExperimentalCodeModeChange).toHaveBeenCalledWith(!enabled);
+    expect(config.experimentalCodeMode).toBe(!enabled);
+    expect(done).toHaveBeenCalledWith(enabled ? 'Off' : 'On');
+  });
+});
+
 describe('SettingsComponent mouse submenu', () => {
   const choices = [
     { value: 'off', label: 'Off', mouse: { dialogs: false, input: false } },
@@ -351,8 +373,8 @@ describe('SettingsComponent web search provider submenu', () => {
   it('always lists all providers, marking those missing their API key', () => {
     const { select } = openWebSearchSubmenu(createConfig({ tavilyKeyAvailable: true }));
     expect(select.items.map((i: { value: string }) => i.value)).toEqual(['auto', 'tavily', 'parallel']);
-    expect(select.items[1].label).toBe('  Tavily');
-    expect(select.items[2].label).toBe('  Parallel (unavailable)');
+    expect(select.items[1].label).toBe('Tavily');
+    expect(select.items[2].label).toBe('Parallel (unavailable)');
     expect(select.items[2].description).toContain('PARALLEL_API_KEY');
   });
 

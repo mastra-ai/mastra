@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -536,6 +536,7 @@ describe('factory skills catalog route', () => {
         content: '# Release Notes',
         origin: 'folder',
         builtIn: false,
+        files: {},
       });
       expect(skills.find(s => s.name === 'factory-triage')).toMatchObject({
         content: '# Our Triage',
@@ -552,7 +553,14 @@ describe('factory skills catalog route', () => {
         createSkill({ name: 'factory-plan', description: 'Our plan', instructions: '# Our plan' }),
       ]);
       expect(skills.filter(s => s.name === 'release-notes')).toEqual([
-        { name: 'release-notes', description: 'Code notes', content: '# From code', origin: 'code', builtIn: false },
+        {
+          name: 'release-notes',
+          description: 'Code notes',
+          content: '# From code',
+          origin: 'code',
+          builtIn: false,
+          files: {},
+        },
       ]);
       expect(skills.find(s => s.name === 'factory-plan')).toMatchObject({
         content: '# Our plan',
@@ -660,19 +668,31 @@ describe('project skill edit routes', () => {
       mountApiRoutes(app as never, routes);
       return app.request(path, init);
     };
-    const save = (user: TestAuthUser, projectId: string, name: string, content: string) =>
+    const save = (
+      user: TestAuthUser,
+      projectId: string,
+      name: string,
+      content: string,
+      files?: Record<string, string>,
+    ) =>
       request(user, `/web/factory/projects/${projectId}/skills/${name}`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, files }),
       });
     const revert = (user: TestAuthUser, projectId: string, name: string) =>
       request(user, `/web/factory/projects/${projectId}/skills/${name}`, { method: 'DELETE' });
-    const create = (user: TestAuthUser, projectId: string, name: string, content: string) =>
+    const create = (
+      user: TestAuthUser,
+      projectId: string,
+      name: string,
+      content: string,
+      files?: Record<string, string>,
+    ) =>
       request(user, `/web/factory/projects/${projectId}/skills`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name, content }),
+        body: JSON.stringify({ name, content, files }),
       });
     const list = async (user: TestAuthUser, projectId: string) => {
       const response = await request(user, `/web/factory/skills?projectId=${projectId}`);
@@ -687,6 +707,9 @@ describe('project skill edit routes', () => {
           edited?: { updatedBy: string; updatedAt: string };
           created?: { updatedBy: string; updatedAt: string };
           originalChanged?: boolean;
+          files?: Record<string, string>;
+          readOnlyFiles?: Record<string, number>;
+          ownFiles?: boolean;
         }[];
       };
     };
@@ -730,6 +753,186 @@ describe('project skill edit routes', () => {
       expect(await auditActions()).toEqual([
         { action: 'factory.skill.created', project: projectA.id, targets: [{ type: 'skill', id: 'release-notes' }] },
       ]);
+    });
+
+    it("stores a created skill's files, keeps them through a save without files, and replaces them with one", async () => {
+      const { projectA, create, save, skill } = await setup();
+      const files = { 'references/checks/preflight.md': '- tests pass', 'scripts/tag.sh': 'git tag "$1"' };
+      const response = await create(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes'), files);
+      expect(response.status).toBe(201);
+      expect(((await response.json()) as { skill: unknown }).skill).toMatchObject({ files });
+
+      expect((await save(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes v2'))).status).toBe(200);
+      expect(await skill(ADMIN, projectA.id, 'release-notes')).toMatchObject({ content: '# Notes v2', files });
+
+      const replaced = { 'assets/template.md': '# Release' };
+      expect((await save(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes v3'), replaced)).status).toBe(200);
+      expect((await skill(ADMIN, projectA.id, 'release-notes')).files).toEqual(replaced);
+    });
+
+    it.each([
+      ['outside the skill folders', { 'notes.md': 'x' }],
+      ['escaping the skill', { 'references/../../secret.md': 'x' }],
+      ['absolute', { '/references/a.md': 'x' }],
+      ['naming a folder', { 'references/': 'x' }],
+      ['both a file and a folder', { 'references/a': 'x', 'references/a/b.md': 'y' }],
+      ['both a file and a folder further up', { 'references/a': 'x', 'references/a/b/c.md': 'y' }],
+    ])('rejects files with a path %s', async (_case, files) => {
+      const { projectA, create, list } = await setup();
+      const response = await create(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes'), files);
+      expect(response.status).toBe(400);
+      expect((await list(ADMIN, projectA.id)).skills.map(s => s.name)).not.toContain('release-notes');
+    });
+
+    // Comparing every path with every other one would hold the shared server for seconds on a body this size.
+    it('turns down a request with far too many files without slowing the server', async () => {
+      const { projectA, create } = await setup();
+      const files = Object.fromEntries(Array.from({ length: 40_000 }, (_, i) => [`references/note-${i}.md`, '']));
+      const started = performance.now();
+      const response = await create(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes'), files);
+      expect(response.status).toBe(400);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    });
+
+    it('lists an app skill’s text and binary files, and edits its own copy of them until reverted', async () => {
+      const { projectA, save, revert, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'references'));
+      mkdirSync(join(dir, 'assets'));
+      writeFileSync(join(dir, 'references', 'style.md'), 'Short sentences.');
+      writeFileSync(join(dir, 'assets', 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]));
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+
+      expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
+        files: { 'references/style.md': 'Short sentences.' },
+        readOnlyFiles: { 'assets/logo.png': 6 },
+      });
+      expect((await skill(ADMIN, projectA.id, 'deploy-notes')).ownFiles).toBeUndefined();
+
+      // Saving only the SKILL.md keeps following the original's files.
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited)).status).toBe(200);
+      writeFileSync(join(dir, 'references', 'style.md'), 'Shorter sentences.');
+      const followed = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(followed.files).toEqual({ 'references/style.md': 'Shorter sentences.' });
+      expect(followed.ownFiles).toBeUndefined();
+
+      // Saving files makes the edit's own copy; the binary file still comes from the original.
+      const response = await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'scripts/tag.sh': 'git tag' });
+      expect(response.status).toBe(200);
+      writeFileSync(join(dir, 'references', 'style.md'), 'Changed again.');
+      expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
+        content: '# Ours',
+        files: { 'scripts/tag.sh': 'git tag' },
+        readOnlyFiles: { 'assets/logo.png': 6 },
+        ownFiles: true,
+      });
+      // A SKILL.md-only save keeps the copy.
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited)).status).toBe(200);
+      expect((await skill(ADMIN, projectA.id, 'deploy-notes')).files).toEqual({ 'scripts/tag.sh': 'git tag' });
+
+      expect((await revert(ADMIN, projectA.id, 'deploy-notes')).status).toBe(200);
+      const reverted = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(reverted.files).toEqual({ 'references/style.md': 'Changed again.' });
+      expect(reverted.ownFiles).toBeUndefined();
+    });
+
+    it('keeps an app skill’s files outside the skill folders read-only, so its other files can still be edited', async () => {
+      const { projectA, save, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'references'));
+      writeFileSync(join(dir, 'LICENSE.txt'), 'MIT');
+      writeFileSync(join(dir, 'references', 'style.md'), 'Short sentences.');
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+
+      const listed = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(listed.files).toEqual({ 'references/style.md': 'Short sentences.' });
+      expect(listed.readOnlyFiles).toEqual({ 'LICENSE.txt': 3 });
+
+      const response = await save(ADMIN, projectA.id, 'deploy-notes', edited, {
+        'references/style.md': 'Shorter sentences.',
+      });
+      expect(response.status).toBe(200);
+      expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
+        files: { 'references/style.md': 'Shorter sentences.' },
+        readOnlyFiles: { 'LICENSE.txt': 3 },
+        ownFiles: true,
+      });
+    });
+
+    it('refuses a saved file inside a read-only file of the original, which the copy keeps', async () => {
+      const { projectA, save, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'assets'));
+      writeFileSync(join(dir, 'assets', 'blob'), Buffer.from([0x00, 0xff]));
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+
+      const response = await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'assets/blob/readme.md': 'x' });
+      expect(response.status).toBe(400);
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'assets/blob': 'text' })).status).toBe(400);
+      expect((await skill(ADMIN, projectA.id, 'deploy-notes')).edited).toBeUndefined();
+    });
+
+    it('lists an app skill’s text files past what one save holds as read-only, so a file edit still saves', async () => {
+      const { projectA, save, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'references'));
+      const name = (i: number) => `references/note-${String(i).padStart(2, '0')}.md`;
+      for (let i = 0; i < 51; i++) writeFileSync(join(dir, name(i)), `Note ${i}`);
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+
+      const listed = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(Object.keys(listed.files!)).toHaveLength(50);
+      expect(listed.readOnlyFiles).toEqual({ [name(50)]: 'Note 50'.length });
+
+      const response = await save(ADMIN, projectA.id, 'deploy-notes', edited, {
+        ...listed.files,
+        [name(0)]: 'Changed',
+      });
+      expect(response.status).toBe(200);
+      const saved = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(saved.files![name(0)]).toBe('Changed');
+      expect(saved.readOnlyFiles).toEqual({ [name(50)]: 'Note 50'.length });
+    });
+
+    it('checks a copy’s saves against the files it keeps, not files the original added since', async () => {
+      const { projectA, save, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'assets'));
+      writeFileSync(join(dir, 'assets', 'data'), Buffer.from([0x00, 0xff]));
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'assets/blob/readme.md': 'x' })).status).toBe(
+        200,
+      );
+
+      // The original later gains a binary where the copy has a folder, and turns its kept binary into text.
+      writeFileSync(join(dir, 'assets', 'blob'), Buffer.from([0x00, 0xff]));
+      writeFileSync(join(dir, 'assets', 'data'), 'now text');
+      expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
+        files: { 'assets/blob/readme.md': 'x' },
+        readOnlyFiles: { 'assets/data': 'now text'.length },
+      });
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'assets/blob/readme.md': 'y' })).status).toBe(
+        200,
+      );
+    });
+
+    it('lists the other skills when a file of one app skill can’t be read', async () => {
+      const { projectA, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'references'));
+      writeFileSync(join(dir, 'references', 'style.md'), 'Short sentences.');
+      symlinkSync(join(dir, 'missing.md'), join(dir, 'references', 'broken.md'));
+
+      expect((await skill(ADMIN, projectA.id, 'deploy-notes')).files).toEqual({
+        'references/style.md': 'Short sentences.',
+      });
+      expect(await skill(ADMIN, projectA.id, 'factory-plan')).toMatchObject({ origin: 'bundled' });
     });
 
     it('creates a skill with an all-digit name when the SKILL.md quotes it, as the settings editor writes it', async () => {

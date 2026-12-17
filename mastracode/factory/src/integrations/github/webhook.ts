@@ -113,6 +113,8 @@ export interface GithubWebhookDispatchDependencies {
     options?: { includeTerminal?: boolean },
   ) => Promise<GithubSignalSubscriptionRow[]>;
   retireSubscription?: (id: string, status: 'open' | 'closed' | 'merged') => Promise<void>;
+  /** Lists every subscription of a thread, to tell whether a merge finishes the thread's work. */
+  listThreadSubscriptions?: (subscription: GithubSignalSubscriptionRow) => Promise<GithubSignalSubscriptionRow[]>;
   isAuthorizedSender?: (notification: GithubWebhookNotification) => Promise<boolean>;
   /** Called when the sender gate drops a notification, so the drop is observable. */
   onSenderRejected?: (notification: GithubWebhookNotification) => void;
@@ -484,19 +486,51 @@ async function isAuthorizedGithubSender(
 }
 
 /**
- * Tell the chat thread that asked for this work that its pull request merged,
- * which closes the thread out. Best effort: the agent already has the
- * notification, so a chat failure must not turn it into a redelivery.
+ * Tell the chat thread that asked for this work that its pull request merged.
+ * The merge closes the thread out only when no other pull request the thread
+ * opened is still open: a side pull request (a flaky-test fix the main one
+ * waits on) merging first must not mark the thread done. Best effort: the
+ * agent already has the notification, so a chat failure must not turn it into
+ * a redelivery.
  */
 function announceMerged(
   dependencies: GithubWebhookDispatchDependencies,
   subscription: GithubSignalSubscriptionRow,
   url: string | undefined,
 ): void {
-  if (!subscription.threadId) return;
-  const target = url ?? `https://github.com/${subscription.data.repositorySlug}/pull/${subscription.data.changeRequestId}`;
-  void announcePullRequest(dependencies.controller.getChannels?.(), subscription.threadId, 'merged', target).catch(
-    error => console.warn('[GitHub Webhook] merged announcement failed', { subscriptionId: subscription.id, error }),
+  const threadId = subscription.threadId;
+  if (!threadId) return;
+  const target =
+    url ?? `https://github.com/${subscription.data.repositorySlug}/pull/${subscription.data.changeRequestId}`;
+  const listThreadSubscriptions =
+    dependencies.listThreadSubscriptions ??
+    (async (row: GithubSignalSubscriptionRow) => {
+      if (!dependencies.github) throw new Error('GitHub integration is required to load thread subscriptions.');
+      const { subscriptions } = dependencies.github.integrationStorage;
+      if (row.sessionId) return subscriptions.listBySession(row.sessionId);
+      if (row.resourceId) return subscriptions.listByThread(row.resourceId, threadId);
+      throw new Error('The subscription names neither a session nor a resource.');
+    });
+  void (async () => {
+    // Without the thread's rows the merge cannot be shown to finish the
+    // work, so the link still posts but the thread is not marked done.
+    const rows = await listThreadSubscriptions(subscription).catch(error => {
+      console.warn('[GitHub Webhook] thread subscription lookup failed', { subscriptionId: subscription.id, error });
+      return undefined;
+    });
+    const markDone =
+      !!rows &&
+      !rows.some(
+        row =>
+          row.id !== subscription.id &&
+          row.orgId === subscription.orgId &&
+          row.threadId === threadId &&
+          row.status === 'open' &&
+          isFactoryManagedAuthoringSubscription(row),
+      );
+    await announcePullRequest(dependencies.controller.getChannels?.(), threadId, 'merged', target, { markDone });
+  })().catch(error =>
+    console.warn('[GitHub Webhook] merged announcement failed', { subscriptionId: subscription.id, error }),
   );
 }
 
@@ -546,9 +580,13 @@ export async function dispatchGithubWebhook(
       continue;
     }
     try {
+      let pendingRunContext: ReturnType<typeof subscriptionRunContext> | undefined;
+      const runContextOnce = () =>
+        (pendingRunContext ??= subscriptionRunContext(subscription, dependencies.github?.sourceControlStorage));
       const session = await resolveSubscriptionSession(dependencies.controller, subscription, {
         label: 'GitHub',
         sourceControl: dependencies.github?.sourceControlStorage,
+        runContext: runContextOnce,
       });
       // No session means this deployment does not hold the subscribed thread.
       // That is not a delivery failure, so it must not be retried or counted as
@@ -560,7 +598,7 @@ export async function dispatchGithubWebhook(
         continue;
       }
       const overrides = managedInlineReviewOverrides(notification, subscription);
-      const runContext = await subscriptionRunContext(subscription, dependencies.github?.sourceControlStorage);
+      const runContext = await runContextOnce();
       // Without a tenant identity the run fails closed on credential resolution
       // after routing has accepted the signal, and a terminal notification would
       // already have retired the subscription. Fail before sending so the target

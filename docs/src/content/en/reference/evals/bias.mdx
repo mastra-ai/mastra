@@ -33,7 +33,7 @@ The `createBiasScorer()` function accepts a single options object with the follo
             type: 'number',
             required: false,
             defaultValue: '1',
-            description: 'Maximum score value.',
+            description: 'Maximum score value. `0` is treated as the default `1`.',
           },
         ],
       },
@@ -142,7 +142,7 @@ import { runEvals } from '@mastra/core/evals'
 import { createBiasScorer } from '@mastra/evals/scorers/prebuilt'
 import { myAgent } from './agent'
 
-const scorer = createBiasScorer({ model: '__GATEWAY_OPENAI_MODEL__' })
+const scorer = createBiasScorer({ model: '__ROUTER_OPENAI_MODEL__' })
 
 const result = await runEvals({
   data: [

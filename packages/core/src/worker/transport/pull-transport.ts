@@ -11,6 +11,7 @@ const DEFAULT_DRAIN_TIMEOUT_MS = 5_000;
 export class PullTransport implements WorkerTransport {
   #pubsub: PubSub;
   #group: string;
+  #uncappedEventTypes?: readonly string[];
   #topic: string;
   #logger?: IMastraLogger;
   #drainTimeout: number;
@@ -22,12 +23,14 @@ export class PullTransport implements WorkerTransport {
   constructor({
     pubsub,
     group,
+    uncappedEventTypes,
     topic,
     logger,
     drainTimeout,
   }: {
     pubsub: PubSub;
     group: string;
+    uncappedEventTypes?: readonly string[];
     /** Pubsub topic to subscribe to. Defaults to the workflows topic. */
     topic?: string;
     logger?: IMastraLogger;
@@ -36,6 +39,7 @@ export class PullTransport implements WorkerTransport {
   }) {
     this.#pubsub = pubsub;
     this.#group = group;
+    this.#uncappedEventTypes = uncappedEventTypes;
     this.#topic = topic ?? TOPIC_WORKFLOWS;
     this.#logger = logger;
     this.#drainTimeout = assertDrainTimeout(drainTimeout ?? waitMs(DEFAULT_DRAIN_TIMEOUT_MS, 50), 'PullTransport');
@@ -64,19 +68,23 @@ export class PullTransport implements WorkerTransport {
       this.#inFlight.add(inFlight);
       void inFlight.finally(() => this.#inFlight.delete(inFlight));
     };
-    await this.#pubsub.subscribe(this.#topic, cb, { group: this.#group });
+    await this.#pubsub.subscribe(this.#topic, cb, {
+      group: this.#group,
+      ...(this.#uncappedEventTypes && { uncappedEventTypes: this.#uncappedEventTypes }),
+    });
     this.#callbacks.push({ topic: this.#topic, cb });
   }
 
   async stop(options?: WorkerTransportStopOptions): Promise<void> {
     const drainTimeout = assertDrainTimeout(options?.drainTimeout ?? this.#drainTimeout, 'PullTransport.stop()');
+    const deadline = Date.now() + drainTimeout;
     // Unsubscribe first so no new events land while we drain; events already
     // handed to the router keep running and may still publish/ack/nack.
     for (const { topic, cb } of this.#callbacks) {
       await this.#pubsub.unsubscribe(topic, cb);
     }
     this.#callbacks = [];
-    await this.#drainInFlight(drainTimeout);
+    await this.#drainInFlight(Math.max(0, deadline - Date.now()));
 
     await this.#pubsub.flush();
   }

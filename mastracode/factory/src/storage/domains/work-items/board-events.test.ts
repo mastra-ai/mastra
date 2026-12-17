@@ -69,8 +69,8 @@ async function claim(storage: WorkItemsStorage): Promise<FactoryDeferredDecision
   return claimed;
 }
 
-function leaseOf(decision: FactoryDeferredDecisionRecord) {
-  return { id: decision.id, orgId: decision.orgId, factoryProjectId: decision.factoryProjectId, ownerId: 'worker-1' };
+function leaseOf(row: Pick<FactoryDeferredDecisionRecord, 'id' | 'orgId' | 'factoryProjectId'>) {
+  return { id: row.id, orgId: row.orgId, factoryProjectId: row.factoryProjectId, ownerId: 'worker-1' };
 }
 
 async function failForGood(
@@ -225,6 +225,41 @@ describe('board announcements', () => {
 
     await storage.supersedeDecisionsForWorkItem({ ...SCOPE, workItemId, supersededAt: NOW });
     expect(announced).toEqual([SCOPE]);
+  });
+
+  // The run queue counts a kickoff a host runs on its own runtime, so its board must hear when it starts and ends.
+  it('announces a kickoff handed to its host and its run ending, and keeps its lease renewal silent', async () => {
+    const { storage, announced } = await makeStorage();
+    const workItemId = await seedWorkItem(storage);
+    await storage.prepareRunStart({
+      ...SCOPE,
+      userId: 'u',
+      workItem: { id: workItemId, input: item },
+      role: 'work',
+      session: { sessionId: 'agent', threadId: 'thread', branch: 'factory/x' },
+      resourceId: SCOPE.factoryProjectId,
+      kickoffKey: 'kickoff',
+      kickoffMessage: 'Fix it.',
+    });
+    const [kickoff] = await storage.claimPendingStarts(LEASE);
+    if (!kickoff) throw new Error('Expected a claimed kickoff');
+    announced.length = 0;
+
+    await storage.renewPendingStartLease(leaseOf(kickoff), new Date(NOW.getTime() + 60_000));
+    expect(announced).toEqual([]);
+
+    await storage.handOffPendingStart(leaseOf(kickoff), NOW);
+    expect(announced).toEqual([SCOPE]);
+
+    await storage.endHostedPendingStart({
+      ...SCOPE,
+      bindingId: kickoff.bindingId,
+      attempt: kickoff.attempts,
+      status: 'sent',
+      availableAt: NOW,
+      now: NOW,
+    });
+    expect(announced).toEqual([SCOPE, SCOPE]);
   });
 
   it('announces a deleted card', async () => {

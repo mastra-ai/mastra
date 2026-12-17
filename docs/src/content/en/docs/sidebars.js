@@ -79,6 +79,11 @@ const sidebars = {
               id: 'agents/code-mode',
               label: 'Code Mode',
             },
+            {
+              type: 'doc',
+              id: 'agents/code-mode-psychoscript',
+              label: 'Code Mode on psychoscript',
+            },
           ],
         },
         {
@@ -254,6 +259,11 @@ const sidebars = {
             },
             {
               type: 'doc',
+              id: 'knowledge/sequences',
+              label: 'Sequences',
+            },
+            {
+              type: 'doc',
               id: 'knowledge/search',
               label: 'Search',
             },
@@ -261,6 +271,11 @@ const sidebars = {
               type: 'doc',
               id: 'knowledge/load-your-content',
               label: 'Load your content',
+            },
+            {
+              type: 'doc',
+              id: 'knowledge/importers',
+              label: 'Importers',
             },
             {
               type: 'link',
@@ -540,6 +555,11 @@ const sidebars = {
           items: [
             {
               type: 'doc',
+              id: 'auth/agent-identity',
+              label: 'Agent Identity',
+            },
+            {
+              type: 'doc',
               id: 'auth/composite-auth',
               label: 'Composite Auth',
             },
@@ -785,6 +805,11 @@ const sidebars = {
               id: 'guides/build-an-eval-loop',
               label: 'Build an eval loop',
             },
+            {
+              type: 'doc',
+              id: 'guides/testing-stateful-agents',
+              label: 'Testing stateful agents',
+            },
           ],
         },
       ],
@@ -823,16 +848,72 @@ const sidebars = {
           type: 'category',
           label: 'APIs',
           items: [
-            { type: 'doc', id: 'mastra-platform/gateway/api/chat-completions', label: 'Chat Completions' },
-            { type: 'doc', id: 'mastra-platform/gateway/api/responses', label: 'Responses' },
-            { type: 'doc', id: 'mastra-platform/gateway/api/messages', label: 'Anthropic Messages' },
-            { type: 'doc', id: 'mastra-platform/gateway/api/embeddings', label: 'Embeddings' },
-            { type: 'doc', id: 'mastra-platform/gateway/api/decisions', label: 'Decisions' },
-            { type: 'doc', id: 'mastra-platform/gateway/api/rerank', label: 'Rerank' },
-            { type: 'doc', id: 'mastra-platform/gateway/api/images', label: 'Images' },
-            { type: 'doc', id: 'mastra-platform/gateway/api/videos', label: 'Videos' },
-            { type: 'doc', id: 'mastra-platform/gateway/api/audio', label: 'Audio' },
-            { type: 'doc', id: 'mastra-platform/gateway/api/models', label: 'Models list' },
+            { type: 'doc', id: 'mastra-platform/gateway/api/create-chat-completion', label: 'Chat Completions' },
+            {
+              type: 'category',
+              label: 'Responses',
+              link: { type: 'doc', id: 'mastra-platform/gateway/api/create-response' },
+              items: [
+                { type: 'doc', id: 'mastra-platform/gateway/api/get-response', label: 'Retrieve a response' },
+                { type: 'doc', id: 'mastra-platform/gateway/api/delete-response', label: 'Delete a response' },
+                { type: 'doc', id: 'mastra-platform/gateway/api/list-response-input-items', label: 'List input items' },
+              ],
+            },
+            {
+              type: 'category',
+              label: 'Anthropic Messages',
+              link: { type: 'doc', id: 'mastra-platform/gateway/api/create-message' },
+              items: [{ type: 'doc', id: 'mastra-platform/gateway/api/count-message-tokens', label: 'Count tokens' }],
+            },
+            {
+              type: 'category',
+              label: 'Google Gemini',
+              link: { type: 'doc', id: 'mastra-platform/gateway/api/generate-content' },
+              items: [{ type: 'doc', id: 'mastra-platform/gateway/api/stream-generate-content', label: 'Stream' }],
+            },
+            { type: 'doc', id: 'mastra-platform/gateway/api/create-embeddings', label: 'Embeddings' },
+            { type: 'doc', id: 'mastra-platform/gateway/api/create-decision', label: 'Decisions' },
+            { type: 'doc', id: 'mastra-platform/gateway/api/create-rerank', label: 'Rerank' },
+            {
+              type: 'category',
+              label: 'Images',
+              link: { type: 'doc', id: 'mastra-platform/gateway/api/generate-image' },
+              items: [{ type: 'doc', id: 'mastra-platform/gateway/api/edit-image', label: 'Edit an image' }],
+            },
+            {
+              type: 'category',
+              label: 'Videos',
+              link: { type: 'doc', id: 'mastra-platform/gateway/api/create-video' },
+              items: [
+                { type: 'doc', id: 'mastra-platform/gateway/api/list-videos', label: 'List jobs' },
+                { type: 'doc', id: 'mastra-platform/gateway/api/get-video', label: 'Retrieve a job' },
+                { type: 'doc', id: 'mastra-platform/gateway/api/get-video-content', label: 'Download a video' },
+              ],
+            },
+            {
+              type: 'category',
+              label: 'Audio',
+              link: { type: 'doc', id: 'mastra-platform/gateway/api/create-speech' },
+              items: [{ type: 'doc', id: 'mastra-platform/gateway/api/create-transcription', label: 'Transcriptions' }],
+            },
+            {
+              type: 'category',
+              label: 'Models',
+              link: { type: 'doc', id: 'mastra-platform/gateway/api/list-models' },
+              items: [{ type: 'doc', id: 'mastra-platform/gateway/api/get-model', label: 'Retrieve a model' }],
+            },
+            { type: 'doc', id: 'mastra-platform/gateway/api/get-credits', label: 'Credits' },
+            {
+              type: 'category',
+              label: 'Files',
+              link: { type: 'doc', id: 'mastra-platform/gateway/api/list-anthropic-files' },
+              items: [
+                { type: 'doc', id: 'mastra-platform/gateway/api/upload-anthropic-file', label: 'Upload a file' },
+                { type: 'doc', id: 'mastra-platform/gateway/api/get-anthropic-file', label: 'Retrieve metadata' },
+                { type: 'doc', id: 'mastra-platform/gateway/api/delete-anthropic-file', label: 'Delete a file' },
+                { type: 'doc', id: 'mastra-platform/gateway/api/download-anthropic-file', label: 'Download a file' },
+              ],
+            },
           ],
         },
         { type: 'doc', id: 'mastra-platform/gateway/models-and-routing', label: 'Models and routing' },
@@ -852,7 +933,9 @@ const sidebars = {
       },
       items: [
         { type: 'doc', id: 'mastra-platform/observability/trace-intelligence', label: 'Trace Intelligence' },
-        { type: 'doc', id: 'mastra-platform/alerts', label: 'Alerts and notifications' },
+        { type: 'doc', id: 'mastra-platform/observability/dashboards', label: 'Dashboards' },
+        { type: 'doc', id: 'mastra-platform/observability/alerts', label: 'Alerts' },
+        { type: 'doc', id: 'mastra-platform/observability/import-traces', label: 'Import traces' },
       ],
     },
     {
@@ -885,6 +968,7 @@ const sidebars = {
       collapsible: false,
       className: 'sidebar-group-name',
       items: [
+        { type: 'doc', id: 'mastra-platform/mcp', label: 'MCP server', customProps: { tags: ['new'] } },
         { type: 'doc', id: 'mastra-platform/team-members', label: 'Team members' },
         { type: 'doc', id: 'mastra-platform/access-tokens', label: 'Access tokens' },
       ],

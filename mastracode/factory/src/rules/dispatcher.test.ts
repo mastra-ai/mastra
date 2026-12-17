@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import type { FactoryCommitDecision } from '@internal/factory-contract';
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
@@ -7,10 +8,20 @@ import { createSignal } from '@mastra/core/signals';
 import { readObjective, resolveGoalStore, writeObjective } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { Hono } from 'hono';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { boardRegistryOf, createBoardRegistry, defineBoard, workBoard } from '../boards/index.js';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/engine.js';
+import { createDispatcherBoardEngine } from '../board-engine/engine.js';
+import {
+  boardRegistryOf,
+  CHANGE_REQUEST_AUTHOR_METADATA_KEY,
+  createBoardRegistry,
+  defineBoard,
+  FACTORY_AGENT_ID,
+  workBoard,
+} from '../boards/index.js';
 import type { BoardPhaseDefinition, BoardRegistry } from '../boards/index.js';
+import type { IntakeRoutesReader } from '../boards/intake-routing.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { reviewBoard } from '../boards/review.js';
 import {
@@ -24,12 +35,23 @@ import {
 import { BUILD_OBJECTIVE } from '../boards/work.js';
 import { publishReviewStatus } from '../integrations/github/review-status.js';
 import { DecisionAttentionProvider, failedDecisionAttentionSpec } from '../routes/attention-providers.js';
+import { BoardLiveStateRoutes } from '../routes/board-live-state.js';
+import type { BoardLiveStateRoutesDeps } from '../routes/board-live-state.js';
 import type { RunQueueResponse } from '../routes/contracts.js';
 import { prepareFactoryRuleBinding } from '../routes/surface.js';
 import { fakeRouteAuth, mountApiRoutes } from '../routes/test-utils.js';
 import { WorkItemRoutes } from '../routes/work-items.js';
 import { resolveFactoryCredentialTenant } from '../session/credential-policy.js';
-import { FACTORY_OPEN_RUNS_SETTING, observeSessionRunEnd, waitForSessionRunAudit } from '../session/run-audit.js';
+import {
+  FACTORY_OPEN_RUNS_SETTING,
+  listThreadOpenRuns,
+  isOpenRunLiveElsewhere,
+  observeSessionRunEnd,
+  waitForSessionRunAudit,
+} from '../session/run-audit.js';
+import type { StoredIntakeRouteRecord } from '../storage/domains/boards/base.js';
+import { factoryOpenRunSchema } from '../storage/domains/open-runs/base.js';
+import type { OpenRunsStorage } from '../storage/domains/open-runs/base.js';
 import { FACTORY_RULE_MATERIALIZATION_KEY, WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { Cards } from '../storage/domains/work-items/cards.js';
@@ -46,7 +68,7 @@ import type { FactoryBindingPreparationInput, FactoryReviewStatusEvent } from '.
 import { createPhaseGoalEnder, PHASE_GOAL_METADATA_KEY } from './phase-goal.js';
 import type { FactoryStartCoordinator } from './start-coordinator.js';
 import { FactoryTransitionService } from './transition-service.js';
-import type { FactoryCommitDecision } from './types.js';
+import type { FactoryTransitionRequest } from './transition-service.js';
 
 const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
 
@@ -93,10 +115,23 @@ function createSession(
     /**
      * Per-call notification outcomes. `deliver` models a kickoff queued onto a
      * run already in flight; `endRun: true` ends that run afterwards, freeing
-     * the session for a redelivery. Exhausted entries fall back to the default
-     * wake response.
+     * the session for a redelivery. `takenBy` names the run that takes the
+     * kickoff: `busy-run` is the run in flight itself, `starting-run` is under
+     * way when the busy run's end is seen, `next-turn` begins on a later tick,
+     * and `test` leaves the kickoff run's events to the test. Without
+     * `takenBy` the ack is all there is, as when the thread was busy and core
+     * sent only a summary. `kickoffRunEnd` is how the run that took the
+     * kickoff ends. Exhausted entries fall back to the default wake response.
      */
-    notificationResponses?: Array<{ action: 'deliver'; endRun?: boolean } | { action: 'wake' }>;
+    notificationResponses?: Array<
+      | {
+          action: 'deliver';
+          endRun?: boolean;
+          takenBy?: 'busy-run' | 'starting-run' | 'next-turn' | 'test';
+          kickoffRunEnd?: 'complete' | 'error';
+        }
+      | { action: 'wake' }
+    >;
     /**
      * The kicked-off run suspends on `submit_plan`. Like core, the suspension
      * ends the run (`agent_end: 'suspended'`); answering it resumes a run that
@@ -112,7 +147,15 @@ function createSession(
 ) {
   let threadId = 'thread-1';
   const settings: Record<string, unknown> = {};
-  const agentEndListeners = new Set<(event: { type: string; reason?: string; error?: unknown }) => void>();
+  const agentEndListeners = new Set<
+    (event: { type: string; reason?: string; error?: unknown; message?: { id: string; role: string } }) => void
+  >();
+  /** A run reports a signal as it takes it, the way the session relays the run's stream. */
+  const emitSignalTaken = (signalId: string) => {
+    for (const listener of agentEndListeners) {
+      listener({ type: 'message_start', message: { id: signalId, role: 'signal' } });
+    }
+  };
   const emitAgentEnd = (reason = options?.agentEndReason) => {
     if (reason === 'error' && options?.runError) {
       for (const listener of agentEndListeners) {
@@ -170,20 +213,39 @@ function createSession(
       const scripted = options?.notificationResponses?.[notificationSends];
       notificationSends += 1;
       if (scripted?.action === 'deliver') {
-        if (scripted.endRun) {
+        // As core does, only a send that hands over the notification itself names the signal it went out as.
+        const deliveredSignalId = scripted.takenBy ? `notification-signal-${notificationSends}` : undefined;
+        /** The run that takes the kickoff reports it and ends on a later tick. */
+        const runKickoff = () => {
+          emitSignalTaken(deliveredSignalId!);
+          setTimeout(() => emitAgentEnd(scripted.kickoffRunEnd ?? 'complete'), 0);
+        };
+        if (scripted.takenBy === 'busy-run') {
+          // The run in flight takes the kickoff at a later step, so its own end is the kickoff run's.
+          setTimeout(runKickoff, 0);
+        } else if (scripted.endRun) {
           // The busy run finishes without acting on the queued kickoff, which
           // is the moment the session becomes free to take it again.
-          queueMicrotask(() => emitAgentEnd('complete'));
+          queueMicrotask(() => {
+            emitAgentEnd('complete');
+            if (scripted.takenBy === 'starting-run') runKickoff();
+            if (scripted.takenBy === 'next-turn') setTimeout(runKickoff, 0);
+          });
         }
-        return { persisted: Promise.resolve(), accepted: Promise.resolve({ action: 'deliver' }) };
+        return {
+          record: { deliveredSignalId },
+          persisted: Promise.resolve(),
+          accepted: Promise.resolve({ action: 'deliver' }),
+        };
       }
       if (scripted?.action === 'wake') {
         return {
+          record: {},
           persisted: Promise.resolve(),
           accepted: Promise.resolve({ action: 'wake', output: { consumeStream } }),
         };
       }
-      return { persisted: Promise.resolve(), accepted: notificationAccepted };
+      return { record: {}, persisted: Promise.resolve(), accepted: notificationAccepted };
     },
   );
   const abort = vi.fn(() => {});
@@ -197,6 +259,9 @@ function createSession(
       getSetting: vi.fn(async ({ key }: { key: string }) => settings[key]),
       getSettingOn: vi.fn(async ({ key }: { threadId: string; key: string }) => settings[key]),
       setSetting: vi.fn(async ({ key, value }: { key: string; value: unknown }) => {
+        settings[key] = value;
+      }),
+      setSettingOn: vi.fn(async ({ key, value }: { threadId: string; key: string; value: unknown }) => {
         settings[key] = value;
       }),
       rename: vi.fn(async () => {}),
@@ -249,7 +314,10 @@ function createSession(
       } else if (!options?.signalAccepted && !options?.dropDeliveredSignal) {
         // Default landed-deliver path: the in-flight run drains the prompt and
         // finishes, which is what the dispatcher now waits to observe.
-        queueMicrotask(() => emitAgentEnd(options?.agentEndReason ?? 'complete'));
+        queueMicrotask(async () => {
+          await options?.beforeRunEnd?.();
+          emitAgentEnd(options?.agentEndReason ?? 'complete');
+        });
       }
       if (redelivered) return { accepted: Promise.resolve({ accepted: true as const, action: 'wake' }) };
       return { accepted: options?.signalAccepted ?? Promise.resolve({ accepted: true, action: 'deliver' }) };
@@ -287,6 +355,7 @@ function createSession(
     sendNotificationSignal,
     consumeStream,
     emitAgentEnd,
+    emitSignalTaken,
     abort,
     getAgentEndListenerCount: () => agentEndListeners.size,
   };
@@ -366,6 +435,31 @@ async function armItem(storage: WorkItemsStorage, workItemId: string) {
   });
 }
 
+async function bindReviewRun(storage: WorkItemsStorage, workItemId: string) {
+  const prepared = await storage.prepareRunStart({
+    orgId: 'org-1',
+    userId: 'user-1',
+    factoryProjectId: PROJECT_ID,
+    workItem: {
+      id: workItemId,
+      input: {
+        externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+        title: 'Fix issue',
+        stages: ['execute'],
+        sessions: {},
+        metadata: {},
+      },
+    },
+    role: 'review',
+    session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+    resourceId: PROJECT_ID,
+    kickoffKey: `kickoff-review-${workItemId}`,
+    kickoffMessage: null,
+  });
+  await storage.markPendingStart(prepared.binding.id, 'sent');
+  return prepared.binding;
+}
+
 async function bindWorkRun(storage: WorkItemsStorage, workItemId: string) {
   const prepared = await storage.prepareRunStart({
     orgId: 'org-1',
@@ -403,6 +497,40 @@ async function runCleanup(dispatcher: FactoryDecisionDispatcher, storage: WorkIt
   sweep.mockRestore();
 }
 
+/** Creates the durable source-control session row a Factory start resolves before binding `session-1`. */
+async function createDurableSession(seed: Awaited<ReturnType<typeof createFactoryStorageForTests>>) {
+  const handle = seed.sourceControl.forIntegration('github');
+  const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Mastra' } });
+  const installation = await handle.installations.upsert({
+    orgId: 'org-1',
+    connectedByUserId: 'user-1',
+    externalId: 'installation-1',
+  });
+  const repository = await handle.repositories.upsert({
+    orgId: 'org-1',
+    input: { installationId: installation.id, externalId: 'repo-1', slug: 'mastra-ai/mastra', defaultBranch: 'main' },
+  });
+  const connection = await handle.connections.create({
+    orgId: 'org-1',
+    factoryProjectId: project.id,
+    installationId: installation.id,
+    createdByUserId: 'user-1',
+  });
+  const link = await handle.projectRepositories.link({
+    orgId: 'org-1',
+    connectionId: connection.id,
+    repositoryId: repository.id,
+  });
+  return handle.sessions.create({
+    sessionId: 'session-1',
+    projectRepositoryId: link.id,
+    orgId: 'org-1',
+    userId: 'user-1',
+    branch: 'factory/issue-1',
+    baseBranch: 'main',
+  });
+}
+
 /**
  * Work with Planning and Building ending in an auto-approved `submit_plan`: the only way the
  * dispatcher answers a plan itself now that the project switch is gone.
@@ -412,12 +540,14 @@ function plansAutoApprovedBoards(): BoardRegistry {
     id: 'work',
     name: 'Work',
     initialPhase: 'intake',
-    sourceClosed: workBoard.sourceClosed,
     tools: workBoard.tools,
     phases: {
       ...workBoard.phases,
       planning: { ...workBoard.phases.planning, exitTool: { id: 'submit_plan', autoApprove: true } },
-      execute: { ...workBoard.phases.execute, exitTool: { id: 'submit_plan', autoApprove: true } },
+      execute: {
+        ...workBoard.phases.execute,
+        exitTool: { id: 'submit_plan', autoApprove: true, approved: 'review' },
+      },
     },
   });
   return new Map([[board.id, board]]);
@@ -460,6 +590,19 @@ async function decisionByKey(storage: WorkItemsStorage, idempotencyKey: string) 
   return rows.find(row => row.idempotencyKey === idempotencyKey);
 }
 
+/** Open runs a dispatcher recorded on the shared ledger. */
+/**
+ * Lets a dispatch reach `reached` without moving the fake clock. Storage I/O (a Postgres round
+ * trip) happens outside fake time, so one `advanceTimersByTimeAsync(0)` can return before it lands.
+ */
+async function untilFakeClockSettles(reached: () => unknown): Promise<void> {
+  await vi.waitFor(reached, { interval: 0, timeout: 5_000 });
+}
+
+async function seedOpenRuns(seed: { openRuns: OpenRunsStorage }, runs: Array<Record<string, unknown>>) {
+  for (const run of runs) await seed.openRuns.open(factoryOpenRunSchema.parse(run));
+}
+
 describe('FactoryDecisionDispatcher', () => {
   it.each(['complete', 'suspended'] as const)(
     'audits an approved kickoff on an existing session through %s',
@@ -474,13 +617,14 @@ describe('FactoryDecisionDispatcher', () => {
       });
       await bindWorkRun(storage, item.id);
       const { controller, session, emitAgentEnd } = createSession(undefined, { agentEndReason: reason });
-      observeSessionRunEnd(session, { audit: seed.audit });
+      observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
       const prepareBinding = vi.fn();
       const dispatcher = new FactoryDecisionDispatcher({
         controller: controller as never,
         storage,
         transitionService,
         audit: seed.audit,
+        openRuns: seed.openRuns,
         prepareBinding,
       });
       await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
@@ -543,6 +687,7 @@ describe('FactoryDecisionDispatcher', () => {
       storage,
       transitionService,
       audit: seed.audit,
+      openRuns: seed.openRuns,
       boards: autoStartingBoards(),
     });
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
@@ -828,6 +973,223 @@ describe('FactoryDecisionDispatcher', () => {
     load.mockRestore();
     await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
     expect(await status()).toBe('revoked');
+
+    warn.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('revokes an over-age binding whose durable session is gone, even on a card in its working phase', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const building = (
+      await storage.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        input: {
+          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:orphan' },
+          title: 'Abandoned in Building',
+          stages: ['execute'],
+          sessions: {},
+          metadata: { authorTrusted: true },
+        },
+      })
+    ).item;
+    const binding = await bindWorkRun(storage, building.id);
+    const durable = await createDurableSession(seed);
+    // The loaded copy of the session still reports a pending suspension.
+    const { controller, session } = createSession();
+    session.suspensions.hasPending.mockReturnValue(true);
+    const durableSessionExists = vi.fn((input: { orgId: string; sessionId: string }) =>
+      seed.sourceControl.sessionExists(input),
+    );
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists,
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, building.id)).find(row => row.id === binding.id)?.status;
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    // A fresh binding is never asked about.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 11 * 60_000));
+    expect(durableSessionExists).not.toHaveBeenCalled();
+    expect(await status()).toBe('active');
+
+    // Over age, but the session still exists: it is between turns on a card it works.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(durableSessionExists).toHaveBeenCalledWith({ orgId: 'org-1', sessionId: 'session-1' });
+    expect(await status()).toBe('active');
+
+    // Retiring the session deletes its row: nothing can bring this binding back to work.
+    await seed.sourceControl.forIntegration('github').sessions.delete(durable.id);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('revoked');
+    expect(info).toHaveBeenCalledWith(
+      `Factory stale-binding sweep revoked binding card=${building.id} session=session-1 role=work`,
+    );
+
+    info.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('keeps a binding whose durable session is gone while a run is still live on it, here or elsewhere', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:orphan-running');
+    const binding = await bindWorkRun(storage, item.id);
+    const { controller, session } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      ownerId: 'this-worker',
+      durableSessionExists: input => seed.sourceControl.sessionExists(input),
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status;
+    const openRun = (kickoffId: string, bindingId: string, ownerId: string, heartbeatAt: number) => ({
+      kickoffId,
+      bindingId,
+      role: binding.role,
+      startedBy: 'factory-rule-dispatcher',
+      orgId: binding.orgId,
+      factoryProjectId: binding.factoryProjectId,
+      workItemId: binding.workItemId,
+      sessionId: binding.sessionId,
+      threadId: binding.threadId,
+      branch: binding.branch,
+      ownerId,
+      heartbeatAt,
+    });
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    // Running in this process's registry on the binding's thread.
+    controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: binding.threadId }]);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    controller.listActiveThreadRuns.mockReturnValue([]);
+
+    // Running in the loaded session on the binding's thread.
+    session.run.isRunning.mockReturnValue(true);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    session.run.isRunning.mockReturnValue(false);
+
+    // Heartbeating on another dispatcher under this exact binding.
+    const remoteAt = t0.getTime() + 27 * 60 * 60_000;
+    await seedOpenRuns(seed, [openRun('remote-kickoff', binding.id, 'other-worker', remoteAt - 1_000)]);
+    await runCleanup(dispatcher, storage, new Date(remoteAt));
+    expect(await status()).toBe('active');
+
+    // Its heartbeat has lapsed, and a fresh one under another binding is not this binding's run.
+    const laterAt = t0.getTime() + 28 * 60 * 60_000;
+    await seedOpenRuns(seed, [openRun('other-kickoff', 'other-binding', 'other-worker', laterAt - 1_000)]);
+    await runCleanup(dispatcher, storage, new Date(laterAt));
+    expect(await status()).toBe('revoked');
+
+    await dispatcher.stop();
+  });
+
+  it('keeps an over-age binding while its durable session or runs cannot be read', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:unknown-owner');
+    const binding = await bindWorkRun(storage, item.id);
+    const { controller } = createSession();
+    const durableSessionExists = vi.fn(async () => false);
+    const listByThread = vi.spyOn(seed.openRuns, 'listByThread');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists,
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status;
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    durableSessionExists.mockRejectedValueOnce(new Error('connection lost'));
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    expect(warn).toHaveBeenCalledWith(
+      `Factory stale-binding sweep kept binding card=${item.id} session=session-1: could not read its session`,
+      expect.anything(),
+    );
+
+    listByThread.mockRejectedValueOnce(new Error('connection lost'));
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    expect(warn).toHaveBeenCalledWith(
+      `Factory stale-binding sweep kept binding card=${item.id} session=session-1: could not read its runs`,
+      expect.anything(),
+    );
+
+    // Readable again on the next sweep: the session is gone and nothing runs.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 27 * 60 * 60_000));
+    expect(await status()).toBe('revoked');
+
+    warn.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('still revokes a binding on a closed card while its durable session cannot be read', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:closed-unknown-owner');
+    const binding = await bindWorkRun(storage, item.id);
+    const current = await storage.get({ orgId: 'org-1', id: item.id });
+    await storage.commitTransition({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      workItemId: item.id,
+      expectedRevision: current!.revision,
+      destinationStage: 'done',
+      actorId: 'user-1',
+      ingress: { identity: 'external-close', transitionId: 'external-close' },
+      causalChain: [],
+      evaluation: { outcome: 'accepted', decisions: [] },
+    });
+    const { controller } = createSession();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists: async () => {
+        throw new Error('connection lost');
+      },
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status,
+    ).toBe('revoked');
 
     warn.mockRestore();
     await dispatcher.stop();
@@ -2347,6 +2709,120 @@ describe('FactoryDecisionDispatcher', () => {
     });
   });
 
+  it('tells beforeSkillRun about the bound session before the skill starts, and starts it even when that hook fails', async () => {
+    for (const fails of [false, true]) {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'understand-issue',
+        arguments: 'Issue 42',
+        idempotencyKey: 'skill-1',
+      });
+      const { controller, session } = createSession();
+      await storage.prepareRunStart({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          id: item.id,
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+            title: 'Fix issue',
+            stages: ['execute'],
+            sessions: {},
+            metadata: {},
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+        resourceId: PROJECT_ID,
+        kickoffKey: 'kickoff-null',
+        kickoffMessage: null,
+      });
+      const order: string[] = [];
+      // Record the order but keep the mock's acceptance contract, so the dispatch itself succeeds.
+      const send = session.sendSignal.getMockImplementation()!;
+      session.sendSignal.mockImplementation((...args: Parameters<typeof send>) => {
+        order.push('skill');
+        return send(...args);
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const beforeSkillRun = vi.fn(
+        async (_input: { item: { id: string }; binding: { threadId: string }; session: unknown }) => {
+          order.push('before');
+          if (fails) throw new Error('slack down');
+        },
+      );
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        storage,
+        ownerId: 'worker-1',
+        beforeSkillRun: beforeSkillRun as never,
+      });
+
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+      expect(beforeSkillRun).toHaveBeenCalledOnce();
+      const [input] = beforeSkillRun.mock.calls[0]!;
+      expect(input.item.id).toBe(item.id);
+      expect(input.binding.threadId).toBe('thread-1');
+      expect(input.session).toBe(session);
+      expect(order).toEqual(['before', 'skill']);
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]?.status).toBe('succeeded');
+      warn.mockRestore();
+    }
+  });
+
+  it("doesn't tell beforeSkillRun about a replay whose kickoff already landed, since no run starts", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'understand-issue',
+      arguments: 'Issue 42',
+      idempotencyKey: 'skill-1',
+    });
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    const { controller, session } = createSession(undefined, { initialDeliveredSignalIds: [record!.id] });
+    await storage.prepareRunStart({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: PROJECT_ID,
+      workItem: {
+        id: item.id,
+        input: {
+          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+          title: 'Fix issue',
+          stages: ['execute'],
+          sessions: {},
+          metadata: {},
+        },
+      },
+      role: 'work',
+      session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+      resourceId: PROJECT_ID,
+      kickoffKey: 'kickoff-null',
+      kickoffMessage: null,
+    });
+    const beforeSkillRun = vi.fn(async () => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+      beforeSkillRun,
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(session.sendSignal).not.toHaveBeenCalled();
+    expect(beforeSkillRun).not.toHaveBeenCalled();
+  });
+
   it('sends the resolved skill activation as the bound session kickoff prompt', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, transitionService } = await queueDecision(storage, {
@@ -2417,6 +2893,7 @@ describe('FactoryDecisionDispatcher', () => {
         tagName: 'skill',
         attributes: { name: 'understand-issue' },
         contents: expect.stringMatching(/^Follow the skill\.[\s\S]*ARGUMENTS: Issue 42$/),
+        metadata: { factoryKickoff: expect.any(String) },
       },
       { requestContext: expect.anything(), requireDelivery: true },
     );
@@ -3176,6 +3653,148 @@ describe('FactoryDecisionDispatcher', () => {
     expect(getAgentEndListenerCount()).toBe(0);
   });
 
+  it("leaves a queued rule move undone when the host's board engine refuses it", async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:7');
+    const before = (await storage.get({ orgId: 'org-1', id: item.id }))!.stages;
+    await storage.commitRuleEvaluation({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      workItemId: item.id,
+      ingress: { identity: 'tool-result-1' },
+      expectedRevision: item.revision,
+      actor: { type: 'system', id: 'rules' },
+      outcome: { status: 'accepted' },
+      decisions: [{ type: 'transition', board: 'work', stage: 'done', idempotencyKey: 'refused-move' }],
+      causalChain: [],
+      now: new Date('2030-01-01T00:00:00Z'),
+    });
+    const inputs: FactoryTransitionRequest[] = [];
+    const { controller } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+      boardEngine: {
+        runEnded: async () => false,
+        requestMove: async input => {
+          inputs.push(input);
+          return {
+            status: 'rejected',
+            transitionId: 'refused',
+            itemId: input.workItemId,
+            code: 'forbidden',
+            reason: 'This host keeps cards out of Done.',
+          };
+        },
+        requestPlacement: async () => 'skipped',
+      },
+      storage,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(inputs).toEqual([
+      expect.objectContaining({
+        workItemId: item.id,
+        stage: 'done',
+        ingress: { type: 'rule', identity: 'decision:refused-move' },
+      }),
+    ]);
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(before);
+    expect(
+      (await storage.listDeferredDecisions('org-1', PROJECT_ID)).find(d => d.idempotencyKey === 'refused-move'),
+    ).toMatchObject({ status: 'failed', lastError: expect.stringContaining('This host keeps cards out of Done.') });
+  });
+
+  it("tells the board engine of a phase run's failed attempt only when that attempt's failure was recorded", async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(
+      storage,
+      { type: 'invokeSkill', role: 'work', skillName: 'factory-plan', idempotencyKey: 'failing-run' },
+      { armed: true },
+    );
+    const told: unknown[] = [];
+    const dispatcher = new FactoryDecisionDispatcher({
+      // No session to run in: every attempt fails before a kickoff.
+      controller: { getSession: async () => undefined } as never,
+      transitionService,
+      boardEngine: {
+        runEnded: async () => false,
+        requestMove: input => transitionService.transition(input),
+        requestPlacement: async () => 'skipped',
+        runFailed: async (seat, failure) => void told.push({ seat, failure }),
+      },
+      storage,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+    });
+
+    // Another worker took the decision over before this attempt's failure landed.
+    const lost = vi.spyOn(storage, 'failDeferredDecision').mockResolvedValueOnce(null);
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect(lost).toHaveBeenCalledTimes(1);
+    expect(told).toEqual([]);
+
+    lost.mockRestore();
+    await dispatcher.runOnce(new Date('2030-01-01T01:00:00Z'));
+    expect(told).toEqual([
+      {
+        seat: { orgId: 'org-1', factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' },
+        failure: expect.objectContaining({ attempt: 2, terminal: false }),
+      },
+    ]);
+  });
+
+  it("doesn't tell the board engine of a failed attempt once the card moved on to another phase", async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(
+      storage,
+      { type: 'invokeSkill', role: 'work', skillName: 'factory-plan', idempotencyKey: 'overtaken-run' },
+      { armed: true },
+    );
+    const told: unknown[] = [];
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: { getSession: async () => undefined } as never,
+      transitionService,
+      boardEngine: {
+        runEnded: async () => false,
+        requestMove: input => transitionService.transition(input),
+        requestPlacement: async () => 'skipped',
+        runFailed: async (seat, failure) => void told.push({ seat, failure }),
+      },
+      storage,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+    });
+    // A person moves the card on while its attempt fails for want of a session.
+    const fail = storage.failDeferredDecision.bind(storage);
+    vi.spyOn(storage, 'failDeferredDecision').mockImplementationOnce(async (...args) => {
+      const card = await storage.get({ orgId: 'org-1', id: item.id });
+      await storage.commitTransition({
+        orgId: 'org-1',
+        factoryProjectId: PROJECT_ID,
+        workItemId: item.id,
+        expectedRevision: card!.revision,
+        destinationStage: 'review',
+        actorId: 'user-1',
+        ingress: { identity: 'moved-on', transitionId: 'moved-on' },
+        causalChain: [],
+        evaluation: { outcome: 'accepted', decisions: [] },
+      });
+      return fail(...args);
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['review']);
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID)).map(decision => decision.attempts)).toEqual([1]);
+    expect(told).toEqual([]);
+  });
+
   it('waits for an open run on the same binding before sending another kickoff', async () => {
     const seed = await createFactoryStorageForTests();
     const storage = seed.workItems;
@@ -3193,31 +3812,29 @@ describe('FactoryDecisionDispatcher', () => {
       agentEndReason: 'complete',
       streamActive: true,
     });
-    await session.thread.setSetting({
-      key: FACTORY_OPEN_RUNS_SETTING,
-      value: [
-        {
-          kickoffId: 'earlier-kickoff',
-          bindingId: binding.id,
-          role: binding.role,
-          startedBy: 'factory-rule-dispatcher',
-          orgId: binding.orgId,
-          factoryProjectId: binding.factoryProjectId,
-          workItemId: binding.workItemId,
-          sessionId: binding.sessionId,
-          threadId: binding.threadId,
-          branch: binding.branch,
-        },
-      ],
-    });
+    await seedOpenRuns(seed, [
+      {
+        kickoffId: 'earlier-kickoff',
+        bindingId: binding.id,
+        role: binding.role,
+        startedBy: 'factory-rule-dispatcher',
+        orgId: binding.orgId,
+        factoryProjectId: binding.factoryProjectId,
+        workItemId: binding.workItemId,
+        sessionId: binding.sessionId,
+        threadId: binding.threadId,
+        branch: binding.branch,
+      },
+    ]);
     controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: binding.threadId }]);
-    observeSessionRunEnd(session, { audit: seed.audit });
+    observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
     const dispatcher = new FactoryDecisionDispatcher({
       controller: controller as never,
       boards: autoStartingBoards(),
       transitionService,
       storage,
       audit: seed.audit,
+      openRuns: seed.openRuns,
       ownerId: 'worker-1',
     });
 
@@ -3239,6 +3856,571 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
   });
 
+  describe('a Building run whose worker was lost', () => {
+    /** The lost worker claimed the kickoff, delivered it and recorded the run open, then stopped heartbeating. */
+    async function lostBuild(
+      key: string,
+      heartbeatAt: number,
+      options?: {
+        ledgerSuffix?: string;
+        legacySetting?: boolean;
+        /** A review pass instead of a Building run, with this metadata on its card. */
+        review?: (requestedAt: Date) => Record<string, unknown>;
+      },
+    ) {
+      const seed = await createFactoryStorageForTests();
+      const storage = seed.workItems;
+      const { item, transitionService } = await queueDecision(
+        storage,
+        options?.review
+          ? {
+              type: 'invokeSkill',
+              role: 'review',
+              skillName: 'factory-review',
+              arguments: 'PR 7',
+              idempotencyKey: key,
+              resume: true,
+            }
+          : { type: 'invokeSkill', role: 'work', skillName: 'understand-issue', idempotencyKey: key },
+        { armed: true },
+      );
+      const binding = options?.review ? await bindReviewRun(storage, item.id) : await bindWorkRun(storage, item.id);
+      if (options?.review) {
+        const [queued] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+        await storage.update({
+          orgId: 'org-1',
+          id: item.id,
+          userId: 'user-1',
+          patch: { metadata: options.review(queued!.createdAt) },
+        });
+      }
+      const lostAt = new Date('2030-01-01T00:00:00Z');
+      const [lost] = await storage.claimDeferredDecisions({
+        ownerId: 'lost-worker',
+        now: lostAt,
+        leaseExpiresAt: new Date(lostAt.getTime() + 1_000),
+        limit: 1,
+      });
+      const { controller, session, emitAgentEnd } = createSession(undefined, {
+        signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
+        emitAgentEndDuringSignal: true,
+        agentEndReason: 'complete',
+        initialDeliveredSignalIds: [lost!.id],
+      });
+      const ledger = [
+        {
+          kickoffId: `${lost!.id}${options?.ledgerSuffix ?? ''}`,
+          bindingId: binding.id,
+          role: binding.role,
+          startedBy: 'factory-rule-dispatcher',
+          orgId: binding.orgId,
+          factoryProjectId: binding.factoryProjectId,
+          workItemId: binding.workItemId,
+          sessionId: binding.sessionId,
+          threadId: binding.threadId,
+          branch: binding.branch,
+          ownerId: 'lost-worker',
+          heartbeatAt,
+        },
+      ];
+      if (options?.legacySetting) {
+        await session.thread.setSetting({ key: FACTORY_OPEN_RUNS_SETTING, value: ledger });
+      } else {
+        await seedOpenRuns(seed, ledger);
+      }
+      observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
+      const dispatcherAs = (ownerId: string) =>
+        new FactoryDecisionDispatcher({
+          controller: controller as never,
+          boards: autoStartingBoards(),
+          transitionService,
+          storage,
+          audit: seed.audit,
+          openRuns: seed.openRuns,
+          ownerId,
+          primeCredentials: vi.fn(async () => {}),
+        });
+      const dispatcher = dispatcherAs('worker-2');
+      return { seed, storage, session, emitAgentEnd, dispatcher, dispatcherAs, binding, lost: lost!, lostAt };
+    }
+
+    const endedRecords = async (seed: Awaited<ReturnType<typeof createFactoryStorageForTests>>) =>
+      (await seed.audit.list({ orgId: 'org-1' })).events
+        .filter(event => event.action === 'factory.run.ended')
+        .map(event => [event.metadata?.kickoffId, event.metadata?.reason]);
+
+    it('lets another worker resume when the continuation was not delivered, without waiting out its heartbeat', async () => {
+      const { session, storage, dispatcherAs, lost, lostAt } = await lostBuild('lost-handoff', Date.now() - 60_000);
+      const send = session.sendSignal.getMockImplementation()!;
+      session.sendSignal.mockImplementationOnce(() => ({
+        accepted: Promise.resolve({ accepted: true, action: 'persist' }),
+      }));
+      session.sendSignal.mockImplementation(send);
+
+      await dispatcherAs('worker-2').runOnce(new Date(lostAt.getTime() + 125_000));
+      await dispatcherAs('worker-3').runOnce(new Date(lostAt.getTime() + 3_600_000));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(2);
+      expect(session.sendSignal.mock.calls[1]![0]).toMatchObject({
+        id: expect.stringMatching(new RegExp(`^${lost.id}:retry:\\d+:resume:\\d+$`)),
+      });
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+    });
+
+    it('settles, instead of sending the prompt again, when a continuation landed and its run ended', async () => {
+      const { seed, session, storage, dispatcher, lost, lostAt } = await lostBuild(
+        'lost-continuation-landed',
+        Date.now() - 60_000,
+      );
+      const send = session.sendSignal.getMockImplementation()!;
+      session.sendSignal.mockImplementationOnce(() => ({
+        accepted: Promise.resolve({ accepted: true, action: 'persist' }),
+      }));
+      session.sendSignal.mockImplementation(send);
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+      // Another worker resumed the next delivery generation; its run completed, then the worker died
+      // before it could settle the decision.
+      const [reserved] = await seed.openRuns.listByThread(session.thread.getId());
+      const continuation = `${lost.id}:retry:1:resume:3`;
+      await seed.openRuns.takeOver([reserved!], { ...reserved!, kickoffId: continuation, ownerId: 'worker-3' });
+      await seed.openRuns.end(continuation, { reason: 'complete', endedAt: Date.now() });
+      const listed = session.thread.listActiveMessages.getMockImplementation()!;
+      session.thread.listActiveMessages.mockImplementation(async () => [...(await listed()), { id: continuation }]);
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 3_600_000));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+    });
+
+    it('does not send the continuation when the run is stopped while this worker takes it over', async () => {
+      const { seed, session, emitAgentEnd, storage, dispatcher, binding, lost, lostAt } = await lostBuild(
+        'lost-stopped-during-takeover',
+        Date.now() - 60_000,
+      );
+      const takeOver = seed.openRuns.takeOver.bind(seed.openRuns);
+      vi.spyOn(seed.openRuns, 'takeOver').mockImplementationOnce(async (...args) => {
+        const tookOver = await takeOver(...args);
+        await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: binding.sessionId, at: new Date() });
+        return tookOver;
+      });
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+
+      expect(session.sendSignal).not.toHaveBeenCalled();
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]?.status).not.toBe('succeeded');
+      const resumeId = `${lost.id}:resume:2`;
+      await expect(seed.openRuns.get(resumeId)).resolves.toMatchObject({ end: { reason: 'aborted' } });
+
+      // The session's next run end (a person's turn, say) is not the stopped resume completing.
+      emitAgentEnd('complete');
+      await waitForSessionRunAudit(session);
+      const ended = await endedRecords(seed);
+      expect(ended).not.toContainEqual([resumeId, 'complete']);
+      expect(ended).toContainEqual([resumeId, 'aborted']);
+    });
+
+    it('ends the resume it reserved as aborted when the resume fails for good', async () => {
+      const { seed, session, storage, dispatcher, lost, lostAt } = await lostBuild(
+        'lost-resume-failed-for-good',
+        Date.now() - 60_000,
+      );
+      const [claimed] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+      session.sendSignal.mockImplementation(() => ({
+        accepted: Promise.reject(new Error('session gone')),
+      }));
+      // The final attempt: its failure is terminal.
+      for (let attempt = claimed!.attempts; attempt < 5; attempt++) {
+        await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000 + attempt * 3_600_000));
+        if ((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]?.status === 'failed') break;
+      }
+
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'failed' });
+      const resumes = (await seed.openRuns.listByThread(session.thread.getId())).filter(run =>
+        run.kickoffId.includes(':resume:'),
+      );
+      // Each attempt took the previous one's reservation over; the last one's is what remains.
+      expect(resumes).toHaveLength(1);
+      for (const resume of resumes) {
+        await expect(seed.openRuns.get(resume.kickoffId)).resolves.toMatchObject({ end: { reason: 'aborted' } });
+      }
+    });
+
+    it('postpones, without spending an attempt or recording anything, a takeover the lost run won back', async () => {
+      const { seed, session, storage, dispatcher, lost, lostAt } = await lostBuild(
+        'lost-came-back',
+        Date.now() - 60_000,
+      );
+      const takeOver = seed.openRuns.takeOver.bind(seed.openRuns);
+      vi.spyOn(seed.openRuns, 'takeOver').mockImplementationOnce(async (...args) => {
+        await seed.openRuns.heartbeat(lost.id, 'lost-worker', Date.now());
+        return takeOver(...args);
+      });
+      const [before] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+
+      expect(session.sendSignal).not.toHaveBeenCalled();
+      const [after] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+      expect(after).toMatchObject({ attempts: before!.attempts, lastError: before!.lastError });
+      expect(after?.status).not.toBe('failed');
+      await expect(endedRecords(seed)).resolves.toEqual([]);
+    });
+
+    it('does not resume a review whose verdict on the current head is already recorded', async () => {
+      const head = '4dab505b024aeec72011b015149f1060ee696f24';
+      const { seed, session, storage, dispatcher, lostAt } = await lostBuild(
+        'lost-review-covered',
+        Date.now() - 60_000,
+        {
+          review: requestedAt => ({
+            pullRequestHeadSha: head,
+            reviewVerdict: 'request changes',
+            reviewedHeadSha: head,
+            reviewedAt: new Date(requestedAt.getTime() + 60_000).toISOString(),
+          }),
+        },
+      );
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+
+      expect(session.sendSignal).not.toHaveBeenCalled();
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+      await expect(endedRecords(seed)).resolves.toEqual([]);
+    });
+
+    it('resumes the run on the worker that reclaims its kickoff', async () => {
+      // Liveness is judged on the wall clock: a heartbeat a minute old is past the 30s window.
+      const { seed, storage, session, dispatcher, lost, lostAt } = await lostBuild('lost-build', Date.now() - 60_000);
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(session.sendSignal.mock.calls[0]![0]).toMatchObject({
+        id: `${lost.id}:resume:2`,
+        type: 'reactive',
+        tagName: 'system-reminder',
+        contents: expect.stringContaining('Your previous run was interrupted'),
+      });
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+        status: 'succeeded',
+        attempts: 2,
+      });
+      await waitForSessionRunAudit(session);
+      // The lost run closes as aborted; the resumed run is the one that completed.
+      const ended = (await seed.audit.list({ orgId: 'org-1' })).events
+        .filter(event => event.action === 'factory.run.ended')
+        .map(event => [event.metadata?.kickoffId, event.metadata?.reason]);
+      expect(ended).toEqual(
+        expect.arrayContaining([
+          [lost.id, 'aborted'],
+          [`${lost.id}:resume:2`, 'complete'],
+        ]),
+      );
+      expect(await seed.openRuns.listByThread(session.thread.getId())).toEqual([]);
+    });
+
+    it('resumes a run lost before a deploy, while the ledger was still a thread setting', async () => {
+      const { seed, session, dispatcher, lost, lostAt } = await lostBuild('lost-before-deploy', Date.now() - 60_000, {
+        legacySetting: true,
+      });
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(session.sendSignal.mock.calls[0]![0]).toMatchObject({ id: `${lost.id}:resume:2` });
+      await waitForSessionRunAudit(session);
+      // The setting is left as the earlier release wrote it; its copy on the ledger is what ended.
+      expect(await session.thread.getSetting({ key: FACTORY_OPEN_RUNS_SETTING })).toEqual([
+        expect.objectContaining({ kickoffId: lost.id }),
+      ]);
+      expect(await seed.openRuns.listByThread(session.thread.getId())).toEqual([]);
+      const ended = (await seed.audit.list({ orgId: 'org-1' })).events
+        .filter(event => event.action === 'factory.run.ended')
+        .map(event => [event.metadata?.kickoffId, event.metadata?.reason]);
+      expect(ended).toEqual(
+        expect.arrayContaining([
+          [lost.id, 'aborted'],
+          [`${lost.id}:resume:2`, 'complete'],
+        ]),
+      );
+    });
+
+    it('keeps the lost run on the ledger, owned by the resuming worker, until the continuation is sent', async () => {
+      const { seed, session, dispatcher, lost, lostAt } = await lostBuild('lost-build-ledger', Date.now() - 60_000);
+      const ledgerAtSend: Promise<unknown>[] = [];
+      const send = session.sendSignal.getMockImplementation()!;
+      session.sendSignal.mockImplementation((...args) => {
+        ledgerAtSend.push(seed.openRuns.listByThread(session.thread.getId()));
+        return send(...args);
+      });
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+
+      // Had this worker died while sending, the entry would go stale and the next worker resume again.
+      expect(await Promise.all(ledgerAtSend)).toEqual([
+        [expect.objectContaining({ kickoffId: `${lost.id}:resume:2`, ownerId: 'worker-2' })],
+      ]);
+    });
+
+    it('resumes again when the worker resuming a lost run is lost too', async () => {
+      const { session, dispatcher, lost, lostAt } = await lostBuild('lost-twice', Date.now() - 60_000, {
+        ledgerSuffix: ':resume:1',
+      });
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(session.sendSignal.mock.calls[0]![0]).toMatchObject({ id: `${lost.id}:resume:2` });
+    });
+
+    it('resumes, rather than restarting the prompt, when sending the continuation failed', async () => {
+      const { session, dispatcher, lost, lostAt } = await lostBuild('lost-build-send-fails', Date.now() - 60_000);
+      const send = session.sendSignal.getMockImplementation()!;
+      session.sendSignal.mockImplementationOnce(() => ({ accepted: Promise.reject(new Error('signal bus down')) }));
+      session.sendSignal.mockImplementation(send);
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 3_600_000));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(2);
+      for (const [signal] of session.sendSignal.mock.calls) {
+        expect(signal).toMatchObject({
+          id: expect.stringMatching(new RegExp(`^${lost.id}:.*resume:\\d+$`)),
+          contents: expect.stringContaining('Your previous run was interrupted'),
+        });
+      }
+    });
+
+    it('resumes on the next delivery generation when the continuation was not delivered', async () => {
+      const { storage, session, dispatcher, lost, lostAt } = await lostBuild(
+        'lost-build-not-delivered',
+        Date.now() - 60_000,
+      );
+      const send = session.sendSignal.getMockImplementation()!;
+      // A named non-delivery action: no run began, so the retry starts a new delivery generation.
+      session.sendSignal.mockImplementationOnce(() => ({
+        accepted: Promise.resolve({ accepted: true, action: 'persist' }),
+      }));
+      session.sendSignal.mockImplementation(send);
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 3_600_000));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(2);
+      expect(session.sendSignal.mock.calls[1]![0]).toMatchObject({
+        id: expect.stringMatching(new RegExp(`^${lost.id}:retry:\\d+:resume:\\d+$`)),
+        contents: expect.stringContaining('Your previous run was interrupted'),
+      });
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+    });
+
+    it('resumes a run whose worker was still heartbeating at the first reclaim but was lost by the next', async () => {
+      const { seed, session, dispatcher, lost, lostAt } = await lostBuild('lost-after-refusal', Date.now());
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+      expect(session.sendSignal).not.toHaveBeenCalled();
+      for (const entry of await seed.openRuns.listByThread(session.thread.getId())) {
+        await seed.openRuns.heartbeat(entry.kickoffId, entry.ownerId!, Date.now() - 60_000);
+      }
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 3_600_000));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(session.sendSignal.mock.calls[0]![0]).toMatchObject({
+        id: expect.stringMatching(new RegExp(`^${lost.id}(:retry:\\d+)?:resume:\\d+$`)),
+        contents: expect.stringContaining('Your previous run was interrupted'),
+      });
+    });
+
+    it('resumes while the audit store is down, and records the lost run as aborted at the next run end', async () => {
+      const { seed, storage, session, dispatcher, lost, lostAt } = await lostBuild(
+        'lost-build-audit-down',
+        Date.now() - 60_000,
+      );
+      const record = seed.audit.record.bind(seed.audit);
+      let down = true;
+      vi.spyOn(seed.audit, 'record').mockImplementation(input => {
+        if (down && input.action === 'factory.run.ended') {
+          down = false;
+          return Promise.reject(new Error('audit store down'));
+        }
+        return record(input);
+      });
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+      await waitForSessionRunAudit(session);
+      warning.mockRestore();
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(session.sendSignal.mock.calls[0]![0]).toMatchObject({ id: `${lost.id}:resume:2` });
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+      const ended = (await seed.audit.list({ orgId: 'org-1' })).events
+        .filter(event => event.action === 'factory.run.ended')
+        .map(event => [event.metadata?.kickoffId, event.metadata?.reason]);
+      expect(ended).toEqual(
+        expect.arrayContaining([
+          [lost.id, 'aborted'],
+          [`${lost.id}:resume:2`, 'complete'],
+        ]),
+      );
+      expect(await seed.openRuns.listByThread(session.thread.getId())).toEqual([]);
+    });
+
+    it('takes a run whose end is recorded as landed, not as lost, while that end awaits its audit record', async () => {
+      const { seed, storage, session, dispatcher, lost, lostAt } = await lostBuild(
+        'lost-build-ended',
+        Date.now() - 60_000,
+      );
+      // Its worker recorded the end on the run's row, then died before the audit record.
+      await seed.openRuns.end(lost.id, { reason: 'complete', endedAt: Date.now() - 50_000 });
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+      await waitForSessionRunAudit(session);
+
+      expect(session.sendSignal).not.toHaveBeenCalled();
+      const decision = (await storage.listDeferredDecisions('org-1', PROJECT_ID))[0];
+      expect(decision?.lastError ?? '').not.toContain('could not take over');
+      const ended = (await seed.audit.list({ orgId: 'org-1' })).events
+        .filter(event => event.action === 'factory.run.ended')
+        .map(event => [event.metadata?.kickoffId, event.metadata?.reason]);
+      expect(ended).not.toContainEqual([lost.id, 'aborted']);
+      await expect(seed.openRuns.get(lost.id)).resolves.toMatchObject({ end: { reason: 'complete' } });
+    });
+
+    it('leaves a run another worker still heartbeats alone', async () => {
+      const { seed, storage, session, dispatcher, lost, lostAt } = await lostBuild('live-build', Date.now());
+
+      await dispatcher.runOnce(new Date(lostAt.getTime() + 125_000));
+
+      expect(session.sendSignal).not.toHaveBeenCalled();
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+        status: 'retry',
+        failureCode: 'session_unavailable',
+      });
+      expect(await seed.openRuns.listByThread(session.thread.getId())).toEqual([
+        expect.objectContaining({ kickoffId: lost.id, ownerId: 'lost-worker' }),
+      ]);
+    });
+  });
+
+  describe("a phase's kickoff after the previous role's agent moved the card", () => {
+    // A rotated binding shares its thread with the run before it, which was built with the
+    // earlier role's tools (a builder has no factory_record_review_verdict). The kickoff waits
+    // for that run to end so the new phase starts a fresh run with its own role's tools.
+    const selfReview = {
+      type: 'invokeSkill',
+      role: 'review',
+      skillName: 'factory-self-review',
+      startsAfterOwnMove: true,
+    } as const;
+    it.each([
+      { name: "a self-review after the builder's own move", from: 'work', decision: selfReview, ledger: 'ours' },
+      {
+        // factory_start_session records its runs under the tools' owner id, not the dispatcher's.
+        name: 'a self-review after a builder run started from a Factory tool',
+        from: 'work',
+        decision: selfReview,
+        ledger: 'elsewhere',
+      },
+      {
+        // A goal continuation or a person's retry can run on the thread without a ledger entry.
+        name: 'a self-review after a builder run the dispatcher did not record',
+        from: 'work',
+        decision: selfReview,
+        ledger: 'none',
+      },
+      {
+        name: "a build after the planner's own move",
+        from: 'plan',
+        decision: { type: 'invokeSkill', role: 'work', prompt: 'Implement the plan.', startsAfterOwnMove: true },
+        ledger: 'ours',
+      },
+    ] as const)('waits for the live run on the thread before $name', async ({ from, decision, ledger }) => {
+      const seed = await createFactoryStorageForTests();
+      const storage = seed.workItems;
+      const { item, transitionService } = await queueDecision(
+        storage,
+        { ...decision, idempotencyKey: `after-own-move-${decision.role}` },
+        { armed: true },
+      );
+      const bind = async (role: 'plan' | 'work' | 'review') => {
+        const prepared = await storage.prepareRunStart({
+          orgId: 'org-1',
+          userId: 'user-1',
+          factoryProjectId: PROJECT_ID,
+          workItem: {
+            id: item.id,
+            input: {
+              externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+              title: 'Fix issue',
+              stages: ['execute'],
+              sessions: {},
+              metadata: {},
+            },
+          },
+          role,
+          session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+          resourceId: PROJECT_ID,
+          kickoffKey: `kickoff-${role}-${item.id}`,
+          kickoffMessage: null,
+        });
+        await storage.markPendingStart(prepared.binding.id, 'sent');
+        return prepared.binding;
+      };
+      const previous = await bind(from);
+      const next = await bind(decision.role);
+      expect(next.id).not.toBe(previous.id);
+      expect(next.threadId).toBe(previous.threadId);
+      const { controller, session, emitAgentEnd, getAgentEndListenerCount } = createSession(undefined, {
+        signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
+        emitAgentEndDuringSignal: true,
+        agentEndReason: 'complete',
+        streamActive: true,
+      });
+      if (ledger !== 'none') {
+        await seedOpenRuns(seed, [
+          {
+            kickoffId: 'previous-kickoff',
+            bindingId: previous.id,
+            role: previous.role,
+            startedBy: 'factory-rule-dispatcher',
+            orgId: previous.orgId,
+            factoryProjectId: previous.factoryProjectId,
+            workItemId: previous.workItemId,
+            sessionId: previous.sessionId,
+            threadId: previous.threadId,
+            branch: previous.branch,
+            ...(ledger === 'elsewhere' ? { ownerId: 'factory-tools:other', heartbeatAt: Date.now() } : {}),
+          },
+        ]);
+      }
+      controller.listActiveThreadRuns.mockReturnValue([{ runId: 'previous-run', threadId: previous.threadId }]);
+      observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        storage,
+        audit: seed.audit,
+        openRuns: seed.openRuns,
+        ownerId: 'worker-1',
+      });
+
+      const dispatch = dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+      await vi.waitFor(() => expect(getAgentEndListenerCount()).toBe(2));
+      expect(session.sendSignal).not.toHaveBeenCalled();
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'leased' });
+
+      controller.listActiveThreadRuns.mockReturnValue([]);
+      emitAgentEnd('complete');
+      await dispatch;
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+    });
+  });
+
   describe('an intake route moving a card with a run in flight', () => {
     async function runningCard(phaseKey: string) {
       const seed = await createFactoryStorageForTests();
@@ -3258,25 +4440,22 @@ describe('FactoryDecisionDispatcher', () => {
       const { controller, session, emitAgentEnd, getAgentEndListenerCount } = createSession(undefined, {
         streamActive: true,
       });
-      await session.thread.setSetting({
-        key: FACTORY_OPEN_RUNS_SETTING,
-        value: [
-          {
-            kickoffId: 'running-kickoff',
-            bindingId: binding.id,
-            role: binding.role,
-            startedBy: 'factory-rule-dispatcher',
-            orgId: binding.orgId,
-            factoryProjectId: binding.factoryProjectId,
-            workItemId: binding.workItemId,
-            sessionId: binding.sessionId,
-            threadId: binding.threadId,
-            branch: binding.branch,
-          },
-        ],
-      });
+      await seedOpenRuns(seed, [
+        {
+          kickoffId: 'running-kickoff',
+          bindingId: binding.id,
+          role: binding.role,
+          startedBy: 'factory-rule-dispatcher',
+          orgId: binding.orgId,
+          factoryProjectId: binding.factoryProjectId,
+          workItemId: binding.workItemId,
+          sessionId: binding.sessionId,
+          threadId: binding.threadId,
+          branch: binding.branch,
+        },
+      ]);
       controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: binding.threadId }]);
-      observeSessionRunEnd(session, { audit: seed.audit });
+      observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
       const running = (await storage.get({ orgId: 'org-1', id: item.id }))!;
       await storage.commitRuleEvaluation({
         ...scope,
@@ -3305,6 +4484,7 @@ describe('FactoryDecisionDispatcher', () => {
         }),
         storage,
         intakeRoutes: seed.boards,
+        openRuns: seed.openRuns,
         ownerId: 'worker-1',
       });
       return { storage, item, running, dispatcher, controller, emitAgentEnd, getAgentEndListenerCount };
@@ -3354,24 +4534,21 @@ describe('FactoryDecisionDispatcher', () => {
       const item = await createItem(storage);
       const binding = await bindWorkRun(storage, item.id);
       const { controller, session } = createSession(undefined, { streamActive: live });
-      await session.thread.setSetting({
-        key: FACTORY_OPEN_RUNS_SETTING,
-        value: [
-          {
-            kickoffId: 'running-kickoff',
-            bindingId: binding.id,
-            role: binding.role,
-            startedBy: 'factory-rule-dispatcher',
-            orgId: binding.orgId,
-            factoryProjectId: binding.factoryProjectId,
-            workItemId: binding.workItemId,
-            sessionId: binding.sessionId,
-            threadId: binding.threadId,
-            branch: binding.branch,
-            ...entry,
-          },
-        ],
-      });
+      await seedOpenRuns(seed, [
+        {
+          kickoffId: 'running-kickoff',
+          bindingId: binding.id,
+          role: binding.role,
+          startedBy: 'factory-rule-dispatcher',
+          orgId: binding.orgId,
+          factoryProjectId: binding.factoryProjectId,
+          workItemId: binding.workItemId,
+          sessionId: binding.sessionId,
+          threadId: binding.threadId,
+          branch: binding.branch,
+          ...entry,
+        },
+      ]);
       controller.listActiveThreadRuns.mockReturnValue(live ? [{ runId: 'run-1', threadId: binding.threadId }] : []);
       // The transition service asks the dispatcher, as the Factory wires them.
       let dispatcher: FactoryDecisionDispatcher | undefined;
@@ -3386,6 +4563,7 @@ describe('FactoryDecisionDispatcher', () => {
         transitionService,
         storage,
         audit: seed.audit,
+        openRuns: seed.openRuns,
         ownerId: 'worker-1',
       });
       const card = (await storage.get({ orgId: 'org-1', id: item.id }))!;
@@ -3410,11 +4588,8 @@ describe('FactoryDecisionDispatcher', () => {
         false,
       );
       // The session's current thread is another one: only the binding's thread holds the run.
-      const ledger = await session.thread.getSetting({ key: FACTORY_OPEN_RUNS_SETTING });
-      session.thread.getSetting.mockImplementation(async () => undefined);
-      session.thread.getSettingOn.mockImplementation(async ({ threadId }: { threadId: string; key: string }) =>
-        threadId === binding.threadId ? ledger : undefined,
-      );
+      session.thread.getId.mockReturnValue('another-thread');
+      expect(session.thread.getId()).not.toBe(binding.threadId);
 
       await expect(personMoves('planning', 'other-thread')).resolves.toMatchObject({
         status: 'rejected',
@@ -3492,9 +4667,9 @@ describe('FactoryDecisionDispatcher', () => {
       );
       const { controller, session, emitAgentEnd } = createSession(undefined, { streamActive: true });
       // Without a ledger entry: a run the dispatcher didn't record, as one a person starts in the session.
-      await session.thread.setSetting({
-        key: FACTORY_OPEN_RUNS_SETTING,
-        value: ledger
+      await seedOpenRuns(
+        seed,
+        ledger
           ? [
               {
                 kickoffId: 'running-kickoff',
@@ -3510,9 +4685,9 @@ describe('FactoryDecisionDispatcher', () => {
               },
             ]
           : [],
-      });
+      );
       controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: binding.threadId }]);
-      observeSessionRunEnd(session, { audit: seed.audit });
+      observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
       let deliveries = 0;
       const update = async (added: string[], removed: string[], at: string, fromCardSession: boolean) => {
         deliveries += 1;
@@ -3547,6 +4722,7 @@ describe('FactoryDecisionDispatcher', () => {
         }),
         storage,
         intakeRoutes: seed.boards,
+        openRuns: seed.openRuns,
         ownerId: 'worker-1',
       });
       const stages = async () => (await storage.get({ orgId: 'org-1', id: item.id }))!.stages;
@@ -3638,34 +4814,32 @@ describe('FactoryDecisionDispatcher', () => {
         emitAgentEndDuringSignal: true,
         agentEndReason: 'complete',
       });
-      await session.thread.setSetting({
-        key: FACTORY_OPEN_RUNS_SETTING,
-        value: [
-          {
-            kickoffId: 'earlier-kickoff',
-            bindingId: binding.id,
-            role: binding.role,
-            startedBy: 'factory-rule-dispatcher',
-            orgId: binding.orgId,
-            factoryProjectId: binding.factoryProjectId,
-            workItemId: binding.workItemId,
-            sessionId: binding.sessionId,
-            threadId: binding.threadId,
-            branch: binding.branch,
-            ...entry,
-          },
-        ],
-      });
+      await seedOpenRuns(seed, [
+        {
+          kickoffId: 'earlier-kickoff',
+          bindingId: binding.id,
+          role: binding.role,
+          startedBy: 'factory-rule-dispatcher',
+          orgId: binding.orgId,
+          factoryProjectId: binding.factoryProjectId,
+          workItemId: binding.workItemId,
+          sessionId: binding.sessionId,
+          threadId: binding.threadId,
+          branch: binding.branch,
+          ...entry,
+        },
+      ]);
       // Nothing live in this process's registry: the entry is either an orphan
       // or a run another replica is hosting.
       controller.listActiveThreadRuns.mockReturnValue([]);
-      observeSessionRunEnd(session, { audit: seed.audit });
+      observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
       const dispatcher = new FactoryDecisionDispatcher({
         controller: controller as never,
         boards: autoStartingBoards(),
         transitionService,
         storage,
         audit: seed.audit,
+        openRuns: seed.openRuns,
         ownerId: 'worker-1',
       });
       return { storage, session, dispatcher };
@@ -3715,23 +4889,26 @@ describe('FactoryDecisionDispatcher', () => {
           streamActive: true,
         });
         controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: binding.threadId }]);
-        observeSessionRunEnd(session, { audit: seed.audit });
+        observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
         const dispatcher = new FactoryDecisionDispatcher({
           controller: controller as never,
           boards: autoStartingBoards(),
           transitionService,
           storage,
           audit: seed.audit,
+          openRuns: seed.openRuns,
           ownerId: 'worker-1',
         });
 
         const dispatch = dispatcher.runOnce();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(session.sendSignal).toHaveBeenCalledTimes(1);
+        await untilFakeClockSettles(() => expect(session.sendSignal).toHaveBeenCalledTimes(1));
         const startedAt = Date.now();
-        expect(await session.thread.getSetting({ key: FACTORY_OPEN_RUNS_SETTING })).toEqual([
-          expect.objectContaining({ bindingId: binding.id, ownerId: 'worker-1', heartbeatAt: startedAt }),
-        ]);
+        // The run is recorded open after its kickoff is delivered.
+        await untilFakeClockSettles(async () =>
+          expect(await seed.openRuns.listByThread(session.thread.getId())).toEqual([
+            expect.objectContaining({ bindingId: binding.id, ownerId: 'worker-1', heartbeatAt: startedAt }),
+          ]),
+        );
 
         // A remote replica reading the ledger during the run must keep seeing a fresh claim.
         // The heartbeat interval is armed and its ledger write lands through
@@ -3741,18 +4918,16 @@ describe('FactoryDecisionDispatcher', () => {
         const heartbeatPeriodMs = Math.floor(FACTORY_DISPATCH_CONSTANTS.openRunStaleMs / 3);
         await vi.waitFor(async () => {
           await vi.advanceTimersByTimeAsync(heartbeatPeriodMs);
-          const [entry] = (await session.thread.getSetting({ key: FACTORY_OPEN_RUNS_SETTING })) as Array<{
-            heartbeatAt: number;
-          }>;
-          expect(entry.heartbeatAt).toBeGreaterThan(startedAt);
-          expect(Date.now() - entry.heartbeatAt).toBeLessThan(FACTORY_DISPATCH_CONSTANTS.openRunStaleMs);
+          const [entry] = await seed.openRuns.listByThread(session.thread.getId());
+          expect(entry?.heartbeatAt).toBeGreaterThan(startedAt);
+          expect(Date.now() - entry!.heartbeatAt!).toBeLessThan(FACTORY_DISPATCH_CONSTANTS.openRunStaleMs);
         });
 
         controller.listActiveThreadRuns.mockReturnValue([]);
         emitAgentEnd('complete');
         await dispatch;
         await waitForSessionRunAudit(session);
-        expect(await session.thread.getSetting({ key: FACTORY_OPEN_RUNS_SETTING })).toEqual([]);
+        expect(await seed.openRuns.listByThread(session.thread.getId())).toEqual([]);
       } finally {
         vi.useRealTimers();
       }
@@ -3814,6 +4989,242 @@ describe('FactoryDecisionDispatcher', () => {
     ]);
   });
 
+  describe('a run that ends in another process', () => {
+    async function remoteRun(key: string) {
+      const seed = await createFactoryStorageForTests();
+      const storage = seed.workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'understand-issue',
+        idempotencyKey: key,
+      });
+      const binding = await bindWorkRun(storage, item.id);
+      // Delivered here, but the run steps elsewhere: this process never sees its `agent_end`.
+      const { controller, session } = createSession(undefined, {
+        signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
+      });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        storage,
+        openRuns: seed.openRuns,
+        ownerId: 'worker-1',
+      });
+      const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+      const openRunOf = (kickoffId: string) => ({
+        kickoffId,
+        bindingId: binding.id,
+        role: binding.role,
+        startedBy: 'factory-rule-dispatcher',
+        orgId: binding.orgId,
+        factoryProjectId: binding.factoryProjectId,
+        workItemId: binding.workItemId,
+        sessionId: binding.sessionId,
+        threadId: binding.threadId,
+        branch: binding.branch,
+        ownerId: 'worker-2',
+        // The other worker renews every few seconds; stamp the beat it sends just before this check.
+        heartbeatAt: Date.now() + FACTORY_DISPATCH_CONSTANTS.runRegistryHeartbeatMs - 1_000,
+      });
+      // Each registry heartbeat the dispatcher reads the run from storage. Real storage I/O spans
+      // real time while the fake clock jumps, so the clock only moves between reads, a stale
+      // window's fraction at a time, as it would for a read that takes milliseconds.
+      const get = seed.openRuns.get.bind(seed.openRuns);
+      const reads = { inFlight: 0, before: async () => {}, after: async () => {} };
+      vi.spyOn(seed.openRuns, 'get').mockImplementation(async id => {
+        reads.inFlight += 1;
+        try {
+          await reads.before();
+          const read = await get(id);
+          await reads.after();
+          return read;
+        } finally {
+          reads.inFlight -= 1;
+        }
+      });
+      const step = Math.floor(FACTORY_DISPATCH_CONSTANTS.openRunStaleMs / 3);
+      const beat = async () => {
+        for (let elapsed = 0; elapsed < FACTORY_DISPATCH_CONSTANTS.runRegistryHeartbeatMs; elapsed += step) {
+          await untilFakeClockSettles(() => expect(reads.inFlight).toBe(0));
+          await vi.advanceTimersByTimeAsync(step);
+        }
+        await untilFakeClockSettles(() => expect(reads.inFlight).toBe(0));
+      };
+      return { storage, openRuns: seed.openRuns, session, dispatcher, kickoffId: record!.id, openRunOf, reads, beat };
+    }
+
+    it('settles the run from its recorded end', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      try {
+        const { storage, openRuns, session, dispatcher, kickoffId, openRunOf, beat } = await remoteRun('remote-end');
+
+        const dispatch = dispatcher.runOnce();
+        await untilFakeClockSettles(() => expect(session.sendSignal).toHaveBeenCalledTimes(1));
+        // The run moved to another worker, which owns it on the shared ledger.
+        await openRuns.open(openRunOf(kickoffId));
+        await openRuns.end(kickoffId, { reason: 'complete', endedAt: Date.now() });
+        await beat();
+        await dispatch;
+
+        expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('fails the run with the error its recorded end names', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      try {
+        const { storage, openRuns, session, dispatcher, kickoffId, openRunOf, beat } = await remoteRun('remote-error');
+
+        const dispatch = dispatcher.runOnce();
+        await untilFakeClockSettles(() => expect(session.sendSignal).toHaveBeenCalledTimes(1));
+        // The run moved to another worker, which owns it on the shared ledger.
+        await openRuns.open(openRunOf(kickoffId));
+        await openRuns.end(kickoffId, { reason: 'error', endedAt: Date.now() });
+        await beat();
+        await dispatch;
+
+        expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).not.toMatchObject({
+          status: 'succeeded',
+        });
+        expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]?.failureCode).not.toBe(
+          'run_terminal_event_missing',
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps waiting while another process heartbeats the run, then settles from its end', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      try {
+        const { storage, openRuns, session, dispatcher, kickoffId, openRunOf, beat } = await remoteRun('remote-live');
+
+        const dispatch = dispatcher.runOnce();
+        await untilFakeClockSettles(() => expect(session.sendSignal).toHaveBeenCalledTimes(1));
+        // The run moved to another worker, which owns it on the shared ledger.
+        await openRuns.open(openRunOf(kickoffId));
+        for (let round = 0; round < 3; round += 1) {
+          await openRuns.heartbeat(kickoffId, 'worker-2', openRunOf(kickoffId).heartbeatAt);
+          await beat();
+        }
+        const pending = (await storage.listDeferredDecisions('org-1', PROJECT_ID))[0];
+        expect(pending).toMatchObject({ status: 'leased', lastError: null });
+
+        await openRuns.end(kickoffId, { reason: 'complete', endedAt: Date.now() });
+        await beat();
+        await dispatch;
+
+        expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+    it('settles from the end the other process records right after a read that found the run live', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      try {
+        const { storage, openRuns, session, dispatcher, kickoffId, openRunOf, reads, beat } =
+          await remoteRun('remote-end-between-reads');
+
+        const dispatch = dispatcher.runOnce();
+        await untilFakeClockSettles(() => expect(session.sendSignal).toHaveBeenCalledTimes(1));
+        // The run moved to another worker, which owns it on the shared ledger.
+        await openRuns.open(openRunOf(kickoffId));
+        // The other worker finishes right after the dispatcher read its run as live. The end and
+        // the heartbeat share one row, so there is no second read for the end to slip between.
+        let finished = false;
+        // Live until it finishes: the other worker beats just before each read.
+        reads.before = async () => {
+          if (!finished) await openRuns.heartbeat(kickoffId, 'worker-2', Date.now());
+        };
+        reads.after = async () => {
+          if (finished) return;
+          finished = true;
+          await openRuns.end(kickoffId, { reason: 'complete', endedAt: Date.now() });
+        };
+        await beat();
+        expect(finished).toBe(true);
+        await beat();
+        await dispatch;
+
+        expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not settle a run from thread metadata a client wrote', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      try {
+        const { storage, openRuns, session, dispatcher, kickoffId, openRunOf, beat } =
+          await remoteRun('remote-forged-end');
+
+        const dispatch = dispatcher.runOnce();
+        await untilFakeClockSettles(() => expect(session.sendSignal).toHaveBeenCalledTimes(1));
+        // The run moved to another worker, which owns it on the shared ledger.
+        await openRuns.open(openRunOf(kickoffId));
+        // Thread metadata is client-writable (PATCH /api/memory/threads/:id): forge an end there,
+        // and, in the pre-storage ledger setting, a stale copy of the run, a run planted on another
+        // thread, and one that would read as live forever.
+        await session.thread.setSetting({
+          key: 'factoryRunEnds',
+          value: [{ kickoffId, reason: 'complete', endedAt: Date.now() }],
+        });
+        const threadId = session.thread.getId()!;
+        await session.thread.setSetting({
+          key: FACTORY_OPEN_RUNS_SETTING,
+          value: [
+            { ...openRunOf(kickoffId), ownerId: 'forged', heartbeatAt: 0 },
+            { ...openRunOf('planted'), threadId: 'victim-thread', ownerId: 'forged', heartbeatAt: 0 },
+            { ...openRunOf('forever'), ownerId: 'forged', heartbeatAt: Number.MAX_SAFE_INTEGER },
+          ],
+        });
+        // What the dispatcher's in-flight checks read.
+        const read = await listThreadOpenRuns(session, openRuns, threadId);
+        expect(read.find(run => run.kickoffId === kickoffId)).toMatchObject({ ownerId: 'worker-2' });
+        expect(read.map(run => run.kickoffId)).toEqual([kickoffId]);
+        await expect(openRuns.listByThread('victim-thread')).resolves.toEqual([]);
+        await expect(openRuns.get('planted')).resolves.toBeUndefined();
+        await expect(openRuns.get('forever')).resolves.toBeUndefined();
+        for (let round = 0; round < 3; round += 1) {
+          await openRuns.heartbeat(kickoffId, 'worker-2', openRunOf(kickoffId).heartbeatAt);
+          await beat();
+        }
+
+        expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+          status: 'leased',
+          lastError: null,
+        });
+        expect(session.sendSignal).toHaveBeenCalledTimes(1);
+        await expect(openRuns.get(kickoffId)).resolves.toMatchObject({ run: { ownerId: 'worker-2' } });
+        await expect(openRuns.get(kickoffId)).resolves.not.toHaveProperty('end');
+
+        // Long after, the forged entries still plant nothing.
+        await listThreadOpenRuns(session, openRuns, threadId);
+        await expect(openRuns.get('forever')).resolves.toBeUndefined();
+        await expect(openRuns.get('planted')).resolves.toBeUndefined();
+
+        await openRuns.end(kickoffId, { reason: 'error', endedAt: Date.now() });
+        await beat();
+        await dispatch;
+
+        expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).not.toMatchObject({
+          status: 'succeeded',
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('fails a wake dispatch terminally when the terminal event is not observed', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
@@ -3857,8 +5268,7 @@ describe('FactoryDecisionDispatcher', () => {
       });
 
       const dispatch = dispatcher.runOnce();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      await untilFakeClockSettles(() => expect(session.sendSignal).toHaveBeenCalledTimes(1));
 
       await vi.advanceTimersByTimeAsync(FACTORY_DISPATCH_CONSTANTS.runRegistryHeartbeatMs);
       await dispatch;
@@ -3922,8 +5332,7 @@ describe('FactoryDecisionDispatcher', () => {
       });
 
       const dispatch = dispatcher.runOnce();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      await untilFakeClockSettles(() => expect(session.sendSignal).toHaveBeenCalledTimes(1));
 
       // Two heartbeats elapse; the run is slow, not stalled.
       await vi.advanceTimersByTimeAsync(FACTORY_DISPATCH_CONSTANTS.runRegistryHeartbeatMs * 2);
@@ -3991,8 +5400,7 @@ describe('FactoryDecisionDispatcher', () => {
       });
 
       const dispatch = dispatcher.runOnce();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      await untilFakeClockSettles(() => expect(session.sendSignal).toHaveBeenCalledTimes(1));
 
       await vi.advanceTimersByTimeAsync(heartbeat * 3);
       await dispatch;
@@ -4057,6 +5465,47 @@ describe('FactoryDecisionDispatcher', () => {
     expect(getAgentEndListenerCount()).toBe(0);
   });
 
+  it('runs a working phase again when its run only pushed, recording the change request author', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'factory-build',
+      arguments: 'Continue building',
+      idempotencyKey: 'working-phase-push-only',
+    });
+    await bindWorkRun(storage, item.id);
+    const { controller } = createSession(undefined, {
+      agentEndReason: 'complete',
+      // The run's first push records it as the author of the card's change request, then it ends.
+      beforeRunEnd: async () => {
+        await storage.update({
+          orgId: 'org-1',
+          id: item.id,
+          userId: 'agent:binding',
+          patch: { metadata: { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: 'work' } },
+        });
+      },
+    });
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata).toMatchObject({
+      [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: 'work',
+    });
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+      status: 'retry',
+      failureCode: 'run_incomplete',
+    });
+  });
+
   it('does not succeed when a working-phase run ends complete mid-step without changing the card', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, transitionService } = await queueDecision(storage, {
@@ -4106,6 +5555,287 @@ describe('FactoryDecisionDispatcher', () => {
     await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
     expect(session.sendSignal).toHaveBeenCalledTimes(2);
     expect(getAgentEndListenerCount()).toBe(0);
+  });
+
+  describe('a run whose session reported its phase outcome', () => {
+    /** A host engine wrapping the default one, the way the README shows, seeing every move by `requestMove`. */
+    function outcomeEngine(
+      transitionService: FactoryTransitionService,
+      storage: WorkItemsStorage,
+      requestMove: FactoryBoardEngine['requestMove'],
+    ): FactoryBoardEngine {
+      const inner = createDispatcherBoardEngine({
+        transitionService,
+        workItems: storage,
+        boards: autoStartingBoards(),
+      });
+      return {
+        requestMove,
+        requestPlacement: placement => inner.requestPlacement(placement),
+        runEnded: (binding, engine) => inner.runEnded(binding, engine),
+      };
+    }
+
+    /** What `factory_report_outcome` leaves on the card while the run is still going. */
+    async function reported(storage: WorkItemsStorage, id: string, outcome: string, to: string, reason: string) {
+      await storage.update({
+        orgId: 'org-1',
+        id,
+        userId: 'agent:binding',
+        patch: {
+          metadata: {
+            phaseOutcome: {
+              phase: 'execute',
+              outcome,
+              to,
+              reason,
+              source: 'reported',
+              at: new Date().toISOString(),
+              bindingId: 'binding',
+            },
+          },
+        },
+      });
+    }
+
+    it('moves the card by that outcome through the board engine once the run ends, and the run succeeds', async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'factory-build',
+        arguments: 'Continue building',
+        idempotencyKey: 'working-phase-reported-outcome',
+      });
+      const binding = await bindWorkRun(storage, item.id);
+      await reported(storage, item.id, 'replan', 'planning', 'The plan missed the migration.');
+      const requestMove = vi.fn<FactoryBoardEngine['requestMove']>(request => transitionService.transition(request));
+      const { controller, getAgentEndListenerCount } = createSession(undefined, {
+        signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
+        emitAgentEndDuringSignal: true,
+        agentEndReason: 'complete',
+      });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        boardEngine: outcomeEngine(transitionService, storage, requestMove),
+        storage,
+        ownerId: 'worker-1',
+      });
+
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+      expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['planning']);
+      expect(requestMove).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workItemId: item.id,
+          stage: 'planning',
+          actor: { type: 'agent', bindingId: binding.id, role: 'work' },
+          ingress: expect.objectContaining({ identity: expect.stringContaining(`${binding.id}:outcome:execute:`) }),
+          cause: 'The plan proved wrong: The plan missed the migration.',
+        }),
+      );
+      // The outcome is the phase's work: the run is not failed as one that changed nothing.
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+      expect(getAgentEndListenerCount()).toBe(0);
+    });
+
+    it('fails the run for a person, without retrying, when the board engine refuses the outcome', async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'factory-build',
+        arguments: 'Continue building',
+        idempotencyKey: 'working-phase-refused-outcome',
+      });
+      await bindWorkRun(storage, item.id);
+      await reported(storage, item.id, 'done', 'done', 'Nothing left to change.');
+      const requestMove = vi.fn<FactoryBoardEngine['requestMove']>(async request => ({
+        status: 'rejected',
+        transitionId: 'refused',
+        itemId: request.workItemId,
+        code: 'forbidden',
+        reason: 'A person closes cards on this board.',
+      }));
+      const { controller, session } = createSession(undefined, {
+        signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
+        emitAgentEndDuringSignal: true,
+        agentEndReason: 'complete',
+      });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        boardEngine: outcomeEngine(transitionService, storage, requestMove),
+        storage,
+        ownerId: 'worker-1',
+      });
+
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+      await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+      expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['execute']);
+      const [decision] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+      expect(decision).toMatchObject({ status: 'failed', attempts: 1 });
+      expect(decision?.lastError).toContain('A person closes cards on this board.');
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(requestMove).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the end of the run's phase to the board engine", async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'factory-build',
+        arguments: 'Continue building',
+        idempotencyKey: 'working-phase-engine-run-end',
+      });
+      const binding = await bindWorkRun(storage, item.id);
+      // No outcome on the card: only the engine knows the phase ended (a workflow engine reads its own state).
+      const runEnded = vi.fn<FactoryBoardEngine['runEnded']>(async () => true);
+      const requestMove = vi.fn<FactoryBoardEngine['requestMove']>(request => transitionService.transition(request));
+      const { controller } = createSession(undefined, {
+        signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
+        emitAgentEndDuringSignal: true,
+        agentEndReason: 'complete',
+      });
+      const boardEngine: FactoryBoardEngine = { requestMove, requestPlacement: vi.fn(), runEnded };
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        boardEngine,
+        storage,
+        ownerId: 'worker-1',
+      });
+
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+      await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+      expect(runEnded).toHaveBeenCalledWith(
+        expect.objectContaining({ id: binding.id, workItemId: item.id }),
+        boardEngine,
+      );
+      // The engine said the phase ended, so the unchanged card is not a run that did no work.
+      const [decision] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+      expect(decision).toMatchObject({ status: 'succeeded' });
+      expect(requestMove).not.toHaveBeenCalled();
+    });
+    it('tells the board engine a run ends unanswered only when the phase is run again', async () => {
+      const tellings = async (boards: ReturnType<typeof autoStartingBoards>, key: string) => {
+        const storage = (await createFactoryStorageForTests()).workItems;
+        const { item, transitionService } = await queueDecision(storage, {
+          type: 'invokeSkill',
+          role: 'work',
+          skillName: 'factory-build',
+          arguments: 'Continue building',
+          idempotencyKey: key,
+        });
+        await bindWorkRun(storage, item.id);
+        const runEnded = vi.fn<FactoryBoardEngine['runEnded']>(async () => false);
+        const { controller } = createSession(undefined, {
+          signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
+          emitAgentEndDuringSignal: true,
+          agentEndReason: 'complete',
+        });
+        const dispatcher = new FactoryDecisionDispatcher({
+          controller: controller as never,
+          boards,
+          transitionService,
+          boardEngine: { requestMove: vi.fn(), requestPlacement: vi.fn(), runEnded },
+          storage,
+          ownerId: 'worker-1',
+        });
+        await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+        const [decision] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+        const told = () => runEnded.mock.calls.map(([binding]) => binding.runsAgain ?? 'unmarked');
+        const first = { decision, told: told() };
+        await dispatcher.runOnce(new Date('2030-01-01T00:10:00Z'));
+        const [last] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+        return { ...first, last: { decision: last, told: told().slice(first.told.length) } };
+      };
+
+      // Building names how it ends: an unchanged card is a run to do again, and only then is it marked.
+      const building = await tellings(autoStartingBoards(), 'run-end-marked');
+      expect(building.decision).toMatchObject({ status: 'retry', failureCode: 'run_incomplete' });
+      expect(building.told).toEqual(['unmarked', true]);
+      // Its second run is its last: the engine hears that no third follows.
+      expect(building.last.decision).toMatchObject({ status: 'failed', failureCode: 'run_incomplete' });
+      expect(building.last.told).toEqual(['unmarked', false]);
+
+      // A phase that doesn't name how it ends is never run again.
+      const open = await tellings(
+        autoStartingBoards(
+          createLifecycleTestRegistry({ execute: { runner: { skill: 'factory-build', context: 'work' } } }),
+        ),
+        'run-end-unmarked',
+      );
+      expect(open.decision).toMatchObject({ status: 'succeeded' });
+      expect(open.told).toEqual(['unmarked']);
+      expect(open.last.told).toEqual([]);
+    });
+  });
+
+  describe("stopping the runs on a card for a person's move", () => {
+    async function seated() {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'factory-build',
+        arguments: 'Continue building',
+        idempotencyKey: `stop-${crypto.randomUUID()}`,
+      });
+      const binding = await bindWorkRun(storage, item.id);
+      const { controller, session } = createSession(undefined, { streamActive: true });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        storage,
+        ownerId: 'worker-1',
+      });
+      const card = { orgId: 'org-1', factoryProjectId: PROJECT_ID, workItemId: item.id };
+      const stopAsked = () => storage.runBindingStopRequested({ orgId: 'org-1', bindingId: binding.id });
+      return { dispatcher, session, card, stopAsked };
+    }
+
+    it('records the stop on the seat and aborts its session, for a person who may drive it', async () => {
+      const { dispatcher, session, card, stopAsked } = await seated();
+      const asked: string[] = [];
+
+      const stopped = await dispatcher.stopRunsOnCard(card, async sessionId => {
+        asked.push(sessionId);
+        return true;
+      });
+
+      expect(stopped).toBe(true);
+      expect(asked).toEqual(['session-1']);
+      expect(session.abort).toHaveBeenCalledTimes(1);
+      await expect(stopAsked()).resolves.toBe(true);
+    });
+
+    it('stops nothing, and records no stop, when the person may not drive the session', async () => {
+      const { dispatcher, session, card, stopAsked } = await seated();
+
+      await expect(dispatcher.stopRunsOnCard(card, async () => false)).resolves.toBe(false);
+
+      expect(session.abort).not.toHaveBeenCalled();
+      await expect(stopAsked()).resolves.toBe(false);
+    });
+
+    it("leaves a session alone that is busy with another thread than the card's seat", async () => {
+      const { dispatcher, session, card, stopAsked } = await seated();
+      await session.thread.switch({ threadId: 'another-thread' });
+
+      await expect(dispatcher.stopRunsOnCard(card)).resolves.toBe(false);
+
+      expect(session.abort).not.toHaveBeenCalled();
+      await expect(stopAsked()).resolves.toBe(false);
+    });
   });
 
   it('accepts clean completion in a working phase without a goal or exit tool', async () => {
@@ -5138,7 +6868,7 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['intake']);
   });
 
-  it('re-reviews a push to a Factory-authored PR without asking, even with automatic runs off', async () => {
+  it("waits for approval on a push to a Factory-authored PR when the phase doesn't start on its own", async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item } = await storage.upsert({
       orgId: 'org-1',
@@ -5176,19 +6906,16 @@ describe('FactoryDecisionDispatcher', () => {
     await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
 
     const rows = await storage.listDeferredDecisions('org-1', PROJECT_ID);
-    expect(rows.find(row => row.idempotencyKey === 're-review-f')?.status).toBe('succeeded');
-    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['pr-review']);
-    const run = rows.find(row => row.decision.type === 'invokeSkill');
-    // PR review runs its one stored skill; the skill picks the re-review procedure itself.
-    expect(run?.decision).toMatchObject({ skillName: 'factory-review' });
-    expect(run?.status).not.toBe('proposed');
+    // The bot's login doesn't vouch for the run: another Factory can share the same GitHub app.
+    expect(rows.find(row => row.idempotencyKey === 're-review-f')?.status).toBe('proposed');
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['done']);
   });
 
   it.each([
-    ['pull-request', 'succeeded'],
+    ['pull-request', 'proposed'],
     ['issue', 'proposed'],
   ] as const)(
-    're-reviews a push to a Factory-authored %s card on the Work board only when it is the PR card (%s)',
+    'waits for approval on a push to a Factory-authored %s card on the Work board (%s)',
     async (type, status) => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const { item } = await storage.upsert({
@@ -5211,7 +6938,6 @@ describe('FactoryDecisionDispatcher', () => {
         id: 'work',
         name: 'Work',
         initialPhase: 'intake',
-        sourceClosed: workBoard.sourceClosed,
         phases: { ...selfReviewWorkBoard.phases, review: { ...review, autoStart: false } },
       });
       const boards: BoardRegistry = new Map([[board.id, board]]);
@@ -5668,6 +7394,55 @@ describe('FactoryDecisionDispatcher', () => {
     expect(session.sendSignal).not.toHaveBeenCalled();
   });
 
+  it("asks before reviewing a pull request with Factory's bot as author when the phase doesn't start on its own", async () => {
+    // A second Factory sharing the GitHub app sees the first one's pull requests as bot-authored.
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const item = (
+      await storage.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        input: {
+          externalSource: { integrationId: 'github', type: 'pull-request', externalId: 'github-pr:9' },
+          title: 'Factory change',
+          stages: ['review'],
+          sessions: {},
+          metadata: { authorTrusted: false, factoryAuthored: true },
+        },
+      })
+    ).item;
+    const transitionService = new FactoryTransitionService({
+      configVersion: 'rules-v1',
+      storage,
+    });
+    await storage.commitRuleEvaluation({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      workItemId: item.id,
+      ingress: { identity: 'factory-run-1' },
+      expectedRevision: item.revision,
+      actor: { type: 'github', login: 'factory[bot]', trusted: false, factoryAuthored: true },
+      outcome: { status: 'accepted' },
+      decisions: [
+        { type: 'invokeSkill', role: 'review', skillName: 'factory-review', idempotencyKey: 'factory-run-1' },
+      ],
+      causalChain: [],
+      now: new Date('2030-01-01T00:00:00Z'),
+    });
+    const { controller } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(record?.status).toBe('proposed');
+  });
+
   it("lets the Factory's own pull request run where the phase starts on its own, despite its untrusted bot author", async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const item = (
@@ -5678,7 +7453,7 @@ describe('FactoryDecisionDispatcher', () => {
         input: {
           externalSource: { integrationId: 'github', type: 'pull-request', externalId: 'github-pr:9' },
           title: 'Factory change',
-          stages: ['intake'],
+          stages: ['review'],
           sessions: {},
           metadata: { authorTrusted: false, factoryAuthored: true },
         },
@@ -6149,6 +7924,33 @@ describe('FactoryDecisionDispatcher', () => {
     expect(decisions.find(entry => entry.idempotencyKey === 'move-2:execute:understand-issue')?.status).toBe(
       'succeeded',
     );
+  });
+
+  it('re-enters a card already in place when a run-waiting transition asks to re-enter', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'transition',
+      board: 'work',
+      stage: 'execute',
+      afterRun: true,
+      reenter: true,
+      idempotencyKey: 'reenter-after-run',
+    });
+    const { controller } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await decisionByKey(storage, 'reenter-after-run')).toMatchObject({ status: 'succeeded' });
+    const moved = (await storage.get({ orgId: 'org-1', id: item.id }))!;
+    expect(moved.stages).toEqual(['execute']);
+    // Entering the phase again is what starts its run.
+    expect(await decisionByKey(storage, 'decision:reenter-after-run:execute:factory-build')).toBeDefined();
   });
 
   it('still moves cards for external facts while automatic runs are off', async () => {
@@ -6753,7 +8555,8 @@ describe('FactoryDecisionDispatcher', () => {
   });
 
   it('resolves provenance recorded after a parentless PR decision was committed but before materialization', async () => {
-    const storage = (await createFactoryStorageForTests()).workItems;
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
     const parent = await createItem(storage);
     await storage.commitRuleEvaluation({
       orgId: 'org-1',
@@ -6790,8 +8593,7 @@ describe('FactoryDecisionDispatcher', () => {
       boards: autoStartingBoards(),
       transitionService,
       storage,
-      // No intake rules to read: the route list, as before intake order.
-      intakeEvaluator: 'route-list',
+      intakeRoutes: seed.boards,
       ownerId: 'worker-1',
       resolveLinkedWorkItemParentId,
     });
@@ -7652,12 +9454,186 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
   });
 
-  it('redelivers a kickoff notification across consecutive ending runs until the session wakes', async () => {
+  it('rejects a kickoff preparer without an external executor', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
-    // The first two sends land on consecutive runs that end without acting on
-    // the kickoff; the dispatcher must follow both boundaries and wake the idle
-    // session on the third send.
-    const { controller, delivered, getAgentEndListenerCount } = createSession(undefined, {
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    expect(
+      () => new FactoryDecisionDispatcher({ controller, transitionService, storage, preparePhaseKickoff: vi.fn() }),
+    ).toThrow(/preparePhaseKickoff.*executePhaseKickoff/);
+  });
+
+  it('settles a prepared kickoff through an external executor without opening a session', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    // A Stop sent for the previous run can land on the new binding after the next phase was queued.
+    await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+    expect(await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: pending!.bindingId })).toBe(true);
+    let stopRequestedAtExecution: boolean | undefined;
+    const executePhaseKickoff = vi.fn(async ({ binding }: { binding: { id: string } }) => {
+      stopRequestedAtExecution = await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: binding.id });
+      return { runId: 'managed-run-1' };
+    });
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    expect(stopRequestedAtExecution).toBe(false);
+    expect(executePhaseKickoff).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        record: expect.objectContaining({ kickoffKey: 'kickoff-1' }),
+        binding: expect.objectContaining({ threadId: 'thread-1' }),
+        startedBy: 'user-1',
+      }),
+    );
+    expect(controller.getSession).not.toHaveBeenCalled();
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('running');
+  });
+
+  it('keeps a hosted kickoff running until its run is reported ended, then settles it', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run' }));
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    const ended = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId: pending!.bindingId, attempt: 1 };
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    await dispatcher.runOnce(new Date('2030-01-01T00:05:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+    expect(executePhaseKickoff.mock.lastCall![0]).toMatchObject({ resume: false });
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('running');
+
+    expect(await dispatcher.hostedRunEnded({ ...ended, result: 'completed' })).toEqual({ attempt: 1, terminal: true });
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+    // A late failure report for the settled attempt starts nothing.
+    expect(await dispatcher.hostedRunEnded({ ...ended, result: 'failed' })).toBeNull();
+    await dispatcher.runOnce(new Date('2030-01-01T00:09:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+  });
+
+  it('resumes a hosted kickoff whose run failed, until its attempts run out', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run' }));
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    const failed = {
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingId: pending!.bindingId,
+      result: 'failed' as const,
+    };
+
+    const reports = [];
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await dispatcher.runOnce(new Date(`2030-01-01T00:0${attempt}:00Z`));
+      expect(executePhaseKickoff).toHaveBeenCalledTimes(attempt);
+      expect(executePhaseKickoff.mock.lastCall![0]).toMatchObject({
+        record: { attempts: attempt },
+        resume: attempt > 1,
+      });
+      // An earlier attempt's late report is not this attempt's end.
+      if (attempt > 1) expect(await dispatcher.hostedRunEnded({ ...failed, attempt: attempt - 1 })).toBeNull();
+      reports.push(await dispatcher.hostedRunEnded({ ...failed, attempt }));
+      expect(await dispatcher.hostedRunEnded({ ...failed, attempt })).toBeNull();
+    }
+
+    expect(reports).toEqual([
+      { attempt: 1, terminal: false },
+      { attempt: 2, terminal: false },
+      { attempt: 3, terminal: false },
+      { attempt: 4, terminal: false },
+      { attempt: 5, terminal: true },
+    ]);
+    await dispatcher.runOnce(new Date('2030-01-01T00:09:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledTimes(5);
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('failed');
+  });
+
+  it.each([
+    { label: 'with attempts left', attempts: 1 },
+    { label: 'on its last attempt', attempts: 5 },
+  ])('settles a hosted kickoff whose binding was revoked $label without reporting a failure', async ({ attempts }) => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run' }));
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    const ended = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId: pending!.bindingId };
+    for (let attempt = 1; attempt < attempts; attempt++) {
+      await dispatcher.runOnce(new Date(`2030-01-01T00:0${attempt}:00Z`));
+      await dispatcher.hostedRunEnded({ ...ended, attempt, result: 'failed' });
+    }
+    await dispatcher.runOnce(new Date(`2030-01-01T00:0${attempts}:00Z`));
+    await storage.revokeRunBinding({ ...ended, revokedAt: new Date() });
+
+    // The card moved on: there is no failure for it to account for, and nothing starts again.
+    expect(await dispatcher.hostedRunEnded({ ...ended, attempt: attempts, result: 'failed' })).toBeNull();
+    await dispatcher.runOnce(new Date('2030-01-01T00:09:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledTimes(attempts);
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+  });
+
+  it('settles a hosted kickoff whose run ended before its executor returned', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    const ended = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId: pending!.bindingId };
+    let dispatcher!: FactoryDecisionDispatcher;
+    const reports: unknown[] = [];
+    const executePhaseKickoff = vi.fn(async ({ record }: { record: { attempts: number } }) => {
+      // The run finishes, and its end is reported, before the receipt comes back.
+      reports.push(await dispatcher.hostedRunEnded({ ...ended, attempt: record.attempts, result: 'completed' }));
+      return { runId: 'managed-run' };
+    });
+    dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(reports).toEqual([{ attempt: 1, terminal: true }]);
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+    await dispatcher.runOnce(new Date('2030-01-01T00:05:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a stop requested after an external kickoff started when the kickoff is replayed', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async (): Promise<{ runId: string }> => {
+      // The host started the run and the user stopped it before the dispatcher settled the kickoff.
+      await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+      throw new Error('Factory kickoff lease was lost before completion.');
+    });
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('retry');
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+    expect(pending?.status).toBe('sent');
+    expect(await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: pending!.bindingId })).toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`kickoff-1 on binding ${pending!.bindingId}`)));
+  });
+
+  it('resends a kickoff that never reached the thread across consecutive ending runs until the session wakes', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    // The first two sends are acknowledged on consecutive runs that end without
+    // the kickoff reaching the thread; the dispatcher must follow both boundaries
+    // and wake the idle session on the third send.
+    const { controller, sendNotificationSignal, getAgentEndListenerCount } = createSession(undefined, {
       notificationResponses: [
         { action: 'deliver', endRun: true },
         { action: 'deliver', endRun: true },
@@ -7675,19 +9651,94 @@ describe('FactoryDecisionDispatcher', () => {
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
 
-    expect(delivered).toEqual([
+    // Core takes a send under the key of a kickoff it still holds pending as that kickoff's
+    // delivery; a key of its own would make every resend one more kickoff (COR-1678).
+    expect(sendNotificationSignal.mock.calls.map(([input]) => input.dedupeKey)).toEqual([
       'factory-kickoff:kickoff-1',
-      'factory-kickoff:kickoff-1:retry:1:1',
-      'factory-kickoff:kickoff-1:retry:1:2',
+      'factory-kickoff:kickoff-1',
+      'factory-kickoff:kickoff-1',
     ]);
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
     expect(getAgentEndListenerCount()).toBe(0);
   });
 
-  it('does not resend a kickoff notification queued onto a run that was stopped', async () => {
+  // COR-1678: `deliver` is also the answer for a kickoff core sent out as a signal. Whichever run
+  // takes it, a resend prompts the agent twice, and the pending start must settle on that run's
+  // end, never on the end of a run before it.
+  it.each([
+    { taker: 'the next turn', takenBy: 'next-turn' as const, outcome: 'completes', status: 'sent' },
+    { taker: 'the next turn', takenBy: 'next-turn' as const, outcome: 'fails', status: 'retry' },
+    { taker: 'a run already starting', takenBy: 'starting-run' as const, outcome: 'fails', status: 'retry' },
+    { taker: 'the run in flight', takenBy: 'busy-run' as const, outcome: 'fails', status: 'retry' },
+  ])(
+    'sends a kickoff once and settles as $status when $taker takes it and $outcome',
+    async ({ takenBy, outcome, status }) => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const kickoffRunEnd = outcome === 'fails' ? ('error' as const) : ('complete' as const);
+      const { controller, sendNotificationSignal } = createSession(undefined, {
+        notificationResponses: [{ action: 'deliver', endRun: true, takenBy, kickoffRunEnd }, { action: 'wake' }],
+      });
+      const { transitionService } = await preparePromptKickoff(storage);
+      const failed = vi.spyOn(storage, 'failPendingStart');
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        storage,
+        ownerId: 'worker-1',
+      });
+
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+      expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
+      expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status });
+      // Any failure of the attempt ends as `retry`; the recorded cause tells the kickoff run's apart.
+      expect(failed.mock.calls.map(([failure]) => failure.lastError)).toEqual(
+        status === 'retry' ? [expect.stringContaining('Factory kickoff run ended in error')] : [],
+      );
+    },
+  );
+
+  it('settles on a kickoff run that started and ended while the stop request was read', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
-    const { controller, delivered, sendNotificationSignal } = createSession(undefined, {
-      notificationResponses: [{ action: 'deliver', endRun: true }, { action: 'wake' }],
+    const { controller, sendNotificationSignal, emitSignalTaken, emitAgentEnd } = createSession(undefined, {
+      notificationResponses: [{ action: 'deliver', endRun: true, takenBy: 'test' }, { action: 'wake' }],
+    });
+    const readStopRequest = storage.runBindingStopRequested.bind(storage);
+    vi.spyOn(storage, 'runBindingStopRequested').mockImplementationOnce(async input => {
+      // An end that arrives during this read must still be the one the pending start settles on.
+      emitSignalTaken('notification-signal-1');
+      emitAgentEnd('complete');
+      return readStopRequest(input);
+    });
+    const { transitionService } = await preparePromptKickoff(storage);
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+      // A missed end would otherwise be waited on for the kickoff handover check, past the test's own timeout.
+      skillCompletionObservationTimeoutMs: 250,
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'sent' });
+  });
+
+  it.each([
+    { when: 'ended without taking it', response: { action: 'deliver' as const, endRun: true } },
+    // Core reports `error` ahead of `aborted`, so a stop that aborts a run already failing ends it in error.
+    {
+      when: 'took it and ended in error',
+      response: { action: 'deliver' as const, takenBy: 'busy-run' as const, kickoffRunEnd: 'error' as const },
+    },
+  ])('does not resend or retry a kickoff when the stopped run $when', async ({ response }) => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { controller, sendNotificationSignal } = createSession(undefined, {
+      notificationResponses: [response, { action: 'wake' }],
     });
     const send = sendNotificationSignal.getMockImplementation()!;
     sendNotificationSignal.mockImplementation(async (input, options) => {
@@ -7706,16 +9757,30 @@ describe('FactoryDecisionDispatcher', () => {
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
 
-    expect(delivered).toEqual(['factory-kickoff:kickoff-1']);
+    // Counted by send: every send of a kickoff uses the same dedupe key, so the keys cannot tell a resend apart.
+    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
   });
 
-  it('fails a kickoff for retry when the delivered run never ends', async () => {
+  it.each([
+    {
+      when: 'the delivered run never ends',
+      takenBy: undefined,
+      lastError: 'Factory kickoff is waiting on a run that has not ended',
+    },
+    // Core sent the kickoff as a signal, so sending it again here could prompt the agent twice.
+    {
+      when: 'no run takes a kickoff core sent as a signal',
+      takenBy: 'test' as const,
+      lastError: 'Factory kickoff was sent and no run took it',
+    },
+  ])('fails a kickoff for retry without resending it when $when', async ({ takenBy, lastError }) => {
     const storage = (await createFactoryStorageForTests()).workItems;
-    const { controller } = createSession(undefined, {
-      notificationResponses: [{ action: 'deliver' }],
+    const { controller, sendNotificationSignal } = createSession(undefined, {
+      notificationResponses: [{ action: 'deliver', takenBy }],
     });
     const { transitionService } = await preparePromptKickoff(storage);
+    const failed = vi.spyOn(storage, 'failPendingStart');
     const dispatcher = new FactoryDecisionDispatcher({
       controller: controller as never,
       boards: autoStartingBoards(),
@@ -7727,9 +9792,11 @@ describe('FactoryDecisionDispatcher', () => {
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
 
-    // A delivery ack alone must never complete the pending start: the kickoff
-    // was consumed by a run that never ended, so the row stays retryable.
+    // A delivery ack alone must never complete the pending start: no run
+    // ended with the kickoff, so the row stays retryable.
+    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'retry' });
+    expect(failed.mock.calls.map(([failure]) => failure.lastError)).toEqual([expect.stringContaining(lastError)]);
   });
 
   it('fails a kickoff for retry when the woken run ends in error', async () => {
@@ -8053,6 +10120,24 @@ describe('custom-board deferred targets', () => {
     metadata: { authorTrusted: true, releaseTag: 'v1' },
   };
 
+  /** The project's intake rules: one rule filing every new issue in the Release board's `phase`. */
+  function filesInRelease(phase: string): IntakeRoutesReader {
+    const route = {
+      id: 'release-rule',
+      name: 'Releases',
+      enabled: true,
+      when: null,
+      on: ['work_item.opened'],
+      target: { boardKey: 'release', phaseKey: phase },
+    } as unknown as StoredIntakeRouteRecord;
+    return {
+      listIntakeRoutes: async () => [route],
+      readIntakeOrder: async () => ({ boardKeys: ['release'], origin: 'explicit' }),
+      recordIntakeDecision: async () => ({}) as never,
+      resolveNotRouted: async () => undefined as never,
+    };
+  }
+
   async function persist(storage: WorkItemsStorage, decision: FactoryCommitDecision, workItemId?: string) {
     const item = workItemId ? await storage.get({ orgId: 'org-1', id: workItemId }) : null;
     await storage.commitRuleEvaluation({
@@ -8080,14 +10165,16 @@ describe('custom-board deferred targets', () => {
     storage: WorkItemsStorage,
     boards: ReturnType<typeof createBoardRegistry>,
     configVersion = 'custom-v1',
+    boardEngine?: FactoryBoardEngine,
+    intakePhase = 'queued',
   ) {
     return new FactoryDecisionDispatcher({
       controller: createSession().controller as never,
       storage,
       boards: autoStartingBoards(boards),
       transitionService: new FactoryTransitionService({ storage, boards, configVersion }),
-      // No intake rules to read: the route list, as before intake order.
-      intakeEvaluator: 'route-list',
+      ...(boardEngine ? { boardEngine } : {}),
+      intakeRoutes: filesInRelease(intakePhase),
       ownerId: 'custom-worker',
     });
   }
@@ -8111,7 +10198,7 @@ describe('custom-board deferred targets', () => {
     });
     const boards = boardRegistryOf([board]);
     await persist(storage, { ...linkedDecision, stage: 'shipping' });
-    const dispatcher = dispatcherFor(storage, boards);
+    const dispatcher = dispatcherFor(storage, boards, 'custom-v1', undefined, 'shipping');
     await dispatcher.runOnce();
     expect(await decisionByKey(storage, 'custom-linked')).toMatchObject({ status: 'succeeded' });
     await dispatcher.runOnce();
@@ -8209,6 +10296,195 @@ describe('custom-board deferred targets', () => {
     ]);
     // Planning's entry rule never fired, so the placement is the only decision.
     expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toHaveLength(1);
+  });
+
+  it("leaves an existing card where it is when the host's board engine refuses its placement", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item } = await storage.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: PROJECT_ID,
+      input: {
+        board: 'work',
+        title: 'Needs planning',
+        stages: ['intake'],
+        sessions: {},
+        metadata: {},
+        externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:refused-placement' },
+      },
+    });
+    await persist(storage, {
+      ...linkedDecision,
+      idempotencyKey: 'refused-placement',
+      board: 'work',
+      stage: 'planning',
+      sourceKey: 'github-issue:refused-placement',
+      skipRules: true,
+    });
+    const placements: FactoryCardPlacement[] = [];
+    const engine: FactoryBoardEngine = {
+      runEnded: async () => false,
+      requestMove: async () => {
+        throw new Error('A skipRules placement is not a transition.');
+      },
+      requestPlacement: async placement => {
+        placements.push(placement);
+        return 'skipped';
+      },
+    };
+
+    await dispatcherFor(storage, createLifecycleTestRegistry({}), 'custom-v1', engine).runOnce();
+
+    expect(placements).toEqual([
+      expect.objectContaining({
+        item: expect.objectContaining({ id: item.id }),
+        targetBoard: 'work',
+        targetStage: 'planning',
+      }),
+    ]);
+    expect(await storage.get({ orgId: 'org-1', id: item.id })).toMatchObject({ board: 'work', stages: ['intake'] });
+  });
+
+  it("asks the host's board engine again when its placement of a new card threw", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await persist(storage, {
+      ...linkedDecision,
+      idempotencyKey: 'retried-placement',
+      board: 'work',
+      stage: 'planning',
+      sourceKey: 'github-issue:retried-placement',
+      skipRules: true,
+    });
+    let calls = 0;
+    const engine: FactoryBoardEngine = {
+      runEnded: async () => false,
+      requestMove: async () => {
+        throw new Error('A skipRules placement is not a transition.');
+      },
+      requestPlacement: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error('host engine unavailable');
+        return 'skipped';
+      },
+    };
+    const dispatcher = dispatcherFor(storage, createLifecycleTestRegistry({}), 'custom-v1', engine);
+
+    await dispatcher.runOnce();
+    expect(await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toHaveLength(1);
+    await dispatcher.runOnce(new Date(Date.now() + 3_600_000));
+
+    expect(calls).toBe(2);
+    expect(await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toEqual([]);
+  });
+
+  it("keeps a new card changed before the retry when the host's board engine refuses it on that retry", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await persist(storage, {
+      ...linkedDecision,
+      idempotencyKey: 'changed-before-retry',
+      board: 'work',
+      stage: 'planning',
+      sourceKey: 'github-issue:changed-before-retry',
+      skipRules: true,
+    });
+    let calls = 0;
+    const engine: FactoryBoardEngine = {
+      runEnded: async () => false,
+      requestMove: async () => {
+        throw new Error('A skipRules placement is not a transition.');
+      },
+      requestPlacement: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error('host engine unavailable');
+        return 'skipped';
+      },
+    };
+    const dispatcher = dispatcherFor(storage, createLifecycleTestRegistry({}), 'custom-v1', engine);
+
+    await dispatcher.runOnce();
+    const [card] = await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID });
+    await storage.update({ orgId: 'org-1', id: card!.id, userId: 'user-1', patch: { metadata: { note: 'kept' } } });
+    await dispatcher.runOnce(new Date(Date.now() + 3_600_000));
+
+    expect(calls).toBe(2);
+    expect(await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toEqual([
+      expect.objectContaining({ id: card!.id, metadata: expect.objectContaining({ note: 'kept' }) }),
+    ]);
+  });
+
+  it("keeps a new card something else changed when the host's board engine refuses its placement", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await persist(storage, {
+      ...linkedDecision,
+      idempotencyKey: 'changed-placement',
+      board: 'work',
+      stage: 'planning',
+      sourceKey: 'github-issue:changed-placement',
+      skipRules: true,
+    });
+    const engine: FactoryBoardEngine = {
+      runEnded: async () => false,
+      requestMove: async () => {
+        throw new Error('A skipRules placement is not a transition.');
+      },
+      // Someone changes the card while the engine decides, every time it is asked.
+      requestPlacement: async placement => {
+        await storage.update({
+          orgId: 'org-1',
+          id: placement.item.id,
+          userId: 'user-1',
+          patch: { metadata: { note: `Changed at ${placement.item.revision}` } },
+        });
+        return 'skipped';
+      },
+    };
+
+    await dispatcherFor(storage, createLifecycleTestRegistry({}), 'custom-v1', engine).runOnce();
+
+    expect(await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toEqual([
+      expect.objectContaining({ metadata: expect.objectContaining({ note: expect.stringMatching(/^Changed at/) }) }),
+    ]);
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toEqual([
+      expect.objectContaining({
+        lastError: expect.stringContaining('The board engine refused to file the card on work.'),
+      }),
+    ]);
+  });
+
+  it("files no new card when the host's board engine refuses its placement", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await persist(storage, {
+      ...linkedDecision,
+      idempotencyKey: 'refused-new-placement',
+      board: 'work',
+      stage: 'planning',
+      sourceKey: 'github-issue:refused-new-placement',
+      skipRules: true,
+    });
+    const placements: FactoryCardPlacement[] = [];
+    const engine: FactoryBoardEngine = {
+      runEnded: async () => false,
+      requestMove: async () => {
+        throw new Error('A skipRules placement is not a transition.');
+      },
+      requestPlacement: async placement => {
+        placements.push(placement);
+        return 'skipped';
+      },
+    };
+
+    await dispatcherFor(storage, createLifecycleTestRegistry({}), 'custom-v1', engine).runOnce();
+
+    expect(placements).toEqual([
+      expect.objectContaining({ item: expect.objectContaining({ stages: ['planning'] }), targetStage: 'planning' }),
+    ]);
+    expect(await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toEqual([]);
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toEqual([
+      expect.objectContaining({
+        idempotencyKey: 'refused-new-placement',
+        lastError: expect.stringContaining('The board engine refused to file the card on work.'),
+      }),
+    ]);
   });
 
   it('places a pull request card its project keeps on the retired Review board where it sits', async () => {
@@ -8369,7 +10645,12 @@ describe('custom-board deferred targets', () => {
   it.each(['missing-board', 'foreign-phase'] as const)('rejects %s before materialization', async mode => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const boards = createBoardRegistry({ boards: mode === 'missing-board' ? [] : [createTestBoard()] });
-    await persist(storage, { ...linkedDecision, stage: mode === 'foreign-phase' ? 'planning' : 'queued' });
+    // Only an explicit placement names its own target; intake rules name installed ones.
+    await persist(storage, {
+      ...linkedDecision,
+      stage: mode === 'foreign-phase' ? 'planning' : 'queued',
+      skipRules: true,
+    });
     const upsert = vi.spyOn(storage, 'upsert');
     await dispatcherFor(storage, boards).runOnce();
     expect(upsert).not.toHaveBeenCalled();
@@ -8501,7 +10782,7 @@ describe('custom-board deferred targets', () => {
       boards: autoStartingBoards(boards),
       transitionService: service,
       controller: createSession().controller as never,
-      intakeEvaluator: 'route-list',
+      intakeRoutes: filesInRelease('shipping'),
     }).runOnce();
     expect(await decisionByKey(storage, 'custom-linked')).toMatchObject({
       status: 'retry',
@@ -9245,6 +11526,137 @@ describe('a skill run that ends in error (#27740)', () => {
   });
 });
 
+describe('provider-limited run (#28696)', () => {
+  const ACCOUNT_RATE_LIMIT = "This request would exceed your account's rate limit. Please try again later.";
+
+  /** The 429 Anthropic returns when the request itself exceeds the account's allowance. */
+  const accountRateLimited = () =>
+    Object.assign(new Error(ACCOUNT_RATE_LIMIT), {
+      name: 'AI_APICallError',
+      statusCode: 429,
+      requestBodyValues: { model: 'claude-opus-4-5' },
+    });
+
+  const quotaExhausted = () =>
+    Object.assign(new Error('insufficient_quota'), {
+      name: 'AI_APICallError',
+      statusCode: 429,
+      requestBodyValues: { model: 'claude-opus-4-5' },
+    });
+
+  async function seedProviderLimitedRun(runError: string | Error) {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'understand-issue',
+      idempotencyKey: `skill-provider-limit-${randomUUID()}`,
+    });
+    await bindWorkRun(storage, item.id);
+    const sessionOptions: NonNullable<Parameters<typeof createSession>[1]> = { agentEndReason: 'error', runError };
+    const { controller } = createSession(undefined, sessionOptions);
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+      boards: autoStartingBoards(),
+      // The clock jumps hours between attempts; keep the sweep from revoking the seat meanwhile.
+      staleBindingTtlMs: Number.MAX_SAFE_INTEGER,
+    });
+    return { storage, dispatcher, sessionOptions, item };
+  }
+
+  it('parks the reported account rate-limit after one attempt instead of replaying the whole run', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(accountRateLimited());
+    const start = Date.parse('2030-01-01T00:00:00Z');
+
+    await dispatcher.runOnce(new Date(start));
+
+    const [failed] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(failed).toMatchObject({
+      status: 'failed',
+      attempts: 1,
+      failureCode: 'run_provider_limited',
+      lastError: expect.stringContaining('rate limit'),
+    });
+
+    // Later ticks find the decision parked: no second attempt of the same run.
+    await dispatcher.runOnce(new Date(start + 2 * 60 * 60_000));
+    await dispatcher.runOnce(new Date(start + 4 * 60 * 60_000));
+
+    const decisions = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      id: failed!.id,
+      status: 'failed',
+      attempts: 1,
+      failureCode: 'run_provider_limited',
+    });
+    const provider = new DecisionAttentionProvider(
+      { workItems: storage, boards: autoStartingBoards() },
+      failedDecisionAttentionSpec,
+    );
+    expect(await provider.counts({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toMatchObject({ open: 1 });
+  });
+
+  it('parks a provider quota failure the same way, on the first attempt', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(quotaExhausted());
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+      status: 'failed',
+      attempts: 1,
+      failureCode: 'run_provider_limited',
+    });
+  });
+
+  it('leaves a provider outage to the normal run_failed retry, unchanged', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(
+      Object.assign(new Error('Provider stream closed unexpectedly (ECONNRESET)'), {
+        name: 'AI_APICallError',
+        statusCode: 529,
+      }),
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+      status: 'retry',
+      failureCode: 'run_failed',
+    });
+  });
+
+  it('still lets a person retry by hand: the parked decision re-queues and the next run succeeds', async () => {
+    const { storage, dispatcher, sessionOptions } = await seedProviderLimitedRun(accountRateLimited());
+    const start = Date.parse('2030-01-01T00:00:00Z');
+
+    await dispatcher.runOnce(new Date(start));
+    const [failed] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(failed).toMatchObject({ status: 'failed', attempts: 1, failureCode: 'run_provider_limited' });
+
+    const retried = await retryFactoryDecision({
+      workItems: storage,
+      boards: autoStartingBoards(),
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      decisionId: failed!.id,
+    });
+    expect(retried).toMatchObject({
+      ok: true,
+      decision: { status: 'retry', attempts: 0, failureCode: null, lastError: null },
+    });
+
+    // The person's retry is a fresh run: let this one finish.
+    sessionOptions.agentEndReason = 'complete';
+    sessionOptions.runError = undefined;
+    await dispatcher.runOnce(new Date(start + 2 * 60 * 60_000));
+
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+  });
+});
+
 describe('board phase automation', () => {
   const LOW_EFFORT = {
     operator: 'AND' as const,
@@ -9259,9 +11671,16 @@ describe('board phase automation', () => {
       id: 'work',
       name: 'Work',
       initialPhase: 'intake',
-      sourceClosed: workBoard.sourceClosed,
       transitionPolicy: workBoard.transitionPolicy,
-      phases: { ...workBoard.phases, execute: { ...workBoard.phases.execute, ...fields } },
+      phases: {
+        ...workBoard.phases,
+        execute: {
+          ...workBoard.phases.execute,
+          ...fields,
+          // An approved exit tool sends Building's change request to review.
+          ...(typeof fields.exitTool === 'object' ? { exitTool: { approved: 'review', ...fields.exitTool } } : {}),
+        },
+      },
     });
     return new Map([[board.id, board]]);
   }
@@ -9567,30 +11986,6 @@ describe('review status comment lifecycle', () => {
     return { reportReviewStatus, events, writes, publish, comments: () => comments };
   }
 
-  async function bindReviewRun(storage: WorkItemsStorage, workItemId: string) {
-    const prepared = await storage.prepareRunStart({
-      orgId: 'org-1',
-      userId: 'user-1',
-      factoryProjectId: PROJECT_ID,
-      workItem: {
-        id: workItemId,
-        input: {
-          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
-          title: 'Fix issue',
-          stages: ['execute'],
-          sessions: {},
-          metadata: {},
-        },
-      },
-      role: 'review',
-      session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
-      resourceId: PROJECT_ID,
-      kickoffKey: `kickoff-review-${workItemId}`,
-      kickoffMessage: null,
-    });
-    await storage.markPendingStart(prepared.binding.id, 'sent');
-  }
-
   const SESSION_REF = { sessionId: 'session-1', threadId: 'thread-1' };
 
   async function reviewRun(key: string, sessionOptions: Parameters<typeof createSession>[1] = {}) {
@@ -9694,7 +12089,9 @@ describe('review status comment lifecycle', () => {
     });
 
     const body = comments()[0]!.body;
-    expect(body).toContain('`Agent run ended in error (the model provider rate-limited the run, HTTP 429)`');
+    expect(body).toContain(
+      '`Provider rate limit or quota reached (the model provider rate-limited the run, HTTP 429)`',
+    );
     expect(body).not.toContain('org-secret-42');
     expect(body).not.toContain('sk-live');
     expect(body).not.toContain('internal-gateway');
@@ -9780,19 +12177,29 @@ describe('review status comment lifecycle', () => {
       initialPhase: 'inbox',
       phases: {
         inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['make'] },
-        make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['check', 'pr'] },
+        make: {
+          name: 'Make',
+          kind: 'working',
+          runner: { context: 'work' },
+          nextPhases: ['check', 'pr'],
+        },
         check: {
+          tools: ['source_control_create_change_request'],
+          exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
           name: 'Check',
           kind: 'working',
           runner: { context: 'review', skill: 'ship-check' },
-          tools: ['factory_record_review_verdict'],
+          outcomes: [
+            { key: 'pass', label: 'Passed', to: 'pr' },
+            { key: 'fix', label: 'Needs fixes', to: 'make' },
+          ],
           nextPhases: ['make', 'pr'],
         },
         pr: {
           name: 'PR',
           kind: 'working',
           runner: { context: 'review', skill: 'factory-review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [{ key: 'approve', label: 'Approved', to: 'pr' }],
           nextPhases: ['shipped'],
         },
         shipped: { name: 'Shipped', kind: 'terminal' },
@@ -10280,6 +12687,51 @@ describe('review status comment lifecycle', () => {
       expect(session.sendSignal).toHaveBeenCalledTimes(1);
       expect(events.map(event => event.phase)).toEqual(['queued', 'reviewing', 'completed']);
     });
+
+    it.each([
+      ['covered the pushed commit', HEAD, 60_000, 0],
+      ['ended on the commit before the push', EARLIER_HEAD, 60_000, 1],
+      ['came before a person asked again', HEAD, -60_000, 1],
+    ])('reads the review an outcome recorded the same way, when it %s', async (_case, headSha, after, passes) => {
+      const { session } = await queuedReReview(`re-review-outcome-${passes}-${after}`, requestedAt => ({
+        outcomeRecords: {
+          'pr-review': {
+            outcome: 'request-changes',
+            label: 'Changes requested',
+            to: 'execute',
+            reason: 'Needs work.',
+            at: new Date(requestedAt.getTime() + after).toISOString(),
+            context: 'review',
+            sentBack: true,
+            headSha,
+            changeRequestNumber: 7,
+          },
+        },
+      }));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(passes);
+    });
+
+    it("reviews the pushed commit when only the builder's self-review reported on it", async () => {
+      const { session, events } = await queuedReReview('re-review-self-review', requestedAt => ({
+        outcomeRecords: {
+          review: {
+            outcome: 'approve',
+            label: 'Approved',
+            to: 'review',
+            reason: 'Ready for review.',
+            at: new Date(requestedAt.getTime() + 60_000).toISOString(),
+            context: 'review',
+            sentBack: false,
+            headSha: HEAD,
+            changeRequestNumber: 7,
+          },
+        },
+      }));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(events.map(event => event.phase)).toEqual(['queued', 'reviewing', 'completed']);
+    });
   });
 });
 
@@ -10296,7 +12748,6 @@ describe('phase goals', () => {
       id: 'work',
       name: 'Work',
       initialPhase: 'intake',
-      sourceClosed: workBoard.sourceClosed,
       transitionPolicy: workBoard.transitionPolicy,
       phases: {
         ...workBoard.phases,
@@ -10542,5 +12993,304 @@ describe('phase goals', () => {
     expect(await agent.getObjective({ threadId: 'thread-1' })).toBeUndefined();
     expect(sentIds(session)).toEqual([decision!.id]);
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.[PHASE_GOAL_METADATA_KEY]).toBeUndefined();
+  });
+});
+
+describe('a run queued for an agent Factory does not run', () => {
+  const OTHER_AGENT_RUN = {
+    type: 'invokeSkill',
+    role: 'work',
+    agentId: 'support-agent',
+    prompt: 'Answer the customer.',
+    idempotencyKey: 'other-agent-run',
+  } as const;
+
+  /** The card already holds a live code-agent session: a misrouted run would start in it at once. */
+  async function queueRun(decision: FactoryCommitDecision) {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(storage, decision);
+    await bindWorkRun(storage, item.id);
+    const { controller, sendNotificationSignal } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      storage,
+      transitionService,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+      prepareBinding: vi.fn(),
+    });
+    const startedRuns = async () =>
+      (await seed.audit.list({ orgId: 'org-1' })).events.filter(event => event.action === 'factory.run.started');
+    return { storage, dispatcher, sendNotificationSignal, startedRuns };
+  }
+
+  /** Failed for good on the first attempt, with the detail the card shows under the failure's label. */
+  const REFUSED = {
+    status: 'failed',
+    attempts: 1,
+    failureCode: 'unsupported_agent',
+    lastError: "This phase runs on agent 'support-agent', and Factory runs only 'code-agent'.",
+  };
+
+  it('prepares a hosted kickoff and wakes the dispatcher without opening an OSS session', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, OTHER_AGENT_RUN, { armed: true });
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const preparePhaseKickoff = vi.fn(async () => {});
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run-1' }));
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller,
+      transitionService,
+      storage,
+      preparePhaseKickoff,
+      executePhaseKickoff,
+    });
+    const wake = vi.spyOn(dispatcher, 'wake');
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(record).toMatchObject({ workItemId: item.id, status: 'succeeded' });
+    expect(preparePhaseKickoff).toHaveBeenCalledExactlyOnceWith({
+      record: expect.objectContaining({ id: record!.id, workItemId: item.id }),
+      decision: expect.objectContaining(OTHER_AGENT_RUN),
+    });
+    // Preparation wakes the kickoff drain; settling the decision wakes it again.
+    expect(wake).toHaveBeenCalledTimes(2);
+    expect(controller.getSession).not.toHaveBeenCalled();
+    expect(executePhaseKickoff).not.toHaveBeenCalled();
+  });
+
+  it('fails, with a reason the card can show, and starts nothing', async () => {
+    const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([REFUSED]);
+    expect(await startedRuns()).toEqual([]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+  });
+
+  it('does not start on the code agent when a person approves it', async () => {
+    const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);
+    // Parked for approval by the host that wrote the board, then approved from the card.
+    const [parked] = await storage.claimDeferredDecisions({
+      ownerId: 'another-host',
+      now: new Date('2030-01-01T00:00:00Z'),
+      leaseExpiresAt: new Date('2030-01-01T00:01:00Z'),
+      limit: 10,
+    });
+    await storage.proposeDeferredDecision(
+      { id: parked!.id, orgId: 'org-1', factoryProjectId: PROJECT_ID, ownerId: 'another-host' },
+      new Date('2030-01-01T00:00:00Z'),
+    );
+    await storage.approveDeferredDecision(
+      'org-1',
+      PROJECT_ID,
+      parked!.id,
+      new Date('2030-01-01T00:01:00Z'),
+      'approver-2',
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
+
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([
+      { ...REFUSED, id: parked!.id, approvedBy: 'approver-2' },
+    ]);
+    expect(await startedRuns()).toEqual([]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+  });
+
+  it("is still Factory's own when it names the code agent", async () => {
+    const { storage, dispatcher } = await queueRun({ ...OTHER_AGENT_RUN, agentId: FACTORY_AGENT_ID });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    // Factory took it: a card nobody started waits for a person, as any code-agent run does.
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([{ status: 'proposed' }]);
+  });
+});
+
+describe("the board's run queue on a host that runs phase agents itself", () => {
+  // Platform runs a card's phase agent on its own runtime: the dispatcher turns the phase's
+  // decision into a kickoff, hands the kickoff to the host, and the kickoff stays `running`
+  // until the host reports the run ended. The dispatcher holds a run slot only while it hands
+  // the kickoff over, and Platform mounts the board without `runSlots`, so the queue's
+  // counts are all a person sees of those runs.
+  const PHASE_RUN = {
+    type: 'invokeSkill',
+    role: 'work',
+    agentId: 'support-agent',
+    prompt: 'Answer the customer.',
+    idempotencyKey: 'phase-run',
+  } as const;
+
+  async function hostedBoard(hostedRunStates?: BoardLiveStateRoutesDeps['hostedRunStates']) {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const now = new Date();
+    await seed.storage.ops.insertOne('factory_projects', {
+      id: PROJECT_ID,
+      org_id: 'org-1',
+      created_by: 'user-1',
+      name: 'Hosted project',
+      description: null,
+      default_model_id: null,
+      model_scope: 'hybrid',
+      created_at: now,
+      updated_at: now,
+    });
+    const { item, transitionService } = await queueDecision(storage, PHASE_RUN, { armed: true });
+    const queuesAtHandoff: RunQueueResponse[] = [];
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: { getSession: vi.fn(), listActiveThreadRuns: () => [] },
+      transitionService,
+      storage,
+      // What Platform's host does: a binding on its own agent, and a kickoff carrying the brief.
+      preparePhaseKickoff: async ({ record, decision }) => {
+        const card = await storage.get({ orgId: record.orgId, id: record.workItemId! });
+        await storage.prepareRunStart({
+          orgId: record.orgId,
+          factoryProjectId: record.factoryProjectId,
+          userId: 'user-1',
+          workItem: { id: card!.id, input: { title: card!.title, board: card!.board ?? undefined } },
+          role: decision.role,
+          session: { sessionId: decision.agentId!, threadId: 'hosted-thread', branch: `factory/${card!.id}` },
+          resourceId: PROJECT_ID,
+          kickoffKey: record.idempotencyKey,
+          kickoffMessage: decision.prompt!,
+        });
+        queuesAtHandoff.push(await readQueue());
+      },
+      executePhaseKickoff: async () => ({ runId: 'hosted-run-1' }),
+    });
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('factoryAuthUser' as never, { workosId: 'user-1', organizationId: 'org-1' } as never);
+      await next();
+    });
+    mountApiRoutes(
+      app as never,
+      new BoardLiveStateRoutes({
+        auth: fakeRouteAuth(),
+        audit: { emit: async () => {}, emitAs: async () => {} } as never,
+        projects: seed.projects,
+        workItems: storage,
+        boards: toBoardSource(createLifecycleTestRegistry()),
+        hostedRunStates,
+      }).routes(),
+    );
+    const readQueue = async () => {
+      const response = await app.request(`/web/factory/projects/${PROJECT_ID}/run-queue`);
+      expect(response.status).toBe(200);
+      return (await response.json()) as RunQueueResponse;
+    };
+    return { storage, item, dispatcher, readQueue, queuesAtHandoff };
+  }
+
+  // The kickoff is written while the dispatcher still leases the decision that hands it over.
+  it('counts the phase run once while its decision hands it to the kickoff', async () => {
+    const { dispatcher, queuesAtHandoff } = await hostedBoard();
+
+    await dispatcher.runOnce();
+
+    expect(queuesAtHandoff).toEqual([expect.objectContaining({ running: 0, claimed: [], queuedCount: 1 })]);
+    expect(queuesAtHandoff[0]!.queued).toEqual([expect.objectContaining({ decisionId: null, state: 'waiting' })]);
+  });
+
+  it('shows the phase run waiting, then running while the host runs it, then gone once it ends', async () => {
+    const { storage, item, dispatcher, readQueue } = await hostedBoard();
+    const card = { id: item.id, key: item.workItem.key, title: 'Fix issue', board: item.board, phase: 'execute' };
+
+    // The decision became a kickoff that no server has started yet.
+    await dispatcher.runOnce();
+    const waiting = await readQueue();
+    expect(waiting).toMatchObject({ slots: null, running: 0, claimed: [], queuedCount: 1 });
+    expect(waiting.queuedByLane).toEqual({ automated: 1, interactive: 0 });
+    expect(waiting.queued).toEqual([
+      expect.objectContaining({
+        decisionId: null,
+        state: 'waiting',
+        lane: 'automated',
+        position: 1,
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: null,
+        workItem: card,
+      }),
+    ]);
+
+    // The host took the kickoff: the dispatcher's slot is free again, the run is not over.
+    await dispatcher.runOnce();
+    expect(dispatcher.runSlots().inUse).toBe(0);
+    const running = await readQueue();
+    expect(running).toMatchObject({ slots: null, running: 1, queuedCount: 0, queued: [] });
+    expect(running.claimed).toEqual([
+      expect.objectContaining({ decisionId: null, state: 'claimed', role: 'work', workItem: card }),
+    ]);
+    expect(running.claimed[0]!.id).toBe(waiting.queued[0]!.id);
+
+    const [kickoff] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    await dispatcher.hostedRunEnded({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingId: kickoff!.bindingId,
+      attempt: 1,
+      result: 'completed',
+    });
+    expect(await readQueue()).toMatchObject({ running: 0, claimed: [], queuedCount: 0, queued: [] });
+  });
+
+  it('shows a hosted phase waiting and running, hides it while paused and shows it again on resume', async () => {
+    const states = new Map<string, 'waiting' | 'running'>();
+    const hostedRunStates = vi.fn(async () => states);
+    const { dispatcher, storage, readQueue } = await hostedBoard(hostedRunStates);
+
+    await dispatcher.runOnce();
+    expect(await readQueue()).toMatchObject({ running: 0, queuedCount: 1 });
+    expect(hostedRunStates).not.toHaveBeenCalled();
+
+    await dispatcher.runOnce();
+    const [kickoff] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    if (!kickoff) throw new Error('Expected the hosted kickoff');
+    const { bindingId, id } = kickoff;
+    states.set(bindingId, 'waiting');
+    expect(await readQueue()).toMatchObject({
+      running: 0,
+      claimed: [],
+      queuedCount: 1,
+      queuedByLane: { automated: 1 },
+      queued: [{ id, state: 'waiting', position: 1 }],
+    });
+    expect(hostedRunStates).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingIds: [bindingId],
+    });
+
+    states.set(bindingId, 'running');
+    expect(await readQueue()).toMatchObject({ running: 1, claimed: [{ id }], queuedCount: 0 });
+    states.delete(bindingId);
+    expect(await readQueue()).toMatchObject({ running: 0, claimed: [], queuedCount: 0, queued: [] });
+    states.set(bindingId, 'running');
+    expect(await readQueue()).toMatchObject({ running: 1, claimed: [{ id }], queuedCount: 0 });
+  });
+
+  it("stops counting a run once its card's binding is revoked, as the board stops showing it busy", async () => {
+    const { storage, dispatcher, readQueue } = await hostedBoard();
+    await dispatcher.runOnce();
+    await dispatcher.runOnce();
+    expect((await readQueue()).running).toBe(1);
+
+    const [kickoff] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    await storage.revokeRunBinding({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingId: kickoff!.bindingId,
+      revokedAt: new Date(),
+    });
+
+    expect(await readQueue()).toMatchObject({ running: 0, claimed: [], queuedCount: 0, queued: [] });
   });
 });

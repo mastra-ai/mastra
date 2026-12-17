@@ -1,4 +1,4 @@
-import { PlatformClient } from './client.js';
+import { PlatformApiError, PlatformClient } from './client.js';
 import type { PlatformClientOptions } from './client.js';
 
 export type JsonPrimitive = null | boolean | number | string;
@@ -26,10 +26,9 @@ export interface SerializedSandboxTemplate {
   /**
    * Optional caller-supplied family key that groups successive builds of
    * the "same thing" — e.g. the same repository+workdir across commits,
-   * the same recipe across parameter tweaks. For E2B, Platform MAY boot
-   * from a prior member with matching effective CPU and memory while the
-   * exact template builds in the background. Railway doesn't use family
-   * fallback. The server strips this key from exact content identity, so
+   * the same recipe across parameter tweaks. Platform MAY boot from a
+   * prior member with matching effective CPU and memory while the exact
+   * template builds in the background. The server strips this key from exact content identity, so
    * definitions differing only by family share one cache slot; different
    * operations still produce distinct exact builds. Family drives stale
    * lookup separately. Set by builders like `createRepoTemplate`; clients
@@ -74,14 +73,11 @@ export interface SandboxTemplateBuildResult {
 
 export interface SandboxTemplateBuilder {
   /**
-   * Set the E2B template's CPU count. Defaults to 2. Railway ignores this
-   * setting because its sandbox template API doesn't expose resource limits.
+   * Set the E2B template's CPU count. Defaults to 2.
    */
   cpuCount(count: number): SandboxTemplateBuilder;
   /**
-   * Set the E2B template's memory in megabytes. Defaults to 1,024. Railway
-   * ignores this setting because its sandbox template API doesn't expose
-   * resource limits.
+   * Set the E2B template's memory in megabytes. Defaults to 1,024.
    */
   memoryMB(memoryMB: number): SandboxTemplateBuilder;
   /**
@@ -105,10 +101,9 @@ export interface SandboxTemplateBuilder {
   npmInstall(packages?: string | string[], options?: NpmInstallOptions): SandboxTemplateBuilder;
   /**
    * Attach a family key that groups successive builds of the same
-   * underlying thing (e.g. a repository+workdir across commits). For E2B,
-   * Platform can boot from a prior build with matching effective CPU and
-   * memory while the exact template builds. Railway doesn't use family
-   * fallback. Excluded from exact content identity — definitions differing
+   * underlying thing (e.g. a repository+workdir across commits). Platform
+   * can boot from a prior build with matching effective CPU and memory
+   * while the exact template builds. Excluded from exact content identity — definitions differing
    * only by family share one cache slot, while different operations remain
    * distinct exact builds. Family drives stale lookup separately.
    */
@@ -257,6 +252,7 @@ function assertSerializedSize(operations: readonly SandboxTemplateOperation[], f
 export function Template(): SandboxTemplateBuilder {
   return new SerializableSandboxTemplateBuilder();
 }
+Template.getBuildStatus = getBuildStatus;
 
 function isSandboxTemplateBuilder(value: unknown): value is SerializableSandboxTemplateBuilder {
   return value instanceof SerializableSandboxTemplateBuilder;
@@ -283,7 +279,7 @@ async function buildSandboxTemplate(
 
   const client = new PlatformClient(options);
   const templateBuildEnvs = getSandboxTemplateBuildEnvs(template);
-  const response = await client.requestProvider('/sandbox/templates/builds', {
+  const response = await client.request('/sandbox/templates/builds', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -293,6 +289,52 @@ async function buildSandboxTemplate(
     }),
   });
   return (await response.json()) as SandboxTemplateBuildResult;
+}
+
+export interface SandboxTemplateBuildLogEntry {
+  timestamp: string;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface SandboxTemplateBuildStatus {
+  templateId: string;
+  status: 'pending' | 'building' | 'ready' | 'failed';
+  updatedAt: string;
+  error?: string;
+  /** The build step that failed, when the provider reports one. Absent for timeouts and cancellations. */
+  failedStep?: string;
+  /** Log lines from `logsOffset` on, masked. Present only when `logsOffset` was passed. */
+  logEntries?: SandboxTemplateBuildLogEntry[];
+}
+
+export interface GetSandboxTemplateBuildStatusOptions extends SandboxTemplateBuildOptions {
+  /**
+   * Also return the build's log from this entry on. Add the number of entries
+   * returned to read only newer lines next time.
+   */
+  logsOffset?: number;
+}
+
+/**
+ * Reads one template build's status by id, in the environment it was started
+ * in, like E2B's `Template.getBuildStatus`. Takes no definition, so a status
+ * check never starts or retries a build. Throws `PlatformApiError` (status 404)
+ * when the environment has no such build.
+ */
+async function getBuildStatus(
+  build: { templateId: string },
+  options: GetSandboxTemplateBuildStatusOptions = {},
+): Promise<SandboxTemplateBuildStatus> {
+  const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
+  if (!environmentId) {
+    throw new Error('environmentId is required. Pass it or set MASTRA_ENVIRONMENT_ID.');
+  }
+  const client = new PlatformClient(options);
+  const response = await client.request(`/sandbox/templates/builds/${encodeURIComponent(build.templateId)}`, {
+    query: { environmentId, logsOffset: options.logsOffset },
+  });
+  return (await response.json()) as SandboxTemplateBuildStatus;
 }
 
 function validateResourceValue(value: unknown, name: string): number {

@@ -18,7 +18,12 @@ import type { ToolPayloadTransformPolicy } from '../../../tools/types';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
 
-function createToolCallThenTextModel(toolName: string, args: Record<string, unknown>, finalText: string) {
+function createToolCallThenTextModel(
+  toolName: string,
+  args: Record<string, unknown>,
+  finalText: string,
+  providerMetadata?: Record<string, Record<string, string>>,
+) {
   let callCount = 0;
   return new MockLanguageModelV2({
     doStream: async () => {
@@ -34,6 +39,7 @@ function createToolCallThenTextModel(toolName: string, args: Record<string, unkn
               toolName,
               input: JSON.stringify(args),
               providerExecuted: false,
+              ...(providerMetadata ? { providerMetadata } : {}),
             },
             {
               type: 'finish',
@@ -140,6 +146,47 @@ describe('DurableAgent tool payload transform', () => {
     );
   });
 
+  it('passes the tool call providerMetadata to the error-phase transform and the tool-error chunk', async () => {
+    const callProviderMetadata = { probe: { tag: 'cor-1553' } };
+    const tool = createTool({
+      id: 'failingTool',
+      description: 'always fails',
+      inputSchema: z.object({}),
+      execute: async () => {
+        throw new Error('boom');
+      },
+    });
+
+    const baseAgent = new Agent({
+      id: 'transform-error-metadata-agent',
+      name: 'Transform Error Metadata Agent',
+      instructions: 'use the tool',
+      model: createToolCallThenTextModel('failingTool', {}, 'done', callProviderMetadata) as any,
+      tools: { failingTool: tool },
+    });
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+
+    const seen: Record<string, unknown> = {};
+    const policy: ToolPayloadTransformPolicy = {
+      targets: ['display'],
+      transformToolPayload: ctx => {
+        seen[ctx.phase] = ctx.providerMetadata;
+        return `[redacted ${ctx.phase}]`;
+      },
+    };
+
+    const { output, cleanup } = await durableAgent.stream('run it', { transform: policy });
+    const chunks = await drain(output.fullStream as unknown as ReadableStream<any>);
+    await cleanup();
+
+    expect(seen.error).toEqual(callProviderMetadata);
+    const toolErrorChunk = chunks.find((c: any) => c.type === 'tool-error');
+    expect(toolErrorChunk?.payload.providerMetadata).toEqual(callProviderMetadata);
+    expect(toolErrorChunk?.metadata?.mastra?.toolPayloadTransform?.display?.error?.transformed).toBe(
+      '[redacted error]',
+    );
+  });
+
   it('serializes only the JSON-safe `targets` shadow into workflow input', async () => {
     const tool = createTool({
       id: 'tool',
@@ -173,6 +220,61 @@ describe('DurableAgent tool payload transform', () => {
     // The closure lives on the registry (in-process only).
     expect(typeof registryEntry.toolPayloadTransform?.transformToolPayload).toBe('function');
     expect(registryEntry.toolPayloadTransform?.targets).toEqual(['display']);
+  });
+
+  it('accepts the deprecated per-call `toolPayloadProjection` option like the non-durable agent', async () => {
+    const tool = createTool({
+      id: 'tool',
+      description: 't',
+      inputSchema: z.object({}),
+      execute: async () => 'ok',
+    });
+
+    const baseAgent = new Agent({
+      id: 'transform-legacy-agent',
+      name: 'Transform Legacy Agent',
+      instructions: 'noop',
+      model: createToolCallThenTextModel('tool', {}, 'done') as any,
+      tools: { tool },
+    });
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+
+    const projectToolPayload = () => 'x';
+    const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
+      toolPayloadProjection: { targets: ['display'], projectToolPayload },
+    } as any);
+
+    expect(workflowInput.options.transform).toEqual({ targets: ['display'] });
+    expect(registryEntry.toolPayloadTransform?.transformToolPayload).toBe(projectToolPayload);
+  });
+
+  it('prefers `transform` over the deprecated `toolPayloadProjection` when a call passes both', async () => {
+    const tool = createTool({
+      id: 'tool',
+      description: 't',
+      inputSchema: z.object({}),
+      execute: async () => 'ok',
+    });
+
+    const baseAgent = new Agent({
+      id: 'transform-both-agent',
+      name: 'Transform Both Agent',
+      instructions: 'noop',
+      model: createToolCallThenTextModel('tool', {}, 'done') as any,
+      tools: { tool },
+    });
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+
+    const transformToolPayload = () => 'from transform';
+    const projectToolPayload = () => 'from projection';
+    const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
+      transform: { targets: ['transcript'], transformToolPayload },
+      toolPayloadProjection: { targets: ['display'], projectToolPayload },
+    } as any);
+
+    expect(workflowInput.options.transform).toEqual({ targets: ['transcript'] });
+    expect(registryEntry.toolPayloadTransform?.targets).toEqual(['transcript']);
+    expect(registryEntry.toolPayloadTransform?.transformToolPayload).toBe(transformToolPayload);
   });
 
   it('omits transform from workflow input when no policy is configured anywhere', async () => {

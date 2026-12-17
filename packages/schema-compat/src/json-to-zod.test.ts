@@ -662,37 +662,20 @@ describe('jsonSchemaToZod', () => {
       expect(result).toContain('"John"');
     });
 
-    it('should add .default() for string with default', () => {
+    it.each([
+      ['should add .default() for string with default', 'string', 'hello', '"hello"'],
+      ['should add .default() for number with default', 'number', 42, '42'],
+      ['should add .default() for boolean with default', 'boolean', true, 'true'],
+      ['should handle default: null', 'string', null, 'null'],
+    ] as const)('%s', (_title, type, defaultValue, expected) => {
       const schema: JsonSchema = {
-        type: 'string',
-        default: 'hello',
+        type,
+        default: defaultValue,
       };
 
       const result = jsonSchemaToZod(schema);
       expect(result).toContain('.default(');
-      expect(result).toContain('"hello"');
-    });
-
-    it('should add .default() for number with default', () => {
-      const schema: JsonSchema = {
-        type: 'number',
-        default: 42,
-      };
-
-      const result = jsonSchemaToZod(schema);
-      expect(result).toContain('.default(');
-      expect(result).toContain('42');
-    });
-
-    it('should add .default() for boolean with default', () => {
-      const schema: JsonSchema = {
-        type: 'boolean',
-        default: true,
-      };
-
-      const result = jsonSchemaToZod(schema);
-      expect(result).toContain('.default(');
-      expect(result).toContain('true');
+      expect(result).toContain(expected);
     });
 
     it('should handle withoutDefaults option', () => {
@@ -703,17 +686,6 @@ describe('jsonSchemaToZod', () => {
 
       const result = jsonSchemaToZod(schema, { withoutDefaults: true });
       expect(result).not.toContain('.default(');
-    });
-
-    it('should handle default: null', () => {
-      const schema: JsonSchema = {
-        type: 'string',
-        default: null,
-      };
-
-      const result = jsonSchemaToZod(schema);
-      expect(result).toContain('.default(');
-      expect(result).toContain('null');
     });
   });
 
@@ -1152,6 +1124,49 @@ describe('jsonSchemaToZod', () => {
       // Invalid data (object doesn't match any oneOf schema)
       const invalidResult = zodSchema.safeParse([{ invalid: 'object' }]);
       expect(invalidResult.success).toBe(false);
+    });
+  });
+
+  describe('discriminator names that need escaping', () => {
+    const evaluate = (code: string) => Function('z', `"use strict";return (${code});`)(z) as z.ZodTypeAny;
+    const key = 'k"\\';
+
+    const variant = (value: string) => ({
+      type: 'object' as const,
+      properties: { [key]: { type: 'string' as const, const: value } },
+      required: [key],
+    });
+
+    it('escapes a shared const property name in an anyOf', () => {
+      const schema = evaluate(jsonSchemaToZod({ anyOf: [variant('a'), variant('b')] } as JsonSchema));
+
+      expect(schema.safeParse({ [key]: 'a' }).success).toBe(true);
+      expect(schema.safeParse({ [key]: 'c' }).success).toBe(false);
+    });
+
+    it('parses a oneOf with such a discriminator as a plain union', () => {
+      const code = jsonSchemaToZod({
+        oneOf: [variant('a'), variant('b')],
+        discriminator: { propertyName: key },
+      } as JsonSchema);
+      const schema = evaluate(code);
+
+      expect(code).not.toContain('z.discriminatedUnion');
+      expect(schema.safeParse({ [key]: 'b' }).success).toBe(true);
+      expect(schema.safeParse({ [key]: 'c' }).success).toBe(false);
+    });
+
+    it('keeps the discriminated union for plain names', () => {
+      const code = jsonSchemaToZod({
+        oneOf: [
+          { type: 'object', properties: { kind: { type: 'string', const: 'a' } }, required: ['kind'] },
+          { type: 'object', properties: { kind: { type: 'string', const: 'b' } }, required: ['kind'] },
+        ],
+        discriminator: { propertyName: 'kind' },
+      } as JsonSchema);
+
+      expect(code).toContain('z.discriminatedUnion("kind"');
+      expect(evaluate(code).safeParse({ kind: 'a' }).success).toBe(true);
     });
   });
 });

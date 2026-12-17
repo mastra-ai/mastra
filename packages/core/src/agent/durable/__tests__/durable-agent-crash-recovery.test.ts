@@ -13,6 +13,7 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createScorer } from '../../../evals';
+import { MASTRA_SCOPES_KEY } from '../../../request-context';
 import type { SerializedWorkflowRow } from '../../../storage/domains/workflows/serializing-store.test-utils';
 import type { ToolHooks } from '../../../tools/types';
 import type { WorkflowRunState } from '../../../workflows/types';
@@ -374,10 +375,13 @@ async function captureCheckpoints(
   const result = await original.durableAgent.stream('Look two things up');
   try {
     let text = '';
+    let originalStopCause: string | undefined;
     for await (const chunk of result.fullStream) {
       if (chunk.type === 'text-delta') text += chunk.payload.text;
+      if (chunk.type === 'finish') originalStopCause = chunk.payload.stopCause;
     }
     expect(text).toBe('done');
+    expect(originalStopCause).toBe('model_finished');
     // A finished run deletes its snapshots; wait for that so every write has been captured.
     await vi.waitFor(
       async () =>
@@ -432,11 +436,13 @@ async function recoverFrom(
     // model turn recovers without streaming any text.
     let finalText: string | undefined;
     let finalUsage: unknown;
+    let finalStopCause: string | undefined;
     for await (const chunk of recovered.fullStream) {
       if (chunk.type === 'error') errors.push(String((chunk.payload as any)?.error?.message ?? chunk.payload));
       if (chunk.type === 'finish') {
         finalText = String((chunk.payload.output as { text?: string }).text);
         finalUsage = (chunk.payload.output as { usage?: unknown }).usage;
+        finalStopCause = chunk.payload.stopCause;
       }
     }
     const executionError = await Promise.resolve(execution).then(
@@ -446,6 +452,7 @@ async function recoverFrom(
     if (errors.length) return `stream error: ${errors[0]}`;
     if (executionError) return `workflow error: ${executionError}`;
     if (finalText === undefined) return 'stream closed without finish';
+    if (finalStopCause !== 'model_finished') return `finish stopCause was ${finalStopCause}`;
     if (finishEvents !== 1) return `published FINISH ${finishEvents} times`;
     if (onFinishCalls !== 1) return `onFinish fired ${onFinishCalls} times`;
     // The result names the recovered run's span, so a score or log can be linked to the trace.
@@ -488,6 +495,80 @@ async function recoverFrom(
 }
 
 describe('DurableAgent crash recovery', () => {
+  describe.each(['durable', 'evented'] as const)('%s checkpoint scopes', kind => {
+    it.each([false, true])(
+      'restores the checked grant in a fresh process (cleared: %s)',
+      async clear => {
+        const runId = `checkpoint-scope-${kind}-${clear}`;
+        const recoveredScopes: unknown[] = [];
+        const scenario = createRestartScenario({
+          kind,
+          runId,
+          timeoutMs: RECOVERY_TIMEOUT_MS,
+          hold: {
+            workflowName: DurableStepIds.AGENTIC_EXECUTION,
+            when: snapshot =>
+              snapshot.status === 'running' &&
+              snapshot.context?.[DurableStepIds.LLM_EXECUTION]?.status === 'success' &&
+              !snapshot.context?.[DurableStepIds.TOOL_CALL],
+          },
+          build: ({ core, generation }) =>
+            new core.Agent({
+              id: 'checkpoint-scope-agent',
+              name: 'Checkpoint scope agent',
+              instructions: 'Use your tools.',
+              model: createModel(),
+              scopes: ['org:a'],
+              inputProcessors: clear
+                ? [
+                    {
+                      id: 'clear-scope',
+                      processInputStep: async ({ requestContext }) => {
+                        requestContext?.delete(MASTRA_SCOPES_KEY);
+                      },
+                    },
+                  ]
+                : [],
+              tools: ({ requestContext }) => {
+                if (generation === 2) recoveredScopes.push(requestContext?.get(MASTRA_SCOPES_KEY));
+                return {
+                  lookup: core.createTool({
+                    id: 'lookup',
+                    description: 'Look something up',
+                    inputSchema: z.object({ index: z.number() }),
+                    execute: async () => ({ ok: true }),
+                  }),
+                };
+              },
+            }),
+        });
+        const original = await scenario.start(async ({ agent }) => {
+          const stream = await agent.stream('Look two things up', { runId });
+          try {
+            return await consumeText(stream);
+          } finally {
+            stream.cleanup();
+          }
+        });
+        try {
+          let held = false;
+          void original.held.then(() => (held = true));
+          await vi.waitFor(() => expect(held).toBe(true), { timeout: RECOVERY_TIMEOUT_MS });
+          const recovered = await scenario.restart(await original.checkpoint());
+          expect(recovered.executionError).toBeUndefined();
+          expect(recovered.streamErrors).toEqual([]);
+          expect(recovered.text).toBe('done');
+          expect(recoveredScopes).not.toHaveLength(0);
+          expect(recoveredScopes[0]).toEqual(clear ? undefined : ['org:a']);
+        } finally {
+          original.releaseHold();
+          await scenario.stop();
+        }
+      },
+      30_000,
+    );
+  });
+
   it.each(['before-finish', 'after-finish', 'after-scorers'] as const)(
     'finishes genuine evented recovery %s without repeating saved effects (COR-1354)',
     async boundary => {

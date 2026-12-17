@@ -22,7 +22,7 @@ function intakeRouteTo(boardKey: string, overrides: Partial<IntakeRoute> = {}): 
     enabled: true,
     position: 0,
     when: null,
-    target: { boardKey, phaseKey: null, joinClosedIssue: false, moveToBoardKey: null },
+    target: { boardKey, phaseKey: null, moveToBoardKey: null },
     on: ['work_item.opened'],
     revision: 1,
     createdBy: 'user-1',
@@ -133,14 +133,6 @@ describe('custom-only board routing', () => {
     ['no route targets it', [intakeRouteTo('work')]],
     ['its only route is off', [intakeRouteTo('release', { enabled: false })]],
     ['its only route moves existing cards on a later event', [intakeRouteTo('release', { on: ['work_item.closed'] })]],
-    [
-      'its only route joins pull requests to existing cards',
-      [
-        intakeRouteTo('release', {
-          target: { boardKey: 'release', phaseKey: null, joinClosedIssue: true, moveToBoardKey: null },
-        }),
-      ],
-    ],
   ])('asks for an intake rule, not a source, while a source is connected but %s', async (_case, intakeRoutes) => {
     const { client } = renderBoard(undefined, undefined, undefined, undefined, null, intakeRoutes);
     await waitForMutationsIdle(client);
@@ -152,7 +144,7 @@ describe('custom-only board routing', () => {
     expect(within(queued).queryByRole('link', { name: 'Connect issue source' })).not.toBeInTheDocument();
     expect(within(queued).getByRole('link', { name: 'Add intake rule' })).toHaveAttribute(
       'href',
-      '/factories/fp-1/boards/release/rules',
+      '/factories/fp-1/boards/release/config?rule=new',
     );
   });
 

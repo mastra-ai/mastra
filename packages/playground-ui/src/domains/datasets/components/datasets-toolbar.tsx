@@ -1,5 +1,5 @@
 import { DatasetsFilterBar } from './datasets-filter-bar';
-import type { DatasetsFilters } from './datasets-filter-bar';
+import type { DatasetsFilterBarProps, DatasetsFilters } from './datasets-filter-bar';
 import { ActionRow } from '@/ds/components/ActionRow';
 
 export interface DatasetsToolbarTagOption {
@@ -7,31 +7,21 @@ export interface DatasetsToolbarTagOption {
   label: string;
 }
 
-export interface DatasetsToolbarProps extends DatasetsFilters {
+export interface DatasetsToolbarProps extends Pick<DatasetsFilterBarProps, 'tagOptions' | 'targetFields'> {
+  filters: DatasetsFilters;
   onFiltersChange: (next: DatasetsFilters) => void;
-  tagOptions: DatasetsToolbarTagOption[];
 }
 
-export function DatasetsToolbar({
-  search,
-  experimentFilter,
-  tagFilter,
-  tagOptions,
-  targetType,
-  targetId,
-  onFiltersChange,
-}: DatasetsToolbarProps) {
+/** The datasets page's filter row. The host keeps the filters and loads the target fields. */
+export function DatasetsToolbar({ filters, onFiltersChange, tagOptions, targetFields }: DatasetsToolbarProps) {
   return (
     <ActionRow>
       <ActionRow.Start>
         <DatasetsFilterBar
-          search={search}
-          experimentFilter={experimentFilter}
-          tagFilter={tagFilter}
-          tagOptions={tagOptions}
-          targetType={targetType}
-          targetId={targetId}
+          filters={filters}
           onChange={onFiltersChange}
+          tagOptions={tagOptions}
+          targetFields={targetFields}
         />
       </ActionRow.Start>
     </ActionRow>

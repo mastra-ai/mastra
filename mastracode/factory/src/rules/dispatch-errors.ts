@@ -1,8 +1,5 @@
-import type {
-  FactoryDispatchFailureCode,
-  StoredFactoryDispatchFailureCode,
-} from '../storage/domains/work-items/base.js';
-import type { FactoryRuleRejectionCode } from './types.js';
+import type { FactoryRuleRejectionCode, FactoryDispatchFailureCode } from '@internal/factory-contract';
+import type { StoredFactoryDispatchFailureCode } from '../storage/domains/work-items/base.js';
 
 interface FactoryDispatchFailureMetadata {
   /** A person may retry the failed decision. */
@@ -18,6 +15,8 @@ const FAILURE_METADATA = {
   source_repository_missing: { canRetry: true, label: 'Source repository unavailable' },
   source_repository_ambiguous: { canRetry: true, label: 'Work item repository unresolved' },
   unsupported_provider_item: { canRetry: false, label: 'Unsupported provider work item' },
+  // The phase names an agent only another host runs; retrying cannot change that.
+  unsupported_agent: { canRetry: false, label: "Factory does not run this phase's agent" },
   notification_delivery_failed: { canRetry: true, label: 'Factory message delivery failed' },
   run_terminal_event_missing: { canRetry: false, label: 'Agent run terminal event was not observed' },
   run_incomplete: { canRetry: true, label: 'Agent run ended before completing the working phase' },
@@ -42,6 +41,14 @@ const FAILURE_METADATA = {
     canRetry: true,
     autoRetry: false,
     label: 'Add an organization model key to run this automatically',
+  },
+  // The provider account is out of allowance, so replaying the whole run only burns attempts: the
+  // request reaches the provider the same way every time. Stop after one attempt and let a person
+  // retry once the limit resets or after they shrink the request.
+  run_provider_limited: {
+    canRetry: true,
+    autoRetry: false,
+    label: 'Provider rate limit or quota reached',
   },
   run_failed: { canRetry: true, label: 'Agent run ended in error' },
   unknown: { canRetry: true, label: 'Factory automation failed' },

@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 // Issue #27246: while a foreach is still running, the evented engine stored the step as
 // 'success' (with endedAt) and exposed unfinished iterations as null output slots.

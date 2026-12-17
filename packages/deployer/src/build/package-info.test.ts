@@ -129,6 +129,26 @@ describe('getPackageRootPath', () => {
     await expect(getPackageRootPath(entryFile)).resolves.toBe(packageDir);
   });
 
+  it('skips a directory named package.json when looking for the package manifest', async () => {
+    const tempRoot = join(process.cwd(), '.tmp');
+    await mkdir(tempRoot, { recursive: true });
+    const tempDir = await mkdtemp(join(tempRoot, 'manifest-dir-'));
+    tempDirs.push(tempDir);
+
+    // dist/esm/package.json only sets "type", so the lookup searches up past dist/, where package.json is a folder.
+    const packageDir = join(tempDir, 'packages', 'dependent');
+    const distDir = join(packageDir, 'dist');
+    const esmDir = join(distDir, 'esm');
+    await mkdir(esmDir, { recursive: true });
+    await mkdir(join(distDir, 'package.json'));
+    await writeFile(join(packageDir, 'package.json'), JSON.stringify({ name: '@inner/dependent', version: '1.0.0' }));
+    await writeFile(join(esmDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    const entryFile = join(esmDir, 'index.js');
+    await writeFile(entryFile, 'export const value = 1;');
+
+    await expect(getPackageRootPath(entryFile)).resolves.toBe(packageDir);
+  });
+
   it('resolves a file behind a nested manifest named after its package to the real package root', async () => {
     const tempRoot = join(process.cwd(), '.tmp');
     await mkdir(tempRoot, { recursive: true });

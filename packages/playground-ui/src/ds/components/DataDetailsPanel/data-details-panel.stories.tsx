@@ -7,7 +7,7 @@ import { DataDetailsPanel } from './index';
 import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
 
 const meta: Meta<typeof DataDetailsPanel> = {
-  title: 'DataDisplay/DataDetailsPanel',
+  title: 'Design System/DataDisplay/DataDetailsPanel',
   component: DataDetailsPanel,
   parameters: { layout: 'centered' },
   decorators: [
@@ -86,6 +86,23 @@ export const Empty: Story = {
           <DataDetailsPanel.Heading>Trace details</DataDetailsPanel.Heading>
         </DataDetailsPanel.Header>
         <DataDetailsPanel.NoData>No attributes were recorded for this span.</DataDetailsPanel.NoData>
+      </DataDetailsPanel>
+    </div>
+  ),
+};
+
+/** `variant="title"` names the panel itself, in ink, its icon centred on the line. */
+export const TitleHeading: Story = {
+  render: () => (
+    <div className="h-72 w-144">
+      <DataDetailsPanel>
+        <DataDetailsPanel.Header>
+          <DataDetailsPanel.Heading variant="title">
+            <IconCodeBrackets aria-hidden="true" /> Trace signal settings
+          </DataDetailsPanel.Heading>
+          <DataDetailsPanel.CloseButton onClick={fn()} tooltip="Close settings" />
+        </DataDetailsPanel.Header>
+        <DataDetailsPanel.NoData>No signals configured yet.</DataDetailsPanel.NoData>
       </DataDetailsPanel>
     </div>
   ),

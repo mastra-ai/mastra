@@ -49,7 +49,7 @@ function createMockWorkspace(skillData: Array<{ name: string; description: strin
 }
 
 // Helper to create ProcessInputStepArgs
-function createMockArgs(threadId?: string): ProcessInputStepArgs {
+function createMockArgs(threadId?: string, activeTools?: string[]): ProcessInputStepArgs {
   const requestContext = new RequestContext();
   if (threadId) {
     requestContext.set(MASTRA_THREAD_ID_KEY, threadId);
@@ -63,10 +63,29 @@ function createMockArgs(threadId?: string): ProcessInputStepArgs {
     state: {},
     retryCount: 0,
     model: {} as any,
+    activeTools,
     abort: (() => {
       throw new Error('abort');
     }) as any,
   } as ProcessInputStepArgs;
+}
+
+// Run a step while recording its addSystem events, so tests can inspect every
+// model-facing instruction alongside the tools the step returns.
+async function collectStep(
+  processor: SkillSearchProcessor,
+  args: ProcessInputStepArgs,
+): Promise<{ text: string; result: Awaited<ReturnType<SkillSearchProcessor['processInputStep']>> }> {
+  const messageList = new MessageList({});
+  messageList.startRecording();
+  args.messageList = messageList;
+  const result = await processor.processInputStep(args);
+  const text = messageList
+    .stopRecording()
+    .filter(e => e.type === 'addSystem')
+    .map(e => (typeof e.message?.content === 'string' ? e.message.content : ''))
+    .join('\n');
+  return { text, result };
 }
 
 describe('SkillSearchProcessor', () => {
@@ -240,6 +259,86 @@ describe('SkillSearchProcessor', () => {
       await expect(processor.processInputStep(createMockArgs('thread-1'))).resolves.toHaveProperty(
         'tools.search_skills',
       );
+    });
+  });
+
+  describe('activeTools gating', () => {
+    const gatingSkills = [
+      { name: 'api-design', description: 'Guidelines for designing REST APIs', instructions: 'Use REST conventions.' },
+      {
+        name: 'testing-strategy',
+        description: 'Best practices for writing tests',
+        instructions: 'Write unit tests first.',
+      },
+    ];
+
+    const matrix: Array<{
+      label: string;
+      activeTools?: string[];
+      expectSearch: boolean;
+      expectLoad: boolean;
+    }> = [
+      { label: 'unrestricted (undefined)', activeTools: undefined, expectSearch: true, expectLoad: true },
+      { label: 'both allowed', activeTools: ['search_skills', 'load_skill'], expectSearch: true, expectLoad: true },
+      { label: 'search only', activeTools: ['search_skills'], expectSearch: true, expectLoad: false },
+      { label: 'load only', activeTools: ['load_skill'], expectSearch: false, expectLoad: true },
+      { label: 'neither (other tool allowed)', activeTools: ['other_tool'], expectSearch: false, expectLoad: false },
+      { label: 'neither (empty allowlist)', activeTools: [], expectSearch: false, expectLoad: false },
+    ];
+
+    it.each(matrix)(
+      'exposes only allowed meta-tools and text: $label',
+      async ({ activeTools, expectSearch, expectLoad }) => {
+        const processor = new SkillSearchProcessor({ workspace: createMockWorkspace(gatingSkills) });
+        const { text, result } = await collectStep(processor, createMockArgs('thread-gate', activeTools));
+
+        expect(result.tools?.search_skills != null).toBe(expectSearch);
+        expect(result.tools?.load_skill != null).toBe(expectLoad);
+        // Every model-facing instruction must match the exposed meta-tools.
+        expect(text.includes('search_skills')).toBe(expectSearch);
+        expect(text.includes('load_skill')).toBe(expectLoad);
+      },
+    );
+
+    it('search-only mode keeps load_skill out of the search description and result', async () => {
+      const processor = new SkillSearchProcessor({ workspace: createMockWorkspace(gatingSkills) });
+      const { result } = await collectStep(processor, createMockArgs('thread-search-only', ['search_skills']));
+
+      const searchTool = result.tools!.search_skills!;
+      expect(String(searchTool.description)).not.toContain('load_skill');
+
+      const searchResult = await searchTool.execute?.({ query: 'api' }, undefined);
+      expect(searchResult.results.length).toBeGreaterThan(0);
+      expect(String(searchResult.message)).not.toContain('load_skill');
+    });
+
+    it('load-only mode keeps search_skills out of the load description and not-found fallback', async () => {
+      const processor = new SkillSearchProcessor({ workspace: createMockWorkspace(gatingSkills) });
+      const { result } = await collectStep(processor, createMockArgs('thread-load-only', ['load_skill']));
+
+      const loadTool = result.tools!.load_skill!;
+      expect(String(loadTool.description)).not.toContain('search_skills');
+
+      const notFound = await loadTool.execute?.({ skillName: 'nope' }, undefined);
+      expect(notFound.success).toBe(false);
+      expect(String(notFound.message)).not.toContain('search_skills');
+    });
+
+    it('keeps loaded skill instructions when a later step excludes both meta-tools', async () => {
+      const processor = new SkillSearchProcessor({ workspace: createMockWorkspace(gatingSkills) });
+
+      // Step 1: unrestricted, load a skill into the thread's state.
+      const first = await processor.processInputStep(createMockArgs('thread-skill-preserve'));
+      await first.tools?.load_skill!.execute?.({ skillName: 'api-design' }, undefined);
+
+      // Step 2: caller allows only an unrelated tool; both meta-tools are excluded.
+      const { text, result } = await collectStep(processor, createMockArgs('thread-skill-preserve', ['other_tool']));
+
+      expect(result.tools?.search_skills).toBeUndefined();
+      expect(result.tools?.load_skill).toBeUndefined();
+      expect(text).toContain('[Skill: api-design]');
+      expect(text).not.toContain('search_skills');
+      expect(text).not.toContain('load_skill');
     });
   });
 

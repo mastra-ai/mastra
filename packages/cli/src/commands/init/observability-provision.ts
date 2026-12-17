@@ -118,6 +118,8 @@ export async function provisionObservabilityProject({
     token,
     orgId,
     keyName: `mastra observability – ${project.name}`,
+    // The key can only publish this project's traces.
+    scope: { projects: [project.id], permissions: ['observability:write'] },
   });
 
   const result: ObservabilityProvisionResult = {
@@ -202,15 +204,17 @@ async function mintOrgToken({
   token,
   orgId,
   keyName,
+  scope,
 }: {
   token: string;
   orgId: string;
   keyName: string;
+  scope: { projects: string[]; permissions: string[] };
 }): Promise<string> {
   const res = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens`, {
     method: 'POST',
     headers: { ...authHeaders(token, orgId), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: keyName }),
+    body: JSON.stringify({ name: keyName, ...scope }),
   });
   if (!res.ok) {
     throw new Error(`Failed to create access token (${res.status})`);

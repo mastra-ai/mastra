@@ -8,7 +8,7 @@ import { FilterBarTimeRange, FILTER_BAR_TIME_RANGE_FIELD } from '@/ds/components
 import type { FilterBarItem } from '@/ds/components/FilterBar/types';
 
 const meta: Meta<typeof FilterBarTimeRange> = {
-  title: 'Composite/FilterBar/TimeRange',
+  title: 'Design System/Composite/FilterBar/TimeRange',
   component: FilterBarTimeRange,
   parameters: {
     docs: {

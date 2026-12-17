@@ -1,152 +1,14 @@
-import { APICallError } from '@internal/ai-sdk-v5';
 import { estimateTokenCount } from 'tokenx';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
-import { MastraVector } from '../../vector';
-import type {
-  CreateIndexParams,
-  DeleteIndexParams,
-  DeleteVectorParams,
-  DeleteVectorsParams,
-  DescribeIndexParams,
-  IndexStats,
-  MastraEmbeddingModel,
-  QueryResult,
-  QueryVectorParams,
-  UpdateVectorParams,
-  UpsertVectorParams,
-} from '../../vector';
+import type { MastraEmbeddingModel } from '../../vector';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex } from '../semantic';
 import { agentRunContext } from './agent-run-context';
-
-/** A real exact-cosine vector store held in memory; records every topK it is asked for. */
-class MemoryVector extends MastraVector {
-  indexes = new Map<string, { dimension: number; rows: Map<string, number[]> }>();
-  topKs: number[] = [];
-
-  constructor() {
-    super({ id: 'memory-vector' });
-  }
-  async query({ indexName, queryVector, topK = 10 }: QueryVectorParams): Promise<QueryResult[]> {
-    this.topKs.push(topK);
-    const rows = this.indexes.get(indexName)?.rows ?? new Map();
-    const norm = (v: number[]) => Math.sqrt(v.reduce((a, x) => a + x * x, 0)) || 1;
-    const q = queryVector!;
-    return [...rows]
-      .map(([id, v]) => ({ id, score: v.reduce((a, x, i) => a + x * q[i]!, 0) / (norm(v) * norm(q)) }))
-      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
-      .slice(0, topK);
-  }
-  /** Upserts left to fail, like a cold scale-to-zero database timing out the connection; -1 fails them all. */
-  failUpserts = 0;
-  upserts = 0;
-  async upsert({ indexName, ids, vectors }: UpsertVectorParams): Promise<string[]> {
-    this.upserts++;
-    if (this.failUpserts !== 0) {
-      if (this.failUpserts > 0) this.failUpserts--;
-      throw new Error('Connection terminated due to connection timeout');
-    }
-    const index = this.indexes.get(indexName)!;
-    ids!.forEach((id, i) => index.rows.set(id, vectors[i]!));
-    return ids!;
-  }
-  async createIndex({ indexName, dimension }: CreateIndexParams): Promise<void> {
-    this.indexes.set(indexName, { dimension, rows: new Map() });
-  }
-  async listIndexes(): Promise<string[]> {
-    return [...this.indexes.keys()];
-  }
-  async describeIndex({ indexName }: DescribeIndexParams): Promise<IndexStats> {
-    const index = this.indexes.get(indexName)!;
-    return { dimension: index.dimension, count: index.rows.size, metric: 'cosine' };
-  }
-  async deleteIndex({ indexName }: DeleteIndexParams): Promise<void> {
-    this.indexes.delete(indexName);
-  }
-  async updateVector(_: UpdateVectorParams): Promise<void> {
-    throw new Error('not used');
-  }
-  async deleteVector({ indexName, id }: DeleteVectorParams): Promise<void> {
-    this.indexes.get(indexName)?.rows.delete(id);
-  }
-  /** Set to make deleteVectors throw, like Astra, which can't delete by id list. */
-  failDeletes = false;
-  async deleteVectors({ indexName, ids }: DeleteVectorsParams): Promise<void> {
-    if (this.failDeletes) throw new Error('deleteVectors is not supported');
-    for (const id of ids ?? []) this.indexes.get(indexName)?.rows.delete(id);
-  }
-  ids(): string[] {
-    return [...this.indexes.values()].flatMap(index => [...index.rows.keys()]);
-  }
-}
-
-/** Words map onto concept axes, so "reimbursement" lands near "refund" with no shared word. */
-const CONCEPTS: Record<string, number> = {
-  refund: 0,
-  refunds: 0,
-  reimbursement: 0,
-  money: 0,
-  back: 0,
-  shipping: 1,
-  delivery: 1,
-  courier: 1,
-  holiday: 2,
-  vacation: 2,
-  leave: 2,
-};
-type EmbedderState = {
-  fail: boolean;
-  calls: number;
-  transient?: number;
-  options?: Record<string, unknown>[];
-  /** Refuses any input over this many estimated tokens, like a real embedder's input limit. */
-  maxTokens?: number;
-};
-function conceptEmbedder(state: EmbedderState): MastraEmbeddingModel<string> {
-  return {
-    specificationVersion: 'v2',
-    provider: 'test',
-    modelId: 'concepts',
-    maxEmbeddingsPerCall: 1,
-    supportsParallelCalls: true,
-    doEmbed: async ({ values, ...options }: { values: string[] } & Record<string, unknown>) => {
-      state.calls++;
-      state.options?.push(options);
-      if (state.fail) throw new Error('embedder down');
-      if (state.maxTokens && values.some(text => estimateTokenCount(text) > state.maxTokens!)) {
-        throw new APICallError({
-          message: 'input too long',
-          url: 'x',
-          requestBodyValues: {},
-          statusCode: 400,
-          isRetryable: false,
-        });
-      }
-      if (state.transient && state.transient-- > 0) {
-        throw new APICallError({
-          message: 'rate limited',
-          url: 'x',
-          requestBodyValues: {},
-          statusCode: 429,
-          isRetryable: true,
-        });
-      }
-      return {
-        embeddings: values.map(text => {
-          const v = [0.01, 0.01, 0.01, 0.01];
-          for (const word of text.toLowerCase().match(/[a-z]+/g) ?? []) {
-            const axis = CONCEPTS[word];
-            v[axis ?? 3]! += axis === undefined ? 0.05 : 1;
-          }
-          return v;
-        }),
-      };
-    },
-  } as unknown as MastraEmbeddingModel<string>;
-}
+import type { EmbedderState } from './semantic-fixtures';
+import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
 
 type Result = Record<string, any>;
 const RETRY_DELAYS = KnowledgeSemanticIndex.retryDelaysMs;
@@ -157,6 +19,7 @@ describe('Knowledge semantic search', () => {
   let embedder: EmbedderState;
   let warnings: string[];
   let knowledge: Knowledge;
+  let composite: InMemoryStore;
 
   const as = (held: string[]) => {
     const tools = knowledge.createTools();
@@ -171,6 +34,7 @@ describe('Knowledge semantic search', () => {
 
   beforeEach(async () => {
     const storage = new InMemoryStore();
+    composite = storage;
     store = (await storage.getStore('knowledge'))!;
     vector = new MemoryVector();
     embedder = { fail: false, calls: 0 };
@@ -187,6 +51,390 @@ describe('Knowledge semantic search', () => {
   });
   afterEach(() => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
+  });
+
+  describe('automatic model retirement', () => {
+    const query = { query: 'reimbursement', read: 'all' as const };
+    const write = (path: string) => knowledge.upsertPage({ scope: 'org:acme', path, name: path, body: 'refund' });
+    const replacement = () =>
+      new Knowledge({
+        storage: composite,
+        scopes: knowledgeMemoryScopes(),
+        vector,
+        embedder: { ...conceptEmbedder(embedder), modelId: 'replacement' },
+      });
+    const advance = () => vi.setSystemTime(Date.now() + 301_000);
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      await write('returns');
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    it('refuses to activate another generation during cursor resume', async () => {
+      await write('second');
+      const next = replacement();
+      const { nextCursor } = await next.reembed({ limit: 1 });
+      expect(nextCursor).toBeTruthy();
+      const model = { ...conceptEmbedder(embedder), modelId: 'replacement' };
+      const manifest = await new KnowledgeSemanticIndex(vector, model, async () => store).forBackfill().manifest();
+      const upsert = vector.upsert.bind(vector);
+      vi.spyOn(vector, 'upsert').mockImplementationOnce(async options => {
+        await manifest.open(4, true);
+        return upsert(options);
+      });
+      await expect(next.reembed({ cursor: nextCursor })).rejects.toThrow(/reembed/);
+      expect((await manifest.state())?.state.ready).toBe(false);
+    });
+    it('rejects dimension drift on a foreground publication', async () => {
+      const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const before = await m.state();
+      await expect(m.open(8)).rejects.toThrow(/reembed/);
+      expect(await m.state()).toEqual(before);
+    });
+    it('reports failed backfill when every publication expires', async () => {
+      const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const upsert = vector.upsert.bind(vector);
+      vector.upsert = async options => {
+        const [reservation] = await m.list('pending:', 1);
+        await m.commit([{ key: reservation!.key, expected: reservation!.version, value: null }]);
+        return upsert(options);
+      };
+      const result = await replacement().reembed();
+      expect(result.failed).toHaveLength(1);
+      expect(result.embedded.pages).toBe(0);
+      expect(await m.list('retire:', 1)).toEqual([]);
+    });
+    it('does not count a live revision after a lost source commit', async () => {
+      const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const commit = m.commit.bind(m);
+      m.commit = async changes => (changes.some(c => c.key.startsWith('source:')) ? false : commit(changes));
+      await expect(
+        m.publish({ source: { kind: 'page', id: 'lost' }, digest: 'live' }, [[1, 0, 0, 0]], async () => true),
+      ).rejects.toThrow(/publish/);
+    });
+    it('collects a due retirement before a future ticket with a smaller identity', async () => {
+      const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      await m.commit([{ key: 'retire:0', value: String(Date.now() + 900000), expected: null }]);
+      await replacement().reembed();
+      advance();
+      await replacement().searchPages(query);
+      expect(vector.indexes.size).toBe(1);
+    });
+    it('recovers a created index when state persistence and immediate deletion fail', async () => {
+      const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const commit = m.commit.bind(m);
+      m.commit = async changes => {
+        if (changes.some(c => c.key.startsWith('state:'))) throw new Error('store offline');
+        return commit(changes);
+      };
+      vi.spyOn(vector, 'deleteIndex').mockRejectedValueOnce(new Error('offline'));
+      await expect(m.open(4, true)).rejects.toThrow('store offline');
+      m.commit = commit;
+      advance();
+      await m.maintain();
+      await m.maintain();
+      expect(vector.indexes.size).toBe(1);
+    });
+    it('reclaims an index created after maintenance drained its expired intent', async () => {
+      const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const original = (await m.state())!.state;
+      const create = vector.createIndex.bind(vector);
+      vi.spyOn(vector, 'createIndex').mockImplementationOnce(async options => {
+        advance();
+        await m.maintain();
+        expect(await m.list('creating:', 1)).toEqual([]);
+        expect(await m.list('garbage:', 1)).toEqual([]);
+        await create(options);
+      });
+      await m.open(4, true);
+      await m.maintain();
+      expect(await vector.listIndexes()).toEqual([original.indexName]);
+      expect((await m.state())!.state).toEqual(original);
+    });
+    it('keeps the published index if its state commit loses the acknowledgement', async () => {
+      const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const commit = m.commit.bind(m);
+      m.commit = async changes => {
+        const ok = await commit(changes);
+        if (ok && changes.some(c => c.key.startsWith('state:'))) throw new Error('lost acknowledgement');
+        return ok;
+      };
+      await expect(m.open(4, true)).rejects.toThrow('lost acknowledgement');
+      m.commit = commit;
+      const published = (await m.state())!.state.indexName;
+      await m.activate(published);
+      expect(await vector.listIndexes()).toEqual([published]);
+    });
+    it('reaches rank 401 within the refill budget', async () => {
+      const id = vector.ids()[0]!;
+      vector.query = async ({ topK = 10 }) => {
+        vector.topKs.push(topK);
+        return Array.from({ length: topK }, (_, i) => ({ id: i === 400 ? id : `missing${i}`, score: 1 }));
+      };
+      expect(await knowledge.searchPages({ ...query, limit: 50 })).toHaveLength(1);
+      expect(vector.topKs.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1000);
+    });
+    it('clears retired vectors and records across concurrent cleanup passes', async () => {
+      const old = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const name = (await old.state())!.state.indexName;
+      await replacement().reembed();
+      advance();
+      await Promise.all([replacement().searchPages(query), replacement().searchPages(query)]);
+      expect(vector.indexes.has(name)).toBe(false);
+      expect(await old.state()).toBeUndefined();
+      for (const kind of ['hit', 'source', 'pending', 'debt'])
+        expect(await old.list(`${kind}:${name}:`, 1)).toEqual([]);
+    });
+    it('starts the grace period only after the last successful batch', async () => {
+      await write('second');
+      const next = replacement();
+      const first = await next.reembed({ limit: 1 });
+      expect(first.nextCursor).toBeTruthy();
+      advance();
+      await next.searchPages(query);
+      expect(await knowledge.searchPages(query)).toHaveLength(2);
+      await next.reembed({ cursor: first.nextCursor });
+      expect(vector.indexes.size).toBe(2);
+      advance();
+      await next.searchPages(query);
+      expect(vector.indexes.size).toBe(1);
+    });
+    it('allows an old writer during the grace period without reversing the switch', async () => {
+      const next = replacement();
+      await next.reembed();
+      await Promise.all([write('late'), next.searchPages(query)]);
+      expect(await knowledge.searchPages(query)).toHaveLength(2);
+      advance();
+      await next.searchPages(query);
+      expect(vector.indexes.size).toBe(1);
+      expect(await next.searchPages(query)).toHaveLength(1);
+    });
+    it('activates despite a foreground publication between reading and committing the staged generation', async () => {
+      const model = { ...conceptEmbedder(embedder), modelId: 'replacement' };
+      const manifest = await new KnowledgeSemanticIndex(vector, model, async () => store).forBackfill().manifest();
+      const staged = await manifest.open(4);
+      const commit = manifest.commit.bind(manifest);
+      manifest.commit = async changes => {
+        if (changes.some(c => c.key === 'active')) {
+          manifest.commit = commit;
+          await manifest.publish(
+            { source: { kind: 'page', id: 'parallel' }, digest: 'parallel' },
+            [[1, 0, 0, 0]],
+            async () => true,
+          );
+        }
+        return commit(changes);
+      };
+      await manifest.activate(staged.indexName);
+      expect((await manifest.state())?.state.ready).toBe(true);
+      advance();
+      await manifest.maintain();
+      expect(await vector.listIndexes()).toEqual([staged.indexName]);
+    });
+    it('publishes 32 independent sources under the same generation fence', async () => {
+      const manifest = await new KnowledgeSemanticIndex(
+        vector,
+        conceptEmbedder(embedder),
+        async () => store,
+      ).manifest();
+      const name = (await manifest.state())!.state.indexName;
+      const sources = Array.from({ length: 32 }, (_, i) => ({ kind: 'page' as const, id: `parallel-${i}` }));
+      await Promise.all(
+        sources.map(source => manifest.publish({ source, digest: source.id }, [[1, 0, 0, 0]], async () => true)),
+      );
+      for (const source of sources) expect((await manifest.active(source, name)).batch?.digest).toBe(source.id);
+    });
+    it('fences a late publication after detach even if the old vector index still exists', async () => {
+      const old = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const name = (await old.state())!.state.indexName;
+      const next = replacement();
+      await next.reembed();
+      const commit = old.commit.bind(old);
+      old.commit = async changes => {
+        if (changes.some(c => c.key.startsWith('source:'))) {
+          old.commit = commit;
+          advance();
+          vi.spyOn(vector, 'deleteIndex').mockRejectedValueOnce(new Error('offline'));
+          await next.searchPages(query);
+          expect(await old.state()).toBeUndefined();
+        }
+        return commit(changes);
+      };
+      const source = { kind: 'page' as const, id: 'late' };
+      await expect(old.publish({ source, digest: 'late' }, [[1, 0, 0, 0]], async () => true)).rejects.toThrow(
+        /reembed/,
+      );
+      expect((await old.active(source, name)).batch).toBeUndefined();
+      expect(await old.list('debt:' + name + ':', 1)).toEqual([]);
+    });
+    it('does not recreate a detached model on an ordinary write', async () => {
+      const next = replacement();
+      await next.reembed();
+      advance();
+      await next.searchPages(query);
+      await write('late');
+      expect(vector.indexes.size).toBe(1);
+      expect((await knowledge.reembed()).failed).toEqual([]);
+      expect(await knowledge.searchPages(query)).toHaveLength(2);
+    });
+    it('discards an orphan ticket instead of blocking the next model', async () => {
+      const old = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      await old.commit([{ key: 'retire:0', expected: null, value: '0' }]);
+      await replacement().reembed();
+      advance();
+      await replacement().searchPages(query);
+      await replacement().searchPages(query);
+      expect(vector.indexes.size).toBe(1);
+    });
+    it('retries a failed delete on the next search without losing results', async () => {
+      const next = replacement();
+      await next.reembed();
+      advance();
+      const remove = vi.spyOn(vector, 'deleteIndex').mockRejectedValueOnce(new Error('offline'));
+      expect(await next.searchPages(query)).toHaveLength(1);
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(vector.indexes.size).toBe(2);
+      expect(await replacement().searchPages(query)).toHaveLength(1);
+      expect(vector.indexes.size).toBe(1);
+    });
+  });
+
+  it('keeps a moved page searchable only in its new scope', async () => {
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+    await knowledge.movePage({ scope: 'org:acme', path: 'policy', toScope: 'org:globex' });
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual([]);
+    expect(titles(await globex()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Policy']);
+  });
+  it('does not activate a first write over pre-existing content', async () => {
+    await new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() }).upsertPage({
+      scope: 'org:acme',
+      path: 'old',
+      name: 'Old',
+      body: 'refund',
+    });
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New', body: 'refund' });
+    expect((await acme()('knowledge_search', { query: 'reimbursement' })).semanticWarning).toContain(
+      'knowledge.reembed()',
+    );
+  });
+  it('does not mistake an overlapping first index creation for an old model', async () => {
+    const manifest = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+    const create = vector.createIndex.bind(vector);
+    vector.createIndex = async options => {
+      vector.createIndex = create;
+      await create(options);
+      await manifest.open(4);
+    };
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New', body: 'refund' });
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['New']);
+  });
+  it('removes all superseded generations after two rebuilds', async () => {
+    const manifest = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+    await manifest.open(4);
+    await manifest.open(4, true);
+    const latest = await manifest.open(4, true);
+    await manifest.activate(latest.indexName);
+    expect(await vector.listIndexes()).toEqual([latest.indexName]);
+  });
+  it('removes an upsert that outlives its pending reservation', async () => {
+    const manifest = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+    const upsert = vector.upsert.bind(vector);
+    vector.upsert = async options => {
+      const [pending] = await manifest.list('pending:', 1);
+      await manifest.commit([{ key: pending!.key, expected: pending!.version, value: null }]);
+      return upsert(options);
+    };
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New', body: 'refund' });
+    expect(vector.ids()).toEqual([]);
+  });
+
+  it('checks each denied source revision once across refill rounds', async () => {
+    const index = new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store);
+    for (let i = 0; i < 5; i++)
+      await knowledge.upsertPage({ scope: 'org:acme', path: `p${i}`, name: `Policy ${i}`, body: 'refund' });
+    const checked: string[] = [];
+    await index.search('refund', 1, async hit => {
+      checked.push(hit.id);
+      return null;
+    });
+    expect(checked).toHaveLength(5);
+    expect(new Set(checked).size).toBe(5);
+  });
+
+  it('reclaims a full generation without ID deletion and keeps source writes available', async () => {
+    const manifest = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+    const { indexName } = await manifest.open(4);
+    vector.failDeletes = true;
+    const prefix = `debt:${indexName}:`;
+    await manifest.commit(
+      Array.from({ length: 10 }, (_, n) => ({
+        key: prefix + n,
+        expected: null,
+        value: JSON.stringify({
+          indexName,
+          ids: Array.from({ length: 100 }, (_, i) => String(100 * n + i).padStart(64, '0')),
+        }),
+      })),
+    );
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'fresh', name: 'Fresh', body: 'refund' });
+    expect(titles(await acme()('knowledge_search', { query: 'fresh' }))).toEqual(['Fresh']);
+    expect(vector.ids()).toHaveLength(0);
+    let cursor: string | undefined;
+    do {
+      const result = await knowledge.reembed({ cursor, limit: 1 });
+      expect(result.failed).toEqual([]);
+      cursor = result.nextCursor;
+    } while (cursor);
+    expect(vector.indexes.has(indexName)).toBe(false);
+    expect(await manifest.list(prefix, 1)).toEqual([]);
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Fresh']);
+  });
+
+  it('rejects an outranking stale chunk when the new embedding fails', async () => {
+    const page = { scope: 'org:acme', path: 'policy', name: 'Policy' };
+    await knowledge.upsertPage({ ...page, body: 'refund' });
+    await knowledge.upsertPage({ ...page, path: 'live', name: 'Live', body: 'shipping' });
+    embedder.fail = true;
+    await knowledge.upsertPage({ ...page, body: 'holiday' });
+    embedder.fail = false;
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Live']);
+  });
+
+  it('rejects retired IDs before ranking even when vector deletes fail', async () => {
+    const page = { scope: 'org:acme', path: 'policy', name: 'Policy' };
+    await knowledge.upsertPage({ ...page, body: 'refund' });
+    const retired = vector.ids()[0]!;
+    vector.failDeletes = true;
+    await knowledge.upsertPage({ ...page, body: 'shipping' });
+    const current = vector.ids().find(id => id !== retired);
+    expect(current).toBeDefined();
+    const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+    const { indexName } = (await m.state())!.state;
+    expect(await m.candidates(indexName, [retired])).toEqual([]);
+    vector.query = async () => [{ id: retired, score: 1 }];
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual([]);
+    vector.query = async () => [
+      { id: retired, score: 1 },
+      { id: current!, score: 0.5 },
+    ];
+    expect(titles(await acme()('knowledge_search', { query: 'delivery' }))).toEqual(['Policy']);
+  });
+
+  it('keeps legacy indexes isolated and warns until a full backfill completes', async () => {
+    const indexName = 'knowledge_pages_dimension_4';
+    await vector.createIndex({ indexName, dimension: 4 });
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+    const search = () => acme()('knowledge_search', { query: 'reimbursement' });
+    expect(titles(await search())).toEqual([]);
+    expect(warnings.join(' ')).toContain('knowledge.reembed()');
+    let result = await knowledge.reembed({ limit: 1 });
+    while (result.nextCursor) {
+      expect(titles(await search())).toEqual([]);
+      result = await knowledge.reembed({ limit: 1, cursor: result.nextCursor });
+    }
+    expect(titles(await search())).toEqual(['Policy']);
+    expect(vector.indexes.get(indexName)?.rows.size).toBe(0);
   });
 
   it('finds a page by meaning that keyword search misses', async () => {
@@ -228,9 +476,40 @@ describe('Knowledge semantic search', () => {
     const result = await acme()('knowledge_search', { query: 'reimbursement', limit: 1 });
     expect(titles(result)).toEqual(['Acme handbook']);
     // It had to refill past the hidden hits: 4, then 16, then 64.
-    expect(vector.topKs).toEqual([4, 16, 64]);
+    expect(vector.topKs).toEqual([4, 8, 16, 32]);
     // And the other tenant still sees its own.
     expect(titles(await globex()('knowledge_search', { query: 'reimbursement', limit: 3 }))).toHaveLength(3);
+  });
+
+  it('gives authorized semantic page hits a body snippet only when the body holds a query word (r397)', async () => {
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Finance handbook',
+      body: `Office hours are 9 to 5. Any reimbursement over $500 needs a manager's sign-off. Parking is free.`,
+    });
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Refund policy',
+      body: 'Refunds within 30 days.',
+    });
+    await globex()('knowledge_page', {
+      op: 'write',
+      scope: 'org:globex',
+      name: 'Globex money',
+      body: 'GLOBEX-SECRET reimbursement terms: refund refund money back.',
+    });
+
+    const result = await acme()('knowledge_search', { query: 'reimbursement' });
+    const byName = Object.fromEntries(result.results.map((hit: Result) => [hit.page.name, hit.page]));
+    expect(byName['Finance handbook'].snippet).toContain("reimbursement over $500 needs a manager's sign-off");
+    // A semantic-only hit whose body has no query word gets no snippet.
+    expect(byName['Refund policy']).toBeDefined();
+    expect(byName['Refund policy'].snippet).toBeUndefined();
+    // The other tenant's page is a semantic candidate but never reaches the result, nor does its body.
+    expect(byName['Globex money']).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('GLOBEX-SECRET');
   });
 
   it('notes are indexed, and only surface where the note itself is readable', async () => {
@@ -269,9 +548,9 @@ describe('Knowledge semantic search', () => {
       scope: ['org:acme'],
       text: 'Shipping cutoff is noon.',
     });
-    expect(vector.ids()).toContain(`note:${note.id}`);
+    expect(vector.sources()).toContain(`note:${note.id}`);
     await acme()('knowledge_note', { op: 'remove', note: note.id });
-    expect(vector.ids()).not.toContain(`note:${note.id}`);
+    expect(vector.sources()).not.toContain(`note:${note.id}`);
 
     // Merging a page away needs owner, which the user holds on their own resource scope.
     const { page: mine } = await acme()('knowledge_page', {
@@ -286,9 +565,9 @@ describe('Knowledge semantic search', () => {
       name: 'Old desk',
       body: 'x',
     });
-    expect(vector.ids()).toContain(`page:${other.id}`);
+    expect(vector.sources()).toContain(`page:${other.id}`);
     await acme()('knowledge_page', { op: 'merge', page: other.id, into: mine.id });
-    expect(vector.ids()).not.toContain(`page:${other.id}`);
+    expect(vector.sources()).not.toContain(`page:${other.id}`);
   });
 
   it('a failed embed keeps the write, warns, and the next change embeds it; a failed search falls back to keywords', async () => {
@@ -309,16 +588,52 @@ describe('Knowledge semantic search', () => {
     ).toBe(true);
     expect(warnings.some(w => w.includes('reindex'))).toBe(false);
 
+    // A query only needs an embedding when an index exists.
+    await (await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest()).open(4);
     expect(titles(await acme()('knowledge_search', { query: 'refund' }))).toEqual(['Refund policy']);
     expect(warnings.some(w => w.includes('returning keyword results only'))).toBe(true);
 
     embedder.fail = false;
-    expect(vector.ids()).toEqual([]);
+    expect(vector.sources()).toEqual([]);
     expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual([]);
 
     await acme()('knowledge_page', { op: 'write', page: created.page.id, body: 'Refunds within 60 days.' });
-    expect(vector.ids()).toEqual([`page:${created.page.id}`]);
+    expect(vector.sources()).toEqual([`page:${created.page.id}`]);
     expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Refund policy']);
+  });
+
+  it('an embedder of another size warns that semantic search is off until reembed, and keyword results still answer', async () => {
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Refund policy',
+      body: 'Refunds within 30 days.',
+    });
+    expect(vector.sources()).toHaveLength(1);
+
+    // Same store and index, new embedder that returns 8 numbers, not 4.
+    const four = conceptEmbedder(embedder);
+    const eight = {
+      ...four,
+      doEmbed: async (options: { values: string[] }) => {
+        const { embeddings } = await (four as any).doEmbed(options);
+        return { embeddings: embeddings.map((v: number[]) => [...v, ...v]) };
+      },
+    } as unknown as MastraEmbeddingModel<string>;
+    knowledge = new Knowledge({
+      storage: composite,
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      vector,
+      embedder: eight,
+    });
+    (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+
+    expect(titles(await acme()('knowledge_search', { query: 'refund' }))).toEqual(['Refund policy']);
+    const warning = warnings.find(w => w.includes('returning keyword results only'));
+    expect(warning).toContain('8');
+    expect(warning).toContain('4');
+    expect(warning).toContain('reembed()');
   });
 
   it('a failed vector removal warns that old vectors may remain, and search skips the removed page', async () => {
@@ -343,7 +658,7 @@ describe('Knowledge semantic search', () => {
     expect(removals).toHaveLength(2);
     expect(removals.every(w => w.includes('search skips content that no longer exists'))).toBe(true);
     expect(warnings.some(w => w.includes("couldn't embed"))).toBe(false);
-    expect(vector.ids()).toContain(`page:${page.id}`);
+    expect(vector.sources()).toContain(`page:${page.id}`);
     expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).not.toContain('Refund policy');
   });
 
@@ -367,7 +682,7 @@ describe('Knowledge semantic search', () => {
       body: 'Refunds within 30 days.',
     });
     expect(same.status).toBe('unchanged');
-    expect(vector.ids()).toEqual([]);
+    expect(vector.sources()).toEqual([]);
 
     const changed = await knowledge.upsertPage({
       scope: 'org:acme',
@@ -376,20 +691,20 @@ describe('Knowledge semantic search', () => {
       body: 'Refunds within 60 days.',
     });
     expect(changed.status).toBe('updated');
-    expect(vector.ids()).toEqual([`page:${first.page.id}`]);
+    expect(vector.sources()).toEqual([`page:${first.page.id}`]);
     expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Refund policy']);
   });
 
   it('a note whose embed failed is embedded when it is next changed', async () => {
     await knowledge.upsertPage({ scope: 'org:acme', path: 'ops', name: 'Ops', body: 'misc' });
-    const pages = vector.ids();
+    const pages = vector.sources();
     embedder.fail = true;
     const note = await knowledge.addNote({ scope: 'org:acme', path: 'ops', text: 'Vacation requests go to HR.' });
-    expect(vector.ids()).toEqual(pages);
+    expect(vector.sources()).toEqual(pages);
     embedder.fail = false;
 
     const updated = await knowledge.updateNote({ id: note.id, text: 'Vacation requests go to HR by Friday.' });
-    expect(vector.ids()).toEqual([...pages, `note:${updated.id}`]);
+    expect(vector.sources()).toEqual([...pages, `note:${updated.id}`].sort());
     expect(titles(await acme()('knowledge_search', { query: 'holiday' }))[0]).toBe(
       'note:Vacation requests go to HR by Friday.',
     );
@@ -410,7 +725,7 @@ describe('Knowledge semantic search', () => {
     await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Refund policy', body: 'Refunds.' });
     expect(warnings).toEqual([]);
     expect(state.calls).toBe(3);
-    expect(vector.ids()).toHaveLength(1);
+    expect(vector.sources()).toHaveLength(1);
     expect(state.options![0]).toMatchObject({ headers: { 'x-team': 'kb' }, providerOptions: { test: { dims: 4 } } });
     expect(state.options![0]).not.toHaveProperty('maxRetries');
   });
@@ -423,7 +738,7 @@ describe('Knowledge semantic search', () => {
       body: 'Refunds.',
     });
     await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
-    expect(vector.ids()).toContain(`page:${page.id}`);
+    expect(vector.sources()).toContain(`page:${page.id}`);
     expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).not.toContain('Refund policy');
   });
 
@@ -432,7 +747,7 @@ describe('Knowledge semantic search', () => {
     Array.from({ length: 24 }, (_, i) =>
       i === 20 ? fact : `## Part ${i}\n\n${'Lorem ipsum dolor sit amet consectetur adipiscing elit. '.repeat(25)}`,
     ).join('\n\n');
-  const chunkIds = (pageId: string) => vector.ids().filter(id => id.startsWith(`page:${pageId}`));
+  const chunkIds = (pageId: string) => vector.sources().filter(id => id.startsWith(`page:${pageId}`));
 
   it('embeds a page too long for the embedder as chunks, and finds it once by meaning', async () => {
     embedder.maxTokens = 3_000;
@@ -526,7 +841,7 @@ describe('Knowledge semantic search', () => {
     const note = await knowledge.addNote({ scope: 'org:acme', path: 'desk', text: 'Vacation requests go to HR.' });
 
     expect(warnings).toEqual([]);
-    expect(vector.ids()).toEqual(expect.arrayContaining([`page:${page.id}`, `note:${note.id}`]));
+    expect(vector.sources()).toEqual(expect.arrayContaining([`page:${page.id}`, `note:${note.id}`]));
     expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))[0]).toBe('Refund policy');
   });
 
@@ -580,9 +895,10 @@ describe('Knowledge semantic search', () => {
 describe('KnowledgeSemanticIndex bounds', () => {
   it('looks at no more than 1,000 distinct candidates in one search', async () => {
     const vector = new MemoryVector();
-    const index = new KnowledgeSemanticIndex(vector, conceptEmbedder({ fail: false, calls: 0 }));
+    const store = (await new InMemoryStore().getStore('knowledge'))!;
+    const index = new KnowledgeSemanticIndex(vector, conceptEmbedder({ fail: false, calls: 0 }), async () => store);
     // 3,000 notes, none the run can read: every one is a candidate that takes no slot.
-    await index.indexNote({ id: 'n0', text: 'refund' } as never);
+    await (await index.manifest()).open(4);
     const [indexName] = await vector.listIndexes();
     const rows = vector.indexes.get(indexName!)!.rows;
     for (let i = 1; i < 3_000; i++) rows.set(`note:n${i}`, [1, 0.01, 0.01, 0.01 + i / 1e6]);
@@ -593,7 +909,8 @@ describe('KnowledgeSemanticIndex bounds', () => {
       return null;
     });
     expect(found).toEqual([]);
-    expect(looked).toBe(1_000);
+    expect(looked).toBe(0); // No reverse record means no source read.
+    expect(vector.topKs.reduce((sum, n) => sum + n, 0)).toBe(1000);
   });
 
   it.each([
@@ -617,7 +934,11 @@ describe('KnowledgeSemanticIndex bounds', () => {
           return { embeddings: values.map(() => [1, 0, 0, 0]) };
         },
       } as unknown as MastraEmbeddingModel<string>;
-      const index = new KnowledgeSemanticIndex(new MemoryVector(), embedder);
+      const index = new KnowledgeSemanticIndex(
+        new MemoryVector(),
+        embedder,
+        async () => (await new InMemoryStore().getStore('knowledge'))!,
+      );
       const body = Array.from(
         { length: 12 },
         (_, i) => `## Part ${i}\n\n${'Lorem ipsum dolor sit amet. '.repeat(200)}`,

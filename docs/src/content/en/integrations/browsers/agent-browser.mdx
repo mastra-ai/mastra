@@ -39,7 +39,7 @@ const browser = new AgentBrowser({
 export const browserAgent = new Agent({
   id: 'browser-agent',
   name: 'Browser Agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   browser,
   instructions: `You are a web automation assistant.
 
@@ -55,6 +55,33 @@ When interacting with pages:
 For local launches (the default), AgentBrowser starts Chrome with Playwright as a child process of your app. The browser exits when your app does. It uses Playwright's Chromium when installed (`npx playwright install chromium`) and otherwise falls back to an installed Google Chrome. If launching fails with `"Chrome executable not found"`, install one of them or set `executablePath`. If you connect to a remote browser using the [`cdpUrl`](/reference/browser/agent-browser) option, the remote browser provides Chromium.
 
 :::
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { browserAgent } from './agents/browser-agent'
+
+export const mastra = new Mastra({
+  agents: { browserAgent },
+})
+```
+
+## Verify the setup
+
+Start the dev server:
+
+```bash
+mastra dev
+```
+
+Open **Browser Agent** in [Studio](/docs/studio/overview) and send:
+
+```text
+Go to https://example.com and tell me the main heading on the page.
+```
+
+The agent calls `browser_goto` and `browser_snapshot`, then replies that the heading is "Example Domain". With `headless: false`, a Chrome window opens on your machine while the agent works.
 
 ## Screenshots
 

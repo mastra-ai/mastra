@@ -3,6 +3,8 @@ import type { PopoverPopupProps, PopoverPositionerProps } from '@base-ui/react/p
 import * as React from 'react';
 
 import { FLOATING_POSITION_METHOD } from '@/ds/primitives/floating';
+import { overlayPadding } from '@/ds/primitives/overlay-padding';
+import type { OverlayPadding } from '@/ds/primitives/overlay-padding';
 import { usePortalContainer } from '@/ds/primitives/portal-container';
 import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
 import { resolveTriggerRender } from '@/ds/primitives/trigger-button';
@@ -19,8 +21,8 @@ export type PopoverTriggerProps = Omit<PopoverPrimitive.Trigger.Props, 'classNam
  * to project the behavior onto your own element (then the look is yours).
  */
 const PopoverTrigger = React.forwardRef<HTMLButtonElement, PopoverTriggerProps>(
-  ({ className, asChild, render, children, variant, size, tooltip, ...props }, ref) => {
-    const resolved = resolveTriggerRender({ render, asChild, children, variant, size, tooltip, className });
+  ({ className, asChild, render, children, variant, size, tooltip, grip, ...props }, ref) => {
+    const resolved = resolveTriggerRender({ render, asChild, children, variant, size, tooltip, grip, className });
 
     return (
       <PopoverPrimitive.Trigger ref={ref} className={resolved.className} render={resolved.render} {...props}>
@@ -37,6 +39,15 @@ type PopoverContentProps = PopoverPopupProps &
   PopoverContentPositionerProps & {
     /** Optional portal container, forwarded to `Popover.Portal`. */
     container?: HTMLElement | null;
+    /** The inset around the content: `menu` for a list of options, `flush` for content that brings its own. */
+    padding?: OverlayPadding;
+    /**
+     * Lays the content out as one column clipped at the popup's corners, so a part inside can take the height
+     * left and scroll on its own (a panel with a header over a scrolling body).
+     */
+    fill?: boolean;
+    /** Eases the popup between sizes when its size changes (a panel that grows from compact to full). */
+    animateSize?: boolean;
   };
 
 const PopoverContent = React.forwardRef<HTMLDivElement, PopoverContentProps>(
@@ -44,6 +55,9 @@ const PopoverContent = React.forwardRef<HTMLDivElement, PopoverContentProps>(
     {
       className,
       container,
+      padding,
+      fill = false,
+      animateSize = false,
       align = 'center',
       alignOffset = 0,
       side = 'bottom',
@@ -91,7 +105,15 @@ const PopoverContent = React.forwardRef<HTMLDivElement, PopoverContentProps>(
               overlaySurfaceStyle,
               'data-[closed]:animate-out data-[closed]:fade-out-0 data-[closed]:zoom-out-95 data-[open]:animate-in data-[open]:fade-in-0 data-[open]:zoom-in-95',
               'data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1',
-              classNameString && /\bp[trblxy]?-\S+/.test(classNameString) ? false : `px-3 py-3.5`,
+              // Without `padding`, a padding class from a design-system part still replaces the default inset.
+              padding
+                ? overlayPadding[padding]
+                : classNameString && /\bp[trblxy]?-\S+/.test(classNameString)
+                  ? false
+                  : overlayPadding.default,
+              fill && 'flex flex-col overflow-hidden',
+              animateSize &&
+                'transition-[width,height] duration-360 ease-out-custom [interpolate-size:allow-keywords] motion-reduce:transition-none',
               className,
             )}
             {...props}

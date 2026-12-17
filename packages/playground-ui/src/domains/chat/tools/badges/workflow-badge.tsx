@@ -70,9 +70,7 @@ export const WorkflowBadge = ({
 
   let suspendPayloadSlot =
     typeof suspendPayload === 'string' ? (
-      <ToolCallMono copyText={suspendPayload} className="text-muted-foreground">
-        {suspendPayload}
-      </ToolCallMono>
+      <ToolCallMono copyText={suspendPayload}>{suspendPayload}</ToolCallMono>
     ) : (
       <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
     );
@@ -178,7 +176,7 @@ const WorkflowBadgeStepDetail = ({ requestContext }: { requestContext: Record<st
   const { stepDetail } = useWorkflowStepDetail();
   if (!stepDetail) return null;
   return (
-    <div className="mt-2 flex max-h-[60vh] flex-col overflow-hidden rounded-md border border-border bg-background">
+    <div className="mt-2 flex max-h-[60vh] flex-col overflow-hidden rounded-md bg-nested">
       <WorkflowStepDetailContent requestContext={requestContext} />
     </div>
   );

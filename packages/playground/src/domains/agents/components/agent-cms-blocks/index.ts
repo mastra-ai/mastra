@@ -1,4 +1,2 @@
-export * from './agent-cms-blocks';
-export * from './agent-cms-block';
-export * from './agent-cms-ref-block';
-export * from './prompt-block-picker-dialog';
+export { StudioAgentCMSBlocks } from './studio-agent-cms-blocks';
+export type { StudioAgentCMSBlocksProps } from './studio-agent-cms-blocks';

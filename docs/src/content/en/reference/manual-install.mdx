@@ -124,7 +124,7 @@ If you prefer not to use the `mastra` CLI, you can set up your project yourself 
     ```
 
     <Inject>
-      Use `import { createTool } from "@mastra/core/tools"`. Plain object tool definitions silently fail to execute; tools MUST be defined via createTool() with id, description, inputSchema (zod), execute
+      Use `import { createTool } from "@mastra/core/tools"`. Define tools via createTool() with id, description, inputSchema (zod), execute
     </Inject>
 
     Add the following code:
@@ -165,7 +165,7 @@ If you prefer not to use the `mastra` CLI, you can set up your project yourself 
     ```
 
     <Inject>
-      Use `import { Agent } from "@mastra/core/agent"`. Constructor takes `{ id, name, instructions, model: '__GATEWAY_OPENAI_MODEL__' }`. The model string uses Mastra's model router format, 'provider/model', with / rather than : between the provider and model. Don't install any AI SDK packages.
+      Use `import { Agent } from "@mastra/core/agent"`. Constructor takes `{ id, name, instructions, model: '__ROUTER_OPENAI_MODEL__' }`. The model string uses Mastra's model router format, 'provider/model', with / rather than : between the provider and model. Don't install any AI SDK packages.
     </Inject>
 
     Add the following code:
@@ -189,7 +189,7 @@ If you prefer not to use the `mastra` CLI, you can set up your project yourself 
 
           Use the weatherTool to fetch current weather data.
     `,
-      model: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+      model: '__ROUTER_GOOGLE_MODEL_FLASH__',
       tools: { weatherTool },
     })
     ```

@@ -1,5 +1,7 @@
 import * as p from '@clack/prompts';
 
+import type { GitHubTemplateSource } from './github-template-source';
+
 export interface Template {
   githubUrl: string;
   title: string;
@@ -9,6 +11,8 @@ export interface Template {
   tools: string[];
   networks: string[];
   workflows: string[];
+  /** Set for templates resolved from a GitHub source given on the command line. */
+  source?: GitHubTemplateSource;
 }
 
 const TEMPLATES_API_URL = process.env.MASTRA_TEMPLATES_API_URL || 'https://mastra.ai/api/templates.json';

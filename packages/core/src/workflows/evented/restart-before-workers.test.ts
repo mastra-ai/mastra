@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 const RUN_ID = 'restart-before-workers-run';
 const WORKFLOW_ID = 'restart-before-workers';

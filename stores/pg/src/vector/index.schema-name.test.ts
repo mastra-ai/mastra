@@ -13,6 +13,12 @@ vi.mock('@mastra/core/error', () => ({
   },
 }));
 
+// The real storage entry loads the rest of core, which would then see the partial mocks above and below.
+vi.mock('@mastra/core/storage', () => ({
+  createVectorErrorId: (store: string, operation: string, status: string) =>
+    `MASTRA_VECTOR_${store}_${operation}_${status}`.toUpperCase(),
+}));
+
 vi.mock('@mastra/core/utils', () => ({
   parseSqlIdentifier: (name: string) => name,
 }));
@@ -43,7 +49,7 @@ vi.mock('@mastra/core/vector/filter', () => ({
 
 import type { PgVectorConfig } from '../shared/config';
 import { namespaceSchemaReadyResult } from './namespace-test-utils';
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 type QueryCall = { text: string; values?: any[] };
 

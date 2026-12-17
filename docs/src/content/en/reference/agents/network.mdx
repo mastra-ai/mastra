@@ -29,7 +29,7 @@ const agent = new Agent({
   id: 'network-agent',
   name: 'Network Agent',
   instructions: 'You are a network agent that can help users with a variety of tasks.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   agents: {
     agent1,
     agent2,
@@ -61,12 +61,12 @@ await agent.network(`
   },
   {
     name: 'options',
-    type: 'MultiPrimitiveExecutionOptions',
+    type: 'NetworkOptions',
     isOptional: true,
     description: 'Optional configuration for the network process.',
     properties: [
       {
-        type: 'MultiPrimitiveExecutionOptions',
+        type: 'NetworkOptions',
         parameters: [
           {
             name: 'maxSteps',
@@ -338,7 +338,7 @@ await agent.network(`
   },
   {
     name: 'usage',
-    type: 'Promise<{ promptTokens: number; completionTokens: number; totalTokens: number }>',
+    type: 'Promise<{ inputTokens?: number; outputTokens?: number; totalTokens?: number; cachedInputTokens?: number; cacheCreationInputTokens?: number; reasoningTokens?: number }>',
     description: 'A promise that resolves to token usage statistics',
   },
   {

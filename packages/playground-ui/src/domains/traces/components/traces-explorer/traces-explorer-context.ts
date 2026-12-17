@@ -3,7 +3,7 @@ import type { TraceColumnPreferences } from '../../trace-list-columns';
 import type { SpanTab, TraceDatePreset } from '../../types';
 import type { FeedbackOptions } from '../feedback-options';
 import type { TraceSpanView } from '../trace-panel';
-import type { TracesListViewTrace } from '../traces-list-view';
+import type { TracesListViewTrace } from '../traces-list/traces-list-types';
 import type { TracesFilters, TracesSelection, TracesSort } from './traces-explorer-actions';
 import type { TracesExplorerDiscovery } from './traces-explorer-data';
 import { resolveTraceUsageColumns } from './traces-explorer-support';
@@ -20,7 +20,7 @@ export type {
   TracesMetricsSupport,
   TraceUsageColumns,
 } from './traces-explorer-support';
-export { CHECKING_USAGE_REASON, UNSUPPORTED_USAGE_REASON } from './traces-explorer-support';
+export { UNSUPPORTED_USAGE_REASON } from './traces-explorer-support';
 
 /** The resolved support flags the parts read. Delta polling is the list query's concern, so only the host's hook reads it. */
 export type TracesConfigContextValue = Omit<TracesSupport, 'withDeltaPolling'> & {
@@ -74,13 +74,8 @@ export type TracesSelectionContextValue = TracesSelectionActions & {
 };
 
 export type TracesListContextValue = {
-  rows: TracesListViewTrace[];
-  isLoading: boolean;
-  isFetchingNextPage: boolean;
-  hasNextPage: boolean;
-  error?: Error;
-  onLoadMore: () => void;
-  onRetry: () => void;
+  /** The rows the host loaded; `undefined` until it has its first page. */
+  rows?: TracesListViewTrace[];
   /** The order the list runs (the host's sort, unless the store can't run it). */
   sort: TracesSort;
   onSortChange: (next: TracesSort) => void;
@@ -98,8 +93,6 @@ export const TracesConfigContext = createContext<TracesConfigContextValue | null
 export const TracesFiltersContext = createContext<TracesFiltersContextValue | null>(null);
 export const TracesSelectionContext = createContext<TracesSelectionContextValue | null>(null);
 export const TracesListContext = createContext<TracesListContextValue | null>(null);
-/** Kept out of `TracesListContext` so a poll tick doesn't re-render every list consumer. */
-export const TracesListFetchingContext = createContext<boolean | null>(null);
 export const TracesColumnsContext = createContext<TracesColumnsContextValue | null>(null);
 
 const useRequired = <T>(context: React.Context<T | null>, name: string): T => {
@@ -112,20 +105,10 @@ export const useTracesConfig = () => useRequired(TracesConfigContext, 'useTraces
 export const useTracesFilters = () => useRequired(TracesFiltersContext, 'useTracesFilters');
 export const useTracesSelection = () => useRequired(TracesSelectionContext, 'useTracesSelection');
 export const useTracesList = () => useRequired(TracesListContext, 'useTracesList');
-/** Whether the list is fetching, including background refetches and retries. */
-export const useTracesListFetching = () => {
-  const value = useContext(TracesListFetchingContext);
-  if (value === null) throw new Error('useTracesListFetching must be used inside <TracesExplorer>');
-  return value;
-};
 export const useTracesColumns = () => useRequired(TracesColumnsContext, 'useTracesColumns');
 
 export const useTraceUsageColumns = (): TraceUsageColumns => {
   const { preferences } = useTracesColumns();
-  const { metricsSupport, withTimeToFirstChunk, withTimeToFirstToken, isCapabilitiesLoading } = useTracesConfig();
-  return resolveTraceUsageColumns(preferences, metricsSupport, {
-    withTimeToFirstChunk,
-    withTimeToFirstToken,
-    isCapabilitiesLoading,
-  });
+  const { metricsSupport, withTimeToFirstChunk, withTimeToFirstToken } = useTracesConfig();
+  return resolveTraceUsageColumns(preferences, metricsSupport, { withTimeToFirstChunk, withTimeToFirstToken });
 };
