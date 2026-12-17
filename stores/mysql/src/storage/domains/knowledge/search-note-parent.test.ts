@@ -13,6 +13,7 @@ const pool = createPool({
   port: Number(process.env.MYSQL_PORT) || 3306,
   user: process.env.MYSQL_USER || 'mastra',
   password: process.env.MYSQL_PASSWORD || 'mastra',
+  allowPublicKeyRetrieval: true,
   database,
   connectionLimit: 10,
 });
