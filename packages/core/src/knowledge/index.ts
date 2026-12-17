@@ -561,10 +561,10 @@ export class Knowledge extends MastraBase {
    * cursor is not a snapshot: pages added or removed during a run can be missed or handled twice, and
    * only a full run without failures activates a replacement index. Throws without `vector` and `embedder`.
    *
-   * `pauseOnPaymentRequired: true` serializes embedding batches within this call only. HTTP 402
-   * from the embedder (`statusCode` or `lastError.statusCode`) returns `paymentRequired: true`
+   * `pauseOnError` serializes embedding batches within this call only. Return true from the predicate
+   * to stop before SDK retries and receive `paused: true`
    * and `nextCursor`. Earlier work can already be stored. A paused run does not activate a replacement.
-   * After funding, pass `nextCursor` as `cursor` with the same scope and option. Other runs,
+   * HTTP 429 keeps its normal retry behavior. Pass `nextCursor` as `cursor` with the same scope and option. Other runs,
    * foreground writes and searches continue independently.
    *
    * @experimental
@@ -572,11 +572,11 @@ export class Knowledge extends MastraBase {
   async reembed(options?: KnowledgeReembedOptions): Promise<KnowledgeReembedResult> {
     if (!this.#semantic) throw new Error('Knowledge has no `vector` and `embedder` to embed into.');
     let cursor = options?.cursor;
+    // Resolve storage before a scoped clone copies the initial emptiness check.
+    const storage = await this.getStorage();
     const full = options?.scope === undefined;
     const index =
-      full || options?.pauseOnPaymentRequired
-        ? this.#semantic.forBackfill(full, options?.pauseOnPaymentRequired)
-        : this.#semantic;
+      full || options?.pauseOnError ? this.#semantic.forBackfill(full, options?.pauseOnError) : this.#semantic;
     const manifest = await index.manifest();
     const current = await manifest.state();
     let failed = false;
@@ -617,7 +617,7 @@ export class Knowledge extends MastraBase {
     if (full && !cursor && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
       await manifest.open(current.state.dimension, true);
     }
-    const result = await reembedKnowledge(await this.getStorage(), index, { ...options, cursor });
+    const result = await reembedKnowledge(storage, index, { ...options, cursor });
     if (!full) return result;
     const state = (await manifest.state())?.state;
     manifest.checkScan(state);

@@ -62,11 +62,22 @@ do {
 } while (cursor)
 ```
 
-### Pause when the embedder requires payment
+### Pause on selected embedding errors
 
-Set `pauseOnPaymentRequired: true` on each `reembed()` call to stop on HTTP 402 from the embedder. Knowledge checks `statusCode` and `lastError.statusCode`. If `paymentRequired` is `true`, save `nextCursor` and stop the loop. After you restore funding, pass that value as `cursor` with the same scope and option.
+Use the experimental `pauseOnError` option to stop a backfill before the SDK retries a specific embedding error. For example, this call pauses if the provider rejects an input with HTTP 422:
 
-The call runs embedding batches one at a time. It can store earlier work but won't activate a replacement index while paused. Other runs, writes and searches continue. If the process stops before you save the cursor, you may pay for an input again.
+```typescript
+const pauseOnError = (error: unknown) =>
+  error instanceof Error && 'statusCode' in error && error.statusCode === 422
+
+const result = await knowledge.reembed({ pauseOnError })
+```
+
+When the predicate returns `true`, the call returns `paused: true` and `nextCursor`. Save the cursor in durable storage before you stop the loop. After you address the error, pass the saved value as `cursor` with the same scope and predicate. Check `failed` for earlier errors in each batch.
+
+HTTP 429 bypasses the predicate. If retries run out, the call returns `rateLimited: true` instead of `paused: true`. Omit `pauseOnError` to keep the default retry and error handling.
+
+Setting the option runs embedding batches one at a time for this call. Other runs, writes and searches continue. A paused backfill can store earlier work but won't activate a replacement index. If the process crashes before you save the cursor, you may pay for the same input again.
 
 ### Upgrade an existing semantic index
 

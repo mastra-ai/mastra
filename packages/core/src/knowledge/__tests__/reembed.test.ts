@@ -78,12 +78,17 @@ class MemoryVector extends MastraVector {
   }
 }
 
+function shouldPause(error: unknown) {
+  const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
+  return e?.statusCode === 422 || e?.lastError?.statusCode === 422;
+}
+
 type EmbedderState = {
   calls: number;
   /** Texts containing this word fail permanently (a 400, like an input the provider refuses). */
   reject?: string;
-  paymentOn?: string;
-  paymentAt?: number;
+  pauseOn?: string;
+  pauseAt?: number;
   beforeEmbed?: (call: number) => Promise<void>;
   /** How many calls answer 429 before calls succeed again; Infinity keeps rate limiting. */
   rateLimited?: number;
@@ -109,12 +114,12 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
       state.inputs?.push(...values);
       const call = state.calls;
       await state.beforeEmbed?.(call);
-      if (call === state.paymentAt || (state.paymentOn && values.some(value => value.includes(state.paymentOn!)))) {
+      if (call === state.pauseAt || (state.pauseOn && values.some(value => value.includes(state.pauseOn!)))) {
         throw new APICallError({
-          message: 'Payment required',
+          message: 'Input rejected',
           url: 'https://example.com',
           requestBodyValues: {},
-          statusCode: 402,
+          statusCode: 422,
           isRetryable: false,
         });
       }
@@ -504,22 +509,22 @@ describe('Knowledge reembed()', () => {
     expect(result.nextCursor).toBeDefined();
   });
 
-  it('pauses at a payment refusal on the dimension probe only when requested', async () => {
+  it('pauses at a selected error on the dimension probe only when requested', async () => {
     Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
-    state.paymentOn = 'dimension';
-    await expect(knowledge.reembed()).rejects.toMatchObject({ statusCode: 402 });
+    state.pauseOn = 'dimension';
+    await expect(knowledge.reembed()).rejects.toMatchObject({ statusCode: 422 });
     state.inputs = [];
-    const paused = await knowledge.reembed({ pauseOnPaymentRequired: true });
-    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), failed: [] });
+    const paused = await knowledge.reembed({ pauseOnError: shouldPause });
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), failed: [] });
     expect(paused.rateLimited).toBeUndefined();
     expect(state.inputs).toEqual(['dimension']);
-    state.paymentOn = undefined;
-    const resumed = await knowledge.reembed({ pauseOnPaymentRequired: true, cursor: paused.nextCursor });
+    state.pauseOn = undefined;
+    const resumed = await knowledge.reembed({ pauseOnError: shouldPause, cursor: paused.nextCursor });
     expect(state.inputs[1]).toBe('dimension');
     expect(resumed.embedded.pages).toBe(6);
   });
 
-  it('resumes at an unpaid note without repeating the page or previous note', async () => {
+  it('resumes at a rejected note without repeating the page or previous note', async () => {
     await plain.addNote({ scope: 'org:globex', path: 'g1', text: 'First note' });
     await plain.addNote({ scope: 'org:globex', path: 'g1', text: 'Next note' });
     const { notes } = await (await storage.getStore('knowledge'))!.listNotes({
@@ -527,28 +532,28 @@ describe('Knowledge reembed()', () => {
       read: 'all',
     });
     const scope = 'org:globex';
-    state.paymentOn = notes[1]!.text;
+    state.pauseOn = notes[1]!.text;
     const normal = await knowledge.reembed({ scope });
-    expect(normal.failed).toMatchObject([{ kind: 'note', error: 'Payment required' }]);
+    expect(normal.failed).toMatchObject([{ kind: 'note', error: 'Input rejected' }]);
     expect(normal.nextCursor).toBeUndefined();
     state.inputs = [];
-    const paused = await knowledge.reembed({ scope, pauseOnPaymentRequired: true });
+    const paused = await knowledge.reembed({ scope, pauseOnError: shouldPause });
     expect(paused).toMatchObject({
-      paymentRequired: true,
+      paused: true,
       failed: [],
       embedded: { pages: 1, notes: 1 },
       nextCursor: expect.any(String),
     });
     expect(paused.rateLimited).toBeUndefined();
     expect(state.inputs).toHaveLength(3);
-    state.paymentOn = undefined;
-    const resumed = await knowledge.reembed({ scope, pauseOnPaymentRequired: true, cursor: paused.nextCursor });
+    state.pauseOn = undefined;
+    const resumed = await knowledge.reembed({ scope, pauseOnError: shouldPause, cursor: paused.nextCursor });
     expect(resumed.embedded).toEqual({ pages: 0, notes: 1, items: 0 });
     expect(state.inputs.slice(3)).toEqual([notes[1]!.text]);
     state.rateLimited = Infinity;
-    const limited = await knowledge.reembed({ scope, pauseOnPaymentRequired: true });
+    const limited = await knowledge.reembed({ scope, pauseOnError: shouldPause });
     expect(limited.rateLimited).toBe(true);
-    expect(limited.paymentRequired).toBeUndefined();
+    expect(limited.paused).toBeUndefined();
   });
 
   const seedLongPage = async () => {
@@ -556,17 +561,17 @@ describe('Knowledge reembed()', () => {
     await plain.upsertPage({ scope: 'org:busy', path: 'long', name: 'Long', body });
   };
 
-  it('resumes an unpaid chunk without charging for the stored prefix again', async () => {
+  it('resumes a rejected chunk without embedding the stored prefix again', async () => {
     await seedLongPage();
-    const options = { scope: 'org:busy', pauseOnPaymentRequired: true };
+    const options = { scope: 'org:busy', pauseOnError: shouldPause };
     state.inputs = [];
     await knowledge.reembed(options);
     const expected = state.inputs;
     expect(expected.length).toBeGreaterThan(2);
     state.inputs = [];
-    state.paymentAt = state.calls + 2;
+    state.pauseAt = state.calls + 2;
     const paused = await knowledge.reembed(options);
-    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), embedded: { pages: 0 } });
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), embedded: { pages: 0 } });
     expect(state.inputs).toEqual(expected.slice(0, 2));
     const resumed = await knowledge.reembed({ ...options, cursor: paused.nextCursor });
     expect(resumed.embedded.pages).toBe(1);
@@ -574,7 +579,7 @@ describe('Knowledge reembed()', () => {
     expect(state.inputs.slice(2)).toEqual(expected.slice(1));
   });
 
-  it('serializes parallel-capable chunk calls and stops at the first unpaid call', async () => {
+  it('serializes parallel-capable chunk calls and stops at the first rejected call', async () => {
     await seedLongPage();
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
@@ -585,25 +590,45 @@ describe('Knowledge reembed()', () => {
         await gate;
       }
     };
-    state.paymentAt = 2;
-    const run = knowledge.reembed({ scope: 'org:busy', pauseOnPaymentRequired: true });
+    state.pauseAt = 2;
+    const run = knowledge.reembed({ scope: 'org:busy', pauseOnError: shouldPause });
     await vi.waitFor(() => expect(state.calls).toBeGreaterThan(0));
     await new Promise(resolve => setImmediate(resolve));
     const callsBeforeRelease = state.calls;
     release();
     const paused = await run;
     expect(callsBeforeRelease).toBe(1);
-    expect(paused.paymentRequired).toBe(true);
+    expect(paused.paused).toBe(true);
     expect(state.calls).toBe(2);
   });
 
-  it('keeps the full generation inactive after a paid page until funded completion', async () => {
+  it.each([true, false])('keeps a fresh scoped scan inactive until a full scan (pause enabled: %s)', async enabled => {
+    const options = enabled ? { pauseOnError: shouldPause } : {};
+    const scoped = await knowledge.reembed({ ...options, scope: 'org:globex' });
+    expect(scoped.embedded.pages).toBe(1);
+    const manifest = await new KnowledgeSemanticIndex(
+      vector,
+      embedder(state),
+      async () => (await storage.getStore('knowledge'))!,
+    ).manifest();
+    expect((await manifest.state())?.state.ready).toBe(false);
+    expect(await manifest.read(['active'])).toEqual([]);
+    const query = { read: 'all' as const, query: 'unrelated' };
+    expect(await knowledge.searchPages(query)).toEqual([]);
+    expect((await knowledge.searchPages({ ...query, query: 'Acme' })).length).toBeGreaterThan(0);
+    expect((await knowledge.reembed(options)).failed).toEqual([]);
+    expect((await manifest.state())?.state.ready).toBe(true);
+    expect(await manifest.read(['active'])).toHaveLength(1);
+    expect((await knowledge.searchPages(query)).length).toBeGreaterThan(1);
+  });
+
+  it('keeps the full generation inactive after a completed page until successful completion', async () => {
     Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
-    const options = { pauseOnPaymentRequired: true };
+    const options = { pauseOnError: shouldPause };
     state.inputs = [];
-    state.paymentAt = 3;
+    state.pauseAt = 3;
     const paused = await knowledge.reembed(options);
-    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), embedded: { pages: 1 } });
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), embedded: { pages: 1 } });
     const manifest = await new KnowledgeSemanticIndex(
       vector,
       embedder(state),
@@ -612,25 +637,25 @@ describe('Knowledge reembed()', () => {
     const current = (await manifest.state())!.state;
     expect(current.ready).toBe(false);
     expect(paused.nextCursor!.startsWith(`${current.generation}.ok.`)).toBe(true);
-    const [probe, paid, unpaid] = state.inputs;
+    const [probe, completed, rejected] = state.inputs;
     expect(probe).toBe('dimension');
     const resumed = await knowledge.reembed({ ...options, cursor: paused.nextCursor });
     expect(resumed.nextCursor).toBeUndefined();
     expect(resumed.failed).toEqual([]);
     expect(resumed.embedded.pages).toBe(5);
-    expect(state.inputs[3]).toBe(unpaid);
-    expect(state.inputs.filter(input => input === paid || input === probe)).toEqual([probe, paid]);
+    expect(state.inputs[3]).toBe(rejected);
+    expect(state.inputs.filter(input => input === completed || input === probe)).toEqual([probe, completed]);
     expect(new Set(state.inputs).size).toBe(8);
     expect(state.inputs).toHaveLength(9);
     expect((await manifest.state())!.state).toMatchObject({ generation: current.generation, ready: true });
   });
 
-  it('stops without retrying when the SDK wraps a payment refusal', async () => {
+  it('stops without retrying when the SDK wraps a selected error', async () => {
     state.beforeEmbed = async () => {
-      throw Object.assign(new Error('wrapped'), { lastError: { statusCode: 402 } });
+      throw Object.assign(new Error('wrapped'), { lastError: { statusCode: 422 } });
     };
-    const paused = await knowledge.reembed({ pauseOnPaymentRequired: true });
-    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), failed: [] });
+    const paused = await knowledge.reembed({ pauseOnError: shouldPause });
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), failed: [] });
     expect(state.calls).toBe(1);
   });
 
@@ -644,17 +669,17 @@ describe('Knowledge reembed()', () => {
       responseHeaders: { 'retry-after': '0' },
     });
 
-  it.each([1, 3])('pauses before SDK retries a retryable 402 at call %i', async refusal => {
+  it.each([1, 3])('pauses before SDK retries a retryable 422 at call %i', async refusal => {
     Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
     state.inputs = [];
     state.beforeEmbed = async call => {
-      if (call === refusal) throw retryable(402);
+      if (call === refusal) throw retryable(422);
     };
     const client = withEmbedder(state, 1);
-    const paused = await client.reembed({ pauseOnPaymentRequired: true });
+    const paused = await client.reembed({ pauseOnError: shouldPause });
     expect(state.calls).toBe(refusal);
-    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), failed: [] });
-    const resumed = await client.reembed({ pauseOnPaymentRequired: true, cursor: paused.nextCursor });
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), failed: [] });
+    const resumed = await client.reembed({ pauseOnError: shouldPause, cursor: paused.nextCursor });
     expect(resumed.failed).toEqual([]);
     expect(resumed.nextCursor).toBeUndefined();
     expect(state.inputs[refusal]).toBe(state.inputs[refusal - 1]);
@@ -662,19 +687,19 @@ describe('Knowledge reembed()', () => {
     expect(state.calls).toBe(9);
   });
 
-  it('pauses when a retryable service error is followed by a payment refusal', async () => {
+  it('pauses when a retryable service error is followed by a selected error', async () => {
     state.beforeEmbed = async call => {
       if (call === 1) throw retryable(503);
-      if (call === 2) throw retryable(402);
+      if (call === 2) throw retryable(422);
     };
-    const paused = await withEmbedder(state, 2).reembed({ scope: 'org:globex', pauseOnPaymentRequired: true });
-    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), failed: [] });
+    const paused = await withEmbedder(state, 2).reembed({ scope: 'org:globex', pauseOnError: shouldPause });
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), failed: [] });
     expect(state.calls).toBe(2);
   });
 
-  it('preserves SDK retries for default 402 and opted-in 429 and 503 responses', async () => {
+  it('preserves SDK retries for default 422 and opted-in 429 and 503 responses', async () => {
     KnowledgeSemanticIndex.retryDelaysMs = [];
-    for (const status of [402, 429, 503]) {
+    for (const status of [422, 429, 503]) {
       const run = {
         calls: 0,
         beforeEmbed: async (call: number) => {
@@ -683,7 +708,7 @@ describe('Knowledge reembed()', () => {
       };
       const result = await withEmbedder(run, 1).reembed({
         scope: 'org:globex',
-        pauseOnPaymentRequired: status !== 402,
+        pauseOnError: status !== 422 ? shouldPause : undefined,
       });
       expect(result.embedded.pages).toBe(1);
       expect(run.calls).toBe(2);
@@ -784,29 +809,29 @@ describe('Knowledge reembed()', () => {
     };
     const itemVectors = () => vector.sources().filter(id => id.startsWith('item:'));
 
-    it('resumes at the unpaid item batch without replaying the page, note or paid items', async () => {
+    it('resumes at the rejected item batch without replaying the page, note or completed items', async () => {
       const { ids } = await seedSequence(4);
       await plain.addNote({ scope: 'org:acme', path: 'feed', text: 'Feed note' });
-      const options = { scope: 'org:acme', pauseOnPaymentRequired: true };
+      const options = { scope: 'org:acme', pauseOnError: shouldPause };
       state.inputs = [];
       await knowledge.reembed(options);
       const expected = state.inputs;
-      const unpaid = expected.findIndex(input => input.includes('message 1'));
-      expect(unpaid).toBeGreaterThan(1);
+      const rejected = expected.findIndex(input => input.includes('message 1'));
+      expect(rejected).toBeGreaterThan(1);
       state.inputs = [];
-      state.paymentOn = 'message 1';
+      state.pauseOn = 'message 1';
       const paused = await knowledge.reembed(options);
-      expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), embedded: { items: 2 } });
-      expect(state.inputs).toEqual(expected.slice(0, unpaid + 1));
-      state.paymentOn = undefined;
+      expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), embedded: { items: 2 } });
+      expect(state.inputs).toEqual(expected.slice(0, rejected + 1));
+      state.pauseOn = undefined;
       const resumed = await knowledge.reembed({ ...options, cursor: paused.nextCursor });
       expect(resumed.embedded.items).toBe(2);
       expect(resumed.failed).toEqual([]);
-      expect(state.inputs.slice(unpaid + 1)).toEqual(expected.slice(unpaid));
+      expect(state.inputs.slice(rejected + 1)).toEqual(expected.slice(rejected));
       expect(itemVectors()).toEqual(ids);
     });
 
-    it('respects SDK byte limits and stops serial item calls at a payment refusal', async () => {
+    it('respects SDK byte limits and stops serial item calls at a selected error', async () => {
       // Exactly 6 bytes, then a refused batch, an oversized singleton and four short values limited by count.
       const valuesInOrder = ['éé', 'é', 'a', 'abcdefg', 'w', 'x', 'y', 'z'];
       await seedSequence(valuesInOrder.length, n => valuesInOrder[valuesInOrder.length - 1 - n]!);
@@ -824,7 +849,7 @@ describe('Knowledge reembed()', () => {
             calls.push(values);
             if (!refused && values.includes('a')) {
               refused = true;
-              throw retryable(402);
+              throw retryable(422);
             }
           }
           return { embeddings: values.map(() => [1, 0, 0, 0]), warnings: [] };
@@ -837,9 +862,9 @@ describe('Knowledge reembed()', () => {
         embedder: model,
         embedderOptions: { maxRetries: 1 },
       });
-      const options = { pauseOnPaymentRequired: true };
+      const options = { pauseOnError: shouldPause };
       const paused = await client.reembed(options);
-      expect(paused.paymentRequired).toBe(true);
+      expect(paused.paused).toBe(true);
       expect(calls).toEqual([['éé', 'é'], ['a']]);
       const manifest = await new KnowledgeSemanticIndex(
         vector,
@@ -855,20 +880,20 @@ describe('Knowledge reembed()', () => {
       expect(calls.slice(2)).toEqual([['a'], ['abcdefg'], ['w', 'x', 'y'], ['z']]);
     });
 
-    it('stops SDK retries on a retryable payment refusal during embedMany', async () => {
+    it('stops SDK retries on a retryable selected error during embedMany', async () => {
       await seedSequence(3);
       state.inputs = [];
       let refused = false;
       state.beforeEmbed = async () => {
         if (!refused && state.inputs?.at(-1) === 'message 1') {
           refused = true;
-          throw retryable(402);
+          throw retryable(422);
         }
       };
       const client = withEmbedder(state, 1);
-      const options = { scope: 'org:acme', pauseOnPaymentRequired: true };
+      const options = { scope: 'org:acme', pauseOnError: shouldPause };
       const paused = await client.reembed(options);
-      expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), embedded: { items: 1 } });
+      expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), embedded: { items: 1 } });
       expect(state.inputs.filter(input => input.startsWith('message'))).toEqual(['message 2', 'message 1']);
       const resumed = await client.reembed({ ...options, cursor: paused.nextCursor });
       expect(resumed.embedded.items).toBe(2);
@@ -1030,7 +1055,7 @@ describe('Knowledge reembed()', () => {
       ).toEqual([child.id, refused.id].sort());
     });
 
-    it.each(['rateLimited', 'paymentRequired'] as const)('reports failed vector cleanup once on %s', async reason => {
+    it.each(['rateLimited', 'paused'] as const)('reports failed vector cleanup once on %s', async reason => {
       const { page } = await seedSequence(3, n => (n === 0 ? 'slow down' : `Message ${n}`));
       await plain.upsertPage({ scope: 'org:acme', path: 'feed/child', name: 'Child', body: 'A child page' });
       const store = (await storage.getStore('knowledge'))!;
@@ -1047,12 +1072,12 @@ describe('Knowledge reembed()', () => {
         throw new Error('delete by id unsupported');
       };
       if (reason === 'rateLimited') state.rateLimitOn = 'slow down';
-      else state.paymentOn = 'slow down';
-      const options = { scope: 'org:acme', pauseOnPaymentRequired: reason === 'paymentRequired' };
+      else state.pauseOn = 'slow down';
+      const options = { scope: 'org:acme', pauseOnError: reason === 'paused' ? shouldPause : undefined };
       let result = await knowledge.reembed(options);
       expect(result[reason]).toBe(true);
       const failed = [...result.failed];
-      state.rateLimitOn = state.paymentOn = undefined;
+      state.rateLimitOn = state.pauseOn = undefined;
       while (result.nextCursor) {
         result = await knowledge.reembed({ ...options, cursor: result.nextCursor });
         failed.push(...result.failed);

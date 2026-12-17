@@ -45,8 +45,8 @@ function notRetryable(error: unknown): boolean {
   return e?.isRetryable === false || e?.lastError?.isRetryable === false;
 }
 
-/** Internal checkpoint signal. Only embedding calls can suspend for billing. */
-export class EmbeddingPaymentRequired extends Error {}
+/** Internal checkpoint signal. Only embedding calls can request this pause. */
+export class EmbeddingPaused extends Error {}
 
 export type KnowledgeSemanticCandidate = Source & { digest: string };
 export const pageDigest = (p: KnowledgePage) => hash([p.name, p.description, p.body]);
@@ -84,7 +84,7 @@ export class KnowledgeSemanticIndex {
     private readonly storage: () => Promise<KnowledgeStorage>,
     private readonly embedderOptions?: MastraEmbeddingOptions,
     private readonly backfill = false,
-    private readonly pauseOnPaymentRequired = false,
+    private readonly pauseOnError?: (error: unknown) => boolean,
   ) {
     if (!embedder.provider || !embedder.modelId)
       throw new Error('Knowledge requires a stable embedding provider and model ID');
@@ -92,14 +92,14 @@ export class KnowledgeSemanticIndex {
 
   // Keep permission to open a replacement local to this backfill, never a
   // mutable flag that concurrent foreground writes could inherit.
-  forBackfill(full = true, pauseOnPaymentRequired = false) {
+  forBackfill(full = true, pauseOnError?: (error: unknown) => boolean) {
     const index = new KnowledgeSemanticIndex(
       this.vector,
       this.embedder,
       this.storage,
       this.embedderOptions,
       full,
-      pauseOnPaymentRequired,
+      pauseOnError,
     );
     index.initiallyEmpty = full ? false : this.initiallyEmpty;
     return index;
@@ -197,7 +197,7 @@ export class KnowledgeSemanticIndex {
           return undefined;
         }
       },
-      { concurrency: parallel && !this.pauseOnPaymentRequired ? EMBED_CONCURRENCY : 1 },
+      { concurrency: parallel && !this.pauseOnError ? EMBED_CONCURRENCY : 1 },
     );
     const done = failed.at === undefined ? embeddings.length : embeddings.findIndex(e => !e);
     const stored = embeddings.slice(0, done) as number[][];
@@ -254,8 +254,8 @@ export class KnowledgeSemanticIndex {
     const size = perCall && Number.isFinite(perCall) ? perCall : live.length || 1;
     const batches: (typeof live)[] = [];
     // SDK v6/v7 discard earlier split results if a later call fails. Split here
-    // so the cursor can advance over every paid prefix before a 402.
-    const byteLimit = this.pauseOnPaymentRequired
+    // so the cursor can advance over each completed prefix before an interruption.
+    const byteLimit = this.pauseOnError
       ? await Reflect.get(this.embedder, Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall'))
       : undefined;
     const encoder = Number.isFinite(byteLimit) ? new TextEncoder() : undefined;
@@ -286,7 +286,7 @@ export class KnowledgeSemanticIndex {
           return undefined;
         }
       },
-      { concurrency: parallel && !this.pauseOnPaymentRequired ? EMBED_CONCURRENCY : 1 },
+      { concurrency: parallel && !this.pauseOnError ? EMBED_CONCURRENCY : 1 },
     );
     const done = failed.at === undefined ? batches.length : embeddings.findIndex(e => !e);
     const stored = batches.slice(0, done).flat();
@@ -398,19 +398,20 @@ export class KnowledgeSemanticIndex {
     return accepted;
   }
 
-  // Intercept doEmbed before the SDK can retry a retryable 402. Keep the
+  // Intercept doEmbed before the SDK can retry a selected error. Keep the
   // original receiver for providers that use private fields.
   #sdkModel(): MastraEmbeddingModel<string> {
     const model = this.embedder;
-    if (!this.pauseOnPaymentRequired) return model;
+    const pause = this.pauseOnError;
+    if (!pause) return model;
     const doEmbed = new Proxy(model.doEmbed, {
       async apply(target, _receiver, args) {
         try {
           return await Reflect.apply(target, model, args);
         } catch (error) {
           const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
-          if (e?.statusCode === 402 || e?.lastError?.statusCode === 402)
-            throw new EmbeddingPaymentRequired('Payment required', { cause: error });
+          if (e?.statusCode !== 429 && e?.lastError?.statusCode !== 429 && pause(error) === true)
+            throw new EmbeddingPaused('Embedding paused', { cause: error });
           throw error;
         }
       },
@@ -426,14 +427,14 @@ export class KnowledgeSemanticIndex {
   }
 
   async #retryEmbedding<T>(work: () => Promise<T>): Promise<T> {
-    if (!this.pauseOnPaymentRequired) return this.#retry(work);
+    if (!this.pauseOnError) return this.#retry(work);
     return this.#retry(async () => {
       try {
         return await work();
       } catch (error) {
         // A prior transient error makes the SDK wrap the final refusal.
         const last = (error as { lastError?: unknown } | undefined)?.lastError;
-        if (last instanceof EmbeddingPaymentRequired) throw last;
+        if (last instanceof EmbeddingPaused) throw last;
         throw error;
       }
     });
@@ -446,7 +447,7 @@ export class KnowledgeSemanticIndex {
         return await work();
       } catch (error) {
         if (
-          error instanceof EmbeddingPaymentRequired ||
+          error instanceof EmbeddingPaused ||
           notRetryable(error) ||
           (error instanceof Error && error.message === MIGRATE)
         )

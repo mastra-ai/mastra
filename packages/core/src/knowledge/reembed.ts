@@ -1,6 +1,6 @@
 import { encodeKnowledgeSequenceCursor } from '../storage/domains/knowledge';
 import type { KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
-import { EmbeddingPaymentRequired, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
+import { EmbeddingPaused, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 const DEFAULT_LIMIT = 50;
@@ -14,8 +14,8 @@ export interface KnowledgeReembedOptions {
   scope?: string;
   /** Pages handled in this call, 1 to 500. A page's notes, and a sequence page's items, go with it; in a whole-store run, each scope whose page notes are embedded also counts as one. Default 50. */
   limit?: number;
-  /** @experimental Stop on HTTP 402 from the embedder. Only this call serializes embedding batches. */
-  pauseOnPaymentRequired?: boolean;
+  /** @experimental Return true to pause before SDK retries an embedding error. Only this call serializes embedding batches. */
+  pauseOnError?: (error: unknown) => boolean;
   /** `nextCursor` from the previous call. Omit to start. */
   cursor?: string;
 }
@@ -30,8 +30,8 @@ export interface KnowledgeReembedResult {
   overChunkCap: Array<{ pageId: string; chunks: number }>;
   /** The embedder kept rate limiting, so the call stopped early. Wait before passing `nextCursor`, which resumes where it stopped, mid-page if need be. `embedded` and `failed` still count what this call got done. */
   rateLimited?: true;
-  /** @experimental An embedding call returned HTTP 402. Resume after funding with nextCursor, the same scope and pauseOnPaymentRequired enabled. */
-  paymentRequired?: true;
+  /** @experimental The caller requested a pause. Resume with nextCursor, the same scope and pauseOnError enabled. */
+  paused?: true;
   /** Pass it to the next call to go on. Absent when everything has been handled. */
   nextCursor?: string;
 }
@@ -79,9 +79,9 @@ function decode(cursor: string, scope: string | undefined): Position {
   return position;
 }
 
-/** Billing pauses are opt-in; throttling also includes wrapped SDK retry errors. */
-export function pauseReason(error: unknown): 'rateLimited' | 'paymentRequired' | undefined {
-  if (error instanceof EmbeddingPaymentRequired) return 'paymentRequired';
+/** Caller-selected pauses are opt-in; throttling also includes wrapped SDK retry errors. */
+export function pauseReason(error: unknown): 'rateLimited' | 'paused' | undefined {
+  if (error instanceof EmbeddingPaused) return 'paused';
   const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
   return e?.statusCode === 429 || e?.lastError?.statusCode === 429 ? 'rateLimited' : undefined;
 }
@@ -91,7 +91,7 @@ function message(error: unknown): string {
 }
 
 class Paused extends Error {
-  constructor(readonly reason: 'rateLimited' | 'paymentRequired') {
+  constructor(readonly reason: 'rateLimited' | 'paused') {
     super(reason);
   }
 }
