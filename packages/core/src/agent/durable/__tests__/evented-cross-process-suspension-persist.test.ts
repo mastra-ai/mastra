@@ -564,6 +564,101 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
       await reading;
     }
   }, 15_000);
+  it('keeps an answered sibling cleared through the run finish when the background start cannot read the saved message', async () => {
+    const crossProcess = new CrossProcessToolStepPubSub('starting-process-tools');
+    pubsub = crossProcess;
+    const storage = new InMemoryStore();
+    const memory = new MockMemory({ storage });
+    const recall = memory.recall.bind(memory);
+    let release!: () => void;
+    let releasedFlag = false;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let failedRecalls = 0;
+    // Storage is unreadable only while call-2's background task starts in the starting process.
+    vi.spyOn(memory, 'recall').mockImplementation(async args => {
+      if (crossProcess.toolSteps === 3 && !releasedFlag) {
+        failedRecalls++;
+        throw new Error('storage unavailable');
+      }
+      return recall(args);
+    });
+    const askColour = createTool({
+      id: 'askColour',
+      description: 'Asks the user for a colour',
+      inputSchema: z.object({ question: z.string() }),
+      suspendSchema: z.object({ question: z.string() }),
+      resumeSchema: z.object({ colour: z.string() }),
+      execute: async (input, context: any) => {
+        if (context?.agent?.resumeData) return { colour: context.agent.resumeData.colour };
+        return await context.agent.suspend({ question: input.question });
+      },
+    });
+    const lookUp = createTool({
+      id: 'lookUp',
+      description: 'Looks the answer up in the background',
+      inputSchema: z.object({ question: z.string() }),
+      background: { enabled: true },
+      execute: async () => {
+        await released;
+        return { colour: 'green' };
+      },
+    });
+    const agent = new Agent({
+      id: 'colour-agent',
+      name: 'colour-agent',
+      instructions: 'Ask for a colour.',
+      model: makeModel(['call-1', 'call-2'], id => (id === 'call-1' ? 'askColour' : 'lookUp')) as any,
+      tools: { askColour, lookUp },
+      backgroundTasks: { tools: { lookUp: true } },
+      memory,
+    });
+    const evented = createEventedAgent({ agent });
+    mastra = new Mastra({
+      logger: false,
+      storage,
+      pubsub,
+      backgroundTasks: { enabled: true },
+      agents: { [evented.id]: evented },
+    });
+    await mastra.startWorkers();
+    const durable = mastra.getAgentById(evented.id) as any;
+    const threadMemory = { thread: 'thread-1', resource: 'user-1' };
+
+    const first = await durable.stream('Ask me, then look it up', { memory: threadMemory });
+    for await (const chunk of first.output.fullStream) if (chunk.type === 'tool-call-suspended') break;
+    first.cleanup();
+    resumedRuns.push(first.runId);
+    await new Promise(r => setTimeout(r, 200));
+
+    // Every row written after call-1 is answered; none may carry call-1 as still suspended.
+    const memoryStore = (await storage.getStore('memory'))!;
+    const saveMessages = memoryStore.saveMessages.bind(memoryStore);
+    const staleWrites: string[] = [];
+    vi.spyOn(memoryStore, 'saveMessages').mockImplementation(async (args: any) => {
+      for (const m of args.messages)
+        if ((m.content?.metadata as any)?.suspendedTools?.['call-1'])
+          staleWrites.push(`releasedFlag=${releasedFlag} toolSteps=${crossProcess.toolSteps}`);
+      return saveMessages(args);
+    });
+    const resumed = await durable.resumeStream(
+      { colour: 'blue' },
+      { runId: first.runId, toolCallId: 'call-1', memory: threadMemory },
+    );
+    const reading = (async () => {
+      for await (const _chunk of resumed) {
+      }
+    })().catch(() => {});
+    await vi.waitFor(() => expect(failedRecalls).toBeGreaterThan(0));
+    await new Promise(r => setTimeout(r, 300));
+    releasedFlag = true;
+    release();
+    await reading;
+    await new Promise(r => setTimeout(r, 300));
+    const { messages } = await recall({ threadId: 'thread-1', resourceId: 'user-1', perPage: false });
+    const assistant = messages.find(m => m.content.parts.some(part => part.type === 'tool-invocation'))!;
+    expect(staleWrites).toEqual([]);
+    expect(Object.keys((assistant.content.metadata as any)?.suspendedTools ?? {})).not.toContain('call-1');
+  }, 20_000);
 
   // A background suspension refreshes the retained tool call message from storage before saving it. A
   // sibling's completed result applied in memory, but not saved yet, must survive that refresh.
