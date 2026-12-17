@@ -660,11 +660,14 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
       for await (const _chunk of resumed) {
       }
     })().catch(() => {});
-    await vi.waitFor(() => expect(failedRecalls).toBeGreaterThan(0));
-    await new Promise(r => setTimeout(r, 300));
-    releasedFlag = true;
-    release();
-    await reading;
+    try {
+      await vi.waitFor(() => expect(failedRecalls).toBeGreaterThan(0));
+      await new Promise(r => setTimeout(r, 300));
+    } finally {
+      releasedFlag = true;
+      release();
+      await reading;
+    }
     await new Promise(r => setTimeout(r, 300));
     const { messages } = await recall({ threadId: 'thread-1', resourceId: 'user-1', perPage: false });
     const assistant = messages.find(m => m.content.parts.some(part => part.type === 'tool-invocation'))!;
