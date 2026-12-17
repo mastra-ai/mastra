@@ -611,6 +611,20 @@ export abstract class MemoryStorage extends StorageDomain {
   }
 
   /**
+   * Save `thread` only if no thread has its id, in one atomic write, so two
+   * callers creating the same thread never overwrite each other. Returns the
+   * stored thread and whether this call created it. An existing thread is
+   * returned unchanged, whatever its resource: the caller authorizes it.
+   * Required on adapters with `supportsThreadAdmission`.
+   * @experimental
+   */
+  async createThreadIfAbsent(_args: {
+    thread: StorageThreadType;
+  }): Promise<{ thread: StorageThreadType; created: boolean }> {
+    throw threadAdmissionNotSupportedError(this.constructor.name);
+  }
+
+  /**
    * List threads with optional filtering by resourceId and metadata.
    *
    * @param args - Filter, pagination, and ordering options

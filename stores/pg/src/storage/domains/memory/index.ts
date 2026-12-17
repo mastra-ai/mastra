@@ -1073,6 +1073,53 @@ export class MemoryPG extends MemoryStorage {
     }
   }
 
+  async createThreadIfAbsent({
+    thread,
+  }: {
+    thread: StorageThreadType;
+  }): Promise<{ thread: StorageThreadType; created: boolean }> {
+    assertNotQueueThreadId(thread.id, 'createThreadIfAbsent');
+    try {
+      const tableName = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
+      const createdAt = toUtcISOString(thread.createdAt);
+      const updatedAt = toUtcISOString(thread.updatedAt);
+      // A thread deleted between the insert and the read is created again.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const inserted = await this.#db.client.oneOrNone<{ id: string }>(
+          `INSERT INTO ${tableName} (id, "resourceId", title, metadata, "createdAt", "createdAtZ", "updatedAt", "updatedAtZ")
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          ON CONFLICT (id) DO NOTHING
+          RETURNING id`,
+          [
+            thread.id,
+            thread.resourceId,
+            thread.title,
+            thread.metadata ? toPgJson(thread.metadata) : null,
+            createdAt,
+            createdAt,
+            updatedAt,
+            updatedAt,
+          ],
+        );
+        if (inserted) return { thread, created: true };
+        const existing = await this.getThreadById({ threadId: thread.id });
+        if (existing) return { thread: existing, created: false };
+      }
+      throw new Error(`Thread ${thread.id} kept disappearing while it was being created`);
+    } catch (error) {
+      if (error instanceof MastraError) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('PG', 'CREATE_THREAD_IF_ABSENT', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId: thread.id },
+        },
+        error,
+      );
+    }
+  }
+
   #toThread(row: StorageThreadType & { createdAtZ?: Date; updatedAtZ?: Date }): StorageThreadType {
     return {
       id: row.id,

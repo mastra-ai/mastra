@@ -1694,6 +1694,39 @@ export class MemoryLibSQL extends MemoryStorage {
     }
   }
 
+  async createThreadIfAbsent({
+    thread,
+  }: {
+    thread: StorageThreadType;
+  }): Promise<{ thread: StorageThreadType; created: boolean }> {
+    assertNotQueueThreadId(thread.id, 'createThreadIfAbsent');
+    try {
+      // A thread deleted between the insert and the read is created again.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const created = await this.#db.insertIfAbsent({
+          tableName: TABLE_THREADS,
+          record: { ...thread },
+          conflictColumns: ['id'],
+        });
+        if (created) return { thread, created: true };
+        const existing = await this.getThreadById({ threadId: thread.id });
+        if (existing) return { thread: existing, created: false };
+      }
+      throw new Error(`Thread ${thread.id} kept disappearing while it was being created`);
+    } catch (error) {
+      if (error instanceof MastraError) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('LIBSQL', 'CREATE_THREAD_IF_ABSENT', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId: thread.id },
+        },
+        error,
+      );
+    }
+  }
+
   async updateThread({
     id,
     title,

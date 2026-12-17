@@ -146,6 +146,34 @@ export function createThreadAdmissionTest({ storage, peerStorage }: ThreadAdmiss
       }
     });
 
+    it('creates a new thread once when several callers create it at once, never overwriting it', async () => {
+      for (let iteration = 0; iteration < RACE_ITERATIONS; iteration++) {
+        const id = `thread-${randomUUID()}`;
+        const now = new Date();
+        const candidates = Array.from({ length: CONTENDERS }, (_, index) => ({
+          id,
+          resourceId: `resource-${index}`,
+          title: `title-${index}`,
+          metadata: { creator: index },
+          createdAt: now,
+          updatedAt: now,
+        }));
+        const results = await Promise.all(
+          candidates.map((thread, index) => (index % 2 === 0 ? memory : peer).createThreadIfAbsent({ thread })),
+        );
+
+        const created = results.filter(result => result.created);
+        expect(created).toHaveLength(1);
+        const winner = created[0]!.thread;
+        for (const result of results) expect(result.thread).toMatchObject({ id, resourceId: winner.resourceId });
+        expect(await memory.getThreadById({ threadId: id })).toMatchObject({
+          resourceId: winner.resourceId,
+          title: winner.title,
+          metadata: winner.metadata,
+        });
+      }
+    });
+
     it('lets exactly one of several successors replace a run', async () => {
       for (let iteration = 0; iteration < RACE_ITERATIONS; iteration++) {
         const thread = await newThread();

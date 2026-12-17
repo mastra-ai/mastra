@@ -596,6 +596,32 @@ https://mastra.ai/en/docs/memory/overview`,
   }): Promise<StorageThreadType>;
 
   /**
+   * Whether {@link createThreadIfAbsent} can create threads here. Decided by configuration alone, so
+   * every process with the same memory gives the same answer. A memory that customizes how threads
+   * are saved answers false, since creating through storage directly would skip its own logic.
+   * @internal
+   */
+  async canCreateThreadIfAbsent(): Promise<boolean> {
+    return false;
+  }
+
+  /**
+   * Create a thread unless one with its id already exists, never overwriting it, applying what
+   * {@link saveThread} applies to a new thread. Returns the stored thread and whether this call
+   * created it, or `undefined` when {@link canCreateThreadIfAbsent} is false.
+   * @internal
+   */
+  async createThreadIfAbsent(_args: {
+    threadId: string;
+    resourceId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<{ thread: StorageThreadType; created: boolean } | undefined> {
+    return undefined;
+  }
+
+  /**
    * Updates a thread's metadata from its latest stored state. `update` receives the latest thread
    * and returns the metadata patch, or `undefined` to skip the write. The patch is merged shallowly
    * at the top level, as the storage adapters do.

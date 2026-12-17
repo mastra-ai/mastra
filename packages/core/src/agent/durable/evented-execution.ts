@@ -168,6 +168,22 @@ export async function stopAbandonedDurableExecution(mastra: Mastra, event: Event
   // Nothing is left to settle the run, and no run-stream terminal goes out for it: followers of a produced stream get
   // the run's end from here, as failed, since its outcome never reached storage.
   await publishProducedRunEnd(mastra, event, { status: 'failed' });
+  // An admitted run gives its thread back here, exact to this execution, with the consumed signals its state lists.
+  // A close that fails, or cannot tell what was consumed, leaves the thread and the run's saved state for the next
+  // admission to reconcile once the claim below is released.
+  const data = event.data ?? {};
+  if (data.stepResults?.input?.threadAdmission) {
+    const closing = closeStoredSignalRun({
+      mastra,
+      runId: event.runId,
+      input: data.stepResults.input,
+      requestContext: context,
+      state: data.stepResults.__state ?? data.state,
+    });
+    if (closing && !(await closing)) {
+      mastra.getLogger()?.warn?.('An abandoned run left its thread for reconciliation', { runId: event.runId });
+    }
+  }
   // Nothing is left to settle the run. Release the captured claim and thread lease so the coordinator sees the
   // loss and the thread can take a new run. Both releases are fenced to this execution, never a successor's.
   await ExecutionFence.releaseSharedClaim(mastra, event.runId, claim, 'abandoned');

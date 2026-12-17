@@ -1286,7 +1286,10 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       requestContext,
       actor: workflowInput.options?.actor,
       // A run that keeps its signals in storage and fails here is closed with the consumed set its state ended with.
-      ...(workflowInput.signalsStored ? { outputOptions: { includeState: true } } : {}),
+      // An admitted run is closed here as well.
+      ...(workflowInput.signalsStored || workflowInput.threadAdmission
+        ? { outputOptions: { includeState: true } }
+        : {}),
       ...observabilityContext,
     });
   }

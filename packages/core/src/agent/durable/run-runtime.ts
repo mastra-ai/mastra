@@ -40,6 +40,8 @@ import type { ExtendedRunRegistry } from './run-registry';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
 import type { DurableStreamAdapterOptions } from './stream-adapter';
+import { threadExecutionOf } from './thread-admission';
+import { closeAdmittedThreadOnSettle, trackAdmittedRun } from './thread-admission-settle';
 import type { AgentStreamEvent, DurableAgenticWorkflowInput, RunRegistryEntry } from './types';
 import { deadlineMessageListState, runDurableDeadlineOutputPass, transcriptSignalIds } from './workflows/finalize-run';
 import { hydrateMessageListState, loadMessageListStateForResume } from './workflows/shared/message-list-state';
@@ -642,6 +644,7 @@ export class DurableRunRuntime {
   /** Keep the accepted input an execution's total deadline saves the turn from. */
   trackRunInput(executionFence: ExecutionFence, input: DurableAgenticWorkflowInput): void {
     this.#runInputs.set(executionFence, input);
+    trackAdmittedRun(executionFence, input);
   }
 
   /** Keep a recovered execution's registry entry until the run is registered. */
@@ -752,7 +755,7 @@ export class DurableRunRuntime {
         })().catch(saveError => {
           this.#logger.warn(`Failed to save run ${runId} at its total deadline`, { runId, error: saveError });
         });
-        if (runInput.signalsStored) {
+        if (runInput.signalsStored || runInput.threadAdmission) {
           // The step the deadline cut off took signals its saved state doesn't list, and steps may still take some
           // after the transcript is chosen. Only this close knows what reached memory, so the run's other endings
           // here leave the close to it.
@@ -765,6 +768,7 @@ export class DurableRunRuntime {
               deadline: true,
               // The signals the save holds are settled, and every other row the run claimed is pending again.
               state: () => ({ [CONSUMED_SIGNAL_IDS_KEY]: savedSignalIds }),
+              execution: threadExecutionOf(fence!),
             }),
           );
         }
@@ -777,7 +781,13 @@ export class DurableRunRuntime {
       // open here: the workers' settle closes the last, and the thread's pending rows wait for the next run of the
       // others.
       const endedInput = fence && outcome.state !== undefined ? this.#runInputs.get(fence) : undefined;
-      if (finished && !totalTimeout && status !== 'success' && endedInput?.signalsStored) {
+      if (
+        finished &&
+        !totalTimeout &&
+        status !== 'success' &&
+        endedInput?.signalsStored &&
+        !endedInput.threadAdmission
+      ) {
         const closing = closeStoredSignalRun({
           mastra: this.#mastra,
           runId,
@@ -786,6 +796,8 @@ export class DurableRunRuntime {
         });
         if (closing) await closing;
       }
+      // An admitted run gives its thread back here, on the engine's own outcome, after its terminal state is saved.
+      if (fence && !totalTimeout) await closeAdmittedThreadOnSettle(this.#mastra, fence, outcome, finished);
       // The observable deadline must not wait for snapshot I/O.
       if (error) await reportError(error);
       if (finished) await this.#hooks.deleteRunSnapshots(runId);

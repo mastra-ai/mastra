@@ -143,6 +143,38 @@ export class MockMemory extends MastraMemory {
     return memoryStorage.saveThread({ thread });
   }
 
+  /** @internal */
+  override async canCreateThreadIfAbsent(): Promise<boolean> {
+    if (
+      this.saveThread !== MockMemory.prototype.saveThread ||
+      this.createThread !== MockMemory.prototype.createThread
+    ) {
+      return false;
+    }
+    return !!(await this.getMemoryStore()).supportsThreadAdmission;
+  }
+
+  /** @internal */
+  override async createThreadIfAbsent({
+    threadId,
+    resourceId,
+    title,
+    metadata,
+  }: {
+    threadId: string;
+    resourceId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<{ thread: StorageThreadType; created: boolean } | undefined> {
+    if (!(await this.canCreateThreadIfAbsent())) return undefined;
+    const now = new Date();
+    const memoryStorage = await this.getMemoryStore();
+    return memoryStorage.createThreadIfAbsent({
+      thread: { id: threadId, resourceId, title: title || '', metadata, createdAt: now, updatedAt: now },
+    });
+  }
+
   /**
    * Threads live in this memory's storage, so its `updateThreadMetadata` does the read-modify-write.
    * When `getThreadById` or `saveThread` is not MockMemory's own (a subclass method, a class field,

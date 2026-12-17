@@ -4,6 +4,7 @@ import { MastraFGAPermissions } from '../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../auth/ee';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
+import type { PubSub } from '../../events/pubsub';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
 import { mergeProviderOptions } from '../../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../../llm/model/shared.types';
@@ -76,6 +77,9 @@ import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
 import { setRunScorerInstances } from './run-registry';
 import { needsNullToUndefined, toLiveStructuredOutputSchema } from './structured-output-null-transform';
+import { selectThreadAdmissionStore } from './thread-admission';
+import type { ThreadAdmissionRequest } from './thread-admission';
+import { prepareAdmittedThread } from './thread-admission-preparation';
 import type {
   DurableAgentStreamOptions,
   DurableAgenticWorkflowInput,
@@ -268,6 +272,12 @@ export interface PreparationOptions<OUTPUT = undefined> {
    * @internal
    */
   resumedSignalsStored?: boolean;
+  /**
+   * Admit the run to its thread in storage before anything reads the conversation, when the
+   * deployment selected thread admission. Preparation records the admission on it.
+   * @internal
+   */
+  threadAdmission?: ThreadAdmissionRequest;
 }
 
 /**
@@ -325,6 +335,7 @@ async function prepareInScope<OUTPUT>(
     durableAgentName,
     signalsStored: signalsStoredOption = false,
     resumedSignalsStored,
+    threadAdmission,
   } = options;
 
   // Public-facing identity: use the durable wrapper's ID/name for all
@@ -497,26 +508,54 @@ async function prepareInScope<OUTPUT>(
   let { existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;
   if (memory && threadId && resourceId) {
-    if (!existingThread) {
-      // The thread may have been created while the rest of the group resolved, so read it again
-      // right before deciding to create it.
-      existingThread = await memory.getThreadById({ threadId });
-      if (existingThread) {
-        assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
-      } else {
-        await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
-      }
-    }
-    threadObject =
-      existingThread ??
-      (await memory.createThread({
+    const admissionStore =
+      threadAdmission && !memoryConfig?.readOnly
+        ? await selectThreadAdmissionStore({
+            mastra,
+            memory,
+            logger,
+            agentPubSub: (agent as { getPubSub?: () => PubSub | undefined }).getPubSub?.(),
+          })
+        : undefined;
+    if (admissionStore) {
+      // Before processors or memory reads see the conversation: a run that has to wait for the
+      // thread's current turn reads history only after that turn saved it (#30069).
+      threadObject = await prepareAdmittedThread({
+        mastra: mastra!,
+        memory,
+        store: admissionStore,
+        request: threadAdmission!,
         threadId,
-        metadata: thread?.metadata,
-        title: thread?.title,
-        memoryConfig,
         resourceId,
-        saveThread: true,
-      }));
+        title: thread?.title,
+        metadata: thread?.metadata,
+        memoryConfig,
+        agentName: publicAgentName,
+        authorizeWrite: () => authorizeMemory(MastraFGAPermissions.MEMORY_WRITE),
+        logger,
+      });
+    } else {
+      if (!existingThread) {
+        // The thread may have been created while the rest of the group resolved, so read it again
+        // right before deciding to create it.
+        existingThread = await memory.getThreadById({ threadId });
+        if (existingThread) {
+          assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
+        } else {
+          await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
+        }
+      }
+      threadObject =
+        existingThread ??
+        (await memory.createThread({
+          threadId,
+          metadata: thread?.metadata,
+          title: thread?.title,
+          memoryConfig,
+          resourceId,
+          saveThread: true,
+        }));
+    }
     threadExists = true;
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
     // thread, even when it was started on a thread held for it. A resume keeps what its run decided.
@@ -526,7 +565,10 @@ async function prepareInScope<OUTPUT>(
         signalsStore = { store, threadId, resourceId };
         // Before the workflow starts, so the run's first claim finds itself named. A resume keeps the run named
         // as it is: another run may have used the thread since.
-        if (resumedSignalsStored === undefined) await store.setSignalRun({ threadId, runId });
+        // An admitted run is already the signal run.
+        if (resumedSignalsStored === undefined && !threadAdmission?.admitted) {
+          await store.setSignalRun({ threadId, runId });
+        }
       }
     }
     requestContext.set('MastraMemory', { thread: threadObject, resourceId, memoryConfig });
@@ -949,6 +991,7 @@ async function prepareInScope<OUTPUT>(
     agentId: publicAgentId,
     agentName: publicAgentName,
     signalsStored,
+    threadAdmission: !!threadAdmission?.admitted,
     // Pin the exact stored version this run resolved to (if any) so a resume
     // after a newer publish still re-resolves to the started version.
     agentVersionId: resolvedVersionId,

@@ -12,6 +12,7 @@ import type { SaveQueueManager } from '../save-queue';
 import { stopDurableExecutionParticipants } from './evented-execution';
 import { getExecutionClaim } from './execution-fence';
 import { stepFailure } from './segment-spans';
+import { abortWaitingThreadAdmissions } from './thread-admission-waits';
 import type { RunRegistryEntry } from './types';
 
 /**
@@ -468,6 +469,8 @@ export function isDurableAgentExecutionDetached(mastra: Mastra, runId: string): 
  * Executions that already settled are left alone.
  */
 export async function abandonDurableAgentExecutions(mastra: Mastra): Promise<void> {
+  // Starts still waiting for their thread have nothing registered yet; they stop and release their claim themselves.
+  abortWaitingThreadAdmissions(mastra);
   await stopDurableExecutionParticipants(mastra);
   await Promise.allSettled(
     [...globalRunRegistry.values()].map(async entry => {

@@ -1042,6 +1042,18 @@ export class InMemoryMemory extends MemoryStorage {
     return plan.result;
   }
 
+  async createThreadIfAbsent({
+    thread,
+  }: {
+    thread: StorageThreadType;
+  }): Promise<{ thread: StorageThreadType; created: boolean }> {
+    assertNotQueueThreadId(thread.id, 'createThreadIfAbsent');
+    const existing = this.db.threads.get(thread.id);
+    if (existing) return { thread: existing, created: false };
+    this.db.threads.set(thread.id, thread);
+    return { thread, created: true };
+  }
+
   private currentExecution(threadId: string): ThreadExecutionCurrent {
     return threadExecutionFromRow(this.db.signalRunIds.get(threadId), this.db.signalExecutions.get(threadId));
   }

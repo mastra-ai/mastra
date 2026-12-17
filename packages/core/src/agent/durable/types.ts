@@ -370,6 +370,13 @@ export interface DurableAgenticWorkflowInput {
    */
   signalsStored?: boolean;
   /**
+   * Whether the run was admitted to its thread in storage, so its thread's execution
+   * records it and every close and signal claim goes through that record. Decided when
+   * the run is prepared and never inferred from `signalsStored`.
+   * @internal
+   */
+  threadAdmission?: boolean;
+  /**
    * Exact stored version id the run resolved to at start time. A run that
    * suspends while executing a stored version must resume on *that* version —
    * a status selector would re-resolve to whatever is published at resume

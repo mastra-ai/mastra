@@ -286,6 +286,15 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
+import {
+  advanceThreadExecution,
+  admittedThreadOf,
+  closeThreadExecution,
+  isThreadAdmissionEnabled,
+  threadExecutionOf,
+} from './durable/thread-admission';
+import type { ThreadAdmissionRequest } from './durable/thread-admission';
+import { closeAdmittedThreadOnSettle, trackAdmittedRun } from './durable/thread-admission-settle';
 import type {
   DurableAgentRecoveredRun,
   DurableAgentListActiveRunsOptions,
@@ -14067,6 +14076,28 @@ export class Agent<
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       await this.#durableRuntime.coverMemory(executionFence, recoveryState.requestContext, true);
+      if (workflowInput.threadAdmission) {
+        // The run's thread still records the generation that crashed. Move it to this claim, or refuse to recover a
+        // run whose thread was given to another run.
+        const admitted = await admittedThreadOf({
+          mastra: this.#mastra,
+          runId,
+          input: workflowInput,
+          requestContext: recoveryState.requestContext,
+        });
+        const execution = threadExecutionOf(executionFence);
+        if (!admitted || !execution) {
+          throw new MastraError({
+            id: 'DURABLE_AGENT_RECOVER_THREAD_UNAVAILABLE',
+            domain: ErrorDomain.AGENT,
+            category: ErrorCategory.SYSTEM,
+            text: `DurableAgent "${this.name}" recover(${runId}): the run's thread admission could not be resolved.`,
+            details: { agentName: this.name, runId },
+          });
+        }
+        await advanceThreadExecution({ ...admitted, execution });
+        trackAdmittedRun(executionFence, workflowInput);
+      }
       this.#durableRuntime.trackRecoveredEntry(
         executionFence,
         recoveryState.registryEntry as unknown as RunRegistryEntry,
@@ -14270,6 +14301,8 @@ export class Agent<
             // contract — but only while this recovery still owns the run.
             const finished = !!result?.status && result.status !== 'suspended';
             await executionFence.settle(async () => {
+              // Before the snapshot delete: an admitted run reads what it consumed from it.
+              await closeAdmittedThreadOnSettle(this.#mastra, executionFence, { status: result?.status }, finished);
               if (finished) await this.deleteRunSnapshots(runId);
               if (finished) await releaseRemoteAbortListener(runId, this.#mastra);
             });
@@ -14903,6 +14936,28 @@ export class Agent<
     // fails before any span or memory write is made for this call.
     const executionFence = await this.#durableRuntime.claimExecution(runId, 'acquire', requestContext);
 
+    // Admission to the thread is taken under the run's claim, inside preparation, before the
+    // conversation is read. Only a storage-fenced claim can be admitted.
+    const admissionExecution = isThreadAdmissionEnabled(this.#mastra) ? threadExecutionOf(executionFence) : undefined;
+    // A wait for the thread ends when the caller aborts, the run is aborted by id, or the claim is lost (shutdown
+    // abandons it, a takeover supersedes it).
+    const claimLost = new AbortController();
+    const stopWatchingClaim = admissionExecution ? executionFence.onLost(error => claimLost.abort(error)) : () => {};
+    const threadAdmission: ThreadAdmissionRequest | undefined = admissionExecution && {
+      execution: admissionExecution,
+      abortSignal: options?.abortSignal ? AbortSignal.any([options.abortSignal, claimLost.signal]) : claimLost.signal,
+      isAborted: () =>
+        agentThreadStreamRuntime.isRunAborted(runId, this.getPubSub())
+          ? new MastraError({
+              id: 'AGENT_THREAD_ADMISSION_ABORTED',
+              domain: ErrorDomain.AGENT,
+              category: ErrorCategory.USER,
+              text: `Run "${runId}" was aborted while it waited for its thread.`,
+              details: { runId },
+            })
+          : undefined,
+    };
+
     // 1a. Prepare for durable execution (non-durable phase)
     let preparation: PreparationResult<TOutput>;
     try {
@@ -14928,11 +14983,17 @@ export class Agent<
         // A run that holds no thread runs beside the thread's run and leaves its signals to it.
         signalsStored: holdsThread && this.__usesSharedRunLog(),
         durableAgentName: this.name,
+        threadAdmission,
       });
     } catch (error) {
-      // The run never started: drop its owner record rather than leave it behind.
-      await executionFence.settle(async () => {});
+      // The run never started: give its thread back and drop its owner record rather than leave them behind.
+      const admitted = threadAdmission?.admitted;
+      await executionFence.settle(async () => {
+        if (admitted) await closeThreadExecution({ ...admitted, consumedIds: [], logger: this.logger });
+      });
       throw error;
+    } finally {
+      stopWatchingClaim();
     }
 
     const { messageId, workflowInput, registryEntry, messageList, threadId, resourceId } = preparation;
@@ -15099,6 +15160,7 @@ export class Agent<
         },
       );
 
+      let dispatchAttempted = false;
       // Wait for the stream subscription to prevent publishing before it is ready.
       const workflowExecution = executionFence.run(() =>
         Promise.all([ready, threadRegistration])
@@ -15139,6 +15201,7 @@ export class Agent<
                 : undefined;
               if (moved) await moved;
               await this.#durableRuntime.persistInitialInput(runId, workflowInput);
+              dispatchAttempted = true;
               result = await this.executeWorkflow(runId, workflowInput);
             } catch (error) {
               await this.#durableRuntime.discardRestartableStart(runId, workflowInput.agentId);
@@ -15160,6 +15223,8 @@ export class Agent<
           .catch(error =>
             this.settleExecution(runId, executionFence, {
               error: this.executionEngine.workflowExecutionError(error, 'Workflow execution failed'),
+              // Only a failure before the workflow was handed the run is known not to have dispatched it.
+              ...(dispatchAttempted ? {} : { ran: false }),
             }),
           )
           .finally(detachExternalAbort),
@@ -15213,6 +15278,17 @@ export class Agent<
         cleanup,
         abort,
       };
+    } catch (error) {
+      // Setup failed before the workflow was handed the run, so nothing else ends it: give an admitted thread back.
+      const admitted = threadAdmission?.admitted;
+      if (admitted && !workflowExecutionOwnsDetach) {
+        await executionFence
+          .settle(async () => {
+            await closeThreadExecution({ ...admitted, consumedIds: [], logger: this.logger });
+          })
+          .catch(() => {});
+      }
+      throw error;
     } finally {
       if (!workflowExecutionOwnsDetach) detachExternalAbort();
     }

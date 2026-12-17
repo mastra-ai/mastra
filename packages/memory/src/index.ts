@@ -2103,6 +2103,63 @@ export class Memory extends MastraMemory {
   }
 
   /**
+   * Creates through the storage's atomic insert, inside the same branch lock `saveThread` takes,
+   * and applies working memory carried in the metadata as `saveThread` does. A subclass that
+   * replaces `saveThread` or `createThread` keeps its own logic: this then answers false.
+   * @internal
+   */
+  override async canCreateThreadIfAbsent(): Promise<boolean> {
+    if (this.saveThread !== Memory.prototype.saveThread || this.createThread !== Memory.prototype.createThread) {
+      return false;
+    }
+    return !!(await this.getMemoryStore()).supportsThreadAdmission;
+  }
+
+  /** @internal */
+  override async createThreadIfAbsent({
+    threadId,
+    resourceId,
+    title,
+    metadata,
+    memoryConfig,
+  }: {
+    threadId: string;
+    resourceId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<{ thread: StorageThreadType; created: boolean } | undefined> {
+    if (!(await this.canCreateThreadIfAbsent())) return undefined;
+    assertNoReservedThreadBranchMetadata(metadata);
+    const memoryStore = await this.getMemoryStore();
+    const now = new Date();
+    const thread: StorageThreadType = {
+      id: threadId,
+      resourceId,
+      title: title || '',
+      metadata,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return this.withBranchMutationLocks(
+      await this.getBranchMutationThreadLockKeys(memoryStore, [threadId]),
+      async () => {
+        const result = await memoryStore.createThreadIfAbsent({ thread });
+        // An existing thread is returned as stored; its own resource and metadata stay as they are.
+        if (result.created && typeof metadata?.workingMemory === 'string') {
+          // Unlike `saveThread`, a failure leaves the created thread in place: another caller may already use it.
+          await this.handleWorkingMemoryFromMetadata({
+            workingMemory: metadata.workingMemory,
+            resourceId,
+            memoryConfig,
+          });
+        }
+        return { thread: sanitizeThread(result.thread), created: result.created };
+      },
+    );
+  }
+
+  /**
    * Updates a thread's metadata from its latest stored state through the storage's
    * `updateThreadMetadata`, which is atomic on adapters that lock the row (such as `@mastra/pg`).
    * `update` receives the latest thread and returns the metadata patch, or `undefined` to skip.

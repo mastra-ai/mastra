@@ -1,11 +1,14 @@
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
 import type { RequestContext } from '../../request-context';
+import type { ThreadExecution } from '../../storage/domains/memory/base';
 import type { MessageList } from '../message-list';
 import type { CreatedAgentSignal } from '../signals';
 import { pendingSignalsStoreOf, storedRowsToSignals } from '../stored-signals';
 import type { ThreadSignalsStore } from '../stored-signals';
+import { DurableStepIds } from './constants';
 import { getRunRegistryEntry } from './run-registry';
+import { admittedThreadOf, closeThreadExecution, threadExecutionFromContext } from './thread-admission';
 import type { DurableAgenticWorkflowInput } from './types';
 import { resolveRunMemory } from './utils/resolve-runtime';
 
@@ -31,7 +34,10 @@ export function inputSignalIds(messageList: MessageList): string[] {
 }
 
 type DurableRunInput = Partial<
-  Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored'>
+  Pick<
+    DurableAgenticWorkflowInput,
+    'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored' | 'threadAdmission'
+  >
 > & {
   state?: Partial<Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'scopeGrant'>>;
 };
@@ -126,6 +132,8 @@ export function closeStoredSignalRun({
   requestContext,
   state,
   deadline,
+  execution,
+  finishStep,
 }: {
   mastra: Mastra | undefined;
   runId: string;
@@ -135,13 +143,33 @@ export function closeStoredSignalRun({
   state: unknown | (() => unknown);
   /** Set by the close of the run's total deadline. */
   deadline?: boolean;
+  /** For an admitted run, the execution closing; read from the claim on `requestContext` when absent. */
+  execution?: ThreadExecution;
+  /**
+   * Set by the finish step. An admitted run is closed when the engine settles it instead, once its result is
+   * saved, so a finish step that runs again never closes a successor's turn.
+   */
+  finishStep?: boolean;
 }): Promise<boolean> | undefined {
-  const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
-  if (!resolving) return undefined;
+  if (input?.threadAdmission && finishStep) return undefined;
   // A step the deadline cut off took signals its saved state doesn't list, and the deadline saves them to memory.
   // Only the deadline's close knows that set, so when this process's deadline is going to close the run, the run's
   // other endings leave the close to it.
-  if (!deadline && getRunRegistryEntry(runId, mastra)?.deadlineClosesStoredSignals) return undefined;
+  const closedByDeadline = !deadline && getRunRegistryEntry(runId, mastra)?.deadlineClosesStoredSignals;
+  if (input?.threadAdmission) {
+    if (closedByDeadline) return undefined;
+    return closeAdmittedRun({
+      mastra,
+      runId,
+      input,
+      requestContext,
+      state,
+      execution: execution ?? threadExecutionFromContext(requestContext, runId),
+    });
+  }
+  const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
+  if (!resolving) return undefined;
+  if (closedByDeadline) return undefined;
   return (async () => {
     try {
       const queue = await resolving;
@@ -166,6 +194,62 @@ export function closeStoredSignalRun({
   })();
 }
 
+/**
+ * The close of a run admitted to its thread: a compare-and-set from the run's own execution to
+ * idle, so a stale segment or worker never closes its successor. Without the closing execution,
+ * or without the store, nothing is written and the next admission reconciles the thread.
+ */
+async function closeAdmittedRun({
+  mastra,
+  runId,
+  input,
+  requestContext,
+  state,
+  execution,
+}: {
+  mastra: Mastra | undefined;
+  runId: string;
+  input: DurableRunInput;
+  requestContext?: RequestContext;
+  state: unknown | (() => unknown);
+  execution: ThreadExecution | undefined;
+}): Promise<boolean> {
+  const logger = mastra?.getLogger?.();
+  const details = { runId, agentId: input.agentId, threadId: input.state?.threadId };
+  if (!execution) {
+    logger?.warn?.('Could not close the thread of an ended run: its execution is unknown here', details);
+    return false;
+  }
+  try {
+    const thread = await admittedThreadOf({ mastra, runId, input, requestContext });
+    if (!thread) {
+      logger?.warn?.('Could not close the thread of an ended run: its memory storage could not be resolved', details);
+      return false;
+    }
+    let consumedIds: string[] = [];
+    if (input.signalsStored) {
+      let saved = typeof state === 'function' ? await state() : state;
+      // Without the state the run ended with, its saved state is the record of what it consumed. Closing without
+      // either would return consumed signals to pending, to be answered again: leave the thread to reconciliation,
+      // which reads that same saved state.
+      if (saved === undefined) {
+        const workflows = await mastra?.getStorage()?.getStore('workflows');
+        const snapshot = await workflows?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+        if (!snapshot) {
+          logger?.warn?.('Left the thread of an ended run open: what it consumed is unknown', details);
+          return false;
+        }
+        saved = (snapshot.context as Record<string, unknown> | undefined)?.__state ?? snapshot.value;
+      }
+      consumedIds = readConsumedSignalIds(saved);
+    }
+    return await closeThreadExecution({ ...thread, execution, consumedIds, logger });
+  } catch (error) {
+    logger?.warn?.('Could not close the thread of an ended run', { ...details, error });
+    return false;
+  }
+}
+
 export type StoredSignalDrain = {
   signals: CreatedAgentSignal[];
   /** Workflow state to save together with the transcript that holds `signals`. */
@@ -184,13 +268,21 @@ export async function claimStoredSignals({
   runId,
   consumed,
   logger,
+  execution,
 }: {
   queue: ThreadSignalsStore;
   runId: string;
   consumed: readonly string[];
   logger?: IMastraLogger;
+  /** For an admitted run: only this execution of it takes rows. */
+  execution?: ThreadExecution;
 }): Promise<StoredSignalDrain> {
-  const rows = await store.claimPendingSignals({ threadId, runId, consumedIds: [...consumed] });
+  const rows = await store.claimPendingSignals({
+    threadId,
+    runId,
+    consumedIds: [...consumed],
+    ...(execution ? { execution } : {}),
+  });
   const signals = storedRowsToSignals(rows, (id, error) =>
     logger?.warn?.('Skipped a stored agent signal this version cannot read', { runId, signalId: id, error }),
   );
@@ -226,8 +318,14 @@ export function storedSignalDrain({
   const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
   if (!resolving) return undefined;
   const logger = mastra?.getLogger?.();
+  // An admitted run claims as the execution its claim names. Without one it takes nothing.
+  const execution = input?.threadAdmission ? threadExecutionFromContext(requestContext, runId) : undefined;
   return async () => {
     try {
+      if (input?.threadAdmission && !execution) {
+        reportRunOnce(logger, runId, 'This run cannot read its stored signals: its execution is unknown here', {});
+        return undefined;
+      }
       const queue = await resolving;
       if (!queue) return undefined;
       return await claimStoredSignals({
@@ -235,6 +333,7 @@ export function storedSignalDrain({
         runId,
         consumed: readConsumedSignalIds(await getState([CONSUMED_SIGNAL_IDS_KEY])),
         logger,
+        execution,
       });
     } catch (error) {
       logger?.warn?.('Could not read the stored signals of a run', { runId, error });
