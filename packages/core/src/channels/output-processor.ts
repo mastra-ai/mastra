@@ -1,4 +1,5 @@
 import type { Adapter, Thread } from 'chat';
+import { z } from 'zod';
 
 import type { IMastraLogger } from '../logger/logger';
 import { parseMemoryRequestContext } from '../memory/types';
@@ -23,6 +24,9 @@ import type { ChannelAdapterBaseConfig, ToolDisplay, ToolDisplayFn } from './typ
  *
  * @internal
  */
+/** The requester a render context restored from a JSON snapshot still names. */
+const restoredRequester = z.object({ requesterId: z.string().optional() });
+
 export interface ChatChannelRenderContext {
   adapter: Adapter;
   chatThread: Thread;
@@ -267,8 +271,8 @@ export class ChatChannelOutputProcessor {
     const threadId = parseMemoryRequestContext(requestContext)?.thread?.id;
     if (this.#agentChannels && threadId) {
       // The husk keeps its data, so requester-only cards still go to the person who asked.
-      const husk: { requesterId?: unknown } | undefined = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY);
-      const requesterId = typeof husk?.requesterId === 'string' ? husk.requesterId : undefined;
+      const { requesterId } =
+        restoredRequester.safeParse(requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY)).data ?? {};
       const rebuilt = await this.#agentChannels.buildRenderContextForThread(threadId, { requesterId });
       // Cache `null` too, so a non-channel thread isn't re-resolved per chunk.
       state.render = rebuilt ?? null;
