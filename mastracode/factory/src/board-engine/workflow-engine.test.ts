@@ -14,6 +14,7 @@ import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
 import { PHASE_OUTCOME_METADATA_KEY } from '../boards/phase-outcomes.js';
 import { reportedReviewWorkBoard } from '../boards/test-utils.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
+import { FactoryDecisionDispatcher } from '../rules/dispatcher.js';
 import { observeSessionPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
@@ -1522,6 +1523,107 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       const stopped = await engine.describe({ workItemId: item.id });
       await expect(engine.runFailed(card, failure(4))).resolves.toEqual({ retry: false });
       await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(stopped);
+    });
+  });
+
+  describe("a dispatcher retrying a failed phase run on the card's verdict", () => {
+    /** A dispatcher with no session to run in: every attempt it claims fails before a kickoff. */
+    function sessionless(storage: WorkItemsStorage, engine: FactoryBoardEngine) {
+      return new FactoryDecisionDispatcher({
+        controller: { getSession: async () => undefined } as never,
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+        boardEngine: engine,
+        storage,
+      });
+    }
+    // The dispatcher's clock runs a day ahead: a retry it timed itself would wait a day out,
+    // while one the card timed waits seconds from now.
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const ahead = (attempt: number) => new Date(Date.now() + DAY_MS * attempt);
+
+    it("retries a failed run decision when the card says, and stops when the card's attempts run out", async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = sessionless(storage, engine);
+
+      for (const attempt of [1, 2, 3, 4]) {
+        await dispatcher.runOnce(ahead(attempt));
+        const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+        expect(row).toMatchObject({ status: 'retry', attempts: attempt });
+        expect(row!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+        await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+          state: 'running',
+          attempts: attempt,
+        });
+      }
+      await dispatcher.runOnce(ahead(5));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'failed', attempts: 5, failureCode: 'session_unavailable' });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        attempts: 5,
+        failure: 'session_unavailable',
+      });
+    });
+
+    it('runs a failed run decision no more once a person stopped its card', async () => {
+      const { storage, engine, item, binding } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = sessionless(storage, engine);
+      await dispatcher.runOnce(ahead(1));
+      const [queued] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(queued).toMatchObject({ status: 'retry', attempts: 1 });
+
+      await engine.runStopped({
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        workItemId: item.id,
+        role: binding.role,
+        runKey: String(queued!.decision.idempotencyKey),
+      });
+      await dispatcher.runOnce(ahead(2));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'failed', attempts: 2 });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        reason: 'Stopped by a person.',
+      });
+    });
+
+    it("retries a failed phase kickoff when the card says, naming the kickoff's run", async () => {
+      const { storage, engine } = await setup();
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:kicked' },
+            title: 'Kicked item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-kicked', branch: 'factory/kicked', threadId: 'thread-kicked' },
+        resourceId: 'resource-kicked',
+        kickoffKey: 'kickoff-kicked',
+        kickoffMessage: 'Plan this.',
+      });
+      await engine.adopt({ orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id });
+      const dispatcher = sessionless(storage, engine);
+      const kickoff = async () =>
+        (await storage.listPendingStarts(ORG, PROJECT_ID)).find(start => start.bindingId === binding.id);
+
+      await dispatcher.runOnce(ahead(1));
+
+      const retrying = await kickoff();
+      expect(retrying).toMatchObject({ status: 'retry', attempts: 1 });
+      expect(retrying!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
     });
   });
 

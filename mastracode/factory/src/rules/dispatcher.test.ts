@@ -3709,7 +3709,7 @@ describe('FactoryDecisionDispatcher', () => {
     ).toMatchObject({ status: 'failed', lastError: expect.stringContaining('This host keeps cards out of Done.') });
   });
 
-  it("tells the board engine of a phase run's failed attempt only when that attempt's failure was recorded", async () => {
+  it('tells the board engine of every failed attempt of a phase run before settling it', async () => {
     const seed = await createFactoryStorageForTests();
     const storage = seed.workItems;
     const { item, transitionService } = await queueDecision(
@@ -3733,19 +3733,17 @@ describe('FactoryDecisionDispatcher', () => {
       openRuns: seed.openRuns,
     });
 
-    // Another worker took the decision over before this attempt's failure landed.
-    const lost = vi.spyOn(storage, 'failDeferredDecision').mockResolvedValueOnce(null);
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
-    expect(lost).toHaveBeenCalledTimes(1);
-    expect(told).toEqual([]);
-
-    lost.mockRestore();
     await dispatcher.runOnce(new Date('2030-01-01T01:00:00Z'));
+
+    // The engine answered nothing, so the dispatcher's own policy keeps retrying.
+    const seat = { orgId: 'org-1', factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' };
     expect(told).toEqual([
-      {
-        seat: { orgId: 'org-1', factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' },
-        failure: expect.objectContaining({ attempt: 2, terminal: false }),
-      },
+      { seat, failure: expect.objectContaining({ attempt: 1, terminal: false }) },
+      { seat, failure: expect.objectContaining({ attempt: 2, terminal: false }) },
+    ]);
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toEqual([
+      expect.objectContaining({ status: 'retry', attempts: 2 }),
     ]);
   });
 
@@ -3758,6 +3756,23 @@ describe('FactoryDecisionDispatcher', () => {
       { armed: true },
     );
     const told: unknown[] = [];
+    // A person moves the card on while its attempt looks for a session to run in, and finds none.
+    const listRunBindings = storage.listRunBindings.bind(storage);
+    vi.spyOn(storage, 'listRunBindings').mockImplementationOnce(async (...args) => {
+      const card = await storage.get({ orgId: 'org-1', id: item.id });
+      await storage.commitTransition({
+        orgId: 'org-1',
+        factoryProjectId: PROJECT_ID,
+        workItemId: item.id,
+        expectedRevision: card!.revision,
+        destinationStage: 'review',
+        actorId: 'user-1',
+        ingress: { identity: 'moved-on', transitionId: 'moved-on' },
+        causalChain: [],
+        evaluation: { outcome: 'accepted', decisions: [] },
+      });
+      return listRunBindings(...args);
+    });
     const dispatcher = new FactoryDecisionDispatcher({
       controller: { getSession: async () => undefined } as never,
       transitionService,
@@ -3771,27 +3786,13 @@ describe('FactoryDecisionDispatcher', () => {
       audit: seed.audit,
       openRuns: seed.openRuns,
     });
-    // A person moves the card on while its attempt fails for want of a session.
-    const fail = storage.failDeferredDecision.bind(storage);
-    vi.spyOn(storage, 'failDeferredDecision').mockImplementationOnce(async (...args) => {
-      const card = await storage.get({ orgId: 'org-1', id: item.id });
-      await storage.commitTransition({
-        orgId: 'org-1',
-        factoryProjectId: PROJECT_ID,
-        workItemId: item.id,
-        expectedRevision: card!.revision,
-        destinationStage: 'review',
-        actorId: 'user-1',
-        ingress: { identity: 'moved-on', transitionId: 'moved-on' },
-        causalChain: [],
-        evaluation: { outcome: 'accepted', decisions: [] },
-      });
-      return fail(...args);
-    });
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['review']);
-    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID)).map(decision => decision.attempts)).toEqual([1]);
+    // The attempt saw the card had moved on: its run is no longer the card's, so nothing is charged.
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toEqual([
+      expect.objectContaining({ status: 'superseded', attempts: 1 }),
+    ]);
     expect(told).toEqual([]);
   });
 

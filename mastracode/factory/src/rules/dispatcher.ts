@@ -26,7 +26,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import type { GoalObjectiveRecord } from '@mastra/core/storage';
 import type { SubmitPlanResumeData } from '@mastra/core/tools';
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
-import type { FactoryBoardEngine } from '../board-engine/engine.js';
+import type { FactoryBoardEngine, FactoryCardSeat, FactoryRunRetry } from '../board-engine/engine.js';
 import { cardRuleFacts } from '../boards/card-facts.js';
 import {
   boardForWorkItem,
@@ -1483,17 +1483,12 @@ export class FactoryDecisionDispatcher {
         });
       }
     } catch (error) {
-      const terminal =
-        !(error instanceof FactoryDecisionPostponed) &&
-        (error instanceof FactoryDecisionSuperseded ||
-          isTerminalFailure(record.attempts, factoryDispatchFailureCode(error)) ||
-          (error instanceof FactoryRuleRejectedError && error.settled));
       // A resume reserved for a lost run that will not be retried ends there, aborted: a run end
       // the session reports later then cannot record it as the run that completed.
       const resume = this.#reservedResumes.get(record);
       this.#reservedResumes.delete(record);
-      if (resume && terminal) await this.#endReservedResume(resume);
       if (error instanceof FactoryDecisionSuperseded) {
+        if (resume) await this.#endReservedResume(resume);
         await this.#storage.supersedeLeasedDecision(leaseIdentity(record, this.#ownerId), new Date());
         await this.#reviewStatus(record, record.decision, { phase: 'cancelled', endedAt: new Date() });
         return;
@@ -1507,18 +1502,21 @@ export class FactoryDecisionDispatcher {
         return;
       }
       const failureCode = factoryDispatchFailureCode(error);
+      const refused = error instanceof FactoryRuleRejectedError && error.settled;
+      // A phase run's card decides whether it runs again; the row is written from its answer.
+      const verdict = await this.#reportRunFailed(record, error, failureCode, refused);
+      const terminal = verdict ? !('retryAt' in verdict) : refused || isTerminalFailure(record.attempts, failureCode);
+      if (resume && terminal) await this.#endReservedResume(resume);
       const failed = await this.#storage.failDeferredDecision({
         ...leaseIdentity(record, this.#ownerId),
         now: new Date(),
-        availableAt: retryAt(now, record.attempts),
+        availableAt: verdict && 'retryAt' in verdict ? verdict.retryAt : retryAt(now, record.attempts),
         lastError: sanitizeDispatchError(error),
         failureCode,
         terminal,
         advanceDeliveryGeneration: !executionCompleted,
       });
       if (terminal && failed) await this.#supersedeFailureOnSettledCard(failed);
-      // An attempt whose lease another worker took over failed nothing on record; that worker tells.
-      if (failed) await this.#reportRunFailed(record, error, failureCode, terminal);
       // A re-claim that failed before proving its kickoff never landed may be racing
       // an earlier attempt's live run; only a terminal failure may speak over it.
       if (terminal || this.#reviewQueued.has(record)) {
@@ -1533,7 +1531,8 @@ export class FactoryDecisionDispatcher {
   }
 
   /**
-   * Tells the board engine that an attempt at running a card's phase failed. A run that ended
+   * Tells the board engine that an attempt at running a card's phase failed, and answers whether
+   * the engine runs it again; no answer leaves that to the dispatcher's own policy. A run that ended
    * without completing its phase isn't told again: the engine heard that end as a probe.
    */
   async #reportRunFailed(
@@ -1541,33 +1540,65 @@ export class FactoryDecisionDispatcher {
     error: unknown,
     failureCode: FactoryDispatchFailureCode,
     terminal: boolean,
-  ): Promise<void> {
+  ): Promise<FactoryRunRetry | undefined> {
     const run = invokedSkill(record.decision);
     if (!this.#boardEngine.runFailed || !run || !record.workItemId || failureCode === 'run_incomplete') return;
     try {
       // The card moved on while the attempt failed: the failure is the old phase's, and a phase the same
       // role works must not be charged with it.
       if (await this.#decisionOvertaken(record, run.role)) return;
-      await this.#boardEngine.runFailed(
-        {
-          orgId: record.orgId,
-          factoryProjectId: record.factoryProjectId,
-          workItemId: record.workItemId,
-          role: run.role,
-        },
-        {
-          code: error instanceof FactoryRuleRejectedError ? error.code : failureCode,
-          attempt: record.attempts,
-          terminal,
-          decisionId: record.id,
-          runKey: String(record.decision.idempotencyKey),
-        },
+      return (
+        (await this.#boardEngine.runFailed(
+          {
+            orgId: record.orgId,
+            factoryProjectId: record.factoryProjectId,
+            workItemId: record.workItemId,
+            role: run.role,
+          },
+          {
+            code: error instanceof FactoryRuleRejectedError ? error.code : failureCode,
+            attempt: record.attempts,
+            terminal,
+            decisionId: record.id,
+            runKey: String(record.decision.idempotencyKey),
+          },
+        )) ?? undefined
       );
     } catch (reportError) {
       console.error(
         `Factory could not tell the board engine that decision ${record.id} failed`,
         sanitizeDispatchError(reportError),
       );
+      return undefined;
+    }
+  }
+
+  /**
+   * Tells the board engine that an attempt at a phase kickoff failed, and answers whether the engine
+   * runs it again. The kickoff's key names the run, as it does for the card's board run.
+   */
+  async #reportKickoffFailed(
+    seat: FactoryCardSeat,
+    record: FactoryPendingStartRecord,
+    failureCode: FactoryDispatchFailureCode,
+  ): Promise<FactoryRunRetry | undefined> {
+    if (!this.#boardEngine.runFailed || failureCode === 'run_incomplete') return undefined;
+    try {
+      return (
+        (await this.#boardEngine.runFailed(seat, {
+          code: failureCode,
+          attempt: record.attempts,
+          terminal: false,
+          decisionId: record.kickoffKey,
+          runKey: record.kickoffKey,
+        })) ?? undefined
+      );
+    } catch (reportError) {
+      console.error(
+        `Factory could not tell the board engine that kickoff ${record.kickoffKey} failed`,
+        sanitizeDispatchError(reportError),
+      );
+      return undefined;
     }
   }
 
@@ -3854,6 +3885,7 @@ export class FactoryDecisionDispatcher {
 
   async #dispatchPendingStart(record: FactoryPendingStartRecord, now: Date): Promise<void> {
     let hosted = false;
+    let seat: FactoryCardSeat | undefined;
     try {
       await this.#withLease(
         async leaseExpiresAt =>
@@ -3870,6 +3902,12 @@ export class FactoryDecisionDispatcher {
               'Prepared Factory binding is unavailable or revoked.',
             );
           }
+          seat = {
+            orgId: record.orgId,
+            factoryProjectId: record.factoryProjectId,
+            workItemId: binding.workItemId,
+            role: binding.role,
+          };
           const item = await this.#storage.get({ orgId: record.orgId, id: binding.workItemId });
           // Wake runs build the Factory workspace under the authenticated session owner.
           const startedBy = item?.sessions[binding.role]?.startedBy;
@@ -4015,13 +4053,14 @@ export class FactoryDecisionDispatcher {
         return;
       }
       const failureCode = factoryDispatchFailureCode(error);
+      const verdict = seat ? await this.#reportKickoffFailed(seat, record, failureCode) : undefined;
       await this.#storage.failPendingStart({
         ...leaseIdentity(record, this.#ownerId),
         now: new Date(),
-        availableAt: retryAt(now, record.attempts),
+        availableAt: verdict && 'retryAt' in verdict ? verdict.retryAt : retryAt(now, record.attempts),
         lastError: sanitizeDispatchError(error),
         failureCode,
-        terminal: isTerminalFailure(record.attempts, failureCode),
+        terminal: verdict ? !('retryAt' in verdict) : isTerminalFailure(record.attempts, failureCode),
       });
     }
   }
