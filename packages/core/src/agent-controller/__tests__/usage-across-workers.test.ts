@@ -151,7 +151,7 @@ function hosts(gates: Gate[] = []) {
       logger: false,
     });
     cleanup.push(() => mastra.shutdown());
-    return { controller, mastra };
+    return { agent, controller, mastra };
   };
   const toA = connection(bus);
   const a = { ...host(toA.pubsub), drop: toA.drop };
@@ -218,4 +218,17 @@ it('counts a durable step once when its event is delivered again, on the same pr
 
   expect(await threadTokens(threadId)).toMatchObject(EXPECTED);
   expect(session.getTokenUsage()).toMatchObject(EXPECTED);
+}, 30_000);
+
+it("doesn't warn that the controller's own step callback stops with the process that started the run", async () => {
+  const { a, threadTokens } = hosts();
+  await a.controller.init();
+  const warn = vi.spyOn(a.agent.__getLogger(), 'warn');
+  const session = await a.controller.createSession({ id: 'session', ownerId: 'owner', resourceId: 'resource' });
+  await session.thread.create();
+  await a.mastra.startWorkers();
+
+  await session.sendMessage({ content: 'Take a note.' });
+  await vi.waitFor(async () => expect(await threadTokens(session.thread.requireId())).toMatchObject(EXPECTED));
+  expect(warn.mock.calls.flat().join('\n')).not.toContain('fires only in this process');
 }, 30_000);

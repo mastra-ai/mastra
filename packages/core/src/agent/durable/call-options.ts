@@ -211,9 +211,12 @@ export function checkDurableCallOptions({
 }): void {
   if (!options) return;
   // A worker rebuilds an AgentController run's approval policy from the controller's saved session.
+  // The controller counts a run's usage with run hooks; its own onStepFinish only adds the step's raw usage.
   const carried = new Set<string>();
-  if (controllerRunBindingSchema.safeParse(requestContext?.getRaw?.(CONTROLLER_RUN_BINDING_KEY)).success)
+  if (controllerRunBindingSchema.safeParse(requestContext?.getRaw?.(CONTROLLER_RUN_BINDING_KEY)).success) {
     carried.add('requireToolApproval');
+    carried.add('onStepFinish');
+  }
   const { rejected, reported } = uncarriedOptions(
     options as Record<string, unknown>,
     defaults as Record<string, unknown> | undefined,
