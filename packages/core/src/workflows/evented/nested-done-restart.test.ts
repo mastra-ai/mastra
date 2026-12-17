@@ -466,7 +466,8 @@ describe('evented restart after a nested workflow finished, by stored result sha
       n => ({ n: n + 1 }),
       snapshot => {
         expect(snapshot.result).toEqual({ n: 2 });
-        snapshot.result = { status: 'success', payload: { n: 1 }, output: { n: 2 }, startedAt: 1, endedAt: 2 };
+        // A legacy row stored a copy of the last step's record.
+        snapshot.result = { ...snapshot.context.inner };
       },
     );
     expect(result).toMatchObject({ status: 'success', result: { got: { n: 2 } } });
@@ -474,7 +475,7 @@ describe('evented restart after a nested workflow finished, by stored result sha
   }, 60_000);
 
   it('hands up an output shaped like a step record as it is', async () => {
-    const output = { status: 'success', output: { n: 2 } };
+    const output = { status: 'success', output: { n: 2 }, startedAt: 1, endedAt: 2 };
     const { result, log } = await restartWithFinishedChild(
       'record-shaped',
       () => output,

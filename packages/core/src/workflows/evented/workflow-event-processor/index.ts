@@ -54,6 +54,7 @@ import type {
 } from '../../../workflows/types';
 import type { Workflow } from '../../../workflows/workflow';
 import { workflowTermination, completeWorkflowSpan } from '../../execution-outcome';
+import { isLegacyStepResultRecord } from '../../legacy-stored-result';
 import { hydrateStepResults, isStepResultStub } from '../../run-journal';
 import { createRunStorage } from '../../run-storage';
 import type { HeaderPatchResult, RunStorage } from '../../run-storage';
@@ -3983,11 +3984,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         // step's result record instead, so hand those up as they are.
         const storedResult = snapshot.result as any;
         const isLegacyStepRecord =
-          storedResult?.status === 'success' &&
-          typeof storedResult === 'object' &&
-          'output' in storedResult &&
-          typeof storedResult.startedAt === 'number' &&
-          typeof storedResult.endedAt === 'number';
+          storedResult?.status === 'success' && isLegacyStepResultRecord(storedResult, snapshot.context);
         // Rebuild the record's timing from this step's running record and the run's last write,
         // as this record replaces the step's record in the parent.
         const runningRecord = stepResults?.[leafId] as StepResult<any, any, any, any> | undefined;
