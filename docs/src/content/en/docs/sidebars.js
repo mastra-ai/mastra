@@ -565,11 +565,6 @@ const sidebars = {
             },
             {
               type: 'doc',
-              id: 'auth/vault',
-              label: 'Vault',
-            },
-            {
-              type: 'doc',
               id: 'auth/custom-auth-provider',
               label: 'Custom Auth Provider',
             },
