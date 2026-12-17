@@ -5,6 +5,7 @@ import { RegisteredLogger } from '@mastra/core/logger';
 import type { IMastraLogger } from '@mastra/core/logger';
 import type {
   ClientObservabilityProxy,
+  ObservabilityReader,
   CorrelationContext,
   ConfigSelector,
   ConfigSelectorOptions,
@@ -72,6 +73,7 @@ export class Observability extends MastraBase implements ObservabilityEntrypoint
   #registry = new ObservabilityRegistry();
   #mastra?: Mastra;
   #clientObservabilityProxy?: ClientObservabilityProxy;
+  #reader?: ObservabilityReader;
   #pendingPersistedEvents = new Set<Promise<void>>();
 
   constructor(config: ObservabilityRegistryConfig) {
@@ -216,6 +218,12 @@ export class Observability extends MastraBase implements ObservabilityEntrypoint
     if (config.configSelector) {
       this.#registry.setSelector(config.configSelector);
     }
+
+    this.#reader = config.reader;
+  }
+
+  getReader(): ObservabilityReader | undefined {
+    return this.#reader;
   }
 
   /** Initialize all exporter instances with the Mastra context (storage, config, etc.). */

@@ -1,0 +1,784 @@
+import { Mastra } from '@mastra/core';
+import { createScorer } from '@mastra/core/evals';
+import { SpanType } from '@mastra/core/observability';
+import type { ObservabilityReader } from '@mastra/core/observability';
+import { RequestContext } from '@mastra/core/request-context';
+import type { ObservabilityStorage } from '@mastra/core/storage';
+import { Observability, TestExporter } from '@mastra/observability';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_USER_KEY } from '../constants';
+import { HTTPException } from '../http-exception';
+import { dispatchRoute } from '../server-adapter';
+import type { ServerRoute } from '../server-adapter/routes';
+import { OBSERVABILITY_ROUTES } from '../server-adapter/routes/observability';
+import { createRoute } from '../server-adapter/routes/route-builder';
+import {
+  DELETE_TRACES_ROUTE,
+  GET_TRACE_ROUTE,
+  LIST_SCORES_BY_SPAN_ROUTE,
+  LIST_SCORES_BY_TRACE_ROUTE,
+  LIST_TRACES_ROUTE,
+  SCORE_TRACES_ROUTE,
+} from './observability';
+import {
+  AGGREGATE_SPANS,
+  AGGREGATE_TRACES,
+  CREATE_FEEDBACK,
+  CREATE_SCORE,
+  DELETE_FEEDBACK,
+  DELETE_SCORES,
+  GET_FEEDBACK,
+  GET_TRACE_QUERY_FIELDS,
+  GET_TRACE_QUERY_VALUES,
+  LIST_FEEDBACK,
+  LIST_SCORES,
+  QUERY_SPANS,
+  QUERY_THREADS,
+  QUERY_TRACES,
+  REPLACE_FEEDBACK,
+  UPDATE_FEEDBACK_REVIEW_STATUS,
+} from './observability-new-endpoints';
+import { getObservabilityReaderAccess, SERVER_CONTEXT_KEYS } from './observability-reader';
+
+type Mode = 'read' | 'write' | 'unsupported';
+
+// Every observability route and what an app with a reader does with it. A new route has to be added
+// here, so whether the reader answers it is a reviewed decision. `read`: the reader answers.
+// `write`: the route's own handler answers and the app's exporters carry the write to the reader's
+// source. `unsupported`: 501, since the app can't change the data the reader reads.
+const ACCESS: Record<string, Mode> = {
+  'GET /observability/traces': 'read',
+  'GET /observability/traces/light': 'read',
+  'GET /observability/branches': 'read',
+  'GET /observability/traces/:traceId/branches/:spanId': 'read',
+  'GET /observability/traces/:traceId': 'read',
+  'GET /observability/traces/:traceId/light': 'read',
+  'GET /observability/traces/:traceId/spans/:spanId': 'read',
+  'GET /observability/traces/:traceId/trajectory': 'read',
+  'POST /observability/traces/delete': 'unsupported',
+  'POST /observability/traces/score': 'unsupported',
+  'GET /observability/traces/:traceId/:spanId/scores': 'read',
+  'GET /observability/traces/:traceId/scores': 'read',
+  'GET /observability/traces/:traceId/scores/:scoreId': 'read',
+  'POST /observability/traces/query': 'read',
+  'POST /observability/traces/aggregate': 'read',
+  'POST /observability/spans/aggregate': 'read',
+  'POST /observability/threads/query': 'read',
+  'POST /observability/spans/query': 'read',
+  'POST /observability/traces/query/fields': 'read',
+  'POST /observability/traces/query/values': 'read',
+  'GET /observability/metrics': 'read',
+  'GET /observability/logs': 'read',
+  'GET /observability/scores': 'read',
+  'POST /observability/scores': 'write',
+  'DELETE /observability/scores': 'unsupported',
+  'GET /observability/scores/:scoreId': 'read',
+  'POST /observability/scores/aggregate': 'read',
+  'POST /observability/scores/breakdown': 'read',
+  'POST /observability/scores/timeseries': 'read',
+  'POST /observability/scores/percentiles': 'read',
+  'GET /observability/feedback': 'read',
+  'GET /observability/feedback/:feedbackId': 'read',
+  'POST /observability/feedback': 'write',
+  'PUT /observability/feedback/:feedbackId': 'write',
+  'DELETE /observability/feedback': 'unsupported',
+  'PATCH /observability/feedback/:feedbackId/review-status': 'write',
+  'POST /observability/feedback/aggregate': 'read',
+  'POST /observability/feedback/breakdown': 'read',
+  'POST /observability/feedback/timeseries': 'read',
+  'POST /observability/feedback/percentiles': 'read',
+  'POST /observability/metrics/aggregate': 'read',
+  'POST /observability/metrics/breakdown': 'read',
+  'POST /observability/metrics/timeseries': 'read',
+  'POST /observability/metrics/percentiles': 'read',
+  'GET /observability/discovery/metric-names': 'read',
+  'GET /observability/discovery/metric-label-keys': 'read',
+  'GET /observability/discovery/metric-label-values': 'read',
+  'GET /observability/discovery/entity-types': 'read',
+  'GET /observability/discovery/entity-names': 'read',
+  'GET /observability/discovery/service-names': 'read',
+  'GET /observability/discovery/environments': 'read',
+  'GET /observability/discovery/tags': 'read',
+  'GET /observability/capabilities': 'read',
+};
+
+const routeName = (route: ServerRoute<any, any, any>) => `${route.method} ${route.path}`;
+const routesIn = (mode: Mode) =>
+  OBSERVABILITY_ROUTES.filter(route => ACCESS[routeName(route)] === mode).map(
+    route => [routeName(route), route] as const,
+  );
+
+interface ReaderCall {
+  method: string;
+  url: URL;
+  headers: Headers;
+  body: string;
+  signal: AbortSignal;
+}
+
+const TIMESTAMP = new Date('2026-12-01T10:00:00.000Z');
+
+function setup({
+  reader = true,
+  respond = () => Response.json({ from: 'reader' }),
+  auth,
+}: {
+  reader?: boolean;
+  respond?: (request: Request) => Response | undefined;
+  auth?: unknown;
+} = {}) {
+  const calls: ReaderCall[] = [];
+  const recordingReader: ObservabilityReader = {
+    async handle(request) {
+      calls.push({
+        method: request.method,
+        url: new URL(request.url),
+        headers: request.headers,
+        body: await request.text(),
+        signal: request.signal,
+      });
+      return respond(request);
+    },
+  };
+  const exporter = new TestExporter();
+  const mastra = new Mastra({
+    logger: false,
+    scorers: { 'always-one': createScorer({ id: 'always-one', description: 'Always 1' }).generateScore(() => 1) },
+    ...(auth ? { server: { auth: auth as never } } : {}),
+    observability: new Observability({
+      configs: { default: { serviceName: 'reader-test', exporters: [exporter] } },
+      ...(reader ? { reader: recordingReader } : {}),
+    }),
+  });
+  const requestContext = new RequestContext();
+  requestContext.set(MASTRA_USER_KEY, { id: 'user-1' });
+  const store = async () => (await mastra.getStorage()!.getStore('observability')) as ObservabilityStorage;
+  return { calls, exporter, mastra, requestContext, store };
+}
+
+type Setup = ReturnType<typeof setup>;
+
+/** Seeds a trace, a score and a feedback record in the app's own store. */
+async function seed(s: Setup, { feedbackResourceId }: { feedbackResourceId?: string } = {}) {
+  const store = await s.store();
+  await store.batchCreateSpans({
+    records: [
+      {
+        traceId: 't1',
+        spanId: 's1',
+        parentSpanId: null,
+        name: 'agent run',
+        spanType: SpanType.AGENT_RUN,
+        isEvent: false,
+        startedAt: TIMESTAMP,
+        endedAt: TIMESTAMP,
+      },
+    ] as never,
+  });
+  await store.createScore({
+    score: { scoreId: 'score-1', traceId: 't1', scorerId: 'accuracy', score: 1, timestamp: TIMESTAMP } as never,
+  });
+  await store.createFeedback({
+    feedback: {
+      feedbackId: 'feedback-1',
+      traceId: 't1',
+      feedbackType: 'thumbs',
+      value: 1,
+      timestamp: TIMESTAMP,
+      reviewStatus: 'needs-review',
+      ...(feedbackResourceId ? { resourceId: feedbackResourceId } : {}),
+    } as never,
+  });
+  return store;
+}
+
+/**
+ * Runs the route the way an adapter does for an HTTP request: the request's query, body and path
+ * params validated by the route's schemas, then the handler with the server's context.
+ */
+function send(
+  s: Setup,
+  route: ServerRoute<any, any, any>,
+  {
+    path = {},
+    query = {},
+    body,
+    headers,
+    abortSignal,
+  }: {
+    path?: Record<string, string>;
+    query?: Record<string, string>;
+    body?: unknown;
+    headers?: Record<string, string>;
+    abortSignal?: AbortSignal;
+  } = {},
+) {
+  const pathParams = {
+    ...Object.fromEntries([...route.path.matchAll(/:([A-Za-z0-9_]+)/g)].map(([, name]) => [name, 'x'])),
+    ...path,
+  };
+  const filled = route.path.replace(/:([A-Za-z0-9_]+)\??/g, (_match: string, name: string) =>
+    encodeURIComponent(pathParams[name]!),
+  );
+  const search = new URLSearchParams(query).toString();
+  const request = new Request(`http://localhost/api${filled}${search ? `?${search}` : ''}`, {
+    method: route.method,
+    headers,
+  });
+  return dispatchRoute(
+    route,
+    { pathParams, query, body },
+    {
+      mastra: s.mastra,
+      requestContext: s.requestContext,
+      abortSignal: abortSignal ?? new AbortController().signal,
+      routePrefix: '/api',
+      request,
+      registeredTools: {},
+      taskStore: undefined,
+      waitUntil: () => {},
+    },
+  );
+}
+
+/** Calls the handler directly with `x` for every path param, skipping validation. */
+function callHandler(route: ServerRoute<any, any, any>, s: Setup) {
+  const pathParams = Object.fromEntries([...route.path.matchAll(/:([A-Za-z0-9_]+)/g)].map(([, name]) => [name, 'x']));
+  const path = route.path.replace(/:([A-Za-z0-9_]+)\??/g, 'x');
+  return route.handler({
+    ...pathParams,
+    mastra: s.mastra,
+    requestContext: s.requestContext,
+    request: new Request(`http://localhost/api${path}`, { method: route.method }),
+    routePrefix: '/api',
+    abortSignal: new AbortController().signal,
+  } as never);
+}
+
+async function refusal(promise: Promise<unknown>) {
+  const error = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(HTTPException);
+  return error as HTTPException;
+}
+
+const feedbackInput = { traceId: 't1', feedbackType: 'thumbs', value: 1 };
+
+describe('observability reader', () => {
+  describe('route classification', () => {
+    // A route built with plain `createRoute` and added to OBSERVABILITY_ROUTES has no access, and
+    // would answer from the app's own storage, which an app reading from the Platform doesn't use.
+    it('records an access for every observability route, matching the reviewed table', () => {
+      const actual = Object.fromEntries(
+        OBSERVABILITY_ROUTES.map(route => [routeName(route), getObservabilityReaderAccess(route)?.mode]),
+      );
+      expect(actual).toEqual(ACCESS);
+    });
+
+    it('never treats a GET as a write or a DELETE as a read', () => {
+      for (const route of OBSERVABILITY_ROUTES) {
+        const mode = getObservabilityReaderAccess(route)?.mode;
+        if (route.method === 'GET') expect(mode, routeName(route)).toBe('read');
+        if (route.method === 'DELETE') expect(mode, routeName(route)).not.toBe('read');
+      }
+    });
+  });
+
+  describe('read routes', () => {
+    it.each(routesIn('read'))('%s is answered by the reader', async (_name, route) => {
+      const s = setup();
+      const result = await callHandler(route, s);
+
+      expect(result).toEqual({ from: 'reader' });
+      expect(s.calls.map(call => `${call.method} ${call.url.pathname}`)).toEqual([
+        `${route.method} /api${route.path.replace(/:([A-Za-z0-9_]+)\??/g, 'x')}`,
+      ]);
+    });
+  });
+
+  // Writes keep the handler's rules (trusted scope, signed-in author, ownership) and reach the
+  // reader's source through the app's exporters.
+  describe('write routes', () => {
+    const writes: Record<string, (s: Setup) => Promise<void>> = {
+      'POST /observability/scores': async s => {
+        const result = await send(s, CREATE_SCORE, {
+          body: { score: { scoreId: 'score-2', scorerId: 'accuracy', score: 0.5, traceId: 't1' } },
+        });
+        expect(result).toMatchObject({ ok: true, result: { success: true, data: { scoreId: 'score-2' } } });
+        expect(await (await s.store()).getScoreById('score-2')).toMatchObject({ score: 0.5, traceId: 't1' });
+      },
+      'POST /observability/feedback': async s => {
+        const result = await send(s, CREATE_FEEDBACK, { body: { feedback: { ...feedbackInput, feedbackId: 'f-2' } } });
+        expect(result).toMatchObject({ ok: true, result: { success: true, data: { feedbackId: 'f-2' } } });
+        expect(await (await s.store()).getFeedbackById('f-2')).toMatchObject({ traceId: 't1', value: 1 });
+      },
+      'PUT /observability/feedback/:feedbackId': async s => {
+        const result = await send(s, REPLACE_FEEDBACK, {
+          path: { feedbackId: 'feedback-1' },
+          body: {
+            feedback: { ...feedbackInput, feedbackId: 'feedback-1', timestamp: TIMESTAMP.toISOString(), value: 0 },
+          },
+        });
+        expect(result).toMatchObject({ ok: true, result: { success: true } });
+        expect(await (await s.store()).getFeedbackById('feedback-1')).toMatchObject({ value: 0 });
+      },
+      'PATCH /observability/feedback/:feedbackId/review-status': async s => {
+        const result = await send(s, UPDATE_FEEDBACK_REVIEW_STATUS, {
+          path: { feedbackId: 'feedback-1' },
+          body: { reviewStatus: 'reviewed' },
+        });
+        expect(result).toMatchObject({ ok: true, result: { feedbackId: 'feedback-1', reviewStatus: 'reviewed' } });
+        expect(await (await s.store()).getFeedbackById('feedback-1')).toMatchObject({ reviewStatus: 'reviewed' });
+      },
+    };
+
+    it('covers every write route', () => {
+      expect(Object.keys(writes).sort()).toEqual(
+        routesIn('write')
+          .map(([name]) => name)
+          .sort(),
+      );
+    });
+
+    it.each(Object.entries(writes))('%s is answered by the app, not the reader', async (_name, write) => {
+      const s = setup();
+      await seed(s);
+      await write(s);
+      expect(s.calls).toHaveLength(0);
+    });
+
+    it('records feedback as the signed-in user and hands it to the exporters', async () => {
+      const s = setup();
+      const result = await send(s, CREATE_FEEDBACK, {
+        body: { feedback: { ...feedbackInput, feedbackId: 'f-3', feedbackUserId: 'someone-else' } },
+      });
+
+      expect(result).toMatchObject({ ok: true });
+      expect(await (await s.store()).getFeedbackById('f-3')).toMatchObject({ feedbackUserId: 'user-1' });
+      await s.mastra.observability.flush?.();
+      expect(s.exporter.getFeedbackEvents().map(event => event.feedback)).toMatchObject([
+        { feedbackId: 'f-3', feedbackUserId: 'user-1' },
+      ]);
+      expect(s.calls).toHaveLength(0);
+    });
+
+    it("refuses a resource-scoped caller another resource's feedback", async () => {
+      const s = setup();
+      await seed(s, { feedbackResourceId: 'resource-other' });
+      s.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'resource-mine');
+
+      const result = await send(s, UPDATE_FEEDBACK_REVIEW_STATUS, {
+        path: { feedbackId: 'feedback-1' },
+        body: { reviewStatus: 'reviewed' },
+      });
+
+      expect(result).toMatchObject({ ok: false, status: 404 });
+      expect(await (await s.store()).getFeedbackById('feedback-1')).toMatchObject({ reviewStatus: 'needs-review' });
+      expect(s.calls).toHaveLength(0);
+    });
+  });
+
+  // Deleting or scoring the app's copy would report success while the reader's data stays as it was.
+  describe('unsupported routes', () => {
+    const unsupported: Record<
+      string,
+      {
+        route: ServerRoute<any, any, any>;
+        body: unknown;
+        unchanged: (store: ObservabilityStorage) => Promise<void>;
+        changed: (store: ObservabilityStorage, result: unknown) => Promise<void>;
+      }
+    > = {
+      'DELETE /observability/scores': {
+        route: DELETE_SCORES,
+        body: { scoreIds: ['score-1'] },
+        unchanged: async store => expect(await store.getScoreById('score-1')).not.toBeNull(),
+        changed: async store => expect(await store.getScoreById('score-1')).toBeNull(),
+      },
+      'DELETE /observability/feedback': {
+        route: DELETE_FEEDBACK,
+        body: { feedbackIds: ['feedback-1'] },
+        unchanged: async store => expect(await store.getFeedbackById('feedback-1')).not.toBeNull(),
+        changed: async store => expect(await store.getFeedbackById('feedback-1')).toBeNull(),
+      },
+      'POST /observability/traces/delete': {
+        route: DELETE_TRACES_ROUTE,
+        body: { traceIds: ['t1'] },
+        unchanged: async store => expect(await store.getTrace({ traceId: 't1' })).not.toBeNull(),
+        changed: async store => expect(await store.getTrace({ traceId: 't1' })).toBeNull(),
+      },
+      'POST /observability/traces/score': {
+        route: SCORE_TRACES_ROUTE,
+        body: { scorerName: 'always-one', targets: [{ traceId: 't1' }] },
+        unchanged: async store => expect(await store.getTrace({ traceId: 't1' })).not.toBeNull(),
+        changed: async (_store, result) => expect(result).toMatchObject({ status: 'success', traceCount: 1 }),
+      },
+    };
+
+    it('covers every unsupported route', () => {
+      expect(Object.keys(unsupported).sort()).toEqual(
+        routesIn('unsupported')
+          .map(([name]) => name)
+          .sort(),
+      );
+    });
+
+    it.each(Object.entries(unsupported))(
+      '%s answers 501 with a reader, leaving the app data alone',
+      async (name, { route, body, unchanged }) => {
+        const s = setup();
+        const store = await seed(s);
+
+        const result = await send(s, route, { body });
+
+        expect(result).toMatchObject({ ok: false, status: 501 });
+        expect((result as { body: { error: string } }).body.error).toBe(
+          `${name} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
+        );
+        expect(s.calls).toHaveLength(0);
+        await unchanged(store);
+      },
+    );
+
+    it.each(Object.entries(unsupported))('%s still runs without a reader', async (_name, { route, body, changed }) => {
+      const s = setup({ reader: false });
+      const store = await seed(s);
+
+      const result = await send(s, route, { body });
+
+      expect(result).toMatchObject({ ok: true });
+      await changed(store, (result as { result: unknown }).result);
+    });
+  });
+
+  // The reader's request carries only what the route validated: anything else the caller put in the
+  // query string (an API key, say) stays in this app.
+  describe("the reader's request", () => {
+    it('drops query params a GET route does not declare', async () => {
+      const s = setup();
+      await send(s, LIST_TRACES_ROUTE, { query: { apiKey: 'secret', perPage: '5' } });
+
+      expect(s.calls).toHaveLength(1);
+      expect(s.calls[0]!.url.searchParams.has('apiKey')).toBe(false);
+      expect(s.calls[0]!.url.searchParams.get('perPage')).toBe('5');
+    });
+
+    it('sends no query string for a GET route without a query schema', async () => {
+      const s = setup();
+      await send(s, GET_TRACE_ROUTE, { path: { traceId: 't1' }, query: { apiKey: 'secret' } });
+
+      expect(s.calls[0]!.url.pathname).toBe('/api/observability/traces/t1');
+      expect(s.calls[0]!.url.search).toBe('');
+    });
+
+    it("sends a POST route's query string in neither the URL nor the body", async () => {
+      const s = setup();
+      const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+      await send(s, QUERY_SPANS, { query: { apiKey: 'secret' }, body: { timeRange } });
+
+      expect(s.calls[0]!.url.search).toBe('');
+      expect(JSON.parse(s.calls[0]!.body)).toEqual({
+        timeRange,
+        orderBy: [{ field: 'startedAt', direction: 'desc' }],
+        page: { limit: 100 },
+      });
+    });
+
+    it("drops the caller's credentials", async () => {
+      const s = setup();
+      await send(s, LIST_TRACES_ROUTE, {
+        headers: { authorization: 'Bearer app-token', cookie: 'session=1', accept: 'application/json' },
+      });
+
+      expect(s.calls[0]!.headers.has('authorization')).toBe(false);
+      expect(s.calls[0]!.headers.has('cookie')).toBe(false);
+      expect(s.calls[0]!.headers.get('accept')).toBe('application/json');
+    });
+
+    it("aborts the reader's request when the caller goes away", async () => {
+      const s = setup();
+      const controller = new AbortController();
+      await send(s, LIST_SCORES, { abortSignal: controller.signal });
+
+      expect(s.calls[0]!.signal.aborted).toBe(false);
+      controller.abort();
+      expect(s.calls[0]!.signal.aborted).toBe(true);
+    });
+  });
+
+  // The reader's source parses the query with the same schemas, so what it reads must be what this
+  // app's handler would have seen.
+  describe('query params sent to the reader', () => {
+    const forwarded = (call: ReaderCall) => Object.fromEntries(call.url.searchParams);
+
+    it('round-trips dates, arrays and nested filters', async () => {
+      const s = setup();
+      const query = {
+        startedAt: JSON.stringify({ start: '2026-12-01T00:00:00.000Z', end: '2026-12-02T00:00:00.000Z' }),
+        tags: JSON.stringify(['a', 'b']),
+        metadata: JSON.stringify({ customer: { tier: 'gold' } }),
+        entityType: 'agent',
+        status: 'error',
+        page: '2',
+        perPage: '5',
+        field: 'endedAt',
+        direction: 'ASC',
+      };
+      await send(s, LIST_TRACES_ROUTE, { query });
+
+      const schema = LIST_TRACES_ROUTE.queryParamSchema!;
+      const expected = await schema.parseAsync(query);
+      expect(expected).toMatchObject({ startedAt: { start: expect.any(Date) }, tags: ['a', 'b'], page: 2 });
+      expect(await schema.parseAsync(forwarded(s.calls[0]!))).toEqual(expected);
+    });
+
+    it('sends only the delta cursor in delta mode', async () => {
+      const s = setup();
+      await send(s, LIST_TRACES_ROUTE, { query: { mode: 'delta', after: 'cursor-1', limit: '5' } });
+
+      expect(forwarded(s.calls[0]!)).toEqual({ mode: 'delta', after: 'cursor-1', limit: '5' });
+    });
+
+    const getsWithQuerySchema = routesIn('read').filter(
+      ([, route]) => route.method === 'GET' && route.queryParamSchema,
+    );
+    // The least each route accepts.
+    const required: Record<string, Record<string, string>> = {
+      'GET /observability/discovery/metric-label-keys': { metricName: 'm' },
+      'GET /observability/discovery/metric-label-values': { metricName: 'm', labelKey: 'k' },
+    };
+
+    it.each(getsWithQuerySchema)('%s round-trips its defaults', async (name, route) => {
+      const s = setup();
+      const query = required[name] ?? {};
+      await send(s, route, { query });
+
+      const schema = route.queryParamSchema!;
+      expect(await schema.parseAsync(forwarded(s.calls[0]!))).toEqual(await schema.parseAsync(query));
+    });
+
+    // The Platform applies the same pagination defaults to scores by span and by trace.
+    it.each([
+      ['by span', LIST_SCORES_BY_SPAN_ROUTE],
+      ['by trace', LIST_SCORES_BY_TRACE_ROUTE],
+    ] as const)('sends the scores %s pagination defaults or none', async (_name, route) => {
+      const s = setup();
+      await send(s, route);
+
+      const query = forwarded(s.calls[0]!);
+      expect([{}, { page: '0', perPage: '10' }]).toContainEqual(query);
+    });
+  });
+
+  // These routes filter by the request's tenant (`organizationId`) in the app's own storage. The
+  // reader's source can't, so it would answer with every tenant's data.
+  describe("on routes that filter by the request's organizationId", () => {
+    const scoped = [
+      [QUERY_TRACES, 'TRACE_QUERY_UNSUPPORTED'],
+      [QUERY_SPANS, 'SPAN_QUERY_UNSUPPORTED'],
+      [AGGREGATE_TRACES, 'TRACE_AGGREGATE_UNSUPPORTED'],
+      [AGGREGATE_SPANS, 'SPAN_AGGREGATE_UNSUPPORTED'],
+      [GET_TRACE_QUERY_FIELDS, 'TRACE_QUERY_DISCOVERY_UNSUPPORTED'],
+      [GET_TRACE_QUERY_VALUES, 'TRACE_QUERY_DISCOVERY_UNSUPPORTED'],
+      [QUERY_THREADS, 'TRACE_QUERY_UNSUPPORTED'],
+    ] as const;
+
+    it.each(scoped.map(([route, code]) => [routeName(route), route, code] as const))(
+      '%s answers 501 for a tenant-scoped request without calling the reader',
+      async (_name, route, code) => {
+        const s = setup();
+        s.requestContext.set('organizationId', 'acme');
+
+        const error = await refusal(callHandler(route, s));
+
+        expect(error.status).toBe(501);
+        expect(await error.getResponse().json()).toEqual({
+          code,
+          message: "The observability reader can't apply this request's organizationId scope.",
+        });
+        expect(s.calls).toHaveLength(0);
+      },
+    );
+
+    it('leaves routes the app does not filter by tenant to the reader', async () => {
+      const s = setup();
+      s.requestContext.set('organizationId', 'acme');
+      expect(await callHandler(LIST_SCORES, s)).toEqual({ from: 'reader' });
+      expect(s.calls).toHaveLength(1);
+    });
+  });
+
+  describe("the reader's response", () => {
+    it('answers 502 when the reader succeeds without JSON', async () => {
+      const s = setup({ respond: () => new Response('<html></html>', { headers: { 'content-type': 'text/html' } }) });
+
+      const result = await send(s, LIST_SCORES);
+
+      expect(result).toEqual({
+        ok: false,
+        status: 502,
+        body: { error: 'The observability reader answered /scores with text/html, not JSON' },
+      });
+    });
+
+    it('passes an error response through unchanged', async () => {
+      const s = setup({
+        respond: () => Response.json({ error: 'Not on the Platform' }, { status: 404, headers: { 'x-upstream': '1' } }),
+      });
+
+      const error = await refusal(callHandler(LIST_SCORES, s));
+
+      expect(error.status).toBe(404);
+      expect(error.getResponse().headers.get('x-upstream')).toBe('1');
+      expect(await error.getResponse().json()).toEqual({ error: 'Not on the Platform' });
+    });
+
+    it('lets the app answer when the reader returns nothing', async () => {
+      const s = setup({ respond: () => undefined });
+      await seed(s);
+
+      const result = await send(s, GET_FEEDBACK, { path: { feedbackId: 'feedback-1' } });
+
+      expect(result).toMatchObject({ ok: true, result: { feedback: { feedbackId: 'feedback-1' } } });
+      expect(s.calls).toHaveLength(1);
+    });
+  });
+
+  // Feedback read locally carries the author from the app's auth provider; feedback the reader
+  // answers with has to as well, since only the app knows its users.
+  describe('feedback authors', () => {
+    const auth = {
+      authenticateToken: async () => null,
+      getCurrentUser: async () => null,
+      getUser: async (id: string) => (id === 'u1' ? { id: 'u1', name: 'Ada', email: 'ada@example.com' } : null),
+    };
+    const record = {
+      feedbackId: 'f1',
+      traceId: 't1',
+      feedbackType: 'thumbs',
+      value: 1,
+      feedbackUserId: 'u1',
+      timestamp: TIMESTAMP.toISOString(),
+    };
+
+    it('adds the author to feedback listed by the reader', async () => {
+      const s = setup({
+        auth,
+        respond: () =>
+          Response.json({ feedback: [record], pagination: { total: 1, page: 0, perPage: 10, hasMore: false } }),
+      });
+
+      const result = await send(s, LIST_FEEDBACK);
+
+      expect(result).toMatchObject({
+        ok: true,
+        result: { feedback: [{ ...record, author: { id: 'u1', name: 'Ada', email: 'ada@example.com' } }] },
+      });
+    });
+
+    it('adds the author to feedback read by the reader', async () => {
+      const s = setup({ auth, respond: () => Response.json({ feedback: record }) });
+
+      const result = await send(s, GET_FEEDBACK, { path: { feedbackId: 'f1' } });
+
+      expect(result).toMatchObject({
+        ok: true,
+        result: { feedback: { ...record, author: { id: 'u1', name: 'Ada', email: 'ada@example.com' } } },
+      });
+    });
+  });
+
+  // Fields that aren't the server's own context keys are forwarded as the request's query or body.
+  it('knows every key the server adds to handler params', async () => {
+    let keys: string[] = [];
+    const route = createRoute({
+      method: 'POST',
+      path: '/observability/context-keys/:id',
+      responseType: 'json',
+      pathParamSchema: z.object({ id: z.string() }),
+      queryParamSchema: z.object({ q: z.string().optional() }),
+      bodySchema: z.object({ b: z.string().optional() }),
+      summary: 'context keys',
+      description: 'context keys',
+      tags: ['Observability'],
+      requiresAuth: false,
+      handler: async params => {
+        keys = Object.keys(params);
+        return {};
+      },
+    });
+    const s = setup();
+
+    await send(s, route, { path: { id: 'x' }, query: { q: 'y' }, body: { b: 'z' } });
+
+    expect(keys.filter(key => !['id', 'q', 'b'].includes(key) && !SERVER_CONTEXT_KEYS.has(key))).toEqual([]);
+  });
+
+  // The built-in MCP server runs these routes in-process, passing its own `/mcp` request.
+  describe('called in-process by an MCP tool', () => {
+    const mcpRequest = () =>
+      new Request('http://localhost:4111/api/mcp?readonly=1', { headers: { authorization: 'Bearer t' } });
+
+    it("sends a GET tool's params as the route's query string", async () => {
+      const { calls, mastra, requestContext } = setup();
+      const query = {
+        page: '1',
+        perPage: '3',
+        startedAt: JSON.stringify({ start: '2026-12-01T00:00:00.000Z' }),
+        tags: JSON.stringify(['a', 'b']),
+      };
+
+      const result = await dispatchRoute(
+        LIST_TRACES_ROUTE,
+        { query },
+        {
+          mastra,
+          requestContext,
+          abortSignal: new AbortController().signal,
+          routePrefix: '/api',
+          request: mcpRequest(),
+        },
+      );
+
+      expect(result).toEqual({ ok: true, result: { from: 'reader' } });
+      const [call] = calls;
+      expect(call!.url.pathname).toBe('/api/observability/traces');
+      expect(call!.url.searchParams.has('readonly')).toBe(false);
+      expect(call!.headers.has('authorization')).toBe(false);
+      const schema = LIST_TRACES_ROUTE.queryParamSchema!;
+      expect(await schema.parseAsync(Object.fromEntries(call!.url.searchParams))).toEqual(
+        await schema.parseAsync(query),
+      );
+      expect(call!.body).toBe('');
+    });
+
+    it("sends a POST tool's params as the body, without the MCP query", async () => {
+      const { calls, mastra, requestContext } = setup();
+      const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+
+      await dispatchRoute(
+        QUERY_SPANS,
+        { body: { timeRange } },
+        {
+          mastra,
+          requestContext,
+          abortSignal: new AbortController().signal,
+          routePrefix: '/api',
+          request: mcpRequest(),
+        },
+      );
+
+      const [call] = calls;
+      expect(call!.method).toBe('POST');
+      expect(call!.url.search).toBe('');
+      expect(JSON.parse(call!.body)).toEqual({
+        timeRange,
+        orderBy: [{ field: 'startedAt', direction: 'desc' }],
+        page: { limit: 100 },
+      });
+    });
+  });
+});

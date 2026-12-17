@@ -225,6 +225,24 @@ Always add both: experiment rows reference dataset ids and versions.
 
 Platform failures throw `PlatformDatasetsStorageError`, a `MastraError` with `operation`, `status`, and `retrySafe`. Calls are retried only when that can't duplicate a write; other writes are sent once, and when their outcome is unknown the error says they may have been applied. `batchInsertItems` sends large imports in chunks of up to 500 items or 4 MiB, each creating one dataset version; a failure after the first chunk throws `PlatformDatasetsStorageBatchError` with how many items are saved. Re-running a failed import is safe only when every item has an `externalId`.
 
+### Observability in Studio
+
+`project.getObservabilityReader()` answers your app's observability API, which Studio reads, from this project. Pass it as `reader` to `Observability`, send observability with `MastraPlatformExporter`, and no local observability storage is needed:
+
+```ts
+const project = new MastraProject();
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: { default: { serviceName: 'mastra', exporters: [new MastraPlatformExporter()] } },
+    reader: project.getObservabilityReader(),
+  }),
+  server: { auth: myAuthProvider },
+});
+```
+
+It's for self-hosted apps; apps deployed on Mastra Platform already show the project's observability in Studio. The server calls it after `server.auth` and its permission checks (`observability:read`); without `server.auth` it only answers Studio at `localhost` under `mastra dev`, and a built app answers 403. `mastra dev` trusts anyone who can reach its port, so set `server.auth` on a shared network. Requests use the exporter's `MASTRA_PLATFORM_ACCESS_TOKEN` API key and host (`MASTRA_CLOUD_TRACES_ENDPOINT`, then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, else `https://observability.mastra.ai`), always send this project's ID, and default to the app's environment; requests scoped by `organizationId` answer 501 on the query routes that filter by it; anyone who may read observability can still filter for other environments. The reader only answers reads: scores and feedback added or reviewed in Studio are written to the app's observability store (the in-memory store when `storage` isn't set) and reach the project through `MastraPlatformExporter` after its next batch, up to five seconds later; reviewing or replacing feedback only works on feedback stored in the app; deleting scores, feedback or traces and scoring traces answer 501; the legacy `/api/scores` and `/api/logs` routes still read the app's storage.
+
 ### Hosted browser
 
 `PlatformBrowser` starts hosted browsers in your Mastra Platform project and connects the agent to them. `createBrowser` returns one for the project; it needs an `environmentId` or `MASTRA_ENVIRONMENT_ID`.

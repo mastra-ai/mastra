@@ -325,6 +325,32 @@ export interface ObservabilityInstance {
 }
 
 // ============================================================================
+// ObservabilityReader
+// ============================================================================
+
+/**
+ * Answers the app's observability reads from somewhere other than its own storage, such as a
+ * hosted Mastra Platform project. The server calls it from its observability read routes after auth
+ * and permission checks, so it only sees requests the caller was allowed to make. It never receives
+ * writes: adding or reviewing scores and feedback runs the app's own route, which writes to the app's
+ * observability store and hands the record to its exporters. Deletes and trace scoring answer 501.
+ */
+export interface ObservabilityReader {
+  /**
+   * Answer one observability read, or return `undefined` to let the app's own storage answer it.
+   *
+   * @param request Rebuilt by the server from the route's validated params only: the route's method and path; the
+   *   query params the route declares; on other methods than GET, the validated fields as a JSON body; the caller's
+   *   headers without `authorization` and `cookie`. Anything else in the caller's query string is dropped. Not called
+   *   for signed-out callers outside `mastra dev`, or for requests scoped by `organizationId` on the routes that
+   *   filter by it (they answer 501).
+   * @param context.path The path below the app's `/observability` route prefix, e.g. `/traces/abc`.
+   * @param context.environment The app's environment (`mastra.getEnvironment()`).
+   */
+  handle(request: Request, context: { path: string; environment?: string }): Promise<Response | undefined>;
+}
+
+// ============================================================================
 // ObservabilityEntrypoint
 // ============================================================================
 
@@ -401,6 +427,9 @@ export interface ObservabilityEntrypoint {
    * client observability" and skip inject/receive accordingly.
    */
   getClientObservabilityProxy?(): ClientObservabilityProxy | undefined;
+
+  /** The reader that answers the app's observability API, when one is configured. */
+  getReader?(): ObservabilityReader | undefined;
 
   // Registry management methods
   registerInstance(name: string, instance: ObservabilityInstance, isDefault?: boolean): void;
@@ -553,6 +582,8 @@ export interface ObservabilityRegistryConfig {
   configs?: Record<string, Omit<ObservabilityInstanceConfig, 'name'> | ObservabilityInstance>;
   /** Optional selector function to choose which tracing instance to use */
   configSelector?: ConfigSelector;
+  /** Answers the app's observability API from somewhere other than its own storage. */
+  reader?: ObservabilityReader;
 }
 
 // ============================================================================

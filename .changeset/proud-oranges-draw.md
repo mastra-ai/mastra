@@ -1,0 +1,27 @@
+---
+'@mastra/platform': minor
+---
+
+Added `project.getObservabilityReader()`, so your self-hosted app's Studio can show the traces, scores, metrics, logs and feedback your app sends to a Mastra Platform project. It works under `mastra dev` and in deployed apps, on every server adapter, behind your server auth.
+
+```ts
+const project = new MastraProject();
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: { default: { serviceName: 'mastra', exporters: [new MastraPlatformExporter()] } },
+    reader: project.getObservabilityReader(),
+  }),
+  server: { auth: myAuthProvider },
+});
+```
+
+The reader only answers reads:
+
+- Scores and feedback added or reviewed in Studio are written to the app's observability store and reach the project through `MastraPlatformExporter`, up to five seconds later. Without `storage`, Mastra's in-memory store handles this; a `storage` without an observability domain makes these writes fail.
+- Reviewing or replacing feedback only works on feedback stored in the app.
+- Deleting scores, feedback or traces, and scoring traces from Studio, answer 501.
+- The legacy `/api/scores` and `/api/logs` routes still read the app's storage.
+- Requests scoped by `organizationId` answer 501 on the trace, span and thread query routes.
+- Results default to the app's environment, but anyone who may read observability can read every environment in the project.
+- Without `server.auth`, it only answers Studio at `localhost` under `mastra dev`.

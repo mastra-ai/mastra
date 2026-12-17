@@ -1,0 +1,222 @@
+import type { Mastra } from '@mastra/core';
+import type { RequestContext } from '@mastra/core/request-context';
+import { MASTRA_USER_KEY } from '../constants';
+import { HTTPException } from '../http-exception';
+import type { ServerContext, ServerRoute } from '../server-adapter/routes';
+
+const OBSERVABILITY_PREFIX = '/observability';
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const ROUTE_PATH_PARAM = /\/:([A-Za-z0-9_]+)(\?)?/g;
+// Keys the server adds to handler params next to the request's path params, query params and body. Typed against
+// `ServerContext` so a new server-context key fails to compile until it's listed; Koa also passes `tools`.
+const SERVER_CONTEXT: Record<keyof ServerContext, true> = {
+  mastra: true,
+  requestContext: true,
+  registeredTools: true,
+  taskStore: true,
+  abortSignal: true,
+  routePrefix: true,
+  request: true,
+  waitUntil: true,
+};
+export const SERVER_CONTEXT_KEYS: ReadonlySet<string> = new Set([...Object.keys(SERVER_CONTEXT), 'tools']);
+
+/** The 501 codes the routes that filter by the request's `organizationId` declare. */
+export type OrganizationScopeUnsupportedCode =
+  | 'TRACE_QUERY_UNSUPPORTED'
+  | 'TRACE_QUERY_DISCOVERY_UNSUPPORTED'
+  | 'TRACE_AGGREGATE_UNSUPPORTED'
+  | 'SPAN_QUERY_UNSUPPORTED'
+  | 'SPAN_AGGREGATE_UNSUPPORTED';
+
+/**
+ * What an app with an observability reader does with an observability route:
+ * - `read`: the reader answers. `organizationScopeCode` is set on routes that filter by the request's
+ *   `organizationId`, which the reader can't apply, so they answer 501 with that code instead. `enrich`
+ *   adds to the reader's result what only the app knows (e.g. feedback authors).
+ * - `write`: the route's own handler answers; the app's exporters carry the write to the reader's source.
+ * - `unsupported`: 501, since the app can't change the data the reader reads (deletes, trace scoring).
+ *   Without a reader the handler answers.
+ */
+export type ObservabilityReaderAccess =
+  | {
+      mode: 'read';
+      organizationScopeCode?: OrganizationScopeUnsupportedCode;
+      enrich?: (result: any, params: ReaderParams) => Promise<unknown>;
+    }
+  | { mode: 'write' }
+  | { mode: 'unsupported' };
+
+export interface ReaderParams {
+  mastra: Mastra;
+  requestContext: RequestContext;
+  request?: Request;
+  routePrefix?: string;
+  abortSignal?: AbortSignal;
+  [key: string]: unknown;
+}
+
+const ACCESS = new WeakMap<object, ObservabilityReaderAccess>();
+
+/** The access `withObservabilityReader` recorded for the route, or `undefined` for a route built without it. */
+export function getObservabilityReaderAccess(route: object): ObservabilityReaderAccess | undefined {
+  return ACCESS.get(route);
+}
+
+/**
+ * Applies `access` to the route when the app has an observability reader (`new Observability({ reader })`).
+ * Runs inside the route handler, so only after the server's auth, RBAC and FGA checks have passed. Without
+ * a reader, or when the reader returns `undefined`, the route's own handler answers.
+ */
+export function withObservabilityReader<TRoute extends ServerRoute<any, any, any>>(
+  route: TRoute,
+  access: ObservabilityReaderAccess,
+): TRoute {
+  const wrapped =
+    access.mode === 'write'
+      ? route
+      : ({
+          ...route,
+          handler: access.mode === 'read' ? readHandler(route, access) : unsupportedHandler(route),
+        } as TRoute);
+  ACCESS.set(wrapped, access);
+  return wrapped;
+}
+
+function unsupportedHandler(route: ServerRoute<any, any, any>) {
+  const handler = route.handler;
+  return async (params: ReaderParams) => {
+    if (!params.mastra.observability?.getReader?.()) return handler(params as never);
+    throw new HTTPException(501, {
+      message: `${route.method} ${route.path} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
+    });
+  };
+}
+
+function readHandler(route: ServerRoute<any, any, any>, access: Extract<ObservabilityReaderAccess, { mode: 'read' }>) {
+  const handler = route.handler;
+  const queryKeys = declaredKeys(route);
+  return async (params: ReaderParams) => {
+    const reader = params.mastra.observability?.getReader?.();
+    if (!reader) return handler(params as never);
+
+    // A reader answers with credentials the caller doesn't have, so without a signed-in user it only
+    // serves Studio under `mastra dev`, like Studio's Agent Learning proxy
+    // (`packages/deployer/src/server/handlers/agent-learning.ts`). `mastra dev` already trusts anyone
+    // who can reach its port (see `isDevPlaygroundRequest`); the host and origin checks only stop
+    // other web pages, since a client off the browser can send any `Host`.
+    if (!params.requestContext?.get(MASTRA_USER_KEY)) refuseUnlessDevStudio(params.request);
+    refuseOrganizationScope(access.organizationScopeCode, params.requestContext);
+
+    const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), params);
+    const response = await reader.handle(toReaderRequest(route, path, params, queryKeys), {
+      path,
+      environment: params.mastra.getEnvironment?.(),
+    });
+    if (!response) return handler(params as never);
+    if (!response.ok) throw new HTTPException(response.status as never, { res: response });
+
+    const contentType = response.headers.get('content-type');
+    if (!contentType?.includes('application/json')) {
+      await response.body?.cancel();
+      throw new HTTPException(502, {
+        message: `The observability reader answered ${path} with ${contentType ?? 'no content type'}, not JSON`,
+      });
+    }
+    const result = await response.json();
+    return access.enrich ? access.enrich(result, params) : result;
+  };
+}
+
+// The reader is sent only the query params the route declares, never the caller's raw query string.
+function declaredKeys(route: ServerRoute<any, any, any>): ReadonlySet<string> | undefined {
+  const schema = route.queryParamSchema as { shape?: Record<string, unknown> } | undefined;
+  if (!schema) return undefined;
+  if (!schema.shape) throw new Error(`${route.method} ${route.path}: the reader needs an object query schema`);
+  return new Set(Object.keys(schema.shape));
+}
+
+function refuseUnlessDevStudio(request: Request | undefined) {
+  if (process.env.MASTRA_DEV !== 'true') {
+    throw new HTTPException(403, {
+      message: 'The observability reader only answers signed-in users, or Studio under mastra dev',
+    });
+  }
+  const url = request ? new URL(request.url) : undefined;
+  if (!url || !LOOPBACK_HOSTS.has(url.hostname)) {
+    throw new HTTPException(403, {
+      message: 'The observability reader only answers signed-in users, or Studio on a loopback host',
+    });
+  }
+  const origin = request!.headers.get('origin');
+  if (origin && origin !== url.origin) {
+    throw new HTTPException(403, { message: 'Cross-origin observability requests are not allowed' });
+  }
+}
+
+// Same fail-closed answer the routes give when their store can't apply the request's scope.
+function refuseOrganizationScope(
+  code: OrganizationScopeUnsupportedCode | undefined,
+  requestContext: RequestContext | undefined,
+) {
+  const organizationId = requestContext?.get('organizationId');
+  if (code && typeof organizationId === 'string' && organizationId.length > 0) {
+    const body = { code, message: "The observability reader can't apply this request's organizationId scope." };
+    throw new HTTPException(501, { message: body.message, res: Response.json(body, { status: 501 }) });
+  }
+}
+
+function fillPath(path: string, params: Record<string, unknown>): string {
+  return path.replace(ROUTE_PATH_PARAM, (_segment, name: string) => {
+    const value = params[name];
+    return value === undefined ? '' : `/${encodeURIComponent(String(value))}`;
+  });
+}
+
+/**
+ * The request for the reader: the route's path and the caller's headers without its credentials, built
+ * from the validated params the same way for HTTP and in-process (e.g. MCP) calls. Handlers get path
+ * params, query params and body fields spread together. The query string carries the fields the route's
+ * query schema declares; the body carries the rest, minus the server's context keys and the path params.
+ * A route without a query schema gets the caller's query unvalidated, so those keys are dropped too.
+ */
+function toReaderRequest(
+  route: ServerRoute<any, any, any>,
+  path: string,
+  params: ReaderParams,
+  queryKeys: ReadonlySet<string> | undefined,
+): Request {
+  const original = params.request ? new URL(params.request.url) : undefined;
+  const url = new URL(
+    `${(params.routePrefix ?? '').replace(/\/+$/, '')}${OBSERVABILITY_PREFIX}${path}`,
+    original?.origin ?? 'http://localhost',
+  );
+  const pathParamNames = new Set([...route.path.matchAll(ROUTE_PATH_PARAM)].map(([, name]) => name));
+  const fields = Object.entries(params).filter(
+    ([key, value]) => value !== undefined && !SERVER_CONTEXT_KEYS.has(key) && !pathParamNames.has(key),
+  );
+
+  const bodyFields: [string, unknown][] = [];
+  for (const [key, value] of fields) {
+    if (queryKeys?.has(key)) url.searchParams.append(key, toQueryValue(value));
+    else if (queryKeys || !original?.searchParams.has(key)) bodyFields.push([key, value]);
+  }
+
+  const headers = new Headers(params.request?.headers);
+  // The caller's credentials are for this app, not for wherever the reader reads from.
+  headers.delete('authorization');
+  headers.delete('cookie');
+  headers.delete('content-length');
+  headers.delete('transfer-encoding');
+  const sendsBody = route.method !== 'GET' && route.method !== 'HEAD';
+  const body = sendsBody && bodyFields.length > 0 ? JSON.stringify(Object.fromEntries(bodyFields)) : undefined;
+  if (body) headers.set('content-type', 'application/json');
+  return new Request(url, { method: route.method, headers, body, signal: params.abortSignal });
+}
+
+// The form the routes' query schemas parse: complex values as JSON (`wrapSchemaForQueryParams`).
+function toQueryValue(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object' && value !== null) return JSON.stringify(value);
+  return String(value);
+}
