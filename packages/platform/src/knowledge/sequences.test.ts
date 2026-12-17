@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
+import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { PlatformKnowledge, decodeKnowledgeTransport, encodeKnowledgeTransport } from './index';
@@ -56,6 +57,17 @@ describe('sequences through PlatformKnowledge', () => {
     }
     await expect(storage.sequences!.searchItems(input)).resolves.toEqual([{ id: 'unfiltered' }]);
     expect(calls.map(call => call.operation)).toEqual(['searchSequenceItemsWithOptions', 'sequences.searchItems']);
+  });
+
+  it('preserves a typed refusal from a service whose adapter lacks filtered search', async () => {
+    const detail = 'This Knowledge storage adapter does not expose item search property filters and cursors.';
+    const { storage } = await service(() => ({
+      status: 400,
+      body: { name: 'KnowledgeUnsupportedCapabilityError', detail },
+    }));
+    const result = storage.sequences!.searchItems({ query: 'release', read: 'all', limit: 50, properties: {} });
+    await expect(result).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+    await expect(result).rejects.toMatchObject({ message: detail, status: 400 });
   });
 
   it('sends item properties and the anchor together on the guarded operation', async () => {
