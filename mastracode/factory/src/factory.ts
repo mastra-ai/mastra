@@ -91,7 +91,7 @@ import type { IntegrationBoardSetup } from './boards/integration-board-setup.js'
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
 import type { ProjectBoardSource } from './boards/project-boards.js';
 import { publishDispatchWake, subscribeDispatchWakes } from './dispatch-wake.js';
-import { continueRunsParkedOnPlainEngine, ENGINE_UPGRADE_CONTINUE } from './engine-upgrade.js';
+import { continuationOnItsWay, continueRunsParkedOnPlainEngine, ENGINE_UPGRADE_CONTINUE } from './engine-upgrade.js';
 import { EnvironmentBuildRunner } from './environment/build-runner.js';
 import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
@@ -1704,9 +1704,17 @@ export class MastraFactory {
               idempotencyKey: `factory-engine-upgrade:${run.runId}`,
             },
           });
-          if (result.delivered === 'skipped' && result.reason !== 'duplicate') {
+          if (result.delivered !== 'skipped') return;
+          if (result.reason !== 'duplicate' || !result.notificationId) {
             throw new Error(`its session could not be woken (${result.reason})`);
           }
+          // Stored by an earlier attempt: the run ends only once that continuation is sure to be sent.
+          const onItsWay = await continuationOnItsWay({
+            storage: messaging.controller.getMastra()?.getStorage(),
+            threadId: run.threadId,
+            id: result.notificationId,
+          });
+          if (!onItsWay) throw new Error('its continuation, stored moments ago, is not sent yet');
         },
       });
     };
