@@ -63,10 +63,35 @@ export function withoutReportParts<T>(step: T): T {
   return rest as T;
 }
 
+// Fields a step's tool-result records keep only for the run hooks.
+const RUN_HOOK_FIELDS = ['emittedResult', 'hiddenFromRunHooks'];
+
+function hasRunHookFields(record: unknown): boolean {
+  return !!record && typeof record === 'object' && RUN_HOOK_FIELDS.some(key => key in record);
+}
+
+/**
+ * A step record without the tool-result fields it keeps for the run hooks. Other readers get the step as they did
+ * before the record held them.
+ */
+export function withoutRunHookParts<T>(step: T): T {
+  const toolResults = (step as { toolResults?: unknown } | null)?.toolResults;
+  if (!Array.isArray(toolResults) || !toolResults.some(hasRunHookFields)) return step;
+  return {
+    ...step,
+    toolResults: toolResults.map(record => {
+      if (!hasRunHookFields(record)) return record;
+      const rest = { ...(record as Record<string, unknown>) };
+      for (const key of RUN_HOOK_FIELDS) delete rest[key];
+      return rest;
+    }),
+  };
+}
+
 /** Step records with their full content, for callers that hand them to user code. */
 export function expandDurableSteps<T>(steps: T[]): T[] {
   return steps.map(record => {
-    const step = withoutReportParts(record);
+    const step = withoutRunHookParts(withoutReportParts(record));
     const s = step as { content?: unknown; toolResults?: DurableToolResultRecord[] };
     return Array.isArray(s?.content) ? { ...step, content: expandDurableStepContent(s.content, s.toolResults) } : step;
   });
