@@ -5,11 +5,6 @@ import type { BoardRegistry } from '../boards/registry.js';
 export type FactoryMigrationKind = 'schema' | 'data';
 export type FactoryMigrationScope = 'global' | 'project';
 
-/** The only rollout stage this release runs: additive work the previous release ignores. */
-export interface FactoryMigrationRollout {
-  stage: 'expand';
-}
-
 /** Where a migration is running: the whole store, or one Factory project. */
 export type FactoryMigrationTarget =
   | { scope: 'global' }
@@ -40,7 +35,6 @@ interface MigrationBase {
   id: string;
   /** IDs of earlier migrations this one needs finished first. */
   prerequisites?: readonly string[];
-  rollout: FactoryMigrationRollout;
 }
 
 /** Adds collections, columns, or indexes. Additive only, once per store. */
@@ -71,11 +65,7 @@ export interface FactoryDataMigration extends MigrationBase {
    * dry-run reports it as the estimate. It must only read: a dry-run calls it outside any transaction.
    */
   residual(ctx: Omit<FactoryMigrationContext, 'cursor'>): Promise<number>;
-  /** What `residual` counts, for the dry-run estimate: rows (the default), or projects still due. */
-  estimates?: MigrationEstimateUnit;
 }
-
-export type MigrationEstimateUnit = 'rows' | 'projects';
 
 export type FactoryMigration = FactorySchemaMigration | FactoryDataMigration;
 
@@ -94,9 +84,6 @@ export const MIGRATION_ID_PATTERN = /^\d{4}_[a-z0-9_]+$/;
 export function defineMigration<M extends FactoryMigration>(migration: M): M {
   if (!MIGRATION_ID_PATTERN.test(migration.id)) {
     throw new Error(`Migration id "${migration.id}" must look like 0001_snake_name.`);
-  }
-  if (migration.rollout?.stage !== 'expand') {
-    throw new Error(`Migration "${migration.id}" must declare rollout stage "expand".`);
   }
   if (migration.kind === 'schema') {
     // Types forbid this, but descriptors may come from untyped code.
