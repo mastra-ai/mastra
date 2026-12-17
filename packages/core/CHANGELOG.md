@@ -1,5 +1,36 @@
 # @mastra/core
 
+## 1.90.0-alpha.15
+
+### Minor Changes
+
+- Added `Vault` and `HmacGrantSigner` to `@mastra/core/vault/ee`. Vault uses a storage domain directly to verify signed grants and expiring sessions before forwarding requests. ([#33395](https://github.com/mastra-ai/mastra/pull/33395))
+
+  ```ts
+  import { Vault } from '@mastra/core/vault/ee';
+
+  // Set MASTRA_VAULT_KEY separately for signing.
+  const storage = await store.getStore('vault');
+  if (storage) {
+    const vault = new Vault({ storage, encryptionKey: process.env.MASTRA_VAULT_ENCRYPTION_KEY! });
+  }
+  ```
+
+- Storage adapters can now look up Vault session and grant schemas through `@mastra/core/storage`. ([#33643](https://github.com/mastra-ai/mastra/pull/33643))
+
+  ```ts
+  import { TABLE_SCHEMAS, TABLE_VAULT_GRANTS, TABLE_VAULT_SESSIONS } from '@mastra/core/storage';
+
+  const sessions = TABLE_SCHEMAS[TABLE_VAULT_SESSIONS];
+  const grants = TABLE_SCHEMAS[TABLE_VAULT_GRANTS];
+  ```
+
+- Require expiring Vault sessions and integrity fields on stored grants and sessions. Storage adapters must implement `compareAndSetSession` instead of `saveSession` and atomically persist the replacement MAC on revocation. For sandbox bindings, replace `session: { lifetime: "binding" }` with a finite lease such as `session: { ttlMs: 300000 }`. ([#33707](https://github.com/mastra-ai/mastra/pull/33707))
+
+### Patch Changes
+
+- Fixed the thread-lease check after an evented agent run ends on storage whose run-fencing check is asynchronous, such as MongoDB. When the store reports no run fencing, the check now skips the unnecessary ownership read, and a failed check keeps listening for the thread instead of raising an unhandled rejection. ([#33701](https://github.com/mastra-ai/mastra/pull/33701))
+
 ## 1.90.0-alpha.14
 
 ### Minor Changes

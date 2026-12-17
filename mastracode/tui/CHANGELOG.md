@@ -1,5 +1,15 @@
 # mastracode
 
+## 0.52.2-alpha.16
+
+### Patch Changes
+
+- Updated dependencies [[`62090a2`](https://github.com/mastra-ai/mastra/commit/62090a23cef798b54e8eb3567c59c7d290f9f74f), [`a80fd75`](https://github.com/mastra-ai/mastra/commit/a80fd75b51dd57c42cf66a888cbd05ddb5193ce3), [`68b1895`](https://github.com/mastra-ai/mastra/commit/68b1895dced54146194e29ff1ea7b88f916eebc0), [`a4f1cce`](https://github.com/mastra-ai/mastra/commit/a4f1cce6b28af7e524e5c5c7ea244e27ce26d875), [`9df643a`](https://github.com/mastra-ai/mastra/commit/9df643a476c08ce4e635a24570a0d9da164d8824), [`5527b00`](https://github.com/mastra-ai/mastra/commit/5527b005884b20768d8d3e0f9312100dd1cbe807)]:
+  - @mastra/stagehand@0.4.3-alpha.1
+  - @mastra/tavily@1.1.5-alpha.0
+  - @mastra/core@1.90.0-alpha.15
+  - @mastra/code-sdk@1.24.0-alpha.16
+
 ## 0.52.2-alpha.15
 
 ### Patch Changes
