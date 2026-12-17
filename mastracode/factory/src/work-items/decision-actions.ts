@@ -51,19 +51,22 @@ export async function retryFactoryDecision({
   if ((await overtakenDecisionIds(workItems, boards, { orgId, factoryProjectId }, [current])).size > 0) {
     return notRetryable('The work item has moved on from the phase this run was decided for; it cannot be retried.');
   }
-  const decision = await workItems.retryDeferredDecision(orgId, factoryProjectId, decisionId, new Date());
-  if (!decision) {
-    return notRetryable('The decision is not a retryable failure, no longer exists, or belongs to another Factory.');
-  }
-  const role = skillDecisionRole(decision);
-  if (role && decision.workItemId) {
+  // The board hears first: once the row is claimable, a dispatcher may fail the retried run
+  // straight away, and the board must already count it as a first run. A board that can't hear of
+  // it leaves the run failed.
+  const role = skillDecisionRole(current);
+  if (role && current.workItemId) {
     await boardEngine?.runRetried?.({
       orgId,
       factoryProjectId,
-      workItemId: decision.workItemId,
+      workItemId: current.workItemId,
       role,
-      runKey: String(decision.decision.idempotencyKey),
+      runKey: String(current.decision.idempotencyKey),
     });
+  }
+  const decision = await workItems.retryDeferredDecision(orgId, factoryProjectId, decisionId, new Date());
+  if (!decision) {
+    return notRetryable('The decision is not a retryable failure, no longer exists, or belongs to another Factory.');
   }
   return { ok: true, decision };
 }

@@ -1719,6 +1719,36 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
     });
 
+    it('lets no dispatcher fail a retried run before the card counts it as a first run', async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = sessionless(storage, engine);
+      for (const attempt of [1, 2, 3, 4, 5]) await dispatcher.runOnce(ahead(attempt));
+      const [failed] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+
+      // Another dispatcher polls while the card is still hearing of the retry.
+      const racing: FactoryBoardEngine = {
+        ...engine,
+        runRetried: async retry => {
+          await dispatcher.runOnce(ahead(6));
+          await engine.runRetried(retry);
+        },
+      };
+      await retryFactoryDecision({
+        workItems: storage,
+        boards: createBoardRegistry(),
+        boardEngine: racing,
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        decisionId: failed!.id,
+      });
+      await dispatcher.runOnce(ahead(7));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'retry', attempts: 1 });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+    });
+
     it('runs a failed run decision no more once a person stopped its card', async () => {
       const { storage, engine, item, binding } = await setup();
       await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
