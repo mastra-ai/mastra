@@ -1109,7 +1109,7 @@ describe('evented event sizes on storage v2 (COR-1716)', () => {
         ),
       )
       .then(anyStep('list', async ({ inputData }) => [inputData, inputData]))
-      // Ends the run from a step run past the last entry, which stores the foreach's result whole.
+      // Ends the run from a step run past the last entry, which stores the workflow output.
       .foreach(anyStep('item', async ({ inputData }) => Object.keys(inputData).length))
       .commit();
 
@@ -1134,7 +1134,7 @@ describe('evented event sizes on storage v2 (COR-1716)', () => {
         runId: run.runId,
         storageVersion: 2,
       });
-      expect(stored?.result).toMatchObject({ status: 'success', output: [4, 4], payload: [resumed, resumed] });
+      expect(stored?.result).toEqual([4, 4]);
 
       const withInput = pubsub.sent.filter(
         ({ topic, event }) =>
