@@ -418,6 +418,12 @@ export interface DurableStreamAdapterOptions<OUTPUT = undefined> {
    * to produce `object-result` chunks.
    */
   structuredOutput?: StructuredOutputOptions<OUTPUT>;
+  /**
+   * The run-wide null → undefined flag an earlier version saved for the run
+   * (`SerializableStructuredOutput.nullToUndefined`). Applies to the steps and answers the log holds
+   * without their own decision; a decision logged with a step or answer wins.
+   */
+  runNullToUndefined?: boolean;
   /** Output processors to run in MastraModelOutput's stream pipeline */
   outputProcessors?: OutputProcessorOrWorkflow[];
   /** Processor state map shared with the durable workflow's producer-side processing. */
@@ -524,6 +530,7 @@ export function createDurableAgentStream<OUTPUT = undefined>(
     logger,
     closeOnSuspend = false,
     structuredOutput,
+    runNullToUndefined,
     outputProcessors,
     processorStates,
     agent,
@@ -862,7 +869,11 @@ export function createDurableAgentStream<OUTPUT = undefined>(
           if (streamEvent.outputProcessed) markChunkOutputProcessed(chunk);
           if (streamEvent.structuredOutputBuilt) markStructuredOutputBuilt(chunk);
           if (streamEvent.objectResultRaw && chunk.type === 'object-result') {
-            markProducedObjectResult(chunk, streamEvent.objectResultRaw);
+            const raw = streamEvent.objectResultRaw;
+            markProducedObjectResult(
+              chunk,
+              raw.nullToUndefined === undefined && runNullToUndefined ? { ...raw, nullToUndefined: true } : raw,
+            );
           }
           // The error identity the reader checks does not survive the pubsub; register the copy again.
           if (streamEvent.structuredOutputError && chunk.type === 'error') {
@@ -914,7 +925,9 @@ export function createDurableAgentStream<OUTPUT = undefined>(
             const { index: _nestedIndex, ...withoutNestedIndex } = data;
             const chunk = { ...withoutNestedIndex, ...logIndex } as ChunkType<OUTPUT>;
             if (streamEvent.outputProcessed) markChunkOutputProcessed(chunk);
-            if (streamEvent.structuredOutputNullToUndefined) markStructuredOutputNullToUndefined(chunk);
+            if (streamEvent.structuredOutputNullToUndefined ?? runNullToUndefined) {
+              markStructuredOutputNullToUndefined(chunk);
+            }
             safeEnqueue(controller, chunk);
           }
           break;

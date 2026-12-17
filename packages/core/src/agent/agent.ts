@@ -16858,6 +16858,8 @@ export class Agent<
       },
       onSuspended: options?.onSuspended,
       structuredOutput: structuredOutput as any,
+      // Answers an earlier version logged without a null decision fall back to the run's saved flag.
+      runNullToUndefined: workflowInput?.options?.structuredOutput?.nullToUndefined,
       agent: streamAgent,
       outputProcessors,
       processorStates,

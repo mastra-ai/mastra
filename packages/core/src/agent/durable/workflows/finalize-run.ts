@@ -61,8 +61,10 @@ export interface DurableFinishSideEffectsOptions {
   /**
    * The run's last model response (`lastResponse` of the loop state). Its `nullToUndefined` says
    * whether the model that answered sends null for omitted optional fields, so the saved object
-   * validates those nulls as the step did. Its `stepObject` is the object the step built with a schema
-   * or error handling it set itself, which readers keep as is, so it is saved as is.
+   * validates those nulls as the step did; a response an earlier version saved without it falls back
+   * to the run-wide flag that version saved with the structured output config. Its `stepObject` is
+   * the object the step built with a schema or error handling it set itself, which readers keep as
+   * is, so it is saved as is.
    */
   lastResponse?: { nullToUndefined?: boolean; stepObject?: unknown };
   /**
@@ -271,7 +273,7 @@ export async function runDurableFinishSideEffects({
   const liveStructuredOutput = registryEntry?.structuredOutput;
   const runSchema = liveStructuredOutput?.schema ?? structuredOutput?.schema;
   const structuredOutputSchema = runSchema
-    ? toLiveStructuredOutputSchema(runSchema, lastResponse?.nullToUndefined)
+    ? toLiveStructuredOutputSchema(runSchema, lastResponse?.nullToUndefined ?? structuredOutput?.nullToUndefined)
     : undefined;
   let structuredOutputChunks: ChunkType[] | undefined;
   let object: unknown;

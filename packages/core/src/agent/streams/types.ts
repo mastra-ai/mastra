@@ -53,13 +53,15 @@ export interface AgentStreamEvent<T = unknown> {
    * Set on an `object-result` chunk the producer built. `value` is the parsed answer before schema
    * validation, absent when the text did not parse. A consumer that holds the live schema validates
    * `value` itself, so Zod transforms run once, in the consumer, on a value that crossed the pubsub
-   * as JSON. `nullToUndefined` is set when the nulls of the answer's optional fields validate as
-   * undefined, because the model that answered it sends `null` for the fields it omits.
+   * as JSON. `nullToUndefined` says whether the nulls of the answer's optional fields validate as
+   * undefined, because the model that answered it sends `null` for the fields it omits. Earlier
+   * versions logged answers without it; readers use the run's saved flag for those.
    */
   objectResultRaw?: { value?: unknown; nullToUndefined?: boolean };
   /**
-   * Set on a `step-start` event whose model sends `null` for the optional fields it omits, so a
-   * consumer that builds the step's structured output validates those nulls as undefined.
+   * Set on each `step-start` event of a structured-output run: whether the step's model sends `null`
+   * for the optional fields it omits, so a consumer that builds the step's structured output validates
+   * those nulls as undefined. Earlier versions logged steps without it; readers use the run's saved flag for those.
    */
   structuredOutputNullToUndefined?: boolean;
   /**

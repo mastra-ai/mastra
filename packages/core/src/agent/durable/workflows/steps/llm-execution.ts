@@ -2298,6 +2298,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 structuredOutput,
                 primary: primaryModel,
               });
+            // Saved with every answer of a structured-output run, false included, so a reader can tell it
+            // from an answer an earlier version saved without one (it falls back to the run-wide flag).
+            const nullsDecision = structuredOutputConfig?.schema ? convertsNulls : undefined;
             const objectAccumulator =
               pubsub &&
               structuredOutputConfig &&
@@ -2539,7 +2542,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                                 chunk,
                                 true,
                                 inputData.stepIndex ?? 0,
-                                convertsNulls,
+                                nullsDecision,
                               );
                             } else {
                               persistProcessorDataChunk(messageList, currentMessageId, chunk);
@@ -2579,7 +2582,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       stepStartChunk,
                       publishesFinal || undefined,
                       inputData.stepIndex ?? 0,
-                      convertsNulls,
+                      nullsDecision,
                     );
                   }
                 }
@@ -3291,7 +3294,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           : {
                               objectResultRaw: {
                                 ...finalization?.raw,
-                                ...(convertsNulls ? { nullToUndefined: true } : {}),
+                                nullToUndefined: convertsNulls,
                               },
                             },
                       );
@@ -3856,7 +3859,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       ? {}
                       : { servedBy: { provider: currentModel.provider, modelId: currentModel.modelId } }),
                     reportedCost: reportedCost(deferredStepFinishChunk.payload?.metadata?.providerMetadata),
-                    ...(convertsNulls ? { nullToUndefined: true } : {}),
+                    ...(nullsDecision === undefined ? {} : { nullToUndefined: nullsDecision }),
                     ...(stepObject ? { stepObject: stepObject.value } : {}),
                   }
                 : undefined,
