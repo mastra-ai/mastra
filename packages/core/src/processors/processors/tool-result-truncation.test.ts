@@ -81,7 +81,7 @@ describe('ToolResultTruncationProcessor', () => {
     const logical: string[] = [];
     let offset = 1;
     for (let pages = 0; pages < 500; pages++) {
-      const page = await read({ offset });
+      const page = await read({ offset, limit: 200 });
       expect(estimateTokenCount(page)).toBeLessThanOrEqual(maxTokens);
       // A wrap must never split an emoji into lone surrogates the provider cannot encode.
       expect(page.isWellFormed()).toBe(true);
@@ -97,6 +97,33 @@ describe('ToolResultTruncationProcessor', () => {
     }
 
     expect(logical.join('\r\n')).toBe(original);
+  });
+
+  it('reads every remaining line in one call when limit is left out, past the token budget', async () => {
+    const original = Array.from({ length: 300 }, (_, i) => `row ${i}: ${'value '.repeat(i % 5 === 0 ? 120 : 3)}`).join(
+      '\n',
+    );
+    const maxTokens = 120;
+    const { read } = runStep({ maxTokens }, { type: 'text', value: original });
+
+    const all = await read({});
+    expect(estimateTokenCount(all)).toBeGreaterThan(maxTokens);
+    const lines = all.split('\n');
+    expect(lines.pop()).toBe('End of result.');
+    const logical: string[] = [];
+    for (const line of lines) {
+      if (/^\d+\+/.test(line)) logical[logical.length - 1] += lineText(line);
+      else logical.push(lineText(line));
+    }
+    expect(logical.join('\n')).toBe(original);
+
+    // From an offset, and with a pattern: every match, no cap.
+    const fromOffset = (await read({ offset: 299 })).split('\n');
+    expect(fromOffset.pop()).toBe('End of result.');
+    expect(fromOffset.map(lineNumber)).toEqual(lines.map(lineNumber).filter(n => n >= 299));
+    const matches = (await read({ pattern: 'row 2' })).split('\n');
+    expect(matches.pop()).toBe('End of matches.');
+    expect(matches).toHaveLength(111); // row 2, row 20-29, row 200-299
   });
 
   it('finds a search term that a soft wrap splits, on the line where it starts', async () => {

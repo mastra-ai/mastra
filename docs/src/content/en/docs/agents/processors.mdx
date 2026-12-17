@@ -490,7 +490,7 @@ See the [`ToolCallFilter` reference](/reference/processors/tool-call-filter) for
 
 ### `ToolResultTruncationProcessor`
 
-Keeps large tool results out of the prompt. A tool result over the token budget is replaced with a numbered preview, and the model reads the rest with a `readToolResult` tool, by line offset or by searching for a term. Stored history and the stream keep the full result.
+Keeps large tool results out of the prompt. A tool result over the token budget is replaced with a numbered preview, and the model reads the rest with a `readToolResult` tool: a page at a time, all at once, or by searching for a term. Stored history and the stream keep the full result.
 
 ```typescript
 new ToolResultTruncationProcessor({

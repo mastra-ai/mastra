@@ -8,7 +8,7 @@ import type { ProcessInputStepArgs, ProcessLLMRequestArgs, ProcessLLMRequestResu
 /** Name of the tool this processor adds so the model can read truncated tool results. */
 export const READ_TOOL_RESULT_TOOL_NAME = 'readToolResult';
 
-/** Hard cap on lines per `readToolResult` call. Each page is also capped by `maxTokens`. */
+/** Most lines a `readToolResult` page can ask for. A page is also capped by `maxTokens`. Without `limit` there is no cap. */
 const MAX_PAGE_LINES = 200;
 
 /** Tokens held back for the footer (`Next offset=…`, `End of matches.`) when filling a page. */
@@ -18,7 +18,7 @@ export interface ToolResultTruncationProcessorOptions {
   /**
    * Token budget for one tool result in the prompt. A result over it is replaced with a
    * preview, and the model reads the rest with `readToolResult`. Each `readToolResult` page
-   * stays within the same budget.
+   * stays within the same budget. A read without `limit` returns everything from `offset` on.
    * @default 2000
    */
   maxTokens?: number;
@@ -49,6 +49,7 @@ type TruncationState = {
  * Keeps large tool results out of the prompt. A tool result over `maxTokens` is replaced, in the
  * prompt sent to the model only, with a numbered preview of its first lines. The model reads the
  * rest with a `readToolResult` tool this processor adds, by line offset or by a literal search.
+ * Leaving out `limit` reads every line from `offset` to the end in one call.
  *
  * The reader sees the value the model would have seen: after redaction and `toModelOutput`. The
  * app, the stream and stored history keep the full original result.
@@ -183,7 +184,9 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         .min(1)
         .max(MAX_PAGE_LINES)
         .optional()
-        .describe(`Most lines to return (1-${MAX_PAGE_LINES}). Pages also stop at a token budget`),
+        .describe(
+          `Most lines to return (1-${MAX_PAGE_LINES}); pages also stop at a token budget. Omit to read every line from offset to the end`,
+        ),
     });
     const searchSchema = pageSchema.extend({
       pattern: z
@@ -198,6 +201,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         'Read a tool result that was too large to show in full. ' +
         'Pass the toolCallId from its preview. ' +
         'Page with offset (1-based line) and limit; continue at the last returned line + 1. ' +
+        'Leave out limit to read every line from offset to the end at once. ' +
         (search ? 'Pass pattern to list only the lines that contain it (case-insensitive literal text). ' : '') +
         'A + after a line number marks a soft wrap of the line before it.',
       // Without search the model is not offered `pattern`; its input then simply never has one.
@@ -211,10 +215,9 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         if (offset > lines.length) {
           return `Offset ${offset} is past the end. Lines: ${lines.length}`;
         }
-        const limit = input.limit ?? MAX_PAGE_LINES;
         return search && input.pattern
-          ? this.searchPage(lines, offset, limit, input.pattern)
-          : this.readPage(lines, offset, limit);
+          ? this.searchPage(lines, offset, input.limit, input.pattern)
+          : this.readPage(lines, offset, input.limit);
       },
     });
   }
@@ -233,12 +236,12 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     return [header, ...indexes.map(i => renderLine(lines, i)), this.readFooter(lines, indexes)].join('\n');
   }
 
-  private readPage(lines: ResultLine[], offset: number, limit: number): string {
+  private readPage(lines: ResultLine[], offset: number, limit: number | undefined): string {
     const indexes = this.fitPage(lines, lineIndexesFrom(offset - 1, lines.length), limit, 0);
     return [...indexes.map(i => renderLine(lines, i)), this.readFooter(lines, indexes)].join('\n');
   }
 
-  private searchPage(lines: ResultLine[], offset: number, limit: number, pattern: string): string {
+  private searchPage(lines: ResultLine[], offset: number, limit: number | undefined, pattern: string): string {
     const needle = pattern.toLowerCase();
     // A match may run across a soft wrap, so a line is searched together with the start of
     // its continuation. The match is reported on the line where it starts.
@@ -263,8 +266,17 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     return [...indexes.map(i => renderLine(lines, i)), more ? `Next offset=${last + 2}` : 'End of matches.'].join('\n');
   }
 
-  /** Takes line indexes, in order, while they fit `limit` and the token budget. Always takes at least one. */
-  private fitPage(lines: ResultLine[], candidates: Iterable<number>, limit: number, usedTokens: number): number[] {
+  /**
+   * Takes line indexes, in order, while they fit `limit` and the token budget. Always takes at
+   * least one. Without `limit` it takes them all, with no token budget.
+   */
+  private fitPage(
+    lines: ResultLine[],
+    candidates: Iterable<number>,
+    limit: number | undefined,
+    usedTokens: number,
+  ): number[] {
+    if (limit === undefined) return [...candidates];
     const taken: number[] = [];
     let tokens = usedTokens + FOOTER_TOKEN_RESERVE;
     for (const i of candidates) {

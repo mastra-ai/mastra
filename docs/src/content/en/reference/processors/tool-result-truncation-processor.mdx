@@ -50,7 +50,7 @@ export const agent = new Agent({
             name: 'maxTokens',
             type: 'number',
             description:
-              'Token budget for one tool result in the prompt. A result over this budget is replaced with a preview. Each `readToolResult` page stays within the same budget.',
+              'Token budget for one tool result in the prompt. A result over this budget is replaced with a preview. Each `readToolResult` page with a `limit` stays within the same budget.',
             isOptional: true,
             defaultValue: '2000',
           },
@@ -147,9 +147,9 @@ Results the model receives as images or other media aren't truncated.
   {
     name: 'limit',
     type: 'number',
-    description: 'Maximum lines to return, from 1 to 200. A page also stops at `maxTokens`.',
+    description:
+      'Maximum lines to return, from 1 to 200. A page also stops at `maxTokens`. Leave it out to return every line from `offset` to the end, with no cap.',
     isOptional: true,
-    defaultValue: '200',
   },
   {
     name: 'pattern',
@@ -161,10 +161,13 @@ Results the model receives as images or other media aren't truncated.
 ]}
 />
 
-A page ends with `Next offset=N` when more lines remain, or `End of result.` at the end. A search ends with `Next offset=N` when more matches remain, or `End of matches.` To continue, call `readToolResult` again with `offset` set to the last returned line + 1:
+A page ends with `Next offset=N` when more lines remain, or `End of result.` at the end. A search ends with `Next offset=N` when more matches remain, or `End of matches.` To continue, call `readToolResult` again with `offset` set to the last returned line + 1.
+
+A call without `limit` returns everything from `offset` to the end in one result, or every match when it has a `pattern`. That result isn't truncated. The whole value enters the conversation.
 
 ```typescript
 readToolResult({ toolCallId: 'call_1', offset: 4, limit: 10 })
+readToolResult({ toolCallId: 'call_1' }) // every line
 readToolResult({ toolCallId: 'call_1', pattern: 'Northfield' })
 // 305   {"total":1300,"vendor":"Northfield"},
 // End of matches.

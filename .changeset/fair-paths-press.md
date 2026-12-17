@@ -2,7 +2,7 @@
 '@mastra/core': minor
 ---
 
-Added `ToolResultTruncationProcessor`, an input processor that keeps large tool results out of the prompt. A tool result over the token budget reaches the model as a short numbered preview, and the model reads the rest with a `readToolResult` tool, by line offset or by searching for a term. Your app, the stream and stored history keep the full result.
+Added `ToolResultTruncationProcessor`, an input processor that keeps large tool results out of the prompt. A tool result over the token budget reaches the model as a short numbered preview, and the model reads the rest with a `readToolResult` tool: a page at a time, all at once (leave out `limit`), or by searching for a term. Your app, the stream and stored history keep the full result.
 
 ```ts
 import { Agent } from '@mastra/core/agent';

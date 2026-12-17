@@ -185,6 +185,37 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
     expect(toolMessage(requests[1], 'call_2')).toBe('305   {"total":1300,"vendor":"Northfield"},\nEnd of matches.');
   });
 
+  it('reads the whole result in one call when the model leaves out limit', async () => {
+    const { requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Sum every total.',
+      tools: { queryDatabase },
+      inputProcessors: [truncation()],
+      stopWhen: stepCountIs(4),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_1', name: 'queryDatabase', arguments: { sql: 'select * from totals' } }] },
+        );
+        llm.on(
+          { endpoint: 'chat', toolCallId: 'call_1' },
+          { toolCalls: [{ id: 'call_2', name: 'readToolResult', arguments: { toolCallId: 'call_1' } }] },
+        );
+        llm.on({ endpoint: 'chat', toolCallId: 'call_2' }, { content: 'Done.' });
+      },
+    });
+
+    // All 482 lines reach the model, over the 300-token budget: the reader's own results are never truncated.
+    const lines = toolMessage(requests[2], 'call_2')!.split('\n');
+    expect(lines.pop()).toBe('End of result.');
+    expect(lines).toHaveLength(482);
+    expect(lines[305 - 1]).toBe('305   {"total":1300,"vendor":"Northfield"},');
+    expect(lines[481]).toBe('482   ]');
+    // The original result stays a preview.
+    expect(toolMessage(requests[2], 'call_1')).toBe(PREVIEW);
+  });
+
   it('pages the value toModelOutput gives the model, never the raw result it hides', async () => {
     const customers = createTool({
       id: 'customers',
