@@ -94,7 +94,7 @@ importers:
         specifier: ^7.0.2
         version: 7.0.2
       varlock:
-        specifier: ^1.24.0
+        specifier: ^1.26.0
         version: 1.26.0
       vite:
         specifier: ^8.3.7
