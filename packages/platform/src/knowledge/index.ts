@@ -352,6 +352,9 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
           ? `Knowledge request failed (${response.status}): ${text}`
           : `Knowledge request failed (${response.status})`);
       const name = body.name ?? body.error?.name;
+      if (response.status === 400 && name === 'KnowledgeUnsupportedCapabilityError') {
+        throw Object.assign(new KnowledgeUnsupportedCapabilityError(operation, message), { status: response.status });
+      }
       if (name === 'KnowledgeNotFoundError') {
         const error = new KnowledgeNotFoundError('record', operation);
         error.message = message;
