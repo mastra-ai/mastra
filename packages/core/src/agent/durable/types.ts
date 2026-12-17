@@ -313,6 +313,11 @@ export interface SerializableDurableOptions {
    * Output processors taken from `defaultOptions` don't set it: every worker runs those.
    */
   callOutputProcessors?: boolean;
+  /**
+   * True for a stream() run whose merged `generateTitle` config sets `emitEvent`, so a worker that did not
+   * prepare the run still streams the generated title as a `data-thread-title` chunk before FINISH.
+   */
+  streamThreadTitle?: boolean;
   /** Provider-specific options passed to the language model */
   providerOptions?: SharedProviderOptions;
   /** Structured output configuration */
@@ -1145,7 +1150,8 @@ export interface RunRegistryEntry {
   /**
    * True for a stream() run whose merged `generateTitle` config sets `emitEvent`. The finish
    * step then waits for the title and streams it as a transient `data-thread-title` chunk
-   * before FINISH, as the in-process loop does. Cross-process engines lose it and skip the chunk.
+   * before FINISH, as the in-process loop does. Workers that did not prepare the run read
+   * `options.streamThreadTitle` from the workflow input instead.
    */
   streamThreadTitle?: boolean;
   /** `memory.onTitleGenerated` from the call options. Non-serializable, like generateThreadTitle. */

@@ -22,11 +22,6 @@ type Process = 'A' | 'B';
 
 const TEXT = 'one two three four five six seven eight nine ten';
 
-/** A TokenLimiter that keeps its count across durable steps, as any processor can by declaring `durableState`. */
-class CarriedTokenLimiter extends TokenLimiter {
-  readonly durableState = ['currentTokens', 'limitReachedNotified'];
-}
-
 /** Each step answers TEXT; every step but the last also calls `note` `notes` times. Each step waits for its gate. */
 function model(steps: number, gates: Array<{ entered: () => void; hold: Promise<void> }>, notes: number) {
   let call = 0;
@@ -160,7 +155,7 @@ describe("a processor's durableState on an evented run whose steps run on severa
     { where: 'on another process', hosts: ['A', 'B'] as Process[] },
   ])("counts TokenLimiter's limit across the run's steps $where", async ({ hosts }) => {
     // Ten tokens a step: the first step's text fits under the limit, the second's does not.
-    const result = await run({ hosts, outputProcessors: () => [new CarriedTokenLimiter({ limit: 15 })] });
+    const result = await run({ hosts, outputProcessors: () => [new TokenLimiter({ limit: 15 })] });
 
     expect(result.modelCalls).toBe(2);
     expect(result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text)).toEqual([TEXT]);

@@ -1193,10 +1193,12 @@ const KNOWN_CHUNK_DIFFERENCES: readonly KnownChunkDifference[] = [
     reason:
       'Durable and evented re-emit the loop step-finish payload as the serialised workflow step envelope: extra ' +
       '`type`/`_durableStepContent`, no `messages` envelope at all, `metadata` without model metadata, a slim ' +
-      '`output` and no `processorRetryCount`.',
+      "`output`, no `processorRetryCount`, and the model's `providerMetadata` at the top level as well as under " +
+      '`metadata`.',
     chunkType: 'step-finish',
     paths: [
       'type',
+      'providerMetadata',
       '_durableStepContent',
       '_durableResponseMessages',
       'processorRetryCount',

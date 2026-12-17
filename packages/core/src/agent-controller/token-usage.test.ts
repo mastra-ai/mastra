@@ -753,6 +753,53 @@ describe('step-finish token usage extraction', () => {
     },
   );
 
+  it.each([
+    ['a regular', undefined],
+    ['a durable', { executionEngine: 'evented' as const }],
+  ])(
+    "counts the tokens a model step reported before it failed in the thread's total, on %s run",
+    async (_, durable) => {
+      const storage = new InMemoryStore();
+      const agent = new Agent({
+        id: 'failed-step-usage',
+        name: 'Failed step usage',
+        instructions: 'Test',
+        model: new MockLanguageModelV2({
+          doStream: async () => ({
+            stream: convertArrayToReadableStream([
+              { type: 'text-start', id: 'answer' },
+              { type: 'text-delta', id: 'answer', delta: 'Partial' },
+              { type: 'text-end', id: 'answer' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+              { type: 'error', error: new Error('Stream broke') },
+            ]),
+          }),
+        }),
+        ...(durable && { durable }),
+      });
+      new Mastra({ agents: { agent }, storage, logger: false });
+      controller = new AgentController({
+        id: 'failed-step-usage-controller',
+        agent,
+        storage,
+        workspace: createMockWorkspace(),
+        modes: [{ id: 'default', name: 'Default', default: true }],
+      });
+      await controller.init();
+      session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+      const thread = await session.thread.create();
+
+      await session.sendMessage({ content: 'Answer' }).catch(() => {});
+
+      await expect
+        .poll(
+          async () =>
+            (await (await storage.getStore('memory'))?.getThreadById({ threadId: thread.id }))?.metadata?.tokenUsage,
+        )
+        .toMatchObject({ promptTokens: 5, completionTokens: 2, totalTokens: 7 });
+    },
+  );
+
   it("saves a step's usage when its event is delivered again after the first save failed", async () => {
     const storage = new InMemoryStore();
     controller = createController(storage);

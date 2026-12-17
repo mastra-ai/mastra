@@ -228,10 +228,11 @@ describe('run hooks of an evented run whose later steps run on a process that di
       eventId: `${runId}:title`,
       title: 'Note Title',
     });
-    // Only the process that prepared the run streams the title.
-    expect(chunks.find(chunk => chunk.type === 'data-thread-title')?.data).toEqual(
-      handOff ? undefined : { threadId: 'thread-hooks', title: 'Note Title' },
-    );
+    // The stream that started the run still gets the title, whichever process generated it.
+    expect(chunks.find(chunk => chunk.type === 'data-thread-title')?.data).toEqual({
+      threadId: 'thread-hooks',
+      title: 'Note Title',
+    });
   });
 
   it("report a suspension once it is saved, with the run's request context", async () => {
