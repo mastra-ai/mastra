@@ -465,9 +465,23 @@ interface RehydratedRecoveryState {
  */
 /** A run's registry state, read before the run's registry entries are cleaned up. */
 type ReportedRun = {
-  entry: RunRegistryEntry | undefined;
+  entry: Pick<RunRegistryEntry, 'requestContext' | 'completedStepsUsage'> | undefined;
   memoryInfo: { threadId?: string; resourceId?: string } | undefined;
 };
+
+/**
+ * A recovering run's context and thread, read from its persisted input, for a failure reported
+ * before the run was rebuilt. Its scopes stay out: only the run's checkpoint restores them.
+ */
+function persistedRunReport(workflowInput: DurableAgenticWorkflowInput): ReportedRun {
+  const requestContext: RequestContext = workflowInput.requestContextEntries
+    ? new RequestContext(Object.entries(workflowInput.requestContextEntries) as Iterable<readonly [string, unknown]>)
+    : new RequestContext();
+  restoreRunAgentScopes(requestContext, undefined);
+  const memoryInfo = readRunThread(workflowInput);
+  restoreRunMemoryContext(requestContext, workflowInput, memoryInfo);
+  return { entry: { requestContext }, memoryInfo };
+}
 
 interface RebindModelListResult {
   modelList: RegistryModelListEntry[] | undefined;
@@ -14103,7 +14117,7 @@ export class Agent<
       try {
         const settlement = await executionFence?.settle(async () => {});
         if (executionFence && settlement !== 'superseded' && this.executionEngine.shouldReportRecoveryFailure(error)) {
-          await this.#reportRecoveryFailure(runId, error, executionFence.generation);
+          await this.#reportRecoveryFailure(runId, error, executionFence.generation, persistedRunReport(workflowInput));
         }
       } finally {
         // The report itself can throw — a logger that fails must not skip the
@@ -14195,7 +14209,11 @@ export class Agent<
       } catch (error) {
         const settlement = await executionFence.settle(async () => {});
         if (settlement !== 'superseded' && this.executionEngine.shouldReportRecoveryFailure(error)) {
-          await this.#reportRecoveryFailure(runId, error, executionFence.generation);
+          // The run isn't registered yet, so its rebuilt entry is the one to report from.
+          await this.#reportRecoveryFailure(runId, error, executionFence.generation, {
+            entry: registryEntry,
+            memoryInfo: { threadId, resourceId },
+          });
         }
         releaseRecovery();
         throw error;
