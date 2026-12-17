@@ -60,11 +60,15 @@ export interface CrumbProps {
 
 /**
  * The up-down chevron for a crumb whose name and chevron are one button (it opens a menu on the whole crumb).
- * The glyph draws about 5px inside its box, so the box hangs into the crumb's end padding: the chevron's ink
- * then ends as far from the crumb's edge as the name starts from the other one.
+ * The glyph draws about 5px inside its box, so the crumb ends with less padding (`Crumb` sees the slot): the
+ * chevron's ink then ends as far from the crumb's edge as the name starts from the other one.
  */
 export const CrumbChevron = () => (
-  <IconChevronGrabberVertical aria-hidden="true" className="-mr-1.5 size-icon-sm shrink-0 text-muted-foreground" />
+  <IconChevronGrabberVertical
+    data-slot="crumb-chevron"
+    aria-hidden="true"
+    className="size-icon-sm shrink-0 text-muted-foreground"
+  />
 );
 
 /** A thin slash with the same space on both sides: its ink sits in the middle of its 16px box. */
@@ -110,7 +114,7 @@ export const Crumb = ({
           className={cn(
             // 24px tall with an 8px radius, like the switcher next to it (`crumbSwitcherTriggerProps`), so
             // the two hover as one shape. A trail is too tight for pills; no radius token sits at 8px.
-            'inline-flex h-6 min-w-0 items-center gap-2 overflow-hidden rounded-[8px] px-2 text-label',
+            'inline-flex h-6 min-w-0 items-center gap-2 overflow-hidden rounded-[8px] px-2 text-label has-[[data-slot=crumb-chevron]]:pr-0.5',
             controlStateColorTransition,
             // Long labels truncate: the current crumb gets more room than nav crumbs.
             isCurrent
