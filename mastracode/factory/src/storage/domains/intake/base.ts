@@ -478,7 +478,11 @@ export class IntakeStorage extends FactoryStorageDomain {
   }
 
   /** Select `sourceIds` for `integrationId` on top of what the org already selected. */
-  async addSources(input: { orgId: string; integrationId: string; sourceIds: readonly string[] }): Promise<void> {
+  async addSources(
+    input: { orgId: string; integrationId: string; sourceIds: readonly string[] },
+    transaction?: FactoryStorageOps,
+  ): Promise<void> {
+    if (transaction) return addSourcesIn(transaction, input);
     await this.storage.withTransaction(ops => addSourcesIn(ops, input), { isolationLevel: 'serializable' });
   }
 

@@ -622,22 +622,14 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
           };
           const { persistLink } = this.deps;
           const integrationId = found.connection.integrationId;
-          const projectRepository = persistLink
-            ? await this.deps.sourceControl.linkWithBacklog(integrationId, link, (ops, projectRepository) =>
-                persistLink(ops, { orgId: tenant.orgId, integrationId, projectRepository }),
-              )
-            : await found.handle.projectRepositories.link(link);
-          if (selectIntake && found.connection.integrationId === 'github' && this.deps.intake) {
-            try {
-              await this.deps.intake.addSources({
-                orgId: tenant.orgId,
-                integrationId: 'github',
-                sourceIds: [repository.slug],
-              });
-            } catch (error) {
-              console.warn('[factory] Failed to add a linked repository to issue intake:', error);
-            }
-          }
+          const intake = selectIntake && integrationId === 'github' ? this.deps.intake : undefined;
+          const projectRepository =
+            persistLink || intake
+              ? await this.deps.sourceControl.linkWithBacklog(integrationId, link, async (ops, projectRepository) => {
+                  await intake?.addSources({ orgId: tenant.orgId, integrationId, sourceIds: [repository.slug] }, ops);
+                  await persistLink?.(ops, { orgId: tenant.orgId, integrationId, projectRepository });
+                })
+              : await found.handle.projectRepositories.link(link);
           try {
             await this.deps.onProjectRepositoryLinked?.({ orgId: tenant.orgId, projectRepository });
           } catch (error) {

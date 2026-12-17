@@ -786,8 +786,10 @@ describe('ProjectRoutes', () => {
       execute: async () => {},
     });
     let fail = true;
+    const selection = vi.spyOn(seed.intake, 'addSources');
     const persistLink = vi.fn<NonNullable<ConstructorParameters<typeof ProjectRoutes>[0]['persistLink']>>(
       async (ops, { projectRepository }) => {
+        expect(selection.mock.calls.at(-1)?.[1]).toBe(ops);
         await sweep.request([projectRepository.id], ops);
         if (fail) throw new Error('queue unavailable');
       },
@@ -817,6 +819,9 @@ describe('ProjectRoutes', () => {
 
     expect((await link()).status).toBe(500);
     expect(await sweep.pending()).toBe(false);
+    expect((await seed.intake.getConfig({ orgId: 'org-1', integrationIds: ['github'] })).github?.sourceIds).toEqual([
+      'acme/web',
+    ]);
     fail = false;
     expect(await github.projectRepositories.list({ orgId: 'org-1', connectionId: connection.id })).toEqual([]);
     expect((await link()).status).toBe(201);
