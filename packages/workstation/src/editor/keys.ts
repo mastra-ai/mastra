@@ -6,9 +6,16 @@ export interface InputModes {
   applicationCursorKeys: boolean;
   /** The program wants pastes wrapped in `ESC [200~` … `ESC [201~`. */
   bracketedPaste: boolean;
+  /**
+   * The Kitty keyboard flags the program turned on (1 disambiguates keys, 2 reports releases). With
+   * them on, keys legacy bytes can't tell apart (Shift+Enter, Ctrl+Enter) reach it as Kitty sends them.
+   */
+  keyboardFlags?: number;
 }
 
 const PASTE_START = '\x1b[200~';
+// eslint-disable-next-line no-control-regex
+const KITTY = /^\x1b\[[\d:;]+u$/;
 
 // Keys the Workstation's terminal can send in the Kitty protocol or as modifyOtherKeys, which the
 // program in the pane didn't ask for and may not read.
@@ -79,17 +86,20 @@ function encode(id: string, modes: InputModes): string | undefined {
 /**
  * Turns one key or paste the Workstation received into what a terminal would send the program in the
  * pane. Kitty-protocol and modifyOtherKeys sequences become legacy encodings (key releases are
- * dropped), arrows follow the program's cursor-key mode, and pastes are bracketed when it asked.
+ * dropped) unless the program turned the Kitty protocol on, arrows follow the program's cursor-key
+ * mode, and pastes are bracketed when it asked.
  */
 export function terminalInput(data: string, modes: InputModes): string {
   if (data.startsWith(PASTE_START)) {
     const text = textOf(data) ?? '';
     return modes.bracketedPaste ? `${PASTE_START}${text}\x1b[201~` : text;
   }
-  if (isKeyRelease(data)) return '';
+  const flags = modes.keyboardFlags ?? 0;
+  if (isKeyRelease(data)) return flags & 2 && KITTY.test(data) ? data : '';
   const text = textOf(data);
   // Kitty numbers keys with no character (a modifier pressed alone) in the private use area.
   if (text !== undefined) return EXTENDED.test(data) && /^[\uE000-\uF8FF]$/.test(text) ? '' : text;
+  if (flags & 1 && KITTY.test(data)) return data;
   const id = parseKey(data);
   const encoded = id ? encode(id, modes) : undefined;
   if (encoded !== undefined) return encoded;

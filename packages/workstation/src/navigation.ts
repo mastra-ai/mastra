@@ -6,7 +6,7 @@ export const domains = [
   { id: 'memory', label: 'Memory' },
   { id: 'connections', label: 'Connect' },
   { id: 'development', label: 'Datasets' },
-  { id: 'assistant', label: 'Workstation' },
+  { id: 'mastra-code', label: 'Mastra Code' },
   { id: 'fleet', label: 'Fleet' },
 ] as const;
 
@@ -35,7 +35,7 @@ export interface RailEntry {
 }
 
 export const railEntries: readonly RailEntry[] = [
-  { domain: 'assistant', label: 'Workstation' },
+  { domain: 'mastra-code', label: 'Mastra Code' },
   { domain: 'agents', label: 'Agents' },
   { domain: 'fleet', label: 'Fleet' },
   { domain: 'traces', label: 'Traces', group: 'Observability' },
@@ -88,8 +88,8 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
       return 'Project, personal and agent-owned; environments do not filter them.';
     case 'fleet':
       return 'Managed agents are project-wide; requests and activity come from your threads with them.';
-    case 'assistant':
-      return 'Reads and changes this project with your credentials; every change asks first.';
+    case 'mastra-code':
+      return 'Mastra Code on this machine, with this project’s Platform tools; inference goes through its Gateway.';
   }
 }
 

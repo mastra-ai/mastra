@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { afterEach, describe, expect, it } from 'vitest';
+import { terminalInput } from './keys.js';
 import { loadPty, TerminalPane } from './terminal-pane.js';
 import type { TerminalPaneOptions } from './terminal-pane.js';
 
@@ -112,6 +113,39 @@ describe('TerminalPane', () => {
       String.raw`stty raw -echo; printf '\033[6n'; reply=$(dd bs=1 count=6 2>/dev/null); stty sane; printf '\nreply %s\n' "$(printf '%s' "$reply" | tr '\033' E)"; sleep 5`,
     );
     await showing('reply E[1;1R');
+  });
+
+  it('keeps the Kitty keyboard flags a program pushes, and tells it which are on', async () => {
+    const { pane, showing } = open(
+      String.raw`stty raw -echo; printf '\033[>1u\033[>5u\033[?u'; reply=$(dd bs=1 count=5 2>/dev/null); printf '\033[<u'; stty sane; printf '\nreply %s\n' "$(printf '%s' "$reply" | tr '\033' E)"; sleep 5`,
+    );
+    await showing('reply E[?5u');
+    expect(pane.keyboardFlags).toBe(1);
+  });
+
+  it('gives a program that turns on the Kitty keyboard protocol keys legacy bytes lose, like Shift+Enter', async () => {
+    // A pi-tui editor, as Mastra Code runs one: it asks whether the terminal speaks Kitty, then turns it on.
+    const script = `import { Editor, ProcessTerminal, TUI } from '@earendil-works/pi-tui';
+const s = text => text;
+const tui = new TUI(new ProcessTerminal());
+const editor = new Editor(tui, { borderColor: s, selectList: { selectedPrefix: s, selectedText: s, description: s, scrollInfo: s, noMatch: s } });
+editor.onSubmit = text => { tui.stop(); process.stdout.write('sent ' + JSON.stringify(text) + '\\n'); setTimeout(() => process.exit(0), 50); };
+tui.addChild(editor);
+tui.setFocus(editor);
+tui.start();`;
+    const pane = new TerminalPane({
+      spawn,
+      file: process.execPath,
+      args: ['--input-type=module', '-e', script],
+      cwd: process.cwd(),
+      cols: 80,
+      rows: 24,
+    });
+    panes.push(pane);
+    await expect.poll(() => pane.keyboardFlags, { timeout: 10_000 }).toBeGreaterThan(0);
+    // What the Workstation's own terminal sends for a, Shift+Enter, b, then Enter.
+    for (const key of ['a', '\x1b[13;2u', 'b', '\r']) pane.write(terminalInput(key, pane.inputModes));
+    await expect.poll(() => pane.render(80, 24).map(plain).join('\n'), { timeout: 10_000 }).toContain('sent "a\\nb"');
   });
 
   it('redraws at a new size and tells the program', async () => {

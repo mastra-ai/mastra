@@ -69,7 +69,7 @@ async function openInfrastructure(size?: { columns: number; rows: number }) {
   const app = renderApp({ platform: server.platform, resourceId }, size ?? { columns: 120, rows: 40 });
   apps.push(app);
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask about agents');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, '\x01', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain('Support'));
   await press(app, keys.escape, '↑↓ move');

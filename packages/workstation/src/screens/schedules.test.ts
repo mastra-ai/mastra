@@ -40,7 +40,7 @@ async function openSchedules() {
   server = await startTestPlatform();
   const app = renderApp({ platform: server.platform, resourceId }, { columns: 140, rows: 40 });
   apps.push(app);
-  await press(app, '', 'Ask about agents');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, keys.ctrlA, 'Managed agents');
   await press(app, 'Support', '1 of 2');
   await press(app, '\r', '● Ready');

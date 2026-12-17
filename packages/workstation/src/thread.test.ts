@@ -17,7 +17,7 @@ async function openSupport() {
   const app = renderApp({ platform: server.platform, resourceId });
   apps.push(app);
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ask about agents'));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain("doesn't say how to start Mastra Code"));
   app.stdin.write('\x01');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Support'));
   app.stdin.write('Support');

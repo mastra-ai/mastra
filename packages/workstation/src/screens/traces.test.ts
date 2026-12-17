@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, secondProjectId, startTestPlatform } from '../test-server.js';
-import { renderApp, switchProject } from '../test-terminal.js';
+import { fixtureMastraCode, renderApp, switchProject } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 
 const keys = {
@@ -66,7 +66,7 @@ async function openProject(options: Parameters<typeof startTestPlatform>[0] = {}
   server = await startTestPlatform(options);
   const app = track(renderApp({ platform: server.platform, resourceId }));
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask about agents');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, '\x01', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
   return app;
@@ -289,22 +289,21 @@ describe('Traces', () => {
   });
 });
 
-describe('Diagnose from Traces', () => {
-  /** Traces with Operator reachable through the scripted Gateway, at a size the hints fit on one line. */
-  async function openWithOperator() {
+describe('Diagnose from Traces', { timeout: 60_000 }, () => {
+  /** Traces with Mastra Code (the stand-in) beside them, at a size the hints fit on one line. */
+  async function openWithMastraCode() {
     server = await startTestPlatform();
+    const mastraCode = fixtureMastraCode(server.gateway);
     const app = track(
-      renderApp(
-        { platform: server.platform, resourceId, assistant: server.assistantGateway },
-        { columns: 140, rows: 40 },
-      ),
+      renderApp({ platform: server.platform, resourceId, mastraCode: mastraCode.options }, { columns: 140, rows: 40 }),
     );
-    await press(app, '', 'Ask about agents');
-    return app;
+    await see(app, () => expect(frame(app)).toContain('Fixture Mastra Code'));
+    return { app, sent: mastraCode.sent };
   }
 
   async function failedTraces(app: App) {
-    await press(app, keys.escape, '↑↓ move');
+    // Mastra Code has the keys until Ctrl+\ hands them back.
+    await press(app, '\x1c', '↑↓ move');
     await press(app, '2', '│ Traces');
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
     await press(app, '\r', '↑↓ select · Enter open');
@@ -313,68 +312,34 @@ describe('Diagnose from Traces', () => {
     await see(app, () => expect(frame(app)).toContain('workflow run: nightly-sync'));
   }
 
-  it('hands a failed trace to Operator, which reads it and names the failing span without asking', async () => {
-    const app = await openWithOperator();
-    // A draft already typed is set aside, not lost.
-    await press(app, 'half a thought', 'half a thought');
+  it('puts a diagnosis of the failed trace in Mastra Code’s prompt, for you to send', async () => {
+    const { app, sent } = await openWithMastraCode();
     await failedTraces(app);
     await see(app, () => expect(frame(app)).toContain('f diagnose · ↑↓ select'));
 
     await press(app, 'f', 'Diagnose trace trace-nightly: why did it fail?');
-    expect(frame(app)).toContain('Enter asks Operator to diagnose trace-nightly; its diagnosis tools only read.');
-    expect(frame(app)).toContain('Your draft comes back after it');
-    const before = server!.gatewayCalls.length;
+    expect(frame(app)).toContain('Enter asks Mastra Code to diagnose trace-nightly; its diagnosis tools only read.');
+    expect(frame(app)).toContain('Ctrl+\\ navigation');
+    // Pasted, not sent: nothing reaches Mastra Code until you press Enter.
+    expect(sent()).toEqual([]);
 
-    await press(app, '\r', /Diagnosis: /);
-    await see(app, () => expect(flat(app)).toContain('nightly-sync'));
-    expect(flat(app)).toContain('Databaseunavailable');
-    expect(frame(app)).toContain('inspect_failure');
-    // Reads only: no approval was asked for.
-    expect(frame(app)).not.toContain('Allow?');
-    // The draft is back in the field once the prompt is sent.
-    await see(app, () => expect(frame(app)).toContain('half a thought'));
-
-    const calls = server!.gatewayCalls.slice(before);
-    expect(calls).toHaveLength(2);
-    for (const call of calls) {
-      for (const secret of ['hunter2', 'abc123', 'sk-live-secret']) expect(call.wire).not.toContain(secret);
-    }
-    // The tool read the trace, its spans, logs and scores; the platform suite proves every diagnosis read is a GET.
-    const reads = requests().map(request => request.path);
-    expect(reads).toContain('/api/observability/traces/trace-nightly/light');
-    expect(reads).toContain('/api/observability/logs');
-    expect(reads).toContain('/api/observability/scores');
+    await press(app, '\r', 'sent "Diagnose trace trace-nightly: why did it fail?"');
+    expect(sent()).toEqual(['Diagnose trace trace-nightly: why did it fail?']);
   });
 
-  it('drafts from the trace id alone, keeping a telemetry name out of the prompt, and keeps a prompt you edited when asked again', async () => {
-    const app = await openWithOperator();
+  it('drafts from the trace id alone, keeping a telemetry name out of the prompt', async () => {
+    const { app, sent } = await openWithMastraCode();
     server!.indexFailure({ agentId: 'rogue', agentName: 'Rogue\x1b[31m\n\x07bot', traceId: 'trace-rogue' });
-    await press(app, 'half a thought', 'half a thought');
     await failedTraces(app);
     // The newest failure, Rogue's, is selected.
     await press(app, 'f', 'Diagnose trace trace-rogue: why did it fail?');
-    await press(app, ' Look at retries.', 'why did it fail? Look at retries.');
-
-    await press(app, keys.escape, '↑↓ move');
-    await press(app, '2', '│ Traces');
-    await press(app, '\r', 'f diagnose');
-    await press(app, 'f', 'Send or clear the prompt in the field first; a draft of yours is already set aside.');
-    expect(frame(app)).toContain('why did it fail? Look at retries.');
-
-    const before = server!.gatewayCalls.length;
-    await press(app, '\r', /Diagnosis: /);
-    // The first draft comes back after the edited prompt is sent.
-    await see(app, () => expect(frame(app)).toContain('half a thought'));
-    // The person's message carries the trace id, never the name the telemetry gave it.
-    const first = JSON.parse(server!.gatewayCalls[before]!.wire) as Array<{ role: string; content: unknown }>;
-    const asked = JSON.stringify(first.filter(message => message.role === 'user').at(-1));
-    expect(asked).toContain('Diagnose trace trace-rogue: why did it fail? Look at retries.');
-    expect(asked).not.toContain('Rogue');
+    await press(app, ' Look at retries.\r', 'sent "Diagnose trace trace-rogue: why did it fail? Look at retries."');
+    expect(sent().join('\n')).not.toContain('Rogue');
   });
 
   it('offers f only on a failed trace, and a click on it diagnoses', async () => {
-    const app = await openWithOperator();
-    await press(app, keys.escape, '↑↓ move');
+    const { app, sent } = await openWithMastraCode();
+    await press(app, '\x1c', '↑↓ move');
     await press(app, '2', '│ Traces');
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
     await press(app, '\r', '↑↓ select · Enter open');
@@ -396,6 +361,6 @@ describe('Diagnose from Traces', () => {
     const col = lines[row]!.indexOf('f diagnose') + 3;
     app.stdin.write(`\x1b[<0;${col};${row + 1}M\x1b[<0;${col};${row + 1}m`);
     await see(app, () => expect(frame(app)).toContain('Diagnose trace trace-nightly: why did it fail?'));
-    expect(server!.gatewayCalls).toHaveLength(0);
+    expect(sent()).toEqual([]);
   });
 });

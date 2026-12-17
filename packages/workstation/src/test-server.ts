@@ -600,12 +600,21 @@ export async function startTestPlatform({
     gatewayCalls.push({ authorization: c.req.header('authorization'), model: body.model, wire });
     const lastUserAt = body.messages.map(message => message.role).lastIndexOf('user');
     const lastUser = body.messages[lastUserAt];
-    const asked = typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content ?? '');
+    const content = lastUser?.content;
+    // Mastra Code sends its prompt as text parts, sometimes after a system reminder; the prompt is the last one.
+    const asked =
+      typeof content === 'string'
+        ? content
+        : Array.isArray(content)
+          ? String(
+              (content as { type?: string; text?: string }[]).filter(part => part.type === 'text').at(-1)?.text ?? '',
+            )
+          : JSON.stringify(content ?? '');
     // Only tool results after the last user message belong to this turn; earlier ones are history.
     const turnTools = body.messages.slice(lastUserAt + 1).filter(message => message.role === 'tool');
     let turn: { tool: string; args: Record<string, unknown> } | { text: string };
-    // Mastra Code (it has `string_replace_lsp`) fixes the demo repo's `sum`: read, edit, report.
-    if (body.tools?.some(tool => tool.function?.name === 'string_replace_lsp')) {
+    // Asked to fix `sum`, Mastra Code (it has `string_replace_lsp`) reads, edits and reports.
+    if (/\bsum\b/.test(asked) && body.tools?.some(tool => tool.function?.name === 'string_replace_lsp')) {
       const results = JSON.stringify(turnTools);
       turn =
         turnTools.length === 0
@@ -646,17 +655,9 @@ export async function startTestPlatform({
           ? { text: 'Delegated; the agent is working on it.' }
           : results.includes('\\"signalled\\":true')
             ? { text: 'Signal sent.' }
-            : results.includes('\\"started\\":true')
-              ? { text: 'Mastra Code is working on it in the coding sandbox.' }
-              : results.includes('\\"started\\":false')
-                ? { text: 'The coding run did not start; see the reason above.' }
-                : results.includes('\\"runs\\"')
-                  ? { text: `Coding runs: ${/\\"reported\\":\\"([^"\\\\]*)/.exec(results)?.[1] ?? 'none'}` }
-                  : results.includes('\\"stopped\\"')
-                    ? { text: 'The coding run is stopped.' }
-                    : results.includes('saved')
-                      ? { text: 'Done — I updated the Support agent description.' }
-                      : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+            : results.includes('saved')
+              ? { text: 'Done — I updated the Support agent description.' }
+              : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
     } else if (/^diagnose (trace|agent) /i.test(asked)) {
       // `diagnose trace <id>` inspects it; `diagnose agent <id>` lists its failures, then inspects the newest.
       const [, kind, target] = /^diagnose (trace|agent) (\S+?):?(?:\s|$)/i.exec(asked)!;
@@ -667,19 +668,6 @@ export async function startTestPlatform({
               tool: 'list_failing_runs',
               args: { agentId: target, ...(/24 hours/.test(asked) ? { withinHours: 24 } : {}) },
             };
-    } else if (/^code:/i.test(asked)) {
-      // Operator hands coding to Mastra Code: `code: <task> [repo <url>] [autonomously]`.
-      // A bare name is a repository this fixture serves.
-      const repo = /\brepo (\S+)/.exec(asked)?.[1];
-      const repoUrl = repo && !/^https?:/.test(repo) ? `${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/${repo}` : repo;
-      turn = {
-        tool: 'start_coding_task',
-        args: {
-          task: asked.replace(/^code:\s*/i, '').replace(/\s*\brepo \S+/, ''),
-          ...(repoUrl ? { repoUrl } : {}),
-          autonomous: /autonomously/i.test(asked),
-        },
-      };
     } else if (/^delegate to (\w+):/i.test(asked)) {
       // `delegate to <agentId>: <task> [in thread <id>]` hands a managed agent a task.
       const [, agentId, rest] = /^delegate to (\w+):\s*(.*)$/is.exec(asked)!;
@@ -693,10 +681,6 @@ export async function startTestPlatform({
       const [, agentId, threadId, rest] = /^signal (\w+) in (\S+):\s*(.*)$/is.exec(asked)!;
       const wake = /\s+and wake it$/i.test(rest!);
       turn = { tool: 'signal_agent', args: { agentId, threadId, text: rest!.replace(/\s+and wake it$/i, ''), wake } };
-    } else if (/how did the coding run go/i.test(asked)) {
-      turn = { tool: 'list_coding_runs', args: {} };
-    } else if (/stop the coding run/i.test(asked)) {
-      turn = { tool: 'stop_coding_task', args: {} };
     } else if (/description/i.test(asked)) {
       const description = /[“"]([^”"]+)[”"]/.exec(asked)?.[1] ?? 'Updated by the assistant.';
       turn = { tool: 'update_agent_config', args: { agentId: 'support', changes: { description } } };
@@ -756,26 +740,32 @@ export async function startTestPlatform({
   process.env.MASTRA_KNOWLEDGE_API_URL = `${apiUrl}/kn`;
   // Project connections are the integrations API's; it lives on this server too.
   process.env.MASTRA_INTEGRATIONS_API_URL = apiUrl;
+  const observabilityEndpoints = Object.fromEntries(
+    observabilityRegions.map(region => [region, `${apiUrl}/${region}`]),
+  );
   const platform = new MastraPlatform({
     accessToken: 'local-demo',
     apiUrl,
     organizationId: 'local-org',
-    observabilityEndpoints: Object.fromEntries(observabilityRegions.map(region => [region, `${apiUrl}/${region}`])),
+    observabilityEndpoints,
   });
   await seedDatasets(platform);
   infrastructure.clearRequests();
   connections.clearRequests();
   return {
     platform,
-    /** How the built-in assistant reaches this server's scripted Gateway. */
-    assistantGateway: { gatewayUrl: `${apiUrl}/gateway`, gatewayApiKey: 'gateway-key' },
+    /** Where the fixture serves the Platform and its observability regions, for a client of its own. */
+    apiUrl,
+    observabilityEndpoints,
+    /** How Mastra Code reaches this server's scripted Gateway. */
+    gateway: { gatewayUrl: `${apiUrl}/gateway`, gatewayApiKey: 'gateway-key' },
     /** Every chat-completions request the scripted Gateway received. */
     gatewayCalls,
     /** The Gateway key stand-in: keys the Workstation created for itself, and failure injection. */
     gatewayKeys,
     /** The resource stand-ins: their request log, failures, holds and rows. */
     infrastructure,
-    /** Coding sandboxes: real directories and `sh`, a scripted runner, and Git repositories. */
+    /** Sandboxes: real directories and `sh`, and SSH leases for the editor. */
     sandboxes,
     /** The Memory explorer and observational-memory reads: their log, failures and holds. */
     memory,

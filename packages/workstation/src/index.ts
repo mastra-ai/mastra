@@ -16,19 +16,24 @@ import { applyThemeMode } from './mastracode/theme.js';
 import { DirtyRegistry } from './navigation.js';
 import type { Shell } from './navigation.js';
 import { ProjectWorkspace } from './project-workspace.js';
-import type { AssistantGatewayOptions } from './screens/assistant.js';
+import type { WorkspaceEditorOptions } from './project-workspace.js';
+import type { MastraCodeOptions } from './screens/mastra-code.js';
 import { themes } from './theme.js';
 import type { ThemeName } from './theme.js';
 
 export type { ThemeName } from './theme.js';
 
-export type { AssistantGatewayOptions } from './screens/assistant.js';
+export type { WorkspaceEditorOptions } from './project-workspace.js';
+export type { MastraCodeOptions } from './screens/mastra-code.js';
+export { runMastraCode } from './mastra-code/run.js';
+export { takeMastraCodeLaunch } from './mastra-code/env.js';
+export type { MastraCodeLaunchContext } from './mastra-code/env.js';
 export type { EditorConnect, EditorConnectRequest, EditorLaunch, NvimRelease } from './editor/editor-session.js';
 
 /** Who a sign-in signed in. */
 export interface WorkstationUser {
   id: string;
-  /** For Operator's welcome. */
+  /** Named in the notice after signing in. */
   name?: string;
   /** The organization the sign-in chose; used only when a different person signed in. */
   organizationId?: string;
@@ -62,14 +67,13 @@ export interface WorkstationOptions {
   projectId?: string;
   /** Color scheme; defaults to dark. Switch at runtime with Ctrl+K. */
   theme?: ThemeName;
-  /** The signed-in person's name; Operator's welcome greets them by it. */
-  userName?: string;
   /**
-   * How the Workstation section reaches Gateway inference; unset fields use the SDK's environment
-   * defaults, and without any key it creates one for itself on the first question (kept in
-   * `keyStore` when given).
+   * How the Mastra Code section starts Mastra Code and reaches Gateway inference; without a key it
+   * creates one for itself the first time Mastra Code starts (kept in `keyStore` when given).
    */
-  assistant?: AssistantGatewayOptions;
+  mastraCode?: MastraCodeOptions;
+  /** Neovim in the project's sandbox (Ctrl+E from the rail on Mastra Code). */
+  editor?: WorkspaceEditorOptions;
   /**
    * Called after the user switches organizations in the rail, so the launcher can persist the
    * choice for the next start. The session already switched; a failure here only affects later launches.
@@ -106,7 +110,6 @@ export class Workstation implements Component {
   #organization?: { id: string; name: string };
   /** Change only when someone else signs in. */
   #resourceId: string;
-  #userName?: string;
   /** Ends the sign-in in progress, closing its callback server. */
   #signInAbort?: AbortController;
   #dialog?: Dialog;
@@ -136,7 +139,6 @@ export class Workstation implements Component {
     this.#themeName = options.theme ?? 'dark';
     this.#platform = options.platform;
     this.#resourceId = options.resourceId;
-    this.#userName = options.userName;
     applyThemeMode(this.#themeName);
     const app = this;
     this.#projectList = {
@@ -350,14 +352,12 @@ export class Workstation implements Component {
   #signedIn(user: WorkstationUser) {
     if (user.id !== this.#resourceId) {
       this.#resourceId = user.id;
-      this.#userName = user.name;
       if (user.organizationId) this.#platform = this.#platform.withOrganization(user.organizationId);
       this.#organization = undefined;
       this.#reload();
       this.#nameOrganization();
       return;
     }
-    if (user.name) this.#userName = user.name;
     this.#loadProjects();
     if (!this.#organization) this.#nameOrganization();
     for (const slot of this.#slots.values()) for (const listener of [...slot.refreshListeners]) listener();
@@ -482,13 +482,13 @@ export class Workstation implements Component {
         onOpenProject: id => this.#open(id),
         projects: () => this.#projectList,
         organization: () => this.#organization?.name,
-        userName: this.#userName,
+        organizationId: () => this.#platform.organizationId,
         onSwitchOrganization: this.#switchOrganization,
         onNewProject: this.#newProject,
         onSignIn: this.#signIn,
         openDialog: this.#openDialog,
       },
-      this.options.assistant,
+      { mastraCode: this.options.mastraCode, editor: this.options.editor },
     );
     const slot = { workspace, refreshListeners };
     this.#slots.set(projectId, slot);
@@ -624,26 +624,6 @@ export class Workstation implements Component {
     });
   }
 
-  /**
-   * Stops every project's coding run, so none keeps running in its sandbox after the app.
-   * `stopped` resolves with why any couldn't be stopped; `detach` stops following those still going.
-   */
-  stopCoding(): { stopped: Promise<string[]>; detach: () => void } {
-    const workspaces = [...this.#slots.values()].map(slot => slot.workspace);
-    return {
-      stopped: Promise.allSettled(workspaces.map(workspace => workspace.stopCoding())).then(results =>
-        results.flatMap(result =>
-          result.status === 'rejected'
-            ? [result.reason instanceof Error ? result.reason.message : String(result.reason)]
-            : [],
-        ),
-      ),
-      detach: () => {
-        for (const workspace of workspaces) workspace.detachCoding();
-      },
-    };
-  }
-
   dispose(): void {
     this.#disposed = true;
     this.#signInAbort?.abort();
@@ -651,8 +631,6 @@ export class Workstation implements Component {
     this.#slots.clear();
   }
 }
-
-const QUIT_WAIT_MS = 10_000;
 
 /** Runs the workspace on `terminal` until the user quits. Exposed for tests; use `launchWorkstation`. */
 export function startWorkstation(
@@ -666,21 +644,9 @@ export function startWorkstation(
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    const coding = app.stopCoding();
     app.dispose();
     tui.stop();
-    // Wait for coding runs to stop, but never hold the terminal for long on a slow sandbox. What
-    // couldn't be stopped is said once the terminal is back, and no longer followed.
-    const timeout = new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), QUIT_WAIT_MS).unref());
-    void Promise.race([coding.stopped, timeout])
-      .then(problems => {
-        if (problems === 'timeout') {
-          coding.detach();
-          problems = ['Mastra Code was still stopping at quit; it may still be running in the coding sandbox.'];
-        }
-        for (const problem of problems) process.stderr.write(`${problem}\n`);
-      })
-      .finally(finish);
+    finish();
   };
   const app = new Workstation(options, {
     rows: () => terminal.rows,

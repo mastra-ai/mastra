@@ -4,10 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { localExec } from '../coding/run-bridge.js';
-import type { CodingExec } from '../coding/run-bridge.js';
 import { INSTALL_NVIM, installNvim } from './editor-session.js';
 import type { NvimRelease } from './editor-session.js';
+import { localExec } from './exec.js';
+import type { SandboxExec } from './exec.js';
 
 const SCRIPT_TOOLS = [
   'sh',
@@ -73,7 +73,7 @@ cp "$file" "$out"
     return createHash('sha256').update(readFileSync(archive)).digest('hex');
   }
 
-  const exec: CodingExec = (command, options = {}) =>
+  const exec: SandboxExec = (command, options = {}) =>
     localExec({
       HOME: home,
       PATH: bin,

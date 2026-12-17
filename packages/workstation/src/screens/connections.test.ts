@@ -61,7 +61,7 @@ async function openConnections(platform?: 'project-token') {
   );
   apps.push(app);
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask about agents');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, '\x01', 'Managed agents');
   await press(app, keys.escape, '↑↓ move');
   await press(app, '6', 'Project, personal and agent-owned');

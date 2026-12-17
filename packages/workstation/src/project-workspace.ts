@@ -15,27 +15,31 @@ import { Screen } from './components/screen.js';
 import type { Env, View } from './components/screen.js';
 import { block, columns, fitLine, paint, rule } from './components/style.js';
 import { describeError, safeText } from './conversation.js';
+import type { EditorConnect, NvimRelease } from './editor/editor-session.js';
+import { EditorSandbox } from './editor/sandbox.js';
 import { sshEditorConnect } from './editor/ssh.js';
 import type { TerminalMouseEvent } from './mastracode/sgr.js';
 import { domains, railEntries, scopeLabel, scopeNote } from './navigation.js';
 import type { DomainId, InfrastructureCategory, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
 import { Agents } from './projects.js';
-import { Assistant } from './screens/assistant.js';
-import type { AssistantGatewayOptions } from './screens/assistant.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
 import { EditorView } from './screens/editor.js';
 import { FAILURE_SCAN, FleetView } from './screens/fleet.js';
 import { Infrastructure } from './screens/infrastructure.js';
 import { Knowledge } from './screens/knowledge.js';
+import { MastraCodeView } from './screens/mastra-code.js';
+import type { MastraCodeOptions } from './screens/mastra-code.js';
 import { Memory } from './screens/memory.js';
 import { Traces } from './screens/traces.js';
 import { Workspace } from './workspace.js';
 
 type Focus = 'rail' | 'content';
 
-const EDITOR_ENTER = 'Ctrl+E editor';
-const EDITOR_LEAVE = 'Ctrl+\\ back to thread';
+const EDITOR_LEAVE = 'Ctrl+\\ back to Mastra Code';
+const EDITOR_OPEN = 'Ctrl+E editor';
+/** While Mastra Code has the keys, the one that hands them back. */
+const MASTRA_CODE_LEAVE = 'Ctrl+\\ navigation';
 /** Every footer ends with these, so they are where the eye expects them from any section. */
 const GLOBAL_KEYS = 'Ctrl+K go to · Ctrl+Q quit';
 type Overlay = 'palette' | 'help' | undefined;
@@ -53,17 +57,36 @@ const keyHelp = [
   ['1–9', 'From the rail, open the nth section'],
   ['?', 'From the rail, this help'],
   ['Mouse', 'Click to select and open; the wheel moves lists and scrolls details'],
-  ['Ctrl+E', 'In Workstation, Neovim in the coding sandbox (Ctrl+\\ returns); on an agent, its configuration'],
-  ['Ctrl+D', 'Diff what the latest coding run changed, in the editor'],
+  ['Ctrl+\\', 'In Mastra Code, hand the keys back to the Workstation; in Neovim, back to Mastra Code'],
+  ['Ctrl+E', 'From the rail on Mastra Code, Neovim in the project’s sandbox; on an agent, its configuration'],
+  ['Ctrl+D', 'From the rail on Mastra Code, diff what changed in Neovim’s directory'],
   ['Ctrl+A', 'Open the managed agent list'],
   ['Ctrl+N', 'New thread with the open agent; in the agent list, a new agent'],
   ['Ctrl+T', 'The open agent’s schedules: recurring work on a cadence'],
-  ['Ctrl+O', 'In Workstation, open the thread of the latest delegation'],
-  ['f', 'In Traces or Fleet, have Operator diagnose the failed trace or agent'],
+  ['f', 'In Traces or Fleet, have Mastra Code diagnose the failed trace or agent'],
   ['Ctrl+R', 'Refresh the visible data'],
   ['Ctrl+P', 'Search projects; each keeps its place'],
-  ['Ctrl+Q', 'Quit: agent runs keep going on Platform; a coding run is stopped'],
+  ['Ctrl+Q', 'Quit: agent runs keep going on Platform; Mastra Code is closed'],
 ];
+
+/** Neovim in the project's sandbox, over SSH (Ctrl+E from the rail on Mastra Code). */
+export interface WorkspaceEditorOptions {
+  /**
+   * The directory holding the install's SSH key and the host keys it has seen (the `mastra
+   * workstation` launcher uses `~/.mastra/workstation-ssh`; without one, a per-user directory under
+   * the system temp directory).
+   */
+  sshDir?: string;
+  /** The Neovim release a sandbox without one installs, with each archive's SHA-256; the download must match. */
+  nvim?: NvimRelease;
+  /** Replaces the SSH transport. */
+  connect?: EditorConnect;
+  /** Where each project's sandbox id is kept, so later sessions reconnect to it instead of creating another. */
+  sandboxStore?: {
+    load(projectId: string): Promise<string | undefined> | string | undefined;
+    save(projectId: string, sandboxId: string): Promise<void> | void;
+  };
+}
 
 export interface ProjectWorkspaceHandlers {
   onTheme: () => void;
@@ -73,8 +96,8 @@ export interface ProjectWorkspaceHandlers {
   projects: () => ProjectList;
   /** The organization's name for the rail, once known. */
   organization: () => string | undefined;
-  /** The signed-in person's name for Operator's welcome, when the launcher knows it. */
-  userName?: string;
+  /** The organization the Workstation has open, for Mastra Code. */
+  organizationId: () => string | undefined;
   /** Opens the shell's organization switcher dialog. */
   onSwitchOrganization: () => void;
   /** Opens the shell's new-project dialog. */
@@ -92,7 +115,7 @@ export interface ProjectWorkspaceHandlers {
 export class ProjectWorkspace extends Screen {
   /** Shown in the footer while a guarded action waits for confirmation. */
   notice?: string;
-  #domain: DomainId = 'assistant';
+  #domain: DomainId = 'mastra-code';
   #focus: Focus = 'content';
   /** Index into `railEntries` the rail cursor sits on while the sections part has focus. */
   #sectionCursor = 0;
@@ -117,10 +140,11 @@ export class ProjectWorkspace extends Screen {
   #knowledge?: Knowledge;
   #connections?: Connections;
   #memory?: Memory;
-  #assistant?: Assistant;
+  #mastraCode: MastraCodeView;
   #fleet?: FleetView;
+  #sandbox?: EditorSandbox;
   #editor?: EditorView;
-  /** The Workstation section shows the editor instead of the thread. */
+  /** The Mastra Code section shows the editor instead of Mastra Code. */
   #editing = false;
   #memoryLinks = 0;
   #traceLinks = 0;
@@ -133,30 +157,18 @@ export class ProjectWorkspace extends Screen {
     public projectName: string,
     private readonly resourceId: string,
     private readonly handlers: ProjectWorkspaceHandlers,
-    private readonly assistantGateway: AssistantGatewayOptions = {},
+    private readonly options: { mastraCode?: MastraCodeOptions; editor?: WorkspaceEditorOptions } = {},
   ) {
     super(env);
     this.#agents = this.#agentsView();
-    // The Workstation section is the default view, so it exists before the first render.
-    this.#assistant = this.#assistantView();
-    this.changed();
-  }
-
-  #assistantView(): Assistant {
-    return new Assistant(
-      this.env,
-      this.project,
-      this.projectId,
-      this.assistantGateway,
-      {
-        resourceId: this.resourceId,
-        onOpenThread: (agentId, threadId) => {
-          this.#choose('agents');
-          this.#openAgent(agentId, { threadId });
-        },
-      },
-      { userName: this.handlers.userName, organization: this.handlers.organization, project: () => this.projectName },
+    // The Mastra Code section is the default view, so it exists before the first render.
+    this.#mastraCode = new MastraCodeView(
+      env,
+      project,
+      { projectId, resourceId, organizationId: handlers.organizationId },
+      options.mastraCode,
     );
+    this.changed();
   }
 
   protected override effects(): void {
@@ -367,7 +379,7 @@ export class ProjectWorkspace extends Screen {
           // The trace id alone: span names are telemetry, so they reach the model only through the
           // diagnosis tools, which redact what they read.
           `Diagnose trace ${trace.traceId}: why did it fail?`,
-          `Enter asks Operator to diagnose ${trace.traceId}; its diagnosis tools only read.`,
+          `Enter asks Mastra Code to diagnose ${trace.traceId}; its diagnosis tools only read.`,
         ),
       );
     if (next === 'infrastructure' && !this.#infrastructure) {
@@ -378,7 +390,6 @@ export class ProjectWorkspace extends Screen {
     if (next === 'knowledge' && !this.#knowledge) this.#knowledge = new Knowledge(this.env, this.project);
     if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
     if (next === 'connections' && !this.#connections) this.#connections = new Connections(this.env, this.project);
-    if (next === 'assistant' && !this.#assistant) this.#assistant = this.#assistantView();
     if (next === 'fleet' && !this.#fleet)
       this.#fleet = new FleetView(this.env, this.project, this.resourceId, {
         onOpenAgent: agentId => {
@@ -389,16 +400,14 @@ export class ProjectWorkspace extends Screen {
           this.#choose('agents');
           this.#openAgent(agentId, { threadId });
         },
-        onOpenOperator: () => this.#choose('assistant'),
         onDiagnose: agent =>
           this.#diagnose(
             `Diagnose agent ${agent.id}: why have its runs failed in the last 24 hours?`,
             agent.uncounted
-              ? `${agent.name} has none of the project's ${FAILURE_SCAN} newest failed runs; Enter asks Operator to read its own. Its diagnosis tools only read.`
-              : `Enter asks Operator to diagnose ${agent.name}; its diagnosis tools only read.`,
+              ? `${agent.name} has none of the project's ${FAILURE_SCAN} newest failed runs; Enter asks Mastra Code to read its own. Its diagnosis tools only read.`
+              : `Enter asks Mastra Code to diagnose ${agent.name}; its diagnosis tools only read.`,
           ),
         openDialog: options => this.handlers.openDialog(options),
-        codingRuns: () => this.#assistant?.codingRuns ?? [],
       });
     if (category && this.#infrastructure) this.#infrastructure.show(category);
     this.#sectionCursor = Math.max(0, currentEntryIndex(next, this.#infraCategory()));
@@ -469,6 +478,15 @@ export class ProjectWorkspace extends Screen {
         },
       },
       {
+        id: 'editor',
+        label: 'Neovim in the sandbox',
+        hint: 'Mastra Code · editor',
+        run: () => {
+          close();
+          this.#showEditor(true);
+        },
+      },
+      {
         id: 'sign-in',
         label: 'Sign in…',
         hint: 'account · browser',
@@ -521,7 +539,7 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'memory') return this.#memory;
     if (this.#domain === 'connections') return this.#connections;
     if (this.#domain === 'fleet') return this.#fleet;
-    if (this.#domain === 'assistant') return this.#editing ? this.#editor : this.#assistant;
+    if (this.#domain === 'mastra-code') return this.#editing ? this.#editor : this.#mastraCode;
     return undefined;
   }
 
@@ -530,11 +548,11 @@ export class ProjectWorkspace extends Screen {
     return this.#editor?.settleUnsaved();
   }
 
-  /** The editor has focus: every key but the one back to the thread goes to Neovim. */
+  /** Mastra Code or Neovim has focus: every key but Ctrl+\\ and quit goes to it. */
   get capturesKeys(): boolean {
     return (
-      this.#domain === 'assistant' &&
-      this.#editing &&
+      this.#domain === 'mastra-code' &&
+      (this.#editing || this.#mastraCode.isOpen) &&
       this.#focus === 'content' &&
       !this.#overlay &&
       !this.env.shell.confirming
@@ -543,13 +561,22 @@ export class ProjectWorkspace extends Screen {
 
   #editorView(): EditorView {
     if (this.#editor) return this.#editor;
-    const host = (this.#assistant ??= this.#assistantView()).codingHost();
-    const options = this.assistantGateway.coding?.editor ?? {};
+    const options = this.options.editor ?? {};
+    const sandboxStore = options.sandboxStore;
+    const sandbox = (this.#sandbox ??= new EditorSandbox({
+      project: this.project,
+      ...(sandboxStore
+        ? {
+            sandboxStore: {
+              load: () => sandboxStore.load(this.projectId),
+              save: (sandboxId: string) => sandboxStore.save(this.projectId, sandboxId),
+            },
+          }
+        : {}),
+    }));
     const sandboxes = this.project.sandboxes;
     this.#editor = new EditorView(this.env, {
-      workspace: onStep => host.workspace(onStep),
-      runDirectory: () => host.runDirectory,
-      onFileEdited: listener => host.onFileEdited(listener),
+      workspace: onStep => sandbox.workspace(onStep),
       exec: sandboxId => async (command, execOptions) => {
         const { exitCode, stdout, stderr } = await sandboxes.exec(sandboxId, command, execOptions);
         return { exitCode, stdout, stderr };
@@ -566,16 +593,16 @@ export class ProjectWorkspace extends Screen {
     return this.#editor;
   }
 
-  /** Opens the Workstation thread with a diagnosis prompt ready to send. */
+  /** Opens Mastra Code with a diagnosis prompt ready to send. */
   #diagnose(prompt: string, notice: string) {
     this.#editing = false;
-    this.#choose('assistant');
-    this.#assistant!.prefill(prompt, notice);
+    this.#choose('mastra-code');
+    this.#mastraCode.prefill(prompt, notice);
   }
 
-  /** Shows the editor in the Workstation section (opening Neovim, or a diff, the first time) or the thread. */
+  /** Shows the editor in the Mastra Code section (opening Neovim, or a diff, the first time) or Mastra Code. */
   #showEditor(show: boolean, diff = false) {
-    this.#choose('assistant');
+    this.#choose('mastra-code');
     this.#editing = show;
     if (show) {
       const editor = this.#editorView();
@@ -588,8 +615,13 @@ export class ProjectWorkspace extends Screen {
   handleKey(data: string): boolean {
     const shell = this.env.shell;
     if (this.capturesKeys) {
-      if (isKey(data, 'ctrl+\\')) this.#showEditor(false);
-      else this.#editor?.handleKey(data);
+      if (!isKey(data, 'ctrl+\\')) this.#content()?.handleKey(data);
+      else if (this.#editing) this.#showEditor(false);
+      else {
+        this.#focus = 'rail';
+        this.#sectionCursor = Math.max(0, currentEntryIndex(this.#domain, this.#infraCategory()));
+        this.changed();
+      }
       return true;
     }
     // The guard owns confirmation, so Ctrl+A must reach it while one is pending.
@@ -603,11 +635,11 @@ export class ProjectWorkspace extends Screen {
       return true;
     }
     if (shell.confirming) return false;
-    if (isKey(data, 'ctrl+e') && this.#domain === 'assistant' && !this.#overlay) {
+    if (isKey(data, 'ctrl+e') && this.#domain === 'mastra-code' && !this.#overlay) {
       this.#showEditor(true);
       return true;
     }
-    if (isKey(data, 'ctrl+d') && this.#domain === 'assistant' && !this.#editing && !this.#overlay) {
+    if (isKey(data, 'ctrl+d') && this.#domain === 'mastra-code' && !this.#overlay) {
       this.#showEditor(true, true);
       return true;
     }
@@ -671,7 +703,10 @@ export class ProjectWorkspace extends Screen {
 
   #hints(): string {
     if (this.#overlay) return 'Esc close';
-    if (this.#focus === 'rail') return `↑↓ move · Enter open · Tab content · ? help · Ctrl+P projects · ${GLOBAL_KEYS}`;
+    if (this.#focus === 'rail')
+      return `↑↓ move · Enter open · Tab content · ? help · Ctrl+P projects${
+        this.#domain === 'mastra-code' ? ' · Ctrl+E editor · Ctrl+D diff' : ''
+      } · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.configuring)
       return `Ctrl+A agents · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.scheduling)
@@ -683,15 +718,16 @@ export class ProjectWorkspace extends Screen {
       return `Tab agents/activity · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
       return `Ctrl+R refresh · ${GLOBAL_KEYS}`;
-    // Neovim takes Ctrl+K; only the toggle and quit stay the Workstation's.
+    // Neovim and Mastra Code take Ctrl+K; only the way back and quit stay the Workstation's.
     if (this.#editing) return `${EDITOR_LEAVE} · Ctrl+Q quit`;
-    return `${EDITOR_ENTER} · Ctrl+D diff last run · ${this.#assistant?.escape ?? 'Esc navigation'} · Ctrl+R refresh · ${GLOBAL_KEYS}`;
+    if (this.#mastraCode.isOpen) return `${MASTRA_CODE_LEAVE} · Ctrl+Q quit`;
+    return `${this.#mastraCode.startable ? 'Enter start Mastra Code · ' : ''}${EDITOR_OPEN} · Ctrl+D diff · Esc navigation · ${GLOBAL_KEYS}`;
   }
 
-  /** A press on the footer's editor toggle; `col` is 1-based. */
+  /** A press on the footer's way into or back from Neovim; `col` is 1-based. */
   #footerToggle(col: number): boolean {
-    if (this.#domain !== 'assistant' || this.#focus !== 'content') return false;
-    const label = this.#editing ? EDITOR_LEAVE : EDITOR_ENTER;
+    if (this.#domain !== 'mastra-code' || this.#focus !== 'content') return false;
+    const label = this.#editing ? EDITOR_LEAVE : EDITOR_OPEN;
     const hints = this.#hints();
     const at = hints.indexOf(label);
     if (at < 0) return false;
@@ -706,12 +742,13 @@ export class ProjectWorkspace extends Screen {
   mouse(event: TerminalMouseEvent, width: number, height: number): void {
     if (this.#overlay || this.env.shell.confirming) return;
     if (event.kind === 'press' && event.button === 0 && event.row === height && this.#footerToggle(event.col)) return;
-    if (this.#domain === 'assistant' && this.#editing && this.#editor && event.col > railWidth(width)) {
-      // As below: the body starts after the 3-line header, the editor after the section's title and rule.
+    const terminal = this.#domain === 'mastra-code' ? (this.#editing ? this.#editor : this.#mastraCode) : undefined;
+    if (terminal && event.col > railWidth(width)) {
+      // As below: the body starts after the 3-line header, the pane after the section's title and rule.
       const bodyRow = event.row - 3;
       if (bodyRow < 0 || bodyRow >= height - 3) return;
       if (event.kind === 'press') this.#focus = 'content';
-      this.#editor.mouse(event, bodyRow - 3, Math.max(0, event.col - railWidth(width) - 2));
+      terminal.mouse(event, bodyRow - 3, Math.max(0, event.col - railWidth(width) - 2));
       this.changed();
       return;
     }
@@ -815,19 +852,9 @@ export class ProjectWorkspace extends Screen {
     ];
   }
 
-  /** Resolves once the project's coding run, if any, has stopped. */
-  stopCoding(): Promise<void> {
-    return this.#assistant?.stopCoding() ?? Promise.resolve();
-  }
-
-  /** Stops following the project's coding run without stopping it, for closing the app. */
-  detachCoding(): void {
-    this.#assistant?.detachCoding();
-  }
-
   override dispose(): void {
     this.#editor?.dispose();
-    this.#assistant?.dispose();
+    this.#mastraCode.dispose();
     if (this.#agents !== this.#agentList) this.#agents?.dispose();
     this.#agentList?.dispose();
     this.#traces?.dispose();

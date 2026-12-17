@@ -47,7 +47,7 @@ async function openProject(options: { hold?: string } = {}) {
   const resume = options.hold ? server.holdEnvironments(options.hold) : undefined;
   const app = track(renderApp({ platform: server.platform, resourceId }));
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask about agents');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, '\x01', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
   return { app, resume };
@@ -434,7 +434,7 @@ describe('Organizations and project creation', () => {
     const app = track(
       renderApp({ platform: server.platform, resourceId, onOrganizationChange: id => void changes.push(id) }),
     );
-    await press(app, '', 'Ask about agents');
+    await press(app, '', "doesn't say how to start Mastra Code");
     // The rail names the organization once the list arrives.
     await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
 
@@ -480,7 +480,7 @@ describe('Organizations and project creation', () => {
   it('creates a project from a dialog and opens it; cancel and failure create nothing', async () => {
     server = await startTestPlatform();
     const app = track(renderApp({ platform: server.platform, resourceId }));
-    await press(app, '', 'Ask about agents');
+    await press(app, '', "doesn't say how to start Mastra Code");
 
     await press(app, keys.ctrlP, 'Search projects');
     await press(app, 'New project', '▸ New project…');
@@ -623,13 +623,13 @@ describe('Signing in again', () => {
     const app = track(
       renderApp({ platform: server.platform, resourceId, auth: login.auth }, { columns: 120, rows: 40 }),
     );
-    await press(app, '', 'Ask about agents');
+    await press(app, '', "doesn't say how to start Mastra Code");
     await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
-    await press(app, 'half a thought', 'half a thought');
     await press(app, keys.ctrlA, 'Managed agents · 2');
+    await openSupport(app);
+    await press(app, 'half a thought', 'half a thought');
     server.expireSession(true);
     await press(app, '\x12', 'Signed out');
-    expect(frame(app)).toMatch(/Ctrl\+K › Sign in[\s\S]*starts a new one/);
     return { app, login, server };
   }
 
@@ -643,11 +643,11 @@ describe('Signing in again', () => {
     server.expireSession(false);
     login.finish({ id: resourceId, name: 'Ada' });
     await vi.waitFor(() => expect(frame(app)).toContain('Signed in as Ada'));
-    await vi.waitFor(() => expect(frame(app)).toContain('Support'));
+    await vi.waitFor(() => expect(frame(app)).toContain('● Ready'));
     expect(frame(app)).not.toContain('Signed out');
     expect(frame(app)).not.toContain('Finish in your browser');
     // Same person, same workspace: the draft is where it was left.
-    await jump(app, 'Workstation', 'half a thought');
+    expect(frame(app)).toContain('half a thought');
   });
 
   it('stops the sign-in on Escape, and finishes it from an address pasted from another machine', async () => {
@@ -697,9 +697,9 @@ describe('Signing in again', () => {
   it('explains how to sign in again when the launcher gave a fixed token', async () => {
     server = await startTestPlatform();
     const app = track(renderApp({ platform: server.platform, resourceId }, { columns: 120, rows: 40 }));
-    await press(app, '', 'Ask about agents');
+    await press(app, '', "doesn't say how to start Mastra Code");
     await jump(app, 'Sign in', 'access token given at launch');
-    await press(app, '\r', 'Ask about agents');
+    await press(app, '\r', "doesn't say how to start Mastra Code");
     expect(frame(app)).not.toContain('access token given at launch');
   });
 });

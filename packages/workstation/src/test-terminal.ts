@@ -1,3 +1,7 @@
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { StdinBuffer } from '@earendil-works/pi-tui';
 import type { Terminal } from '@earendil-works/pi-tui';
 import xterm from '@xterm/headless';
@@ -157,5 +161,30 @@ export function renderApp(options: WorkstationOptions, size = { columns: 100, ro
       stop();
       screen.dispose();
     },
+  };
+}
+
+/**
+ * Mastra Code options that start the stand-in (`test-mastra-code.mjs`) on `gateway`, with the file
+ * it logs what it's sent to. The stand-in is a pi-tui editor under a real PTY, as Mastra Code is.
+ */
+export function fixtureMastraCode(gateway: { gatewayUrl: string; gatewayApiKey?: string }) {
+  const log = join(mkdtempSync(join(tmpdir(), 'workstation-mastra-code-')), 'sent.jsonl');
+  return {
+    options: {
+      ...gateway,
+      launch: {
+        command: process.execPath,
+        args: [fileURLToPath(new URL('./test-mastra-code.mjs', import.meta.url)), log],
+      },
+    },
+    /** What the stand-in was sent, one entry per submitted prompt. */
+    sent: (): string[] =>
+      existsSync(log)
+        ? readFileSync(log, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map(line => JSON.parse(line) as string)
+        : [],
   };
 }

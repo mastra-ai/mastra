@@ -1,6 +1,8 @@
 import type { IPty } from '@lydell/node-pty';
 import xterm from '@xterm/headless';
 import type { IBufferCell } from '@xterm/headless';
+import type { TerminalMouseEvent } from '../mastracode/sgr.js';
+import type { InputModes } from './keys.js';
 
 export interface TerminalPaneOptions {
   file: string;
@@ -28,7 +30,7 @@ export function loadPty(): Promise<PtySpawn> {
       pty = undefined;
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(
-        `The editor needs a native terminal binding for ${process.platform}-${process.arch}, and @lydell/node-pty couldn't load one: ${reason}`,
+        `Terminal panes (Mastra Code and the editor) need a native terminal binding for ${process.platform}-${process.arch}, and @lydell/node-pty couldn't load one: ${reason}`,
       );
     },
   );
@@ -41,6 +43,22 @@ export interface TerminalExit {
 }
 
 const ESC = '\x1b[';
+
+const MOUSE_BUTTONS: Record<string, number> = { wheelUp: 64, wheelDown: 65, wheelLeft: 66, wheelRight: 67 };
+
+/**
+ * Forwards a mouse report to the program in `pane`, at `row` and `col` counted from the pane's top
+ * left, when the program asked for mouse reports. Returns whether it was sent.
+ */
+export function forwardMouse(pane: TerminalPane, event: TerminalMouseEvent, row: number, col: number): boolean {
+  if (row < 0 || pane.mouseTracking === 'none') return false;
+  const button = MOUSE_BUTTONS[event.kind] ?? event.button;
+  if (button === undefined || event.kind === 'move') return false;
+  const code =
+    button + (event.kind === 'drag' ? 32 : 0) + (event.shift ? 4 : 0) + (event.alt ? 8 : 0) + (event.ctrl ? 16 : 0);
+  pane.write(`\x1b[<${code};${col + 1};${row + 1}${event.kind === 'release' ? 'm' : 'M'}`);
+  return true;
+}
 
 /**
  * The SGR parameters for a cell's colors and attributes. The cursor is the cell drawn the other way
@@ -84,6 +102,8 @@ export class TerminalPane {
   #terminal: InstanceType<typeof xterm.Terminal>;
   #listeners = new Set<() => void>();
   #cursorHidden = false;
+  /** The Kitty keyboard flags the program pushed, newest last. */
+  #keyboard: number[] = [];
   #exit: TerminalExit | undefined;
   #disposed = false;
 
@@ -101,6 +121,30 @@ export class TerminalPane {
         return false;
       });
     }
+    // The Kitty keyboard protocol: a program asks which flags are on, and pushes, pops and sets them.
+    // The headless emulator doesn't implement it, so the pane answers and keeps the stack.
+    this.#terminal.parser.registerCsiHandler({ prefix: '?', final: 'u' }, () => {
+      this.#pty.write(`\x1b[?${this.keyboardFlags}u`);
+      return true;
+    });
+    this.#terminal.parser.registerCsiHandler({ prefix: '>', final: 'u' }, params => {
+      this.#keyboard.push(Number(params[0] ?? 0) || 0);
+      return true;
+    });
+    this.#terminal.parser.registerCsiHandler({ prefix: '<', final: 'u' }, params => {
+      const count = Math.max(1, Number(params[0] ?? 1) || 1);
+      this.#keyboard.splice(Math.max(0, this.#keyboard.length - count));
+      return true;
+    });
+    this.#terminal.parser.registerCsiHandler({ prefix: '=', final: 'u' }, params => {
+      const flags = Number(params[0] ?? 0) || 0;
+      const mode = Number(params[1] ?? 1) || 1;
+      const current = this.keyboardFlags;
+      const next = mode === 2 ? current | flags : mode === 3 ? current & ~flags : flags;
+      if (this.#keyboard.length) this.#keyboard[this.#keyboard.length - 1] = next;
+      else this.#keyboard.push(next);
+      return true;
+    });
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries({
       ...process.env,
@@ -149,10 +193,19 @@ export class TerminalPane {
     return this.#terminal.modes.mouseTrackingMode;
   }
 
+  /** The Kitty keyboard flags the program turned on; 0 when it uses legacy key encodings. */
+  get keyboardFlags(): number {
+    return this.#keyboard.at(-1) ?? 0;
+  }
+
   /** Input modes the program set, which decide how keys and pastes are encoded for it. */
-  get inputModes(): { applicationCursorKeys: boolean; bracketedPaste: boolean } {
+  get inputModes(): InputModes {
     const { applicationCursorKeysMode, bracketedPasteMode } = this.#terminal.modes;
-    return { applicationCursorKeys: applicationCursorKeysMode, bracketedPaste: bracketedPasteMode };
+    return {
+      applicationCursorKeys: applicationCursorKeysMode,
+      bracketedPaste: bracketedPasteMode,
+      keyboardFlags: this.keyboardFlags,
+    };
   }
 
   /** Called whenever the screen changes or the program exits; returns an unsubscribe function. */

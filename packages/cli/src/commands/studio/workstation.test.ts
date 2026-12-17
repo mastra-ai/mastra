@@ -12,18 +12,18 @@ const launched = vi.hoisted(() => ({
     | undefined
     | {
         platform: MastraPlatform;
-        userName?: string;
-        assistant?: {
+        mastraCode?: {
+          launch?: { command: string; args?: string[] };
           keyStore?: {
             load(projectId: string): Promise<string | undefined>;
             save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void>;
           };
-          coding?: {
-            sandboxStore?: {
-              load(projectId: string): Promise<string | undefined>;
-              save(projectId: string, sandboxId: string): Promise<void>;
-            };
-            editor?: { sshDir?: string };
+        };
+        editor?: {
+          sshDir?: string;
+          sandboxStore?: {
+            load(projectId: string): Promise<string | undefined>;
+            save(projectId: string, sandboxId: string): Promise<void>;
           };
         };
         onOrganizationChange?: (organizationId: string) => void | Promise<void>;
@@ -35,6 +35,10 @@ const launched = vi.hoisted(() => ({
           }>;
         };
       },
+  /** What a run as the Workstation's Mastra Code was handed instead. */
+  mastraCode: undefined as
+    | undefined
+    | { platform: MastraPlatform; launch: { projectId: string; resourceId?: string; organizationId?: string } },
 }));
 // Opening a real browser is the other edge: record the address the launcher opened instead.
 const opened = vi.hoisted(() => [] as string[]);
@@ -42,9 +46,14 @@ vi.mock('node:child_process', async importOriginal => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   execFileSync: (_command: string, args: string[]) => void opened.push(args.at(-1)!),
 }));
-vi.mock('@mastra/workstation', () => ({
+// Mastra Code's own terminal UI is an edge too; reading the launch from the environment is the real code.
+vi.mock('@mastra/workstation', async importOriginal => ({
+  ...(await importOriginal<typeof import('@mastra/workstation')>()),
   launchWorkstation: async (options: { platform: MastraPlatform }) => {
     launched.options = options;
+  },
+  runMastraCode: async (options: NonNullable<(typeof launched)['mastraCode']>) => {
+    launched.mastraCode = options;
   },
 }));
 
@@ -55,6 +64,10 @@ const env = [
   'MASTRA_ORG_ID',
   'MASTRA_RESOURCE_ID',
   'MASTRA_PLATFORM_API_URL',
+  'MASTRA_WORKSTATION_MASTRA_CODE',
+  'MASTRA_WORKSTATION_PROJECT_ID',
+  'MASTRA_WORKSTATION_RESOURCE_ID',
+  'MASTRA_WORKSTATION_ORGANIZATION_ID',
 ];
 const saved = Object.fromEntries(env.map(name => [name, process.env[name]]));
 const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
@@ -92,6 +105,7 @@ beforeEach(async () => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   apiUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   launched.options = undefined;
+  launched.mastraCode = undefined;
   vi.resetModules();
 });
 
@@ -128,7 +142,7 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
 
   it('keeps the Gateway keys the Workstation creates beside the saved login, one per project', async () => {
     await launch();
-    const store = launched.options!.assistant!.keyStore!;
+    const store = launched.options!.mastraCode!.keyStore!;
     expect(await store.load('proj-a')).toBeUndefined();
     await store.save('proj-a', { keyId: 'wk-a', apiKey: 'key-a' });
     await store.save('proj-b', { keyId: 'wk-b', apiKey: 'key-b' });
@@ -139,9 +153,9 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
     expect(file.mode & 0o777).toBe(0o600);
   });
 
-  it('keeps each project’s coding sandbox beside the saved login, so a later launch reconnects to it', async () => {
+  it('keeps each project’s sandbox beside the saved login, so a later launch reconnects to it', async () => {
     await launch();
-    const store = launched.options!.assistant!.coding!.sandboxStore!;
+    const store = launched.options!.editor!.sandboxStore!;
     expect(await store.load('proj-a')).toBeUndefined();
     await store.save('proj-a', 'sbx-a');
     await store.save('proj-b', 'sbx-b');
@@ -156,7 +170,7 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
 
   it('keeps the editor’s SSH key and known hosts under ~/.mastra, so they outlive the session', async () => {
     await launch();
-    expect(launched.options!.assistant!.coding!.editor!.sshDir).toBe(join(home, '.mastra', 'workstation-ssh'));
+    expect(launched.options!.editor!.sshDir).toBe(join(home, '.mastra', 'workstation-ssh'));
   });
 
   it('persists an in-app organization switch to the saved login', async () => {
@@ -173,22 +187,36 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
     expect(credentials.token).toBe('saved-token');
   });
 
-  it('names no one for the welcome under an environment token', async () => {
+  it('starts Mastra Code by running the same command again', async () => {
     await launch();
-    expect(launched.options!.userName).toBeUndefined();
+    expect(launched.options!.mastraCode!.launch).toEqual({
+      command: process.execPath,
+      args: [...process.execArgv, ...process.argv.slice(1)],
+    });
   });
 
-  it.each([
-    { firstName: null, userName: 'saved@example.test' },
-    { firstName: 'Ada', userName: 'Ada' },
-  ])('names the saved login for the welcome by first name, else email ($userName)', async ({ firstName, userName }) => {
-    const path = join(home, '.mastra', 'credentials.json');
-    const saved = JSON.parse(await readFile(path, 'utf-8'));
-    await writeFile(path, JSON.stringify({ ...saved, user: { ...saved.user, firstName } }));
+  it('runs Mastra Code instead of the Workstation when the Workstation started it, in the organization it had open', async () => {
     delete process.env.MASTRA_API_TOKEN;
     process.env.MASTRA_PLATFORM_API_URL = apiUrl;
-    await launch();
-    expect(launched.options!.userName).toBe(userName);
+    Object.assign(process.env, {
+      MASTRA_WORKSTATION_MASTRA_CODE: '1',
+      MASTRA_WORKSTATION_PROJECT_ID: 'proj-a',
+      MASTRA_WORKSTATION_RESOURCE_ID: 'user_saved',
+      MASTRA_WORKSTATION_ORGANIZATION_ID: 'org_open',
+    });
+    const { workstationAction } = await import('./workstation.js');
+    await workstationAction({ apiUrl });
+    expect(launched.options).toBeUndefined();
+    expect(launched.mastraCode!.launch).toEqual({
+      projectId: 'proj-a',
+      resourceId: 'user_saved',
+      organizationId: 'org_open',
+    });
+    await launched.mastraCode!.platform.projects.list();
+    // The saved login's own organization is org_saved; Mastra Code works where the Workstation was.
+    expect(orgHeaders).toEqual([undefined, 'org_open']);
+    // Mastra Code's commands don't see where it was started.
+    expect(process.env.MASTRA_WORKSTATION_PROJECT_ID).toBeUndefined();
   });
 
   it('keeps an environment-token organization switch for the session only', async () => {

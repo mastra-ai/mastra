@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { shellQuote, STEP_TIMEOUT_SECONDS } from '../coding/run-bridge.js';
-import type { CodingExec } from '../coding/run-bridge.js';
-import { vimString } from './follow.js';
+import { shellQuote, STEP_TIMEOUT_SECONDS } from './exec.js';
+import type { SandboxExec } from './exec.js';
 import { TerminalPane } from './terminal-pane.js';
 import type { PtySpawn } from './terminal-pane.js';
+
+/** A Vim string literal for any text. */
+const vimString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 /** A Neovim release for Linux, and the SHA-256 of each archive the editor may install from it. */
 export interface NvimRelease {
@@ -105,7 +107,7 @@ export interface EditorSessionOptions {
   sandboxId: string;
   /** Where Neovim starts; the sandbox user's home when it's gone. */
   cwd: string;
-  exec: CodingExec;
+  exec: SandboxExec;
   connect: EditorConnect;
   /** Starts the local `ssh` (or a stand-in) under a PTY; see `loadPty()`. */
   spawn: PtySpawn;
@@ -134,7 +136,7 @@ export function checkNvimRelease(release: NvimRelease): void {
 }
 
 /** The sandbox's Neovim, installing `release` when it has none; returns the binary's path. */
-export async function installNvim(exec: CodingExec, sandboxId: string, release: NvimRelease): Promise<string> {
+export async function installNvim(exec: SandboxExec, sandboxId: string, release: NvimRelease): Promise<string> {
   checkNvimRelease(release);
   const installed = await exec(INSTALL_NVIM, {
     env: {
@@ -163,7 +165,7 @@ export type EditorDiff =
  */
 export class EditorSession {
   readonly #launch: EditorLaunch;
-  readonly #exec: CodingExec;
+  readonly #exec: SandboxExec;
   readonly #nvim: string;
   readonly #socket: string;
   #ready?: Promise<void>;
@@ -173,7 +175,7 @@ export class EditorSession {
     readonly cwd: string,
     readonly pane: TerminalPane,
     launch: EditorLaunch,
-    exec: CodingExec,
+    exec: SandboxExec,
     nvim: string,
     socket: string,
   ) {
@@ -231,9 +233,10 @@ export class EditorSession {
       env: { DIR: dir, OUT: `${this.#socket}.diff`, LIMIT: String(DIFF_FILES) },
       timeoutSeconds: STEP_TIMEOUT_SECONDS,
     });
-    if (result.exitCode === 3) return { status: 'unavailable', message: `${dir} no longer exists in the sandbox.` };
+    if (result.exitCode === 3)
+      return { status: 'unavailable', message: `Nothing to diff: ${dir} no longer exists in the sandbox.` };
     if (result.exitCode === 4)
-      return { status: 'unavailable', message: `${dir} isn't a git repository, so there's no base to diff against.` };
+      return { status: 'unavailable', message: `No base to diff against: ${dir} isn't a git repository.` };
     if (result.exitCode !== 0)
       return { status: 'unavailable', message: result.stderr.trim() || `The diff exited with ${result.exitCode}.` };
     const pairs = [...result.stdout.matchAll(/^file=(.*)\tbase=(.*)$/gm)].map(match => ({
