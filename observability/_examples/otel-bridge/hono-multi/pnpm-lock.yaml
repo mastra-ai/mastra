@@ -41,7 +41,7 @@ overrides:
   brace-expansion@>=1.0.0 <1.1.22: 1.1.22
   jose@>=4.14.0 <6.2.12: 6.2.12
   hono@<4.13.27: 4.13.27
-  '@hono/node-server@<2.1.11': 2.1.11
+  '@hono/node-server@>=2.0.0 <2.1.13': 2.1.13
   better-auth: ^1.7.7
   '@better-auth/drizzle-adapter@<1.7.7': 1.7.7
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': 1.32.1
@@ -166,8 +166,8 @@ importers:
   service-mastra:
     dependencies:
       '@hono/node-server':
-        specifier: 2.1.11
-        version: 2.1.11(hono@4.13.27)
+        specifier: 2.1.13
+        version: 2.1.13(hono@4.13.27)
       '@hono/otel':
         specifier: ^1.1.0
         version: 1.1.0(hono@4.13.27)
@@ -227,8 +227,8 @@ importers:
   service-one:
     dependencies:
       '@hono/node-server':
-        specifier: 2.1.11
-        version: 2.1.11(hono@4.13.27)
+        specifier: 2.1.13
+        version: 2.1.13(hono@4.13.27)
       '@hono/otel':
         specifier: ^1.1.0
         version: 1.1.0(hono@4.13.27)
@@ -261,8 +261,8 @@ importers:
   service-two:
     dependencies:
       '@hono/node-server':
-        specifier: 2.1.11
-        version: 2.1.11(hono@4.13.27)
+        specifier: 2.1.13
+        version: 2.1.13(hono@4.13.27)
       '@hono/otel':
         specifier: ^1.1.0
         version: 1.1.0(hono@4.13.27)
@@ -503,8 +503,8 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
-  '@hono/node-server@2.1.11':
-    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+  '@hono/node-server@2.1.13':
+    resolution: {integrity: sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==}
     engines: {node: '>=20'}
     peerDependencies:
       hono: 4.13.27
@@ -1800,7 +1800,7 @@ snapshots:
       protobufjs: 8.8.0
       yargs: 18.2.0
 
-  '@hono/node-server@2.1.11(hono@4.13.27)':
+  '@hono/node-server@2.1.13(hono@4.13.27)':
     dependencies:
       hono: 4.13.27
 

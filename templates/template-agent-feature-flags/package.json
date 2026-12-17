@@ -42,6 +42,7 @@
   },
   "license": "Apache-2.0",
   "overrides": {
+    "@hono/node-server": "2.1.13",
     "readdir-glob": {
       "minimatch": "11.0.12"
     }

@@ -47,7 +47,7 @@
     "vitest": "5.1.0"
   },
   "overrides": {
-    "@hono/node-server": "2.1.11",
+    "@hono/node-server": "2.1.13",
     "readdir-glob": {
       "minimatch": "11.0.12"
     },

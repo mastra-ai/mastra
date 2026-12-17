@@ -43,7 +43,7 @@ overrides:
   jose@>=4.14.0 <6.2.12: 6.2.12
   hono@<4.13.27: 4.13.27
   # Vanta 2026-12-07: Aikido @hono/node-server 2.1.6 advisories (fixed in 2.1.7/2.1.10/2.1.11); the services declare ^2.1.6.
-  '@hono/node-server@<2.1.11': 2.1.11
+  '@hono/node-server@>=2.0.0 <2.1.13': 2.1.13
   better-auth: ^1.7.7
   '@better-auth/drizzle-adapter@<1.7.7': 1.7.7
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': 1.32.1

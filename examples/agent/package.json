@@ -101,14 +101,14 @@
       "fast-copy@<4.1.1": "4.1.1",
       "shell-quote@<1.11.0": "1.11.0",
       "jsondiffpatch@<0.7.6": "0.7.6",
-      "@hono/node-server@<2.1.11": "2.1.11",
+      "@hono/node-server@>=2.0.0 <2.1.13": "2.1.13",
       "@noble/hashes@>=2.0.0 <2.4.0": "2.4.0",
       "undici@<8.14.1": "8.14.1",
       "yargs@<18.1.0": "18.2.0",
       "raw-body@<4.0.0": "4.0.0",
       "nanoid@<5.1.16": "5.1.16",
-      "@modelcontextprotocol/sdk>@hono/node-server": "2.1.11",
-      "@modelcontextprotocol/node>@hono/node-server": "2.1.11"
+      "@modelcontextprotocol/sdk>@hono/node-server": "2.1.13",
+      "@modelcontextprotocol/node>@hono/node-server": "2.1.13"
     },
     "patchedDependencies": {
       "body-parser@2.4.0": "patches/body-parser@2.4.0.patch"

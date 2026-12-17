@@ -62,14 +62,14 @@ overrides:
   fast-copy@<4.1.1: 4.1.1
   shell-quote@<1.11.0: 1.11.0
   jsondiffpatch@<0.7.6: 0.7.6
-  '@hono/node-server@<2.1.11': 2.1.11
+  '@hono/node-server@>=2.0.0 <2.1.13': 2.1.13
   '@noble/hashes@>=2.0.0 <2.4.0': 2.4.0
   undici@<8.14.1: 8.14.1
   yargs@<18.1.0: 18.2.0
   raw-body@<4.0.0: 4.0.0
   nanoid@<5.1.16: 5.1.16
-  '@modelcontextprotocol/sdk>@hono/node-server': 2.1.11
-  '@modelcontextprotocol/node>@hono/node-server': 2.1.11
+  '@modelcontextprotocol/sdk>@hono/node-server': 2.1.13
+  '@modelcontextprotocol/node>@hono/node-server': 2.1.13
 
 patchedDependencies:
   body-parser@2.4.0:
@@ -462,8 +462,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@hono/node-server@2.1.11':
-    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+  '@hono/node-server@2.1.13':
+    resolution: {integrity: sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==}
     engines: {node: '>=20'}
     peerDependencies:
       hono: 4.13.27
@@ -1795,7 +1795,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@hono/node-server@2.1.11(hono@4.13.27)':
+  '@hono/node-server@2.1.13(hono@4.13.27)':
     dependencies:
       hono: 4.13.27
 
@@ -1842,7 +1842,7 @@ snapshots:
 
   '@modelcontextprotocol/sdk@1.32.2(zod@4.6.7)':
     dependencies:
-      '@hono/node-server': 2.1.11(hono@4.13.27)
+      '@hono/node-server': 2.1.13(hono@4.13.27)
       ajv: 8.20.0
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
