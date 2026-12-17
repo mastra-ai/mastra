@@ -1,6 +1,7 @@
 import { UniqueViolationError } from '@mastra/core/storage';
 
 import type {
+  ChangeBranchRewrite,
   ConfiguredExternalRepositoryKey,
   CreateProjectSourceControlConnectionInput,
   CreateSourceControlSessionInput,
@@ -640,6 +641,11 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
         row => row.sessionId === input.sessionId && row.projectRepositoryId === input.projectRepositoryId,
       );
       if (existing) {
+        if (
+          (input.branch !== undefined && input.branch !== existing.branch) ||
+          (input.changeRequestId !== undefined && input.changeRequestId !== existing.changeRequestId)
+        )
+          delete existing.branchRewrite;
         if (input.branch !== undefined) {
           existing.branch = input.branch;
           existing.pushedAt = input.pushedAt ?? now;
@@ -666,6 +672,20 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
       };
       this.sessionRepositoriesRows.push(created);
       return created;
+    },
+    changeBranchRewrite: async ({ id, branch, changeRequestId, expectedId, next }: ChangeBranchRewrite) => {
+      const row = this.sessionRepositoriesRows.find(candidate => candidate.id === id);
+      if (
+        !row ||
+        row.branch !== branch ||
+        row.changeRequestId !== changeRequestId ||
+        (row.branchRewrite?.id ?? null) !== expectedId
+      )
+        return false;
+      if (next) row.branchRewrite = structuredClone(next);
+      else delete row.branchRewrite;
+      row.updatedAt = new Date();
+      return true;
     },
     listBySession: async ({ sessionId }: { sessionId: string }): Promise<SourceControlSessionRepository[]> =>
       this.sessionRepositoriesRows.filter(row => row.sessionId === sessionId),

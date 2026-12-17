@@ -1145,6 +1145,129 @@ export async function pushBranch(
   await pushAuthenticatedBranch(sandbox, workdir, branch, cleanUrl(repoFullName), token, 'x-access-token');
 }
 
+/**
+ * The session's GitLab repair tools move only remote-tracking refs on fetch.
+ * Rebase, conflict resolution and abort stay under the agent's normal Git tools.
+ */
+export function sessionBranchGit(sandbox: ExecutableSandbox, workdir: string, branch: string, baseBranch: string) {
+  if (!isValidGitRef(branch) || !isValidGitRef(baseBranch) || branch === baseBranch) {
+    throw new Error('Invalid session branch or merge request target.');
+  }
+  const git = (...args: string[]) =>
+    execute(sandbox, 'git', ['-C', workdir, '--no-replace-objects', ...args], {
+      env: { GIT_GRAFT_FILE: '/dev/null' },
+    });
+  const oid = async (ref: string) => {
+    const result = await git('rev-parse', '--verify', ref + '^{commit}');
+    const value = result.stdout.trim();
+    if (result.exitCode !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)) {
+      throw new Error('Could not verify the Git commit for ' + ref);
+    }
+    return value;
+  };
+  const ancestor = async (from: string, to: string) => {
+    const result = await git('merge-base', '--is-ancestor', from, to);
+    if (result.exitCode !== 0 && result.exitCode !== 1) throw new Error('Could not verify branch ancestry.');
+    return result.exitCode === 0;
+  };
+  const localHead = async () => {
+    const result = await git('symbolic-ref', '--quiet', 'HEAD');
+    if (result.exitCode !== 0 || result.stdout.trim() !== 'refs/heads/' + branch) {
+      throw new Error('Finish or abort any rebase and check out the session branch before continuing.');
+    }
+    return oid('HEAD');
+  };
+  const transfer = async (access: RepositoryAccess, action: 'fetch' | 'push', args: string[]) => {
+    const code = action === 'push' ? 'push-failed' : 'pull-failed';
+    const auth = access.authorization;
+    if (!auth?.token) throw new Error('No credential available for this GitLab repository.');
+    const env = gitAuthenticationEnvironment(access.cloneUrl, auth.token, auth.username ?? 'oauth2', code);
+    // Do not run checkout hooks or credential helpers with the connection secret.
+    // Neither sandbox exceptions nor Git's stderr may reach a model or log.
+    return executeOnce(
+      sandbox,
+      'git',
+      [
+        '-C',
+        workdir,
+        '--no-replace-objects',
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'credential.helper=',
+        '-c',
+        'core.askPass=',
+        '-c',
+        'maintenance.auto=false',
+        '-c',
+        'push.gpgSign=false',
+        '-c',
+        'http.followRedirects=false',
+        '-c',
+        'protocol.allow=never',
+        '-c',
+        'protocol.https.allow=always',
+        action,
+        ...args,
+      ],
+      { env, timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS },
+    ).catch(() => {
+      throw new Error('GitLab ' + action + ' failed. Check the remote branch before retrying.');
+    });
+  };
+  const ref = 'refs/heads/' + branch;
+  const tracking = (name: string) => 'refs/remotes/origin/' + name;
+  const checkCommit = async (commit: string, targetHead: string) => {
+    if ((await localHead()) !== commit) throw new Error('The proposed commit is no longer the session branch tip.');
+    const status = await git('status', '--porcelain', '--untracked-files=no');
+    if (status.exitCode !== 0 || status.stdout.trim()) throw new Error('Resolve or save tracked edits before pushing.');
+    if (commit === targetHead || !(await ancestor(targetHead, commit))) {
+      throw new Error('The proposed branch must contain work on top of the fetched target.');
+    }
+  };
+  return {
+    async fetch(access: RepositoryAccess) {
+      const head = await localHead();
+      const shallow = await git('rev-parse', '--is-shallow-repository');
+      const result = await transfer(access, 'fetch', [
+        '--atomic',
+        '--no-tags',
+        '--no-recurse-submodules',
+        '--no-write-fetch-head',
+        '--refmap=',
+        ...(shallow.stdout.trim() === 'true' ? ['--unshallow'] : []),
+        '--',
+        access.cloneUrl,
+        '+' + ref + ':' + tracking(branch),
+        '+refs/heads/' + baseBranch + ':' + tracking(baseBranch),
+      ]);
+      if (result.exitCode !== 0) throw new Error('GitLab fetch failed. Check repository access and both branches.');
+      const expectedHead = await oid(tracking(branch));
+      const targetHead = await oid(tracking(baseBranch));
+      return { expectedHead, targetHead, includesRemote: await ancestor(expectedHead, head) };
+    },
+    checkCommit,
+    async push(access: RepositoryAccess, expectedHead: string, commit: string, targetHead: string) {
+      // Approval covers exactly this object, even if HEAD moves during the transfer.
+      await checkCommit(commit, targetHead);
+      const result = await transfer(access, 'push', [
+        '--porcelain',
+        '--no-follow-tags',
+        '--no-recurse-submodules',
+        '--force-with-lease=' + ref + ':' + expectedHead,
+        '--',
+        access.cloneUrl,
+        commit + ':' + ref,
+      ]);
+      if (result.exitCode !== 0) {
+        if (result.stdout.includes('(stale info)'))
+          throw new Error('The remote branch changed. Fetch and reconcile before requesting a new rewrite.');
+        throw new Error('GitLab refused the rewrite. Check branch protection and write access.');
+      }
+    },
+  };
+}
+
 export async function pushExistingRepositoryHead(
   sandbox: ExecutableSandbox,
   workdir: string,

@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import type { IntegrationTools } from '../integrations/base.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
+import { rewriteApprover } from '../session/rewrite-approval.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryMessaging } from './messaging-tools.js';
@@ -74,7 +75,7 @@ function waitingApprovals(live: ApprovalGateSession): WaitingApproval[] {
 export async function answerParkedCall(
   deps: Pick<FactoryApprovalToolDependencies, 'messaging'>,
   input: {
-    session: { sessionId: string; userId: string; orgId: string };
+    session: { sessionId: string; userId: string; orgId: string; visibility?: string };
     toolCallId?: string;
     decision: 'approve' | 'decline';
     declineReason: string;
@@ -101,6 +102,10 @@ export async function answerParkedCall(
     );
   }
   const { toolCallId, toolName } = call;
+  // Do not let an agent or a follower spend the owner's pending prompt.
+  if (toolName === 'source_control_rewrite_branch' && decision === 'approve') {
+    await rewriteApprover(session, toolCallId, 'check');
+  }
   const requestContext = new RequestContext();
   requestContext.set('user', { workosId: session.userId, organizationId: session.orgId });
   if (call.channel === 'resume') {

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { ensureFactorySourceSession } from '../../../session/factory-session.js';
 
 import { FactoryProjectsStorage } from '../projects/base.js';
-import { SessionOwnershipMismatchError, SourceControlStorage } from './base.js';
+import { SOURCE_CONTROL_SCHEMAS, SessionOwnershipMismatchError, SourceControlStorage } from './base.js';
 import type { ProjectRepository, SourceControlStorageHandle } from './base.js';
 import { SourceControlStorageInMemory } from './inmemory.js';
 
@@ -1210,6 +1210,75 @@ describe('SourceControlStorage', () => {
       await github.sessions.delete(session.id);
       expect(await github.sessionRepositories.listBySession({ sessionId: session.sessionId })).toEqual([]);
       expect(await backend.ops.findMany('source_control_session_repositories', {})).toHaveLength(0);
+    });
+
+    it('adds rewrite state to existing sessions without disturbing tracked merge requests', async () => {
+      const storage = new LibSQLFactoryStorage({ id: 'legacy-session', url: ':memory:' });
+      onTestFinished(() => storage.close());
+      const table = SOURCE_CONTROL_SCHEMAS.find(schema => schema.name === 'source_control_session_repositories')!;
+      const columns = { ...table.columns };
+      delete columns.branch_rewrite;
+      delete columns.branch_rewrite_id;
+      await storage.ensureCollections([{ ...table, columns }]);
+      const now = new Date();
+      await storage.ops.insertOne(table.name, {
+        session_id: 'existing',
+        project_repository_id: 'link',
+        branch: 'feature',
+        change_request_id: '17',
+        created_at: now,
+        updated_at: now,
+        pushed_at: now,
+      });
+      const domain = storage.registerDomain(new SourceControlStorage());
+      await storage.init();
+      const repos = domain.forIntegration('gitlab').sessionRepositories;
+      const rows = await repos.listBySession({ sessionId: 'existing' });
+      expect(rows).toMatchObject([{ changeRequestId: '17', branch: 'feature' }]);
+      expect(rows[0]).not.toHaveProperty('branchRewrite');
+      expect(
+        await repos.changeBranchRewrite({
+          id: rows[0]!.id,
+          branch: 'feature',
+          changeRequestId: '17',
+          expectedId: null,
+          next: null,
+        }),
+      ).toBe(true);
+    });
+
+    it.each(['database', 'memory'])('only consumes a rewrite once for the same branch and MR (%s)', async kind => {
+      const repos = (kind === 'database' ? gitlab : new SourceControlStorageInMemory('gitlab')).sessionRepositories;
+      const key = { sessionId: 'session', projectRepositoryId: 'link' };
+      const branch = 'feat/x';
+      const changeRequestId = '17';
+      const { id } = await repos.upsert({ ...key, branch, changeRequestId });
+      const ref = { id, branch, changeRequestId };
+      const next = {
+        id: randomUUID(),
+        ownerId: 'owner',
+        expectedHead: 'a'.repeat(40),
+        targetHead: 'b'.repeat(40),
+        baseBranch: 'main',
+        repositoryId: 'repo',
+        connectionId: 'connection',
+        installationId: 'installation',
+        cloneUrl: 'https://example.org/acme/repo.git',
+        externalId: '101',
+        pending: { toolCallId: 'call-1', commit: 'c'.repeat(40) },
+      };
+      const prepare = () => repos.changeBranchRewrite({ ...ref, expectedId: null, next });
+      const consume = () => repos.changeBranchRewrite({ ...ref, expectedId: next.id, next: null });
+      expect(await prepare()).toBe(true);
+      expect(await prepare()).toBe(false);
+      expect((await repos.upsert({ ...key, branch })).branchRewrite).toEqual(next);
+      expect((await Promise.all([consume(), consume()])).sort()).toEqual([false, true]);
+      expect(await prepare()).toBe(true);
+      expect((await repos.upsert({ ...key, changeRequestId: '18' })).branchRewrite).toBeUndefined();
+      expect(await consume()).toBe(false);
+      expect(await prepare()).toBe(false);
+      expect(await repos.changeBranchRewrite({ ...ref, changeRequestId: '18', expectedId: null, next })).toBe(true);
+      expect((await repos.upsert({ ...key, branch: 'replacement' })).branchRewrite).toBeUndefined();
     });
 
     it('session repository upserts keep every field the input omits', async () => {
