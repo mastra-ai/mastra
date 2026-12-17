@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DirtyRegistry } from './navigation.js';
 import { projectId, reply, resourceId, secondProjectId, startTestPlatform } from './test-server.js';
-import { renderApp } from './test-terminal.js';
+import { renderApp, switchProject } from './test-terminal.js';
 import type { TestApp } from './test-terminal.js';
 import type { WorkstationAuth, WorkstationUser } from './index.js';
 
@@ -164,10 +164,9 @@ describe('Project workspace navigation', () => {
     app.stdin.write(keys.escape);
     await gone(app, 'again to quit');
     // Switching projects keeps this one as it is, so Ctrl+P needs no confirmation.
-    await press(app, keys.ctrlP, 'Enter switch project');
+    await press(app, keys.ctrlP, 'Search projects');
     expect(frame(app)).not.toContain('will be discarded');
-    await press(app, keys.escape, '↑↓ move');
-    await press(app, '\r', 'Tab threads · Ctrl+N new thread');
+    await press(app, keys.escape, 'Tab threads · Ctrl+N new thread');
     expect(frame(app)).toContain('Local project');
     expect(frame(app)).toMatch(/half-written\s/);
 
@@ -213,10 +212,7 @@ describe('Project workspace navigation', () => {
     const { app, resume } = await openProject({ hold: projectId });
     await press(app, keys.ctrlK, 'Loading environments…');
     await press(app, keys.escape, 'Managed agents');
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
-    expect(frame(app)).toContain('▸ Second project');
+    await switchProject(app, 'Second project');
     await press(app, keys.ctrlK, 'Environment: preview-two');
     resume!();
     // Give the released response time to arrive; it must not reach the new project.
@@ -261,28 +257,29 @@ describe('Project workspace navigation', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('‹ Databases 5/6 ›'));
     app.resize(100, 40);
 
-    // A click on another project in the rail switches to it.
-    click(app, rowOf(app, 'Second project', true), 4);
-    await vi.waitFor(() => expect(frame(app)).toContain('▸ Second project'));
+    // A click on the rail's project searches the others.
+    click(app, rowOf(app, '▸ Local project', true), 4);
+    await vi.waitFor(() => expect(frame(app)).toContain('Search projects'));
+    await press(app, 'Second', '▸ Project: Second project');
+    await press(app, '\r', '▸ Second project');
   });
 
-  it('lists every project in the rail and finds each project as it was left', async () => {
+  it('shows only the open project in the rail, finds others by search, and each as it was left', async () => {
     const { app } = await openProject();
-    const lines = frame(app).split('\n');
-    // Both projects are listed above the sections without opening a picker.
-    expect(lines.findIndex(line => line.includes('▸ Local project'))).toBeLessThan(
-      lines.findIndex(line => line.includes('Second project')),
-    );
-    expect(lines.findIndex(line => line.includes('Second project'))).toBeLessThan(
-      lines.findIndex(line => line.includes('▸ Agents')),
-    );
+    // The rail names the open project above the sections; the others are a search away.
+    expect(rowOf(app, '▸ Local project', true)).toBeLessThan(rowOf(app, '▸ Agents', true));
+    expect(rowOf(app, 'Second project', true)).toBe(0);
+    await press(app, keys.ctrlP, 'Search projects');
+    expect(frame(app)).toContain('Project: Local project');
+    expect(frame(app)).toContain('Project: Second project');
+    expect(frame(app)).toContain('New project…');
+    // The search filters as you type; a name that matches nothing says so.
+    await press(app, 'zzz', 'Nothing matches.');
+    await press(app, keys.escape, 'Managed agents');
     await openSupport(app);
     await press(app, 'keep me', 'keep me');
 
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
-    expect(frame(app)).toContain('▸ Second project');
+    await switchProject(app, 'Second project');
     expect(frame(app)).not.toContain('keep me');
     // The other project's unsent draft still counts when quitting, and says where it is.
     await press(app, keys.ctrlQ, '1 unsent message in Local project will be discarded');
@@ -290,10 +287,8 @@ describe('Project workspace navigation', () => {
     await gone(app, 'will be discarded');
 
     // Back to the first project: the same agent, conversation and draft, with focus where it was.
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write('\x1b[A');
-    await press(app, '\r', 'keep me');
-    expect(frame(app)).toContain('▸ Local project');
+    await switchProject(app, 'Local project');
+    expect(frame(app)).toContain('keep me');
     expect(frame(app)).toContain('Tab threads · Ctrl+N new thread');
     await press(app, '!', 'keep me!');
   });
@@ -311,9 +306,7 @@ describe('Project workspace navigation', () => {
   it('refreshes and reads environments only for the shown project', async () => {
     const { app } = await openProject();
     await vi.waitFor(() => expect(server!.environmentReads(projectId)).toBe(1));
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
+    await switchProject(app, 'Second project');
     await vi.waitFor(() => expect(server!.environmentReads(secondProjectId)).toBe(1));
 
     app.stdin.write('\x12');
@@ -331,13 +324,15 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('No projects');
 
     server.failProjects(undefined);
-    await press(app, '\x12', 'Second project');
+    await press(app, '\x12', '▸ Local project');
+    await gone(app, 'Failed');
     server.failProjects(403);
     app.stdin.write('\x12');
-    // The rail marks the list as refused but keeps both projects and the open one.
+    // The rail marks the list as refused but keeps the open project, and search keeps both.
     await vi.waitFor(() => expect(frame(app)).toContain('Access denied'));
     expect(frame(app)).toContain('▸ Local project');
-    expect(frame(app)).toContain('Second project');
+    await press(app, keys.ctrlP, 'Project: Second project');
+    expect(frame(app)).toContain('Project: Local project');
   });
 
   it('collapses the rail when narrow and keeps the chat and draft through a too-small terminal', async () => {
@@ -487,15 +482,15 @@ describe('Organizations and project creation', () => {
     const app = track(renderApp({ platform: server.platform, resourceId }));
     await press(app, '', 'Ask about agents');
 
-    click(app, rowOf(app, '+ New project', true), 4);
-    await vi.waitFor(() => expect(frame(app)).toContain('[ Create ]'));
+    await press(app, keys.ctrlP, 'Search projects');
+    await press(app, 'New project', '▸ New project…');
+    await press(app, '\r', '[ Create ]');
     // Escape cancels: nothing was created.
     app.stdin.write(keys.escape);
     await gone(app, '[ Create ]');
     expect(server.projectCreates).toHaveLength(0);
 
-    click(app, rowOf(app, '+ New project', true), 4);
-    await vi.waitFor(() => expect(frame(app)).toContain('[ Create ]'));
+    await jump(app, 'New project', '[ Create ]');
     // A blank name is refused before any request.
     await press(app, '\r', 'Name is required.');
     expect(server.projectCreates).toHaveLength(0);
@@ -515,7 +510,7 @@ describe('Organizations and project creation', () => {
     app.stdin.write('\r');
     resume();
     await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
-    await vi.waitFor(() => expect(rowOf(app, 'growth-eu', true)).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(rowOf(app, '▸ growth-eu', true)).toBeGreaterThan(0));
     expect(server.projectCreates).toEqual([
       { organizationId: 'local-org', body: { name: 'growth-eu', region: 'eu-west' } },
     ]);

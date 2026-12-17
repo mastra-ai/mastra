@@ -548,7 +548,7 @@ export class Workstation implements Component {
     else if (this.#current?.workspace.capturesKeys && !this.#confirmation && !this.#tooSmall)
       this.#current.workspace.handleKey(data);
     else if (isKey(data, 'ctrl+p')) {
-      if (!this.#confirmation) this.#current?.workspace.focusProjects();
+      if (!this.#confirmation) this.#current?.workspace.searchProjects();
     } else if (isKey(data, 'ctrl+r')) {
       this.#loadProjects();
       for (const listener of [...(this.#current?.refreshListeners ?? [])]) listener();

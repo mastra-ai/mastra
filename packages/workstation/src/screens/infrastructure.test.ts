@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, resourceId, startTestPlatform } from '../test-server.js';
-import { renderApp } from '../test-terminal.js';
+import { renderApp, switchProject } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 import { Infrastructure } from './infrastructure.js';
 
@@ -243,17 +243,13 @@ describe('Infrastructure', () => {
     await category(app, 'Databases', '3 databases');
     await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(3));
 
-    await press(app, '\x10', 'Enter switch project');
-    app.stdin.write('\x1b[B');
-    await press(app, '\r', '▸ Second project');
+    await switchProject(app, 'Second project');
     await new Promise(resolve => setTimeout(resolve, 100));
     const hidden = reads();
     await new Promise(resolve => setTimeout(resolve, 250));
     expect(reads()).toBe(hidden);
 
-    await press(app, '\x10', 'Enter switch project');
-    app.stdin.write('\x1b[A');
-    await press(app, '\r', '▸ Local project');
+    await switchProject(app, 'Local project');
     expect(frame(app)).toContain('3 databases');
     await vi.waitFor(() => expect(reads()).toBeGreaterThan(hidden + 1));
   });

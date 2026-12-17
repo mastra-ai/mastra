@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, secondProjectId, startTestPlatform } from '../test-server.js';
-import { renderApp } from '../test-terminal.js';
+import { renderApp, switchProject } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 
 const keys = {
@@ -10,7 +10,6 @@ const keys = {
   down: '\x1b[B',
   right: '\x1b[C',
   ctrlK: '\x0b',
-  ctrlP: '\x10',
 };
 
 const apps: TestApp[] = [];
@@ -211,9 +210,7 @@ describe('Traces', () => {
     await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'Loading traces…');
 
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
+    await switchProject(app, 'Second project');
     const switched = app.frames.length;
     resume();
     await press(app, keys.escape, '↑↓ move');
@@ -251,9 +248,7 @@ describe('Traces', () => {
 
   it('asks for setup instead of querying another region when the project’s region has no endpoint', async () => {
     const app = await openProject({ observabilityRegions: ['us'] });
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
+    await switchProject(app, 'Second project');
     await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'Setup required');
     expect(frame(app)).toContain('No observability endpoint is configured for region "eu"');

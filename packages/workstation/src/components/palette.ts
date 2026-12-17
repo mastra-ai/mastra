@@ -18,7 +18,8 @@ export interface PaletteItem {
 
 /**
  * Ctrl+K jump list: sections, agents, environment scope, theme and help, filtered as you type. It
- * opens on `last`, the item last run from where it was opened, so Enter repeats that jump.
+ * opens on `last`, the item last run from where it was opened, so Enter repeats that jump. Ctrl+P
+ * uses the same list, titled for project search.
  */
 export class Palette {
   #cursor = 0;
@@ -28,13 +29,17 @@ export class Palette {
     private readonly items: () => PaletteItem[],
     last?: string,
     onRun?: (item: PaletteItem) => void,
+    private readonly labels: { title: string; placeholder: string } = {
+      title: 'Go to',
+      placeholder: 'Section, agent, environment, project, theme, help',
+    },
   ) {
     this.#cursor = Math.max(
       0,
       items().findIndex(item => item.id === last),
     );
     this.#field = new TextField({
-      placeholder: 'Section, agent, environment, theme, help',
+      placeholder: labels.placeholder,
       onChange: () => (this.#cursor = 0),
       onSubmit: () => {
         const item = this.#matches()[this.#selected()];
@@ -81,7 +86,7 @@ export class Palette {
     });
     if (!matches.length) rows.push(paint('Nothing matches.', { color: theme.muted }));
     return [
-      paint('Go to', { color: theme.accent, bold: true }),
+      paint(this.labels.title, { color: theme.accent, bold: true }),
       ...composer(theme, width, active, this.#field.render(width - 4, active, theme)),
       ...block(rows, visible),
       paint('↑↓ select · Enter go · Esc close', { color: theme.muted }),

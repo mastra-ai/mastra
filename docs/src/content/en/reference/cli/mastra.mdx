@@ -11,7 +11,7 @@ You can use the Command-Line Interface (CLI) provided by Mastra to develop, buil
 
 ## `mastra workstation`
 
-Opens Mastra Workstation, a full-screen terminal workspace for your Mastra Platform projects. Every project you can open is listed in its navigation rail. Chat with managed agents, watch background runs, approve tools, edit agent configuration, manage project, personal and agent-owned connections, inspect the project's traces, monitor its deploys and hosted resources, browse its file systems, read its Knowledge pages and Memory threads, and review dataset experiments, or ask for any of it in plain language in the Workstation section, the default view, which asks before every change. Monitoring is read-only. Local code-defined agents and billing controls aren't available in this workspace.
+Opens Mastra Workstation, a full-screen terminal workspace for your Mastra Platform projects. Its navigation rail shows the open project, and Ctrl+P searches every other project you can open. Chat with managed agents, watch background runs, approve tools, edit agent configuration, manage project, personal and agent-owned connections, inspect the project's traces, monitor its deploys and hosted resources, browse its file systems, read its Knowledge pages and Memory threads, and review dataset experiments, or ask for any of it in plain language in the Workstation section, the default view, which asks before every change. Monitoring is read-only. Local code-defined agents and billing controls aren't available in this workspace.
 
 Use an interactive terminal with at least 70 columns and 18 rows. Sign in first:
 
@@ -44,12 +44,12 @@ On a failed trace in Traces, or an agent Fleet marks with failed runs in the las
 
 ### Navigation
 
-A rail on the left names your organization, lists your projects, then the shown project's sections, grouped as the Platform is: Workstation, Agents and Fleet, Observability (Traces), Evaluation (Datasets), and Infrastructure (Deploys, Memory, Knowledge, Connect, File systems, Sandboxes, Browsers, Databases, Environments). Select the organization to switch to another one you belong to: projects reload and the choice is remembered for the next launch. **+ New project** opens a dialog that creates a project and opens it. Escape backs out of either without changing anything. Switching projects keeps each project's section, thread and drafts as you left them. Type to filter agents, then use arrow keys and Enter to select. Only the focused pane receives typing, so shortcuts never end up in a draft. The mouse also works, selecting projects, sections, rows and tabs to open them, with wheel scrolling.
+A rail on the left names your organization, then the open project, then its sections, grouped as the Platform is: Workstation, Agents and Fleet, Observability (Traces), Evaluation (Datasets), and Infrastructure (Deploys, Memory, Knowledge, Connect, File systems, Sandboxes, Browsers, Databases, Environments). Select the organization to switch to another one you belong to: projects reload and the choice is remembered for the next launch. Select the project, or press Ctrl+P, to search for another project; **New project…** at the end of that list opens a dialog that creates a project and opens it. Escape backs out of either without changing anything. Switching projects keeps each project's section, thread and drafts as you left them. Type to filter agents, then use arrow keys and Enter to select. Only the focused pane receives typing, so shortcuts never end up in a draft. The mouse also works, selecting sections, rows and tabs to open them, with wheel scrolling.
 
 | Shortcut | Action |
 | - | - |
 | Ctrl+K | Go to a section, managed agent, environment, project, theme or help, or sign in again; opens on the jump last made from the current section |
-| Ctrl+P | Move to the project list; arrow keys and Enter switch project |
+| Ctrl+P | Search projects: type to filter, then arrow keys and Enter switch project |
 | Ctrl+A | Open agents |
 | Ctrl+E | Edit the selected agent's configuration. In the Workstation section, open Neovim in the coding sandbox |
 | Ctrl+\\ | Return from Neovim to the Workstation thread |

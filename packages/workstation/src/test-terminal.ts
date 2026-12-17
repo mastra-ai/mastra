@@ -26,6 +26,29 @@ export interface TestApp {
   unmount(): void;
 }
 
+async function shows(app: TestApp, text: string, inRail = false) {
+  const deadline = Date.now() + 5_000;
+  const visible = () =>
+    app
+      .lastFrame()
+      .split('\n')
+      .some(line => (inRail ? line.slice(0, 22) : line).includes(text));
+  while (!visible()) {
+    if (Date.now() > deadline) throw new Error(`Never showed "${text}". Last frame:\n${app.lastFrame()}`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+/** Ctrl+P, then the project's name and Enter: how a person moves to another project. */
+export async function switchProject(app: TestApp, name: string) {
+  app.stdin.write('\x10');
+  await shows(app, 'Search projects');
+  app.stdin.write(name);
+  await shows(app, `▸ Project: ${name}`);
+  app.stdin.write('\r');
+  await shows(app, `▸ ${name}`, true);
+}
+
 const hex = (value: number) => `#${value.toString(16).padStart(6, '0')}`;
 
 /**

@@ -19,29 +19,25 @@ export interface ProjectList {
 }
 
 export interface RailOptions {
+  /** The project list's state: a failed or loading list is flagged under the current project. */
   projects: ProjectList;
   /** The organization the rail sits in; clicking the row opens the switcher. */
   organization?: string;
-  currentProject: string;
-  /** Index into `projects.items` highlighted while the projects part has focus. */
-  projectCursor: number;
+  /** The open project's name; clicking it opens project search. */
+  currentProjectName: string;
   domain: DomainId;
   /** Highlights the entry matching this infrastructure category when the domain is infrastructure. */
   category?: InfrastructureCategory;
   /** Index into `railEntries` highlighted while the sections part has focus. */
   sectionCursor: number;
-  /** Which part of the rail has keyboard focus, if any. */
-  focus?: 'projects' | 'sections';
+  /** Whether the sections have keyboard focus. */
+  focus?: 'sections';
   collapsed: boolean;
   height: number;
 }
 
 /** What sits on one rail row, so clicks can land on it. */
-export type RailTarget =
-  | { kind: 'project'; index: number }
-  | { kind: 'section'; index: number }
-  | { kind: 'organization' }
-  | { kind: 'new-project' };
+export type RailTarget = { kind: 'project' } | { kind: 'section'; index: number } | { kind: 'organization' };
 
 /** The entry the rail highlights as current: the open section, by category for Infrastructure. */
 export function currentEntryIndex(domain: DomainId, category?: InfrastructureCategory): number {
@@ -51,13 +47,6 @@ export function currentEntryIndex(domain: DomainId, category?: InfrastructureCat
   return exact >= 0 ? exact : railEntries.findIndex(entry => entry.domain === domain);
 }
 
-/** Window of `count` rows out of `total`, keeping `index` in view. */
-function windowAround(index: number, total: number, count: number): [number, number] {
-  if (total <= count) return [0, total];
-  const start = Math.max(0, Math.min(index - Math.floor(count / 2), total - count));
-  return [start, start + count];
-}
-
 /** Two-letter form of an entry for the collapsed rail. */
 function initials(entry: RailEntry): string {
   const words = entry.label.split(' ');
@@ -65,23 +54,13 @@ function initials(entry: RailEntry): string {
 }
 
 /**
- * Persistent navigation: the user's projects, then the current project's sections, grouped and
+ * Persistent navigation: the organization, the open project, then its sections, grouped and
  * named like the Platform sidebar. Collapses to initials on narrow terminals. Returns the rendered
  * lines and, per line, what a click on it should do.
  */
 export function rail(theme: Theme, options: RailOptions): { lines: string[]; targets: (RailTarget | undefined)[] } {
-  const {
-    projects,
-    organization,
-    currentProject,
-    projectCursor,
-    domain,
-    category,
-    sectionCursor,
-    focus,
-    collapsed,
-    height,
-  } = options;
+  const { projects, organization, currentProjectName, domain, category, sectionCursor, focus, collapsed, height } =
+    options;
   const width = collapsed ? 5 : EXPANDED_WIDTH;
   const inner = width - 3;
   const border = paint('│', { color: focus ? theme.accent : theme.borderMuted });
@@ -107,35 +86,21 @@ export function rail(theme: Theme, options: RailOptions): { lines: string[]; tar
   });
 
   const state = projects.state;
-  const stateLine = state
-    ? paint(fitLine(collapsed ? '!' : stateLabels[state.kind], inner), {
-        color: state.kind === 'loading' ? theme.muted : theme.error,
-      })
-    : undefined;
-  // The organization, headings, the gap, "+ New project" and the sections always fit; projects get the rest.
-  const fixed = sections.length + (collapsed ? 3 : 5) + (stateLine ? 1 : 0);
-  const room = Math.max(1, height - fixed);
-  const cursor = focus === 'projects' ? projectCursor : projects.items.findIndex(entry => entry.id === currentProject);
-  const [start, end] = windowAround(Math.max(0, cursor), projects.items.length, room);
-  projects.items.slice(start, end).forEach((entry, offset) => {
-    const isCurrent = entry.id === currentProject;
-    const name = safeText(entry.name);
-    const label = collapsed ? name.slice(0, 2) : `${isCurrent ? '▸' : ' '} ${name}`;
-    rows.push({
-      text: item(label, isCurrent, focus === 'projects' && start + offset === projectCursor),
-      target: { kind: 'project', index: start + offset },
-    });
-  });
-  if (stateLine) rows.push({ text: stateLine });
-  // Projects are created right here; the row opens a dialog, it never creates by itself.
+  // Other projects are found by search; the rail names the open one, and clicking it opens that search.
+  const name = safeText(currentProjectName);
   rows.push({
-    text: paint(fitLine(collapsed ? '+' : '+ New project', inner), { color: theme.muted }),
-    target: { kind: 'new-project' },
+    text: item(collapsed ? name.slice(0, 2) : `▸ ${name}`, true, false),
+    target: { kind: 'project' },
   });
+  if (state && state.kind !== 'loading')
+    rows.push({ text: paint(fitLine(collapsed ? '!' : stateLabels[state.kind], inner), { color: theme.error }) });
   if (collapsed) rows.push({ text: paint('──', { color: theme.borderMuted }) });
   else {
-    rows.unshift({ text: heading('Projects') });
-    rows.push({ text: '' });
+    rows.unshift({ text: heading('Project') });
+    rows.push(
+      { text: paint(fitLine('Ctrl+P search', inner), { color: theme.muted }), target: { kind: 'project' } },
+      { text: '' },
+    );
   }
   // The organization sits above everything: clicking it switches the whole workspace.
   rows.unshift(
