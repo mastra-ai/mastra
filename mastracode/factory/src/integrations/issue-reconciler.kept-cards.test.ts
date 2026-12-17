@@ -11,6 +11,8 @@ import type { Intake } from '../capabilities/intake.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { FactoryProject } from '../storage/domains/projects/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { IntegrationContext } from './base.js';
+import { issueSource } from './intake-scope.js';
 import { createIssueReconciler } from './issue-reconciler.js';
 import { KeptCards } from './kept-cards.js';
 
@@ -121,6 +123,31 @@ describe('issue sweeps over kept cards', () => {
       metadata: (_item, issue) => ({ state: issue.state }),
     });
   }
+
+  it('retries only the frozen card page even after board changes', async () => {
+    const project = await createProject(sweeping, 'Factory');
+    for (let i = 0; i < 51; i++) await createJiraCard(sweeping, project, `ENG-${i}`);
+    const source = issueSource(
+      'jira',
+      {
+        storage: { projects: sweeping.projects, intake: { listBindings: async () => [] } },
+        runtime: { keptCards: sweeping.cards, workItems: sweeping.workItems },
+      } as unknown as IntegrationContext,
+      300000,
+      jiraSweep(sweeping),
+    );
+    const targets = await source.discover({ due: ['issues'], backlog: [] });
+    expect(targets).toHaveLength(2);
+    await source.execute(targets[0]!, async () => {});
+    expect(asked).toHaveLength(50);
+    await createJiraCard(sweeping, project, 'ENG-new');
+    await source.execute(targets[1]!, async () => {});
+    expect(new Set(asked).size).toBe(51);
+    await source.execute(targets[1]!, async () => {});
+    expect(asked).toHaveLength(52);
+    expect(asked[51]).toBe(asked[50]);
+    expect(asked).not.toContain('ENG-new');
+  });
 
   it('asks the provider about every card without reading the database while nothing changes', async () => {
     const project = await createProject(sweeping, 'Factory');

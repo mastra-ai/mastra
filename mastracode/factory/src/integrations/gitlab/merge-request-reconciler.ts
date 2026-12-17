@@ -5,7 +5,7 @@ import type { FactoryProject } from '../../storage/domains/projects/base.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
 import type { Card } from '../../storage/domains/work-items/base.js';
 import type { IntegrationContext } from '../base.js';
-import { checkSweep, sweepOperation, sweepProjects } from '../intake-scope.js';
+import { checkSweep, sweepCards, sweepOperation, sweepProjects } from '../intake-scope.js';
 import type { IssueReconcileSummary } from '../issue-reconciler.js';
 import { storageCards } from '../kept-cards.js';
 import { decodeMergeRequestReference, gitlabConnection, GITLAB_TRUSTED_ACCESS_LEVEL } from './integration.js';
@@ -192,7 +192,7 @@ export function attachGitLabMergeRequestReconciler(
       let mergeRequests: Card[];
       try {
         const cards = await source.cards({ orgId: project.orgId, factoryProjectId: project.id });
-        mergeRequests = cards.filter(
+        mergeRequests = sweepCards(cards).filter(
           item => item.externalSource?.integrationId === 'gitlab' && item.externalSource.type === 'pull-request',
         );
         // Before the boards are loaded: a project with no merge request cards costs no read.

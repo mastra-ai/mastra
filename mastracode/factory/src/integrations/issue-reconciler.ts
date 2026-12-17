@@ -1,7 +1,7 @@
 import type { Intake, IntakeIssue, ResolvedIntakeDispatch } from '../capabilities/intake.js';
 import type { FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
-import { checkSweep, sweepOperation, sweepProjects } from './intake-scope.js';
+import { checkSweep, sweepCards, sweepOperation, sweepProjects } from './intake-scope.js';
 import { storageCards } from './kept-cards.js';
 import type { CardSource } from './kept-cards.js';
 
@@ -174,7 +174,7 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
         summary.errors.push({ projectId: project.id, error: error instanceof Error ? error.message : String(error) });
         continue;
       }
-      const candidates = issueItems(project, all, options.integrationId);
+      const candidates = issueItems(project, sweepCards(all), options.integrationId);
       const items = scope
         ? candidates.filter(item => scope.scopes.some(target => scope.matches(item, target)))
         : candidates;
