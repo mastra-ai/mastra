@@ -67,14 +67,6 @@ export interface SessionRowViewer extends SessionStatusViewer {
   revealChildSessions: boolean;
 }
 
-export interface RunReach {
-  authEnabled: boolean;
-  viewerUserId: string;
-  factoryProjectId: string;
-  visibleSessionIds: Pick<ReadonlySet<string>, 'has'>;
-  sessionOnThread(threadId: string): string | undefined;
-}
-
 type SessionRowFields = Omit<SessionRow, 'childRows'>;
 type SessionActivityStatus = SessionRow['status'];
 
@@ -475,22 +467,4 @@ export class SessionRowIndex {
 
 export function isInFlight(status: SessionActivityStatus): boolean {
   return status !== 'idle' && status !== 'done';
-}
-
-// A run predating shared resources also ran under its session id as resource.
-export function runningSessionIds(
-  runs: readonly { threadId: string; resourceId?: string }[],
-  reach: RunReach,
-): Set<string> {
-  const reachable = (resourceId: string) =>
-    !reach.authEnabled ||
-    resourceId === reach.viewerUserId ||
-    resourceId === reach.factoryProjectId ||
-    reach.visibleSessionIds.has(resourceId);
-  return new Set(
-    runs.flatMap(run => {
-      if (run.resourceId !== undefined && !reachable(run.resourceId)) return [];
-      return [run.threadId, run.resourceId, reach.sessionOnThread(run.threadId)].filter(id => id !== undefined);
-    }),
-  );
 }

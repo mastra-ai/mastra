@@ -1,0 +1,217 @@
+import { Agent } from '@mastra/core/agent';
+import { agentThreadStreamRuntime, DurableStepIds } from '@mastra/core/agent/durable';
+import { AgentController } from '@mastra/core/agent-controller';
+import type { AgentControllerEvent } from '@mastra/core/agent-controller';
+import { MockMemory } from '@mastra/core/memory';
+import { InMemoryStore } from '@mastra/core/storage';
+import type { WorkflowsStorage } from '@mastra/core/storage';
+import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
+import { createTool } from '@mastra/core/tools';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
+
+import { ProjectSessions } from '../routes/project-sessions.js';
+import type { RowSession } from './session-rows.js';
+import { leasedThreadRuns, processSessionRuns, readSessionRuns } from './session-runs.js';
+import type { SessionRunSources, ThreadRun } from './session-runs.js';
+
+const PROJECT = 'fp1';
+const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+
+function row(sessionId: string, { userId = 'u1', visibility = 'org' as RowSession['visibility'] } = {}): RowSession {
+  return { id: sessionId, sessionId, userId, title: sessionId, visibility, updatedAt: new Date(0) };
+}
+
+/** What the session routes ask for one reader: the sessions it sees, and the sessions the project's cards name. */
+function query(rows: RowSession[], { viewer = 'u1', cards = [] as string[] } = {}) {
+  const sessions = new ProjectSessions(rows);
+  return {
+    orgId: 'org1',
+    factoryProjectId: PROJECT,
+    viewerUserId: viewer,
+    seen: sessions.seenBy(viewer),
+    cardSessionIds: new Set(cards),
+    session: (sessionId: string) => sessions.get(sessionId),
+  };
+}
+
+const facts = (running: string[], parked: string[]) => ({ running: new Set(running), parked: new Set(parked) });
+
+afterEach(() => {
+  agentThreadStreamRuntime.resetForTests();
+});
+
+describe('a Factory session on a real controller', () => {
+  /**
+   * A session whose run holds until `ask()` lets it call a tool that needs a person's approval, which
+   * parks it: the run in flight, then the parked run, as core writes them.
+   */
+  async function sessionAsking() {
+    let ask!: () => void;
+    const asked = new Promise<void>(resolve => (ask = resolve));
+    const model = new MastraLanguageModelV2Mock({
+      doStream: async () => ({
+        stream: new ReadableStream({
+          async start(stream) {
+            stream.enqueue({ type: 'stream-start', warnings: [] });
+            await asked;
+            stream.enqueue({ type: 'tool-call', toolCallId: 'call-1', toolName: 'deploy', input: '{}' });
+            stream.enqueue({ type: 'finish', finishReason: 'tool-calls', usage });
+            stream.close();
+          },
+        }),
+      }),
+    });
+    const deploy = createTool({
+      id: 'deploy',
+      description: 'deploy the app',
+      inputSchema: z.object({}),
+      requireApproval: true,
+      execute: async () => ({ deployed: true }),
+    });
+    const storage = new InMemoryStore();
+    const controller = new AgentController({
+      id: 'code',
+      storage,
+      memory: new MockMemory({ storage }),
+      modes: [
+        {
+          id: 'build',
+          name: 'Build',
+          default: true,
+          agent: new Agent({ id: 'agent', name: 'agent', instructions: 'test', model, tools: { deploy } }),
+        },
+      ],
+    });
+    await controller.init();
+    // A Factory session's own thread carries its id, under its project's resource once shared.
+    const session = await controller.createSession({ id: 'chat', resourceId: PROJECT, threadId: 'chat' });
+    const events: AgentControllerEvent[] = [];
+    session.subscribe(event => events.push(event));
+    const hosts: Record<string, SessionRunSources> = {
+      'a host whose runs go through this process': processSessionRuns({
+        activeRuns: () => controller.listActiveThreadRuns(),
+        storage,
+      }),
+      'a host that reads thread leases': {
+        sharedResource: factoryProjectId => factoryProjectId,
+        runs: leasedThreadRuns(() => session.machinery.getAgent().getPubSub()),
+        workflows: () => storage.getStore('workflows'),
+      },
+    };
+    return { session, events, ask, hosts };
+  }
+
+  it('shows the session working while its run streams, then waiting once the run asks for approval', async () => {
+    const { session, events, ask, hosts } = await sessionAsking();
+    const reader = query([row('chat'), row('quiet')]);
+
+    void session.sendMessage({ content: 'ship it' }).catch(() => {});
+    await vi.waitFor(() => expect(session.run.isRunning()).toBe(true));
+    for (const [host, sources] of Object.entries(hosts)) {
+      await expect(readSessionRuns(sources, reader), host).resolves.toEqual(facts(['chat'], []));
+    }
+
+    ask();
+    await vi.waitFor(() => expect(events.some(event => event.type === 'tool_approval_required')).toBe(true));
+    for (const [host, sources] of Object.entries(hosts)) {
+      await vi.waitFor(async () => expect(await readSessionRuns(sources, reader), host).toEqual(facts([], ['chat'])));
+    }
+  });
+});
+
+describe('readSessionRuns', () => {
+  async function workflowsStore() {
+    const workflows = await new InMemoryStore().getStore('workflows');
+    if (!workflows) throw new Error('Missing workflows store');
+    return workflows;
+  }
+
+  /** A durable agent run parked on a tool approval, as core stores it. */
+  function park(workflows: WorkflowsStorage, runId: string, thread: { threadId: string; resourceId: string }) {
+    return workflows.persistWorkflowSnapshot({
+      workflowName: DurableStepIds.AGENTIC_LOOP,
+      runId,
+      resourceId: thread.resourceId,
+      snapshot: { status: 'suspended', context: { input: { messageListState: { memoryInfo: thread } } } } as never,
+    });
+  }
+
+  function sources(
+    workflows: WorkflowsStorage | undefined,
+    runs: ThreadRun[],
+    stamps: Record<string, string> = {},
+  ): SessionRunSources {
+    return {
+      sharedResource: factoryProjectId => factoryProjectId,
+      runs: () => runs,
+      workflows: () => workflows,
+      sessionOfThread: ({ threadId }) => stamps[threadId],
+    };
+  }
+
+  it('shows a session working when a newer run holds its thread past a parked one', async () => {
+    const workflows = await workflowsStore();
+    await park(workflows, 'old', { threadId: 'chat', resourceId: PROJECT });
+
+    await expect(
+      readSessionRuns(
+        sources(workflows, [{ runId: 'new', threadId: 'chat', resourceId: PROJECT }]),
+        query([row('chat')]),
+      ),
+    ).resolves.toEqual(facts(['chat'], []));
+    // A parked run keeps its thread's lease while it stays warm.
+    await expect(
+      readSessionRuns(
+        sources(workflows, [{ runId: 'old', threadId: 'chat', resourceId: PROJECT }]),
+        query([row('chat')]),
+      ),
+    ).resolves.toEqual(facts([], ['chat']));
+  });
+
+  it("shows a session's later thread, which names it, and leaves a thread naming a private session under the project's resource out", async () => {
+    const workflows = await workflowsStore();
+    await park(workflows, 'asks', { threadId: 'later-thread', resourceId: 'u1' });
+    const runs = [
+      { runId: 'a', threadId: 'second-thread', resourceId: PROJECT },
+      { runId: 'b', threadId: 'planted', resourceId: PROJECT },
+    ];
+    const stamps = { 'second-thread': 'shared', 'later-thread': 'mine', planted: 'mine' };
+
+    await expect(
+      readSessionRuns(sources(workflows, runs, stamps), query([row('shared'), row('mine', { visibility: 'private' })])),
+    ).resolves.toEqual(facts(['shared'], ['mine']));
+  });
+
+  it("keeps runs under another person's resource from a reader, but reaches a card's session and an old session under its own id", async () => {
+    const workflows = await workflowsStore();
+    await park(workflows, 'theirs-asks', { threadId: 'theirs', resourceId: 'u2' });
+    const runs = [
+      { runId: 'a', threadId: 'mine', resourceId: 'u2' },
+      { runId: 'b', threadId: 'their-card', resourceId: PROJECT },
+      { runId: 'c', threadId: 'old-thread', resourceId: 'old' },
+    ];
+    const reader = query(
+      [
+        row('mine'),
+        row('theirs', { userId: 'u2', visibility: 'private' }),
+        row('their-card', { userId: 'u2', visibility: 'private' }),
+        row('old'),
+      ],
+      { cards: ['their-card'] },
+    );
+
+    await expect(readSessionRuns(sources(workflows, runs), reader)).resolves.toEqual(facts(['their-card', 'old'], []));
+  });
+
+  it('reads no parked run where the host stores none, and refuses to answer when parked runs cannot be listed', async () => {
+    const runs = [{ runId: 'a', threadId: 'chat', resourceId: PROJECT }];
+    await expect(readSessionRuns(sources(undefined, runs), query([row('chat')]))).resolves.toEqual(facts(['chat'], []));
+
+    const workflows = await workflowsStore();
+    workflows.listWorkflowRuns = async () => {
+      throw new Error('store down');
+    };
+    await expect(readSessionRuns(sources(workflows, runs), query([row('chat')]))).rejects.toThrow('store down');
+  });
+});

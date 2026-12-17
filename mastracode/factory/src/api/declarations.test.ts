@@ -31,7 +31,7 @@ function servedOperations(): FactoryOperation[] {
       queueHealth: {},
       liveSessions: {},
       projectSessions: async () => [],
-      activeRuns: () => [],
+      sessionRuns: {},
     } as never).routes(),
     ...buildAutomationRunRoutes({ auth: {}, audit: {}, projects: {}, workItems, configVersion: 'test' } as never),
     ...new BoardRoutes({ auth: {}, audit: {}, projects: {}, workItems, storage: {}, boards: {} } as never).routes(),

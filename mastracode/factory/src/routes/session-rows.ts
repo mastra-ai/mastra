@@ -8,6 +8,8 @@ import { requireProject } from '../api/project.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import { sessionActivity, sessionRowsView } from '../session/session-row-view.js';
 import type { RowSession, SessionRowIndex, SessionStatusViewer } from '../session/session-rows.js';
+import { readSessionRuns } from '../session/session-runs.js';
+import type { SessionRunSources } from '../session/session-runs.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { hashedBody } from './board-snapshot.js';
@@ -25,28 +27,6 @@ interface ProjectScope {
 
 type ViewerScope = ProjectScope & { userId: string };
 
-/** Whose runs a host is asked about: the sessions one reader may hear of in one project. */
-export interface SessionRunsQuery extends ProjectScope {
-  viewerUserId: string;
-  /** The project's sessions the reader may see. */
-  seen: SeenSessions<RowSession>;
-  /** Every session the project's cards name, whoever may see it, by the id its row goes by. */
-  cardSessionIds: ReadonlySet<string>;
-}
-
-/** Which of a project's sessions have a run going, and which wait on a person's answer, by the id their rows go by. */
-export interface SessionLivenessFacts {
-  running: ReadonlySet<string>;
-  /** Absent on a host whose runs never wait on a person. */
-  parked?: ReadonlySet<string>;
-}
-
-/** Tells the session routes which sessions run now and which wait on a person, read once per request. */
-export interface SessionLiveness {
-  /** Answer for the sessions in `seen` and `cardSessionIds`; other ids are ignored. */
-  read(query: SessionRunsQuery): SessionLivenessFacts | Promise<SessionLivenessFacts>;
-}
-
 export interface SessionRowRouteDependencies {
   /** The caller and the project in the `:id` param; throws the refusal otherwise. */
   resolveProject(input: OperationInput, ctx: OperationContext): Promise<ViewerScope>;
@@ -58,10 +38,9 @@ export interface SessionRowRouteDependencies {
   sessionCards(scope: ProjectScope): Promise<readonly Card[]>;
   /** The project's sessions: at least those the reader sees. */
   projectSessions: ProjectSessionsReader<RowSession>;
-  liveness: SessionLiveness;
+  /** Where the host's runs are: Factory reads which sessions run and which wait on a person from them. */
+  runs: SessionRunSources;
 }
-
-const NONE_PARKED: ReadonlySet<string> = new Set();
 
 interface SessionFacts {
   seen: SeenSessions<RowSession>;
@@ -86,8 +65,14 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
   const seen = sessions.seenBy(scope.userId);
   const index = sessions.rowIndex(cards, boards);
   const { cardSessionIds } = index;
-  const live = await deps.liveness.read({ ...project, viewerUserId: scope.userId, seen, cardSessionIds });
-  const parked = live.parked ?? NONE_PARKED;
+  const live = await readSessionRuns(deps.runs, {
+    ...project,
+    viewerUserId: scope.userId,
+    seen,
+    cardSessionIds,
+    session: sessionId => sessions.get(sessionId),
+  });
+  const { parked } = live;
   return {
     seen,
     cards,
@@ -173,13 +158,14 @@ export interface SessionRowRoutesDeps extends RouteDependencies {
   boards: ProjectBoardSource;
   /** The project's sessions: at least those the reader sees, as `viewerUserId` names them. */
   projectSessions: ProjectSessionsReader<RowSession>;
-  liveness: SessionLiveness;
+  /** Where the host's runs are: Factory reads which sessions run and which wait on a person from them. */
+  runs: SessionRunSources;
 }
 
 /**
  * The sidebar's session rows and the board's session activity, both read from one set of facts so a
- * card's marker always matches its row. A host serves them with its own sessions and liveness, and needs
- * no agent controller.
+ * card's marker always matches its row. A host serves them with its own sessions and where its runs are,
+ * and needs no agent controller.
  */
 export class SessionRowRoutes extends Route<SessionRowRoutesDeps> {
   operations(): FactoryOperation[] {

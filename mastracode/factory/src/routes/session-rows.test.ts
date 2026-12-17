@@ -1,8 +1,13 @@
+import { DurableStepIds } from '@mastra/core/agent/durable';
+import { InMemoryStore } from '@mastra/core/storage';
+import type { MastraCompositeStore } from '@mastra/core/storage';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { toBoardSource } from '../boards/project-boards.js';
 import type { RowSession } from '../session/session-rows.js';
+import { processSessionRuns } from '../session/session-runs.js';
+import type { RunThread } from '../session/session-runs.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -16,7 +21,6 @@ import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
 import { WorkItemRoutes } from './work-items.js';
 
 const ORG = 'org1';
-const PARKED_RUN = { toolName: 'ask_user', suspendedAt: 0 };
 
 let seed: FactoryStorageTestSeed;
 let sourceControl: SourceControlStorageHandle;
@@ -24,10 +28,58 @@ let projectId = '';
 let projectRepositoryId = '';
 
 interface LiveState {
-  running?: readonly { threadId: string; resourceId?: string }[];
-  parked?: ReadonlySet<string>;
+  running?: readonly RunThread[];
+  /** Threads whose run waits on a person, under the project's resource unless they say otherwise. */
+  parked?: readonly (string | RunThread)[];
   authEnabled?: boolean;
-  sessionOnThread?: ReadonlyMap<string, string>;
+  /** Threads a session opened after its first, by the session they name. */
+  stamps?: ReadonlyMap<string, string>;
+}
+
+const runOf = (thread: RunThread) => ({ ...thread, runId: `run-${thread.threadId}` });
+
+/**
+ * A Mastra store as core leaves it: each parked thread's run stored waiting on a person, and each later
+ * thread naming the session that opened it.
+ */
+function storedRuns({
+  parked,
+  stamps = new Map(),
+}: {
+  parked: readonly RunThread[];
+  stamps?: ReadonlyMap<string, string>;
+}): Pick<MastraCompositeStore, 'getStore'> {
+  const store = new InMemoryStore();
+  const ready = (async () => {
+    const [workflows, memory] = await Promise.all([store.getStore('workflows'), store.getStore('memory')]);
+    for (const thread of parked) {
+      // A durable agent run parked on a tool approval, as core stores it.
+      await workflows!.persistWorkflowSnapshot({
+        workflowName: DurableStepIds.AGENTIC_LOOP,
+        runId: runOf(thread).runId,
+        resourceId: thread.resourceId,
+        snapshot: { status: 'suspended', context: { input: { messageListState: { memoryInfo: thread } } } } as never,
+      });
+    }
+    for (const [threadId, sessionId] of stamps) {
+      await memory!.saveThread({
+        thread: {
+          id: threadId,
+          resourceId: projectId,
+          title: threadId,
+          metadata: { factorySessionId: sessionId },
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        },
+      });
+    }
+  })();
+  return {
+    getStore: (async (name: never) => {
+      await ready;
+      return store.getStore(name);
+    }) as MastraCompositeStore['getStore'],
+  };
 }
 
 function signedInApp(viewer: string): Hono {
@@ -39,10 +91,7 @@ function signedInApp(viewer: string): Hono {
   return app;
 }
 
-function buildApp(
-  viewer: string,
-  { running = [], parked = new Set(), authEnabled = true, sessionOnThread = new Map() }: LiveState = {},
-) {
+function buildApp(viewer: string, { running = [], parked = [], authEnabled = true, stamps }: LiveState = {}) {
   const app = signedInApp(viewer);
   const auth = fakeRouteAuth({ enabled: authEnabled });
   const projectSessions = createProjectSessionsReader({ sourceControls: [sourceControl], workItems: seed.workItems });
@@ -54,13 +103,17 @@ function buildApp(
       projects: seed.projects,
       workItems: seed.workItems,
       queueHealth: seed.queueHealth,
-      liveSessions: {
-        parked: sessionId => (parked.has(sessionId) ? PARKED_RUN : undefined),
-        parkedIn: () => [...parked].map(sessionId => ({ sessionId, run: PARKED_RUN })),
-        sessionOnThread: threadId => sessionOnThread.get(threadId),
-      },
+      liveSessions: { parked: () => undefined, parkedIn: () => [] },
       projectSessions,
-      activeRuns: () => running,
+      sessionRuns: processSessionRuns({
+        activeRuns: () => running.map(runOf),
+        storage: storedRuns({
+          parked: parked.map(thread =>
+            typeof thread === 'string' ? { threadId: thread, resourceId: projectId } : thread,
+          ),
+          ...(stamps ? { stamps } : {}),
+        }),
+      }),
     }).routes(),
   );
   mountApiRoutes(
@@ -323,7 +376,7 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
     const body = await readRows(
       buildApp('u1', {
         running: [{ threadId: 'second-thread', resourceId: 'u1' }],
-        sessionOnThread: new Map([['second-thread', 'mine']]),
+        stamps: new Map([['second-thread', 'mine']]),
       }),
     );
 
@@ -335,7 +388,7 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
     await proposeRunFor(await createCardSession('proposed-run', 'Proposed'));
     await createCardSession('quiet-run', 'Quiet');
 
-    const body = await readRows(buildApp('u1', { parked: new Set(['parked-run']) }));
+    const body = await readRows(buildApp('u1', { parked: ['parked-run'] }));
 
     expect(rowOf(body, 'parked-run')?.status).toBe('waiting');
     expect(rowOf(body, 'proposed-run')?.status).toBe('waiting');
@@ -345,14 +398,14 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
   it("marks a person's session waiting while its run waits on their answer", async () => {
     await createSession('asking');
 
-    const body = await readRows(buildApp('u1', { parked: new Set(['asking']) }));
+    const body = await readRows(buildApp('u1', { parked: ['asking'] }));
 
     expect(rowOf(body, 'asking')).toMatchObject({ origin: 'user', status: 'waiting' });
   });
 
   it("leaves a teammate's session waiting on its owner's answer off another reader's waiting", async () => {
     await createSession('their-asking', { userId: 'u2' });
-    const live = { running: [{ threadId: 'their-asking', resourceId: 'u2' }], parked: new Set(['their-asking']) };
+    const live = { running: [{ threadId: 'their-asking', resourceId: 'u2' }], parked: ['their-asking'] };
 
     expect(rowOf(await readRows(buildApp('u1', live)), 'their-asking')?.status).toBe('idle');
     expect(rowOf(await readRows(buildApp('u2', live)), 'their-asking')?.status).toBe('waiting');
@@ -377,7 +430,7 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
           { threadId: 'asking-first', resourceId: 'u1' },
           { threadId: 'card-asking-first', resourceId: 'u1' },
         ],
-        parked: new Set(['asking-first', 'card-asking-first']),
+        parked: ['asking-first', 'card-asking-first'],
       }),
     );
 
@@ -390,7 +443,7 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
     await createSession('follower');
     await follow(card, 'follower');
 
-    const parked = await readRows(buildApp('u1', { parked: new Set(['card-run']) }));
+    const parked = await readRows(buildApp('u1', { parked: ['card-run'] }));
     expect(rowOf(parked, 'follower')).toMatchObject({ status: 'waiting', waitingSessionId: 'card-run' });
 
     const quiet = await readRows(buildApp('u1'));
@@ -419,7 +472,7 @@ describe('GET /web/factory/projects/:id/session-activity', () => {
     const body = await readActivity(
       buildApp('u1', {
         running: [{ threadId: 'working-run', resourceId: 'u1' }],
-        parked: new Set(['parked-run']),
+        parked: ['parked-run'],
       }),
     );
 
@@ -500,11 +553,12 @@ describe('GET /web/factory/projects/:id/session-activity', () => {
 describe.each([{ authEnabled: true }, { authEnabled: false }])(
   'a private session, auth enabled: $authEnabled',
   ({ authEnabled }) => {
-    const privateIds = ['their-card-run', 'their-draft', 'their-starting'];
+    const privateIds = ['their-card-asks', 'their-card-run', 'their-draft', 'their-starting'];
 
     it("reaches only its owner through rows and the session list; activity names it to others only as a card's session", async () => {
       await createSession('team-session');
       await createCardSession('their-card-run', 'Their card', { userId: 'u2', visibility: 'private' });
+      await createCardSession('their-card-asks', 'Their asking card', { userId: 'u2', visibility: 'private' });
       await createSession('their-draft', { userId: 'u2', visibility: 'private' });
       await createSession('their-starting', { userId: 'u2', visibility: 'private', materialized: false });
       const app = buildApp('u2', {
@@ -513,7 +567,7 @@ describe.each([{ authEnabled: true }, { authEnabled: false }])(
           { threadId: 'their-card-run', resourceId: projectId },
           { threadId: 'their-draft', resourceId: 'u2' },
         ],
-        parked: new Set(['their-card-run']),
+        parked: ['their-card-asks'],
       });
 
       const [revealedRows, rows, activity, sessions] = await responsesFor(app, 'u2');
@@ -524,7 +578,7 @@ describe.each([{ authEnabled: true }, { authEnabled: false }])(
       }
       expect(JSON.parse(activity ?? '')).toMatchObject({
         runningSessionIds: ['their-card-run', 'their-draft'],
-        parkedSessionIds: ['their-card-run'],
+        parkedSessionIds: ['their-card-asks'],
       });
 
       for (const viewer of ['u1', 'u3']) {
@@ -535,7 +589,7 @@ describe.each([{ authEnabled: true }, { authEnabled: false }])(
         }
         expect(JSON.parse(activitySeen ?? ''), viewer).toMatchObject({
           runningSessionIds: ['their-card-run'],
-          parkedSessionIds: ['their-card-run'],
+          parkedSessionIds: ['their-card-asks'],
           cardStatuses: {},
           sessionHeldCardIds: [],
         });
@@ -571,6 +625,15 @@ describe('a host whose sessions are threads, with no controller', () => {
     }: { threads: readonly RowSession[]; running?: ReadonlySet<string>; parked?: ReadonlySet<string> },
   ) {
     const app = signedInApp(viewer);
+    // A private thread sits under its owner, a shared one under the project's resource.
+    const stored = storedRuns({
+      parked: threads
+        .filter(({ sessionId }) => parked?.has(sessionId))
+        .map(({ sessionId, userId, visibility }) => ({
+          threadId: sessionId,
+          resourceId: visibility === 'private' ? userId : `factory:${projectId}`,
+        })),
+    });
     mountApiRoutes(
       app as never,
       new SessionRowRoutes({
@@ -579,15 +642,11 @@ describe('a host whose sessions are threads, with no controller', () => {
         workItems: seed.workItems,
         boards: toBoardSource(undefined),
         projectSessions: async () => new ProjectSessions(threads, { cardSessionKey: 'threadId' }),
-        liveness: {
-          // One lease lookup per thread the reader may hear of.
-          read: async ({ seen, cardSessionIds }) => {
-            const heard = [...seen.sessions.map(session => session.sessionId), ...cardSessionIds];
-            return {
-              running: new Set(heard.filter(id => running.has(id))),
-              ...(parked ? { parked: new Set(heard.filter(id => parked.has(id))) } : {}),
-            };
-          },
+        runs: {
+          sharedResource: factoryProjectId => `factory:${factoryProjectId}`,
+          // The run holding each thread's lease, one lookup per thread the reader may hear of.
+          runs: asked => asked.filter(({ threadId }) => running.has(threadId)).map(runOf),
+          workflows: () => stored.getStore('workflows'),
         },
       }).routes(),
     );

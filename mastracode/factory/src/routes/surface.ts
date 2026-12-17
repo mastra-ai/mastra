@@ -52,6 +52,7 @@ import {
 } from '../session/factory-session.js';
 import type { EnsuredFactorySourceSession, OrganizationModelSources } from '../session/factory-session.js';
 import type { LiveSessions } from '../session/live-sessions.js';
+import { processSessionRuns } from '../session/session-runs.js';
 import { repositoryChosenByRun, resolveRunRepositoryFromIntake } from '../session/work-item-repository.js';
 import type { StateSigner } from '../state-signing.js';
 import type { AuditEmitter, AuditRecorder } from '../storage/domains/audit/domain.js';
@@ -1079,7 +1080,10 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           liveSessions: deps.liveSessions,
           runSlots: deps.runSlots,
           projectSessions,
-          activeRuns: () => deps.controller.listActiveThreadRuns(),
+          sessionRuns: processSessionRuns({
+            activeRuns: () => deps.controller.listActiveThreadRuns(),
+            storage: deps.factoryStorage?.getMastraStorage(),
+          }),
         }).routes()
       : []),
     ...(deps.factoryReady && deps.storedBoards

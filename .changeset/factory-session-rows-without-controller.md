@@ -2,13 +2,18 @@
 '@mastra/factory': minor
 ---
 
-A host without an agent controller or source-control sessions can now serve the sidebar's session rows and session activity routes, so its sidebar and its board's cards show each session working, waiting or idle instead of an unknown status.
+Session statuses no longer depend on the agent controller. Factory reads which sessions are running and which are waiting on someone directly from the agent runtime, so the sidebar, the board's cards and the session activity agree on every host.
 
-Mount `SessionRowRoutes` with the host's sessions and a `liveness` port in place of the controller's live sessions, active runs and auth switch. Both reads come from the same facts, so a card's marker on the board always matches its row in the sidebar. A session row needs only an id, its owner, title, visibility and last update; branch, repository and setup time are optional, and `origin` says who started a session that has no branch. A host whose sessions are single threads matches cards to them by thread with `cardSessionKey: 'threadId'`. `liveness.read` is called once per request and may answer asynchronously: `running` names the sessions with a run going, and `parked` the sessions waiting on a person's answer. Hosts whose runs never wait on a person leave out `parked`.
+- **Running:** a run holds its thread's lease while it runs.
+- **Waiting:** a run that waits for an approval is stored as suspended.
+- **Thread to session:** the host only maps each thread to its session.
+
+Any host can serve the session rows and session activity routes. Mount `SessionRowRoutes` with the host's sessions and `runs`, which says where the host's runs are. A host without an agent controller or source-control sessions, such as Mastra Platform, now shows each session as working, waiting or idle instead of unknown.
 
 ```ts
 import { ProjectSessions } from '@mastra/factory/routes/project-sessions';
 import { SessionRowRoutes } from '@mastra/factory/routes/session-rows';
+import { leasedThreadRuns } from '@mastra/factory/session/session-runs';
 
 new SessionRowRoutes({
   auth,
@@ -16,13 +21,22 @@ new SessionRowRoutes({
   workItems,
   boards,
   projectSessions: async scope => new ProjectSessions(await listThreadSessions(scope), { cardSessionKey: 'threadId' }),
-  liveness: {
-    read: async ({ seen, cardSessionIds }) =>
-      threadLiveness([...seen.sessions.map(session => session.sessionId), ...cardSessionIds]),
+  runs: {
+    sharedResource: factoryProjectId => `factory:${factoryProjectId}`,
+    runs: leasedThreadRuns(pubsub),
+    workflows: () => storage.getStore('workflows'),
   },
 }).routes();
 ```
 
-`GET /web/factory/projects/:id/session-activity` also answers `sessionStatuses`: each session's own status, by the id its row goes by, for the sessions the reader sees that are neither idle nor done. A host whose sidebar lists its own sessions reads them there, so its rows and the board's cards come from the same answer.
+- `runs.runs` answers which threads have a run in progress. `leasedThreadRuns(pubsub)` reads each thread's lease, so it finds runs on other instances. `processSessionRuns()` lists the runs of the current process and the runs suspended in its Mastra storage, as the deployed Factory does.
+- A session row needs only an id, its owner, title, visibility and last update. Branch, repository and setup time are optional. `origin` says who started a session that has no branch.
+- A host whose sessions are single threads matches cards to them by thread with `cardSessionKey: 'threadId'`.
 
-The deployed Factory's rows and statuses are unchanged.
+`GET /web/factory/projects/:id/session-activity` also answers `sessionStatuses`. It maps each session the reader can see to its own status, by the id its row goes by, and leaves out idle and finished sessions. A host whose sidebar lists its own sessions can read statuses there, so its rows and the board's cards come from the same answer.
+
+Changes in the deployed Factory:
+
+- A session waiting for an approval shows as waiting after a restart and across instances, even before anyone opens it again.
+- A suspended run that still holds its thread's lease is no longer listed in `runningSessionIds`. Its session still shows as waiting.
+- A run stored as suspended under a session's own id, from before sessions shared their project's resource, no longer shows that session as waiting.

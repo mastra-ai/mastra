@@ -1,0 +1,230 @@
+import { agentThreadStreamRuntime, DurableStepIds } from '@mastra/core/agent/durable';
+import type { PubSub } from '@mastra/core/events';
+import { getSnapshotMemoryInfo } from '@mastra/core/storage';
+import type { MastraCompositeStore, WorkflowsStorage } from '@mastra/core/storage';
+import type { WorkflowRunState } from '@mastra/core/workflows';
+
+import type { SeenSessions } from '../routes/project-sessions.js';
+import type { RowSession } from './session-rows.js';
+
+/** A memory thread, by the resource it sits under. */
+export interface RunThread {
+  readonly threadId: string;
+  readonly resourceId: string;
+}
+
+/** A run in flight, on the thread it holds. */
+export interface ThreadRun extends RunThread {
+  readonly runId: string;
+}
+
+/** The sessions one reader may hear of in one project. */
+export interface SessionRunsQuery {
+  orgId: string;
+  factoryProjectId: string;
+  viewerUserId: string;
+  /** The project's sessions the reader may see. */
+  seen: SeenSessions<RowSession>;
+  /** Every session the project's cards name, whoever may see it, by the id its row goes by. */
+  cardSessionIds: ReadonlySet<string>;
+  /** Any of the project's sessions, seen by the reader or not. */
+  session(sessionId: string): RowSession | undefined;
+}
+
+/** Which of a reader's sessions have a run going, and which wait on a person. */
+export interface SessionRunFacts {
+  running: ReadonlySet<string>;
+  parked: ReadonlySet<string>;
+}
+
+/**
+ * Where a host's runs are, as core writes them. Factory reads every session's status from these alone:
+ * a run holds its thread's lease while it runs, and a run that waits on a person is stored parked.
+ */
+export interface SessionRunSources {
+  /**
+   * The memory resource the project's shared sessions keep their threads under. A private session keeps its
+   * threads under its owner, and a session from before resources were shared keeps them under its own id.
+   */
+  sharedResource(factoryProjectId: string): string;
+  /**
+   * The runs in flight on `threads`, the own threads of the sessions asked about. A host whose runs all go
+   * through this process may name every run it holds instead, which also finds a session's later threads.
+   */
+  runs(threads: readonly RunThread[]): readonly ThreadRun[] | Promise<readonly ThreadRun[]>;
+  /** The store core writes a run parked on a person to. Absent where no run waits on one. */
+  workflows(): WorkflowsStorage | undefined | Promise<WorkflowsStorage | undefined>;
+  /**
+   * The session a thread belongs to when it is neither that session's own thread nor under its id: a thread
+   * the session opened later, which names it. Absent where each session has one thread.
+   */
+  sessionOfThread?(thread: RunThread): string | undefined | Promise<string | undefined>;
+}
+
+/**
+ * `runs` for a host whose runs may go through other processes: the run holding each thread's lease,
+ * wherever it runs. A thread whose lease can't be read is left out.
+ */
+export function leasedThreadRuns(pubsub: PubSub | (() => PubSub | Promise<PubSub>)): SessionRunSources['runs'] {
+  return async threads => {
+    const bus = typeof pubsub === 'function' ? await pubsub() : pubsub;
+    const runs = await Promise.all(
+      threads.map(async (thread): Promise<ThreadRun[]> => {
+        try {
+          const runId = await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(bus, thread);
+          return runId ? [{ ...thread, runId }] : [];
+        } catch (error) {
+          console.warn(
+            `[factory] reading the lease of thread ${thread.threadId} failed; its session shows no run: ${error instanceof Error ? error.message : error}`,
+          );
+          return [];
+        }
+      }),
+    );
+    return runs.flat();
+  };
+}
+
+/**
+ * The sources of a host whose runs all go through this process, as Factory's own server: the runs this
+ * process holds, and the parked runs and threads in its Mastra storage. A project's shared sessions keep
+ * their threads under the project's id, and a thread a session opened later names it in `factorySessionId`.
+ */
+export function processSessionRuns({
+  activeRuns,
+  storage,
+}: {
+  /** The runs this process holds, as core's thread runtime lists them. */
+  activeRuns: () => readonly { runId: string; threadId: string; resourceId?: string }[];
+  storage: Pick<MastraCompositeStore, 'getStore'> | undefined;
+}): SessionRunSources {
+  return {
+    sharedResource: factoryProjectId => factoryProjectId,
+    runs: () =>
+      activeRuns().flatMap(({ runId, threadId, resourceId }) =>
+        resourceId === undefined ? [] : [{ runId, threadId, resourceId }],
+      ),
+    workflows: () => storage?.getStore('workflows'),
+    sessionOfThread: async ({ threadId }) => {
+      const memory = await storage?.getStore('memory');
+      const stamp = (await memory?.getThreadById({ threadId }))?.metadata?.factorySessionId;
+      return typeof stamp === 'string' ? stamp : undefined;
+    },
+  };
+}
+
+/** The workflows a run's agentic loop is stored under: the classic loop and the durable one. */
+const AGENTIC_LOOP_WORKFLOWS = ['agentic-loop', DurableStepIds.AGENTIC_LOOP];
+const PAGE_SIZE = 100;
+
+/**
+ * Which of the reader's sessions run and which wait on a person, from where core writes it.
+ *
+ * A thread is parked while a run on it is stored waiting on a person (a submitted plan included). A parked
+ * run keeps its thread's lease while it stays warm, so its lease is a wait, not work; a newer run holding
+ * the thread past a parked one is work. A session with one thread running and another parked is in both.
+ *
+ * A thread belongs to a session when it is the session's own thread, sits under the session's id, or names
+ * the session (`sessionOfThread`), and only under a resource the reader's sessions use: the project's
+ * shared one, the reader's own, or a session's id. Rejects when parked runs can't be listed.
+ */
+export async function readSessionRuns(sources: SessionRunSources, query: SessionRunsQuery): Promise<SessionRunFacts> {
+  const shared = sources.sharedResource(query.factoryProjectId);
+  const asked = new Set([...query.seen.sessions.map(session => session.sessionId), ...query.cardSessionIds]);
+  const facts = { running: new Set<string>(), parked: new Set<string>() };
+  if (asked.size === 0) return facts;
+
+  const ownThreads = [...asked].map(sessionId => {
+    const session = query.session(sessionId);
+    // A card's run sits under the project's resource, as a shared session's does.
+    const resourceId =
+      session?.visibility === 'private' && !query.cardSessionIds.has(sessionId) ? session.userId : shared;
+    return { threadId: sessionId, resourceId };
+  });
+  const [runs, parked] = await Promise.all([
+    sources.runs(ownThreads),
+    Promise.resolve(sources.workflows()).then(workflows => parkedRunsByThread(workflows, [shared, query.viewerUserId])),
+  ]);
+
+  const reaches = (resourceId: string) =>
+    resourceId === shared || resourceId === query.viewerUserId || asked.has(resourceId);
+  const sessionOf = async (thread: RunThread): Promise<string | undefined> => {
+    if (!reaches(thread.resourceId)) return undefined;
+    if (asked.has(thread.threadId)) return thread.threadId;
+    if (asked.has(thread.resourceId)) return thread.resourceId;
+    const named = sources.sessionOfThread ? await sources.sessionOfThread(thread) : undefined;
+    if (!named || !asked.has(named)) return undefined;
+    // Anyone in the project can write a thread under its resource, so only a shared session's name counts there.
+    if (thread.resourceId === shared && query.session(named)?.visibility === 'private') return undefined;
+    return named;
+  };
+
+  const working = new Set<string>();
+  await Promise.all(
+    runs.map(async run => {
+      if (parked.get(threadKey(run))?.runIds.has(run.runId)) return;
+      working.add(threadKey(run));
+      const sessionId = await sessionOf(run);
+      if (sessionId) facts.running.add(sessionId);
+    }),
+  );
+  await Promise.all(
+    [...parked.entries()].map(async ([key, { thread }]) => {
+      if (working.has(key)) return;
+      const sessionId = await sessionOf(thread);
+      if (sessionId) facts.parked.add(sessionId);
+    }),
+  );
+  return facts;
+}
+
+function threadKey({ resourceId, threadId }: RunThread): string {
+  return JSON.stringify([resourceId, threadId]);
+}
+
+/** The runs stored parked on a person under `resources`, by thread. */
+async function parkedRunsByThread(
+  workflows: WorkflowsStorage | undefined,
+  resources: readonly string[],
+): Promise<Map<string, { thread: RunThread; runIds: Set<string> }>> {
+  const parked = new Map<string, { thread: RunThread; runIds: Set<string> }>();
+  if (!workflows) return parked;
+  const reads = [...new Set(resources)].flatMap(resourceId =>
+    AGENTIC_LOOP_WORKFLOWS.map(workflowName => ({ resourceId, workflowName })),
+  );
+  await Promise.all(
+    reads.map(async ({ resourceId, workflowName }) => {
+      for (let page = 0; ; page++) {
+        const { runs } = await workflows.listWorkflowRuns({
+          workflowName,
+          status: 'suspended',
+          resourceId,
+          perPage: PAGE_SIZE,
+          page,
+        });
+        for (const run of runs) {
+          const snapshot = parsedSnapshot(run.snapshot);
+          if (snapshot?.status !== 'suspended') continue;
+          const memory = getSnapshotMemoryInfo(snapshot);
+          // Adapters may ignore a filter and return more; the run must sit under this resource.
+          if (!memory?.threadId || (run.resourceId ?? memory.resourceId) !== resourceId) continue;
+          const thread = { threadId: memory.threadId, resourceId };
+          const entry = parked.get(threadKey(thread)) ?? { thread, runIds: new Set<string>() };
+          entry.runIds.add(run.runId);
+          parked.set(threadKey(thread), entry);
+        }
+        if (runs.length < PAGE_SIZE) return;
+      }
+    }),
+  );
+  return parked;
+}
+
+function parsedSnapshot(snapshot: WorkflowRunState | string): WorkflowRunState | undefined {
+  if (typeof snapshot !== 'string') return snapshot;
+  try {
+    return JSON.parse(snapshot) as WorkflowRunState;
+  } catch {
+    return undefined;
+  }
+}

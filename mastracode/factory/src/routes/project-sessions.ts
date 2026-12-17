@@ -132,6 +132,11 @@ export class ProjectSessions<S extends RowSession = ListedSession> {
     this.#cardSessionKey = cardSessionKey;
   }
 
+  /** The session, whoever may see it. */
+  get(sessionId: string): S | undefined {
+    return this.#byId.get(sessionId);
+  }
+
   seenBy(viewerUserId: string): SeenSessions<S> {
     const byId = this.#byId;
     return {
