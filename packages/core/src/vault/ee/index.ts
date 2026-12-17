@@ -1,6 +1,8 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
+import type { VaultStorage } from '../../storage/domains/vault/base';
+
 /** Bindings use only their own grants. Other sessions check agent, then user, then org. */
 export type VaultSubject = { kind: 'user' | 'agent' | 'org' | 'sandbox' | 'server'; id: string };
 
@@ -36,7 +38,7 @@ export interface VaultSession extends VaultScope, VaultAuthority {
   metadata?: Record<string, string>;
 }
 
-/** How a grant's credential is produced. Static secrets are held by the store; sources mint at request time. */
+/** How a grant's credential is produced. Static secrets are encrypted by Vault; sources mint at request time. */
 export type VaultCredential =
   | { type: 'static'; header: string; prefix?: string }
   | { type: 'source'; source: string; params: Record<string, unknown> };
@@ -73,7 +75,7 @@ export interface GrantSigner {
 export interface ResolvedCredential {
   /** Headers attached to the upstream request. */
   headers: Record<string, string>;
-  /** When set, the vault caches the credential until shortly before this time. */
+  /** Set only for credentials reusable across methods and paths on the same host, session and grant. */
   expiresAt?: Date;
 }
 
@@ -224,29 +226,11 @@ export interface VaultSessionWrite {
   expectedMac: string | null;
 }
 
-/** Externally authorized sessions need not implement grant management. */
-export interface VaultStore {
-  getSession(input: { sessionId: string }): Promise<VaultSession | null>;
-  compareAndSetSession?(input: VaultSessionWrite): Promise<boolean>;
-  bindings?: {
-    getBinding(input: { id: string }): Promise<string | null>;
-    compareAndSetBinding(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
-  };
-  /** Encrypt static secrets at rest. Only the broker may read the matched secret. */
-  grants?: {
-    addGrant(input: NewVaultGrant): Promise<VaultGrant>;
-    listGrants(input: VaultScope & { owner: VaultSubject }): Promise<VaultGrant[]>;
-    revokeGrant(input: VaultScope & { owner: VaultSubject; grantId: string }): Promise<boolean>;
-    findGrant(
-      input: VaultScope & { owners: VaultSubject[]; host: string },
-    ): Promise<{ grant: VaultGrant; secret?: string } | null>;
-  };
-}
-
 export type VaultAuditHandler = (record: VaultAuditRecord) => void | Promise<void>;
 
 export interface VaultOptions {
-  store?: VaultStore;
+  storage: VaultStorage;
+  encryptionKey?: string;
   /** Defaults to persisted grants. The broker must still enforce scope, binding and host restrictions. */
   authorization?: VaultAuthorizationResolver;
   serverId?: string;
@@ -285,3 +269,6 @@ export interface VaultBroker {
   }): Promise<VaultDecision>;
   fetch(input: { token: string | null | undefined; request: Request }): Promise<Response>;
 }
+
+export { Vault } from './engine';
+export { HmacGrantSigner } from './token';
