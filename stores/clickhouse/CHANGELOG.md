@@ -1,5 +1,14 @@
 # @mastra/clickhouse
 
+## 1.30.4-alpha.2
+
+### Patch Changes
+
+- Keep storage table maps compatible with Core's new Vault table names without requiring additional Cloudflare Workers KV bindings. Neither adapter implements Vault storage. ([#33643](https://github.com/mastra-ai/mastra/pull/33643))
+
+- Updated dependencies [[`68b1895`](https://github.com/mastra-ai/mastra/commit/68b1895dced54146194e29ff1ea7b88f916eebc0), [`a4f1cce`](https://github.com/mastra-ai/mastra/commit/a4f1cce6b28af7e524e5c5c7ea244e27ce26d875), [`9df643a`](https://github.com/mastra-ai/mastra/commit/9df643a476c08ce4e635a24570a0d9da164d8824), [`5527b00`](https://github.com/mastra-ai/mastra/commit/5527b005884b20768d8d3e0f9312100dd1cbe807)]:
+  - @mastra/core@1.90.0-alpha.15
+
 ## 1.30.4-alpha.1
 
 ### Patch Changes
