@@ -24,16 +24,16 @@ export interface ToolConfigContext {
   workspace: object;
 }
 
-/**
- * Context available to dynamic tool config functions evaluated at execution time.
- * Includes `args` since the tool is being called with specific arguments.
- */
 /** Context passed to a function-form `description` in a workspace tool config. */
 export interface ToolDescriptionContext extends ToolConfigContext {
   /** The built-in description of the tool variant being registered. */
   defaultDescription: string;
 }
 
+/**
+ * Context available to dynamic tool config functions evaluated at execution time.
+ * Includes `args` since the tool is being called with specific arguments.
+ */
 export interface ToolConfigWithArgsContext extends ToolConfigContext {
   args: Record<string, unknown>;
 }

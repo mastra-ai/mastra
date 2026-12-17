@@ -326,7 +326,8 @@ const workspace = new Workspace({
   sandbox: new LocalSandbox({ workingDirectory: './workspace' }),
   tools: {
     [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
-      description: 'Run a shell command in the sandbox. It has no network access.',
+      description:
+        'Run a shell command in the workspace directory to process documents and data files.',
     },
     [WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES]: {
       description: ({ defaultDescription }) => defaultDescription.split('\n\n')[0],
