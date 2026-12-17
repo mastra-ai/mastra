@@ -317,6 +317,23 @@ describe('PosthogExporter', () => {
       expect(mockShutdown).toHaveBeenCalled();
       expect(exporter._traceMapSize).toBe(0);
     });
+
+    it('should send nothing for a span whose end is dropped', async () => {
+      exporter = new TestPosthogExporter(validConfig);
+      const exportedSpan = createSpan();
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan });
+
+      await exporter.onSpanFilteredEvent({
+        type: 'span_filtered',
+        traceId: exportedSpan.traceId,
+        spanId: exportedSpan.id,
+        endTime: new Date(),
+      });
+      await exporter.shutdown();
+
+      // Before, shutdown sent the span with the error "Observability is shutting down."
+      expect(mockCapture).not.toHaveBeenCalled();
+    });
   });
 
   // --- Priority 1: Core Functionality ---

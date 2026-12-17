@@ -2245,6 +2245,73 @@ describe.each(['batch-with-updates', 'realtime'] as const)(
   },
 );
 
+describe.each(['batch-with-updates', 'realtime'] as const)(
+  'MastraStorageExporter span end dropped by spanFilter (%s)',
+  strategy => {
+    it('sets the end time of a stored span whose end is not exported', async () => {
+      const storage = new InMemoryStore();
+      const observability = new Observability({
+        configs: {
+          default: {
+            serviceName: 'filtered-end',
+            exporters: [new MastraStorageExporter({ strategy, maxBatchWaitMs: 60_000 })],
+            // `endTime` is set only at the end: the tool call's start is stored, its end is dropped.
+            spanFilter: span => !(span.type === SpanType.TOOL_CALL && span.endTime),
+          },
+        },
+      });
+      const mastra = new Mastra({ storage, observability, logger: false });
+      try {
+        const tracing = observability.getDefaultInstance()!;
+        const span = tracing.startSpan({ type: SpanType.TOOL_CALL, name: 'tool', input: { city: 'Paris' } });
+        span.end({ output: 'not stored' });
+        await tracing.flush();
+
+        const observabilityStore = await storage.getStore('observability');
+        const stored = (await observabilityStore?.getSpan({ traceId: span.traceId, spanId: span.id }))?.span;
+        expect(stored?.endedAt).toEqual(span.endTime);
+        expect(stored?.input).toEqual({ city: 'Paris' });
+        expect(stored?.output).toBeFalsy();
+      } finally {
+        await mastra.shutdown();
+      }
+    });
+
+    it('keeps an update that is retried after a storage failure', async () => {
+      const storage = new InMemoryStore();
+      const observability = new Observability({
+        configs: {
+          default: {
+            serviceName: 'filtered-end',
+            exporters: [new MastraStorageExporter({ strategy, maxBatchWaitMs: 60_000, retryDelayMs: 1 })],
+            spanFilter: span => !(span.type === SpanType.TOOL_CALL && span.endTime),
+          },
+        },
+      });
+      const mastra = new Mastra({ storage, observability, logger: false });
+      try {
+        const tracing = observability.getDefaultInstance()!;
+        const observabilityStore = (await storage.getStore('observability'))!;
+        const span = tracing.startSpan({ type: SpanType.TOOL_CALL, name: 'tool' });
+        await tracing.flush();
+
+        vi.spyOn(observabilityStore, 'batchUpdateUnendedSpans').mockRejectedValueOnce(new Error('storage is busy'));
+        span.update({ metadata: { attempt: 2 } });
+        span.end();
+
+        await vi.waitFor(async () => {
+          await tracing.flush();
+          const stored = (await observabilityStore.getSpan({ traceId: span.traceId, spanId: span.id }))?.span;
+          expect(stored?.endedAt).toEqual(span.endTime);
+          expect(stored?.metadata).toMatchObject({ attempt: 2 });
+        });
+      } finally {
+        await mastra.shutdown();
+      }
+    });
+  },
+);
+
 describe('MastraStorageExporter service name', () => {
   it('stores the configured service name on spans whose metadata does not set one', async () => {
     const storage = new InMemoryStore();
