@@ -1,6 +1,6 @@
 {
   "name": "@mastra/dynamodb",
-  "version": "1.5.4",
+  "version": "1.5.5-alpha.0",
   "description": "DynamoDB storage adapter for Mastra",
   "license": "Apache-2.0",
   "type": "module",
@@ -51,10 +51,10 @@
     "@internal/storage-test-utils": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

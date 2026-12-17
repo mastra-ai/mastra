@@ -428,6 +428,8 @@ export interface ModelInferenceAttributes extends AIBaseAttributes {
   stepIndex?: number;
   /** Token usage statistics */
   usage?: UsageStats;
+  /** Cost of this call, when the provider reports it */
+  costContext?: CostContext;
   /** Reason this inference finished (stop, tool-calls, length, etc.) */
   finishReason?: string;
   /** Whether this was a streaming response */

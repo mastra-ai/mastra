@@ -1,5 +1,50 @@
 # @mastra/connect
 
+## 1.7.0-alpha.5
+
+### Patch Changes
+
+- `slackChannelTools()` no longer includes `slack_invite_shared`, because the default Slack app manifest no longer requests the `conversations.connect:write` scope it needs. Configs that still name `slack_invite_shared` in `allowTools` or `disallowTools` keep working; the name is ignored. ([#33700](https://github.com/mastra-ai/mastra/pull/33700))
+
+  To invite people through Slack Connect, use `tools()` with a platform `slack` connection instead:
+
+  ```ts
+  // Before
+  tools: { ...slackChannelTools({ allowTools: ['slack_invite_shared'] }) }
+
+  // After
+  tools: tools({ providers: ['slack'], allowTools: ['slack_invite_shared'] })
+  ```
+
+- Updated dependencies [[`cd2103f`](https://github.com/mastra-ai/mastra/commit/cd2103ffa901daaff27a278872a17e694f82ceae), [`64845ee`](https://github.com/mastra-ai/mastra/commit/64845eec2c7030f555f538a255acdf33d1249351), [`622792b`](https://github.com/mastra-ai/mastra/commit/622792bb815cd5a1cae17e5138f6713f3e61802d), [`867df8d`](https://github.com/mastra-ai/mastra/commit/867df8d5994db1d10e65acfcc848d5de0ac9f448), [`0fe13cb`](https://github.com/mastra-ai/mastra/commit/0fe13cb47c615878923a0473bfdbb13a93912f43), [`ce056b1`](https://github.com/mastra-ai/mastra/commit/ce056b15dedff15be6e738b739b4f27634e0e02c), [`4d7adbb`](https://github.com/mastra-ai/mastra/commit/4d7adbbddb62efd64ac6101a9006cd6b4b11b735), [`dba543b`](https://github.com/mastra-ai/mastra/commit/dba543b20a9bf8cab4595d7b3a1edbc35d7cdb00), [`5f72847`](https://github.com/mastra-ai/mastra/commit/5f72847d779f9cf1a0ea7d59c050e82be0d1c6fd), [`1975c0d`](https://github.com/mastra-ai/mastra/commit/1975c0d721512432a111f285ebbac853ba6faab6), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`258b605`](https://github.com/mastra-ai/mastra/commit/258b60500f72e7b2b85ccf075627ae61d04185ff), [`010b8c3`](https://github.com/mastra-ai/mastra/commit/010b8c33b30b1f47821a3d5a9255b0cf2a097110)]:
+  - @mastra/core@1.90.0-alpha.14
+  - @mastra/slack@1.13.0-alpha.4
+
+## 1.7.0-alpha.4
+
+### Minor Changes
+
+- Added `slackChannelTools()`, which gives an agent connected through the `slack-channels` channel the generated Slack tools without a separate platform `slack` tools connection. The tools call the Slack Web API directly as the agent's own minted Slack app, resolving the installation's bot token per call — from the current Slack conversation, or from the agent's active installation when running outside one (workflows, schedules, Studio). ([#33485](https://github.com/mastra-ai/mastra/pull/33485))
+
+  ```typescript
+  import { Agent } from '@mastra/core/agent';
+  import { slackChannelTools } from '@mastra/connect';
+
+  const assistant = new Agent({
+    id: 'assistant',
+    // ...
+    tools: slackChannelTools(),
+  });
+  ```
+
+  Four tools are excluded because their Slack API methods only accept user tokens, which channel apps don't hold: `slack_search_messages`, `slack_search_files`, `slack_create_reminder`, and `slack_set_status` (listed in the exported `SLACK_CHANNEL_TOOLS_EXCLUDED` constant). Requests are pinned to `https://slack.com/api/`. Inside a Slack conversation, calls are checked against the conversation's channel scope (the same `channels`/`channelIds`/`access`/`directMessages` options as `createSlackTools`), so by default the tools stay in the conversation's own channel and can never read other people's DMs with the bot.
+
+### Patch Changes
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`fd783fc`](https://github.com/mastra-ai/mastra/commit/fd783fc11c7efed8cf41432d6394bb65cb7bf443), [`802da3f`](https://github.com/mastra-ai/mastra/commit/802da3f09cb874bd80a139b92de2092977f6cf05), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+  - @mastra/slack@1.13.0-alpha.3
+
 ## 1.7.0-alpha.3
 
 ### Patch Changes

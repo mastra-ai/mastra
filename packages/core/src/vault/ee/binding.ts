@@ -1,8 +1,13 @@
 /** @license Mastra Enterprise License - see ee/LICENSE */
-import type { Vault, VaultStore, VaultBindingOptions, VaultBinding, VaultSandboxConfig } from './index';
+import type { Vault, VaultBroker, VaultSubject, VaultBindingOptions, VaultBinding, VaultSandboxConfig } from './index';
 export async function bind(
   vault: Pick<Vault, 'startSession' | 'endSession'>,
-  persistence: VaultStore,
+  persistence: {
+    grants(owner: VaultSubject): VaultBroker['grants'];
+    decode(id: string, raw: string): Promise<string>;
+    read(input: { id: string }): Promise<string | null>;
+    write(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
+  },
   {
     target,
     session,
@@ -17,12 +22,9 @@ export async function bind(
     delivery = { type: 'remote' },
   }: VaultBindingOptions,
   header: string,
-  hasAuthorization: boolean,
   bindingId?: string,
 ): Promise<VaultBinding> {
-  const persistent = session?.lifetime === 'binding';
-  if (persistent && (target.type !== 'sandbox' || delivery.type !== 'remote' || !hasAuthorization))
-    throw new Error('Binding lifetime requires remote sandbox delivery and live authorization');
+  const ttlMs = session?.ttlMs ?? 300000;
   const targetId = target.type === 'server' ? target.serverId : target.sandboxId;
   if (bindingId === '') throw new Error('Missing binding ID');
   if (!orgId || !targetId || !(userId || agentId))
@@ -67,17 +69,15 @@ export async function bind(
   let current: { sessionId: string; remove?: () => Promise<void> } | undefined;
   const owner = { kind: target.type, id: bindingId ?? crypto.randomUUID() } as const;
   const id = owner.id;
-  if (!persistence.bindings || !persistence.grants) throw new Error('Vault binding storage required');
-  const { bindings: store, grants } = persistence;
-  const read = store.getBinding.bind(store);
-  const write = store.compareAndSetBinding.bind(store);
+  const grants = persistence.grants(owner);
+  const { read, write } = persistence;
   const identity = JSON.stringify({
     orgId,
     projectId,
     environmentId,
     userId,
     agentId,
-    lifetime: session?.lifetime,
+    ttlMs,
     targetType: target.type,
     targetId: targetId,
     proxy,
@@ -122,7 +122,7 @@ export async function bind(
   async function load() {
     const raw = await read({ id });
     if (!raw) throw new Error('Vault binding unavailable');
-    const record: BindingRecord = JSON.parse(raw);
+    const record: BindingRecord = JSON.parse(await persistence.decode(id, raw));
     if (record.identity !== identity) throw new Error('Vault binding unavailable');
     return { raw, record, sessionId: record.sessionId };
   }
@@ -131,7 +131,7 @@ export async function bind(
     if (!record.sessionId) throw new Error('Vault binding revoked');
     return record;
   }
-  const scope = { orgId, owner, projectId, environmentId };
+  const scope = { orgId, userId: owner.id, projectId, environmentId };
   let queue = Promise.resolve();
   function run<T>(operation: () => Promise<T>) {
     const result = queue.then(async () => {
@@ -159,7 +159,7 @@ export async function bind(
     const prior = current;
     let nextEgress: typeof egress;
     const sessionId = crypto.randomUUID();
-    const expires = Date.now() + 300_000;
+    const expires = Date.now() + ttlMs;
     let committed = false;
     current = { sessionId };
     try {
@@ -171,7 +171,7 @@ export async function bind(
         target,
         bindingId: id,
         principal: userId ? { userId, agentId } : { agentId: agentId! },
-        metadata: persistent ? { vaultLifetime: 'binding' } : { vaultExpiresAt: String(expires) },
+        ttlMs,
       });
       const next: VaultSandboxConfig = { env: { ...template, MASTRA_VAULT_PROXY_URL: proxy }, onDestroy: revoke };
       if (delivery.type === 'egressProxy') {
@@ -201,7 +201,7 @@ export async function bind(
       )
         throw new Error('Vault binding changed');
       committed = true;
-      refreshAtMs = persistent ? Infinity : expires - 60_000;
+      refreshAtMs = expires - Math.min(60000, Math.floor(ttlMs / 2));
       config = next;
       egress = nextEgress;
       if (current.remove) removals.set(sessionId, current.remove);
@@ -228,7 +228,7 @@ export async function bind(
         }
       }
       await drain();
-      for (const grant of await grants.listGrants(scope)) await grants.revokeGrant({ ...scope, grantId: grant.id });
+      for (const grant of await grants.list(scope)) await grants.revoke({ ...scope, grantId: grant.id });
     });
     queue = result.catch(() => undefined);
     return result;
@@ -254,23 +254,22 @@ export async function bind(
     grants: {
       add: input =>
         run(async () => {
-          const grant = await grants.addGrant({ ...input, ...scope });
+          const grant = await grants.create({ ...input, ...scope });
           try {
             await active();
             return grant;
           } catch (error) {
-            await grants.revokeGrant({ ...scope, grantId: grant.id });
+            await grants.revoke({ ...scope, grantId: grant.id });
             throw error;
           }
         }),
-      list: () => run(() => grants.listGrants(scope)),
-      revoke: ({ grantId }) => run(() => grants.revokeGrant({ ...scope, grantId })),
+      list: () => run(() => grants.list(scope)),
+      revoke: ({ grantId }) => run(() => grants.revoke({ ...scope, grantId })),
       refresh: ({ grantId }) =>
         run(async () => {
-          const grant = (await grants.listGrants(scope)).find(g => g.id === grantId);
+          const grant = (await grants.list(scope)).find(g => g.id === grantId);
           if (!grant || grant.credential.type !== 'source') throw new Error('Expected an active binding source grant');
-          const { raw } = await active();
-          const record: BindingRecord = JSON.parse(raw);
+          const { raw, record } = await active();
           record.revisions = { ...record.revisions, [grantId]: crypto.randomUUID() };
           if (!(await write({ id, expected: raw, value: JSON.stringify(record) })))
             throw new Error('Vault binding changed');

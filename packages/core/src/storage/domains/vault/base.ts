@@ -1,8 +1,15 @@
 import { MastraBase } from '../../../base';
-import type { VaultCredential, VaultSession, VaultScope, VaultSubject } from '../../../vault/ee/index';
+import type {
+  VaultAuthority,
+  VaultCredential,
+  VaultSession,
+  VaultSessionWrite,
+  VaultScope,
+  VaultSubject,
+} from '../../../vault/ee/index';
 
 /** A persisted vault grant. `secretCiphertext` is encrypted by the vault before it reaches storage. */
-export interface StorageVaultGrant extends StorageVaultOwnerKey {
+export interface StorageVaultGrant extends StorageVaultOwnerKey, VaultAuthority {
   id: string;
   label: string;
   hosts: string[];
@@ -17,7 +24,7 @@ export interface StorageVaultOwnerKey extends VaultScope {
   ownerId: string;
 }
 
-/** Stores sessions, grants and opaque binding records. The caller handles encryption and host matching. */
+/** Stores sessions, grants and opaque broker-signed binding records. The caller handles encryption and host matching. */
 export abstract class VaultStorage extends MastraBase {
   constructor() {
     super({ component: 'STORAGE', name: 'VAULT' });
@@ -29,8 +36,8 @@ export abstract class VaultStorage extends MastraBase {
   abstract compareAndSetBinding(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
   abstract getSession(input: { sessionId: string }): Promise<VaultSession | null>;
 
-  /** Insert or replace a session by `sessionId`. */
-  abstract saveSession(session: VaultSession): Promise<void>;
+  /** Never renew a retired or expired lease. Write state and its new MAC atomically. */
+  abstract compareAndSetSession(input: VaultSessionWrite): Promise<boolean>;
 
   /** Reject duplicate IDs, including revoked grants. */
   abstract insertGrant(grant: StorageVaultGrant): Promise<void>;
@@ -45,8 +52,13 @@ export abstract class VaultStorage extends MastraBase {
     },
   ): Promise<StorageVaultGrant[]>;
 
-  /** Marks the grant revoked. Returns false when no active grant matched. */
-  abstract revokeGrant(input: StorageVaultOwnerKey & { id: string; revokedAt: Date }): Promise<boolean>;
+  /**
+   * Atomically set `revokedAt`, `keyId`, and `mac` only if the active grant matches
+   * the owner, scope, ID, and `expectedMac`. Otherwise return false without writing.
+   */
+  abstract revokeGrant(
+    input: StorageVaultOwnerKey & VaultAuthority & { id: string; revokedAt: Date; expectedMac: string },
+  ): Promise<boolean>;
 
   abstract dangerouslyClearAll(): Promise<void>;
 }

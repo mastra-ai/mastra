@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
-import { VaultEngine, StorageVaultStore, HmacGrantSigner } from './index';
+import { Vault, HmacGrantSigner } from './index';
 
 it.each([
   { type: 'server', serverId: 'server' },
@@ -11,8 +11,9 @@ it.each([
   const storage = await db.getStore('vault');
   if (!storage) throw new Error('missing vault');
   const broker = () =>
-    new VaultEngine({
-      store: new StorageVaultStore({ storage, encryptionKey: 'e'.repeat(32) }),
+    new Vault({
+      storage,
+      encryptionKey: 'e'.repeat(32),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
       onAudit: () => {},
     });
@@ -55,15 +56,16 @@ it.each([
   await expect(binding.renew()).rejects.toThrow('revoked');
 });
 
-it('keeps opted-in sandbox sessions live across pause but checks policy and retirement', async () => {
+it('honors a longer finite sandbox lease across pause but checks policy and retirement', async () => {
   const db = new InMemoryStore();
   await db.init();
   const storage = await db.getStore('vault');
   if (!storage) throw new Error('missing vault');
   let allowed = true;
   const broker = () =>
-    new VaultEngine({
-      store: new StorageVaultStore({ storage, encryptionKey: 'e'.repeat(32) }),
+    new Vault({
+      storage,
+      encryptionKey: 'e'.repeat(32),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
       authorization: {
         async authorize({ bindingId, target, scope }) {
@@ -99,7 +101,7 @@ it('keeps opted-in sandbox sessions live across pause but checks policy and reti
     proxyUrl: 'https://vault.example.com',
     delivery: { type: 'remote' },
   } as const;
-  const durable = { ...options, session: { lifetime: 'binding' } } as const;
+  const durable = { ...options, session: { ttlMs: 172800000 } } as const;
   const vault = broker();
   const binding = await vault.bind(durable);
   const defaults = [
@@ -129,4 +131,66 @@ it('keeps opted-in sandbox sessions live across pause but checks policy and reti
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('refreshes cached source grants, serializes rotation and clears grants on revoke', async () => {
+  const db = new InMemoryStore();
+  await db.init();
+  const storage = await db.getStore('vault');
+  if (!storage) throw new Error('missing vault');
+  let calls = 0;
+  const vault = new Vault({
+    storage,
+    signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
+    onAudit: () => {},
+    sources: [
+      {
+        id: 'example',
+        async resolve() {
+          return { headers: { authorization: String(++calls) }, expiresAt: new Date(Date.now() + 3600000) };
+        },
+      },
+    ],
+  });
+  const options = {
+    orgId: 'org',
+    userId: 'user',
+    target: { type: 'sandbox', sandboxId: 'sandbox' },
+    proxyUrl: 'https://vault.example.com',
+  } as const;
+  const binding = await vault.bind({ ...options, delivery: { type: 'e2b' } });
+  const grant = await binding.grants.add({
+    hosts: ['api.example.com'],
+    label: 'source',
+    credential: { type: 'source', source: 'example', params: {} },
+  });
+  const token = (config: typeof binding.config) =>
+    config.network?.rules['vault.example.com']?.[0]?.transform.headers['x-mastra-vault-token'];
+  const check = (config: typeof binding.config) =>
+    vault.check({ token: token(config), request: { method: 'GET', url: new URL('https://api.example.com') } });
+  expect(binding.config.env.MASTRA_VAULT_TOKEN).toBeUndefined();
+  expect(await check(binding.config)).toMatchObject({ ok: true });
+  await check(binding.config);
+  expect(calls).toBe(1);
+  await binding.grants.refresh({ grantId: grant.id });
+  await check(binding.config);
+  expect(calls).toBe(2);
+  const [old, next] = await Promise.all([binding.renew(), binding.renew()]);
+  expect(await check(old)).toMatchObject({ ok: false });
+  expect(await check(next)).toMatchObject({ ok: true });
+  await binding.revoke();
+  expect(await storage.listActiveGrants({ orgId: 'org', ownerKind: 'sandbox', ownerId: binding.id })).toEqual([]);
+  const proxy = await vault.bind({ ...options, delivery: { type: 'egressProxy', address: 'vault.example.com:8443' } });
+  expect(proxy.config.egressProxy).toMatchObject({ username: proxy.id, password: expect.any(String), tls: true });
+  await proxy.revoke();
+  const remove = vi.fn(async () => {});
+  const daytona = await vault.bind({
+    ...options,
+    delivery: { type: 'daytona', createSecret: async () => ({ name: 'key', remove }), removeSecret: async () => {} },
+  });
+  expect(daytona.config.secrets).toEqual({ MASTRA_VAULT_TOKEN: 'key' });
+  await daytona.renew();
+  expect(remove).toHaveBeenCalledTimes(1);
+  await daytona.revoke();
+  expect(remove).toHaveBeenCalledTimes(2);
 });

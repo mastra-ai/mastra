@@ -420,7 +420,6 @@ const store4 = new PostgresStore({
 The storage implementation handles schema creation and updates automatically. It creates the following tables:
 
 - `mastra_workflow_snapshot`: Stores workflow state and execution data
-- `mastra_evals`: Stores evaluation results and metadata
 - `mastra_threads`: Stores conversation threads
 - `mastra_messages`: Stores individual messages
 - `mastra_traces`: Stores telemetry and tracing data
@@ -627,8 +626,8 @@ PostgreSQL storage creates composite indexes during initialization for common qu
 - `mastra_messages_thread_id_createdat_idx`: (thread_id, createdAt DESC)
 - `mastra_ai_spans_traceid_startedat_idx`: (traceId, startedAt DESC)
 - `mastra_ai_spans_parentspanid_startedat_idx`: (parentSpanId, startedAt DESC)
-- `mastra_ai_spans_name_startedat_idx`: (name, startedAt DESC)
-- `mastra_ai_spans_scope_startedat_idx`: (scope, startedAt DESC)
+- `mastra_ai_spans_name_idx`: (name)
+- `mastra_ai_spans_spantype_startedat_idx`: (spanType, startedAt DESC)
 - `mastra_scores_trace_id_span_id_created_at_idx`: (traceId, spanId, createdAt DESC)
 - `mastra_workflow_snapshot_name_createdat_idx`: (workflow_name, createdAt DESC)
 - `mastra_workflow_snapshot_name_status_createdat_idx`: (workflow_name, snapshot->>'status', createdAt DESC), created only when the `snapshot` column is `jsonb`

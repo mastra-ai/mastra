@@ -42,7 +42,7 @@ import {
   BoardScopes,
   bumpBoardVersions,
   CARD_TABLES,
-  DECISION_TABLES,
+  QUEUE_TABLES,
   FACTORY_BOARD_VERSIONS_SCHEMA,
   readBoardVersion,
   trackBoardWrites,
@@ -1852,7 +1852,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       this.#announceBoard(scope);
     });
     return trackClaimableWrites(
-      trackBoardWrites(cards, DECISION_TABLES, scope => this.#announceBoard(scope)),
+      trackBoardWrites(cards, QUEUE_TABLES, scope => this.#announceBoard(scope)),
       scope => this.#claimableWork(scope),
     );
   }
@@ -1881,7 +1881,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         ops =>
           fn(
             trackClaimableWrites(
-              trackBoardWrites(trackBoardWrites(ops, CARD_TABLES, cardWritten), DECISION_TABLES, touched.add),
+              trackBoardWrites(trackBoardWrites(ops, CARD_TABLES, cardWritten), QUEUE_TABLES, touched.add),
               scope => queued.set(`${scope.orgId}\u0000${scope.factoryProjectId}`, scope),
             ),
           ),
@@ -3551,6 +3551,22 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return row ? toBinding(row) : null;
   }
 
+  /** The project's bindings with these ids, active or revoked. Identifies; never authorizes. */
+  async listRunBindingsByIds(input: {
+    orgId: string;
+    factoryProjectId: string;
+    ids: readonly string[];
+  }): Promise<FactoryRunBindingRecord[]> {
+    if (input.ids.length === 0) return [];
+    return (
+      await this.#db.findMany<GovernanceDbRow>('factory_run_bindings', {
+        id: { in: [...new Set(input.ids)] },
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+      })
+    ).map(toBinding);
+  }
+
   /** Resolve exact active agent authority; partial session matches never authorize. */
   async findActiveRunBinding(address: FactoryRunBindingAddress): Promise<FactoryRunBindingRecord | null> {
     const row = await this.#db.findOne<GovernanceDbRow>('factory_run_bindings', {
@@ -3840,11 +3856,19 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     ).map(toBinding);
   }
 
-  async listPendingStarts(orgId: string, factoryProjectId: string): Promise<FactoryPendingStartRecord[]> {
+  async listPendingStarts(
+    orgId: string,
+    factoryProjectId: string,
+    filter: { statuses?: readonly FactoryPendingStartRecord['status'][] } = {},
+  ): Promise<FactoryPendingStartRecord[]> {
     return (
       await this.#db.findMany<GovernanceDbRow>(
         'factory_pending_starts',
-        { org_id: orgId, factory_project_id: factoryProjectId },
+        {
+          org_id: orgId,
+          factory_project_id: factoryProjectId,
+          ...(filter.statuses ? { status: { in: [...filter.statuses] } } : {}),
+        },
         { orderBy: [['created_at', 'asc']] },
       )
     ).map(toPendingStart);

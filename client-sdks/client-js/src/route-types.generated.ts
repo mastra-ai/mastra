@@ -24,7 +24,7 @@ type InputShared_Auxiliary_120 = {
   parentWorkflow?: InputShared_Auxiliary_120 | undefined;
 };
 
-type InputShared_Auxiliary_215 =
+type InputShared_Auxiliary_216 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -74,41 +74,41 @@ type InputShared_Auxiliary_215 =
   | InputShared_Type_16
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_215[];
+      args: InputShared_Auxiliary_216[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_215;
+      arg: InputShared_Auxiliary_216;
     }
   | {
       spans:
         | {
-            some: InputShared_Auxiliary_243;
+            some: InputShared_Auxiliary_244;
           }
         | {
-            none: InputShared_Auxiliary_243;
+            none: InputShared_Auxiliary_244;
           };
     }
   | {
       scores:
         | {
-            some: InputShared_Auxiliary_243;
+            some: InputShared_Auxiliary_244;
           }
         | {
-            none: InputShared_Auxiliary_243;
+            none: InputShared_Auxiliary_244;
           };
     }
   | {
       feedback:
         | {
-            some: InputShared_Auxiliary_243;
+            some: InputShared_Auxiliary_244;
           }
         | {
-            none: InputShared_Auxiliary_243;
+            none: InputShared_Auxiliary_244;
           };
     };
 
-type InputShared_Auxiliary_243 =
+type InputShared_Auxiliary_244 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -158,33 +158,33 @@ type InputShared_Auxiliary_243 =
   | InputShared_Type_16
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_243[];
+      args: InputShared_Auxiliary_244[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_243;
+      arg: InputShared_Auxiliary_244;
     };
 
-type InputShared_Auxiliary_290 =
+type InputShared_Auxiliary_291 =
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_290[];
+      args: InputShared_Auxiliary_291[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_290;
+      arg: InputShared_Auxiliary_291;
     }
   | {
       traces:
         | {
-            some: InputShared_Auxiliary_215;
+            some: InputShared_Auxiliary_216;
           }
         | {
-            none: InputShared_Auxiliary_215;
+            none: InputShared_Auxiliary_216;
           };
     };
 
-type InputShared_Auxiliary_747 =
+type InputShared_Auxiliary_748 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -229,19 +229,19 @@ type InputShared_Auxiliary_747 =
     }
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_747[];
+      args: InputShared_Auxiliary_748[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_747;
+      arg: InputShared_Auxiliary_748;
     };
 
-type InputShared_Auxiliary_821 = {
+type InputShared_Auxiliary_822 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: InputShared_Auxiliary_821[] | undefined;
+  children?: InputShared_Auxiliary_822[] | undefined;
 };
 
 type Shared_Auxiliary_882 = {
@@ -1857,7 +1857,7 @@ type InputShared_Type_90 = {
       }
     | undefined;
   steps: InputShared_Type_85[];
-  predicates: InputShared_Auxiliary_747[];
+  predicates: InputShared_Auxiliary_748[];
 };
 
 type InputShared_Type_91 = {
@@ -1871,7 +1871,7 @@ type InputShared_Type_91 = {
     | undefined;
   step: InputShared_Type_85;
   loopType: 'dowhile' | 'dountil';
-  predicate: InputShared_Auxiliary_747;
+  predicate: InputShared_Auxiliary_748;
 };
 
 type InputShared_Type_92 =
@@ -4167,6 +4167,8 @@ type Shared_Type_79 = {
   feedbackReplacement: boolean;
   /** Feedback endpoints (/observability/feedback and /observability/feedback/*). Unsupported feedback routes return 501. */
   feedback: boolean;
+  /** A trace's scores, whichever of its spans they were saved on (GET /observability/traces/:traceId/scores). Treat a missing value as unavailable. */
+  traceScores: boolean;
   /** One score of a trace by its ID (GET /observability/traces/:traceId/scores/:scoreId). Treat a missing value as unavailable. */
   traceScoreById: boolean;
 };
@@ -11289,6 +11291,36 @@ export interface GetObservabilityTracesTraceIdSpanIdScores_RouteContract {
 }
 
 // ============================================================================
+// Route: GET /observability/traces/:traceId/scores
+// ============================================================================
+export type GetObservabilityTracesTraceIdScores_PathParams = GetObservabilityTracesTraceId_PathParams;
+
+export type GetObservabilityTracesTraceIdScores_QueryParams = GetObservabilityTracesTraceIdSpanIdScores_QueryParams;
+
+export type GetObservabilityTracesTraceIdScores_Response = GetObservabilityTracesTraceIdSpanIdScores_Response;
+
+export type GetObservabilityTracesTraceIdScores_Request = Simplify<
+  (GetObservabilityTracesTraceIdScores_PathParams extends never
+    ? {}
+    : { params: GetObservabilityTracesTraceIdScores_PathParams }) &
+    (GetObservabilityTracesTraceIdScores_QueryParams extends never
+      ? {}
+      : {} extends GetObservabilityTracesTraceIdScores_QueryParams
+        ? { query?: GetObservabilityTracesTraceIdScores_QueryParams }
+        : { query: GetObservabilityTracesTraceIdScores_QueryParams }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetObservabilityTracesTraceIdScores_RouteContract {
+  pathParams: GetObservabilityTracesTraceIdScores_PathParams;
+  queryParams: GetObservabilityTracesTraceIdScores_QueryParams;
+  body: never;
+  request: GetObservabilityTracesTraceIdScores_Request;
+  response: GetObservabilityTracesTraceIdScores_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
 // Route: GET /observability/traces/:traceId/scores/:scoreId
 // ============================================================================
 export type GetObservabilityTracesTraceIdScoresScoreId_PathParams = {
@@ -11326,7 +11358,7 @@ export type PostObservabilityTracesQuery_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_215 | undefined;
+  where?: InputShared_Auxiliary_216 | undefined;
   group?:
     | {
         by: ['threadId'];
@@ -11416,11 +11448,11 @@ export type PostObservabilityTracesAggregate_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_215 | undefined;
+  where?: InputShared_Auxiliary_216 | undefined;
   groupBy?: string[];
   interval?: ('1m' | '5m' | '15m' | '1h' | '1d') | undefined;
   measures: (InputShared_Type_17 | `countDistinct.${string}`)[];
-  having?: InputShared_Auxiliary_243 | undefined;
+  having?: InputShared_Auxiliary_244 | undefined;
   orderBy?: {
     field: string;
     direction: 'asc' | 'desc';
@@ -11517,11 +11549,11 @@ export type PostObservabilitySpansAggregate_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_243 | undefined;
+  where?: InputShared_Auxiliary_244 | undefined;
   groupBy?: string[];
   interval?: ('1m' | '5m' | '15m' | '1h' | '1d') | undefined;
   measures: (InputShared_Type_17 | `countDistinct.${string}`)[];
-  having?: InputShared_Auxiliary_243 | undefined;
+  having?: InputShared_Auxiliary_244 | undefined;
   orderBy?: {
     field: string;
     direction: 'asc' | 'desc';
@@ -11569,7 +11601,7 @@ export type PostObservabilityThreadsQuery_Body =
               field: 'startedAt' | 'endedAt';
             };
           };
-      where?: InputShared_Auxiliary_243 | undefined;
+      where?: InputShared_Auxiliary_244 | undefined;
       orderBy?: {
         field: 'startedAt' | 'endedAt';
         direction: 'asc' | 'desc';
@@ -11585,9 +11617,9 @@ export type PostObservabilityThreadsQuery_Body =
           from: string;
           to: string;
         };
-        where?: InputShared_Auxiliary_215 | undefined;
+        where?: InputShared_Auxiliary_216 | undefined;
       };
-      where?: InputShared_Auxiliary_290 | undefined;
+      where?: InputShared_Auxiliary_291 | undefined;
       page?: {
         limit?: number;
         after?: (string | null) | undefined;
@@ -11664,7 +11696,7 @@ export type PostObservabilitySpansQuery_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_243 | undefined;
+  where?: InputShared_Auxiliary_244 | undefined;
   orderBy?: {
     field: 'startedAt' | 'endedAt' | 'timeToFirstChunkMs' | 'timeToFirstTokenMs' | 'durationMs' | 'model' | 'provider';
     direction: 'asc' | 'desc';
@@ -20367,7 +20399,7 @@ export type PostStoredSkills_Body = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: InputShared_Auxiliary_821[] | undefined;
+  files?: InputShared_Auxiliary_822[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -20425,7 +20457,7 @@ export type PatchStoredSkillsStoredSkillId_Body = {
   /** List of asset file paths */
   assets?: (string[] | undefined) | undefined;
   /** Full file tree structure for the skill */
-  files?: (InputShared_Auxiliary_821[] | undefined) | undefined;
+  files?: (InputShared_Auxiliary_822[] | undefined) | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | (
@@ -21784,6 +21816,8 @@ export interface GetDatasetsDatasetIdItemsItemId_RouteContract {
 export type PatchDatasetsDatasetIdItemsItemId_PathParams = GetDatasetsDatasetIdItemsItemId_PathParams;
 
 export type PatchDatasetsDatasetIdItemsItemId_Body = {
+  /** Only update if the current item has this datasetVersion */
+  expectedItemVersion?: number | undefined;
   /** Input data for the dataset item */
   input?: unknown | undefined;
   /** Expected output for comparison */
@@ -26204,6 +26238,7 @@ export interface RouteTypes {
   'POST /observability/traces/delete': PostObservabilityTracesDelete_RouteContract;
   'POST /observability/traces/score': PostObservabilityTracesScore_RouteContract;
   'GET /observability/traces/:traceId/:spanId/scores': GetObservabilityTracesTraceIdSpanIdScores_RouteContract;
+  'GET /observability/traces/:traceId/scores': GetObservabilityTracesTraceIdScores_RouteContract;
   'GET /observability/traces/:traceId/scores/:scoreId': GetObservabilityTracesTraceIdScoresScoreId_RouteContract;
   'POST /observability/traces/query': PostObservabilityTracesQuery_RouteContract;
   'POST /observability/traces/aggregate': PostObservabilityTracesAggregate_RouteContract;
@@ -27312,6 +27347,9 @@ export interface Client {
   };
   '/observability/traces/:traceId/light': {
     GET: GetObservabilityTracesTraceIdLight_RouteContract;
+  };
+  '/observability/traces/:traceId/scores': {
+    GET: GetObservabilityTracesTraceIdScores_RouteContract;
   };
   '/observability/traces/:traceId/scores/:scoreId': {
     GET: GetObservabilityTracesTraceIdScoresScoreId_RouteContract;

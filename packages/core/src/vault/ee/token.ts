@@ -22,7 +22,8 @@ function fromB64url(value: string): Uint8Array<ArrayBuffer> {
 /**
  * HMAC-SHA256 signer for self-hosted use. Keep several keys to rotate:
  * signing uses the first, verification accepts any; dropping a key revokes
- * every token it signed.
+ * every token it signed and invalidates stored sessions and grants signed
+ * with it. Re-sign live records before retiring their key.
  */
 export class HmacGrantSigner implements GrantSigner {
   #keys: Map<string, Promise<webcrypto.CryptoKey>>;
@@ -81,7 +82,7 @@ export async function verifySessionToken(
   let sessionId: unknown;
   let macBytes: Uint8Array<ArrayBuffer>;
   try {
-    keyId = new TextDecoder().decode(fromB64url(kid));
+    keyId = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true }).decode(fromB64url(kid));
     macBytes = fromB64url(mac);
     sessionId = JSON.parse(new TextDecoder().decode(fromB64url(payload)))[claim];
   } catch {

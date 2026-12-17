@@ -46,7 +46,7 @@ import { useRevealedParts } from '@/ds/components/ai/message-reveal';
 import { TranscriptDivider } from '@/ds/components/ai/transcript-divider';
 import { Arriving } from '@/ds/components/Arrival';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
-import { Message, MessageActions, MessageCopyButton, MessageMetadata, MessageTimestamp } from '@/ds/components/Message';
+import { Message, MessageActions, MessageMetadata, MessageTimestamp } from '@/ds/components/Message';
 import { Metadata } from '@/ds/components/Metadata';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
@@ -144,18 +144,16 @@ export function MessageBubble({
       </Metadata>
     </MessageMetadata>
   );
-  const replyFooter = (text: string) => ({
+  const replyFooter = () => ({
     model: modelLabel,
     actions: (
       <MessageActions>
-        <MessageCopyButton text={text} />
         <MessageTimestamp value={entry.message.createdAt} />
       </MessageActions>
     ),
   });
   const messageActions = meta ? (
     <MessageActions>
-      <MessageCopyButton text={meta} />
       <MessageTimestamp value={entry.message.createdAt} />
     </MessageActions>
   ) : undefined;
