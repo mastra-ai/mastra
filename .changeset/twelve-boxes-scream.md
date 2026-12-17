@@ -8,7 +8,7 @@ Factory now runs boards on the workflow board engine by default. Each card gets 
 
 - On first boot, Factory takes every open card on in the state it's in: queued and retrying runs, kickoffs waiting to start again, and plans waiting for approval keep going.
 - A person's move answers `202` with an `inputId`, and its verdict follows on the project's feed events. A move into a phase that starts a run stops the card's running phase first (waiting up to two minutes) instead of being refused with `card_busy`.
-- A phase run still going after 6 hours is stopped and its card flagged. A probe still going after 30 minutes gets one more 6-hour window first, and a run whose next attempt is still queued is checked again later instead. Change these limits with `createWorkflowBoardEngine({ deadlines: { runningMs, probingMs } })`. A flagged card records the audit action `factory.work_item.needs_attention`.
+- A `running` card gets a 6-hour deadline (30 minutes for a probe, which gets one more 6-hour window). Past it, the sweep asks what happened: a run whose end was lost moves the card by its outcome or flags it. A run the dispatcher is still starting, watching or retrying is left to it, and so is a run another process holds. Change these limits with `createWorkflowBoardEngine({ deadlines: { runningMs, probingMs } })`. A flagged card records the audit action `factory.work_item.needs_attention`.
 
 **Keep the dispatcher engine for now**
 
