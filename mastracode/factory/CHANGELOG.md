@@ -1,5 +1,77 @@
 # @mastra/factory
 
+## 0.35.0-alpha.15
+
+### Minor Changes
+
+- Added intake settings to the Factory MCP server, so an MCP client can set up where work comes from: ([#33691](https://github.com/mastra-ai/mastra/pull/33691))
+
+  - `factory_intake_source_list` lists the sources each connected service offers, such as Linear teams or GitHub repositories.
+  - `factory_intake_config_get` and `factory_intake_config_update` read and choose which sources each service syncs.
+  - `factory_intake_binding_list`, `factory_intake_binding_set` and `factory_intake_binding_delete` read and change which Factory project each source feeds.
+  - `factory_intake_item_list` lists the issues in the synced sources, a page at a time.
+
+  Anyone in the organization can use the read tools. The tools that change intake are offered only to organization admins, as in the UI. They answer the same as the `/web/intake` routes, which are unchanged. A binding takes the Factory's project id as `factoryProjectId`, which an agent reads from `factory_project_get`.
+
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "factory_intake_binding_set",
+      "arguments": {
+        "body": { "integrationId": "linear", "sourceId": "<team-id>", "factoryProjectId": "<project-id>" }
+      }
+    }
+  }
+  ```
+
+- Only organization admins can now change a Factory's intake settings: which sources each service syncs (`PUT /web/intake/config`) and which project each source feeds (`PUT` and `DELETE /web/intake/bindings`). Members who could change these before now get `403 { "error": "organization_admin_required" }`, and Settings › Work Intake tells them only admins can change it. Members can still read the intake config, bindings and sources, as before. Intake routes already needed an admin; this brings the rest of intake in line with them. ([#33685](https://github.com/mastra-ai/mastra/pull/33685))
+
+### Patch Changes
+
+- Fixed hosted Factory cards getting stuck in Planning after a plan was approved. The card now moves to Building when the planning run finishes. ([#33679](https://github.com/mastra-ai/mastra/pull/33679))
+
+- Integrations that can't extend `PlatformConnectIntegration` (for example because they already extend another base class) can now get the same Connect event routing, reconcile worker and connection helpers by composing them around a `PlatformConnectBinding`. Existing Platform integrations behave exactly as before. ([#33655](https://github.com/mastra-ai/mastra/pull/33655))
+
+  ```ts
+  import { connectEventRoute, connectReconcileWorkers } from '@mastra/factory/integrations/platform/foundation';
+
+  class MyIntegration extends SomeOtherBase {
+    // Starts boot linking and returns the reconcile worker, which Factory runs with the integration's workers.
+    workers(ctx: IntegrationContext) {
+      return connectReconcileWorkers({
+        binding: this.binding,
+        ctx,
+        integrationId: this.id,
+        reconcile: this.reconcile(ctx),
+        intervalMs: 60 * 60_000,
+      });
+    }
+
+    // The route the shared Connect event poller hands this integration's connection events to.
+    connectEventRoute(ctx: IntegrationContext) {
+      return connectEventRoute({
+        binding: this.binding,
+        handle: event => this.handleEvent(event, ctx),
+        reconcile: () => this.requestReconcile(),
+      });
+    }
+  }
+  ```
+
+- Fixed the Factory run queue counting paused phases as running when a host reports which phases are active. ([#33656](https://github.com/mastra-ai/mastra/pull/33656))
+
+- Updated dependencies [[`cd2103f`](https://github.com/mastra-ai/mastra/commit/cd2103ffa901daaff27a278872a17e694f82ceae), [`5f72847`](https://github.com/mastra-ai/mastra/commit/5f72847d779f9cf1a0ea7d59c050e82be0d1c6fd), [`64845ee`](https://github.com/mastra-ai/mastra/commit/64845eec2c7030f555f538a255acdf33d1249351), [`622792b`](https://github.com/mastra-ai/mastra/commit/622792bb815cd5a1cae17e5138f6713f3e61802d), [`867df8d`](https://github.com/mastra-ai/mastra/commit/867df8d5994db1d10e65acfcc848d5de0ac9f448), [`0fe13cb`](https://github.com/mastra-ai/mastra/commit/0fe13cb47c615878923a0473bfdbb13a93912f43), [`ce056b1`](https://github.com/mastra-ai/mastra/commit/ce056b15dedff15be6e738b739b4f27634e0e02c), [`4d7adbb`](https://github.com/mastra-ai/mastra/commit/4d7adbbddb62efd64ac6101a9006cd6b4b11b735), [`dba543b`](https://github.com/mastra-ai/mastra/commit/dba543b20a9bf8cab4595d7b3a1edbc35d7cdb00), [`5f72847`](https://github.com/mastra-ai/mastra/commit/5f72847d779f9cf1a0ea7d59c050e82be0d1c6fd), [`1975c0d`](https://github.com/mastra-ai/mastra/commit/1975c0d721512432a111f285ebbac853ba6faab6), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`258b605`](https://github.com/mastra-ai/mastra/commit/258b60500f72e7b2b85ccf075627ae61d04185ff), [`010b8c3`](https://github.com/mastra-ai/mastra/commit/010b8c33b30b1f47821a3d5a9255b0cf2a097110)]:
+  - @mastra/core@1.90.0-alpha.14
+  - @mastra/connect@1.7.0-alpha.5
+  - @mastra/slack@1.13.0-alpha.4
+  - @mastra/server@1.90.0-alpha.14
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/code-sdk@1.24.0-alpha.15
+  - @mastra/mcp@2.13.1-alpha.3
+
 ## 0.35.0-alpha.14
 
 ### Minor Changes
