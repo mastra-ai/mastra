@@ -338,6 +338,30 @@ describeForAllEngines(
       expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
     });
 
+    it('keep counting the run total when a hook changes the total it was given', async () => {
+      const totals: unknown[] = [];
+
+      await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'What is the status of alpha?',
+        tools: { lookup: lookupTool() },
+        stopWhen: stepCountIs(5),
+        runHooks: {
+          onStepFinish: event => {
+            totals.push({ ...event.totalUsage });
+            event.totalUsage.inputTokens = 0;
+          },
+        },
+        fixtures: toolThenAnswer,
+      });
+
+      expect(totals).toEqual([
+        { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+        { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+      ]);
+    });
+
     it("leave a run total unknown once a provider leaves a step's count out, as the stream does", async () => {
       const log: Logged[] = [];
 
