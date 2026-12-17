@@ -179,7 +179,11 @@ export interface FactoryBoardEngineContext {
     Partial<
       Pick<
         WorkItemsStorage,
-        'getTransitionResultByIngress' | 'listActiveRunBindings' | 'listDeferredDecisions' | 'listPendingStarts'
+        | 'getTransitionResultByIngress'
+        | 'listActiveRunBindings'
+        | 'listDeferredDecisions'
+        | 'listPendingStarts'
+        | 'listRunBindings'
       >
     >;
   /** The boards cards are filed on, built in and stored. */

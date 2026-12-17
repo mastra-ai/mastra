@@ -1134,6 +1134,54 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         expect((await first.workItems.get({ orgId, id: quick.id }))!.stages).toEqual(['execute']);
         expect((await first.workItems.get({ orgId, id: large.id }))!.stages).toEqual(['planning']);
 
+        // Two more cards on the same board, filed as a host's kickoffs leave them: one whose phase
+        // kickoff ran, failed and waits to start again, and one that finished.
+        const shipyardBoard = (await first.workItems.get({ orgId, id: large.id }))!.board;
+        const filed = async (title: string, stage: string, kickoffMessage: string | null) =>
+          await first.workItems.prepareRunStart({
+            orgId,
+            userId: 'admin-user',
+            factoryProjectId: projectId,
+            workItem: {
+              input: {
+                board: shipyardBoard,
+                title,
+                stages: [stage],
+                externalSource: { integrationId: 'github', type: 'issue', externalId: `issue:${randomUUID()}` },
+              },
+            },
+            role: 'work',
+            session: {
+              sessionId: `session-${randomUUID()}`,
+              branch: 'factory/filed',
+              threadId: `thread-${randomUUID()}`,
+            },
+            resourceId: 'resource-1',
+            kickoffKey: `kickoff-${randomUUID()}`,
+            kickoffMessage,
+          });
+        const retrying = await filed('Started by hand', 'planning', 'Plan this.');
+        const finished = await filed('Shipped', 'done', null);
+        const now = new Date();
+        const claimed = (
+          await first.workItems.claimPendingStarts({
+            ownerId: 'first',
+            now,
+            leaseExpiresAt: new Date(now.getTime() + 30_000),
+            limit: 50,
+          })
+        ).find(start => start.bindingId === retrying.binding.id);
+        // Waiting long enough to start again that the second Factory's dispatcher doesn't, in this test.
+        await first.workItems.failPendingStart({
+          ...claimed!,
+          ownerId: 'first',
+          now,
+          availableAt: new Date(now.getTime() + 60 * 60 * 1000),
+          lastError: 'The model broke.',
+          failureCode: 'run_failed',
+          terminal: false,
+        });
+
         // The same deployment boots on the workflow engine: each card's run starts in the state it's in.
         building = 'working';
         let engine!: FactoryBoardEngine;
@@ -1170,9 +1218,19 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
               phase: 'intake',
               probes: 0,
             });
+            // The kickoff waiting to start again is the card's run: the dispatcher will start it.
+            expect(adoptedAs.get(retrying.item.id)).toEqual({
+              state: 'running',
+              phase: 'planning',
+              probes: 0,
+              deadlineAt: expect.any(Number),
+            });
           },
           { timeout: 20_000 },
         );
+        // A finished card is left as it is.
+        expect(adoptedAs.has(finished.item.id)).toBe(false);
+        expect(await engine.describe!({ workItemId: finished.item.id })).toBeUndefined();
         // The errored run is retried by the dispatcher, and its outcome moves the card on.
         await vi.waitFor(
           async () => expect((await second.workItems.get({ orgId, id: quick.id }))!.stages).toEqual(['done']),
@@ -1208,7 +1266,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           },
         });
         await vi.waitFor(() => expect(held).toBeDefined(), { timeout: 20_000 });
-        for (const card of [large, outside]) {
+        for (const card of [large, outside, retrying.item]) {
           expect(held!((await second.workItems.get({ orgId, id: card.id }))!)).toBe(true);
         }
         expect(asked).toEqual([]);
@@ -1229,7 +1287,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             return inner;
           },
         });
-        await vi.waitFor(() => expect([...retaken].sort()).toEqual([large.id, outside.id].sort()), { timeout: 20_000 });
+        await vi.waitFor(() => expect([...retaken].sort()).toEqual([large.id, outside.id, retrying.item.id].sort()), {
+          timeout: 20_000,
+        });
       }, 150_000);
 
       it("moves a card through a new project's Work, which has no Triage, starting Planning's run from Intake", async () => {
