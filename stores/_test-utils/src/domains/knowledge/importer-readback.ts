@@ -211,7 +211,7 @@ function registerReadbackTests(createFixture: () => Promise<KnowledgeImporterHos
             id: x.id,
             expectedVersion: current.version,
             body: 'second',
-            provenance: { kind: 'system' as const, author: 'importer:b1' },
+            provenance: { author: 'importer:b1' },
           });
           const node = (await importers.getNode('b1', 'x'))!;
           await importers.saveNode({
