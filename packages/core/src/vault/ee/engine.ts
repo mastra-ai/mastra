@@ -2,35 +2,33 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import { isEEEnabled } from '../../auth/ee/index';
-import type { RequestContext } from '../../request-context';
-import type { MastraCompositeStore } from '../../storage';
-import { getRequestUser } from '../../utils/dynamic-argument';
+import type { StorageVaultGrant } from '../../storage/domains/vault/base';
 import { bind } from './binding';
-import { StorageVaultStore } from './storage-store';
+import { SecretBox } from './secret-box';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
+  VaultSession,
   VaultBindingOptions,
   VaultBroker,
-  VaultClient,
-  VaultPrincipal,
   VaultOptions,
-  VaultStore,
+  VaultAuthority,
   VaultAuditRecord,
   VaultSubject,
-  VaultSession,
   VaultDecision,
   VaultGrant,
   GrantSigner,
   ResolvedCredential,
+  VaultClient,
+  VaultClientPrincipal,
 } from './index';
-export function hostMatches(pattern: string, host: string) {
+function hostMatches(pattern: string, host: string) {
   const p = pattern.toLowerCase();
   return p.startsWith('*.') ? host.endsWith(p.slice(1)) && host.length > p.length - 1 : host === p;
 }
 function requireLicense() {
   if (!isEEEnabled()) throw new Error('Vault requires a Mastra Enterprise License in production');
 }
-export const VAULT_TOKEN_HEADER = 'x-mastra-vault-token';
+const VAULT_TOKEN_HEADER = 'x-mastra-vault-token';
 
 const STRIPPED_REQUEST_HEADERS = ['authorization', 'cookie', 'proxy-authorization', VAULT_TOKEN_HEADER];
 function stripTransportHeaders(headers: Headers) {
@@ -53,11 +51,13 @@ function stripTransportHeaders(headers: Headers) {
 }
 /** Re-resolve cached credentials this long before they expire. */
 const REFRESH_MARGIN_MS = 60_000;
+/** Deadline for one in-process client request, checked again just before dispatch. */
+const CLIENT_REQUEST_TTL_MS = 300_000;
 /** Largest request body the proxy will buffer or forward. Larger bodies return HTTP 413. */
 export const DEFAULT_VAULT_MAX_BODY_BYTES = 1_048_576;
 
 /** Shared by `Vault.fetch` and the proxy route. Invalid lengths count as over the limit; a missing header does not. */
-export function contentLengthExceeds(header: string | null, maxBytes: number): boolean {
+function contentLengthExceeds(header: string | null, maxBytes: number): boolean {
   if (header == null || header === '') return false;
   if (!/^\d+$/.test(header)) return true;
   const value = Number(header);
@@ -100,111 +100,249 @@ async function readCappedBody(request: Request, maxBytes: number): Promise<Array
   return out.buffer;
 }
 
+// PostgreSQL JSONB may reorder nested keys. Sign a stable, domain-separated representation.
+function authorityBytes(kind: 'grant' | 'session' | 'binding', record: object) {
+  const json = JSON.stringify(record, (key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .filter(k => value !== record || (k !== 'keyId' && k !== 'mac'))
+        .map(k => [k, value[k]]),
+    );
+  });
+  return new TextEncoder().encode(`mastra-vault:${kind}:v1:${json}`);
+}
+function validateParams(value: unknown, ancestors = new Set<object>()) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return;
+  if (
+    typeof value !== 'object' ||
+    ancestors.has(value) ||
+    (Array.isArray(value)
+      ? Object.keys(value).length !== value.length
+      : Object.getPrototypeOf(value) !== Object.prototype)
+  )
+    throw new TypeError('Expected JSON credential parameters');
+  ancestors.add(value);
+  for (const item of Object.values(value)) validateParams(item, ancestors);
+  ancestors.delete(value);
+}
+function publicGrant(row: StorageVaultGrant): VaultGrant {
+  const { id, orgId, projectId, environmentId, label, hosts, credential, createdAt, revokedAt } = row;
+  return {
+    id,
+    orgId,
+    projectId,
+    environmentId,
+    label,
+    hosts,
+    credential,
+    createdAt,
+    revokedAt,
+    owner: { kind: row.ownerKind, id: row.ownerId },
+  };
+}
 export class Vault implements VaultBroker {
   readonly #opts: VaultOptions;
   readonly #signer: GrantSigner;
-  readonly #store: VaultStore;
-  #storage?: MastraCompositeStore;
+  readonly #box?: SecretBox;
   readonly #cache = new Map<string, ResolvedCredential>();
-  constructor(opts: VaultOptions = {}) {
+  readonly #pending = new Map<string, symbol>();
+  constructor(opts: VaultOptions) {
     requireLicense();
     if (opts.maxBodyBytes !== undefined && (!Number.isSafeInteger(opts.maxBodyBytes) || opts.maxBodyBytes < 0))
       throw new Error('Invalid maxBodyBytes');
-    this.#opts = {
-      ...opts,
-      toolScope: opts.toolScope && { ...opts.toolScope },
-      allowedHosts: opts.allowedHosts?.slice(),
-      sources: opts.sources?.slice(),
-    };
-    this.#store = opts.store ?? new StorageVaultStore({ storage: async () => this.#storage?.getStore('vault') });
-    this.#signer =
-      opts.signer ?? new HmacGrantSigner([{ id: 'default', secret: globalThis.process?.env?.MASTRA_VAULT_KEY ?? '' }]);
-  }
-  /** @internal */
-  __registerStorage(storage: MastraCompositeStore) {
-    if (this.#opts.store) return;
-    if (this.#storage && this.#storage !== storage) throw new Error('Vault already registered with different storage');
-    this.#storage = storage;
-  }
-  #grantStore() {
-    requireLicense();
-    if (!this.#store.grants) throw new Error('Vault store does not support grant management');
-    return this.#store.grants;
-  }
-  readonly grants: VaultBroker['grants'] = {
-    create: ({ userId, ...grant }) =>
-      this.#grantStore().addGrant({ ...grant, ...this.#opts.toolScope, owner: { kind: 'user', id: userId } }),
-    list: ({ userId, ...scope }) =>
-      this.#grantStore().listGrants({ ...scope, ...this.#opts.toolScope, owner: { kind: 'user', id: userId } }),
-    revoke: ({ userId, ...scope }) =>
-      this.#grantStore().revokeGrant({ ...scope, ...this.#opts.toolScope, owner: { kind: 'user', id: userId } }),
-  };
-  /** @internal */
-  client(context?: RequestContext<any>): VaultClient | undefined {
-    const caller = context?.getRaw('mastra__user');
-    if (!caller || typeof caller !== 'object' || !('organizationId' in caller)) return;
-    const orgId = caller.organizationId;
-    if (typeof orgId !== 'string' || !orgId.trim()) return;
-    let principal: VaultPrincipal;
-    if ('kind' in caller && caller.kind === 'agent') {
-      if (!('agentId' in caller) || typeof caller.agentId !== 'string' || !caller.agentId.trim()) return;
-      const owner = 'actingFor' in caller ? caller.actingFor : undefined;
-      if (owner !== undefined) {
-        if (!owner || typeof owner !== 'object' || !('id' in owner) || typeof owner.id !== 'string' || !owner.id.trim())
-          return;
-        principal = { agentId: caller.agentId, userId: owner.id };
-      } else principal = { agentId: caller.agentId };
-    } else {
-      const user = getRequestUser(context);
-      if (!user?.id.trim()) return;
-      principal = { userId: user.id };
+    this.#opts = { ...opts, allowedHosts: opts.allowedHosts?.slice(), sources: opts.sources?.slice() };
+    const key = opts.encryptionKey ?? globalThis.process?.env?.MASTRA_VAULT_ENCRYPTION_KEY;
+    if (key) this.#box = new SecretBox(key);
+    if (opts.signer) this.#signer = opts.signer;
+    else {
+      const secret = globalThis.process?.env?.MASTRA_VAULT_KEY;
+      if (!secret) throw new Error('Vault requires a signer or MASTRA_VAULT_KEY');
+      this.#signer = new HmacGrantSigner([{ id: 'default', secret }]);
     }
-    const { projectId, environmentId } = this.#opts.toolScope ?? {};
-    const serverId = this.#opts.serverId ?? 'mastra';
+  }
+  async #sign(kind: 'grant' | 'session' | 'binding', record: object) {
+    const { keyId, mac } = await this.#signer.sign(authorityBytes(kind, record));
+    return { keyId, mac: btoa(String.fromCharCode(...mac)) };
+  }
+  async #valid(kind: 'grant' | 'session' | 'binding', record: VaultAuthority) {
+    try {
+      return await this.#signer.verify(
+        record.keyId,
+        authorityBytes(kind, record),
+        Uint8Array.from(atob(record.mac), c => c.charCodeAt(0)),
+      );
+    } catch {
+      return false;
+    }
+  }
+  async #activeGrants(input: Parameters<VaultBroker['grants']['list']>[0], owner?: VaultSubject) {
+    const { orgId, projectId, environmentId, userId } = input;
+    const rows = await this.#opts.storage.listActiveGrants({
+      orgId,
+      projectId,
+      environmentId,
+      ownerKind: owner?.kind ?? 'user',
+      ownerId: owner?.id ?? userId,
+    });
+    for (const row of rows)
+      if (
+        row.revokedAt ||
+        row.orgId !== orgId ||
+        row.projectId !== projectId ||
+        row.environmentId !== environmentId ||
+        row.ownerKind !== (owner?.kind ?? 'user') ||
+        row.ownerId !== (owner?.id ?? userId) ||
+        !(await this.#valid('grant', row))
+      )
+        throw new Error('Invalid Vault grant');
+    return rows;
+  }
+  readonly grants = this.#grants();
+  #grants(owner?: VaultSubject): VaultBroker['grants'] {
     return {
-      fetch: async (input, init) => {
-        const request = new Request(input, init);
-        const sessionId = crypto.randomUUID();
-        const token = await this.startSession({
-          sessionId,
+      create: async input => {
+        requireLicense();
+        const { orgId, projectId, environmentId, userId, label, hosts, credential } = structuredClone(input);
+        const id = crypto.randomUUID();
+        if (credential.type === 'static' && !this.#box)
+          throw new Error('Static Vault grants require an encryption key');
+        if (credential.type === 'static')
+          new Headers([[credential.header ?? 'authorization', (credential.prefix ?? '') + credential.secret]]);
+        else if (credential.params !== undefined) {
+          if (!credential.params || Array.isArray(credential.params) || typeof credential.params !== 'object')
+            throw new TypeError('Expected JSON credential parameters');
+          validateParams(credential.params);
+        }
+        const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
+          id,
           orgId,
           projectId,
           environmentId,
-          principal,
-          target: { type: 'server', serverId },
+          ownerKind: owner?.kind ?? 'user',
+          ownerId: owner?.id ?? userId,
+          label,
+          hosts,
+          createdAt: new Date(),
+          credential:
+            credential.type === 'static'
+              ? { type: 'static', header: credential.header ?? 'authorization', prefix: credential.prefix }
+              : { type: 'source', source: credential.source, params: credential.params ?? {} },
+          secretCiphertext: credential.type === 'static' ? await this.#box!.seal(credential.secret, id) : undefined,
+        };
+        const signed = { ...row, ...(await this.#sign('grant', row)) };
+        await this.#opts.storage.insertGrant(signed);
+        return publicGrant(signed);
+      },
+      list: async input => (await this.#activeGrants(input, owner)).map(publicGrant),
+      revoke: async input => {
+        const row = (await this.#activeGrants(input, owner)).find(r => r.id === input.grantId);
+        if (!row) return false;
+        const revokedAt = new Date();
+        const { id, orgId, projectId, environmentId, ownerKind, ownerId } = row;
+        return this.#opts.storage.revokeGrant({
+          id,
+          orgId,
+          projectId,
+          environmentId,
+          ownerKind,
+          ownerId,
+          revokedAt,
+          expectedMac: row.mac,
+          ...(await this.#sign('grant', { ...row, revokedAt })),
         });
-        try {
-          return await this.fetch({ token, request });
-        } finally {
-          await this.endSession({ sessionId });
-        }
       },
     };
   }
+  async #binding(id: string, raw: string) {
+    const row = JSON.parse(raw);
+    if (row?.id !== id || !(await this.#valid('binding', row))) throw new Error('Invalid Vault binding');
+    return row.value as string;
+  }
   bind(options: VaultBindingOptions) {
-    requireLicense();
-    return bind(this, this.#store, options, VAULT_TOKEN_HEADER);
+    return this.#bind(options);
   }
   getBinding(options: VaultBindingOptions & { bindingId: string }) {
-    requireLicense();
-    return bind(this, this.#store, options, VAULT_TOKEN_HEADER, options.bindingId);
+    if (!options.bindingId) throw new Error('Missing binding ID');
+    return this.#bind(options, options.bindingId);
   }
-  async startSession(session: Omit<VaultSession, 'active' | 'sessionId'> & { sessionId?: string }): Promise<string> {
+  /**
+   * Trusted brokers only; never expose to sandbox or tool code. Reissues a token for the binding's current
+   * session without extending the lease or fencing other replicas, so a leaked token stays valid until the
+   * lease expires. Revoke the binding to invalidate every token. Returns `null` after expiry.
+   */
+  async recoverBindingToken(options: VaultBindingOptions & { bindingId: string }): Promise<string | null> {
+    const { id } = await this.getBinding(options);
+    const raw = await this.#opts.storage.getBinding({ id });
+    if (!raw) throw new Error('Vault binding unavailable');
+    const { sessionId } = JSON.parse(await this.#binding(id, raw));
+    if (!sessionId) throw new Error('Vault binding revoked');
+    const session = await this.#opts.storage.getSession({ sessionId });
+    if (
+      !session ||
+      session.sessionId !== sessionId ||
+      session.bindingId !== id ||
+      !session.active ||
+      !(await this.#valid('session', session))
+    )
+      throw new Error('Invalid Vault session');
+    if (session.expiresAt.getTime() <= Date.now()) return null;
+    return this.mintToken({ sessionId });
+  }
+  async #bind(options: VaultBindingOptions, bindingId?: string) {
     requireLicense();
-    if (!this.#store.saveSession) throw new Error('This vault store does not manage sessions; use mintToken');
-    const sessionId = session.sessionId ?? crypto.randomUUID();
-    if (session.sessionId !== undefined && (!sessionId || (await this.#store.getSession({ sessionId }))))
-      throw new Error('Vault session ID unavailable');
+    if (!this.#opts.onAudit) throw new Error('Vault bindings require onAudit');
+    return bind(
+      this,
+      {
+        grants: owner => this.#grants(owner),
+        decode: (id, raw) => this.#binding(id, raw),
+        read: input => this.#opts.storage.getBinding(input),
+        write: async ({ id, expected, value }) => {
+          const row = { id, value };
+          return this.#opts.storage.compareAndSetBinding({
+            id,
+            expected,
+            value: JSON.stringify({ ...row, ...(await this.#sign('binding', row)) }),
+          });
+        },
+      },
+      options,
+      VAULT_TOKEN_HEADER,
+      bindingId,
+    );
+  }
+  async startSession(input: Parameters<VaultBroker['startSession']>[0]) {
+    requireLicense();
+    const { sessionId = crypto.randomUUID(), ttlMs = 300000, ...fields } = structuredClone(input);
+    const expiresAt = new Date(Date.now() + ttlMs);
+    if (!sessionId || !Number.isSafeInteger(ttlMs) || ttlMs <= 0 || !Number.isFinite(expiresAt.getTime()))
+      throw new Error('Invalid Vault session');
+    const row = { ...fields, sessionId, active: true, expiresAt };
     const token = await this.mintToken({ sessionId });
-    await this.#store.saveSession({ ...session, sessionId, active: true });
+    if (
+      !(await this.#opts.storage.compareAndSetSession({
+        session: { ...row, ...(await this.#sign('session', row)) },
+        expectedMac: null,
+      }))
+    )
+      throw new Error('Vault session ID unavailable');
     return token;
   }
-
-  async endSession({ sessionId, reason }: { sessionId: string; reason?: string }): Promise<void> {
-    const session = await this.#store.getSession({ sessionId });
-    if (!session) return;
-    if (!this.#store.saveSession) throw new Error('This vault store does not manage sessions');
-    await this.#store.saveSession({ ...session, active: false, ...(reason && { inactiveReason: reason }) });
+  async endSession({ sessionId, reason }: { sessionId: string; reason?: string }) {
+    const session = await this.#opts.storage.getSession({ sessionId });
+    if (!session || !session.active) return;
+    if (session.sessionId !== sessionId || !(await this.#valid('session', session)))
+      throw new Error('Invalid Vault session');
+    const row = { ...session, active: false, inactiveReason: reason };
+    if (
+      !(await this.#opts.storage.compareAndSetSession({
+        session: { ...row, ...(await this.#sign('session', row)) },
+        expectedMac: session.mac,
+      }))
+    )
+      throw new Error('Vault session changed');
     for (const key of this.#cache.keys()) if (key.endsWith(`:${sessionId}`)) this.#cache.delete(key);
   }
 
@@ -212,24 +350,74 @@ export class Vault implements VaultBroker {
   mintToken({ sessionId }: { sessionId: string }): Promise<string> {
     return mintSessionToken(sessionId, this.#signer, this.#opts.tokenClaim);
   }
-  async check({
-    token,
-    request,
-    forceRefresh = false,
-  }: {
-    token: string | null | undefined;
-    request: { method: string; url: URL };
-    forceRefresh?: boolean;
-  }): Promise<VaultDecision> {
-    if (!token) return { ok: false, status: 401, rejection: 'missing_token' };
+  check(input: Parameters<VaultBroker['check']>[0]) {
+    return this.#check({ token: input.token }, input, false);
+  }
+
+  /**
+   * Trusted server code only. Returns a fetch-only client for `principal` that authorizes each request
+   * against live grants without persisting a session. The caller must derive `principal` from
+   * authenticated server state; anyone who can choose it can use that principal's grants.
+   */
+  /** @internal Used by Mastra to build `ctx.vault`. */
+  get toolPrincipal() {
+    return this.#opts.tools?.principal;
+  }
+
+  client(principal: VaultClientPrincipal): VaultClient {
     requireLicense();
-    const verified = await verifySessionToken(token, this.#signer, this.#opts.tokenClaim);
-    if (!verified.ok) return { ok: false, status: 401, rejection: verified.reason };
-    const { sessionId } = verified;
+    if (!this.#opts.onAudit) throw new Error('Vault clients require onAudit');
+    const { orgId, userId, agentId } = principal;
+    if (!orgId || !(userId || agentId)) throw new Error('Vault client requires an organization and user or agent');
+    const { projectId, environmentId } = this.#opts.tools ?? {};
+    const owner = { orgId, userId, agentId, projectId, environmentId };
+    return {
+      fetch: (input, init) => {
+        const session: VaultSession = {
+          sessionId: `client:${crypto.randomUUID()}`,
+          orgId: owner.orgId,
+          ...(owner.projectId !== undefined && { projectId: owner.projectId }),
+          ...(owner.environmentId !== undefined && { environmentId: owner.environmentId }),
+          principal: owner.userId ? { userId: owner.userId, agentId: owner.agentId } : { agentId: owner.agentId! },
+          target: { type: 'server', serverId: this.#opts.serverId ?? 'mastra' },
+          active: true,
+          expiresAt: new Date(Date.now() + CLIENT_REQUEST_TTL_MS),
+          keyId: '',
+          mac: '',
+        };
+        return this.#fetch({ session }, new Request(input, init));
+      },
+    };
+  }
+
+  async #check(
+    auth: { token: string | null | undefined } | { session: VaultSession },
+    {
+      request,
+      forceRefresh = false,
+    }: {
+      request: { method: string; url: URL };
+      forceRefresh?: boolean;
+    },
+    policyOnly: boolean,
+  ): Promise<VaultDecision> {
+    let sessionId: string;
+    let trusted: VaultSession | undefined;
+    if ('session' in auth) {
+      trusted = auth.session;
+      sessionId = trusted.sessionId;
+    } else {
+      const { token } = auth;
+      if (!token) return { ok: false, status: 401, rejection: 'missing_token' };
+      requireLicense();
+      const verified = await verifySessionToken(token, this.#signer, this.#opts.tokenClaim);
+      if (!verified.ok) return { ok: false, status: 401, rejection: verified.reason };
+      sessionId = verified.sessionId;
+    }
     const deny = (status: 401 | 403 | 502, rejection: Exclude<VaultDecision, { ok: true }>['rejection']) =>
       ({ ok: false, status, rejection, sessionId }) as const;
 
-    const { url } = request;
+    const url = new URL(request.url);
     const schemeOk = url.protocol === 'https:' || (this.#opts.allowInsecureHttp && url.protocol === 'http:');
     const listed = !this.#opts.allowedHosts || this.#opts.allowedHosts.some(p => hostMatches(p, url.hostname));
     // Same rule as the remote client: attach a credential only on the scheme's default port.
@@ -237,21 +425,31 @@ export class Vault implements VaultBroker {
     // Reject before session or grant lookup so a hostname grant cannot cover another port.
     if (!schemeOk || url.port !== '' || !listed || url.username || url.password) return deny(403, 'host_not_allowed');
 
-    const session = await this.#store.getSession({ sessionId });
+    const session = trusted ?? (await this.#opts.storage.getSession({ sessionId }));
     if (!session) return deny(401, 'not_found');
 
-    if (!session.active || session.sessionId !== sessionId)
-      return { ...deny(401, 'inactive'), detail: session.inactiveReason };
+    if (
+      session.sessionId !== sessionId ||
+      (!trusted && !(await this.#valid('session', session))) ||
+      !(session.expiresAt.getTime() > Date.now())
+    )
+      return deny(401, 'inactive');
+    if (trusted && trusted.bindingId !== undefined) return deny(401, 'inactive');
+    if (!session.active) return { ...deny(401, 'inactive'), detail: session.inactiveReason };
     const { orgId, projectId, environmentId, principal, target, bindingId } = session;
     const scope = { orgId, projectId, environmentId };
-    const owners: VaultSubject[] = [];
     let revisions: Record<string, string> | undefined;
+    const owners: VaultSubject[] = [];
     if (bindingId !== undefined) {
-      const raw = await this.#store.bindings?.getBinding({ id: bindingId });
-      const record = raw ? JSON.parse(raw) : null;
-      revisions = record?.revisions;
-      if (record?.sessionId !== sessionId || !(Number(session.metadata?.vaultExpiresAt) > Date.now()))
+      const raw = await this.#opts.storage.getBinding({ id: bindingId });
+      let record;
+      try {
+        record = raw && JSON.parse(await this.#binding(bindingId, raw));
+      } catch {
         return deny(401, 'inactive');
+      }
+      if (record?.sessionId !== sessionId) return deny(401, 'inactive');
+      revisions = record.revisions;
       owners.push({ kind: target.type, id: bindingId });
     } else {
       if (principal.agentId) owners.push({ kind: 'agent', id: principal.agentId });
@@ -263,18 +461,19 @@ export class Vault implements VaultBroker {
     if (this.#opts.authorization) {
       const result = await this.#opts.authorization.authorize({
         scope,
-        principal,
-        target,
+        principal: structuredClone(principal),
+        target: structuredClone(target),
         bindingId,
         request: { method: request.method, url: new URL(url) },
       });
       if (!result.ok || result.grant.credential.type !== 'source') return deny(403, 'policy_denied');
-      grant = result.grant;
+      grant = structuredClone(result.grant);
     } else {
-      const match = await this.#store.grants?.findGrant({ ...scope, owners, host: url.hostname });
-      if (!match) return deny(403, 'no_credential');
-      grant = match.grant;
-      secret = match.secret;
+      const rows = await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners });
+      const match = rows.find(row => row.hosts.some(h => hostMatches(h, url.hostname)));
+      if (!match || !(await this.#valid('grant', match))) return deny(403, 'no_credential');
+      grant = publicGrant(match);
+      secret = match.secretCiphertext;
     }
     if (
       grant.revokedAt ||
@@ -285,8 +484,10 @@ export class Vault implements VaultBroker {
       !grant.hosts.some(h => hostMatches(h, url.hostname))
     )
       return deny(403, 'policy_denied');
+    if (policyOnly) return { ok: true, session, grant, headers: {} };
     if (grant.credential.type === 'static') {
-      if (secret === undefined) return deny(403, 'no_credential');
+      if (!secret || !this.#box) return deny(403, 'no_credential');
+      secret = await this.#box.open(secret, grant.id);
       const { header, prefix = '' } = grant.credential;
       return { ok: true, session, grant, headers: { [header]: `${prefix}${secret}` } };
     }
@@ -294,19 +495,22 @@ export class Vault implements VaultBroker {
     const credential = grant.credential;
     const source = this.#opts.sources?.find(s => s.id === credential.source);
     if (!source) return deny(502, 'source_failed');
-    const cacheKey =
-      JSON.stringify([grant.id, revisions?.[grant.id], credential, request.method, url.href]) + ':' + sessionId;
+    const cacheKey = JSON.stringify([grant.id, credential, url.hostname, revisions?.[grant.id]]) + ':' + sessionId;
     const cached = this.#cache.get(cacheKey);
     if (!forceRefresh && cached?.expiresAt && cached.expiresAt.getTime() - REFRESH_MARGIN_MS > Date.now()) {
       return { ok: true, session, grant, headers: { ...cached.headers } };
     }
+    const marker = Symbol();
+    this.#pending.set(cacheKey, marker);
+    if (forceRefresh) this.#cache.delete(cacheKey);
     try {
       const resolved = await source.resolve({
-        grant,
-        session,
-        request,
+        grant: structuredClone(grant),
+        session: structuredClone(session),
+        request: { method: request.method, url },
         forceRefresh,
       });
+      if (this.#pending.get(cacheKey) !== marker) return { ok: true, session, grant, headers: resolved.headers };
       const ttl = (resolved.expiresAt?.getTime() ?? 0) - Date.now() - REFRESH_MARGIN_MS;
       if (ttl > 0) {
         const entry = structuredClone(resolved);
@@ -322,11 +526,20 @@ export class Vault implements VaultBroker {
       return { ok: true, session, grant, headers: resolved.headers };
     } catch (err) {
       return { ...deny(502, 'source_failed'), error: err };
+    } finally {
+      if (this.#pending.get(cacheKey) === marker) this.#pending.delete(cacheKey);
     }
   }
 
   /** Forward `request` upstream with the session's credential attached. */
-  async fetch({ token, request }: { token: string | null | undefined; request: Request }): Promise<Response> {
+  fetch({ token, request }: { token: string | null | undefined; request: Request }): Promise<Response> {
+    return this.#fetch({ token }, request);
+  }
+
+  async #fetch(
+    auth: { token: string | null | undefined } | { session: VaultSession },
+    request: Request,
+  ): Promise<Response> {
     const url = new URL(request.url);
     const target = { method: request.method, url };
     const audit = (status: number, extra: Partial<VaultAuditRecord>) =>
@@ -346,14 +559,14 @@ export class Vault implements VaultBroker {
       return Response.json({ error: 'Request body too large' }, { status: 413 });
     }
 
-    const authorize = async (forceRefresh = false) => {
+    const authorize = async (policyOnly: boolean, forceRefresh = false) => {
       try {
-        return await this.check({ token, request: target, forceRefresh });
+        return await this.#check(auth, { request: target, forceRefresh }, policyOnly);
       } catch {
         return { ok: false, status: 502, rejection: 'source_failed', sessionId: undefined } as const;
       }
     };
-    let decision = await authorize();
+    let decision = await authorize(true);
     if (!decision.ok) {
       await audit(decision.status, { sessionId: decision.sessionId, rejection: decision.rejection });
       return Response.json({ error: `vault: ${decision.rejection}` }, { status: decision.status });
@@ -372,12 +585,14 @@ export class Vault implements VaultBroker {
         throw error;
       }
     }
-    const send = (headers: Record<string, string>) => {
+    const send = (headers: Record<string, string>, deadline: number) => {
       const out = new Headers(request.headers);
       stripTransportHeaders(out);
       out.delete('host');
       for (const [k, v] of Object.entries(headers)) out.set(k, v);
       out.delete('content-length');
+      // Negotiate only codings decoded by fetch across supported runtimes.
+      out.set('accept-encoding', 'gzip, deflate, br');
       const init: RequestInit = {
         signal: request.signal,
         method: request.method,
@@ -385,6 +600,7 @@ export class Vault implements VaultBroker {
         body,
         redirect: 'manual',
       };
+      if (!(deadline > Date.now())) return undefined;
       return fetch(url, init);
     };
 
@@ -396,24 +612,30 @@ export class Vault implements VaultBroker {
         orgId: session.orgId,
         grantId: grant.id,
       };
-      if (request.body || this.#opts.onAudit || bindingId !== undefined) {
+      if (this.#opts.onAudit || bindingId !== undefined) {
         if (bindingId !== undefined && !this.#opts.onAudit) throw new Error('Vault bindings require onAudit');
         fields.bindingId = bindingId;
         fields.target = session.target.type;
         await audit(200, { ...fields, phase: 'forward' });
         fields.phase = 'result';
-        const latest = await authorize(refreshed);
-        if (!latest.ok || latest.session.sessionId !== session.sessionId || latest.grant.id !== grant.id) {
-          const status = latest.ok ? 403 : latest.status;
-          await audit(status, fields);
-          return Response.json({ error: 'Vault authorization unavailable' }, { status });
-        }
-        decision = latest;
-        approved = latest;
       }
+      const latest = await authorize(false, refreshed);
+      if (!latest.ok || latest.session.sessionId !== session.sessionId || latest.grant.id !== grant.id) {
+        const status = latest.ok ? 403 : latest.status;
+        await audit(status, fields);
+        return Response.json({ error: 'Vault authorization unavailable' }, { status });
+      }
+      decision = latest;
+      approved = latest;
       let response: Response;
       try {
-        response = await send(approved.headers);
+        const sent = send(approved.headers, approved.session.expiresAt.getTime());
+        if (!sent) {
+          await audit(401, { ...fields, rejection: 'inactive' });
+          return Response.json({ error: 'Vault session expired' }, { status: 401 });
+        }
+        response = await sent;
+        dispatched = true;
       } catch (error) {
         if (isBodyTooLarge(error)) {
           await audit(413, fields);
@@ -422,13 +644,18 @@ export class Vault implements VaultBroker {
         await audit(502, fields);
         throw error;
       }
-      await audit(response.status, fields);
+      try {
+        await audit(response.status, fields);
+      } catch (error) {
+        await response.body?.cancel().catch(() => {});
+        throw error;
+      }
       return response;
     };
+    let dispatched = false;
     let upstream = await forward(decision);
-    if (upstream.status === 401 && decision.grant.credential.type === 'source') {
-      // When forwarding rechecks authority, force refresh only on that final check.
-      const retry = await authorize(!request.body && !this.#opts.onAudit && decision.session.bindingId === undefined);
+    if (dispatched && upstream.status === 401 && decision.grant.credential.type === 'source') {
+      const retry = await authorize(true);
       if (retry.ok && retry.grant.id === decision.grant.id && retry.session.sessionId === decision.session.sessionId) {
         await upstream.body?.cancel();
         decision = retry;
@@ -437,6 +664,12 @@ export class Vault implements VaultBroker {
     }
     const headers = new Headers(upstream.headers);
     stripTransportHeaders(headers);
+    // An unknown coding causes fetch to pass the entire encoded body through.
+    const codings = headers.get('content-encoding')?.toLowerCase().split(',');
+    if (upstream.body && codings?.every(coding => ['gzip', 'x-gzip', 'deflate', 'br'].includes(coding.trim()))) {
+      headers.delete('content-encoding');
+      headers.delete('content-length');
+    }
     for (const name of ['set-cookie', ...Object.keys(decision.headers)]) headers.delete(name);
     return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
   }

@@ -39,7 +39,7 @@ Mastra includes several processors for common use cases. You can also create cus
 
 Import and instantiate the processor, then pass it to the agent's `inputProcessors` or `outputProcessors` array:
 
-```typescript {2,8-15} title="src/mastra/agents/moderated-agent.ts"
+```typescript {2,9-16} title="src/mastra/agents/moderated-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { ModerationProcessor } from '@mastra/core/processors'
 
@@ -120,6 +120,8 @@ const agent = new Agent({
 - `inputProcessors` run before the LLM.
 - `outputProcessors` run during and after the LLM response.
 - `errorProcessors` run when the LLM API call throws, so they can recover from provider errors.
+
+`processAPIError` runs on `Agent` and `DurableAgent` only for direct instances in `errorProcessors`. The input and output processors are combined into processor workflows that the API-error pass skips, so a processor registered only in `inputProcessors` or `outputProcessors` never receives the hook. To handle successful responses and API failures together, register the same instance in `outputProcessors` and `errorProcessors` (see the [`processAPIError` reference](/reference/processors/processor-interface#processapierror)).
 
 ### Error processors are enabled by default
 
@@ -449,7 +451,7 @@ Mastra provides utility processors for common tasks:
 
 Prevents context window overflow by removing older messages when the total token count exceeds a specified limit. Prioritizes recent messages and preserves system messages.
 
-```typescript {7}
+```typescript {9}
 import { Agent } from '@mastra/core/agent'
 import { TokenLimiter } from '@mastra/core/processors'
 
@@ -1115,6 +1117,23 @@ export class ContextLengthHandler implements Processor {
 ```
 
 Mastra includes a built-in [`PrefillErrorHandler`](/reference/processors/prefill-error-handler) that automatically handles the Anthropic "assistant message prefill" error. This processor is auto-injected and requires no configuration.
+
+Register the processor in `errorProcessors`, not `outputProcessors`:
+
+```typescript title="src/mastra/agents/assistant.ts"
+import { Agent } from '@mastra/core/agent'
+import { ContextLengthHandler } from '../processors/api-error-handler'
+
+export const assistant = new Agent({
+  id: 'assistant',
+  name: 'assistant',
+  model: '__ROUTER_OPENAI_MODEL__',
+  instructions: 'You are a helpful assistant.',
+  errorProcessors: [new ContextLengthHandler()],
+})
+```
+
+On `Agent` and `DurableAgent`, `processAPIError` runs only for direct instances in `errorProcessors`. A processor registered only in `inputProcessors` or `outputProcessors` never receives the hook. A processor that also implements output hooks such as `processOutputStep` must be registered in both lanes (the same instance in `outputProcessors` and `errorProcessors`). See the [`processAPIError` reference](/reference/processors/processor-interface#processapierror) for the shared-state contract.
 
 ### Recover from attachment download failures
 

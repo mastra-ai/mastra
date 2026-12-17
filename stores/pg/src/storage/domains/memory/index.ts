@@ -3193,6 +3193,23 @@ export class MemoryPG extends MemoryStorage {
   }
 
   /**
+   * Writes `assignments` to OM record `id` in one statement when that record is still live.
+   * Postgres row-locks the row for the statement, and a row a concurrent rollover is retiring is
+   * re-checked against `"supersededBy" IS NULL` once the rollover commits, so a retired row is
+   * never written. Returns false when nothing was written (retired or missing); the caller then
+   * takes the locked path that redirects to the head.
+   */
+  async #updateLiveOMRow(tableName: string, id: string, assignments: string, params: unknown[]): Promise<boolean> {
+    const nowStr = new Date().toISOString();
+    const n = params.length;
+    const result = await this.#db.client.query(
+      `UPDATE ${tableName} SET ${assignments}, "updatedAt" = $${n + 1}, "updatedAtZ" = $${n + 2} WHERE id = $${n + 3} AND "supersededBy" IS NULL`,
+      [...params, nowStr, nowStr, id],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
    * The live, row-locked record a lifecycle write aimed at `row` lands on: `row` itself while
    * live, otherwise the head of its lookup key (locked, then re-checked — a rollover may retire
    * it between the head read and the lock).
@@ -3851,6 +3868,14 @@ export class MemoryPG extends MemoryStorage {
   async setBufferingObservationFlag(id: string, isBuffering: boolean, lastBufferedAtTokens?: number): Promise<void> {
     try {
       const tableName = this.#omTableName();
+      const written =
+        lastBufferedAtTokens !== undefined
+          ? await this.#updateLiveOMRow(tableName, id, `"isBufferingObservation" = $1, "lastBufferedAtTokens" = $2`, [
+              isBuffering,
+              Math.round(lastBufferedAtTokens),
+            ])
+          : await this.#updateLiveOMRow(tableName, id, `"isBufferingObservation" = $1`, [isBuffering]);
+      if (written) return;
       const nowStr = new Date().toISOString();
       await this.#db.client.tx(async t => {
         const row = await this.#lockOMRow(t, tableName, id);
@@ -3954,6 +3979,7 @@ export class MemoryPG extends MemoryStorage {
   async setPendingMessageTokens(id: string, tokenCount: number): Promise<void> {
     try {
       const tableName = this.#omTableName();
+      if (await this.#updateLiveOMRow(tableName, id, `"pendingMessageTokens" = $1`, [Math.round(tokenCount)])) return;
       const nowStr = new Date().toISOString();
       await this.#db.client.tx(async t => {
         const row = await this.#lockOMRow(t, tableName, id);

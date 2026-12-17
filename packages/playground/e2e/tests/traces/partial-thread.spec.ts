@@ -108,7 +108,7 @@ async function openPartialThread(page: Page) {
 /**
  * FEATURE: Messages trace tab
  * USER STORY: A trace reviewer can inspect an agent turn as chat in the trace drawer and leave a trace comment.
- * BEHAVIOR UNDER TEST: The drawer opens at half width on the Span tree tab. Stored spans become a read-only chat
+ * BEHAVIOR UNDER TEST: The drawer opens sized to its header on the Span tree tab. Stored spans become a read-only chat
  * in the main column's Messages tab, and feedback is sent from the toolbar's Feedback popover.
  */
 test.describe('Messages trace tab', () => {
@@ -117,11 +117,13 @@ test.describe('Messages trace tab', () => {
   });
 
   test.describe('when an agent trace with a thread is selected', () => {
-    test('opens on the span tree in a half-width drawer', async ({ page }) => {
+    test('opens on the span tree in a drawer sized to its header', async ({ page }) => {
       await openPartialThread(page);
 
       await expect(page.getByRole('tab', { name: 'Span tree' })).toHaveAttribute('aria-selected', 'true');
-      await expect(page.getByRole('dialog', { name: 'Trace details' })).toHaveClass(/w-1\/2/);
+      // 56rem: wide enough for the trace's metadata on one row, and no wider.
+      const drawer = page.getByRole('dialog', { name: 'Trace details' });
+      await expect.poll(async () => (await drawer.boundingBox())?.width).toBe(896);
       await expect(page.getByTestId('messages-panel')).toHaveCount(0);
     });
 

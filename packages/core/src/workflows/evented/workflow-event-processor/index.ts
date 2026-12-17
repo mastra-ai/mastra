@@ -54,6 +54,7 @@ import type {
 } from '../../../workflows/types';
 import type { Workflow } from '../../../workflows/workflow';
 import { workflowTermination, completeWorkflowSpan } from '../../execution-outcome';
+import { isLegacyStepResultRecord } from '../../legacy-stored-result';
 import { hydrateStepResults, isStepResultStub } from '../../run-journal';
 import { createRunStorage } from '../../run-storage';
 import type { HeaderPatchResult, RunStorage } from '../../run-storage';
@@ -1661,7 +1662,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       shouldPersist &&
       !(await this.#writeRunEnd('endWorkflow', args, runStorage, {
         status: finalStatus,
-        result: normalizedPrevResult,
+        // The stored result is the workflow output (as on the default engine), not the step record.
+        result:
+          finalStatus === 'success' && normalizedPrevResult.status === 'success'
+            ? normalizedPrevResult.output
+            : undefined,
+        resultFormat: 'output',
         activePaths: executionPath,
         activeStepsPath: activeStepsPath,
       }))
@@ -1707,6 +1713,19 @@ export class WorkflowEventProcessor extends EventProcessor {
         deleteSnapshotAfterEnd: !shouldPersist && finalStatus !== 'paused',
       },
     });
+  }
+
+  /**
+   * Ends the run when `args.prevResult` is a step result a bail saved, for a delivery that adopts that
+   * saved result instead of running its step. A bail ends the run without a step end, so continuing
+   * from its result would run the steps after the bail. Returns false for any other result.
+   */
+  async #endAdoptedBail(args: ProcessorArgs): Promise<boolean> {
+    const { prevResult } = args;
+    if (prevResult?.status !== 'success' || !prevResult.metadata?.__bailed) return false;
+    const { __bailed: _, ...metadata } = prevResult.metadata;
+    await this.endWorkflow({ ...args, prevResult: { ...prevResult, metadata } }, 'success', false);
+    return true;
   }
 
   /**
@@ -2808,6 +2827,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         runId,
         executionPath,
       });
+      if (await this.#endAdoptedBail(finished)) return;
       return this.processWorkflowStepEnd(finished);
     }
 
@@ -3135,6 +3155,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           state: stored?.__state ?? args.state,
           requestContext: restoreLiveRequestContext(error.storedRequestContext, args.requestContext),
         };
+        if (await this.#endAdoptedBail({ ...args, prevResult: stepResult })) return;
       }
     }
     return processWorkflowLoop(
@@ -3495,6 +3516,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                         startedBy: args.eventId,
                         __restartPending: undefined,
                         __continuationStarted: undefined,
+                        __bailed: undefined,
                         loopCondition: undefined,
                       }
                     : {}),
@@ -3612,6 +3634,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                           startedBy: args.eventId,
                           __restartPending: undefined,
                           __continuationStarted: undefined,
+                          __bailed: undefined,
                           loopCondition: undefined,
                         }
                       : {}),
@@ -3659,6 +3682,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       }
       if (completedResult?.status === 'success') {
         const continuation = { ...args, stepResults, requestContext, state: currentState, prevResult: completedResult };
+        if (await this.#endAdoptedBail(continuation)) return;
         return step.type === 'loop'
           ? this.#processLoop(continuation, step, completedResult, args.eventId)
           : this.processWorkflowStepEnd(continuation);
@@ -3957,10 +3981,24 @@ export class WorkflowEventProcessor extends EventProcessor {
           recordedParent?.runId === runId &&
           recordedParent.executionPath?.length === executionPath.length &&
           recordedParent.executionPath.every((index, depth) => index === executionPath[depth]);
-        const finishedResult =
-          snapshot.status === 'success' &&
-          (snapshot.result as StepResult<any, any, any, any> | undefined)?.status === 'success'
-            ? (snapshot.result as StepResult<any, any, any, any>)
+        // The stored result is the workflow output. Runs stored before #29759 hold the last
+        // step's result record instead, so hand those up as they are.
+        const storedResult = snapshot.result as any;
+        const isLegacyStepRecord = isLegacyStepResultRecord(snapshot);
+        // Rebuild the record's timing from this step's running record and the run's last write,
+        // as this record replaces the step's record in the parent.
+        const runningRecord = stepResults?.[leafId] as StepResult<any, any, any, any> | undefined;
+        const finishedResult: StepResult<any, any, any, any> | undefined =
+          snapshot.status === 'success'
+            ? isLegacyStepRecord
+              ? storedResult
+              : {
+                  status: 'success',
+                  output: storedResult,
+                  payload: runningRecord?.payload,
+                  startedAt: runningRecord?.startedAt ?? snapshot.timestamp ?? Date.now(),
+                  endedAt: snapshot.timestamp ?? Date.now(),
+                }
             : undefined;
         if (ranForThisStep && (finishedResult || snapshot.status === 'failed')) {
           const parentContext: ParentWorkflow = {
@@ -4397,11 +4435,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       // A bail skips workflow.step.end (publishing it would advance the graph), so nothing else
       // persists this leaf: write its completed result and state, or the stored run keeps the
       // leaf 'running' and the finish prune, which reloads from storage, never sees its output.
-      // Known and left as is (COR-1667): the result is saved as a plain success, so a delivery of
-      // this event that arrives after this write and before the run ends continues to the next step.
+      // The saved record is marked as a bail, so a delivery of this event that adopts it ends the
+      // run instead of continuing to the next step (COR-1667).
+      const bailed = stepResult as StepResult<any, any, any, any>;
       await this.#runStorage(workflowId, runId).writeStepResult({
         stepId: leafId,
-        result: stepResult,
+        result: { ...bailed, metadata: { ...bailed.metadata, __bailed: true } },
         requestContext: withoutAuthToken(requestContext),
         state: updatedState,
         ...(guardStart ? { completionGuard: { eventId: args.eventId! } } : {}),
@@ -4752,7 +4791,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
         await runStorage.updateHeader({
           status: 'suspended',
-          result: { status: 'suspended' } as any,
+          result: undefined,
           suspendedPaths,
           resumeLabels,
           ...(suspendTracingContext ? { tracingContext: suspendTracingContext } : {}),
@@ -5341,7 +5380,7 @@ export class WorkflowEventProcessor extends EventProcessor {
               workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
             await runStorage.updateHeader({
               status: 'suspended',
-              result: foreachSuspendResult,
+              result: undefined,
               suspendedPaths,
               resumeLabels: collectedResumeLabels,
               activePaths: executionPath,
@@ -5507,6 +5546,29 @@ export class WorkflowEventProcessor extends EventProcessor {
         prevResult = storedResult;
         requestContext = restoreLiveRequestContext(error.storedRequestContext, requestContext);
         currentState = newStepResults?.__state ?? currentState;
+        if (
+          await this.#endAdoptedBail({
+            workflow,
+            workflowId,
+            runId,
+            executionPath,
+            resumeSteps,
+            timeTravel,
+            prevResult,
+            parentWorkflow,
+            stepResults: { ...(newStepResults ?? stepResults), [stepId]: storedResult, __state: currentState },
+            activeStepsPath,
+            requestContext,
+            actor,
+            perStep,
+            resumeData,
+            state: currentState,
+            outputOptions,
+            guardedOnlySnapshotId,
+          })
+        ) {
+          return;
+        }
       }
 
       // When the Mastra has no storage configured, the write returns
@@ -5626,7 +5688,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
         await runStorage.updateHeader({
           status: 'suspended',
-          result: prevResult,
+          result: undefined,
           suspendedPaths,
           resumeLabels,
           activePaths: executionPath,

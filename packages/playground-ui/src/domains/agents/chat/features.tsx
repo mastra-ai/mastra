@@ -8,7 +8,6 @@ import type { ThreadProps } from './thread';
 import type { AgentSettingsType } from './types';
 import type { ToolSource } from '@/domains/chat/activity/model/activity-words';
 import type { ToolApprovalOptions } from '@/domains/chat/context/tool-call-context';
-import type { ActivityAppearance } from '@/ds/components/ai/activity';
 
 export interface AgentChatDraft {
   text: string;
@@ -102,6 +101,13 @@ export interface AgentChatFeatures {
    */
   hideMemoryActivity?: boolean;
   /**
+   * Signal rows to leave out of the transcript, by name: a signal's tag, the id of the state it
+   * writes (which covers that state's snapshots and updates), or a notification's kind, such as
+   * `['knowledge-scopes']`. The model still receives them and they are still stored. Pass a stable
+   * array (a module constant): a new one each render redraws the transcript.
+   */
+  hiddenSignals?: readonly string[];
+  /**
    * Where context signals (state signals such as knowledge scopes) draw: `own-row` (the default) as messages of their
    * own, or `with-tools` as the first rows of the reply they lead into, beside its tool calls and folding with them,
    * their text and its copy inside the row.
@@ -109,11 +115,6 @@ export interface AgentChatFeatures {
   contextSignals?: 'own-row' | 'with-tools';
   /** How a reply's runs of tool calls fold. Leave it out for the default: runs of 3 or more fold into "3 steps". */
   toolActivity?: ToolActivityOptions;
-  /**
-   * How the transcript's tool calls, signals and other activity lines read: `row` (the default) on a hover surface,
-   * `inline` as text whose line lifts on hover.
-   */
-  activityAppearance?: ActivityAppearance;
 }
 
 export interface ToolActivityOptions {

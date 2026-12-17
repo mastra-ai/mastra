@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server as HttpServer } from 'node:http';
@@ -9,7 +10,7 @@ import { RequestContext } from '@mastra/core/di';
 import type { AnySpan } from '@mastra/core/observability';
 import { toStandardSchema } from '@mastra/schema-compat';
 import { Client, SdkErrorCode, SdkHttpError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { toNodeHandler } from '@modelcontextprotocol/node';
+import { NodeStreamableHTTPServerTransport, toNodeHandler } from '@modelcontextprotocol/node';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -1144,6 +1145,8 @@ describe('MastraMCPClient - tool-execution errors vs reconnection', () => {
     vi.spyOn(client as any, 'reconnectAfterTransportFailure').mockRejectedValue(reconnectError);
 
     const tools = await client.tools();
+    // An expired session fails the health probe as well.
+    vi.mocked(sdkClient.listTools).mockRejectedValueOnce(transportError);
 
     await expect(tools['fetch'].execute?.({})).rejects.toThrow('Could not reconnect');
 
@@ -1165,6 +1168,8 @@ describe('MastraMCPClient - tool-execution errors vs reconnection', () => {
     vi.spyOn(client as any, 'reconnectAfterTransportFailure').mockResolvedValue(undefined);
 
     const tools = await client.tools();
+    // An expired session fails the health probe as well.
+    vi.mocked(sdkClient.listTools).mockRejectedValueOnce(transportError);
 
     await expect(tools['fetch'].execute?.({})).rejects.toThrow('Retry failed after reconnect');
 
@@ -1195,6 +1200,13 @@ describe('MastraMCPClient - tool-execution errors vs reconnection', () => {
     const reconnectSpy = vi.spyOn(client as any, 'reconnectAfterTransportFailure').mockResolvedValue(undefined);
 
     const tools = await client.tools();
+    // An expired session rejects the health probe too, so the client reconnects rather than
+    // treating the 404 as a refusal of this call alone.
+    vi.mocked(sdkClient.listTools).mockRejectedValueOnce(
+      new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, 'Error POSTing to endpoint: Session not found', {
+        status: 404,
+      }),
+    );
     // A retry that succeeds proves the call did not fall into MCP_CLIENT_TOOL_CALL_OUTCOME_UNKNOWN.
     await expect(tools['fetch'].execute?.({})).resolves.toEqual(successResult);
 
@@ -1202,6 +1214,277 @@ describe('MastraMCPClient - tool-execution errors vs reconnection', () => {
     expect(reconnectSpy).toHaveBeenCalledTimes(1);
 
     await client.disconnect().catch(() => {});
+  });
+});
+
+describe('MastraMCPClient - HTTP 4xx refusal of one tool call', () => {
+  // A real MCP server behind a gateway that refuses only `refused_call` with an HTTP status,
+  // while a `slow_write` on the same shared connection is still in flight.
+  async function setup(
+    status: number,
+    { stallProbe = false, probeStatus }: { stallProbe?: boolean; probeStatus?: number } = {},
+  ) {
+    let listCalls = 0;
+    let releaseWrite!: () => void;
+    const writeReleased = new Promise<void>(resolve => (releaseWrite = resolve));
+    let writeStarted!: () => void;
+    const writeRunning = new Promise<void>(resolve => (writeStarted = resolve));
+    let writes = 0;
+    // Concurrent stateless requests each need their own server instance.
+    const createServerInstance = () => {
+      const mcpServer = new McpServer({ name: 'gated', version: '1.0.0' }, { capabilities: { tools: {} } });
+      mcpServer.registerTool('slow_write', { description: 'writes' }, async (): Promise<CallToolResult> => {
+        writes += 1;
+        writeStarted();
+        await writeReleased;
+        return { content: [{ type: 'text', text: 'written' }] };
+      });
+      mcpServer.registerTool('refused_call', { description: 'refused' }, async (): Promise<CallToolResult> => {
+        throw new Error('the gateway should have refused this call');
+      });
+      return mcpServer.server;
+    };
+    const backend = createServer();
+    const handler = toNodeHandler(createMcpHandler(createServerInstance, { legacy: 'reject' }));
+    backend.on('request', (req, res) => handler(req, res));
+    const backendUrl = await listen(backend);
+
+    let refusals = 0;
+    const gateway = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = Buffer.concat(chunks);
+      const message = body.length > 0 ? JSON.parse(body.toString()) : undefined;
+      if (message?.method === 'tools/call' && message.params?.name === 'refused_call') {
+        refusals += 1;
+        res.writeHead(status, { 'content-type': 'text/plain' });
+        res.end('refused by gateway');
+        return;
+      }
+      if (message?.method === 'tools/list') {
+        listCalls += 1;
+        // Hold the health probe that follows a refusal open until the client gives up.
+        if (stallProbe && refusals > 0) {
+          await new Promise<void>(resolve => res.on('close', () => resolve()));
+          return;
+        }
+        if (probeStatus && refusals > 0) {
+          res.writeHead(probeStatus, { 'content-type': 'text/plain' });
+          res.end('probe rejected by gateway');
+          return;
+        }
+      }
+      const headers: Record<string, string> = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === 'string' && !['host', 'connection', 'content-length'].includes(key)) {
+          headers[key] = value;
+        }
+      }
+      const upstream = await fetch(new URL(req.url ?? '/', backendUrl), {
+        method: req.method,
+        headers,
+        body: body.length > 0 ? body : undefined,
+      });
+      const responseHeaders: Record<string, string> = {};
+      upstream.headers.forEach((value, key) => {
+        if (!['content-length', 'content-encoding', 'transfer-encoding', 'connection'].includes(key)) {
+          responseHeaders[key] = value;
+        }
+      });
+      res.writeHead(upstream.status, responseHeaders);
+      res.end(Buffer.from(await upstream.arrayBuffer()));
+    });
+    const gatewayUrl = await listen(gateway);
+
+    return {
+      gatewayUrl,
+      releaseWrite,
+      writeRunning,
+      refusals: () => refusals,
+      listCalls: () => listCalls,
+      writes: () => writes,
+      close: async () => {
+        await new Promise(resolve => gateway.close(resolve));
+        await new Promise(resolve => backend.close(resolve));
+      },
+    };
+  }
+
+  it.each([400, 401, 403, 404])(
+    'fails only the refused call on HTTP %i and leaves a sibling call in flight untouched',
+    async status => {
+      const env = await setup(status);
+      const client = new InternalMastraMCPClient({ name: `refusal-${status}`, server: { url: env.gatewayUrl } });
+      try {
+        await client.connect();
+        const tools = await client.tools();
+
+        const write = tools['slow_write'].execute?.({});
+        await env.writeRunning;
+        await expect(tools['refused_call'].execute?.({})).rejects.toThrow();
+        env.releaseWrite();
+
+        await expect(write).resolves.toMatchObject({ content: [{ type: 'text', text: 'written' }] });
+        expect(env.refusals()).toBe(1);
+        expect(env.writes()).toBe(1);
+      } finally {
+        env.releaseWrite();
+        await client.disconnect().catch(() => {});
+        await env.close();
+      }
+    },
+  );
+
+  it('keeps a sibling call alive when the health probe is rate limited', async () => {
+    const env = await setup(403, { probeStatus: 429 });
+    const client = new InternalMastraMCPClient({ name: 'refusal-429', server: { url: env.gatewayUrl } });
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      const reconnect = vi.spyOn(client as any, 'reconnectAfterTransportFailure');
+
+      const write = tools['slow_write'].execute?.({});
+      await env.writeRunning;
+      await expect(tools['refused_call'].execute?.({})).rejects.toThrow();
+      env.releaseWrite();
+
+      await expect(write).resolves.toMatchObject({ content: [{ type: 'text', text: 'written' }] });
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(env.refusals()).toBe(1);
+      expect(env.writes()).toBe(1);
+    } finally {
+      env.releaseWrite();
+      await client.disconnect().catch(() => {});
+      await env.close();
+    }
+  });
+
+  it('probes the connection with a real tools/list round trip that skips the SDK cache', async () => {
+    const env = await setup(403);
+    const client = new InternalMastraMCPClient({ name: 'refusal-probe', server: { url: env.gatewayUrl } });
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      const sdkClient = (client as any).client as Client;
+      const listTools = vi.spyOn(sdkClient, 'listTools');
+      const listedBefore = env.listCalls();
+
+      await expect(tools['refused_call'].execute?.({})).rejects.toThrow();
+
+      expect(env.listCalls()).toBe(listedBefore + 1);
+      expect(listTools).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cacheMode: 'bypass' }));
+    } finally {
+      await client.disconnect().catch(() => {});
+      await env.close();
+    }
+  });
+
+  it('does not reconnect or retry when the call is cancelled during the health probe', async () => {
+    const env = await setup(403, { stallProbe: true });
+    const client = new InternalMastraMCPClient({ name: 'refusal-cancel', server: { url: env.gatewayUrl } });
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      const reconnect = vi.spyOn(client as any, 'reconnectAfterTransportFailure');
+
+      const controller = new AbortController();
+      const call = tools['refused_call'].execute?.({}, { abortSignal: controller.signal } as any);
+      await vi.waitFor(() => expect(env.refusals()).toBe(1));
+      controller.abort();
+
+      await expect(call).rejects.toThrow();
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(env.refusals()).toBe(1);
+    } finally {
+      await client.disconnect().catch(() => {});
+      await env.close();
+    }
+  });
+
+  it('does not reconnect a cancelled call even when the probe is skipped', async () => {
+    const env = await setup(403);
+    const client = new InternalMastraMCPClient({ name: 'refusal-cancel-skip', server: { url: env.gatewayUrl } });
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      const reconnect = vi.spyOn(client as any, 'reconnectAfterTransportFailure');
+      // The probe's early return (e.g. the failed transport already closed) must not bypass cancellation.
+      const controller = new AbortController();
+      vi.spyOn(client as any, 'isRefusedRequestOnHealthyConnection').mockImplementation(async () => {
+        controller.abort();
+        return false;
+      });
+
+      await expect(tools['refused_call'].execute?.({}, { abortSignal: controller.signal } as any)).rejects.toThrow();
+      expect(reconnect).not.toHaveBeenCalled();
+    } finally {
+      await client.disconnect().catch(() => {});
+      await env.close();
+    }
+  });
+});
+
+describe('MastraMCPClient - expired session', () => {
+  it('answers 404 to the call and the probe, then opens a new session and retries the call once', async () => {
+    const sessions = new Map<string, NodeStreamableHTTPServerTransport>();
+    let sessionsCreated = 0;
+    let executions = 0;
+    const expiredReplies: string[] = [];
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body: unknown = raw ? JSON.parse(raw) : undefined;
+      const sessionId = req.headers['mcp-session-id'];
+      let transport = typeof sessionId === 'string' ? sessions.get(sessionId) : undefined;
+      if (typeof sessionId === 'string' && !transport) {
+        // A session the server no longer knows, as after a server-side expiry.
+        const method = (body as { method?: string } | undefined)?.method ?? req.method ?? 'unknown';
+        expiredReplies.push(method);
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null }));
+        return;
+      }
+      if (!transport) {
+        const created = new NodeStreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: id => {
+            sessionsCreated += 1;
+            sessions.set(id, created);
+          },
+        });
+        const mcpServer = new McpServer({ name: 'sessions', version: '1.0.0' }, { capabilities: { tools: {} } });
+        mcpServer.registerTool('write', { description: 'writes' }, async (): Promise<CallToolResult> => {
+          executions += 1;
+          return { content: [{ type: 'text', text: 'written' }] };
+        });
+        await mcpServer.connect(created);
+        transport = created;
+      }
+      await transport.handleRequest(req, res, body);
+    });
+    const url = await listen(server);
+    const client = new InternalMastraMCPClient({ name: 'expired-session-client', server: { url } });
+
+    try {
+      await client.connect();
+      const tools = await client.tools();
+      expect(sessionsCreated).toBe(1);
+
+      for (const transport of sessions.values()) await transport.close();
+      sessions.clear();
+
+      await expect(tools['write'].execute?.({})).resolves.toMatchObject({
+        content: [{ type: 'text', text: 'written' }],
+      });
+      expect(expiredReplies.filter(method => method === 'tools/call')).toHaveLength(1);
+      expect(expiredReplies.filter(method => method === 'tools/list')).toHaveLength(1);
+      expect(sessionsCreated).toBe(2);
+      expect(executions).toBe(1);
+    } finally {
+      await client.disconnect().catch(() => {});
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });
 

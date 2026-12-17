@@ -38,6 +38,7 @@ import {
   INTERNAL_APPROVAL_KEYS,
   runBeforeApprovalChecks,
 } from '../../../../loop/workflows/agentic-execution/tool-approval-verdict';
+import { formatToolNotFoundMessage } from '../../../../loop/workflows/errors';
 import type { Mastra } from '../../../../mastra';
 import type { MastraMemory } from '../../../../memory/memory';
 import type { MemoryConfig } from '../../../../memory/types';
@@ -480,7 +481,7 @@ async function processChunkThroughOutputProcessors(
   messageList?: MessageList,
   observabilityContext?: ObservabilityContext,
   collectDataPart?: (part: { type: string; data?: unknown; messageId?: string }) => void,
-  onEmit?: (chunk: ChunkType) => void,
+  onEmit?: (chunk: ChunkType, savable: boolean) => void,
 ): Promise<ChunkType | null> {
   const runner =
     registryEntry?.outputProcessors?.length && registryEntry.processorStates
@@ -493,6 +494,9 @@ async function processChunkThroughOutputProcessors(
           processorStates: registryEntry.processorStates,
         })
       : undefined;
+  // Processors known to apply but without their states (entry evicted) run only on the reader's
+  // copy, so the emitted chunk is unprocessed and must not be saved: a processor may redact it.
+  const savable = !!runner || !registryEntry?.outputProcessors?.length;
 
   return processAndEmitChunk(chunk, {
     runner,
@@ -534,7 +538,7 @@ async function processChunkThroughOutputProcessors(
           throw new DurableChunkPublishError(error);
         }
       }
-      onEmit?.(c);
+      onEmit?.(c, savable);
     },
     onProcessorError: error => {
       // Publication failures keep the callers' non-fatal emission path.
@@ -1136,16 +1140,21 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       };
 
       if (!tool || isHiddenByActiveTools) {
-        const availableToolNames =
-          effectiveActiveTools ??
-          Object.keys(
-            hasAuthoritativeToolSnapshot ? (registryEntry?.tools ?? {}) : (rebuiltTools ?? registryEntry?.tools ?? {}),
-          );
-        const availableToolsStr =
-          availableToolNames.length > 0 ? ` Available tools: ${availableToolNames.join(', ')}` : '';
+        // Only name tools this step actually offers: an activeTools allowlist can
+        // list tools (such as load_tool in auto-load mode) that are not in the tool map.
+        // Without a tool map (no run registry, tool resolved through mastra), keep the allowlist.
+        const stepToolMap = hasAuthoritativeToolSnapshot
+          ? registryEntry?.tools
+          : (rebuiltTools ?? registryEntry?.tools);
+        const offeredToolNames = Object.keys(stepToolMap ?? {});
+        const availableToolNames = effectiveActiveTools
+          ? stepToolMap
+            ? effectiveActiveTools.filter(name => offeredToolNames.includes(name))
+            : effectiveActiveTools
+          : offeredToolNames;
         const error = {
           name: 'ToolNotFoundError',
-          message: `Tool "${toolName}" not found.${availableToolsStr}. Call tools by their exact name only — never add prefixes, namespaces, or colons.`,
+          message: formatToolNotFoundMessage(toolName, availableToolNames),
         };
         await publishUnrunToolError(error);
         return {
@@ -2065,18 +2074,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // Provide outputWriter so context.writer.write() / context.writer.custom()
       // emit chunks through pubsub (matching the regular agent's tool streaming).
       // Non-transient data-* chunks are also collected for persistence, as the
-      // regular agent does for tool-written data parts (#25122).
+      // regular agent does for tool-written data parts (#25122), in the form the
+      // output processors emitted, so a redacted or dropped part is saved that way.
       const outputWriter = pubsub
         ? async (chunk: any) => {
-            const dataPart = chunk?.type === 'tool-output' ? chunk.payload?.output : chunk;
-            if (typeof dataPart?.type === 'string' && dataPart.type.startsWith('data-') && !dataPart.transient) {
-              collectProcessorDataPart({
-                type: dataPart.type,
-                data: dataPart.data,
-                id: dataPart.id,
-                messageId: dataPart.messageId,
-              });
-            }
             // Plain sends what a tool writes through outputWriter, which runs the output processors.
             await processChunkThroughOutputProcessors(
               chunk as ChunkType,
@@ -2089,6 +2090,22 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               messageList,
               processorObservabilityContext,
               collectProcessorDataPart,
+              (emitted: any, savable: boolean) => {
+                const dataPart = emitted?.type === 'tool-output' ? emitted.payload?.output : emitted;
+                if (
+                  savable &&
+                  typeof dataPart?.type === 'string' &&
+                  dataPart.type.startsWith('data-') &&
+                  !dataPart.transient
+                ) {
+                  collectProcessorDataPart({
+                    type: dataPart.type,
+                    data: dataPart.data,
+                    id: dataPart.id,
+                    messageId: dataPart.messageId,
+                  });
+                }
+              },
             );
           }
         : undefined;
@@ -3368,7 +3385,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                       data: { type: string; data?: unknown; transient?: boolean },
                       writerOptions?: { messageId?: string },
                     ) => {
-                      // Plain routes this hook's data through outputWriter, which runs the output processors.
+                      // Plain routes this hook's data through outputWriter, which runs the output
+                      // processors and saves the part they accept.
                       await processChunkThroughOutputProcessors(
                         data as ChunkType,
                         outputEntry(),
@@ -3380,14 +3398,21 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                         messageList,
                         processorObservabilityContext,
                         collectProcessorDataPart,
+                        (emitted: any, savable: boolean) => {
+                          if (
+                            savable &&
+                            typeof emitted?.type === 'string' &&
+                            emitted.type.startsWith('data-') &&
+                            !emitted.transient
+                          ) {
+                            collectProcessorDataPart({
+                              type: emitted.type,
+                              data: emitted.data,
+                              messageId: writerOptions?.messageId,
+                            });
+                          }
+                        },
                       );
-                      if (data.type.startsWith('data-') && !data.transient) {
-                        collectProcessorDataPart({
-                          type: data.type,
-                          data: data.data,
-                          messageId: writerOptions?.messageId,
-                        });
-                      }
                     },
                   }
                 : undefined,

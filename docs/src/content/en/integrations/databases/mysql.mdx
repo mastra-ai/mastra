@@ -125,6 +125,20 @@ The script prints `Storage works`. If it throws, check `MYSQL_URL` and that the 
     description: 'Enables SSL or provides mysql2-compatible connection SSL options.',
     isOptional: true,
   },
+  {
+    name: 'allowPublicKeyRetrieval',
+    type: 'boolean',
+    description:
+      "Lets the driver fetch the server's RSA public key over a connection without SSL. MySQL's default `caching_sha2_password` authentication needs this key when the server hasn't cached the user's credentials. The key can be replaced in transit, so prefer `ssl` or `serverPublicKey`. You can also set `allowPublicKeyRetrieval=true` in the connection string.",
+    isOptional: true,
+    defaultValue: 'false',
+  },
+  {
+    name: 'serverPublicKey',
+    type: 'string',
+    description: 'Trusted PEM-encoded RSA public key of the server, used instead of fetching it over the connection.',
+    isOptional: true,
+  },
 ]}
 />
 
@@ -167,6 +181,20 @@ The script prints `Storage works`. If it throws, check `MYSQL_URL` and that the 
     name: 'ssl',
     type: 'boolean | Record<string, unknown>',
     description: 'Enables SSL or provides mysql2-compatible connection SSL options.',
+    isOptional: true,
+  },
+  {
+    name: 'allowPublicKeyRetrieval',
+    type: 'boolean',
+    description:
+      "Lets the driver fetch the server's RSA public key over a connection without SSL. MySQL's default `caching_sha2_password` authentication needs this key when the server hasn't cached the user's credentials. The key can be replaced in transit, so prefer `ssl` or `serverPublicKey`.",
+    isOptional: true,
+    defaultValue: 'false',
+  },
+  {
+    name: 'serverPublicKey',
+    type: 'string',
+    description: 'Trusted PEM-encoded RSA public key of the server, used instead of fetching it over the connection.',
     isOptional: true,
   },
   {
@@ -256,3 +284,5 @@ const memoryStore = await storage.getStore('memory')
 ## Production
 
 Use a durable MySQL database that your Mastra deployment can reach. Store credentials in environment variables, and enable SSL when your database provider requires it.
+
+Without SSL, connecting to MySQL 8 or later can fail with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. The server's default authentication sends the password encrypted with its RSA public key, and the driver won't fetch that key over a connection without SSL. Enable `ssl`, pass the key as `serverPublicKey`, or set `allowPublicKeyRetrieval: true` on a trusted network.

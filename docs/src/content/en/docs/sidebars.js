@@ -565,6 +565,11 @@ const sidebars = {
             },
             {
               type: 'doc',
+              id: 'auth/vault',
+              label: 'Vault',
+            },
+            {
+              type: 'doc',
               id: 'auth/custom-auth-provider',
               label: 'Custom Auth Provider',
             },
@@ -865,6 +870,12 @@ const sidebars = {
               link: { type: 'doc', id: 'mastra-platform/gateway/api/create-message' },
               items: [{ type: 'doc', id: 'mastra-platform/gateway/api/count-message-tokens', label: 'Count tokens' }],
             },
+            {
+              type: 'category',
+              label: 'Google Gemini',
+              link: { type: 'doc', id: 'mastra-platform/gateway/api/generate-content' },
+              items: [{ type: 'doc', id: 'mastra-platform/gateway/api/stream-generate-content', label: 'Stream' }],
+            },
             { type: 'doc', id: 'mastra-platform/gateway/api/create-embeddings', label: 'Embeddings' },
             { type: 'doc', id: 'mastra-platform/gateway/api/create-decision', label: 'Decisions' },
             { type: 'doc', id: 'mastra-platform/gateway/api/create-rerank', label: 'Rerank' },
@@ -896,6 +907,7 @@ const sidebars = {
               link: { type: 'doc', id: 'mastra-platform/gateway/api/list-models' },
               items: [{ type: 'doc', id: 'mastra-platform/gateway/api/get-model', label: 'Retrieve a model' }],
             },
+            { type: 'doc', id: 'mastra-platform/gateway/api/get-credits', label: 'Credits' },
             {
               type: 'category',
               label: 'Files',

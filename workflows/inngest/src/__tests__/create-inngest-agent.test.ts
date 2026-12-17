@@ -1367,6 +1367,81 @@ describe('InngestAgent parity surface', () => {
     }
   });
 
+  it("cleanup() on a stale stream() handle leaves the resumed run's registry entry alone", async () => {
+    const durableAgent = makeIsolatedAgent('stale-stream-cleanup');
+    const sendSpy = stubInngestSend();
+    const runId = 'stale-stream-cleanup-run';
+    const finished: string[] = [];
+
+    const streamed = await durableAgent.stream([{ role: 'user', content: 'hi' }], { runId });
+    // The run parks on an approval; the caller approves it, which starts a new segment.
+    setSuspendedSnapshot(durableAgent);
+    const resumed = await durableAgent.resume(
+      runId,
+      { approved: true },
+      {
+        onFinish: () => {
+          finished.push('resumed');
+        },
+      },
+    );
+    try {
+      const resumedEntry = globalRunRegistry.get(runId);
+      expect(resumedEntry?.abortController).toBeDefined();
+
+      streamed.cleanup();
+      expect(globalRunRegistry.get(runId)).toBe(resumedEntry);
+
+      await publishStreamEvent(durableAgent, runId, {
+        type: AgentStreamEventTypes.FINISH,
+        data: { output: { text: 'Done.', steps: [] }, stepResult: { reason: 'stop' } },
+      });
+      await vi.waitFor(() => expect(finished).toEqual(['resumed']));
+      expect(globalRunRegistry.get(runId)).toBeUndefined();
+    } finally {
+      resumed.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("cleanup() on an earlier resume() handle leaves the next resume's registry entry alone", async () => {
+    const durableAgent = makeIsolatedAgent('stale-resume-cleanup');
+    setSuspendedSnapshot(durableAgent);
+    const sendSpy = stubInngestSend();
+    const runId = 'stale-resume-cleanup-run';
+    const finished: string[] = [];
+
+    // The run parks, is approved, parks again on a second approval, and is approved again.
+    const firstResume = await durableAgent.resume(runId, { approved: true });
+    const secondResume = await durableAgent.resume(
+      runId,
+      { approved: true },
+      {
+        onFinish: () => {
+          finished.push('second');
+        },
+      },
+    );
+    try {
+      const secondEntry = globalRunRegistry.get(runId);
+      expect(secondEntry?.abortController).toBeDefined();
+
+      firstResume.cleanup();
+      expect(globalRunRegistry.get(runId)).toBe(secondEntry);
+
+      await publishStreamEvent(durableAgent, runId, {
+        type: AgentStreamEventTypes.FINISH,
+        data: { output: { text: 'Done.', steps: [] }, stepResult: { reason: 'stop' } },
+      });
+      await vi.waitFor(() => expect(finished).toEqual(['second']));
+      expect(globalRunRegistry.get(runId)).toBeUndefined();
+    } finally {
+      firstResume.cleanup();
+      secondResume.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
   it.each([
     { closeOnSuspend: false, continuation: 'across-suspension' },
     { closeOnSuspend: true, continuation: undefined },
@@ -3172,8 +3247,8 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     const wrappedSpy = vi.spyOn(Agent.prototype, 'resumeStream');
     const listSpy = vi.spyOn(Agent.prototype, 'listSuspendedRuns').mockResolvedValue({
       runs: [
-        { runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
-        { runId: 'r2', toolCalls: [{ requiresApproval: true }] },
+        { runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
+        { runId: 'r2', threadId: 'th', resourceId: 'res', toolCalls: [{ requiresApproval: true }] },
       ],
       total: 2,
     } as any);
@@ -3230,7 +3305,7 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     const durableAgent = makeDurable('send-tool-approval-custom-data');
     const { resumeSpy } = spyResume(durableAgent);
     const listSpy = vi.spyOn(Agent.prototype, 'listSuspendedRuns').mockResolvedValue({
-      runs: [{ runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval }] }],
+      runs: [{ runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval }] }],
       total: 1,
     } as any);
 
@@ -3290,7 +3365,9 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
       .spyOn(Agent.prototype, 'listSuspendedRuns')
       .mockResolvedValueOnce({ runs: [], total: 0 })
       .mockResolvedValue({
-        runs: [{ runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] }],
+        runs: [
+          { runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
+        ],
         total: 1,
       } as any);
 
@@ -3380,7 +3457,9 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     const durableAgent = makeDurable('send-tool-approval-invalid-data');
     const { resumeSpy } = spyResume(durableAgent);
     const listSpy = vi.spyOn(Agent.prototype, 'listSuspendedRuns').mockResolvedValue({
-      runs: [{ runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] }],
+      runs: [
+        { runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
+      ],
       total: 1,
     } as any);
 
@@ -3471,7 +3550,9 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     const durableAgent = makeDurable('send-tool-approval-merge');
     const { resumeSpy } = spyResume(durableAgent);
     const listSpy = vi.spyOn(Agent.prototype, 'listSuspendedRuns').mockResolvedValue({
-      runs: [{ runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] }],
+      runs: [
+        { runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
+      ],
       total: 1,
     } as any);
 

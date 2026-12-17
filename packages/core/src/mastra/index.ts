@@ -75,7 +75,7 @@ import { NoOpObservability, noOpLoggerContext, noOpMetricsContext } from '../obs
 import { initContextStorage } from '../observability/context-storage';
 import { resolveCurrentSpan } from '../observability/utils';
 import type { Processor } from '../processors';
-import { RequestContext } from '../request-context';
+import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '../request-context';
 import type { AgentScheduleHandler } from '../schedules/define';
 import { metadataEqual, targetsEqual } from '../schedules/row-diff';
 import { Schedules } from '../schedules/schedules';
@@ -583,8 +583,11 @@ export interface Config<
    */
   workspace?: AnyWorkspace;
 
-  /** Enterprise Vault or a fetch-only client supplied by the deployment. */
-  vault?: Vault | VaultClient;
+  /**
+   * Enterprise Vault. Tools get `ctx.vault` only when `vault` sets `tools.principal` and the request is
+   * authenticated. Vault keeps its own storage; it does not use Mastra's.
+   */
+  vault?: Vault;
 
   /**
    * Custom model router gateways for accessing LLM providers.
@@ -1193,12 +1196,21 @@ export class Mastra<
   #memoriesInUsePruneAt = 64;
   #knowledge: TKnowledge;
   #workspace?: Workspace;
-  #vault?: Config['vault'];
+  #vault?: Vault;
 
-  /** @internal */
-  public getVaultClient(context?: RequestContext<any>): VaultClient | undefined {
+  /** @internal Fetch-only Vault client for the request's authenticated principal, if any. */
+  public async getVaultClient(context?: RequestContext<any>): Promise<VaultClient | undefined> {
     const vault = this.#vault;
-    return vault && '__registerStorage' in vault ? vault.client(context) : vault;
+    const resolve = vault?.toolPrincipal;
+    if (!vault || !resolve || !context) return undefined;
+    // Reserved keys only: the server auth middleware sets these and strips client-supplied values.
+    const user = context.getRaw(MASTRA_NORMALIZED_USER_KEY);
+    if (!user || typeof user !== 'object' || typeof (user as { id?: unknown }).id !== 'string') return undefined;
+    const principal = await resolve({
+      user: user as { id: string },
+      authUser: context.getRaw('mastra__user'),
+    });
+    return principal ? vault.client(principal) : undefined;
   }
   #workspaces: Record<string, RegisteredWorkspace> = {};
   #server?: ServerConfig;
@@ -1429,8 +1441,7 @@ export class Mastra<
                 const isOwnedHere = (guarded = false) => {
                   if (wfId && rId && self.#isProcessLocalInternalWorkflow(wfId, rId, topic, guarded)) return true;
                   let parent = data?.parentWorkflow as
-                    | { workflowId?: string; runId?: string; parentWorkflow?: unknown }
-                    | undefined;
+                    { workflowId?: string; runId?: string; parentWorkflow?: unknown } | undefined;
                   let depth = 0;
                   while (parent && depth < 16) {
                     const pwfId = parent.workflowId;
@@ -2248,8 +2259,6 @@ export class Mastra<
     }
 
     this.#vault = config?.vault;
-    if (this.#vault && '__registerStorage' in this.#vault && this.#storage)
-      this.#vault.__registerStorage(this.#storage);
     if (config?.workspace) {
       this.#workspace = config.workspace;
       // Also register in the workspaces registry for direct lookup by ID
@@ -9303,6 +9312,29 @@ export class Mastra<
     // writing in the background (for example a buffered observation). Join it while storage is open.
     // Past the deadline the rest of teardown runs anyway, and unfinished memory writes may fail.
     await this.#settleMemories(deadline);
+
+    // Close MCP server connections (proxies disconnect their underlying MCP
+    // clients here). This runs after workers and runs have drained so no tool
+    // call is in flight, but before pubsub and storage close.
+    if (this.#mcpServers) {
+      const mcpKeys = Object.keys(this.#mcpServers);
+      const mcpTeardown = await Promise.allSettled(
+        mcpKeys.map(async key => {
+          const server = (this.#mcpServers as Record<string, MCPServerBase>)[key];
+          if (server && typeof server.close === 'function') {
+            await server.close();
+          }
+        }),
+      );
+      mcpTeardown.forEach((result, index) => {
+        if (result.status === 'rejected') {
+          this.#logger?.error('Failed to close MCP server during shutdown', {
+            mcpServerKey: mcpKeys[index],
+            error: result.reason,
+          });
+        }
+      });
+    }
 
     // Workers and runs are stopped, so nothing publishes anymore. Close transports
     // that hold connections (e.g. Redis) so they don't keep the process alive.

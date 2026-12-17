@@ -28,6 +28,11 @@
         "type": "toggle"
       }
     ],
+    "minimax/minimax-m3": [
+      {
+        "type": "toggle"
+      }
+    ],
     "qwen/qwen3.8-27b": [
       {
         "type": "toggle"
@@ -56,16 +61,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "minimax/minimax-m3": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "ambient/small": [
-      {
-        "type": "toggle"
-      }
-    ],
     "ambient/large": [
       {
         "type": "toggle"
@@ -73,6 +68,11 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "ambient/small": [
+      {
+        "type": "toggle"
       }
     ]
   }

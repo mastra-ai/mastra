@@ -7,7 +7,7 @@ description: "Browse Deep Infra model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/deepinfra.svg" alt="Deep Infra logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Deep Infra
 
-Access 79 Deep Infra models through Mastra's model router. Authentication is handled automatically using the `DEEPINFRA_API_KEY` environment variable.
+Access 80 Deep Infra models through Mastra's model router. Authentication is handled automatically using the `DEEPINFRA_API_KEY` environment variable.
 
 Learn more in the [Deep Infra documentation](https://deepinfra.com/models).
 
@@ -197,6 +197,18 @@ for await (const chunk of stream.textStream) {
   },
   {
     "model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.098,
+    "outputCost": 0.294
+  },
+  {
+    "model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -840,8 +852,8 @@ for await (const chunk of stream.textStream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.24,
-    "outputCost": 0.8
+    "inputCost": 0.27,
+    "outputCost": 0.9
   },
   {
     "model": "deepinfra/thinkingmachines/Inkling-Small",
