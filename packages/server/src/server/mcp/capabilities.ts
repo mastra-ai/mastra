@@ -60,17 +60,32 @@ async function resolveStoreCapabilities(mastra: Mastra): Promise<StoreCapabiliti
   };
 }
 
+/** Building the MCP tool list waits for the reader's capabilities, so a reader that hangs mustn't hold it up. */
+const READER_CAPABILITIES_TIMEOUT_MS = 5_000;
+
 /**
  * With an observability reader, the observability routes are answered by the reader, so its `GET /capabilities`
- * says which of their tools work. `undefined` when it doesn't answer with JSON, so the next call asks again.
+ * says which of their tools work. `undefined` when it doesn't answer with JSON in time, so the next call asks
+ * again.
  */
 async function resolveReaderCapabilities(mastra: Mastra): Promise<StoreCapabilities | undefined> {
   let answer: unknown;
   try {
-    const response = await mastra.observability!.getReader!()!.handle(
-      new Request('http://localhost/api/observability/capabilities', { headers: { accept: 'application/json' } }),
-      { path: '/capabilities', environment: mastra.getEnvironment?.() },
-    );
+    const signal = AbortSignal.timeout(READER_CAPABILITIES_TIMEOUT_MS);
+    const response = await Promise.race([
+      mastra.observability!.getReader!()!.handle(
+        new Request('http://localhost/api/observability/capabilities', {
+          headers: { accept: 'application/json' },
+          signal,
+        }),
+        { path: '/capabilities', environment: mastra.getEnvironment?.() },
+      ),
+      // For a reader that doesn't stop when the request is aborted.
+      new Promise<never>((_resolve, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }),
+    ]);
     if (!response.ok) {
       await response.body?.cancel();
       return undefined;

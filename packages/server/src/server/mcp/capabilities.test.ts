@@ -72,6 +72,28 @@ describe('getBuiltinMCPCapabilities', () => {
       expect(await toolNames(mastra)).toContain('query_traces');
     });
 
+    it("lists the tools without the reader's capabilities when the reader doesn't answer in time", async () => {
+      const timeout = new AbortController();
+      const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal);
+      const requests: Request[] = [];
+      const mastra = withReader(async request => {
+        requests.push(request);
+        return new Promise<Response>(() => {});
+      });
+
+      try {
+        const capabilities = getBuiltinMCPCapabilities(mastra);
+        const tools = toolNames(mastra);
+        timeout.abort(new DOMException('timed out', 'TimeoutError'));
+
+        expect((await capabilities).observability).toBeNull();
+        expect(await tools).not.toContain('query_traces');
+        expect(requests[0]!.signal.aborted).toBe(true);
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    });
+
     it("asks the reader again after it couldn't answer", async () => {
       const handle = vi.fn(async () => Response.json({ error: 'down' }, { status: 500 }));
       const mastra = withReader(handle);
