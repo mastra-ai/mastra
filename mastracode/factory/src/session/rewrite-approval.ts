@@ -54,7 +54,12 @@ export function rewriteApprovalContext(
         .catch(() => undefined),
     );
     if (!body.success || (direct ? !body.data.resumeData : !body.data.decision)) return next();
-    const sessionId = decodeURIComponent(match[1]!);
+    let sessionId: string;
+    try {
+      sessionId = decodeURIComponent(match[1]!);
+    } catch {
+      return c.json({ error: 'Invalid session ID.' }, 400);
+    }
     const { toolCallId } = body.data;
     const proposalId = direct ? body.data.resumeData?.proposalId : body.data.proposalId;
     // Reject an old tab before the controller claims the current suspension. A
