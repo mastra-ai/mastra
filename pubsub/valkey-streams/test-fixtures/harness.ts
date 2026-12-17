@@ -135,6 +135,67 @@ export function makeXaddDropProxy(
 }
 
 /**
+ * TCP proxy in front of Valkey that can simulate a server too busy to answer.
+ * During `stall(ms)` every connection stays open and what the client sends is
+ * held back, then handed to Valkey in order when the stall ends, the way a
+ * server stuck in a slow command works through its input afterwards.
+ */
+export function makeStallProxy(target: { host: string; port: number }) {
+  const sockets = new Set<Socket>();
+  const releases = new Set<() => void>();
+  let stalling = false;
+  const server = createServer(client => {
+    const upstream = connect(target.port, target.host);
+    let held: Buffer[] = [];
+    const release = () => {
+      for (const chunk of held) upstream.write(chunk);
+      held = [];
+    };
+    releases.add(release);
+    for (const s of [client, upstream]) {
+      sockets.add(s);
+      s.on('error', () => {});
+    }
+    client.on('data', chunk => {
+      if (stalling) held.push(chunk);
+      else upstream.write(chunk);
+    });
+    client.on('close', () => {
+      releases.delete(release);
+      sockets.delete(client);
+      upstream.destroy();
+    });
+    upstream.on('close', () => {
+      sockets.delete(upstream);
+      client.destroy();
+    });
+    upstream.pipe(client);
+  });
+  const listening = new Promise<number>(resolve => {
+    server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port));
+  });
+  return {
+    listening,
+    /** Hold back everything clients send for `ms`. Resolves when the stall ends. */
+    stall(ms: number): Promise<void> {
+      stalling = true;
+      return new Promise(resolve => {
+        setTimeout(() => {
+          stalling = false;
+          for (const release of releases) release();
+          resolve();
+        }, ms);
+      });
+    },
+    close() {
+      for (const s of sockets) s.destroy();
+      sockets.clear();
+      return new Promise<void>(r => (server.listening ? server.close(() => r()) : r()));
+    },
+  };
+}
+
+/**
  * TCP proxy in front of Valkey that can simulate a broker going away.
  * `stop()`/`start()` behave like `docker stop`/`docker start`: every
  * connection is severed and new ones are refused until restarted.

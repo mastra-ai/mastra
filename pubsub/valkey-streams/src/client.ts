@@ -1,4 +1,4 @@
-import { Batch, ConnectionError, Decoder, GlideClient, InfBoundary, TimeoutError } from '@valkey/valkey-glide';
+import { Batch, ConnectionError, Decoder, GlideClient, InfBoundary } from '@valkey/valkey-glide';
 import type { GlideClientConfiguration, GlideString } from '@valkey/valkey-glide';
 
 /** A server replaying its dataset after a restart answers `LOADING`, which GLIDE reports as `BusyLoadingError`. */
@@ -8,13 +8,16 @@ export function isLoadingError(error: unknown): boolean {
 
 /**
  * Whether a command failed for a reason that a later attempt can get past: the
- * server is still loading, the connection dropped, or no reply came within
- * GLIDE's `requestTimeout` (250 ms by default). GLIDE reconnects on its own
- * but does not resend the command. Other server replies (wrong type, OOM,
+ * server is still loading, or the connection dropped. GLIDE reconnects on its
+ * own but does not resend the command. Other server replies (wrong type, OOM,
  * auth) are not transient.
+ *
+ * A `TimeoutError` is not: the request was sent and no reply came within
+ * `requestTimeout`, yet a busy server still runs it once it catches up.
+ * Sending it again would append the event once per attempt.
  */
 export function isTransientError(error: unknown): boolean {
-  return isLoadingError(error) || error instanceof ConnectionError || error instanceof TimeoutError;
+  return isLoadingError(error) || error instanceof ConnectionError;
 }
 
 export type ValkeyClientOptions = Omit<Partial<GlideClientConfiguration>, 'addresses'> & {

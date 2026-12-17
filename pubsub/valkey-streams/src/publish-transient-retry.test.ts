@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Event } from '@mastra/core/events';
-import { TimeoutError } from '@valkey/valkey-glide';
+import { ConnectionError, TimeoutError } from '@valkey/valkey-glide';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   makeLoadingProxy,
   makeOutageProxy,
+  makeStallProxy,
   makeXaddDropProxy,
   VALKEY_URL,
   valkeyTarget,
@@ -84,10 +85,10 @@ describe('publish retries when the connection drops mid-write', () => {
   });
 });
 
-// While Valkey is unreachable GLIDE rejects each command with a TimeoutError
-// once its `requestTimeout` (250 ms by default) runs out, and reconnects in
-// the background. Publish must keep retrying until Valkey is back.
-describe('publish retries through an outage longer than the request timeout', () => {
+// While Valkey is unreachable GLIDE reconnects in the background. A write sent
+// meanwhile must reach Valkey once it is back, well past the 250 ms that
+// GLIDE waits for a reply by default.
+describe('publish through an outage longer than the default request timeout', () => {
   it('delivers an event published while Valkey was unreachable', async () => {
     const proxy = makeOutageProxy(valkeyTarget());
     cleanups.push(() => proxy.close());
@@ -108,9 +109,71 @@ describe('publish retries through an outage longer than the request timeout', ()
   }, 15_000);
 });
 
+// A busy server answers late but still runs every command it was sent. If
+// publish treated a late reply as a failed write and sent the event again, each
+// copy would land once the server caught up.
+describe('publish while Valkey is too busy to answer', () => {
+  it.each(TOPICS)(
+    'appends the event to %s once when the stall outlasts the default request timeout',
+    async topic => {
+      const proxy = makeStallProxy(valkeyTarget());
+      cleanups.push(() => proxy.close());
+      const keyPrefix = `publish-stall-${randomUUID()}`;
+      const publisher = createPubSub(`valkey://127.0.0.1:${await proxy.listening}`, keyPrefix);
+      const raw = createClient({ url: VALKEY_URL });
+      await raw.connect();
+      cleanups.push(async () => {
+        await raw.del(`${keyPrefix}:${topic}`);
+        await raw.quit();
+      });
+      await publisher.publish(topic, { type: 'test.event', runId: 'before-stall', data: {} });
+
+      // Several times GLIDE's default 250 ms request timeout.
+      const stall = proxy.stall(1_400);
+      await publisher.publish(topic, { type: 'test.event', runId: 'during-stall', data: {} });
+      await stall;
+      await sleep(500);
+
+      const entries = await raw.xRange(`${keyPrefix}:${topic}`, '-', '+');
+      const runIds = entries.map(entry => (JSON.parse(entry.message.event!) as Event).runId);
+      expect(runIds).toEqual(['before-stall', 'during-stall']);
+    },
+    15_000,
+  );
+
+  // A caller who sets a short request timeout gets the timeout as the result:
+  // the write may still land, so it must not be sent a second time.
+  it('rejects with the timeout and does not resend when the caller set a short request timeout', async () => {
+    const proxy = makeStallProxy(valkeyTarget());
+    cleanups.push(() => proxy.close());
+    const keyPrefix = `publish-stall-${randomUUID()}`;
+    const publisher = createPubSub(`valkey://127.0.0.1:${await proxy.listening}`, keyPrefix, {
+      valkeyOptions: { requestTimeout: 250 },
+    });
+    const raw = createClient({ url: VALKEY_URL });
+    await raw.connect();
+    cleanups.push(async () => {
+      await raw.del(`${keyPrefix}:topic`);
+      await raw.quit();
+    });
+    await publisher.publish('topic', { type: 'test.event', runId: 'before-stall', data: {} });
+
+    const stall = proxy.stall(1_400);
+    await expect(
+      publisher.publish('topic', { type: 'test.event', runId: 'during-stall', data: {} }),
+    ).rejects.toBeInstanceOf(TimeoutError);
+    await stall;
+    await sleep(500);
+
+    const entries = await raw.xRange(`${keyPrefix}:topic`, '-', '+');
+    const runIds = entries.map(entry => (JSON.parse(entry.message.event!) as Event).runId);
+    expect(runIds).toEqual(['before-stall', 'during-stall']);
+  }, 15_000);
+});
+
 describe('publish gives up when Valkey stays down', () => {
-  // Which error comes out depends on whether the last attempt's request timeout
-  // or the budget runs out first; either way publish stops at the budget.
+  // The attempt that is waiting for Valkey when the budget ends is cut short
+  // by the budget; if none is waiting, the last connection error comes out.
   it('rejects once the retry budget runs out', async () => {
     const proxy = makeXaddDropProxy(valkeyTarget(), 'before', { closeListenerAfterDrop: true });
     cleanups.push(() => proxy.close());
@@ -128,7 +191,7 @@ describe('publish gives up when Valkey stays down', () => {
     expect(proxy.dropped).toBe(true);
     expect(elapsed).toBeGreaterThanOrEqual(1_990);
     expect(elapsed).toBeLessThan(3_000);
-    expect(error instanceof PublishRetryBudgetExhaustedError || error instanceof TimeoutError).toBe(true);
+    expect(error instanceof PublishRetryBudgetExhaustedError || error instanceof ConnectionError).toBe(true);
   }, 15_000);
 
   // The attempt in flight never settles within the budget, so the budget
@@ -239,9 +302,9 @@ describe('publish retries while Valkey is loading its dataset', () => {
   );
 
   // A restart drops the connection, and GLIDE's reconnect handshake ends with
-  // a PING the loading server refuses, so publish sees request timeouts until
-  // the dataset is loaded. A timed-out request can still reach Valkey later,
-  // so the event may arrive twice.
+  // a PING the loading server refuses, so the connection only comes back once
+  // the dataset is loaded. A write cut off by the drop may have landed, so the
+  // event may arrive twice.
   it('delivers an event published while a restarted Valkey loads its dataset', async () => {
     const proxy = makeLoadingProxy(valkeyTarget());
     cleanups.push(() => proxy.close());

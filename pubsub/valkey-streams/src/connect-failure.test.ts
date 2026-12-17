@@ -117,6 +117,36 @@ describe('a first connect that fails', () => {
   }, 15_000);
 });
 
+// The writer waits much longer than GLIDE's 250 ms default for a reply, so a
+// teardown command sent into an outage would hold close() up for as long.
+describe('close() while Valkey is unreachable', () => {
+  it('resolves within seconds with a grouped and a fan-out subscription open', async () => {
+    const proxy = makeOutageProxy(valkeyTarget());
+    cleanups.push(() => proxy.close());
+    const keyPrefix = `connect-failure-${randomUUID()}`;
+    // A short reclaim interval keeps a reclaim pass in flight when close() runs.
+    const ps = new ValkeyStreamsPubSub({
+      url: `valkey://127.0.0.1:${await proxy.listening}`,
+      keyPrefix,
+      blockMs: 50,
+      reclaimIntervalMs: 100,
+    });
+    cleanups.push(() => ps.close());
+    const raw = await rawClient();
+    cleanups.push(() => raw.del(`${keyPrefix}:grouped`));
+    cleanups.push(() => raw.del(`${keyPrefix}:fanout`));
+    await ps.subscribe('grouped', () => {}, { group: 'workers' });
+    await ps.subscribe('fanout', () => {});
+
+    await proxy.stop();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const startedAt = Date.now();
+    await ps.close();
+
+    expect(Date.now() - startedAt).toBeLessThan(3_000);
+  }, 20_000);
+});
+
 // A fan-out subscription creates its private `__fanout-<uuid>` group with the
 // writer, then connects a dedicated reader. When the reader cannot connect, no
 // subscription owns the group, so nothing else would ever destroy it.

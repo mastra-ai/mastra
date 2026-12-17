@@ -19,6 +19,31 @@ const PUBLISH_RETRY_BUDGET_MS = 120_000;
 const PUBLISH_RETRY_DELAY_MS = 250;
 /** The longest delay a Node timer accepts. */
 const MAX_TIMER_MS = 2_147_483_647;
+/**
+ * How long to wait for a writer command that is safe to give up on: CLIENT
+ * UNBLOCK, the fan-out group destroy, and the reclaim pass's XPENDING and
+ * claim. The writer's own request timeout is long, so without this bound an
+ * unsubscribe or close() during an outage would wait that long per command.
+ * Equal to GLIDE's default request timeout, which these commands had before.
+ */
+const CONTROL_COMMAND_TIMEOUT_MS = 250;
+
+/**
+ * Stop waiting for `command` after `ms`. The command is not cancelled: it
+ * still runs if the server gets to it.
+ */
+async function within<T>(command: Promise<T>, ms: number, name: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${name} got no reply within ${ms}ms`)), ms);
+  });
+  try {
+    return await Promise.race([command, expired]);
+  } finally {
+    clearTimeout(timer);
+    command.catch(() => {});
+  }
+}
 
 /**
  * Heartbeat: reset a pending entry's idle time only if this consumer still
@@ -266,6 +291,13 @@ export interface ValkeyStreamsPubSubConfig {
   url?: string;
   keyPrefix?: string;
   blockMs?: number;
+  /**
+   * Options for the GLIDE clients this pubsub creates. Unless `requestTimeout`
+   * is set here, the writer (publishes, acks, leases) waits up to
+   * `publishRetryBudgetMs`, and at least 120000 ms, for a reply instead of
+   * GLIDE's default 250 ms: a request that times out is not sent again, since
+   * a busy server may still run it. Readers keep GLIDE's default.
+   */
   valkeyOptions?: ValkeyClientOptions;
   /**
    * Approximate maximum number of entries kept per stream. On every publish we
@@ -386,8 +418,9 @@ export interface ValkeyStreamsPubSubConfig {
   logger?: { debug?: (...args: unknown[]) => void; warn?: (...args: unknown[]) => void };
   /**
    * How long `publish` keeps retrying a write that failed with a transient
-   * connection error, a request timeout, or `-LOADING` before giving up.
-   * Defaults to 120000. `0` makes one attempt and never retries.
+   * connection error or `-LOADING` before giving up. Defaults to 120000. `0`
+   * makes one attempt and never retries. A request that timed out is not
+   * retried; see `valkeyOptions`.
    */
   publishRetryBudgetMs?: number;
 }
@@ -490,7 +523,24 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     super();
     const url = options.url ?? options.valkeyOptions?.url ?? 'valkey://localhost:6379';
     this.#connectOptions = { ...options.valkeyOptions, url };
-    this.#writeClient = createClient(this.#connectOptions) as ValkeyClientType;
+    const publishRetryBudget = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
+    // The budget arms a timer, and Node turns a delay it cannot represent
+    // (NaN, Infinity, above 2^31-1) into 1 ms, which would fail healthy publishes.
+    if (!Number.isFinite(publishRetryBudget) || publishRetryBudget < 0 || publishRetryBudget > MAX_TIMER_MS) {
+      throw new Error(
+        `valkey-streams: publishRetryBudgetMs must be a number of milliseconds from 0 to ${MAX_TIMER_MS}, got ${publishRetryBudget}`,
+      );
+    }
+    this.#publishRetryBudgetMs = publishRetryBudget;
+    // GLIDE fails a request that got no reply within `requestTimeout` (250 ms by
+    // default), but a busy server still runs it later, so the caller cannot
+    // tell a late write from a lost one. Unless the caller chose a timeout, the
+    // writer waits as long as a publish may retry, so a slow publish, ack or
+    // lease renewal completes instead of failing. Readers keep GLIDE's default.
+    this.#writeClient = createClient({
+      ...this.#connectOptions,
+      requestTimeout: options.valkeyOptions?.requestTimeout ?? Math.max(publishRetryBudget, PUBLISH_RETRY_BUDGET_MS),
+    }) as ValkeyClientType;
     this.#logger = options.logger;
     this.#attachErrorLogger(this.#writeClient, 'write');
     this.#keyPrefix = options.keyPrefix ?? 'mastra:topic';
@@ -539,15 +589,6 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       );
     }
     this.#redeliveryDelayMs = redeliveryDelay;
-    const publishRetryBudget = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
-    // The budget arms a timer, and Node turns a delay it cannot represent
-    // (NaN, Infinity, above 2^31-1) into 1 ms, which would fail healthy publishes.
-    if (!Number.isFinite(publishRetryBudget) || publishRetryBudget < 0 || publishRetryBudget > MAX_TIMER_MS) {
-      throw new Error(
-        `valkey-streams: publishRetryBudgetMs must be a number of milliseconds from 0 to ${MAX_TIMER_MS}, got ${publishRetryBudget}`,
-      );
-    }
-    this.#publishRetryBudgetMs = publishRetryBudget;
   }
 
   /**
@@ -760,9 +801,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     for (;;) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw lastError ?? new PublishRetryBudgetExhaustedError(budgetMs);
-      // GLIDE fails a command once its `requestTimeout` runs out, but a caller
-      // can set that above the budget, so each attempt is also bounded by what
-      // is left of the budget. Running out is final: the caller nacks as before.
+      // The writer's `requestTimeout` is at least the budget unless the caller
+      // set one, so each attempt is bounded by what is left of the budget.
+      // Running out is final: the caller nacks as before.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const budgetExhausted = new Promise<never>((_, reject) => {
         timer = setTimeout(
@@ -1033,7 +1074,11 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       if (!isGrouped) {
         this.#trackTeardown(
           topic,
-          this.#destroyFanoutGroup(topic, streamKey, group).then(
+          within(
+            this.#destroyFanoutGroup(topic, streamKey, group),
+            CONTROL_COMMAND_TIMEOUT_MS,
+            'fan-out group destroy',
+          ).then(
             () => undefined,
             destroyErr => {
               this.#logger?.debug?.('valkey-streams: xGroupDestroy failed', {
@@ -1124,10 +1169,16 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         const ids: string[] = [];
         let afterId: string | undefined;
         for (;;) {
-          const page = await this.#writeClient.xPendingRange(sub.streamKey, sub.group, RECLAIM_PAGE_SIZE, {
-            IDLE: this.#reclaimIdleMs,
-            afterId,
-          });
+          // Bounded like the claim below: a pass that waited out an outage on
+          // the writer's long request timeout would hold up a teardown.
+          const page = await within(
+            this.#writeClient.xPendingRange(sub.streamKey, sub.group, RECLAIM_PAGE_SIZE, {
+              IDLE: this.#reclaimIdleMs,
+              afterId,
+            }),
+            CONTROL_COMMAND_TIMEOUT_MS,
+            'XPENDING',
+          );
           for (const p of page) {
             if (sub.inFlight.has(p.id)) continue;
             ids.push(p.id);
@@ -1150,10 +1201,16 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         // way, and goes to #deliverMessage (see there for why the count is
         // split between Valkey and the payload). Trimmed entries are left out:
         // the claim drops them from the PEL, so there is nothing to deliver.
-        const claimed = (await this.#writeClient.eval(CLAIM_WITH_DELIVERIES_SCRIPT, {
-          keys: [sub.streamKey],
-          arguments: [sub.group, sub.consumer, String(this.#reclaimIdleMs), ...ids],
-        })) as Array<[string, string[], number]>;
+        // A claim that runs after this stopped waiting leaves its entries
+        // pending on this consumer, where a later pass picks them up once idle.
+        const claimed = (await within(
+          this.#writeClient.eval(CLAIM_WITH_DELIVERIES_SCRIPT, {
+            keys: [sub.streamKey],
+            arguments: [sub.group, sub.consumer, String(this.#reclaimIdleMs), ...ids],
+          }),
+          CONTROL_COMMAND_TIMEOUT_MS,
+          'reclaim',
+        )) as Array<[string, string[], number]>;
         for (const [id, flatFields, deliveries] of claimed) {
           // A successful claim already transferred ownership; drain its full batch
           // even if stop started meanwhile, otherwise the entries sit pending under
@@ -1296,7 +1353,11 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // For fan-out, drop the private group entirely so the stream can be reclaimed.
     if (!sub.isGrouped) {
       try {
-        await this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group);
+        await within(
+          this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group),
+          CONTROL_COMMAND_TIMEOUT_MS,
+          'fan-out group destroy',
+        );
       } catch (err) {
         this.#logger?.debug?.('valkey-streams: xGroupDestroy failed', {
           topic: sub.topic,
@@ -1317,7 +1378,11 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     if (sub.readerClientId === undefined) return false;
     try {
       await this.#ensureWriterConnected();
-      const result = await this.#writeClient.command(['CLIENT', 'UNBLOCK', String(sub.readerClientId)]);
+      const result = await within(
+        this.#writeClient.command(['CLIENT', 'UNBLOCK', String(sub.readerClientId)]),
+        CONTROL_COMMAND_TIMEOUT_MS,
+        'CLIENT UNBLOCK',
+      );
       // 1 = a blocked command was aborted, 0 = the connection was not blocked.
       return Number(result) > 0;
     } catch (err) {
