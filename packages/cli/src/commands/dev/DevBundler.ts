@@ -111,7 +111,11 @@ export class DevBundler extends Bundler {
     const sourcemapEnabled = !!bundlerOptions?.sourcemap;
     this.sourcemapEnabled = sourcemapEnabled;
 
-    const devServerAnalysisEntry = `
+    // Node loads the packaged server directly; only the workflow needs workspace analysis.
+    const devServerAnalysisEntry =
+      this.platform === 'node'
+        ? `export { scoreTracesWorkflow } from '@mastra/core/evals/scoreTraces';`
+        : `
       import { scoreTracesWorkflow } from '@mastra/core/evals/scoreTraces';
       import { createNodeServer, getToolExports } from '#server';
       export { scoreTracesWorkflow, createNodeServer, getToolExports };

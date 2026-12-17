@@ -56,6 +56,53 @@ describe('watcher', () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    ['node', true, true],
+    ['node', false, false],
+    ['neutral', true, false],
+    ['browser', false, false],
+  ] as const)('resolves #server for %s (dev: %s)', async (platform, isDev, external) => {
+    const { rollup } = await import('rollup');
+    const bundler = await vi.importActual<typeof import('./bundler')>('./bundler');
+    const options = await bundler.getInputOptions(
+      'entry.js',
+      { dependencies: new Map(), externalDependencies: new Map(), workspaceMap: new Map() },
+      platform,
+      undefined,
+      { isDev, projectRoot: process.cwd() },
+    );
+    const bundle = await rollup({
+      ...options,
+      input: '\0entry',
+      plugins: [
+        {
+          name: 'probe-server-resolution',
+          resolveId: id => (id === '\0entry' ? id : null),
+          load: id =>
+            id === '\0entry'
+              ? `export { createNodeServer } from '#server';`
+              : `export const createNodeServer = 'inline';`,
+        },
+        options.plugins,
+      ],
+    });
+    try {
+      const {
+        output: [chunk],
+      } = await bundle.generate({ format: 'es' });
+      if (external) {
+        expect(chunk.imports).toEqual([import.meta.resolve('@mastra/deployer/server')]);
+        expect(chunk.imports[0]).toMatch(/^file:\/\//);
+        expect(Object.keys(chunk.modules)).toEqual(['\0entry']);
+      } else {
+        expect(chunk.imports).toEqual([]);
+        expect(chunk.code).toContain('inline');
+      }
+    } finally {
+      await bundle.close();
+    }
+  });
+
   describe('getInputOptions', () => {
     it('writes analysis output to the provided outputDir', async () => {
       const analyzeBundle = vi.mocked(await import('./analyze')).analyzeBundle;

@@ -12,6 +12,97 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
     process.env.pnpm_config_registry = inject('registry');
   });
 
+  it(
+    'serves Studio and reloads tools with a transitive Node dev server',
+    async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'mastra strict dev '));
+      const src = join(cwd, 'src', 'mastra');
+      const tag = inject('tag');
+      try {
+        await mkdir(src, { recursive: true });
+        await writeFile(
+          join(cwd, 'package.json'),
+          JSON.stringify({
+            name: 'strict-dev',
+            private: true,
+            type: 'module',
+            dependencies: { '@mastra/core': tag, zod: '4' },
+            devDependencies: { mastra: tag },
+          }),
+        );
+        await writeFile(join(cwd, '.npmrc'), `registry=${inject('registry')}/\n`);
+        await writeFile(
+          join(cwd, 'pnpm-workspace.yaml'),
+          'nodeLinker: isolated\nhoist: false\nallowBuilds:\n  esbuild: false\n',
+        );
+        await writeFile(
+          join(src, 'index.ts'),
+          `
+        import { Mastra } from '@mastra/core/mastra';
+        import { Agent } from '@mastra/core/agent';
+        import { ping } from './ping';
+        const probe = new Agent({ id: 'probe', name: 'probe', instructions: 'probe', model: 'openai/gpt-4o-mini', tools: { ping } });
+        export const mastra = new Mastra({ agents: { probe } });
+      `,
+        );
+        const edit = (revision: number) =>
+          writeFile(
+            join(src, 'ping.ts'),
+            `
+        import { createTool } from '@mastra/core/tools';
+        import { z } from 'zod';
+        export const ping = createTool({ id: 'ping', description: 'ping', inputSchema: z.object({}), execute: async () => ({ revision: ${revision} }) });
+      `,
+          );
+        await edit(1);
+        await execa(pkgManager, ['install'], { cwd });
+        expect(await readdir(join(cwd, 'node_modules', '@mastra'))).not.toContain('deployer');
+        const port = await getPort();
+        const base = `http://localhost:${port}`;
+        const controller = new AbortController();
+        const proc = execaNode(join(cwd, 'node_modules/mastra/dist/bin.js'), ['dev'], {
+          cwd,
+          reject: false,
+          cancelSignal: controller.signal,
+          env: { PORT: String(port), MASTRA_STUDIO_PATH: undefined, MASTRA_TELEMETRY_DISABLED: '1' },
+        });
+        activeProcesses.push({ controller, proc });
+        try {
+          await waitForServer(port);
+          const entry = await readFile(join(cwd, '.mastra/output/index.mjs'), 'utf8');
+          expect(entry).toMatch(/from ['"]file:\/\/[^'"]*\/deployer\/dist\/server\/index\.js['"]/);
+          expect(entry).not.toContain('/__hot-reload-status');
+          const page = await fetch(base, { headers: { accept: 'text/html' } });
+          expect(page.status).toBe(200);
+          expect(page.headers.get('content-type')).toContain('text/html');
+          const asset = (await page.text()).match(/src="([^"]*assets\/[^"?]+\.js[^"]*)"/)?.[1];
+          expect(asset).toBeTruthy();
+          const script = await fetch(new URL(asset!, base));
+          expect(script.status).toBe(200);
+          expect(script.headers.get('content-type')).toContain('javascript');
+          const ping = async () => {
+            const response = await fetch(`${base}/api/agents/probe/tools/ping/execute`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ data: {} }),
+            });
+            expect(response.status).toBe(200);
+            return response.json();
+          };
+          expect(await ping()).toEqual({ revision: 1 });
+          await edit(2);
+          await expect.poll(ping, { timeout: 30000 }).toEqual({ revision: 2 });
+        } finally {
+          controller.abort();
+          await proc;
+        }
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    timeout,
+  );
+
   describe('deployer module aliases', { concurrent: false }, () => {
     it(
       'should replace aliased dependencies in every bundling pass',
