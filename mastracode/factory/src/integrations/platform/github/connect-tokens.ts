@@ -65,6 +65,8 @@ export class GithubConnectTokens {
   readonly #installationIds = new Map<string, number>();
   readonly #users = new Map<string, Cached<GithubUserToken | null>>();
   readonly #inflight = new Map<string, Promise<unknown>>();
+  /** Bumped by `invalidateUser`, so a lookup that started before it neither caches nor is shared after it. */
+  readonly #userGenerations = new Map<string, number>();
 
   constructor(connect: ConnectClient, options: { now?: () => number; userPat?: GithubUserPatSource } = {}) {
     this.#connect = connect;
@@ -147,7 +149,11 @@ export class GithubConnectTokens {
     const key = userKey(orgId, userId);
     const cached = this.#users.get(key);
     if (cached && cached.expiresAt > this.#now()) return Promise.resolve(cached.value);
-    return this.#once(`user:${key}`, async () => {
+    const generation = this.#userGenerations.get(key) ?? 0;
+    const cache = (entry: Cached<GithubUserToken | null>) => {
+      if ((this.#userGenerations.get(key) ?? 0) === generation) this.#users.set(key, entry);
+    };
+    return this.#once(`user:${key}:${generation}`, async () => {
       const scoped = this.#connect.withResource(userId);
       const connection = (await scoped.listConnections({ providerKeys: [FACTORY_GITHUB_PROVIDER_KEY] })).find(
         candidate => candidate.status === 'active' && candidate.resourceId === userId,
@@ -155,18 +161,20 @@ export class GithubConnectTokens {
       if (connection) {
         const { token, expiresAt } = this.#oauth(connection.id, await scoped.getCredential(connection.id));
         const value: GithubUserToken = { source: 'connection', connectionId: connection.id, token };
-        this.#users.set(key, { value, expiresAt });
+        cache({ value, expiresAt });
         return value;
       }
       const pat = await this.#userPat(orgId, userId);
       const value: GithubUserToken | null = pat ? { source: 'pat', token: pat } : null;
-      this.#users.set(key, { value, expiresAt: this.#now() + USER_LOOKUP_TTL_MS });
+      cache({ value, expiresAt: this.#now() + USER_LOOKUP_TTL_MS });
       return value;
     });
   }
 
   invalidateUser(orgId: string, userId: string): void {
-    this.#users.delete(userKey(orgId, userId));
+    const key = userKey(orgId, userId);
+    this.#users.delete(key);
+    this.#userGenerations.set(key, (this.#userGenerations.get(key) ?? 0) + 1);
   }
 
   #oauth(connectionId: string, credential: ConnectionCredential): { token: string; expiresAt: number } {

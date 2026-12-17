@@ -2872,11 +2872,11 @@ export function githubRulesOptions(
 export function attachGithubRules(
   github: GithubRulesIntegration,
   context: IntegrationContext,
-): ((event: ParsedGithubWebhook) => Promise<unknown>) | undefined {
+): ((event: ParsedGithubWebhook, options?: { orgIds?: readonly string[] }) => Promise<unknown>) | undefined {
   const options = githubRulesOptions(github, context);
   if (!options) return undefined;
   const rules = new GithubRules(options);
-  return event => rules.ingest(event);
+  return (event, ingestOptions) => rules.ingest(event, ingestOptions);
 }
 
 export function attachGithubReconciler(

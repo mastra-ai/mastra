@@ -21,7 +21,6 @@ import type {
   PlatformConnection,
 } from './connect-binding.js';
 import { connectEventRoute, connectReconcileWorkers } from './connect-source.js';
-import type { ConnectSource } from './connect-source.js';
 import type {
   PlatformConnectEventDelivery,
   PlatformConnectEventRoute,
@@ -73,7 +72,7 @@ export interface PlatformConnectIntegrationOptions {
  * Capabilities (`intake`, `versionControl`) are composed in by subclasses.
  */
 export abstract class PlatformConnectIntegration
-  implements FactoryIntegration, ConnectSource, PlatformConnectProviderSource, PlatformConnectEventSource
+  implements FactoryIntegration, PlatformConnectProviderSource, PlatformConnectEventSource
 {
   readonly id: string;
   readonly binding: PlatformConnectBinding;

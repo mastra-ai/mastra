@@ -3,6 +3,7 @@ import type {
   CreateIntakeCommentInput,
   CreatedIntakeComment,
   GetIntakeIssueInput,
+  Intake,
   IntakeIssue,
   IntakeIssueDetail,
   IntakeIssuePage,
@@ -17,7 +18,6 @@ import type {
 } from '../../../capabilities/intake.js';
 import type { PlatformConnection } from './connect-binding.js';
 import { activeConnectionById, connectionCredential, connectionIdOf } from './connect-source.js';
-import type { ConnectIntake } from './connect-source.js';
 import type { PlatformConnectIntegration } from './integration.js';
 
 /**
@@ -31,7 +31,7 @@ import type { PlatformConnectIntegration } from './integration.js';
  * a field initializer of its integration before the integration's
  * constructor body has run.
  */
-export abstract class PlatformIntakeCapability implements ConnectIntake {
+export abstract class PlatformIntakeCapability implements Intake {
   readonly #integration: PlatformConnectIntegration;
   readonly #connectionTokenPrefix: string;
 
@@ -55,7 +55,7 @@ export abstract class PlatformIntakeCapability implements ConnectIntake {
    * so anything that isn't an active connection of the integration throws
    * {@link notConnectedError} before a proxy request is made with it.
    */
-  activeConnectionById(connectionId: string): Promise<PlatformConnection> {
+  protected activeConnectionById(connectionId: string): Promise<PlatformConnection> {
     return activeConnectionById(this.#integration.binding, connectionId, id => this.notConnectedError(id));
   }
 

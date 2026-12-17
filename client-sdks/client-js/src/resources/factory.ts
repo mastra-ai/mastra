@@ -185,7 +185,8 @@ const FEED_IDLE_TIMEOUT_MS = 60_000;
 
 /** How a move the server answered `202` for ended, as the feed's `move` frame tells it. */
 export type FactoryMoveAnswer =
-  { inputId: string; status: 'accepted' } | { inputId: string; status: 'rejected'; code: string; reason: string };
+  | { inputId: string; status: 'accepted' }
+  | { inputId: string; status: 'rejected'; code: string; reason: string };
 
 /** One event of a project's feed: `feed` says the board changed, and `move` answers a move. */
 export type FactoryFeedEvent = { type: 'feed' } | { type: 'move'; answer: FactoryMoveAnswer };

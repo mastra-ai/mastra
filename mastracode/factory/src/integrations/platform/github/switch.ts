@@ -50,6 +50,11 @@ export interface GithubSwitchPlan {
   installations: PlatformGithubConnectInstallation[];
   /** The storage moves the switch makes. */
   moves: SourceControlInstallationMove[];
+  /**
+   * Whether the switch moves anything the org has on the legacy app, so an admin must confirm it: a stored
+   * installation with linked repositories, in whatever state its installation is, or a row the switch re-points.
+   */
+  moving: boolean;
 }
 
 /**
@@ -127,7 +132,30 @@ export function planGithubSwitch(input: {
     missing.accounts.length === 0 &&
     missing.repositories.length === 0 &&
     missing.unreadable.length === 0;
-  return { ready, missing, installations, moves };
+  const moving = moves.length > 0 || input.legacy.some(row => row.linkedRepositories.length > 0);
+  return { ready, missing, installations, moves, moving };
+}
+
+/**
+ * The installations an org may switch to and record. Every tenant sees the
+ * project's app connections, so an org only gets connections it claimed,
+ * installations it already recorded, and readable installations on an account
+ * it has on the legacy app; anything else is another org's.
+ */
+export function ownedScans(input: {
+  scans: readonly GithubAppInstallationScan[];
+  claimed: ReadonlySet<string>;
+  legacy: readonly SourceControlInstallationLinks[];
+  recorded?: readonly PlatformGithubConnectInstallation[];
+}): GithubAppInstallationScan[] {
+  const accounts = new Set(input.legacy.map(row => legacyAccount(row).toLowerCase()));
+  const recorded = new Set((input.recorded ?? []).map(installation => installation.installationId));
+  return input.scans.filter(
+    scan =>
+      input.claimed.has(scan.connectionId) ||
+      (scan.installationId !== null && recorded.has(scan.installationId)) ||
+      (scan.error === undefined && scan.accountLogin !== null && accounts.has(scan.accountLogin.toLowerCase())),
+  );
 }
 
 /** The account a legacy installation row belongs to: its recorded name, else its repositories' owner. */
@@ -203,31 +231,40 @@ export class PlatformGithubSwitch {
   async status(storage: FactoryStorage, orgId: string): Promise<GithubSwitchStatus> {
     const [record, listed] = await Promise.all([this.#options.modes.get(orgId), this.#options.listConnections()]);
     const connections = appConnections(listed);
-    const base = {
-      mode: record.mode,
-      switchedAt: record.switchedAt ?? null,
-      connections: connections.map(switchConnection),
-      available: (await this.#available(listed)).map(switchConnection),
+    const claimed = await this.#claimed(orgId, connections);
+    const base = (owned: Iterable<string>) => {
+      const ids = new Set([...claimed, ...owned]);
+      return {
+        mode: record.mode,
+        switchedAt: record.switchedAt ?? null,
+        connections: connections.filter(connection => ids.has(connection.id)).map(switchConnection),
+      };
     };
-    if (record.mode === 'connect') return base;
-    const scans = await this.#scan(connections);
+    const available = (await this.#available(listed)).map(switchConnection);
+    if (record.mode === 'connect') {
+      return { ...base((record.installations ?? []).map(installation => installation.connectionId)), available };
+    }
     const legacy = await this.#sourceControl(storage).installationsWithLinkedRepositories(storage.ops, {
       integrationId: this.#options.integrationId,
       orgId,
     });
-    return { ...base, plan: planGithubSwitch({ scans, legacy }) };
+    const scans = ownedScans({ scans: await this.#scan(connections), claimed, legacy });
+    return {
+      ...base(scans.map(scan => scan.connectionId)),
+      available,
+      plan: planGithubSwitch({ scans, legacy }),
+    };
   }
 
   async switch(storage: FactoryStorage, input: { orgId: string; userId: string }): Promise<GithubSwitchResult> {
     const current = await this.#options.modes.get(input.orgId);
     if (current.mode === 'connect') return { status: 'already_switched', record: current };
-    const scans = await this.#scan(await this.#appConnections());
+    const connections = await this.#appConnections();
+    const [all, claimed] = await Promise.all([this.#scan(connections), this.#claimed(input.orgId, connections)]);
     const sourceControl = this.#sourceControl(storage);
     const scope = { integrationId: this.#options.integrationId, orgId: input.orgId };
-    const precheck = planGithubSwitch({
-      scans,
-      legacy: await sourceControl.installationsWithLinkedRepositories(storage.ops, scope),
-    });
+    const precheckLegacy = await sourceControl.installationsWithLinkedRepositories(storage.ops, scope);
+    const precheck = planGithubSwitch({ scans: ownedScans({ scans: all, claimed, legacy: precheckLegacy }), legacy: precheckLegacy });
     if (!precheck.ready) return { status: 'blocked', plan: precheck };
 
     const integrations = storage.getDomain<IntegrationStorage>('integrations');
@@ -239,7 +276,7 @@ export class PlatformGithubSwitch {
       );
       const record = await modes.get(input.orgId);
       if (record.mode === 'connect') return { status: 'already_switched', record };
-      const plan = planGithubSwitch({ scans, legacy });
+      const plan = planGithubSwitch({ scans: ownedScans({ scans: all, claimed, legacy }), legacy });
       if (!plan.ready) return { status: 'blocked', plan };
       const { conflicts } = await sourceControl.moveInstallations(ops, { ...scope, moves: plan.moves });
       if (conflicts.length > 0) return { status: 'conflict', conflicts };
@@ -284,15 +321,17 @@ export class PlatformGithubSwitch {
     if (record.mode !== 'connect' || now - (this.#refreshedAt.get(orgId) ?? -Infinity) < REFRESH_INTERVAL_MS) {
       return record;
     }
-    const scans = await this.#scan(await this.#appConnections());
-    const { installations: found } = planGithubSwitch({ scans, legacy: [] });
-    // A connection that couldn't be read is retried on the next load, not five minutes later.
-    if (!scans.some(scan => scan.error)) this.#refreshedAt.set(orgId, now);
+    const connections = await this.#appConnections();
+    const [all, claimed] = await Promise.all([this.#scan(connections), this.#claimed(orgId, connections)]);
     // Merge into the stored record, not a cached one another replica may have saved over since.
     this.#options.modes.invalidate(orgId);
     const fresh = await this.#options.modes.get(orgId);
     if (fresh.mode !== 'connect') return fresh;
     const recorded = fresh.installations ?? [];
+    const scans = ownedScans({ scans: all, claimed, legacy: [], recorded });
+    const { installations: found } = planGithubSwitch({ scans, legacy: [] });
+    // A connection that couldn't be read is retried on the next load, not five minutes later.
+    if (!scans.some(scan => scan.error)) this.#refreshedAt.set(orgId, now);
     const merged = recorded.map(installation => {
       const current = found.find(candidate => candidate.installationId === installation.installationId);
       return current ? { ...installation, connectionId: current.connectionId } : installation;
@@ -312,16 +351,20 @@ export class PlatformGithubSwitch {
 
   /**
    * Links one of the org's app connections, made through Mastra Connect
-   * elsewhere, to this Factory's project. Only a connection the org has and
-   * the project doesn't is linked, even one someone detached before.
+   * elsewhere, to this Factory's project, and claims it for the Factory org
+   * that chose it. Only a connection the org has and the project doesn't is
+   * linked, even one someone detached before.
    */
-  async useConnection(connectionId: string): Promise<GithubUseConnectionResult> {
+  async useConnection(orgId: string, connectionId: string): Promise<GithubUseConnectionResult> {
     const available = await this.#options.orgConnections.unlinked(await this.#options.listConnections());
     if (!available.some(connection => isUsable(connection) && connection.id === connectionId)) {
       return { status: 'not_found' };
     }
     const result = await this.#options.orgConnections.link(connectionId);
-    if (result.linked.includes(connectionId)) return { status: 'linked' };
+    if (result.linked.includes(connectionId)) {
+      await this.#options.modes.claimConnection(orgId, connectionId);
+      return { status: 'linked' };
+    }
     const reason = result.needsLinking.find(entry => entry.connectionId === connectionId)?.reason;
     return { status: 'not_linked', reason: reason ?? 'The connection could not be linked to this Factory.' };
   }
@@ -338,6 +381,13 @@ export class PlatformGithubSwitch {
 
   #sourceControl(storage: FactoryStorage): SourceControlStorage {
     return storage.getDomain<SourceControlStorage>('source-control');
+  }
+
+  async #claimed(orgId: string, connections: readonly PlatformConnection[]): Promise<Set<string>> {
+    return this.#options.modes.claimedConnections(
+      orgId,
+      connections.map(connection => connection.id),
+    );
   }
 
   async #appConnections(): Promise<PlatformConnection[]> {

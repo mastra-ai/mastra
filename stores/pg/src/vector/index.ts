@@ -1175,6 +1175,16 @@ export class PgVector extends MastraVector<PGVectorFilter> {
     await this.setupSchemaPromise;
   }
 
+  /** @internal Knowledge builds indexed vectors and owns their storage precision. */
+  knowledgeIndexOptions(dimension: number): Pick<PgCreateIndexParams, 'vectorType'> {
+    if (dimension > 4000) {
+      throw new Error(
+        `Knowledge received ${dimension} dimensions. PgVector indexes support at most 4000 dimensions with halfvec. Use a smaller embedding dimension.`,
+      );
+    }
+    return { vectorType: dimension > 2000 ? 'halfvec' : 'vector' };
+  }
+
   async createIndex({
     indexName,
     dimension,

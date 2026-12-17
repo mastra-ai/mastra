@@ -199,8 +199,10 @@ export class LegacyGithubTransport implements GithubTransport {
     return this.#request('PUT', repositoryPath(call, `pulls/${number}/merge`), { body, ...actingUser(call) });
   }
 
-  getIssue(call: GithubCall, number: number): Promise<GithubIssue> {
-    return this.#request('GET', repositoryPath(call, `issues/${number}`));
+  async getIssue(call: GithubCall, number: number): Promise<GithubIssue> {
+    const issue = await this.#request<GithubIssue>('GET', repositoryPath(call, `issues/${number}`));
+    // The platform drops GitHub's `pull_request` field, but a pull request's URL still names it one.
+    return /\/pull\/\d+$/.test(issue.htmlUrl) ? { ...issue, pullRequest: true } : issue;
   }
 
   async listIssues(call: GithubCall, query: GithubPage & { state: 'open'; labels?: string[] }): Promise<GithubIssue[]> {

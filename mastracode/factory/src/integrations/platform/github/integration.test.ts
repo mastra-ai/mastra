@@ -662,6 +662,20 @@ describe('PlatformGithubIntegration', () => {
     expect(headers[1]?.has('x-acting-user-id')).toBe(false);
   });
 
+  it("tells a session's source control tools its people's verified GitHub logins", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      const url = String(input);
+      if (url.includes('/user-connection?userId=user-42')) return json({ connected: true, githubUsername: 'grace' });
+      if (url.includes('/user-connection?')) return json({ connected: false, githubUsername: null });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const integration = createIntegration(fetchImpl);
+
+    await expect(
+      integration.versionControl.getPullRequestAssigneeLogins?.(['user-42', 'user-7', 'user-42']),
+    ).resolves.toEqual(['grace']);
+  });
+
   it('assigns a PR to the verified GitHub account of its opener', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
@@ -1666,29 +1680,33 @@ describe('PlatformGithubIntegration', () => {
     expect(JSON.stringify(integration.diagnostics())).not.toContain(config.accessToken);
   });
 
-  it('maps pull request relevance from the Platform reconcile response', async () => {
+  it("maps pull request relevance from the legacy route's response, leaving out what it doesn't say", async () => {
+    // The platform's legacy route answers in its normalized shape (`parsePullRequest`), without labels or
+    // who merged; a sweep must not read those as empty and clear them on the card.
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
       json({
+        number: 34,
         title: 'Ship intake',
-        html_url: 'https://github.com/acme/app/pull/34',
+        body: null,
         state: 'closed',
-        draft: false,
+        htmlUrl: 'https://github.com/acme/app/pull/34',
         merged: true,
-        created_at: '2026-07-01T00:00:00Z',
-        user: { login: 'ada' },
-        assignees: [{ login: 'linus' }],
-        requested_reviewers: [{ login: 'margaret' }],
-        labels: [{ name: 'bug' }, 'urgent'],
-        merged_by: { login: 'grace' },
-        head: { ref: 'feat/intake' },
-        base: { ref: 'main' },
+        mergeable: null,
+        draft: false,
+        head: { ref: 'feat/intake', sha: 'abc' },
+        base: { ref: 'main', repo: { id: 101, fullName: 'acme/app' } },
+        user: { login: 'ada', avatarUrl: null, htmlUrl: null },
+        assignees: ['linus'],
+        requestedReviewers: ['margaret'],
+        createdAt: '2026-07-01T00:00:00Z',
+        updatedAt: '2026-07-02T00:00:00Z',
       }),
     );
     const integration = createIntegration(fetchImpl);
 
     await expect(
       integration.fetchPullRequestState({ installationId: 7, repository: 'acme/app', number: 34 }),
-    ).resolves.toEqual({
+    ).resolves.toStrictEqual({
       title: 'Ship intake',
       url: 'https://github.com/acme/app/pull/34',
       state: 'closed',
@@ -1696,16 +1714,44 @@ describe('PlatformGithubIntegration', () => {
       merged: true,
       assignees: ['linus'],
       requestedReviewers: ['margaret'],
-      labels: ['bug', 'urgent'],
       headBranch: 'feat/intake',
       baseBranch: 'main',
       author: 'ada',
       createdAt: '2026-07-01T00:00:00Z',
-      mergedBy: 'grace',
     });
     expect(String(fetchImpl.mock.calls[0]?.[0])).toBe(
       'https://platform.example.com/v1/server/github/repos/acme/app/pulls/34',
     );
+  });
+
+  it("reconciles an issue from the legacy route, and refuses a number that is a pull request's", async () => {
+    // The legacy route answers in its normalized shape (`parseIssue`), which drops GitHub's `pull_request`
+    // field; a pull request's URL still says what it is.
+    const issue = (number: number, kind: 'issues' | 'pull') => ({
+      number,
+      title: `Item ${number}`,
+      body: null,
+      state: 'open',
+      htmlUrl: `https://github.com/acme/app/${kind}/${number}`,
+      labels: ['bug'],
+      assignees: ['linus'],
+      commentCount: 0,
+      user: { login: 'ada', avatarUrl: null, htmlUrl: null },
+      createdAt: '2026-07-01T00:00:00Z',
+      updatedAt: '2026-07-02T00:00:00Z',
+    });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(json(issue(5, 'issues')))
+      .mockResolvedValueOnce(json(issue(6, 'pull')));
+    const integration = createIntegration(fetchImpl);
+
+    await expect(
+      integration.fetchIssueState({ installationId: 7, repository: 'acme/app', number: 5 }),
+    ).resolves.toMatchObject({ title: 'Item 5', url: 'https://github.com/acme/app/issues/5', state: 'open' });
+    await expect(
+      integration.fetchIssueState({ installationId: 7, repository: 'acme/app', number: 6 }),
+    ).resolves.toBeUndefined();
   });
 
   it('rejects the removed rules option', () => {

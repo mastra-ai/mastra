@@ -93,6 +93,7 @@ import {
   scopeIntegrationContextToProject,
 } from '../../intake-refresh.js';
 import type { IntakeRefreshScope, IntakeRefreshSummary } from '../../intake-refresh.js';
+import type { PlatformConnectProviderRegistration } from '../connect/routes.js';
 import { PlatformConnectIntegration } from '../foundation/index.js';
 import type { PlatformConnectEventDelivery, PlatformConnectEventRoute } from '../foundation/index.js';
 import { logPlatformBootInfo, logPlatformError, logPlatformInfo, logPlatformWarn } from '../logging.js';
@@ -151,6 +152,17 @@ export const PLATFORM_GITHUB_PROVIDER_KEYS = [FACTORY_GITHUB_PROVIDER_KEY] as co
 const FACTORY_GITHUB_APP_SLUG = 'mastra-factory';
 
 const useConnectionBodySchema = z.object({ connectionId: z.string().min(1) });
+const userPatBodySchema = z.object(
+  {
+    token: z
+      .string({ error: 'A token is required' })
+      .trim()
+      .min(1, 'A token is required')
+      .max(500, 'Token too long (max 500 characters)')
+      .regex(/^\S+$/, 'Token must not contain whitespace'),
+  },
+  { error: 'A token is required' },
+);
 
 const PAGE_SIZE = 30;
 // Open issues list newest-first; missed opens are recent, so a bounded scan
@@ -290,6 +302,15 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
    */
   readonly #repositoryAccessInFlight = new Map<string, Promise<RepositoryAccess | undefined>>();
 
+  /**
+   * A grant's cache key, under the app the org is on now: once it switches, calls stop sharing grants and
+   * mints the legacy app made, even one that finishes after the switch.
+   */
+  async #accessCacheKey(orgId: string, repositories: string): Promise<string> {
+    const mode = this.#integrationStorage ? (await this.#modes.get(orgId)).mode : 'legacy';
+    return `${mode}:${orgId}:${repositories}`;
+  }
+
   #mintOnce<T extends RepositoryAccess | undefined>(cacheKey: string, mint: () => Promise<T>): Promise<T> {
     const cached = this.#repositoryAccessCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.access as T);
@@ -334,8 +355,13 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
               accountType: installation.accountType,
             },
           });
+          // One installation whose app connection needs reauthorization doesn't hide the others' repositories;
+          // Source control still shows it for reconnecting, and operations on it are still refused.
           const result = {
-            repositories: await this.#installationRepositories(installation.installationId, orgId),
+            repositories: await this.#installationRepositories(installation.installationId, orgId).catch(error => {
+              if (error instanceof PlatformGithubConnectionInactiveError) return [];
+              throw error;
+            }),
           };
           await this.versionControl.registerRepositories({
             orgId,
@@ -440,7 +466,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
       // Every session materialization requests access; reuse a recent grant
       // instead of re-minting through the Platform each time. The TTL keeps
       // a wide margin under GitHub's ~60min installation-token lifetime.
-      const cacheKey = `${orgId}:${repositoryId}`;
+      const cacheKey = await this.#accessCacheKey(orgId, repositoryId);
       return this.#mintOnce(cacheKey, async () => {
         const repository = await this.storage.repositories.get({ orgId, id: repositoryId });
         if (!repository) throw new Error('Version-control repository not found.');
@@ -519,7 +545,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     getRepositoriesAccess: async ({ orgId, repositoryIds }) => {
       const ids = [...new Set(repositoryIds)];
       if (ids.length === 0 || ids.length > MAX_REPOSITORIES_PER_TOKEN) return undefined;
-      const cacheKey = `${orgId}:${[...ids].sort().join(',')}`;
+      const cacheKey = await this.#accessCacheKey(orgId, [...ids].sort().join(','));
       return this.#mintOnce(cacheKey, async () => {
         const repositories = await Promise.all(ids.map(id => this.storage.repositories.get({ orgId, id })));
         if (repositories.some(repository => !repository)) throw new Error('Version-control repository not found.');
@@ -560,6 +586,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    isFactoryAuthor: async ({ login }) => this.isFactoryCommentAuthor(login),
     getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
@@ -678,6 +705,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     return this.storage;
   }
 
+  /** A Factory org that starts an app connection claims it, so only that org switches to it. */
+  platformConnectProviders(): PlatformConnectProviderRegistration[] {
+    return super.platformConnectProviders().map(provider => ({
+      ...provider,
+      onConnectSession: ({ orgId, connectionId }) => this.#modes.claimConnection(orgId, connectionId),
+    }));
+  }
+
   get integrationStorage(): GithubSubscriptionStorage {
     if (!this.#integrationStorage) {
       throw new Error('PlatformGithubIntegration generic storage has not been initialized.');
@@ -786,7 +821,9 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
             ? this.#ownGithub(tenant.orgId, tenant.userId).then(
                 own => ({
                   connected: own.connection?.status === 'active' || own.pat.configured,
-                  githubUsername: own.pat.login ?? own.connection?.accountLabel ?? null,
+                  // Writes run as the active connection first, then the token, so name the identity they use.
+                  githubUsername:
+                    (own.connection?.status === 'active' ? own.connection.accountLabel : own.pat.login) ?? null,
                 }),
                 () => ({ connected: false, githubUsername: null }),
               )
@@ -920,16 +957,15 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
         handler: async c => {
           const user = await caller(c);
           if (!user) return c.json({ error: 'unauthorized' }, 401);
-          let body: { token?: unknown };
+          let json: unknown;
           try {
-            body = await c.req.json();
+            json = await c.req.json();
           } catch {
             return c.json({ error: 'Invalid JSON body' }, 400);
           }
-          const token = typeof body.token === 'string' ? body.token.trim() : '';
-          if (!token) return c.json({ error: 'A token is required' }, 400);
-          if (token.length > 500) return c.json({ error: 'Token too long (max 500 characters)' }, 400);
-          if (/\s/.test(token)) return c.json({ error: 'Token must not contain whitespace' }, 400);
+          const body = userPatBodySchema.safeParse(json);
+          if (!body.success) return c.json({ error: body.error.issues[0]?.message ?? 'A token is required' }, 400);
+          const { token } = body.data;
 
           let login: string;
           try {
@@ -1019,10 +1055,20 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   /** The user's own end-user `github` connection and pasted PAT, as the UI shows them. */
   async #ownGithub(orgId: string, userId: string) {
     const [connections, pat] = await Promise.all([
-      this.connect.withResource(userId).listConnections(),
+      this.connect
+        .withResource(userId)
+        .listConnections()
+        .then(
+          list => ({ list }),
+          (error: unknown) => ({ error }),
+        ),
       getGithubUserPatStatus(this.integrationStorage, orgId, userId),
     ]);
-    const own = connections.find(
+    // A failed lookup doesn't mean there is no connection: say so, and still report the token.
+    if ('error' in connections) {
+      return { connection: null, connectionError: platformErrorMessage(connections.error), pat };
+    }
+    const own = connections.list.find(
       connection => connection.integrationId === FACTORY_GITHUB_PROVIDER_KEY && connection.resourceId === userId,
     );
     return {
@@ -1073,7 +1119,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
             return c.json({ error: 'invalid_body', message: 'connectionId must be a non-empty string.' }, 400);
           }
           try {
-            const result = await this.#switch.useConnection(body.data.connectionId);
+            const result = await this.#switch.useConnection(resolved.tenant.orgId, body.data.connectionId);
             if (result.status === 'not_found') return c.json({ error: 'connection_not_found' }, 404);
             if (result.status === 'not_linked') return c.json({ error: 'link_failed', message: result.reason }, 502);
             logPlatformInfo('Linked an org GitHub app connection to the Factory project', {
@@ -1516,42 +1562,23 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     }
     try {
       const github = await this.#github(installationConnection(input.installationId), input.repository);
-      // Read with GitHub's REST field names, as before the transport existed.
-      // The platform route answers in camelCase, so the renamed fields read as
-      // absent here (recorded as a follow-up, not changed in this move).
-      const result = (await github.getPullRequest({ repository: input.repository }, input.number)) as unknown as {
-        title?: string;
-        html_url?: string;
-        state?: string;
-        draft?: boolean;
-        merged?: boolean;
-        created_at?: string;
-        user?: { login?: string } | null;
-        assignees?: Array<{ login?: string }> | null;
-        requested_reviewers?: Array<{ login?: string }> | null;
-        labels?: Array<{ name?: string } | string> | null;
-        merged_by?: { login?: string } | null;
-        head?: { ref?: string };
-        base?: { ref?: string };
-      };
+      // Both transports answer in the normalized shape. A field a transport doesn't supply is left out
+      // rather than sent empty, so the sweep doesn't overwrite what the card already has.
+      const result = await github.getPullRequest({ repository: input.repository }, input.number);
       return {
-        title: result.title ?? `PR ${input.number}`,
-        url: result.html_url ?? `https://github.com/${input.repository}/pull/${input.number}`,
-        state: result.state === 'closed' ? 'closed' : 'open',
-        draft: result.draft === true,
-        merged: result.merged === true,
-        assignees: (result.assignees ?? []).flatMap(assignee => (assignee.login ? [assignee.login] : [])),
-        requestedReviewers: (result.requested_reviewers ?? []).flatMap(reviewer =>
-          reviewer.login ? [reviewer.login] : [],
-        ),
-        labels: (result.labels ?? []).flatMap(label =>
-          typeof label === 'string' ? [label] : label.name ? [label.name] : [],
-        ),
-        headBranch: result.head?.ref ?? '',
-        baseBranch: result.base?.ref ?? '',
+        title: result.title,
+        url: result.htmlUrl,
+        state: result.state,
+        draft: result.draft,
+        merged: result.merged,
+        ...(result.assignees ? { assignees: result.assignees } : {}),
+        ...(result.requestedReviewers ? { requestedReviewers: result.requestedReviewers } : {}),
+        ...(result.labels ? { labels: result.labels } : {}),
+        headBranch: result.head.ref,
+        baseBranch: result.base.ref,
         ...(result.user?.login ? { author: result.user.login } : {}),
-        ...(result.created_at ? { createdAt: result.created_at } : {}),
-        ...(result.merged_by?.login ? { mergedBy: result.merged_by.login } : {}),
+        createdAt: result.createdAt,
+        ...(result.mergedBy ? { mergedBy: result.mergedBy } : {}),
       };
     } catch {
       return undefined;
@@ -1575,32 +1602,18 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     }
     try {
       const github = await this.#github(installationConnection(input.installationId), input.repository);
-      // Read with GitHub's REST field names, as before the transport existed (see fetchPullRequestState).
-      const result = (await github.getIssue({ repository: input.repository }, input.number)) as unknown as {
-        title?: string;
-        html_url?: string;
-        state?: string;
-        state_reason?: string | null;
-        created_at?: string;
-        updated_at?: string;
-        user?: { login?: string } | null;
-        assignees?: Array<{ login?: string }> | null;
-        labels?: Array<{ name?: string } | string> | null;
-        pull_request?: unknown;
-      };
-      if (result.pull_request) return undefined;
+      const result = await github.getIssue({ repository: input.repository }, input.number);
+      if (result.pullRequest) return undefined;
       return {
-        title: result.title ?? `Issue ${input.number}`,
-        url: result.html_url ?? `https://github.com/${input.repository}/issues/${input.number}`,
-        state: result.state === 'closed' ? 'closed' : 'open',
-        ...(result.state_reason ? { stateReason: result.state_reason } : {}),
-        assignees: (result.assignees ?? []).flatMap(assignee => (assignee.login ? [assignee.login] : [])),
-        labels: (result.labels ?? [])
-          .map(label => (typeof label === 'string' ? label : label.name))
-          .filter((name): name is string => Boolean(name)),
+        title: result.title,
+        url: result.htmlUrl,
+        state: result.state,
+        ...(result.stateReason ? { stateReason: result.stateReason } : {}),
+        assignees: result.assignees,
+        labels: result.labels,
         ...(result.user?.login ? { author: result.user.login } : {}),
-        ...(result.created_at ? { createdAt: result.created_at } : {}),
-        ...(result.updated_at ? { updatedAt: result.updated_at } : {}),
+        createdAt: result.createdAt,
+        updatedAt: result.updatedAt,
       };
     } catch {
       return undefined;

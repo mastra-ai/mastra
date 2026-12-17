@@ -55,6 +55,8 @@ export interface PlatformConnectProviderRegistration {
    * submits them unchanged instead of asking for them again.
    */
   reconnectParams?: (connectionId: string) => Promise<Record<string, string>>;
+  /** Runs once a session for a new connection is minted, with the Factory org that started it. */
+  onConnectSession?: (input: { orgId: string; connectionId: string }) => Promise<void>;
 }
 
 /** An integration that registers providers with the platform connect routes. */
@@ -364,6 +366,7 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
             ...(params ? { connectionConfig: params } : {}),
           });
           provider.binding.invalidateConnections();
+          await provider.onConnectSession?.({ orgId: resolved.tenant.orgId, connectionId: session.connectionId });
           c.header('Cache-Control', 'no-store');
           return c.json(session, 201);
         } catch (err) {

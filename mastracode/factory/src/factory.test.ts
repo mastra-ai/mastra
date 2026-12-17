@@ -2438,7 +2438,7 @@ describe('MastraFactory.prepare', () => {
         'review',
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       // Head validation still runs as the App; only the published review changes identity.
       expect(getPullRequest).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2451,7 +2451,7 @@ describe('MastraFactory.prepare', () => {
     it('falls back to the worker PAT when no reviewer PAT is configured', async () => {
       const { createReview, review } = await reviewFactory({ pat: 'ghp_worker' }, 'review');
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_worker' } }),
       );
@@ -2460,7 +2460,7 @@ describe('MastraFactory.prepare', () => {
     it('posts as the App in a review session when the org has no PAT configured', async () => {
       const { createReview, settingsGet, review } = await reviewFactory({}, 'review');
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2473,7 +2473,7 @@ describe('MastraFactory.prepare', () => {
         'builder',
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2486,7 +2486,7 @@ describe('MastraFactory.prepare', () => {
         null,
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2500,7 +2500,7 @@ describe('MastraFactory.prepare', () => {
         { interactive: true },
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' } }),
       );
@@ -2541,7 +2541,7 @@ describe('MastraFactory.prepare', () => {
         { settingsError: new Error('integration settings storage is unavailable') },
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -3390,6 +3390,20 @@ describe('MastraFactory.prepare', () => {
         isOrganizationAdmin: vi.fn(async (_orgId: string, userId: string) => admins.has(userId)),
       }),
       publicUrl: 'https://factory.example.com',
+      // A service issues come in from, so the intake settings routes are served.
+      integrations: [
+        fakeIntegration({
+          id: 'tracker',
+          intake: {
+            listSources: async () => [{ id: 'team-1', name: 'Platform', type: 'team' }],
+            listItems: async () => ({ items: [], nextCursor: null }),
+            listIssues: async () => ({ issues: [], nextCursor: null }),
+            getIssue: async () => null,
+            createComment: async () => null,
+            updateIssue: async () => null,
+          },
+        }),
+      ],
       tools: ({ requestContext }) => {
         toolsResolvedFor.push(requestContext.get('user'));
         return { deploy_preview: { description: 'Deploy a preview.', execute: async () => ({}) } };
@@ -3638,6 +3652,35 @@ describe('MastraFactory.prepare', () => {
     const ownMemory = JSON.parse((await callTool('member', 'factory_memory_settings_get')).text);
     expect(ownMemory.config).toMatchObject({ observationThreshold: 30_000, observer: { model: 'auto' } });
     expect(ownMemory).toEqual(await servedTo('member', '/web/config/om'));
+
+    // Intake: anyone reads it; only an admin picks sources and binds them to the Factory.
+    const intakeWrites = [
+      'factory_intake_config_update',
+      'factory_intake_binding_set',
+      'factory_intake_binding_delete',
+    ];
+    expect(viewerTools).toEqual(
+      expect.arrayContaining([
+        'factory_intake_config_get',
+        'factory_intake_binding_list',
+        'factory_intake_source_list',
+        'factory_intake_item_list',
+      ]),
+    );
+    for (const name of intakeWrites) expect(memberTools).not.toContain(name);
+    const ownerTools = await listTools('owner');
+    expect(ownerTools.map(tool => tool.name)).toEqual(expect.arrayContaining(intakeWrites));
+    const bindingTool = ownerTools.find(tool => tool.name === 'factory_intake_binding_set');
+    expect(JSON.stringify(bindingTool?.inputSchema)).toContain('factory_project_get');
+    expect(JSON.parse((await callTool('viewer', 'factory_intake_config_get')).text)).toEqual(
+      await servedTo('viewer', '/web/intake/config'),
+    );
+    expect(JSON.parse((await callTool('viewer', 'factory_intake_binding_list')).text)).toEqual(
+      await servedTo('viewer', '/web/intake/bindings'),
+    );
+    expect(JSON.parse((await callTool('viewer', 'factory_intake_source_list')).text)).toEqual(
+      await servedTo('viewer', '/web/intake/sources'),
+    );
 
     // An admin-only setting changes for an admin; access is looked up on every request,
     // so once the provider stops naming them admin, the tool is gone.

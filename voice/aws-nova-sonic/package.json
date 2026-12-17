@@ -33,8 +33,8 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "^3.1156.0",
-    "@aws-sdk/credential-provider-node": "^3.972.88",
+    "@aws-sdk/client-bedrock-runtime": "^3.1189.0",
+    "@aws-sdk/credential-provider-node": "^3.972.102",
     "@smithy/node-http-handler": "^4.12.1",
     "@smithy/types": "^4.19.0"
   },
@@ -42,10 +42,10 @@
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@internal/voice": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",

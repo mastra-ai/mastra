@@ -80,9 +80,15 @@ function OwnGithubRow() {
       provider="github"
       name="GitHub"
       description={description}
-      error={own.connection?.status === 'needs_reauth' ? 'Needs reauthorization' : undefined}
+      error={
+        own.connectionError
+          ? "Couldn't load your GitHub connection"
+          : own.connection?.status === 'needs_reauth'
+            ? 'Needs reauthorization'
+            : undefined
+      }
     >
-      {!connection && (
+      {!connection && !own.connectionError && (
         <Button
           size="sm"
           icon={<IconChainLink3 />}

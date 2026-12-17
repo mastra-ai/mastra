@@ -4,6 +4,7 @@
  * Drives the real status service and React Query stack; only the network is
  * mocked with MSW.
  */
+import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -99,8 +100,7 @@ function serveOwnGithub(initial: OwnGithub) {
     http.post(`${TEST_BASE_URL}/web/github/user-pat`, async ({ request }) => {
       const { token } = (await request.json()) as { token: string };
       calls.savedTokens.push(token);
-      if (token !== 'ghp_good')
-        return HttpResponse.json({ error: 'invalid_token', message: 'GitHub rejected the token.' }, { status: 400 });
+      if (token !== 'ghp_good') return HttpResponse.json({ error: 'GitHub rejected this token.' }, { status: 400 });
       own.pat = { configured: true, login: 'ada-pat' };
       return HttpResponse.json(own.pat);
     }),
@@ -155,7 +155,12 @@ describe('UserGithubConnectionRow in an org on the GitHub app', () => {
 
   it('keeps the dialog open when GitHub rejects the token', async () => {
     const calls = serveOwnGithub(nothing);
-    renderWithProviders(<UserGithubConnectionRow />);
+    renderWithProviders(
+      <>
+        <UserGithubConnectionRow />
+        <Toaster />
+      </>,
+    );
 
     await userEvent.click(await screen.findByRole('button', { name: 'Use a token' }));
     const dialog = await screen.findByRole('dialog', { name: 'Use a GitHub token' });
@@ -163,8 +168,22 @@ describe('UserGithubConnectionRow in an org on the GitHub app', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(calls.savedTokens).toEqual(['ghp_bad']));
+    expect(await screen.findByText(/GitHub rejected this token/)).toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'Use a GitHub token' })).toBeInTheDocument();
     expect(screen.queryByText(/personal access token\)/)).not.toBeInTheDocument();
+  });
+
+  it("keeps showing the token when the connection can't be looked up, and says so", async () => {
+    serveOwnGithub({
+      connection: null,
+      connectionError: 'Mastra platform request failed',
+      pat: { configured: true, login: 'ada-pat' },
+    });
+    renderWithProviders(<UserGithubConnectionRow />);
+
+    expect(await screen.findByText('@ada-pat (personal access token)')).toBeInTheDocument();
+    expect(screen.getByText("Couldn't load your GitHub connection")).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Connect GitHub' })).not.toBeInTheDocument();
   });
 
   it('prefers the connection over a token and offers reconnecting an expired one', async () => {

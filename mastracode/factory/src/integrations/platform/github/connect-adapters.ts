@@ -33,6 +33,7 @@ export interface RawIssue {
   user?: RawActor;
   created_at: string;
   updated_at: string;
+  state_reason?: string | null;
   pull_request?: unknown;
 }
 
@@ -51,6 +52,8 @@ export function toIssue(raw: RawIssue): GithubIssue {
     user: toActor(raw.user),
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
+    ...(raw.state_reason ? { stateReason: raw.state_reason } : {}),
+    ...(isPullRequestIssue(raw) ? { pullRequest: true as const } : {}),
   };
 }
 
@@ -74,6 +77,8 @@ export interface RawPullRequest {
   user?: RawActor;
   assignees?: Array<{ login?: string } | null> | null;
   requested_reviewers?: Array<{ login?: string } | null> | null;
+  labels?: Array<string | { name?: string }> | null;
+  merged_by?: RawActor;
   created_at: string;
   updated_at: string;
 }
@@ -93,6 +98,14 @@ export function toPullRequest(raw: RawPullRequest): GithubPullRequest {
     user: toActor(raw.user),
     assignees: (raw.assignees ?? []).flatMap(assignee => (assignee?.login ? [assignee.login] : [])),
     requestedReviewers: (raw.requested_reviewers ?? []).flatMap(reviewer => (reviewer?.login ? [reviewer.login] : [])),
+    ...(raw.labels
+      ? {
+          labels: raw.labels
+            .map(label => (typeof label === 'string' ? label : label.name))
+            .filter((name): name is string => typeof name === 'string' && name.length > 0),
+        }
+      : {}),
+    ...(raw.merged_by?.login ? { mergedBy: raw.merged_by.login } : {}),
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
   };

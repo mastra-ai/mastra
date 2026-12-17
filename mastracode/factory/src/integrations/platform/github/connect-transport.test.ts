@@ -301,6 +301,19 @@ describe('ConnectGithubTransport', () => {
       expect(github.calls(`/repos/${REPO}/pulls/7/merge`, 'PUT')[0]?.token).toBe('tok-github');
     });
 
+    it("doesn't look the person up for a write that doesn't name them", async () => {
+      const { github, transport } = await harness({ users: { 'user-1': 'octocat' } });
+      answer(github, 'PUT', `/repos/${REPO}/pulls/7/merge`, () => ({
+        status: 200,
+        body: { merged: true, message: 'Merged', sha: 'm1' },
+      }));
+
+      await transport.mergePullRequest({ repository: REPO, actingUserId: 'user-1' }, 7, {});
+
+      expect(github.calls(`/repos/${REPO}/pulls/7/merge`, 'PUT')[0]?.token).toBe('tok-github');
+      expect(github.calls('/user')).toEqual([]);
+    });
+
     it("dismisses another person's submitted review as the app", async () => {
       const { github, transport } = await harness({ users: { 'user-1': 'octocat' } });
       answer(github, 'PUT', `/repos/${REPO}/pulls/7/reviews/31/dismissals`, () => ({
@@ -334,6 +347,36 @@ describe('ConnectGithubTransport', () => {
       const { tokens } = await harness();
 
       expect(await tokens.userToken('org-1', 'user-9')).toBeNull();
+    });
+
+    it('never hands out a deleted PAT that a lookup read just before the delete', async () => {
+      const { platform } = await harness();
+      let pat: string | null = 'pat-old';
+      let release!: () => void;
+      const reading = new Promise<void>(resolve => (release = resolve));
+      let entered!: () => void;
+      const read = new Promise<void>(resolve => (entered = resolve));
+      const tokens = new GithubConnectTokens(platform.connect(), {
+        userPat: async () => {
+          const value = pat;
+          if (value === 'pat-old') {
+            entered();
+            await reading;
+          }
+          return value;
+        },
+      });
+
+      const stale = tokens.userToken('org-1', 'user-3');
+      await read;
+      // The PAT route deletes the PAT while the lookup still holds what it read.
+      pat = null;
+      tokens.invalidateUser('org-1', 'user-3');
+      expect(await tokens.userToken('org-1', 'user-3')).toBeNull();
+      // The old lookup finishes last, and must not cache what it read.
+      release();
+      expect(await stale).toEqual({ source: 'pat', token: 'pat-old' });
+      expect(await tokens.userToken('org-1', 'user-3')).toBeNull();
     });
 
     it('reads a PAT only in the org it was pasted in', async () => {

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../../boards/index.js';
 import type { IntegrationContext } from '../../base.js';
@@ -42,7 +42,7 @@ function connection(
   platform: FakePlatform,
   id: string,
   integrationId: string,
-  extra: { resourceId?: string; status?: string } = {},
+  extra: { resourceId?: string; status?: string; accountLabel?: string } = {},
 ) {
   platform.orgConnections.push({ id, integrationId, status: 'active', ...extra });
   platform.linked.add(id);
@@ -198,6 +198,135 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect(platform.requests.filter(request => request.path.startsWith('/v1/server'))).toEqual([]);
   });
 
+  it("lists the active installation's repositories for intake while another needs reauthorization", async () => {
+    const { github, integration, generic } = await setup();
+    await new PlatformGithubModes(() => generic as unknown as PlatformGithubModeStorage).saveConnect('org-1', {
+      switchedAt: Date.parse('2026-11-13T00:00:00.000Z'),
+      installations: [
+        { accountLogin: 'acme', installationId: 900, connectionId: 'conn-github' },
+        { accountLogin: 'globex', installationId: 910, connectionId: 'conn-gone' },
+      ],
+    });
+    const route = github.route;
+    github.route = request =>
+      request.method === 'GET' && request.path === '/installation/repositories'
+        ? {
+            status: 200,
+            body: {
+              repositories: [
+                {
+                  id: 101,
+                  name: 'app',
+                  full_name: 'acme/app',
+                  private: false,
+                  default_branch: 'main',
+                  html_url: 'https://github.com/acme/app',
+                  owner: { login: 'acme' },
+                },
+              ],
+            },
+          }
+        : route?.(request);
+
+    const sources = await integration.intake.listSources({ orgId: 'org-1', userId: 'user-1' });
+
+    expect(sources.map(source => source.id)).toEqual(['acme/app']);
+    // The reauthorization still shows where it is fixed, and operations on that installation are refused.
+    await expect(
+      integration.versionControl.listPullRequests({
+        connection: { type: 'app-installation', installationId: 910, orgId: 'org-1' },
+        sourceId: 'globex/site',
+      }),
+    ).rejects.toBeInstanceOf(PlatformGithubConnectionInactiveError);
+  });
+
+  it("reconciles a pull request from GitHub's own fields, keeping its assignees, reviewers, labels and merger", async () => {
+    const { github, integration } = await setup();
+    const route = github.route;
+    github.route = request =>
+      request.method === 'GET' && request.path === '/repos/acme/app/pulls/34'
+        ? {
+            status: 200,
+            body: {
+              number: 34,
+              title: 'Ship intake',
+              state: 'closed',
+              html_url: 'https://github.example.com/acme/app/pull/34',
+              merged: true,
+              draft: false,
+              head: { ref: 'feat/intake', sha: 'abc' },
+              base: { ref: 'main', repo: { id: 101, full_name: 'acme/app' } },
+              user: { login: 'ada' },
+              assignees: [{ login: 'linus' }],
+              requested_reviewers: [{ login: 'margaret' }],
+              labels: [{ name: 'bug' }, 'urgent'],
+              merged_by: { login: 'grace' },
+              created_at: '2026-07-01T00:00:00Z',
+              updated_at: '2026-07-02T00:00:00Z',
+            },
+          }
+        : route?.(request);
+
+    await expect(
+      integration.fetchPullRequestState({ installationId: 900, repository: 'acme/app', number: 34 }),
+    ).resolves.toStrictEqual({
+      title: 'Ship intake',
+      url: 'https://github.example.com/acme/app/pull/34',
+      state: 'closed',
+      draft: false,
+      merged: true,
+      assignees: ['linus'],
+      requestedReviewers: ['margaret'],
+      labels: ['bug', 'urgent'],
+      headBranch: 'feat/intake',
+      baseBranch: 'main',
+      author: 'ada',
+      createdAt: '2026-07-01T00:00:00Z',
+      mergedBy: 'grace',
+    });
+  });
+
+  it("reconciles an issue's close reason, and refuses a number that is a pull request's", async () => {
+    const { github, integration } = await setup();
+    const issue = (number: number, extra: Record<string, unknown> = {}) => ({
+      number,
+      title: `Issue ${number}`,
+      state: 'closed',
+      state_reason: 'not_planned',
+      html_url: `https://github.example.com/acme/app/issues/${number}`,
+      labels: [{ name: 'wontfix' }],
+      assignees: [{ login: 'linus' }],
+      user: { login: 'ada' },
+      created_at: '2026-07-01T00:00:00Z',
+      updated_at: '2026-07-02T00:00:00Z',
+      ...extra,
+    });
+    const route = github.route;
+    github.route = request =>
+      request.method === 'GET' && request.path === '/repos/acme/app/issues/5'
+        ? { status: 200, body: issue(5) }
+        : request.method === 'GET' && request.path === '/repos/acme/app/issues/6'
+          ? { status: 200, body: issue(6, { pull_request: { url: 'https://api.github.com/repos/acme/app/pulls/6' } }) }
+          : route?.(request);
+
+    await expect(
+      integration.fetchIssueState({ installationId: 900, repository: 'acme/app', number: 5 }),
+    ).resolves.toStrictEqual({
+      title: 'Issue 5',
+      url: 'https://github.example.com/acme/app/issues/5',
+      state: 'closed',
+      stateReason: 'not_planned',
+      assignees: ['linus'],
+      labels: ['wontfix'],
+      author: 'ada',
+      createdAt: '2026-07-01T00:00:00Z',
+      updatedAt: '2026-07-02T00:00:00Z',
+    });
+    await expect(
+      integration.fetchIssueState({ installationId: 900, repository: 'acme/app', number: 6 }),
+    ).resolves.toBeUndefined();
+  });
+
   it("searches the repo picker's repositories through the Connect GitHub App, never the legacy routes", async () => {
     const { platform, github, integration } = await setup();
     const repository = (name: string, pushedAt: string) => ({
@@ -267,6 +396,39 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect(requested).toHaveLength(2);
     expect(requested[0]).toMatchObject({ workflows: 'write' });
     expect(requested[1]).not.toHaveProperty('workflows');
+  });
+
+  it("stops handing out the legacy app's cached sandbox grant once the org switches", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => vi.useRealTimers());
+    const { platform, integration, generic } = await setup();
+    platform.route = (method, path) =>
+      method === 'POST' && path === '/v1/server/github-app/installations/900/token'
+        ? { status: 200, body: { token: 'tok-legacy' } }
+        : undefined;
+    // org-2 is still on the legacy app.
+    const installation = await integration.versionControl.registerInstallation({
+      orgId: 'org-2',
+      userId: 'user-1',
+      installation: { externalId: '900', accountName: 'acme', accountType: 'Organization' },
+    });
+    const [repository] = await integration.versionControl.registerRepositories({
+      orgId: 'org-2',
+      installationId: installation.id,
+      repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+    });
+    const grant = () =>
+      integration.versionControl.getRepositoryAccess({ orgId: 'org-2', repositoryId: repository!.id });
+    expect((await grant())?.authorization).toEqual({ scheme: 'bearer', token: 'tok-legacy' });
+
+    await new PlatformGithubModes(() => generic as unknown as PlatformGithubModeStorage).saveConnect('org-2', {
+      switchedAt: Date.now(),
+      installations: [{ accountLogin: 'acme', installationId: 900, connectionId: 'conn-github' }],
+    });
+    // Long enough for this replica to read the switch, well inside the grant's own lifetime.
+    vi.setSystemTime(Date.now() + 60_000);
+
+    expect((await grant())?.authorization).toEqual({ scheme: 'bearer', token: 'tok-github@app' });
   });
 
   it('hands an agent sandbox a token scoped to its repository, never an installation-wide one', async () => {
@@ -450,6 +612,22 @@ describe('PlatformGithubIntegration in connect mode', () => {
       });
     });
 
+    it.each([
+      ['a null body', 'null', 'A token is required'],
+      ['no token', '{}', 'A token is required'],
+      ['a blank token', JSON.stringify({ token: '  ' }), 'A token is required'],
+      ['a token with whitespace', JSON.stringify({ token: 'pat good' }), 'Token must not contain whitespace'],
+    ])('answers 400 for %s', async (_, body, error) => {
+      const { asUser } = await setup();
+      const response = await asUser('user-1').request('/web/github/user-pat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      });
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error });
+    });
+
     it('refuses a token GitHub rejects, and stores nothing', async () => {
       const { asUser } = await setup();
       const ada = asUser('user-1');
@@ -497,6 +675,39 @@ describe('PlatformGithubIntegration in connect mode', () => {
       });
       const grace = await (await asUser('user-2').request('/web/github/user-connection')).json();
       expect(grace).toEqual({ connection: null, pat: { configured: false, login: null } });
+    });
+
+    it("keeps reporting the user's token when their connection can't be looked up", async () => {
+      const { platform, asUser } = await setup({ pats: { 'pat-good': 'hubot' } });
+      const ada = asUser('user-1');
+      await ada.request('/web/github/user-pat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'pat-good' }),
+      });
+      platform.nextListingReplies.push(problem(503, 'unavailable'));
+
+      const response = await ada.request('/web/github/user-connection');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        connection: null,
+        connectionError: expect.any(String),
+        pat: { configured: true, login: 'hubot' },
+      });
+    });
+
+    it('reports the identity writes run as: the active connection before the token', async () => {
+      const { platform, asUser } = await setup({ users: { 'user-1': 'octocat' }, pats: { 'pat-good': 'hubot' } });
+      platform.orgConnections.find(c => c.id === 'conn-user-user-1')!.accountLabel = 'octocat';
+      const ada = asUser('user-1');
+      await ada.request('/web/github/user-pat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'pat-good' }),
+      });
+
+      const status = await (await ada.request('/web/github/status')).json();
+      expect(status).toMatchObject({ userConnected: true, userGithubUsername: 'octocat' });
     });
 
     it('starts a `github` connect session scoped to the signed-in user', async () => {
@@ -586,6 +797,64 @@ describe('PlatformGithubIntegration in connect mode', () => {
       await vi.waitFor(() => expect(listByTarget).toHaveBeenCalledTimes(1));
       await new Promise(resolve => setTimeout(resolve, 50));
       expect(listByTarget).toHaveBeenCalledTimes(1);
+    });
+
+    it("hands a push only to the projects of the orgs the event is for, never another org's on the same installation", async () => {
+      const { seed, storage, integration, platform, generic } = await setup();
+      // org-2 links the same repository through installation 900, but switched after this push was sent.
+      await new PlatformGithubModes(() => generic as unknown as PlatformGithubModeStorage).saveConnect('org-2', {
+        switchedAt: Date.parse('2099-01-01T00:00:00.000Z'),
+        installations: [{ accountLogin: 'acme', installationId: 900, connectionId: 'conn-github' }],
+      });
+      const projectIds: Record<string, string> = {};
+      for (const orgId of ['org-1', 'org-2']) {
+        const project = await seed.projects.create({ orgId, userId: 'user-1', input: { name: `App ${orgId}` } });
+        projectIds[orgId] = project.id;
+        const installation = await storage.installations.upsert({
+          orgId,
+          connectedByUserId: 'user-1',
+          externalId: '900',
+        });
+        const repository = await storage.repositories.upsert({
+          orgId,
+          input: { installationId: installation.id, externalId: '101', slug: 'acme/app', defaultBranch: 'main' },
+        });
+        const connection = await storage.connections.create({
+          orgId,
+          factoryProjectId: project.id,
+          installationId: installation.id,
+          createdByUserId: 'user-1',
+        });
+        await storage.projectRepositories.link({ orgId, connectionId: connection.id, repositoryId: repository.id });
+      }
+      const onRepositoryPush = vi.fn();
+      const context = {
+        controller: {},
+        storage: { generic, sourceControl: storage, projects: seed.projects },
+        runtime: { configVersion: 'test-rules', workItems: seed.workItems, boards: createBoardRegistry() },
+        hooks: { onRepositoryPush },
+      } as unknown as IntegrationContext;
+      await startEventsWorker(platform, [integration.connectEventRoute(context)!]);
+
+      platform.publishConnect({
+        connectionId: 'conn-github',
+        integrationId: FACTORY_GITHUB_PROVIDER_KEY,
+        eventType: 'push',
+        sourceEventId: 'delivery-push',
+        payload: {
+          ref: 'refs/heads/main',
+          after: 'b'.repeat(40),
+          repository: { id: 101, full_name: 'acme/app', default_branch: 'main' },
+          installation: { id: 900 },
+          sender: { login: 'grace' },
+        },
+      });
+
+      await vi.waitFor(() => expect(onRepositoryPush).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(onRepositoryPush.mock.calls.map(([event]) => [event.orgId, event.factoryProjectId])).toEqual([
+        ['org-1', projectIds['org-1']],
+      ]);
     });
   });
 });

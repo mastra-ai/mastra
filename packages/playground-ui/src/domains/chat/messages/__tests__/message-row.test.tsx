@@ -305,7 +305,7 @@ describe('MessageRow', () => {
         },
       }),
     );
-    expect(screen.getByText('cart')).toBeTruthy();
+    expect(screen.getByText('Cart')).toBeTruthy();
   });
 
   // Regression: a persisted reactive (non-user) `signal` row must render a
@@ -324,7 +324,7 @@ describe('MessageRow', () => {
         } as never,
       }),
     );
-    expect(container.textContent).toContain('system-reminder');
+    expect(container.textContent).toContain('System reminder');
     expect(container.textContent).toContain('reactive signal body');
   });
 
@@ -1075,7 +1075,7 @@ describe('MessageRow', () => {
           },
         }),
       );
-      expect(screen.getByText('current-task-list')).toBeTruthy();
+      expect(screen.getByText('Current task list')).toBeTruthy();
     });
   });
 });

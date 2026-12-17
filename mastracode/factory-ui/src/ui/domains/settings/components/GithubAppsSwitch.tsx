@@ -11,7 +11,10 @@ import {
 } from '@mastra/playground-ui/components/Dialog';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { SettingsSkeleton } from '@mastra/playground-ui/new/settings';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+
+import { queryKeys } from '../../../../api/keys';
 
 import {
   useGithubSwitchQuery,
@@ -119,6 +122,12 @@ export function GithubAppsSwitchRows() {
   const github = useGithubStatusQuery().data;
   const legacy = github?.mode === 'legacy';
   const query = useGithubSwitchQuery(legacy);
+  const queryClient = useQueryClient();
+  // Another admin switched the org after GitHub status was cached: refetch it, so the page shows GitHub connected.
+  const switchedSinceStatus = legacy && query.data?.mode === 'connect';
+  useEffect(() => {
+    if (switchedSinceStatus) void queryClient.invalidateQueries({ queryKey: queryKeys.githubStatus() });
+  }, [switchedSinceStatus, queryClient]);
   if (!legacy) return null;
   if (query.isPending) return <SettingsSkeleton variant="item" label="Loading the GitHub app" rows={1} />;
   if (query.isError) {
@@ -134,7 +143,8 @@ export function GithubAppsSwitchRows() {
   const status = query.data;
   if (!status) return <IntegrationItem provider="github" name="GitHub" description={GITHUB_ADMIN_REQUIRED} />;
   if (status.mode !== 'legacy') return null;
-  const moving = github.installations.length > 0;
+  // Status lists only usable legacy installations; the plan also counts suspended ones the switch still moves.
+  const moving = status.plan?.moving === true || github.installations.length > 0;
   return (
     <>
       <GithubAppRow status={status} />
@@ -169,7 +179,7 @@ function SwitchWhenReadyRow({ status }: { status: GithubSwitchStatus }) {
       <IntegrationItem
         provider="github"
         name="GitHub"
-        error={`Couldn't set up GitHub on the app: ${switchApps.error.message}`}
+        error={`Couldn't set up GitHub on the app. ${switchApps.error.message}`}
       >
         <Button size="sm" onClick={() => switchApps.mutate()}>
           Try again
@@ -251,7 +261,7 @@ export function SwitchGithubAppsButton({ ready, size = 'sm' }: { ready: boolean;
       onError: error => {
         setConfirming(false);
         toast.error(
-          error instanceof GithubAppsRequestError && error.status === 409
+          error instanceof GithubAppsRequestError && error.code === 'switch_preconditions_failed'
             ? "Couldn't switch yet. Check what's still missing."
             : error.message,
         );

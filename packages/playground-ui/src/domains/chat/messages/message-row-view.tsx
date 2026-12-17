@@ -198,7 +198,7 @@ export const MessageRowView = memo(function MessageRowView({
   const revealing = shownParts !== parts;
 
   const toolContext = useMemo<ToolCardContext>(() => ({ metadata, mcpAppTools }), [metadata, mcpAppTools]);
-  const { contextSignals, toolActivity, activityAppearance = 'row' } = useAgentChatFeatures();
+  const { contextSignals, toolActivity } = useAgentChatFeatures();
   const contextWithTools = contextSignals === 'with-tools';
   const collapses = toolActivity?.collapses ?? true;
   const collapseFrom = toolActivity?.collapseFrom;
@@ -251,7 +251,6 @@ export const MessageRowView = memo(function MessageRowView({
               calls={steps.map(step => ({ ...step, status: ACTIVITY_CALL_STATUS[step.status] }))}
               live={live}
               source={toolSource}
-              appearance={activityAppearance}
             >
               {rows}
             </ToolRunLine>
@@ -323,7 +322,6 @@ export const MessageRowView = memo(function MessageRowView({
     renderToolEffects,
     summary,
     toolSource,
-    activityAppearance,
     toolContext,
     shownParts,
     message.id,

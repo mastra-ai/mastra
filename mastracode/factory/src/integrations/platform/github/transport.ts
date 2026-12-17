@@ -20,6 +20,10 @@ export type GithubIssue = {
   user: GithubActor;
   createdAt: string;
   updatedAt: string;
+  /** GitHub's close reason. The Connect transport supplies it; the legacy routes don't. */
+  stateReason?: string;
+  /** Set when the number is a pull request's. The Connect transport supplies it; the legacy routes don't. */
+  pullRequest?: true;
 };
 
 export type GithubComment = {
@@ -46,6 +50,8 @@ export type GithubPullRequest = {
   assignees?: string[];
   requestedReviewers?: string[];
   labels?: string[];
+  /** Who merged it. The Connect transport supplies it; the legacy routes don't. */
+  mergedBy?: string;
   createdAt: string;
   updatedAt: string;
 };

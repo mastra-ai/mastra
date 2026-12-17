@@ -40,6 +40,11 @@ const MODE_USER_ID = '__platform_github_mode__';
  */
 const INDEX_ORG_ID = '__platform_github__';
 const indexUserId = (installationId: number) => `__connect_installation__:${installationId}`;
+/**
+ * Settings user of an org's claim on an app connection. Each claim is its own
+ * row, so two sessions an org starts at once never overwrite each other.
+ */
+const claimUserId = (connectionId: string) => `__connect_connection__:${connectionId}`;
 
 const LEGACY: PlatformGithubModeRecord = { version: 1, mode: 'legacy' };
 /** How long a read record is trusted, so a switch made on another replica is seen. */
@@ -107,6 +112,24 @@ export class PlatformGithubModes {
     this.#cache.set(orgId, { record: next, at: this.#now() });
     for (const installation of record.installations) this.#index.delete(installation.installationId);
     return next;
+  }
+
+  /**
+   * Records that the org made, or chose, this app connection. Every tenant
+   * sees the project's connections, so an org only switches to and records
+   * installations it claimed or already had on the legacy app.
+   */
+  async claimConnection(orgId: string, connectionId: string): Promise<void> {
+    await this.#storage().settings.save(orgId, claimUserId(connectionId), { version: 1 });
+  }
+
+  /** Which of `connectionIds` the org claimed. */
+  async claimedConnections(orgId: string, connectionIds: readonly string[]): Promise<Set<string>> {
+    const storage = this.#storage();
+    const claimed = await Promise.all(
+      connectionIds.map(async id => ((await storage.settings.get(orgId, claimUserId(id))) ? id : null)),
+    );
+    return new Set(claimed.filter((id): id is string => id !== null));
   }
 
   /** Drops cached records, so the next read goes to storage. */
