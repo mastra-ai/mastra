@@ -678,7 +678,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   // `UnixSocketPubSub` so consumers like `Mastra.__registerInternalWorkflow`
   // get consistent semantics across transports.
   #localCallbacks: Map<string, Map<EventCallback, Set<ReturnType<typeof setTimeout>>>> = new Map();
-  #localRetryPolicies = new WeakMap<Set<ReturnType<typeof setTimeout>>, readonly string[]>();
+  #localRetryPolicies = new WeakMap<Set<ReturnType<typeof setTimeout>>, RetryPolicy>();
   #closed = false;
   /** Set once close() has drained publishes and is about to release the writer. */
   #writerReleased = false;
@@ -1097,6 +1097,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
 
   async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
     if (this.#closed) throw new Error('RedisStreamsPubSub: cannot subscribe on closed client');
+    const cap = options?.maxDeliveryAttempts;
+    if (cap !== undefined && !(cap >= 1)) {
+      throw new Error(`redis-streams: subscribe maxDeliveryAttempts must be >= 1 or Infinity, got ${cap}`);
+    }
     const key = this.#subKey(topic, cb);
     if (this.#subscriptions.has(key)) return; // idempotent: same (topic, cb) already subscribed
     const pending = this.#pendingSubscribes.get(key);
@@ -1122,7 +1126,11 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
     const timers = new Set<ReturnType<typeof setTimeout>>();
     localBucket.set(cb, timers);
-    if (options?.uncappedEventTypes) this.#localRetryPolicies.set(timers, options.uncappedEventTypes);
+    const retryPolicy: RetryPolicy = {
+      uncappedEventTypes: options?.uncappedEventTypes,
+      maxDeliveryAttempts: options?.maxDeliveryAttempts,
+    };
+    this.#localRetryPolicies.set(timers, retryPolicy);
 
     try {
       await this.#ensureWriterConnected();
@@ -1130,7 +1138,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       const groupAnchor = options?.startFrom === 'latest' ? '$' : '0';
       if (options?.group) {
         const sub = await this.#openSubscription(topic, cb, options.group, groupAnchor);
-        sub.uncappedEventTypes = options.uncappedEventTypes;
+        Object.assign(sub, retryPolicy);
         this.#subscriptions.set(key, sub);
         sub.loop = this.#runReadLoop(sub);
         this.#startReclaimLoop(sub);
@@ -1969,10 +1977,11 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       if (settled) return;
       settled = true;
       const attempt = event.deliveryAttempt ?? 1;
+      const max = this.#deliveryCap(sub);
       // Cap redelivery to avoid an infinite poison-pill loop. When the cap
       // is hit we drop the event (xAck without republish) and warn so an
       // operator can find it in logs.
-      if (attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type)) {
+      if (attempt >= max && !sub.uncappedEventTypes?.includes(event.type)) {
         try {
           if (await this.#settle(sub, streamId)) {
             this.#logger?.warn?.('redis-streams: dropping event after max delivery attempts', {
@@ -1980,7 +1989,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
               eventType: event.type,
               eventId: event.id,
               attempt,
-              max: this.#maxDeliveryAttempts,
+              max,
             });
           }
         } catch (err) {
@@ -2066,7 +2075,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       sub.settling.delete(streamId);
       const attempt = event.deliveryAttempt ?? 1;
-      const drop = attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type);
+      const max = this.#deliveryCap(sub);
+      const drop = attempt >= max && !sub.uncappedEventTypes?.includes(event.type);
       const payload = drop ? '' : JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event);
       let owned: boolean;
       try {
@@ -2101,7 +2111,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           eventType: event.type,
           eventId: event.id,
           attempt,
-          max: this.#maxDeliveryAttempts,
+          max,
         });
       }
     };
@@ -2271,6 +2281,11 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     return Math.min(this.#redeliveryDelayMs * 2 ** (attempt - 1), 30_000);
   }
 
+  /** Deliveries an event gets on this subscription: its own cap, else the transport's. */
+  #deliveryCap(policy: RetryPolicy): number {
+    return policy.maxDeliveryAttempts ?? this.#maxDeliveryAttempts;
+  }
+
   #deliverLocal(topic: string, event: Event): void {
     const callbacks = this.#localCallbacks.get(topic);
     if (!callbacks || callbacks.size === 0) return;
@@ -2297,14 +2312,16 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       if (this.#closed || this.#localCallbacks.get(topic)?.get(cb) !== timers) return;
       const attempt = event.deliveryAttempt ?? 1;
-      const uncapped = this.#localRetryPolicies.get(timers)?.includes(event.type);
-      if (attempt >= this.#maxDeliveryAttempts && !uncapped) {
+      const policy = this.#localRetryPolicies.get(timers) ?? {};
+      const uncapped = policy.uncappedEventTypes?.includes(event.type);
+      const max = this.#deliveryCap(policy);
+      if (attempt >= max && !uncapped) {
         this.#logger?.warn?.('redis-streams: dropping local event after max delivery attempts', {
           topic,
           eventId: event.id,
           eventType: event.type,
           attempt,
-          max: this.#maxDeliveryAttempts,
+          max,
         });
         return;
       }
@@ -2349,13 +2366,18 @@ interface FanoutMember {
   skipThrough?: string;
 }
 
+/** Per-subscription overrides of the delivery cap, from `SubscribeOptions`. */
+interface RetryPolicy {
+  uncappedEventTypes?: readonly string[];
+  maxDeliveryAttempts?: number;
+}
+
 /**
  * A reader: one consumer, one connection. A grouped subscription has exactly
  * one member; a fan-out reader is shared by every fan-out subscriber to its
  * topic in this instance.
  */
-interface Subscription {
-  uncappedEventTypes?: readonly string[];
+interface Subscription extends RetryPolicy {
   members: Map<EventCallback, FanoutMember>;
   // Per in-flight entry: mark a member as settled-with-ack when it leaves
   // before settling, so the entry is not stranded.

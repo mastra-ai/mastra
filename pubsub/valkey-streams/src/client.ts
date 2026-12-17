@@ -129,15 +129,6 @@ export class ValkeyStreamsClient {
       deliveriesCounter,
     }));
   }
-  async xClaim(key: string, group: string, consumer: string, minIdle: number, ids: string[]) {
-    const result = await (
-      await this.getClient()
-    ).xclaim(key, group, consumer, minIdle, ids, { decoder: Decoder.String });
-    return Object.entries(result ?? {}).map(([id, fields]) => ({
-      id,
-      message: Object.fromEntries(fields.map(([field, value]) => [text(field), text(value)])),
-    }));
-  }
   async xRange(key: string, start: string, end: string, options: { COUNT?: number } = {}) {
     return records(await this.command(['XRANGE', key, start, end, ...countArgs(options)]));
   }

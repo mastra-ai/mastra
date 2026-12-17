@@ -280,6 +280,13 @@ await pubsub.subscribeFromOffset('my-topic', 42, event => {
     isOptional: true,
     defaultValue: '"earliest"',
   },
+  {
+    name: 'maxDeliveryAttempts',
+    type: 'number',
+    description:
+      "Deliveries of one event on this subscription before a nack drops it, overriding the backend's own `maxDeliveryAttempts`. Honored by grouped [Redis Streams](/reference/pubsub/redis-streams) and [Valkey Streams](/reference/pubsub/valkey-streams) subscriptions. Other backends ignore it. Must be at least `1`, or `Infinity`.",
+    isOptional: true,
+  },
 ]}
 />
 

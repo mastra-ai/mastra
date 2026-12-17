@@ -3,6 +3,14 @@ import type { ClientConfig, Message, Subscription } from '@google-cloud/pubsub';
 import { PubSub } from '@mastra/core/events';
 import type { Event, EventCallback, SubscribeOptions } from '@mastra/core/events';
 
+/**
+ * Wait between redeliveries of a nacked message, growing from 1s to 30s.
+ * Without it Pub/Sub redelivers at once, so a brief storage or step-server
+ * outage spends every delivery attempt within milliseconds. Subscriptions that
+ * already exist keep their own policy.
+ */
+const REDELIVERY_BACKOFF = { minimumBackoff: { seconds: 1 }, maximumBackoff: { seconds: 30 } };
+
 export class GoogleCloudPubSub extends PubSub {
   private instanceId: string;
   private pubsub: PubSubClient;
@@ -75,6 +83,7 @@ export class GoogleCloudPubSub extends PubSub {
         const [sub] = await this.pubsub.topic(topicName).createSubscription(subscriptionName, {
           enableMessageOrdering: true,
           enableExactlyOnceDelivery: topicName === 'workflows' || !!group,
+          retryPolicy: REDELIVERY_BACKOFF,
         });
         this.activeSubscriptions[subscriptionKey] = sub;
         return sub;
