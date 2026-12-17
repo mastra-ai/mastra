@@ -877,7 +877,7 @@ The `execute_command` tool accepts these options:
             name: 'notifyOnExit',
             type: 'boolean',
             description:
-              'Sends the agent that started a background process a notification when the process exits, with its exit code and the last lines of its output. An idle thread is woken by it. Needs the `notifications` storage domain. Processes that were killed send nothing.',
+              'Sends the agent that started a background process a notification when the process exits, with its exit code and the last lines of its output. An idle thread is woken by it. Needs the `notifications` storage domain. A process that hit its timeout still notifies. A process stopped with `kill_process` sends nothing. One stopped by a cancelled run is noted on the thread without waking it, so the agent sees it on its next turn.',
             isOptional: true,
             defaultValue: 'false',
           },

@@ -298,7 +298,7 @@ The callbacks run in the process that started the command. If that process exits
 
 A long foreground command doesn't have to block the agent. Set `foregroundDetachMs` and a foreground command still running after that many milliseconds moves to the background: the tool returns the output so far and the PID, and the command keeps running. The agent can follow it with `get_process_output`.
 
-Set `notifyOnExit` in `backgroundProcesses` and the agent that started a background process also gets a notification when the process exits on its own, with the exit code and the last lines of output. If the thread is idle, the notification wakes it. This needs the `notifications` storage domain. Both settings are off by default.
+Set `notifyOnExit` in `backgroundProcesses` and the agent that started a background process also gets a notification when the process exits on its own or hits its timeout, with the exit code and the last lines of output. Stopping it with `mastra_workspace_kill_process` sends nothing. If cancelling the run stops it, the agent gets a note on its next turn, without the thread being woken. If the thread is idle, the notification wakes it. This needs the `notifications` storage domain. Both settings are off by default.
 
 ```typescript title="src/mastra/workspaces.ts"
 const workspace = new Workspace({

@@ -442,12 +442,14 @@ function observeExit(
           });
         }
       }
-      // A killed process was stopped by the agent (kill_process) or by a cancelled run:
-      // nothing new to tell it.
-      if (!target || (result.killed && !result.timedOut)) return;
-      if (exitReachesAgent(handle)) return;
+      if (!target || exitReachesAgent(handle)) return;
+      // Cancelling the run killed it: record that on the thread for the agent's next
+      // turn, without starting a run the user just stopped.
+      const cancelled = handle.killedByAbort === true;
+      // Stopped with kill_process: the agent did it and already saw the output.
+      if (result.killed && !result.timedOut && !cancelled) return;
       try {
-        await notifyAgentOfExit(target, handle.pid, command, result);
+        await notifyAgentOfExit(target, handle.pid, command, result, cancelled);
       } catch (notifyError) {
         workspace.logger?.warn('Could not notify the agent that a background process exited', {
           error: notifyError,
@@ -550,10 +552,10 @@ type ExitNotificationTarget = {
 /** The agent thread that spawned the process, captured now because the exit outlives this call. */
 function exitNotificationTarget(context: any, enabled: boolean | undefined): ExitNotificationTarget | undefined {
   if (enabled !== true) return undefined;
-  const { agentId, resourceId, threadId, toolCallId } = context?.agent ?? {};
+  const { agentId, resourceId, threadId } = processOwner(context);
   const mastra = context?.mastra;
   if (!agentId || !resourceId || !threadId || typeof mastra?.getAgentById !== 'function') return undefined;
-  return { mastra, agentId, resourceId, threadId, toolCallId };
+  return { mastra, agentId, resourceId, threadId, toolCallId: context?.agent?.toolCallId };
 }
 
 /**
@@ -588,13 +590,23 @@ async function notifyAgentOfSleep(target: ExitNotificationTarget, pid: string, c
   await Promise.all([sent.persisted, sent.accepted].filter(Boolean));
 }
 
-async function notifyAgentOfExit(target: ExitNotificationTarget, pid: string, command: string, result: CommandResult) {
+async function notifyAgentOfExit(
+  target: ExitNotificationTarget,
+  pid: string,
+  command: string,
+  result: CommandResult,
+  cancelled: boolean,
+) {
   const agent = target.mastra.getAgentById(target.agentId);
   const output = formatCommandOutput(
     await truncateOutput(result.stdout, EXIT_NOTIFICATION_TAIL_LINES),
     await truncateOutput(result.stderr, EXIT_NOTIFICATION_TAIL_LINES),
   ).join('\n');
-  const status = result.timedOut ? 'timed out' : `exited with code ${result.exitCode}`;
+  const status = cancelled
+    ? 'was stopped when the run was cancelled'
+    : result.timedOut
+      ? 'timed out'
+      : `exited with code ${result.exitCode}`;
   const summary = [`Background process ${pid} (\`${command}\`) ${status}.`, output && `Last output:\n${output}`]
     .filter(Boolean)
     .join('\n\n');
@@ -607,9 +619,20 @@ async function notifyAgentOfExit(target: ExitNotificationTarget, pid: string, co
       summary,
       sourceId: pid,
       dedupeKey: `process-exit:${target.toolCallId ?? ''}:${pid}`,
-      payload: { pid, command, exitCode: result.exitCode, success: result.success, timedOut: result.timedOut },
+      payload: {
+        pid,
+        command,
+        exitCode: result.exitCode,
+        success: result.success,
+        timedOut: result.timedOut,
+        cancelled,
+      },
     },
-    { resourceId: target.resourceId, threadId: target.threadId },
+    {
+      resourceId: target.resourceId,
+      threadId: target.threadId,
+      ...(cancelled ? { ifActive: { behavior: 'persist' as const }, ifIdle: { behavior: 'persist' as const } } : {}),
+    },
   );
   await Promise.all([sent.persisted, sent.accepted].filter(Boolean));
 }

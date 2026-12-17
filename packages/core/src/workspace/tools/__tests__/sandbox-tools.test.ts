@@ -353,6 +353,31 @@ describe('execute_command tool', () => {
       }
     });
 
+    it('stops a foreground command when the run is cancelled before it detaches', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'detach-abort-'));
+      const sandbox = new LocalSandbox({ workingDirectory: dir, isolation: 'none' });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 10_000 } },
+      });
+      await workspace.init();
+      try {
+        const abort = new AbortController();
+        setTimeout(() => abort.abort(), 300);
+        const result = await executeCommandWithBackgroundTool.execute({ command: 'sleep 2 && touch finished' }, {
+          workspace,
+          abortSignal: abort.signal,
+        } as any);
+        expect(String(result)).toMatch(/Command aborted/);
+        // Past the point the command would have finished: it was killed, not left running.
+        await new Promise(resolve => setTimeout(resolve, 2_500));
+        await expect(fs.access(path.join(dir, 'finished'))).rejects.toThrow();
+      } finally {
+        await workspace.destroy();
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
     it('runs foreground with executeCommand, as before, when foregroundDetachMs is unset', async () => {
       const sandbox = createMockSandbox({
         executeCommand: vi.fn().mockResolvedValue({ success: true, exitCode: 0, stdout: 'ok\n', stderr: '' }),
