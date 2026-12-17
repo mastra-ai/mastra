@@ -319,6 +319,50 @@ describe('AISDKV5LanguageModel', () => {
         },
       );
 
+      it.each([
+        [
+          'a repeated key',
+          {
+            entries: [
+              { key: 'color', value: 'red' },
+              { key: 'color', value: 'blue' },
+            ],
+          },
+          { type: 'repeatedMapKey', key: 'color' },
+        ],
+        ['an entry that is not { key, value }', { entries: [{ key: 'color' }] }, { type: 'invalidMapEntry' }],
+      ])('marks a call with %s, keeping its input and provider metadata', async (_, input, issue) => {
+        const model = Object.assign(createMockV2Model(), { provider: 'openai.responses', modelId: 'gpt-5.4-mini' });
+        const sentInput = JSON.stringify(input);
+        model.doGenerate.mockResolvedValue({
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'c1',
+              toolName: 'set_flags',
+              input: sentInput,
+              providerMetadata: { openai: { itemId: 'fc_1' }, mastra: { kept: true } },
+            },
+          ],
+          warnings: [],
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          finishReason: 'tool-calls',
+          request: {},
+          response: { id: 'resp_1', modelId: 'gpt-5.4-mini' },
+        });
+        const result = await new AISDKV5LanguageModel(model).doGenerate({
+          prompt: [],
+          tools: [rootMapTool, lookupTool],
+        } as any);
+
+        const [setFlags] = await readCalls(result);
+        expect(setFlags.input).toBe(sentInput);
+        expect(setFlags.providerMetadata).toEqual({
+          openai: { itemId: 'fc_1' },
+          mastra: { kept: true, toolInputIssue: issue },
+        });
+      });
+
       it('leaves the calls alone when the request is not strict, since the map is sent as written', async () => {
         const model = modelReturning();
         const result = await new AISDKV5LanguageModel(model).doStream({ prompt: [], tools: [rootMapTool] } as any);
