@@ -79,7 +79,7 @@ function unsupportedHandler(route: ServerRoute<any, any, any>) {
 
 function readHandler(route: ServerRoute<any, any, any>) {
   const handler = route.handler;
-  const queryKeys = declaredKeys(route);
+  const queryFields = declaredQuery(route);
   const bodyShape = declaredBody(route);
   return async (params: ReaderParams) => {
     const reader = params.mastra.observability?.getReader?.();
@@ -94,7 +94,7 @@ function readHandler(route: ServerRoute<any, any, any>) {
     refuseTenantScope(params.requestContext);
 
     const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), params);
-    const response = await reader.handle(toReaderRequest(route, path, params, queryKeys, bodyShape), {
+    const response = await reader.handle(await toReaderRequest(route, path, params, queryFields, bodyShape), {
       path,
       environment: params.mastra.getEnvironment?.(),
     });
@@ -158,8 +158,10 @@ function declaredBody(route: ServerRoute<any, any, any>): DeclaredBody | undefin
   return { keys, open };
 }
 
-function declaredKeys(route: ServerRoute<any, any, any>): ReadonlySet<string> | undefined {
-  const schema = route.queryParamSchema as { shape?: Record<string, unknown> } | undefined;
+type QueryField = { safeParseAsync(value: unknown): Promise<{ success: boolean; data?: unknown }> };
+
+function declaredQuery(route: ServerRoute<any, any, any>): ReadonlyMap<string, QueryField> | undefined {
+  const schema = route.queryParamSchema as { shape?: Record<string, QueryField> } | undefined;
   if (!schema) {
     // Without one, the handler's params hold the caller's raw query next to the body fields, and a
     // raw value could fill a body field the caller left out.
@@ -169,7 +171,7 @@ function declaredKeys(route: ServerRoute<any, any, any>): ReadonlySet<string> | 
     return undefined;
   }
   if (!schema.shape) throw new Error(`${route.method} ${route.path}: the reader needs an object query schema`);
-  return new Set(Object.keys(schema.shape));
+  return new Map(Object.entries(schema.shape));
 }
 
 function refuseUnlessDevStudio(request: Request | undefined) {
@@ -216,13 +218,13 @@ function fillPath(path: string, params: Record<string, unknown>): string {
  * schema is a passthrough object. A read route with a body must declare a query schema, so the params
  * never hold the caller's raw query. Of the caller's headers only `accept` is sent.
  */
-function toReaderRequest(
+async function toReaderRequest(
   route: ServerRoute<any, any, any>,
   path: string,
   params: ReaderParams,
-  queryKeys: ReadonlySet<string> | undefined,
+  queryFields: ReadonlyMap<string, QueryField> | undefined,
   declaredBody: DeclaredBody | undefined,
-): Request {
+): Promise<Request> {
   const url = new URL(
     `${(params.routePrefix ?? '').replace(/\/+$/, '')}${OBSERVABILITY_PREFIX}${path}`,
     params.request ? new URL(params.request.url).origin : 'http://localhost',
@@ -234,12 +236,9 @@ function toReaderRequest(
 
   const bodyFields: [string, unknown][] = [];
   for (const [key, value] of fields) {
-    if (queryKeys?.has(key)) {
-      // Several values as repeated keys, which servers read as an array whether the filter takes one
-      // value or several. JSON would be read as one literal string by a `string | string[]` filter.
-      if (Array.isArray(value) && value.length > 1 && value.every(isPrimitive)) {
-        for (const item of value) url.searchParams.append(key, String(item));
-      } else url.searchParams.append(key, toQueryValue(value));
+    const field = queryFields?.get(key);
+    if (field) {
+      for (const item of await queryValues(field, value)) url.searchParams.append(key, item);
     }
     // Every read route with a body has a query schema, so the params hold no raw query: a key that isn't
     // a declared query param is a validated body field (a passthrough body's extras included).
@@ -255,6 +254,19 @@ function toReaderRequest(
   const body = sendsBody && bodyFields.length > 0 ? JSON.stringify(Object.fromEntries(bodyFields)) : undefined;
   if (body) headers.set('content-type', 'application/json');
   return new Request(url, { method: route.method, headers, body, signal: params.abortSignal });
+}
+
+/**
+ * A list of strings, numbers or booleans goes as JSON when the field's query schema reads JSON back to the
+ * same list (array-only filters like `tags`, which need JSON for one value), otherwise as repeated keys:
+ * a `string | string[]` filter like `scorerId` would read JSON as one literal string.
+ */
+async function queryValues(field: QueryField, value: unknown): Promise<string[]> {
+  if (!Array.isArray(value) || !value.every(isPrimitive)) return [toQueryValue(value)];
+  const json = JSON.stringify(value);
+  const parsed = await field.safeParseAsync(json);
+  if (parsed.success && JSON.stringify(parsed.data) === json) return [json];
+  return value.map(String);
 }
 
 function isPrimitive(value: unknown): value is string | number | boolean {

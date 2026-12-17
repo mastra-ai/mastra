@@ -936,6 +936,36 @@ describe('observability reader', () => {
       expect(call!.body).toBe('');
     });
 
+    // MCP's list tools take these filters as arrays, so one value is the usual way to ask for one scorer.
+    it.each([
+      ['scorerId', LIST_SCORES, { scorerId: ['a'] }],
+      ['feedbackType', LIST_FEEDBACK, { feedbackType: ['thumbs'] }],
+      ['level', LIST_LOGS, { level: ['error'] }],
+      ['tags', LIST_TRACES_ROUTE, { tags: ['a'] }],
+    ] as const)('round-trips a one-value filter (%s)', async (_name, route, query) => {
+      const { calls, mastra, requestContext } = setup();
+
+      const result = await dispatchRoute(
+        route,
+        { query },
+        {
+          mastra,
+          requestContext,
+          abortSignal: new AbortController().signal,
+          routePrefix: '/api',
+          request: mcpRequest(),
+        },
+      );
+
+      expect(result).toEqual({ ok: true, result: { from: 'reader' } });
+      // `?scorerId=a` reads back as 'a', the same filter as ['a'].
+      const asLists = (q: Record<string, unknown>) =>
+        Object.fromEntries(Object.entries(q).map(([k, v]) => [k, [v].flat()]));
+      expect(asLists(await parsedBack(route, calls[0]!))).toEqual(
+        asLists(await route.queryParamSchema!.parseAsync(query)),
+      );
+    });
+
     it("sends an in-process POST's body fields, not its other params", async () => {
       const { calls, mastra, requestContext } = setup();
       const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
