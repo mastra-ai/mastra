@@ -7,6 +7,7 @@ import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
 import { afterAll, expect, it } from 'vitest';
 
 import { LibSQLStore } from '../../index';
+import { LibSQLKnowledgeImporters } from './importers';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-importer-node-columns-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -87,5 +88,68 @@ it('writes and reads importer nodes when init is disabled and the node table pre
     }
   } finally {
     await storage.close?.();
+  }
+});
+
+it('checks the node columns again after an init whose transaction rolled back', async () => {
+  const url = `file:${join(dir, 'rolled-back-init.db')}`;
+  await open(url, 'provision');
+  const raw = createClient({ url });
+  await raw.execute('ALTER TABLE mastra_knowledge_importer_nodes DROP COLUMN bodyHash');
+  try {
+    const provisioned = { importerNodeColumns: false };
+    const rolledBack = new LibSQLKnowledgeImporters({
+      read: raw,
+      provisioned,
+      transaction: async operation => {
+        const tx = await raw.transaction('write');
+        try {
+          await operation(tx);
+          await tx.rollback();
+        } finally {
+          tx.close();
+        }
+        throw new Error('the enclosing transaction rolled back');
+      },
+    });
+    await expect(rolledBack.init()).rejects.toThrow('rolled back');
+    expect(provisioned.importerNodeColumns).toBe(false);
+
+    // A writer sharing the flag still finds the column missing and writes without it.
+    const importers = new LibSQLKnowledgeImporters({
+      read: raw,
+      provisioned,
+      transaction: async operation => {
+        const tx = await raw.transaction('write');
+        try {
+          const result = await operation(tx);
+          await tx.commit();
+          return result;
+        } finally {
+          tx.close();
+        }
+      },
+    });
+    await importers.registerBinding({ id: 'b3', importer: 'notes', target: 'org:acme#notes' });
+    await importers.saveNode({
+      bindingId: 'b3',
+      sourceId: 'a',
+      pageId: 'page-a',
+      kind: null,
+      parentSourceId: null,
+      aliases: [],
+      unresolvedLinks: [],
+      links: [],
+      linkSection: null,
+      template: 't',
+      fingerprint: 'v1',
+      bodyHash: 'h1',
+      stub: false,
+      adopted: false,
+      unsettled: false,
+    });
+    expect(await importers.getNode('b3', 'a')).toMatchObject({ fingerprint: 'v1', bodyHash: null });
+  } finally {
+    raw.close();
   }
 });

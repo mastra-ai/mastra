@@ -238,8 +238,9 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
           await tx.execute(`ALTER TABLE "${T.nodes}" ADD COLUMN ${column} TEXT`);
         }
       }
-      this.#provisioned.importerNodeColumns = true;
     });
+    // Only once the columns are committed: a rolled-back init must leave the next write checking again.
+    this.#provisioned.importerNodeColumns = true;
   }
 
   async dangerouslyClearAll(): Promise<void> {
