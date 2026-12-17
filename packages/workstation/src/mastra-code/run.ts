@@ -24,8 +24,10 @@ export async function runMastraCode(options: {
     confirm: async () => true,
     ...(launch.resourceId ? { resourceId: launch.resourceId } : {}),
   });
-  // Mastra Code reads its own command line, so it gets none of the launcher's.
-  process.argv = process.argv.slice(0, 2);
+  // Mastra Code reads its own command line, so it gets none of the launcher's, only `--new`: the latest
+  // thread here is often open in a standalone Mastra Code already, and two sessions on one thread
+  // would interleave. /threads resumes any of them.
+  process.argv = [...process.argv.slice(0, 2), '--new'];
   const { runTui } = await import('mastracode/run-tui');
   await runTui({
     createMastraCode: {
