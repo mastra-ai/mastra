@@ -16,7 +16,6 @@ import { startViewTransition } from './view-transition';
 import { SaveFullConversationAction } from '@/domains/chat';
 import { useChatMessages, useChatRunning, useChatSend } from '@/domains/chat/context/chat-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
-import { ActivityAppearanceProvider } from '@/ds/components/ai/activity';
 
 import {
   ChatAnnotationsProvider,
@@ -224,41 +223,39 @@ const ThreadContent = ({
                     {features.slots?.transcriptAnnotations ?? <TranscriptAnnotations />}
                     {features.slots?.transcriptStart}
                     {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
-                    <ActivityAppearanceProvider value={features.activityAppearance ?? 'row'}>
-                      <ArrivalScope>
-                        {turnGroups.map((group, index) => {
-                          const isLiveTurn = index === turnGroups.length - 1;
-                          // The first turn opens at the top already; room under it would only add empty scroll.
-                          const holdsRoom = isLiveTurn && isRunning && group.opensTurn && index > 0;
-                          return (
-                            <ChatShell.Turn key={group.key} opensTurn={group.opensTurn} holdsRoom={holdsRoom}>
-                              <div className="flex flex-col gap-4">
-                                {group.entries.map(message => (
-                                  <Fragment key={getClientMessageKey(message)}>
-                                    <MessageScrollerItem
-                                      messageId={message.id}
-                                      scrollAnchor={threadRailAnchorIds.has(message.id)}
-                                    >
-                                      <MessageRow
-                                        message={message}
-                                        hasModelList={hasModelList}
-                                        isSpeaking={readAloud?.isSpeaking ?? false}
-                                        onReadAloud={readAloud?.readAloud}
-                                        onStopSpeaking={readAloud?.stop}
-                                        mcpAppTools={mcpAppTools ?? features.mcpAppTools}
-                                        footer={features.slots?.messageFooter?.(message)}
-                                      />
-                                    </MessageScrollerItem>
-                                    {features.slots?.afterMessage?.(message)}
-                                  </Fragment>
-                                ))}
-                                {isLiveTurn && showPending && <PendingIndicator delayed />}
-                              </div>
-                            </ChatShell.Turn>
-                          );
-                        })}
-                      </ArrivalScope>
-                    </ActivityAppearanceProvider>
+                    <ArrivalScope>
+                      {turnGroups.map((group, index) => {
+                        const isLiveTurn = index === turnGroups.length - 1;
+                        // The first turn opens at the top already; room under it would only add empty scroll.
+                        const holdsRoom = isLiveTurn && isRunning && group.opensTurn && index > 0;
+                        return (
+                          <ChatShell.Turn key={group.key} opensTurn={group.opensTurn} holdsRoom={holdsRoom}>
+                            <div className="flex flex-col gap-4">
+                              {group.entries.map(message => (
+                                <Fragment key={getClientMessageKey(message)}>
+                                  <MessageScrollerItem
+                                    messageId={message.id}
+                                    scrollAnchor={threadRailAnchorIds.has(message.id)}
+                                  >
+                                    <MessageRow
+                                      message={message}
+                                      hasModelList={hasModelList}
+                                      isSpeaking={readAloud?.isSpeaking ?? false}
+                                      onReadAloud={readAloud?.readAloud}
+                                      onStopSpeaking={readAloud?.stop}
+                                      mcpAppTools={mcpAppTools ?? features.mcpAppTools}
+                                      footer={features.slots?.messageFooter?.(message)}
+                                    />
+                                  </MessageScrollerItem>
+                                  {features.slots?.afterMessage?.(message)}
+                                </Fragment>
+                              ))}
+                              {isLiveTurn && showPending && <PendingIndicator delayed />}
+                            </div>
+                          </ChatShell.Turn>
+                        );
+                      })}
+                    </ArrivalScope>
                     {!isRunning && <SaveFullConversationAction />}
                   </div>
                 </ChatShell.Transcript>
