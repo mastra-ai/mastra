@@ -569,6 +569,12 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
 
   #db: LibSQLDB;
   #client: Client;
+  /**
+   * A client passed in by the caller may be a raw single-connection client (`:memory:` or an
+   * embedded replica) that fails a call with `TRANSACTION_ACTIVE` while a store transaction is
+   * open, instead of waiting. Clients built from a url are already gated.
+   */
+  #gateReads: boolean;
   private readonly executeWithRetry: <T>(operationFn: () => Promise<T>, operationDescription: string) => Promise<T>;
 
   constructor(config: LibSQLDomainConfig) {
@@ -578,6 +584,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     const initialBackoffMs = config.initialBackoffMs ?? 500;
 
     this.#client = client;
+    this.#gateReads = 'client' in config;
     this.#db = new LibSQLDB({ client, maxRetries, initialBackoffMs, getLogger: () => this.logger });
     this.executeWithRetry = createExecuteWriteOperationWithRetry({
       getLogger: () => this.logger,
@@ -2079,6 +2086,14 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
   }
 
   /**
+   * Runs a short read for a read-merge-write cycle. Store transactions run under the client write
+   * lock, so taking it here makes a raw client's read wait for them; the merge stays unlocked.
+   */
+  #read<T>(fn: () => Promise<T>): Promise<T> {
+    return this.#gateReads ? withClientWriteLock(this.#client, fn) : fn();
+  }
+
+  /**
    * Writes `next` over a row only if its `column` still holds `previous` (and, when fenced,
    * the run is still claimed by the fence), in one statement. Returns `false` when another
    * write changed the row first; throws when the fence was lost.
@@ -2104,7 +2119,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     if (check) statement = gateOnRunFence(statement, check);
     const result = await withClientWriteLock(this.#client, () => this.#client.execute(statement));
     if (result.rowsAffected > 0) return true;
-    if (check) await assertRunFence(this.#client, check);
+    if (check) await this.#read(() => assertRunFence(this.#client, check));
     return false;
   }
 
@@ -2132,17 +2147,21 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     const check = this.#runFenceCheck(explicitFence, runId, 'updateWorkflowResults');
     return this.executeWithRetry(async () => {
       for (let attempt = 0; attempt < MAX_SNAPSHOT_WRITE_ATTEMPTS; attempt++) {
-        if (check) await assertRunFence(this.#client, check);
-        const existing = await this.#client.execute({
-          sql: `SELECT json(snapshot) as snapshot FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
-          args: [workflowName, runId],
-        });
+        if (check) await this.#read(() => assertRunFence(this.#client, check));
+        const existing = await this.#read(() =>
+          this.#client.execute({
+            sql: `SELECT json(snapshot) as snapshot FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+            args: [workflowName, runId],
+          }),
+        );
 
         if (!existing.rows?.[0]) {
-          const v2 = await this.#client.execute({
-            sql: `SELECT 1 FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
-            args: [workflowName, runId],
-          });
+          const v2 = await this.#read(() =>
+            this.#client.execute({
+              sql: `SELECT 1 FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
+              args: [workflowName, runId],
+            }),
+          );
           if (v2.rows.length > 0) {
             throw new Error(`updateWorkflowResults does not support storage v2 runs (run ${runId})`);
           }
@@ -2199,13 +2218,15 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     const { expectedStatus, ...patch } = opts;
     return this.executeWithRetry(async () => {
       for (let attempt = 0; attempt < MAX_SNAPSHOT_WRITE_ATTEMPTS; attempt++) {
-        if (check) await assertRunFence(this.#client, check);
+        if (check) await this.#read(() => assertRunFence(this.#client, check));
 
         if (storageVersion !== 1) {
-          const run = await this.#client.execute({
-            sql: `SELECT json(header) AS header FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
-            args: [workflowName, runId],
-          });
+          const run = await this.#read(() =>
+            this.#client.execute({
+              sql: `SELECT json(header) AS header FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
+              args: [workflowName, runId],
+            }),
+          );
           const row = run.rows[0];
           if (row) {
             const previous = row.header as string;
@@ -2223,19 +2244,26 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
               { sql: ', status = ?', args: [header.status] },
             );
             if (!written) continue;
-            const entries = await this.#client.execute({
-              sql: `SELECT ${entriesSql('r')} AS entries FROM ${TABLE_WORKFLOW_RUNS} r WHERE r.workflow_name = ? AND r.run_id = ?`,
-              args: [workflowName, runId],
-            });
-            return this.#materializeRun(this.#client, header, entries.rows[0]!.entries as string);
+            // One statement, so the returned run's header and entries come from the same stored state.
+            const stored = await this.#read(() =>
+              this.#client.execute({
+                sql: `SELECT json(r.header) AS header, ${entriesSql('r')} AS entries
+                  FROM ${TABLE_WORKFLOW_RUNS} r WHERE r.workflow_name = ? AND r.run_id = ?`,
+                args: [workflowName, runId],
+              }),
+            );
+            const storedRow = stored.rows[0]!;
+            return this.#materializeRun(this.#client, storedRow.header as string, storedRow.entries as string);
           }
           if (storageVersion === 2) return undefined;
         }
 
-        const existing = await this.#client.execute({
-          sql: `SELECT json(snapshot) as snapshot FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
-          args: [workflowName, runId],
-        });
+        const existing = await this.#read(() =>
+          this.#client.execute({
+            sql: `SELECT json(snapshot) as snapshot FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+            args: [workflowName, runId],
+          }),
+        );
         if (!existing.rows?.[0]) return undefined;
 
         const previous = existing.rows[0].snapshot as string;

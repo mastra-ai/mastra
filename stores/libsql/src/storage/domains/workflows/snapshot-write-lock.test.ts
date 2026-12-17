@@ -7,6 +7,8 @@ import type { Client, InStatement } from '@libsql/client';
 import type { WorkflowRunState } from '@mastra/core/workflows';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { withClientWriteLock } from '../../db/write-lock';
+
 import { WorkflowsLibSQL } from './index';
 
 const workflowName = 'wf';
@@ -175,5 +177,111 @@ describe('WorkflowsLibSQL — snapshot updates do not hold the write lock across
     expect(updated).toBeUndefined();
     const stored = await workflows.loadWorkflowSnapshot({ workflowName, runId });
     expect(stored?.status).toBe('canceled');
+  });
+});
+
+describe('WorkflowsLibSQL — unlocked snapshot reads on a raw single-connection client', () => {
+  it('waits for an open store transaction instead of failing with TRANSACTION_ACTIVE', async () => {
+    const client = createClient({ url: ':memory:' });
+    const workflows = new WorkflowsLibSQL({ client });
+    await workflows.init();
+    await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot: snapshotWith('running') });
+
+    // Store transactions (claims, fenced writes) hold the client write lock while open.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    let opened!: () => void;
+    const isOpen = new Promise<void>(resolve => (opened = resolve));
+    const transaction = withClientWriteLock(client, async () => {
+      const tx = await client.transaction('write');
+      opened();
+      await held;
+      await tx.commit();
+    });
+    await isOpen;
+
+    const update = workflows.updateWorkflowState({
+      workflowName,
+      runId,
+      opts: { status: 'success' },
+      storageVersion: 1,
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    release();
+
+    await transaction;
+    await expect(update).resolves.toMatchObject({ status: 'success' });
+    client.close();
+  });
+});
+
+describe('WorkflowsLibSQL — updateWorkflowState on a storage v2 run', () => {
+  let dir: string;
+  let url: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'libsql-v2-'));
+    url = `file:${join(dir, 'db.sqlite')}`;
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('returns a run whose header and steps come from the same stored state', async () => {
+    const step = (n: number) => ({ status: 'success' as const, output: { n }, payload: {}, startedAt: 1, endedAt: 2 });
+    const { context, value, ...header } = snapshotWith('running');
+    const otherClient = createClient({ url });
+    const other = new WorkflowsLibSQL({ client: otherClient });
+    await other.init();
+    await other.writeWorkflowRunCheckpoint({
+      workflowName,
+      runId,
+      header,
+      steps: { ...context, a: step(1) },
+      state: {},
+    });
+
+    // Another writer checkpoints the run right after this writer's header update lands.
+    let fired = false;
+    const raw = createClient({ url });
+    const client = new Proxy(raw, {
+      get(target, prop) {
+        if (prop === 'execute') {
+          return async (stmt: InStatement) => {
+            const result = await target.execute(stmt);
+            const sql = typeof stmt === 'string' ? stmt : stmt.sql;
+            if (!fired && sql.startsWith('UPDATE mastra_workflow_runs SET header')) {
+              fired = true;
+              await other.writeWorkflowRunCheckpoint({
+                workflowName,
+                runId,
+                header: { ...header, status: 'success' },
+                steps: { ...context, a: step(1), b: step(2) },
+                state: {},
+              });
+            }
+            return result;
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const workflows = new WorkflowsLibSQL({ client });
+
+    const returned = await workflows.updateWorkflowState({
+      workflowName,
+      runId,
+      opts: { status: 'suspended' },
+      storageVersion: 2,
+    });
+
+    expect(fired).toBe(true);
+    const stored = await other.loadWorkflowSnapshot({ workflowName, runId, storageVersion: 2 });
+    expect(returned?.status).toBe(stored?.status);
+    expect(Object.keys(returned?.context ?? {}).sort()).toEqual(Object.keys(stored?.context ?? {}).sort());
+    raw.close();
+    otherClient.close();
   });
 });
