@@ -92,15 +92,15 @@ export const Crumb = ({
           isCurrent ? 'shrink' : 'shrink-0',
           // The name and the chevron read as one button, with the same space at both ends.
           switcherCoversCrumb &&
-            'relative rounded-md pr-0.5 has-[[data-slot=crumb-switcher]_[data-popup-open]]:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:hover:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:active:bg-fill',
+            'relative rounded-[8px] pr-0.5 has-[[data-slot=crumb-switcher]_[data-popup-open]]:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:hover:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:active:bg-fill',
         )}
       >
         <Root
           aria-current={isCurrent ? 'page' : undefined}
           className={cn(
-            // Squarish and 24px tall, like the switcher next to it (`crumbSwitcherTriggerProps`): a
-            // trail is too tight for pills, and the two boxes share height and radius.
-            'inline-flex h-6 min-w-0 items-center gap-2 overflow-hidden rounded-md px-2 text-label',
+            // 24px tall with an 8px radius, like the switcher next to it (`crumbSwitcherTriggerProps`), so
+            // the two hover as one shape. A trail is too tight for pills; no radius token sits at 8px.
+            'inline-flex h-6 min-w-0 items-center gap-2 overflow-hidden rounded-[8px] px-2 text-label',
             controlStateColorTransition,
             // Long labels truncate: the current crumb gets more room than nav crumbs.
             isCurrent
@@ -140,7 +140,7 @@ export const Crumb = ({
               // Overlaps the name by 4px, so the two hovers touch.
               '-ml-1 flex h-6 shrink-0 items-center',
               switcherCoversCrumb &&
-                '[&_button]:bg-transparent! [&_button:enabled]:after:absolute [&_button:enabled]:after:inset-0 [&_button:enabled]:after:rounded-md',
+                '[&_button]:bg-transparent! [&_button:enabled]:after:absolute [&_button:enabled]:after:inset-0 [&_button:enabled]:after:rounded-[8px]',
             )}
           >
             {/* The switcher's popup opens from the crumb's start, like a menu on the whole crumb. */}

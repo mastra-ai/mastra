@@ -4,8 +4,8 @@ import { IconChevronGrabberVertical } from '@/ds/icons/central/IconChevronGrabbe
 export const crumbSwitcherTriggerProps = {
   variant: 'ghost',
   size: 'icon-sm',
-  // As tall and as square as the crumb's name (24px, 6px radius): a trail has no room for a round button.
-  className: 'h-6 w-5 [--button-radius:var(--radius-md)]',
+  // As tall and as square as the crumb's name (24px, 8px radius): a trail has no room for a round button.
+  className: 'h-6 w-5 [--button-radius:8px]',
   icon: <IconChevronGrabberVertical className="size-icon-sm" />,
   // The trigger is just a chevron, so give the popup room for entity names.
   popupWidth: 'md',
