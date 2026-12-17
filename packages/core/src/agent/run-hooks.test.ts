@@ -22,8 +22,9 @@ describe('fireRunHooks', () => {
     vi.useRealTimers();
   });
 
-  // A hook that never settles (a hung billing webhook) must not hold the run's step forever.
-  it('gives up on a hook that never settles after three 30-second attempts, logs it, and lets the next level run', async () => {
+  // A hook that never settles (a hung billing webhook) must not hold the run's step forever, and a
+  // second call while the first is still running would bill the same event twice.
+  it('gives up on a hook that never settles after one 30-second attempt, logs it, and lets the next level run', async () => {
     vi.useFakeTimers();
     const hung = vi.fn(() => new Promise<void>(() => {}));
     const next = vi.fn();
@@ -34,17 +35,18 @@ describe('fireRunHooks', () => {
       settled = true;
     });
 
-    await vi.advanceTimersByTimeAsync(30_000 * 3 + 100 + 400 - 1);
+    await vi.advanceTimersByTimeAsync(30_000 - 1);
     expect(settled).toBe(false);
     expect(next).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1);
     expect(settled).toBe(true);
     await firing;
-    expect(hung).toHaveBeenCalledTimes(3);
+    expect(hung).toHaveBeenCalledTimes(1);
     expect(next).toHaveBeenCalledWith(event);
+    expect(log.error).toHaveBeenCalledTimes(1);
     expect(log.error).toHaveBeenCalledWith(
-      'Run hook onFinish failed 3 times; the run continues without it',
+      'Run hook onFinish did not settle within 30 seconds; the run continues without waiting for it',
       expect.objectContaining({ eventId: event.eventId, runId: 'run-1', agentId: 'agent' }),
     );
   });
