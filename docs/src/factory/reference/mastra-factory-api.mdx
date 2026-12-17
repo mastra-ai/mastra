@@ -95,7 +95,8 @@ The constructor takes one `MastraFactoryConfig` object. Import the type from `@m
       name: 'pubsub',
       type: 'PubSub',
       isOptional: true,
-      description: 'Distributed event bus. Omitted uses the in-process default.',
+      description:
+        'Event bus that carries every session and phase run, which Factory always runs on the evented engine. A run whose process stops continues only on a pubsub that redelivers unacknowledged messages, such as RedisStreamsPubSub from @mastra/redis-streams. Omitted uses the in-process default: runs fail when their process stops, Factory must run as one process, and Factory logs a warning at startup.',
     },
     {
       name: 'metrics',
