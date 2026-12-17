@@ -206,12 +206,22 @@ export interface ActivityDetailProps extends Omit<ComponentProps<typeof Txt>, 'f
   /** Never shrinks nor ends in an ellipsis, for a line whose own box clips and fades the words it hides. By default
    * the detail shrinks first and is cut with an ellipsis. */
   clip?: boolean;
+  /** Shows the text as given. By default a path under the working directory reads relative to it, which suits a path
+   * or a command but not a message that names a directory on purpose. */
+  verbatim?: boolean;
 }
 
 /** The detail takes the room the label leaves it, down to 6rem, before the label gives up any of its own. */
 const YIELDS = 'max-w-fit shrink-0 grow basis-24';
 
-export const ActivityDetail = ({ wrap = false, clip = false, className, children, ...props }: ActivityDetailProps) => {
+export const ActivityDetail = ({
+  wrap = false,
+  clip = false,
+  verbatim = false,
+  className,
+  children,
+  ...props
+}: ActivityDetailProps) => {
   const arriving = useArriving();
   const prominent = useContext(ActivityContext)?.prominent ?? false;
   const relative = useRelativePaths();
@@ -229,7 +239,7 @@ export const ActivityDetail = ({ wrap = false, clip = false, className, children
       )}
       {...props}
     >
-      {typeof children === 'string' ? relative(children) : children}
+      {typeof children === 'string' && !verbatim ? relative(children) : children}
     </Txt>
   );
 };

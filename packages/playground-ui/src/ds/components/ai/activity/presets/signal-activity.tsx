@@ -56,7 +56,7 @@ export function SignalActivity({ kind, label, message, detail, mode, defaultOpen
             </ActivityDetail>
           )}
           {lineHoldsMessage && hasMessage && (
-            <ActivityDetail wrap className="text-body-sm">
+            <ActivityDetail wrap verbatim className="text-body-sm">
               {message}
             </ActivityDetail>
           )}
