@@ -57,6 +57,7 @@ import type {
   DynamicToolConfigValue,
   ToolConfigContext,
   ToolConfigWithArgsContext,
+  WorkspaceToolConfig,
   WorkspaceToolHooks,
 } from './types';
 export type {
@@ -133,6 +134,7 @@ export interface ResolvedToolConfig {
   requireReadBeforeWrite?: DynamicToolConfigValue<ToolConfigWithArgsContext>;
   maxOutputTokens?: number;
   name?: string;
+  description?: WorkspaceToolConfig['description'];
   hooks?: WorkspaceToolHooks;
 }
 
@@ -159,6 +161,7 @@ export async function resolveToolConfig(
   let requireReadBeforeWrite: DynamicToolConfigValue<ToolConfigWithArgsContext> | undefined;
   let maxOutputTokens: number | undefined;
   let name: string | undefined;
+  let description: WorkspaceToolConfig['description'];
   const hooks = toolsConfig?.hooks;
 
   if (toolsConfig) {
@@ -189,6 +192,9 @@ export async function resolveToolConfig(
       if (perToolConfig.name !== undefined) {
         name = perToolConfig.name;
       }
+      if (perToolConfig.description !== undefined) {
+        description = perToolConfig.description;
+      }
     }
   }
 
@@ -202,6 +208,7 @@ export async function resolveToolConfig(
     requireReadBeforeWrite,
     maxOutputTokens,
     name,
+    description,
     hooks,
   };
 }
@@ -553,6 +560,14 @@ export async function createWorkspaceTools(
 
     if (config.background) {
       wrapped = { ...wrapped, background: config.background };
+    }
+
+    if (config.description !== undefined) {
+      const description =
+        typeof config.description === 'function'
+          ? await config.description({ ...effectiveConfigContext, defaultDescription: tool.description ?? '' })
+          : config.description;
+      wrapped = { ...wrapped, description };
     }
 
     if (opts?.readTrackerMode) {

@@ -307,6 +307,26 @@ const workspace = new Workspace({
 
 Tool names must be unique across all workspace tools. Setting a custom name that conflicts with another tool's default or custom name throws an error.
 
+### Tool descriptions
+
+Set `description` on an individual tool config to change the description the agent reads. Use a string to replace the built-in text, or a function to adapt it. The function runs when tools are listed and receives `defaultDescription` (the built-in text of the variant actually registered, for example `execute_command` with or without background support), plus `requestContext` and `workspace`. Only the description changes: the tool's name, input schema, and behavior stay the same.
+
+```typescript {6-12}
+import { Workspace, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  sandbox,
+  tools: {
+    [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+      description: 'Run a shell command in the sandbox. It has no network access.',
+    },
+    [WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES]: {
+      description: ({ defaultDescription }) => defaultDescription.split('\n\n')[0],
+    },
+  },
+})
+```
+
 ### Read-before-write tracking
 
 When `requireReadBeforeWrite` is enabled, write tools reject changes to files the agent hasn't read. When the agent runs with a memory thread inside a Mastra instance, read records are kept per thread in the `threadState` storage domain, the same store that holds task lists and goal objectives. Records automatically survive suspend/resume cycles (for example, a tool awaiting approval), later turns on the same thread, and process restarts on serverless runtimes when the configured storage adapter persists thread state. No configuration is needed beyond registering the agent with a Mastra instance that has storage.
