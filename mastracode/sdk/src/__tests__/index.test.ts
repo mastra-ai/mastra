@@ -870,6 +870,25 @@ describe('createMastraCode', () => {
     expect(createDurableAgentMock).not.toHaveBeenCalled();
   });
 
+  it('runs the coding agent evented when the host sets agentEngine, even if the environment picks durable', async () => {
+    process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'durable';
+    loadSettingsMock.mockReturnValue({ ...createMockSettings(), experimentalAgent: 'durable' });
+    const { createMastraCodeAgentController } = await import('../index.js');
+    const result = await createMastraCodeAgentController({ agentEngine: 'evented' });
+
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 2 });
+    expect(createDurableAgentMock).not.toHaveBeenCalled();
+    expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(result.codeAgent);
+  });
+
+  it('keeps the storage version from the environment when the host sets agentEngine', async () => {
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = '1';
+    const { createMastraCodeAgentController } = await import('../index.js');
+    await createMastraCodeAgentController({ agentEngine: 'evented' });
+
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 1 });
+  });
+
   it('runs evented on workflow storage version 1 when MASTRACODE_EVENTED_STORAGE_VERSION=1', async () => {
     process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'evented';
     process.env.MASTRACODE_EVENTED_STORAGE_VERSION = '1';
