@@ -1,5 +1,71 @@
 # @mastra/redis-streams
 
+## 0.7.0-alpha.0
+
+### Minor Changes
+
+- Fixed the `workflows` stream filling Valkey with events that were already handled. Entries on `workflows` and `workflows-finish` are now deleted once every consumer group has acknowledged them, instead of staying until `maxStreamLength` (10,000 by default) trims them. The evented workflow engine publishes large events to these topics, so 10,000 handled events could hold several gigabytes. ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+  Every other topic keeps acknowledged entries as before, so late subscribers can still replay them. Use the new `deleteAcknowledgedTopics` option to change which topics are cleaned up:
+
+  ```ts
+  new ValkeyStreamsPubSub({
+    url: process.env.VALKEY_URL,
+    // Also delete handled entries on your own queue topic
+    deleteAcknowledgedTopics: ['workflows', 'workflows-finish', 'jobs'],
+    // Or keep acknowledged entries on every topic, as before
+    // deleteAcknowledgedTopics: [],
+  });
+  ```
+
+  This matches `@mastra/redis-streams`.
+
+### Patch Changes
+
+- Fixed two ways an evented workflow step could be lost in Valkey, leaving its run `running` forever. ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+  **Trimming kept only the newest entries.** `maxStreamLength` trimmed `workflows` and `workflows-finish` without checking whether a worker was still running a step or had not read it yet. On the topics in `deleteAcknowledgedTopics`, trimming now never removes an entry a consumer group still needs. Such a stream can grow past `maxStreamLength` while workers catch up, and a warning with its length is logged at most once a minute. Subscribers without a `group` don't hold back trimming. Other topics trim as before.
+
+  **A worker that lost a step could still acknowledge it.** When a worker stalled and another worker took over its step, the stalled worker's late `ack` still removed the step from the worker now running it. Now only the worker that holds a step can acknowledge it, and a late `ack` or `nack` does nothing.
+
+  Deprecated `inFlightTimeoutMs`. It redelivers an event while its handler may still be running, so the handler and the redelivery run at the same time. Setting it above `0` now logs a warning; its behavior is unchanged. Renew long-running handlers with `extend` instead, and rely on reclaim (`reclaimIdleMs`) to redeliver the events of a worker that stopped.
+
+  A `group` named like `__fanout-<uuid>` is now refused, because that shape is reserved for subscriptions without a group.
+
+- Fixed lost events when the Valkey connection drops, Valkey is slow to answer, or Valkey restarts and reloads its dataset. ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+  - A publish on a connected pubsub that fails because the connection dropped or Valkey is loading now retries for up to two minutes instead of failing on the first attempt. If Valkey wrote the event but the connection dropped before the reply, the retry appends it again, so subscribers can receive a duplicate delivery with the same event id.
+  - A publish no longer fails when Valkey takes longer than 250 ms to answer. It now waits for the reply until its retry budget runs out. Set `valkeyOptions.requestTimeout` to choose your own limit; a publish that times out is not retried, because Valkey may still write it.
+
+  Use the new `publishRetryBudgetMs` option to change how long a publish keeps retrying. `0` makes one attempt and never retries. When the budget runs out, `publish` rejects with the last error, or with `PublishRetryBudgetExhaustedError` when an attempt was still pending:
+
+  ```ts
+  import { ValkeyStreamsPubSub, PublishRetryBudgetExhaustedError } from '@mastra/valkey-streams';
+
+  const pubsub = new ValkeyStreamsPubSub({
+    url: process.env.VALKEY_URL,
+    publishRetryBudgetMs: 30_000,
+  });
+  ```
+
+  Also fixed:
+
+  - A pubsub whose first connection attempt failed stayed broken until the process restarted. It now connects again on the next call.
+  - While Valkey is loading its dataset, the lease provider reports that Valkey is refusing every client, so evented agent runs wait for it instead of treating their thread lease as lost.
+
+- Fixed several subscription leaks and lost deliveries in `ValkeyStreamsPubSub`: ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+  - Calling `unsubscribe()` or `close()` while the `subscribe()` for the same callback was still connecting left that subscription running, with a Valkey connection nothing would close. Both now wait for the subscribe and tear it down.
+  - Events that a reader fetched while its subscription was stopping were skipped. They are now delivered before `unsubscribe()` resolves.
+  - Calling `close()` right after an `unsubscribe()` that was not awaited closed the connection under that unsubscribe, which left a consumer group behind on the stream. `close()` now waits for it.
+  - Local-only events (`publish(topic, event, { localOnly: true })`) were lost when a handler threw or rejected. They are now retried with the same backoff and `maxDeliveryAttempts` limit as other events, and pending retries are cancelled on `unsubscribe()` and `close()`.
+  - A subscription without a `group` whose reader failed to connect left its consumer group behind on the stream. The group is now removed.
+
+- Fixed an evented workflow step that crashes its worker being retried forever. When a worker died mid-step, the next worker to pick the message up saw it as a first attempt again, so the retry limit never ran out. Each takeover now counts as a delivery attempt, so the run fails after its retries are used. ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+- Updated dependencies [[`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/core@1.91.0-alpha.1
+
 ## 0.6.7
 
 ### Patch Changes

@@ -1,5 +1,46 @@
 # @mastra/core
 
+## 1.91.0-alpha.1
+
+### Minor Changes
+
+- Added the experimental `pauseOnError` option to `Knowledge.reembed()`. Return `true` to pause on a selected embedding error before the SDK retries it. For example, pause when the provider rejects an input: ([#33709](https://github.com/mastra-ai/mastra/pull/33709))
+
+  ```ts
+  const result = await knowledge.reembed({
+    pauseOnError: error => error instanceof Error && 'statusCode' in error && error.statusCode === 422,
+  });
+  ```
+
+  If `result.paused` is true, save `result.nextCursor`. After you address the error, pass it as `cursor` with the same scope and predicate. HTTP 429 keeps its normal retry and `rateLimited` behavior. Without the option, behavior stays the same.
+
+- Added read access for Knowledge importers to their own target. `ctx.items.lookup(sourceIds)` returns what a binding stored for each item (page ID, state, name, parent and links as source IDs, body as sent with surrounding whitespace trimmed, whether a person edited it), and `ctx.knowledge` reads pages and page activity under the binding's target page only. Both are read-only and optional: hosts that don't implement the new `readItems` and `readKnowledge` hooks keep working, and the members are then undefined. ([#33122](https://github.com/mastra-ai/mastra/pull/33122))
+
+  ```ts
+  const stored = (await ctx.items.lookup?.(['meeting:1'])) ?? {};
+  if (stored['meeting:1']?.edited) {
+    // a person changed the page since the importer wrote it
+  }
+  ```
+
+  Items written before the upgrade have no stored body baseline until their next upsert.
+
+- Added `vault.recoverBindingToken()` for trusted brokers that run as multiple replicas. It returns a usable token for a binding's current session without renewing or rotating it, so replicas sharing storage no longer invalidate each other's tokens. It returns `null` once the lease has expired (call `renew()` then) and throws if the binding is revoked or its stored session fails integrity checks. ([#33808](https://github.com/mastra-ai/mastra/pull/33808))
+
+  ```ts
+  const token = await vault.recoverBindingToken({ ...bindingOptions, bindingId });
+  if (!token) {
+    const binding = await vault.getBinding({ ...bindingOptions, bindingId });
+    await binding.renew();
+  }
+  ```
+
+### Patch Changes
+
+- `Mastra.stopWorkers()` now unsubscribes its user event listeners concurrently instead of one at a time, so a pubsub whose unsubscribe waits on a blocking read pays that wait once per shutdown rather than once per listener. If one unsubscribe fails, the others still complete and `stopWorkers()` rejects with that error; a later `startWorkers()` subscribes the listeners that were removed again. ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+- Fixed Factory sessions starting on the Build mode default model instead of the user's chosen default model. Reading a thread's first user message no longer requires a signed-in request, so code that runs when a session is created can check it. ([#33810](https://github.com/mastra-ai/mastra/pull/33810))
+
 ## 1.91.0-alpha.0
 
 ### Minor Changes
