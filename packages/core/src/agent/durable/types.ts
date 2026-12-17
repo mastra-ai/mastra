@@ -566,8 +566,9 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
    */
   emittedResult?: { value: unknown };
   /**
-   * Set when an output processor dropped the result of a call `beforeApproval` rejected. Callbacks still report it,
-   * as they do on main; run hooks leave it out, as the stream never emitted it.
+   * Set when the stream may not show the result as recorded: an output processor dropped the result of a call
+   * `beforeApproval` rejected, or may rewrite an awaited background task's result. Callbacks still report the
+   * recorded result, as they do on main; run hooks leave it out.
    */
   hiddenFromRunHooks?: boolean;
   /**

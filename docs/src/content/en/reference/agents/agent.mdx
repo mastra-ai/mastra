@@ -1316,7 +1316,7 @@ The step that reaches an event waits for its hooks. A hook that throws or takes 
     type: '(event: RunStepFinishEvent) => void | Promise<void>',
     isOptional: true,
     description:
-      "Called after each model step. Receives `finishReason`, `text`, `toolCalls`, `toolResults`, the step's `usage`, the run's `totalUsage` so far, and `model`. A step that fails is reported by `onError` instead.",
+      "Called after each model step. Receives `finishReason`, `text`, `toolCalls`, `toolResults`, the step's `usage`, the run's `totalUsage` so far, and `model`. On durable engines, `toolResults` leaves out the result of an awaited background task when an output processor with `processOutputStream` could change it. A step that fails is reported by `onError` instead.",
   },
   {
     name: 'onFinish',

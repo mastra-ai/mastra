@@ -244,8 +244,9 @@ const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
   resultHidden: z.boolean().optional(),
   // The result as the stream emitted it, when an output processor changed it.
   emittedResult: z.object({ value: z.unknown() }).optional(),
-  // Set when an output processor dropped the result of a call beforeApproval rejected. Callbacks still
-  // report it, as they do on main; run hooks leave it out, as the stream never emitted it.
+  // Set when the stream may not show the result as recorded: an output processor dropped the result of a call
+  // beforeApproval rejected, or may rewrite an awaited background task's result. Callbacks still report the
+  // recorded result, as they do on main; run hooks leave it out.
   hiddenFromRunHooks: z.boolean().optional(),
   tripwire: z
     .object({
@@ -3096,11 +3097,23 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             );
           }
 
+          // The task's chunk goes through the output processors on its own, often after this step returns, so
+          // the stream may show a rewritten result. Run hooks report the stored one only when no processor here
+          // rewrites streamed chunks.
+          const streamProcessors = outputEntry()?.outputProcessors;
+          const hiddenFromRunHooks =
+            !streamProcessors ||
+            streamProcessors.some(processor =>
+              isProcessorWorkflow(processor)
+                ? processor.__processOutputStream !== false
+                : typeof processor.processOutputStream === 'function',
+            );
           return {
             ...typedInput,
             args: cleanedArgs,
             // Normalize a void result to null like executeToolCall does, so the loop continues.
             result: completedTask.result === undefined ? null : completedTask.result,
+            ...(hiddenFromRunHooks ? { hiddenFromRunHooks: true } : {}),
             providerMetadata: backgroundResultMetadata(bgOutcome.taskId, 'completed'),
             // Map a validation error here: llm-mapping only sees the stored copy, which lost the marker.
             ...(reconciledValidationError

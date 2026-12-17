@@ -788,6 +788,79 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     ]);
   });
 
+  function awaitedBackgroundLookup(outputProcessors: any[], log: Logged[]) {
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look up a status.',
+      inputSchema: z.object({ query: z.string() }),
+      background: { enabled: true, timeoutMs: 5000 },
+      execute: async ({ query }) => ({ status: `ok:${query}` }),
+    });
+    return runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup },
+      agentBackgroundTasks: { tools: { lookup: true } },
+      backgroundTasks: { enabled: true },
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: outputProcessors,
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ ...lookupCall, arguments: { query: 'alpha', _background: { disposition: 'awaited' } } }] },
+        );
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+  }
+
+  itFailsOnInngest(
+    "leave out an awaited background task's result an output processor may rewrite on the stream",
+    async () => {
+      const log: Logged[] = [];
+      const { output, chunks } = await awaitedBackgroundLookup(
+        [
+          {
+            id: 'redact-lookup',
+            processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+              part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: '[redacted]' } } : part,
+          },
+        ],
+        log,
+      );
+
+      expect(await output.text).toBe(ANSWER);
+      expect(chunks!.filter(chunk => chunk.type === 'tool-result').map(chunk => chunk.payload.result)).toEqual([
+        '[redacted]',
+      ]);
+      // A durable step returns the task's stored result, while its chunk is processed on its own.
+      expect(log[0]!.event.toolResults).toEqual(
+        isDurableEngineVariant(engine) ? [] : [{ toolCallId: 'call_lookup', toolName: 'lookup', result: '[redacted]' }],
+      );
+      const finish = chunks!.find(chunk => chunk.type === 'finish');
+      expect(JSON.stringify([await output.steps, finish])).not.toContain('hiddenFromRunHooks');
+    },
+  );
+
+  itFailsOnInngest(
+    "report an awaited background task's result when no output processor rewrites streamed chunks",
+    async () => {
+      const log: Logged[] = [];
+      const { output } = await awaitedBackgroundLookup(
+        [{ id: 'result-only', processOutputResult: async ({ messages }: ProcessOutputResultArgs) => messages }],
+        log,
+      );
+
+      expect(await output.text).toBe(ANSWER);
+      expect(log[0]!.event.toolResults).toEqual([
+        { toolCallId: 'call_lookup', toolName: 'lookup', result: { status: 'ok:alpha' } },
+      ]);
+    },
+  );
+
   itFailsOnInngest('report a tool result an output processor emptied as the stream emitted it', async () => {
     const log: Logged[] = [];
 
