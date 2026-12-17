@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
-# Versions pending changesets in alpha prerelease mode. Used as the changesets/action version-script
-# (Version Packages PR) and by the Cron Alpha Version workflow, so both produce the same result.
+# Shared by the release PR and the alpha cron.
 set -euo pipefail
 
-# Changesets v3 exits 1 when there is nothing to release; an idle cron run is not a failure.
-pnpm changeset-cli version --allow-no-changes
+plan=$(mktemp)
+trap 'rm -f "$plan"' EXIT
+pnpm changeset-cli status --allow-no-changes --output "$plan"
 
-# @mastra/mcp-docs-server ships the docs snapshot, so it gets a new alpha whenever anything else is versioned.
-if ! git diff --quiet; then
-  (cd packages/mcp-docs-server && pnpm version prerelease --preid alpha --no-git-checks --no-git-tag-version)
+# status can succeed without writing a plan when there are no pending changesets.
+if [[ -s "$plan" ]]; then
+  needs_docs=$(node -e '
+    const { preState, releases } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    const bumps = releases.filter(release => release.type !== "none");
+    process.stdout.write(String(preState?.mode === "pre" && preState.tag === "alpha" && bumps.length > 0 &&
+      !bumps.some(release => release.name === "@mastra/mcp-docs-server")));
+  ' "$plan")
+  if [[ "$needs_docs" == true ]]; then
+    pnpm changeset-cli add --patch @mastra/mcp-docs-server -m 'Refresh the bundled documentation snapshot.'
+  fi
 fi
+
+pnpm changeset-cli version --allow-no-changes
