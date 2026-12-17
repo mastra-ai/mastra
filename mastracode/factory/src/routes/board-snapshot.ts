@@ -123,17 +123,6 @@ export function matchesEtag(ifNoneMatch: string | undefined, etag: string): bool
   return ifNoneMatch.split(',').some(tag => tag.trim() === '*' || bare(tag) === bare(etag));
 }
 
-/** Session ids of the listed cards that the predicate picks, each once. */
-export function sessionIdsWhere(items: readonly Card[], predicate: (sessionId: string) => boolean): string[] {
-  const picked = new Set<string>();
-  for (const item of items) {
-    for (const { sessionId } of Object.values(item.sessions)) {
-      if (predicate(sessionId)) picked.add(sessionId);
-    }
-  }
-  return [...picked];
-}
-
 /** Sends a JSON body, gzipped for a reader that accepts it. */
 export async function sendJson(
   c: Context,

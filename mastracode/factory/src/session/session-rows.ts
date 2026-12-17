@@ -8,7 +8,7 @@ import {
   isSettledChangeRequest,
   sessionRowStatus,
 } from '@internal/factory-contract';
-import type { CardChangeRequest, CardContextSession, ContextPhase } from '@internal/factory-contract';
+import type { CardChangeRequest, ContextPhase } from '@internal/factory-contract';
 import type { BoardRegistry } from '../boards/registry.js';
 import { boardForWorkItem } from '../boards/semantics.js';
 import type { SessionRow } from '../routes/contracts.js';
@@ -18,20 +18,41 @@ import type { Card } from '../storage/domains/work-items/base.js';
 import { cardFacts } from '../work-items/card-facts.js';
 import { relatedCardsIn } from '../work-items/list-related-cards.js';
 
+/**
+ * A session as the sidebar lists it. Every host fills the required fields; `branch`,
+ * `projectRepositoryId` and `materializedAt` are a source-control session's, and a host whose
+ * sessions have no branch says who started each one with `origin` instead.
+ */
 export interface RowSession {
+  /** The wire row's `session.id`. */
   readonly id: string;
+  /** The id the row goes by: what a reader pins and opens, and what a running or parked session is named by. */
   readonly sessionId: string;
-  readonly projectRepositoryId: string | null;
   readonly userId: string;
-  readonly branch: string;
   readonly title: string | null;
   readonly visibility: 'org' | 'private';
-  readonly materializedAt: Date | null;
-  readonly createdAt: Date;
   readonly updatedAt: Date;
+  /** Defaults to `updatedAt`. */
+  readonly createdAt?: Date;
   readonly owner?: { readonly id: string; readonly name: string; readonly avatarUrl?: string };
   readonly followedWorkItemIds?: readonly string[];
+  /**
+   * The row's `origin`: `user` for a session a person or Slack started, `factory` for one the Factory
+   * runs for a card. Defaults to what `branch` says: a `user/` or `slack/` branch is a person's.
+   */
+  readonly origin?: SessionRowFields['origin'];
+  /** Sent as `''` when the session has none. */
+  readonly branch?: string;
+  readonly projectRepositoryId?: string | null;
+  /** When its sandbox first came up. Only `null` shows a running session initializing. */
+  readonly materializedAt?: Date | null;
 }
+
+/**
+ * Which id of a card's session ref names a listed session: `sessionId` where a session holds many
+ * threads, as in source control, or `threadId` where each listed session is one thread.
+ */
+export type CardSessionKey = 'sessionId' | 'threadId';
 
 export interface SessionStatusViewer {
   viewerUserId: string;
@@ -72,7 +93,8 @@ interface CardSession {
 
 interface CardContext {
   opened: string | undefined;
-  sessions: readonly CardContextSession[];
+  /** In the card's context order, by the id their rows go by. */
+  sessions: readonly { id: string; label: string }[];
 }
 
 interface IndexedSession {
@@ -105,7 +127,7 @@ function changeRequestOf(card: Card): CardChangeRequest | undefined {
   });
 }
 
-function cardSessionIndex(cards: readonly Card[]): ReadonlyMap<string, CardSession> {
+function cardSessionIndex(cards: readonly Card[], key: CardSessionKey): ReadonlyMap<string, CardSession> {
   const relatedTo = relatedCardsIn(cards);
   const pullRequestFor = (card: Card): CardChangeRequest | undefined => {
     const own = changeRequestOf(card);
@@ -126,9 +148,9 @@ function cardSessionIndex(cards: readonly Card[]): ReadonlyMap<string, CardSessi
       const pullRequest = pullRequestFor(card);
       const seen = new Set<string>();
       return sessionRefs.flatMap(([, ref]) => {
-        if (seen.has(ref.sessionId)) return [];
-        seen.add(ref.sessionId);
-        return [[ref.sessionId, { card, threadId: ref.threadId, pullRequest }] as const];
+        if (seen.has(ref[key])) return [];
+        seen.add(ref[key]);
+        return [[ref[key], { card, threadId: ref.threadId, pullRequest }] as const];
       });
     }),
   );
@@ -145,12 +167,12 @@ function contextPhases(boards: BoardRegistry, card: Card): ContextPhase[] | unde
   }));
 }
 
-function cardContext(boards: BoardRegistry, card: Card): CardContext {
+function cardContext(boards: BoardRegistry, card: Card, key: CardSessionKey): CardContext {
   const phases = contextPhases(boards, card);
   const stage = card.stages[0] ?? '';
   return {
-    opened: cardThreadSession(card, phases, stage)?.sessionId,
-    sessions: cardContextSessions(card, phases, stage),
+    opened: cardThreadSession(card, phases, stage)?.[key],
+    sessions: cardContextSessions(card, phases, stage).map(({ ref, label }) => ({ id: ref[key], label })),
   };
 }
 
@@ -170,12 +192,12 @@ function wireSession(session: RowSession): SessionRowFields['session'] {
   return {
     id: session.id,
     sessionId: session.sessionId,
-    projectRepositoryId: session.projectRepositoryId,
+    projectRepositoryId: session.projectRepositoryId ?? null,
     userId: session.userId,
-    branch: session.branch,
+    branch: session.branch ?? '',
     title: session.title,
     visibility: session.visibility,
-    createdAt: session.createdAt.toISOString(),
+    createdAt: (session.createdAt ?? session.updatedAt).toISOString(),
     ...(owner
       ? {
           owner: {
@@ -215,11 +237,11 @@ function indexSession(
   boards: BoardRegistry,
   contextOf: (card: Card) => CardContext,
 ): IndexedSession {
-  const person = isPersonSessionBranch(session.branch);
+  const person = session.origin === undefined ? isPersonSessionBranch(session.branch ?? '') : session.origin === 'user';
   const card = indexed?.card;
   const board = card && boards.get(boardForWorkItem(card));
   const context = card && !person ? contextOf(card) : undefined;
-  const contextIndex = context?.sessions.findIndex(entry => entry.ref.sessionId === session.sessionId) ?? -1;
+  const contextIndex = context?.sessions.findIndex(entry => entry.id === session.sessionId) ?? -1;
   return {
     session,
     person,
@@ -375,15 +397,23 @@ function linkFollowedCards(
 
 export class SessionRowIndex {
   readonly #sessions: readonly IndexedSession[];
+  /** Every session the cards name, listed or not, by the id its row goes by. */
+  readonly cardSessionIds: ReadonlySet<string>;
 
-  constructor(sessions: readonly RowSession[], cards: readonly Card[], boards: BoardRegistry) {
-    const cardSessionOf = cardSessionIndex(cards);
+  constructor(
+    sessions: readonly RowSession[],
+    cards: readonly Card[],
+    boards: BoardRegistry,
+    { cardSessionKey = 'sessionId' }: { cardSessionKey?: CardSessionKey } = {},
+  ) {
+    const cardSessionOf = cardSessionIndex(cards, cardSessionKey);
     const contexts = new Map<Card, CardContext>();
     const contextOf = (card: Card) => {
       let context = contexts.get(card);
-      if (!context) contexts.set(card, (context = cardContext(boards, card)));
+      if (!context) contexts.set(card, (context = cardContext(boards, card, cardSessionKey)));
       return context;
     };
+    this.cardSessionIds = new Set(cardSessionOf.keys());
     this.#sessions = sessions.map(session =>
       indexSession(session, cardSessionOf.get(session.sessionId), boards, contextOf),
     );

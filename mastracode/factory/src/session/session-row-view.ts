@@ -156,13 +156,15 @@ function liveSessionCounts(statuses: Iterable<SessionRow['status']>): SessionAct
 export function sessionActivity(facts: {
   sessions: readonly RowSession[];
   cards: readonly Card[];
+  /** The sessions `cards` name, by the id their rows go by. Defaults to each session ref's `sessionId`. */
+  cardSessionIds?: Iterable<string>;
   runningSessionIds: ReadonlySet<string>;
   parkedSessionIds: ReadonlySet<string>;
   cardStatuses: ReadonlyMap<string, CardSessionStatus>;
 }): SessionActivityResponse {
   const known = new Set([
     ...facts.sessions.map(session => session.sessionId),
-    ...facts.cards.flatMap(card => Object.values(card.sessions).map(ref => ref.sessionId)),
+    ...(facts.cardSessionIds ?? facts.cards.flatMap(card => Object.values(card.sessions).map(ref => ref.sessionId))),
   ]);
   const sorted = (ids: Iterable<string>) => [...ids].toSorted((a, b) => a.localeCompare(b));
   const cards = [...facts.cardStatuses];

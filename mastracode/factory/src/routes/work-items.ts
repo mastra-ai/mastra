@@ -34,6 +34,7 @@ import type {
 } from '../rules/start-coordinator.js';
 import { FactoryStartTransitionError, WorkItemRepositoryError } from '../rules/start-coordinator.js';
 import type { LiveSessions } from '../session/live-sessions.js';
+import { runningSessionIds } from '../session/session-rows.js';
 import type { RunRepositoryResolution } from '../session/work-item-repository.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { EffectiveModelScope, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -54,6 +55,7 @@ import type { ProjectSessionsReader } from './project-sessions.js';
 import type { RouteDependencies } from './route.js';
 import { Route } from './route.js';
 import { sessionRowOperations } from './session-rows.js';
+import type { SessionLiveness } from './session-rows.js';
 
 export interface WorkItemRoutesDeps extends RouteDependencies {
   audit: AuditEmitter;
@@ -109,6 +111,29 @@ function parseStartBody(
 
 /** The pull request a person picked closed before the pick was written. */
 class PullRequestClosedError extends Error {}
+
+/** What the controller says of this process's sessions: the runs a reader may reach, and the sessions parked on a person. */
+function controllerLiveness({
+  liveSessions,
+  activeRuns,
+  authEnabled,
+}: {
+  liveSessions: Pick<LiveSessions, 'parked' | 'sessionOnThread'>;
+  activeRuns: () => readonly { threadId: string; resourceId?: string }[];
+  authEnabled: () => boolean;
+}): SessionLiveness {
+  return {
+    running: ({ viewerUserId, factoryProjectId, seen }) =>
+      runningSessionIds(activeRuns(), {
+        authEnabled: authEnabled(),
+        viewerUserId,
+        factoryProjectId,
+        visibleSessionIds: seen,
+        sessionOnThread: threadId => liveSessions.sessionOnThread(threadId),
+      }),
+    parked: sessionId => liveSessions.parked(sessionId) !== undefined,
+  };
+}
 
 export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
   #source: ProjectBoardSource | undefined;
@@ -208,13 +233,11 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         ? sessionRowOperations({
             workItems,
             boards: this.#boards,
-            liveSessions,
             resolveProject: (input, ctx) => this.#resolveProject(input, ctx),
             auth: this.deps.auth,
             sessionCards: async scope => allSessionCards(await workItems.listShared(scope)),
             projectSessions,
-            activeRuns,
-            authEnabled: () => this.deps.auth.enabled(),
+            liveness: controllerLiveness({ liveSessions, activeRuns, authEnabled: () => this.deps.auth.enabled() }),
           })
         : []),
 
