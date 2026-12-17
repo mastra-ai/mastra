@@ -1,8 +1,5 @@
 ---
-'@mastra/code-sdk': patch
-'@mastra/core': patch
-'@mastra/libsql': patch
 '@mastra/turso': patch
 ---
 
-Aligned the core peer requirement with the LibSQL storage dependency.
+Raised the `@mastra/core` peer minimum to 1.90.0-alpha.15 to match LibSQL's Vault storage requirements.

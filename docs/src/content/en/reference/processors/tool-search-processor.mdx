@@ -57,6 +57,14 @@ const toolSearch = new ToolSearchProcessor({
             default: 'false',
           },
           {
+            name: 'injectCatalog',
+            type: 'boolean',
+            description:
+              "Add the searchable tool catalog (each tool's name and short description) to the system prompt. Catalog tools still can't be called until they're loaded. With `search.autoLoad: false`, the agent can call `load_tool` with a name from the catalog and skip the search step. With `search.autoLoad: true`, the agent must call `search_tools` first, and matching tools can be called in the next step. The catalog is injected only when the meta-tool that acts on it (`load_tool` or `search_tools`) is available, and it respects the `filter` hook's `search` phase. Listing the catalog costs tokens on every step, so prefer it for small or medium tool sets.",
+            isOptional: true,
+            default: 'false',
+          },
+          {
             name: 'search',
             type: '{ topK?: number; minScore?: number; autoLoad?: boolean }',
             description: 'Configuration for the search behavior.',
@@ -81,7 +89,7 @@ const toolSearch = new ToolSearchProcessor({
             name: 'search.autoLoad',
             type: 'boolean',
             description:
-              'When true, tools returned by search_tools are activated immediately as part of the search. The load_tool meta-tool is not exposed, collapsing the two-step search then load flow into a single search step. Discovered tools can be called as soon as the search returns. Keep topK conservative since every match is activated.',
+              'When true, tools returned by search_tools are activated immediately as part of the search. The load_tool meta-tool is not exposed, collapsing the two-step search then load flow into a single search step. Discovered tools can be called in the step after the search returns, and tools listed by `injectCatalog` still require a search first. Keep topK conservative since every match is activated.',
             isOptional: true,
             default: 'false',
           },

@@ -764,7 +764,7 @@ The command runs `mastra build` and zips the output. It reads an env file from t
 
 The deploy command auto-loads the project's `.env` file. If `MASTRA_PROJECT_ID` points to a project that was provisioned for Observability, the deploy links to that project instead of creating a new one. Deploying Studio to an observability-only project converts it into a Studio project on the platform side.
 
-The CLI requires at least one `.env` or `.env.*` file (excluding `.env.example`) in the project directory and fails with `Error: No env file found for deploy.` if none exists. When multiple env files are present, the CLI prompts you to pick one (defaulting to `.env.production`). Pass `--env-file` to choose explicitly. With `--yes` and multiple env files, you must pass `--env-file` or the deploy errors.
+The CLI uploads the variables from one `.env` or `.env.*` file in the project directory. `.env.example`, `.env.test`, and files ending in `.local` aren't offered for upload, though `.env.local` is still loaded to resolve `MASTRA_PROJECT_ID` and `MASTRA_ORG_ID`. If no eligible file exists, the deploy skips the local env-var upload and uses the variables stored on the project. When multiple env files are present, the CLI prompts you to pick one (defaulting to `.env.production`). Pass `--env-file` to choose explicitly. With `--yes` and multiple env files, you must pass `--env-file` or the deploy errors.
 
 Organization and project are resolved in order from: Environment variable flag, `.mastra-project.json` config file, current org from credentials, and lastly interactive prompt. On first deploy, the CLI saves the resolved IDs to `.mastra-project.json` so subsequent deploys skip the prompts.
 
@@ -1677,7 +1677,7 @@ Trace Intelligence commands (`learning`) target `https://output.signals.mastra.a
 1. Project metadata from `.mastra-project.json` for the project ID.
 1. Your Mastra CLI login token as an auth fallback.
 
-Learning commands also send `X-Mastra-Organization-Id`, resolved from an explicit `--header`, `MASTRA_ORGANIZATION_ID` in your environment, or `.mastra-project.json`, in that order.
+Observability and learning commands also send `X-Mastra-Organization-Id`, resolved from an explicit `--header`, `MASTRA_ORGANIZATION_ID` in your environment, or `.mastra-project.json`, in that order. The organization from `.mastra-project.json` is only used when the request targets that file's project. This keeps requests scoped to the project's organization when you belong to several organizations.
 
 European Union observability data is stored at `https://observability.eu.mastra.ai`. Pass that trusted host with `--url`; it uses the same Platform credential resolution as the default United States endpoint:
 
@@ -1691,12 +1691,50 @@ If hosted observability returns `401` or `403`, the error's `details.hint` sugge
 
 ### Factory commands
 
-Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
+Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, sessions, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
 
 List the Factory projects available to the current organization:
 
 ```bash
 mastra api factory project list
+```
+
+List a project's sessions, then rename one you own:
+
+```bash
+mastra api factory session list <project-id>
+mastra api factory session rename <session-id> '{"title":"Fix the login redirect"}'
+```
+
+List the tools Factory sessions get. Board phases grant tools by the `id` shown here:
+
+```bash
+mastra api factory tools
+```
+
+List the models you can run to find the id to set, then set the model your own new Factory sessions start on and read back your default model and model packs:
+
+```bash
+mastra api factory models
+mastra api factory default-model update '{"modelId":"__ROUTER_OPENAI_MODEL__"}'
+mastra api factory default-model get
+```
+
+Read and change your own memory settings. Add the Factory's project id as `factoryId` to read its shared memory settings, which only organization admins can change:
+
+```bash
+mastra api factory memory thresholds '{"observationThreshold":30000}'
+mastra api factory memory model observer '{"modelId":"auto"}'
+mastra api factory memory get '{"factoryId":"<project-id>"}'
+```
+
+Set up intake: find a source, sync it, and point it at a Factory project. Anyone in the organization can read intake settings, and only organization admins can change them. Setting a service's `sourceIds` replaces the sources it syncs, so read the current config first and list every source you want to keep:
+
+```bash
+mastra api factory intake sources '{"integrationId":"linear"}'
+mastra api factory intake-config get
+mastra api factory intake-config set '{"linear":{"enabled":true,"sourceIds":["<team-id>"]}}'
+mastra api factory intake-binding set '{"integrationId":"linear","sourceId":"<team-id>","factoryProjectId":"<project-id>"}'
 ```
 
 Inspect the generated request schema before sending a governed work-item transition:

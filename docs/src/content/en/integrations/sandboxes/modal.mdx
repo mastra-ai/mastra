@@ -330,8 +330,9 @@ const handle = await sandbox.processes.spawn('node script.js', {
 const result = await handle.wait()
 console.log(result.exitCode)
 
-// Kill the process
-await handle.kill()
+// Or stop waiting on a process before it exits. The Modal SDK has no per-exec kill, so the remote process may keep running
+const server = await sandbox.processes.spawn('node server.js')
+await server.kill()
 ```
 
 :::note

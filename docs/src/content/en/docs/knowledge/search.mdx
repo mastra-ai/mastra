@@ -62,16 +62,25 @@ do {
 } while (cursor)
 ```
 
-Run it again after you switch embedders. Until it finishes, search works less well:
+### Upgrade an existing semantic index
 
-- **Different dimension:** search uses a new index, so content not yet embedded again is keyword-only.
-- **Same dimension:** search compares the new model's queries with vectors from the old model, which gives poor matches.
+Older vectors have no revision or text digest. Knowledge can't tell whether they still describe the current text. After upgrading, search warns and uses keywords only until a full `knowledge.reembed()` completes.
+
+1. Upgrade your Knowledge store to storage contract 5. MongoDB needs transactions. Use a vector adapter that preserves supplied string IDs.
+1. Stop old writers. Run the loop above **without a scope or an old cursor**. Continue with each new cursor. Check `result.failed` in every batch. Fix failures and restart from the beginning if any remain.
+1. Budget for embedding all page chunks, notes and searchable sequence items. Verify semantic results before you remove any old `knowledge_pages_dimension_*` index with the vector store's `deleteIndex` method. Never remove one while an old worker still uses it.
+
+Run the same backfill when switching embedding models. Knowledge separates indexes by model, dimensions and chunk format. It never queries an old index with the new model. After a successful full backfill, Knowledge keeps the previous model for five minutes so workers can finish the switch. Stop old workers before the switch. Pages they write during the grace period stay keyword-only on the new model until you rewrite or re-embed those pages. Later searches and writes with the new model remove the old index and its records in batches. If deletion fails, Knowledge retries on the next pass. This automatic cleanup only applies to revision-aware indexes that share the same Knowledge store and vector store ID.
+
+With `@mastra/pg`, a full backfill first embeds one short probe to check the output size. Knowledge uses `vector` through 2,000 dimensions and `halfvec` from 2,001 to 4,000 dimensions. Half precision requires pgvector 0.7.0 or later. Above 4,000 dimensions, the backfill stops before it sends any page text. Choose a smaller output size.
+
+If your vector store can't delete individual IDs, failed deletions accumulate. At 1,000 chunks, indexing stops but Knowledge still saves your changes. Run a full backfill to rebuild the index. Search uses keywords only during the rebuild. Your vector store must support deleting a whole index.
 
 ### When embedding fails
 
 If embedding or the vector write fails when a page or note is written, Knowledge tries again after about half a second, 2 seconds and 7.5 seconds. That covers a database that scales to zero and takes a few seconds to wake. Errors the provider marks as not retryable, such as a bad API key, aren't tried again.
 
-If every attempt fails, the write still succeeds and Mastra logs a warning. A new page or note stays keyword-only. An updated one keeps its previous vectors, so meaning search matches its old content. Both last until it's written again with a change, or until [`reembed()`](/reference/knowledge/knowledge-class#reembed) embeds it. An `upsertPage()` call that comes back `unchanged` writes nothing, so it doesn't embed the page either.
+If every attempt fails, the write still succeeds and Mastra logs a warning. A new page or note stays keyword-only. Search ignores vectors that no longer match the current page or note. Both last until it's written again with a change, or until [`reembed()`](/reference/knowledge/knowledge-class#reembed) embeds it. An `upsertPage()` call that comes back `unchanged` writes nothing, so it doesn't embed the page either.
 
 If the embedder or vector store fails during a search, the search returns keyword results and logs a warning.
 

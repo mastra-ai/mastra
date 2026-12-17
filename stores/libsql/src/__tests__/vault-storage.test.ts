@@ -25,14 +25,21 @@ it('preserves retired sessions, grant isolation and binding fences across LibSQL
       target: { type: 'server' as const, serverId: 'worker' },
       bindingId: 'binding',
       active: true,
+      keyId: 'key',
+      mac: 'initial',
+      expiresAt: new Date(Date.now() + 60000),
     };
-    await first.saveSession(session);
-    const retired = { ...session, active: false, inactiveReason: 'destroyed' };
-    await first.saveSession(retired);
+    expect(await first.compareAndSetSession({ session, expectedMac: null })).toBe(true);
+    expect(await first.compareAndSetSession({ session, expectedMac: null })).toBe(false);
+    const retired = { ...session, mac: 'retired', active: false, inactiveReason: 'destroyed' };
+    expect(await first.compareAndSetSession({ session: retired, expectedMac: session.mac })).toBe(true);
+    expect(await first.compareAndSetSession({ session, expectedMac: session.mac })).toBe(false);
     const owner = { ...scope, ownerId: 'alice', ownerKind: 'user' as const };
     const grant = {
       ...owner,
       id: 'grant',
+      keyId: 'key',
+      mac: 'live',
       label: 'example',
       hosts: ['example.org'],
       credential: { type: 'static' as const, header: 'authorization' },
@@ -41,6 +48,14 @@ it('preserves retired sessions, grant isolation and binding fences across LibSQL
     };
     await first.insertGrant(grant);
     await expect(first.insertGrant({ ...grant, projectId: 'other' })).rejects.toThrow();
+    const revoke = {
+      ...owner,
+      id: grant.id,
+      revokedAt: new Date(),
+      expectedMac: grant.mac,
+      keyId: 'next',
+      mac: 'revoked',
+    };
     const owners = [
       { kind: 'agent' as const, id: 'agent' },
       { kind: 'user' as const, id: 'alice' },
@@ -48,7 +63,7 @@ it('preserves retired sessions, grant isolation and binding fences across LibSQL
     for (const mismatch of [{ projectId: 'other' }, { environmentId: 'dev' }, { environmentId: undefined }]) {
       expect(await first.listActiveGrants({ ...owner, ...mismatch })).toEqual([]);
       expect(await first.listActiveGrantsForOwners({ ...scope, ...mismatch, owners })).toEqual([]);
-      expect(await first.revokeGrant({ ...owner, ...mismatch, id: grant.id, revokedAt: new Date() })).toBe(false);
+      expect(await first.revokeGrant({ ...revoke, ...mismatch })).toBe(false);
     }
     const agentGrant = {
       ...grant,
@@ -67,8 +82,9 @@ it('preserves retired sessions, grant isolation and binding fences across LibSQL
     const peer = await open('peer');
     expect(await reader.getSession({ sessionId: 'run' })).toMatchObject(retired);
     expect(await reader.listActiveGrants(owner)).toEqual([grant]);
-    const revoke = { ...owner, id: grant.id, revokedAt: new Date() };
+
     expect(await peer.revokeGrant({ ...revoke, orgId: 'other' })).toBe(false);
+    expect(await peer.revokeGrant({ ...revoke, expectedMac: 'stale' })).toBe(false);
     expect(await peer.revokeGrant(revoke)).toBe(true);
     expect(await reader.listActiveGrantsForOwners({ ...scope, owners: [{ kind: 'user', id: 'alice' }] })).toEqual([]);
     expect(await peer.compareAndSetBinding({ id, expected: 'active', value: 'revoked' })).toBe(true);

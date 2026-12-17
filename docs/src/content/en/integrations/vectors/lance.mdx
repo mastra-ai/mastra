@@ -188,7 +188,8 @@ const s3Store = await LanceVectorStore.create('s3://bucket/db', {
   {
     name: 'tableName',
     type: 'string',
-    description: 'Name of the table to create index in',
+    description: 'Name of the table to create index in. Defaults to `indexName` when omitted.',
+    isOptional: true,
   },
   {
     name: 'indexName',
@@ -322,7 +323,8 @@ const s3Store = await LanceVectorStore.create('s3://bucket/db', {
   {
     name: 'tableName',
     type: 'string',
-    description: 'Name of the table to upsert vectors into',
+    description: 'Name of the table to upsert vectors into. Defaults to `indexName` when omitted.',
+    isOptional: true,
   },
   {
     name: 'vectors',
@@ -351,7 +353,8 @@ const s3Store = await LanceVectorStore.create('s3://bucket/db', {
   {
     name: 'tableName',
     type: 'string',
-    description: 'Name of the table to query',
+    description: 'Name of the table to query. Defaults to `indexName` when omitted.',
+    isOptional: true,
   },
   {
     name: 'queryVector',
@@ -456,7 +459,7 @@ Returns information about the index:
 interface IndexStats {
   dimension: number
   count: number
-  metric: 'cosine' | 'euclidean' | 'dotproduct'
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
 }
 ```
 
