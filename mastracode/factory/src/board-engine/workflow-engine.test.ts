@@ -1044,6 +1044,48 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
     });
 
+    it("ignores a host's late report of an attempt a later one took over from", async () => {
+      const { storage, engine, item, binding, dispatcher, started, woken, kickoff, failed } = await hosted();
+      await dispatcher.runOnce(new Date());
+      // Attempt 1's report was lost; its kickoff was opened again and attempt 2 started.
+      await storage.reopenPendingStart({
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        attempt: 1,
+        availableAt: new Date(),
+        now: new Date(),
+      });
+      await dispatcher.runOnce(new Date(Date.now() + 1));
+      expect(started.map(start => start.attempt)).toEqual([1, 2]);
+      const before = await engine.describe({ workItemId: item.id });
+
+      await expect(failed(1)).resolves.toBeUndefined();
+
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 2 });
+      expect(woken).toEqual([]);
+      // Attempt 2's own failure is the card's.
+      await expect(failed(2)).resolves.toHaveProperty('retryAt');
+    });
+
+    it("ignores a host's report of a run whose seat was given up", async () => {
+      const { storage, engine, item, binding, dispatcher, woken, failed } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const before = await engine.describe({ workItemId: item.id });
+      await storage.revokeRunBinding({
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        revokedAt: new Date(),
+      });
+
+      await expect(failed(1)).resolves.toBeUndefined();
+
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+      expect(woken).toEqual([]);
+    });
+
     it("doesn't start a host's run again once a person stopped its card", async () => {
       const { engine, item, seat, dispatcher, woken, kickoff, failed } = await hosted();
       await dispatcher.runOnce(new Date());

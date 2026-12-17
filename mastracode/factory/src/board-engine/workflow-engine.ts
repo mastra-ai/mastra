@@ -510,6 +510,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       const starts = await this.#context.workItems.listPendingStarts?.(seat.orgId, seat.factoryProjectId);
       kickoff = starts?.find(start => start.bindingId === startAgain.bindingId);
       if (!kickoff) return undefined;
+      // A late report of an attempt a later one took over from, or of a run whose seat was given up,
+      // isn't the card's run's: the kickoff's own attempt and an active binding say which is.
+      if (kickoff.attempts !== failure.attempt) return undefined;
+      const seats = await this.#context.workItems.listRunBindings?.(seat.orgId, seat.factoryProjectId, seat.workItemId);
+      if (!seats?.some(binding => binding.id === kickoff!.bindingId && binding.status === 'active')) return undefined;
     }
     const pending = {
       runFailed: seat,
