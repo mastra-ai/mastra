@@ -553,7 +553,8 @@ describe('ConnectGithubTransport', () => {
       tokens.invalidateInstallation('conn-github');
       platform.contexts.set('conn-github', { connection_config: { installation_id: '950' }, metadata: null });
 
-      expect(await tokens.installationToken('conn-github')).toBeTruthy();
+      // Says which installation it minted for, so a caller never pairs 950's token with 900.
+      expect(await tokens.installationGrant('conn-github')).toMatchObject({ installationId: 950 });
       expect(platform.count('GET', '/v2/connections/conn-github/context')).toBe(2);
       expect(platform.requests.filter(request => request.method === 'POST').map(request => request.path)).toEqual([
         '/v2/connections/conn-github/github/app/installations/900/access_tokens',

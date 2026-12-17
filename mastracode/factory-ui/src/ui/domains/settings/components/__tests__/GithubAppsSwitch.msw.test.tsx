@@ -182,7 +182,7 @@ describe('Switching GitHub to the GitHub app', () => {
         plan: { ready: false, missing: { ...noneMissing(), app: true } },
       },
     });
-    renderSourceControl();
+    const { client } = renderSourceControl();
 
     await within(sourceControl()).findByText('Switch to the GitHub app');
     const switchRow = rowOf('Switch to the GitHub app');
@@ -199,8 +199,48 @@ describe('Switching GitHub to the GitHub app', () => {
     await userEvent.click(within(appRow).getByRole('button', { name: 'Connect GitHub app' }));
 
     await waitFor(() => expect(calls.sessions).toEqual(['github']));
-    expect(authCalls).toEqual(['github']);
+    await waitFor(() => expect(authCalls).toEqual(['github']));
+    await waitForMutationsIdle(client);
     expect(calls.switches).toBe(0);
+  });
+
+  it('says the app is installed without naming an account it has no name for', async () => {
+    serve({
+      githubStatus: legacyStatus,
+      switchStatus: {
+        mode: 'legacy',
+        switchedAt: null,
+        connections: [
+          { id: 'conn-github', status: 'active', accountLogin: null },
+          { id: 'conn-github-2', status: 'active', accountLogin: 'acme' },
+          { id: 'conn-github-3', status: 'active', accountLogin: null },
+        ],
+        available: [],
+        plan: { ready: false, missing: noneMissing() },
+      },
+    });
+    const { unmount } = renderSourceControl();
+    expect(
+      await within(sourceControl()).findByText(
+        'Pushes branches, opens pull requests and reviews them. Installed on acme.',
+      ),
+    ).toBeInTheDocument();
+    unmount();
+
+    serve({
+      githubStatus: legacyStatus,
+      switchStatus: {
+        mode: 'legacy',
+        switchedAt: null,
+        connections: [{ id: 'conn-github', status: 'active', accountLogin: null }],
+        available: [],
+        plan: { ready: false, missing: noneMissing() },
+      },
+    });
+    renderSourceControl();
+    expect(
+      await within(sourceControl()).findByText('Pushes branches, opens pull requests and reviews them. Installed.'),
+    ).toBeInTheDocument();
   });
 
   it('lists the accounts and repositories still out of reach', async () => {

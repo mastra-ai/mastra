@@ -1,5 +1,5 @@
 import type { ConnectClient } from '@mastra/connect';
-import type { FactoryStorage } from '@mastra/core/storage';
+import type { FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
 import { Octokit } from '@octokit/rest';
 
 import type { IntegrationStorage } from '../../../storage/domains/integrations/base.js';
@@ -201,7 +201,7 @@ const REFRESH_INTERVAL_MS = 5 * 60_000;
 export interface PlatformGithubSwitchOptions {
   integrationId: string;
   connect: ConnectClient;
-  tokens: Pick<GithubConnectTokens, 'installationToken'>;
+  tokens: Pick<GithubConnectTokens, 'installationGrant'>;
   /** The project's app connections, read fresh. */
   listConnections: () => Promise<PlatformConnection[]>;
   /** The org's own `github` connections missing from a project listing, and linking one to the project. */
@@ -210,6 +210,8 @@ export interface PlatformGithubSwitchOptions {
     link: (connectionId: string) => Promise<LinkOrgConnectionsResult>;
   };
   modes: PlatformGithubModes;
+  /** Factory storage, once the routes are mounted; a switched org's installations refresh only with it. */
+  storage?: () => FactoryStorage | undefined;
   githubApiUrl?: string;
   now?: () => number;
 }
@@ -240,7 +242,7 @@ export class PlatformGithubSwitch {
         connections: connections.filter(connection => ids.has(connection.id)).map(switchConnection),
       };
     };
-    const available = (await this.#available(listed)).map(switchConnection);
+    const available = (await this.#available(listed, orgId)).map(switchConnection);
     if (record.mode === 'connect') {
       return { ...base((record.installations ?? []).map(installation => installation.connectionId)), available };
     }
@@ -270,10 +272,7 @@ export class PlatformGithubSwitch {
     const integrations = storage.getDomain<IntegrationStorage>('integrations');
     const result = await storage.withTransaction(async (ops): Promise<GithubSwitchResult> => {
       const legacy = await sourceControl.installationsWithLinkedRepositories(ops, { ...scope, lock: true });
-      const modes = new PlatformGithubModes(
-        () => integrations.forIntegration(this.#options.integrationId, ops) as unknown as PlatformGithubModeStorage,
-        { cacheTtlMs: 0 },
-      );
+      const modes = this.#transactionModes(integrations, ops);
       const record = await modes.get(input.orgId);
       if (record.mode === 'connect') return { status: 'already_switched', record };
       const plan = planGithubSwitch({ scans: ownedScans({ scans: all, claimed, legacy }), legacy });
@@ -301,7 +300,8 @@ export class PlatformGithubSwitch {
         installations: plan.installations,
       });
       return { status: 'switched', record: saved, plan };
-    });
+      // Serializable: a new org has no rows to lock, so two switches would otherwise both read `legacy`.
+    }, { isolationLevel: 'serializable' });
     this.#options.modes.invalidate(input.orgId);
     if (result.status === 'switched') {
       sourceControl.linkedRepositoriesChanged({ integrationId: this.#options.integrationId, local: true });
@@ -312,41 +312,127 @@ export class PlatformGithubSwitch {
   /**
    * Records the accounts the app was installed on since a switched org's
    * switch, and a reconnected installation's new connections. Never removes
-   * one: an uninstalled app's installation fails as inactive instead.
+   * one: an uninstalled app's installation fails as inactive instead. An
+   * account's new installation replaces its old one in the org's project
+   * links and pull request subscriptions, so the new one's webhooks reach them.
    * Re-reads at most every few minutes per org; returns the record in force.
    */
   async refresh(orgId: string): Promise<PlatformGithubModeRecord> {
     const record = await this.#options.modes.get(orgId);
     const now = (this.#options.now ?? Date.now)();
-    if (record.mode !== 'connect' || now - (this.#refreshedAt.get(orgId) ?? -Infinity) < REFRESH_INTERVAL_MS) {
+    const storage = this.#options.storage?.();
+    if (
+      !storage ||
+      record.mode !== 'connect' ||
+      now - (this.#refreshedAt.get(orgId) ?? -Infinity) < REFRESH_INTERVAL_MS
+    ) {
       return record;
     }
     const connections = await this.#appConnections();
     const [all, claimed] = await Promise.all([this.#scan(connections), this.#claimed(orgId, connections)]);
-    // Merge into the stored record, not a cached one another replica may have saved over since.
+    const integrations = storage.getDomain<IntegrationStorage>('integrations');
+    const sourceControl = this.#sourceControl(storage);
+    const scope = { integrationId: this.#options.integrationId, orgId };
+    // Merged into the record read in the transaction, so two refreshes can't save over each other.
+    const result = await storage.withTransaction(
+      async ops => {
+        const modes = this.#transactionModes(integrations, ops);
+        const fresh = await modes.get(orgId);
+        if (fresh.mode !== 'connect' || fresh.switchedAt === undefined) {
+          return { record: fresh, unreadable: false, moved: false };
+        }
+        const recorded = fresh.installations ?? [];
+        const scans = ownedScans({ scans: all, claimed, legacy: [], recorded });
+        const unreadable = scans.some(scan => scan.error !== undefined);
+        const { installations: found } = planGithubSwitch({ scans, legacy: [] });
+        const merged = recorded.map(installation => {
+          const current = found.find(candidate => candidate.installationId === installation.installationId);
+          return current ? { ...installation, connectionId: current.connectionId } : installation;
+        });
+        // A new installation on an account the org already recorded is a reinstall: GitHub has one per account.
+        const replaced = new Map<string, string>();
+        for (const installation of found) {
+          if (recorded.some(candidate => candidate.installationId === installation.installationId)) continue;
+          merged.push(installation);
+          const account = installation.accountLogin.toLowerCase();
+          for (const previous of recorded) {
+            if (previous.accountLogin.toLowerCase() === account) {
+              replaced.set(String(previous.installationId), String(installation.installationId));
+            }
+          }
+        }
+        const moved =
+          replaced.size > 0 && (await this.#moveReinstalled(ops, integrations, sourceControl, scope, replaced));
+        // GitHub dropped a replaced installation; keeping it would bring back the row just moved off it.
+        const kept = merged.filter(installation => !replaced.has(String(installation.installationId)));
+        const changed =
+          kept.length !== recorded.length ||
+          kept.some(
+            installation =>
+              recorded.find(candidate => candidate.installationId === installation.installationId)?.connectionId !==
+              installation.connectionId,
+          );
+        if (!changed) return { record: fresh, unreadable, moved };
+        const saved = await modes.saveConnect(orgId, {
+          switchedAt: fresh.switchedAt,
+          ...(fresh.switchedBy ? { switchedBy: fresh.switchedBy } : {}),
+          installations: kept,
+        });
+        return { record: saved, unreadable, moved };
+      },
+      { isolationLevel: 'serializable' },
+    );
     this.#options.modes.invalidate(orgId);
-    const fresh = await this.#options.modes.get(orgId);
-    if (fresh.mode !== 'connect') return fresh;
-    const recorded = fresh.installations ?? [];
-    const scans = ownedScans({ scans: all, claimed, legacy: [], recorded });
-    const { installations: found } = planGithubSwitch({ scans, legacy: [] });
     // A connection that couldn't be read is retried on the next load, not five minutes later.
-    if (!scans.some(scan => scan.error)) this.#refreshedAt.set(orgId, now);
-    const merged = recorded.map(installation => {
-      const current = found.find(candidate => candidate.installationId === installation.installationId);
-      return current ? { ...installation, connectionId: current.connectionId } : installation;
-    });
-    for (const installation of found) {
-      if (!recorded.some(candidate => candidate.installationId === installation.installationId))
-        merged.push(installation);
+    if (!result.unreadable) this.#refreshedAt.set(orgId, now);
+    if (result.moved) sourceControl.linkedRepositoriesChanged({ integrationId: this.#options.integrationId, local: true });
+    return result.record;
+  }
+
+  /**
+   * Re-points the org's installation rows from each reinstalled installation
+   * to its replacement, and its pull request subscriptions with them, as the
+   * switch does. A move that would put something on an installation twice is
+   * skipped: repository access still recovers on its first refused token.
+   */
+  async #moveReinstalled(
+    ops: FactoryStorageOps,
+    integrations: IntegrationStorage,
+    sourceControl: SourceControlStorage,
+    scope: { integrationId: string; orgId: string },
+    replaced: ReadonlyMap<string, string>,
+  ): Promise<boolean> {
+    const rows = await sourceControl.installationsWithLinkedRepositories(ops, { ...scope, lock: true });
+    const moves = new Map<string, SourceControlInstallationMove>();
+    for (const row of rows) {
+      const externalId = replaced.get(row.installation.externalId);
+      if (!externalId) continue;
+      const move = moves.get(externalId) ?? { externalId, installationIds: [], accountName: row.installation.accountName };
+      move.installationIds.push(row.installation.id);
+      moves.set(externalId, move);
     }
-    const changed = merged.some((installation, index) => recorded[index]?.connectionId !== installation.connectionId);
-    if (!changed || fresh.switchedAt === undefined) return fresh;
-    return this.#options.modes.saveConnect(orgId, {
-      switchedAt: fresh.switchedAt,
-      ...(fresh.switchedBy ? { switchedBy: fresh.switchedBy } : {}),
-      installations: merged,
-    });
+    if (moves.size === 0) return false;
+    const { conflicts } = await sourceControl.moveInstallations(ops, { ...scope, moves: [...moves.values()] });
+    if (conflicts.length > 0) {
+      logPlatformWarn("Could not move a reinstalled GitHub app installation's links", { orgId: scope.orgId, conflicts });
+      return false;
+    }
+    await integrations
+      .forIntegration<unknown, unknown, GithubSignalSubscriptionData>(scope.integrationId, ops)
+      .subscriptions.rekey(scope.orgId, row => {
+        const installationExternalId = replaced.get(row.data.installationExternalId);
+        if (!installationExternalId) return null;
+        const data = { ...row.data, installationExternalId };
+        return { targetKey: changeRequestTargetKey(data), data };
+      });
+    return true;
+  }
+
+  #transactionModes(integrations: IntegrationStorage, ops: FactoryStorageOps): PlatformGithubModes {
+    return new PlatformGithubModes(
+      () => integrations.forIntegration(this.#options.integrationId, ops) as unknown as PlatformGithubModeStorage,
+      { cacheTtlMs: 0 },
+    );
   }
 
   /**
@@ -356,27 +442,38 @@ export class PlatformGithubSwitch {
    * linked, even one someone detached before.
    */
   async useConnection(orgId: string, connectionId: string): Promise<GithubUseConnectionResult> {
-    const available = await this.#options.orgConnections.unlinked(await this.#options.listConnections());
+    const listed = await this.#options.listConnections();
+    const owner = (await this.#options.modes.connectionOwners([connectionId])).get(connectionId);
+    // Already linked and the org's: an earlier attempt linked it, so it's done.
+    if (owner === orgId && appConnections(listed).some(connection => connection.id === connectionId)) {
+      return { status: 'linked' };
+    }
+    const available = await this.#options.orgConnections.unlinked(listed);
     if (!available.some(connection => isUsable(connection) && connection.id === connectionId)) {
       return { status: 'not_found' };
     }
+    // Claimed before it's linked, so a failed link leaves a claim a retry finishes, never a link nobody owns.
+    if (!(await this.#options.modes.claimConnection(orgId, connectionId))) return { status: 'not_found' };
     const result = await this.#options.orgConnections.link(connectionId);
-    if (result.linked.includes(connectionId)) {
-      await this.#options.modes.claimConnection(orgId, connectionId);
-      return { status: 'linked' };
-    }
+    if (result.linked.includes(connectionId)) return { status: 'linked' };
     const reason = result.needsLinking.find(entry => entry.connectionId === connectionId)?.reason;
     return { status: 'not_linked', reason: reason ?? 'The connection could not be linked to this Factory.' };
   }
 
-  /** The org's usable app connections the project listing doesn't have; none when the org can't be read. */
-  async #available(projectConnections: readonly PlatformConnection[]): Promise<PlatformConnection[]> {
+  /**
+   * The org's usable app connections the project listing doesn't have, less
+   * any another Factory org owns; none when the org can't be read.
+   */
+  async #available(projectConnections: readonly PlatformConnection[], orgId: string): Promise<PlatformConnection[]> {
+    let unlinked: PlatformConnection[];
     try {
-      return (await this.#options.orgConnections.unlinked(projectConnections)).filter(isUsable);
+      unlinked = (await this.#options.orgConnections.unlinked(projectConnections)).filter(isUsable);
     } catch (error) {
       logPlatformWarn("Could not read the org's GitHub app connections", { error: platformErrorMessage(error) });
       return [];
     }
+    const owners = await this.#options.modes.connectionOwners(unlinked.map(connection => connection.id));
+    return unlinked.filter(connection => (owners.get(connection.id) ?? orgId) === orgId);
   }
 
   #sourceControl(storage: FactoryStorage): SourceControlStorage {
@@ -384,10 +481,8 @@ export class PlatformGithubSwitch {
   }
 
   async #claimed(orgId: string, connections: readonly PlatformConnection[]): Promise<Set<string>> {
-    return this.#options.modes.claimedConnections(
-      orgId,
-      connections.map(connection => connection.id),
-    );
+    const owners = await this.#options.modes.connectionOwners(connections.map(connection => connection.id));
+    return new Set([...owners].filter(([, owner]) => owner === orgId).map(([id]) => id));
   }
 
   async #appConnections(): Promise<PlatformConnection[]> {
@@ -404,10 +499,8 @@ export class PlatformGithubSwitch {
   async #scanOne(connection: PlatformConnection): Promise<GithubAppInstallationScan> {
     const empty = { connectionId: connection.id, repositoryIds: new Set<string>() };
     try {
-      const [context, token] = await Promise.all([
-        this.#options.connect.getContext(connection.id),
-        this.#options.tokens.installationToken(connection.id),
-      ]);
+      // The installation the token was minted for: a reinstall can move the connection's mid-scan.
+      const { token, installationId } = await this.#options.tokens.installationGrant(connection.id);
       const octokit = new Octokit({
         auth: token,
         request: { timeout: 15_000 },
@@ -418,7 +511,7 @@ export class PlatformGithubSwitch {
       const owner = repositories[0]?.owner;
       return {
         ...empty,
-        installationId: installationIdOf(context.connection_config?.installation_id),
+        installationId,
         accountLogin: owner?.login ?? connection.accountLabel,
         accountType: owner?.type ?? null,
         repositoryIds: new Set(repositories.map(repository => String(repository.id))),
@@ -433,11 +526,6 @@ export class PlatformGithubSwitch {
       };
     }
   }
-}
-
-function installationIdOf(value: unknown): number | null {
-  const id = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
-  return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 /** The org-wide `github` connections among `connections`; an end user's own connection is never one. */

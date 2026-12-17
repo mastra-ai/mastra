@@ -31,6 +31,7 @@ import type {
   GithubCheckRunCreate,
   GithubComment,
   GithubIssue,
+  GithubIssuePage,
   GithubPage,
   GithubPullRequest,
   GithubReview,
@@ -227,7 +228,7 @@ export class ConnectGithubTransport implements GithubTransport {
     return toIssue(raw);
   }
 
-  async listIssues(call: GithubCall, query: GithubPage & { state: 'open'; labels?: string[] }): Promise<GithubIssue[]> {
+  async listIssues(call: GithubCall, query: GithubPage & { state: 'open'; labels?: string[] }): Promise<GithubIssuePage> {
     const raw = await this.#read(call, 'listIssues', octokit =>
       this.#get<RawIssue[]>(octokit, 'GET /repos/{owner}/{repo}/issues', {
         ...repo(call),
@@ -237,7 +238,7 @@ export class ConnectGithubTransport implements GithubTransport {
         ...(query.labels && query.labels.length > 0 ? { labels: query.labels.join(',') } : {}),
       }),
     );
-    return raw.filter(issue => !isPullRequestIssue(issue)).map(toIssue);
+    return { issues: raw.filter(issue => !isPullRequestIssue(issue)).map(toIssue), more: raw.length >= query.perPage };
   }
 
   async updateIssue(

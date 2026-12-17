@@ -3,6 +3,7 @@ import type { ConnectEventWorkerOptions } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
+import type { FactoryStorage } from '@mastra/core/storage';
 import type { MastraWorker } from '@mastra/core/worker';
 import { Octokit } from '@octokit/rest';
 import { z } from 'zod';
@@ -249,6 +250,8 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   /** One Connect transport per switched installation, keeping its token cache warm. */
   readonly #connectTransports = new Map<string, ConnectGithubTransport>();
   readonly #switch: PlatformGithubSwitch;
+  /** Factory storage, from the context the routes were mounted with. */
+  #factoryStorage: FactoryStorage | undefined;
   readonly #githubApiUrl: string | undefined;
   readonly #endpointHost: string;
   readonly #slug: string | undefined;
@@ -631,7 +634,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     this.#legacy = new LegacyGithubTransport(this.connect);
     this.#endpointHost = new URL(this.connect.baseUrl).host;
     this.#slug = options.slug;
-    this.#eventsOptions = options.events ?? {};
+    // The worker reads the project the switch links connections to, so its webhooks reach the orgs that switched.
+    const projectId = this.connect.projectId;
+    if (options.events?.projectId && projectId && options.events.projectId !== projectId) {
+      throw new Error(
+        `PlatformGithubIntegration: events.projectId (${options.events.projectId}) must be the Connect project (${projectId}).`,
+      );
+    }
+    this.#eventsOptions = { ...options.events, ...(projectId ? { projectId } : {}) };
     this.#githubApiUrl = options.githubApiUrl;
     this.#switch = new PlatformGithubSwitch({
       integrationId: this.id,
@@ -644,6 +654,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
         link: connectionId => this.linkOrgConnections({ only: new Set([connectionId]), relinkDetached: true }),
       },
       modes: this.#modes,
+      storage: () => this.#factoryStorage,
       ...(options.githubApiUrl ? { githubApiUrl: options.githubApiUrl } : {}),
     });
     // Identity is deliberately NOT taken from `options.slug`. That slug names
@@ -706,7 +717,12 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   platformConnectProviders(): PlatformConnectProviderRegistration[] {
     return super.platformConnectProviders().map(provider => ({
       ...provider,
-      onConnectSession: ({ orgId, connectionId }) => this.#modes.claimConnection(orgId, connectionId),
+      onConnectSession: async ({ orgId, connectionId }) => {
+        // A new session's connection id is fresh, so only a storage race can leave another owner.
+        if (!(await this.#modes.claimConnection(orgId, connectionId))) {
+          throw new Error(`Another organization owns GitHub app connection ${connectionId}.`);
+        }
+      },
     }));
   }
 
@@ -748,6 +764,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   }
 
   routes(ctx: IntegrationContext): ApiRoute[] {
+    this.#factoryStorage = ctx.factoryStorage;
     const ingestFactoryEvent = attachGithubRules(this, ctx);
     this.#ingestFactoryEvent = ingestFactoryEvent;
     return [
@@ -1519,9 +1536,10 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     const github = await this.#github(installationConnection(input.installationId), input.repository);
     for (let page = 1; page <= OPEN_ISSUE_DISCOVERY_MAX_PAGES; page += 1) {
       splitRepository(input.repository);
-      const result = {
-        issues: await github.listIssues({ repository: input.repository }, { state: 'open', page, perPage: PAGE_SIZE }),
-      };
+      const result = await github.listIssues(
+        { repository: input.repository },
+        { state: 'open', page, perPage: PAGE_SIZE },
+      );
       for (const issue of result.issues) {
         issues.push({
           number: issue.number,
@@ -1535,7 +1553,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
           updatedAt: issue.updatedAt,
         });
       }
-      if (result.issues.length < PAGE_SIZE) break;
+      if (!result.more) break;
     }
     return issues;
   }
@@ -1754,20 +1772,18 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     splitRepository(sourceId);
     const normalizedLabels = normalizeLabels(labels);
     const github = await this.#github(connection, sourceId);
-    const result = {
-      issues: await github.listIssues(
-        { repository: sourceId },
-        {
-          state: 'open',
-          page,
-          perPage: PAGE_SIZE,
-          ...(normalizedLabels.length > 0 ? { labels: normalizedLabels } : {}),
-        },
-      ),
-    };
+    const result = await github.listIssues(
+      { repository: sourceId },
+      {
+        state: 'open',
+        page,
+        perPage: PAGE_SIZE,
+        ...(normalizedLabels.length > 0 ? { labels: normalizedLabels } : {}),
+      },
+    );
     return {
       issues: result.issues.map(issue => parseIntakeIssue(sourceId, issue)),
-      nextCursor: result.issues.length > 0 ? String(page + 1) : null,
+      nextCursor: result.more ? String(page + 1) : null,
     };
   }
 
@@ -2556,6 +2572,8 @@ function isNotFound(error: unknown): boolean {
 // Platform answers 404 when the installation row is gone, 409 when it is suspended or soft-deleted.
 // A 502 also covers a dead installation but is indistinguishable from a transient GitHub outage.
 function isDeadInstallation(error: unknown): boolean {
+  // A switched org's stale installation can have an inactive connection: dead too, so the replacement is tried.
+  if (error instanceof PlatformGithubConnectionInactiveError) return true;
   const status = githubErrorStatus(error);
   return status === 404 || status === 409;
 }

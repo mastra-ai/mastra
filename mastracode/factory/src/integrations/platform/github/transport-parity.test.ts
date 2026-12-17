@@ -198,7 +198,7 @@ const OPERATIONS: Operation[] = [
   },
   {
     name: 'listIssues',
-    run: t => t.listIssues(call, { state: 'open', page: 1, perPage: 30, labels: ['bug'] }),
+    run: t => t.listIssues(call, { state: 'open', page: 1, perPage: 2, labels: ['bug'] }),
     legacy: { method: 'GET', path: `${LEGACY}/issues`, body: { issues: [issue] } },
     // GitHub lists pull requests among issues; the platform drops them.
     github: { method: 'GET', path: `${GITHUB}/issues`, body: [rawIssue, { ...rawIssue, number: 7, pull_request: {} }] },
