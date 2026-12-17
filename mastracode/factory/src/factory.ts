@@ -2972,6 +2972,10 @@ export class MastraFactory {
               ? { enabled: false }
               : { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } },
           };
+          const approvalContext = rewriteApprovalContext(
+            auth ?? undefined,
+            sourceControlToolProviders.find(provider => provider.id === 'gitlab')?.storage,
+          );
           if (!auth) {
             // Auth disabled: no gate. Still prime the sentinel-local custom
             // provider snapshot so model calls see DB rows, then SPA + CORS.
@@ -2983,6 +2987,7 @@ export class MastraFactory {
                 sessionActivity,
                 runStopMarker,
                 createFactoryInteractiveMarker(),
+                approvalContext,
                 createCustomProvidersPrimer({ auth: routeAuth, storage: customProvidersStorage, authEnabled: false }),
                 ...spa,
               ],
@@ -3025,10 +3030,7 @@ export class MastraFactory {
                 },
                 controller: () => this.#prepared?.base.controller,
               }),
-              rewriteApprovalContext(
-                auth,
-                sourceControlToolProviders.find(provider => provider.id === 'gitlab')?.storage,
-              ),
+              approvalContext,
               runStopMarker,
               sessionActivity,
               createTenantCredentialPrimer({ auth: routeAuth, credentials: modelCredentialsStorage }),

@@ -583,7 +583,6 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         access: 'write',
         effect: 'change',
         handle: async (input, ctx) => {
-          const tenant = orgTenant(ctx.tenant);
           const body = FACTORY_ROUTE_CONTRACTS.sessionApprovalAnswer.bodySchema.safeParse(
             await input.json().catch(() => null),
           );
@@ -596,6 +595,11 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
               400,
             );
           }
+          // Open-mode HTTP rewrites use the same local owner as the approval middleware.
+          const tenant =
+            !ctx.authEnabled && ctx.surface === 'web' && body.data.proposalId && body.data.toolCallId
+              ? { orgId: 'local', userId: 'local' }
+              : orgTenant(ctx.tenant);
           const match = await resolveSession(options.sourceControls, sessionIdOf(input));
           const session = match?.session;
           if (!session) return json({ error: 'Session not found' }, 404);

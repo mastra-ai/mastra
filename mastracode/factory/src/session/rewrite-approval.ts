@@ -3,6 +3,7 @@ import type { Context, Next } from 'hono';
 import { z } from 'zod';
 
 import { getFactoryAuthUser, getFactoryAuthOrgId, getFactoryAuthUserId, isAdminInCurrentOrg } from '../auth.js';
+import type { FactoryAuthUser } from '../auth.js';
 import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 
 interface Answer {
@@ -39,7 +40,10 @@ export function rewriteApprovalContext(
     const direct = /\/agent-controller\/[^/]+\/sessions\/([^/]+)\/tool-suspension$/.exec(c.req.path);
     const match = direct ?? /\/web\/user-sessions\/([^/]+)\/parked-approval$/.exec(c.req.path);
     if (!match || c.req.raw.bodyUsed) return next();
-    const user = getFactoryAuthUser(c);
+    // Only an explicitly open Factory has a local owner. Missing credentials on a gated one never do.
+    const user: FactoryAuthUser | undefined = auth
+      ? getFactoryAuthUser(c)
+      : { workosId: 'local', organizationId: 'local' };
     const actorId = getFactoryAuthUserId(user);
     const orgId = getFactoryAuthOrgId(user);
     if (!user || !actorId || !orgId) return next();
