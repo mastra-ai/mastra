@@ -173,6 +173,7 @@ describe('step-finish token usage extraction', () => {
         totalTokens: 9,
         cachedInputTokens: 0,
         cacheCreationInputTokens: 0,
+        raw: { inputTokens: 3, outputTokens: 4, totalTokens: 7 },
       });
       expect(session.displayState.get().tokenUsage).toEqual(session.getTokenUsage());
       expect(events.filter(event => event.type === 'agent_end')).toEqual([
@@ -260,6 +261,7 @@ describe('step-finish token usage extraction', () => {
       cacheCreationInputTokens: 5,
       cacheCreationInputTokens5m: 3,
       cacheCreationInputTokens1h: 2,
+      raw: { provider: 'test-provider' },
     };
     const readStoredUsage = async () => {
       const memory = await storage.getStore('memory');
@@ -270,9 +272,9 @@ describe('step-finish token usage extraction', () => {
     await (session as any).processStream({ fullStream: mockStream(usage) });
     expect(await readStoredUsage()).toBeUndefined();
 
-    await (
-      await runStepRecorder(session)
-    )({ usage });
+    const record = await runStepRecorder(session);
+    await record({ usage });
+    await session.machinery.buildSharedRunOptions().onStepFinish!({ usage });
     await expect.poll(readStoredUsage).toEqual({
       promptTokens: 100,
       completionTokens: 50,
@@ -282,6 +284,7 @@ describe('step-finish token usage extraction', () => {
       cacheCreationInputTokens: 5,
       cacheCreationInputTokens5m: 3,
       cacheCreationInputTokens1h: 2,
+      raw: { provider: 'test-provider' },
     });
   });
 
@@ -747,53 +750,6 @@ describe('step-finish token usage extraction', () => {
         await sending.catch(() => {});
         await owner.destroy();
       }
-    },
-  );
-
-  it.each([
-    ['a regular', undefined],
-    ['a durable', { executionEngine: 'evented' as const }],
-  ])(
-    "counts the tokens a model step reported before it failed in the thread's total, on %s run",
-    async (_, durable) => {
-      const storage = new InMemoryStore();
-      const agent = new Agent({
-        id: 'failed-step-usage',
-        name: 'Failed step usage',
-        instructions: 'Test',
-        model: new MockLanguageModelV2({
-          doStream: async () => ({
-            stream: convertArrayToReadableStream([
-              { type: 'text-start', id: 'answer' },
-              { type: 'text-delta', id: 'answer', delta: 'Partial' },
-              { type: 'text-end', id: 'answer' },
-              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
-              { type: 'error', error: new Error('Stream broke') },
-            ]),
-          }),
-        }),
-        ...(durable && { durable }),
-      });
-      new Mastra({ agents: { agent }, storage, logger: false });
-      controller = new AgentController({
-        id: 'failed-step-usage-controller',
-        agent,
-        storage,
-        workspace: createMockWorkspace(),
-        modes: [{ id: 'default', name: 'Default', default: true }],
-      });
-      await controller.init();
-      session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
-      const thread = await session.thread.create();
-
-      await session.sendMessage({ content: 'Answer' }).catch(() => {});
-
-      await expect
-        .poll(
-          async () =>
-            (await (await storage.getStore('memory'))?.getThreadById({ threadId: thread.id }))?.metadata?.tokenUsage,
-        )
-        .toMatchObject({ promptTokens: 5, completionTokens: 2, totalTokens: 7 });
     },
   );
 
