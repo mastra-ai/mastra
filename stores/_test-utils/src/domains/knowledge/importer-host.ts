@@ -3784,6 +3784,212 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       it(c.name, c.run);
     }
   });
+
+  describe('refusal list', () => {
+    const slack = {
+      types: {
+        deploy: {
+          label: 'Deploy',
+          propertiesSchema: { type: 'object', properties: { env: { type: 'string' } }, required: ['env'] },
+        },
+      },
+    };
+    const refusalSetup = (withReplay = true) => {
+      /** Items the source still holds badly; the rest it now sends with `env`. */
+      const broken = new Set<string>();
+      let ids: string[] = [];
+      const write = async (ctx: KnowledgeImporterContext<Record<string, never>, never>, externalId: string) =>
+        ctx.items.sequenceItem('general', {
+          externalId,
+          occurredAt: '2026-11-29T10:00:00.000Z',
+          body: `secret body ${externalId}`,
+          type: 'deploy',
+          properties: broken.has(externalId) ? {} : { env: 'prod' },
+        });
+      class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { slack } }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          await ctx.items.upsert({
+            sourceId: 'general',
+            title: 'General',
+            body: '',
+            sequence: { orderBy: 'timeline', itemSchema: 'slack' },
+          });
+          for (const id of ids) await write(ctx, id);
+          await ctx.state.set('seen', String(ids.length));
+          await ctx.state.set('cursor', `after-${ids.length}`);
+        }
+      }
+      class ReplayFeed extends Feed {
+        replayed: { sourceId: string; externalId?: string }[][] = [];
+        async replay(
+          ctx: KnowledgeImporterContext<Record<string, never>, never>,
+          records: { sourceId: string; externalId?: string }[],
+        ) {
+          this.replayed.push(records);
+          await expect(ctx.state.set('cursor', 'moved by replay')).rejects.toThrow(/replay/);
+          for (const record of records) await write(ctx, record.externalId!);
+          await expect(ctx.state.set('seen', 'moved by replay')).rejects.toThrow(/replay/);
+          ctx.reportBacklog();
+        }
+      }
+      const importer = withReplay
+        ? new ReplayFeed({ id: 'b1', target: 'docs:acme#feed' })
+        : new Feed({ id: 'b1', target: 'docs:acme#feed' });
+      const knowledge = new Knowledge({
+        scopes: { 'docs:$orgId': {} },
+        storage: fixture.storage,
+        importers: [importer],
+      });
+      const importers = knowledge.importers! as any;
+      const all = async (options: Record<string, unknown> = {}) => {
+        const items: any[] = [];
+        let after: string | undefined;
+        do {
+          const page = await importers.refusals('b1', { ...options, limit: 40, ...(after ? { after } : {}) });
+          expect(page.items.length).toBeLessThanOrEqual(40);
+          items.push(...page.items);
+          after = page.next ?? undefined;
+        } while (after);
+        return items;
+      };
+      return { knowledge, importer, importers, broken, all, setIds: (next: string[]) => (ids = next) };
+    };
+    const names = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `m${String(from + i).padStart(3, '0')}`);
+
+    it('keeps every refused record of a run past the receipt sample, without item content, a page at a time', async () => {
+      const { importers, broken, all, setIds } = refusalSetup();
+      const bad = names(150);
+      for (const id of bad) broken.add(id);
+      setIds([...bad, ...names(5, 900)]);
+      const receipt = await importers.run('b1');
+      expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { items: { created: 5, refused: 150 } } });
+      expect(receipt.refused).toHaveLength(100);
+
+      const listed = await all();
+      expect(listed.map((r: any) => r.externalId).sort()).toEqual(bad);
+      for (const row of listed) {
+        expect(row).toEqual({
+          bindingId: 'b1',
+          importer: 'feed',
+          runId: receipt.runId,
+          sourceId: 'general',
+          externalId: row.externalId,
+          reason: 'invalid',
+          field: 'properties.env',
+          firstRefusedAt: expect.any(Date),
+          refusedAt: expect.any(Date),
+        });
+        expect(JSON.stringify(row)).not.toContain('secret body');
+      }
+      expect(await all({ runId: 'another-run' })).toEqual([]);
+      expect(await all({ reason: 'invalid', runId: receipt.runId })).toHaveLength(150);
+    });
+
+    it('replays selected refusals without moving the cursor, clearing the ones that land', async () => {
+      const { knowledge, importer, importers, broken, all, setIds } = refusalSetup();
+      const bad = names(150);
+      for (const id of bad) broken.add(id);
+      setIds(bad);
+      const first = await importers.run('b1');
+      expect(first.counts.items.refused).toBe(150);
+      const before = await all();
+      const firstSeen = new Map(before.map((r: any) => [r.externalId, r.firstRefusedAt.getTime()]));
+
+      // The source fixed 60 of the records; replay 80, of which 20 are still broken.
+      for (const id of bad.slice(0, 60)) broken.delete(id);
+      const selected = before.slice(0, 80).map((r: any) => ({ sourceId: r.sourceId, externalId: r.externalId }));
+      const replay = await importers.run('b1', { replay: selected });
+      expect(replay).toMatchObject({
+        outcome: 'succeeded',
+        backlog: false,
+        chain: false,
+        counts: { items: { created: 60, refused: 20 } },
+      });
+      expect((importer as any).replayed).toEqual([selected]);
+
+      const after = await all();
+      expect(after.map((r: any) => r.externalId).sort()).toEqual(bad.slice(60));
+      for (const row of after.filter((r: any) => bad.slice(60, 80).includes(r.externalId))) {
+        expect(row.runId).toBe(replay.runId);
+        expect(row.firstRefusedAt.getTime()).toBe(firstSeen.get(row.externalId));
+      }
+      const storage = await knowledge.getStorage();
+      expect(await storage.importers!.getState('b1')).toMatchObject({ cursor: 'after-150', seen: '150' });
+    });
+
+    it('clears a refusal when a normal run lands the record', async () => {
+      const { importers, broken, all, setIds } = refusalSetup();
+      broken.add('m001');
+      setIds(['m001', 'm002']);
+      await importers.run('b1');
+      expect((await all()).map((r: any) => r.externalId)).toEqual(['m001']);
+      broken.clear();
+      await importers.run('b1');
+      expect(await all()).toEqual([]);
+    });
+
+    it('refuses a malformed replay selection before a run starts', async () => {
+      const { knowledge, importers } = refusalSetup();
+      for (const replay of [
+        [],
+        [{ sourceId: '' }],
+        [{ sourceId: 'general', externalId: '' }],
+        Array.from({ length: 501 }, (_, i) => ({ sourceId: 'general', externalId: `m${i}` })),
+      ])
+        await expect(importers.run('b1', { replay })).rejects.toThrow(/replay/);
+      const storage = await knowledge.getStorage();
+      expect(await storage.importers!.listRuns('b1')).toHaveLength(0);
+    });
+
+    it('lists a refused sequence declaration once, ahead of its refused items, across page boundaries', async () => {
+      class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          // The page lands; its sequence declaration names a schema nobody has.
+          await ctx.items.upsert({ sourceId: 'general', title: 'General', body: '', sequence: { itemSchema: 'nope' } });
+          for (const id of names(3)) await ctx.items.sequenceItem('general', { externalId: id, body: id });
+          await ctx.items.upsert({ sourceId: 'bad', title: 'Bad', body: '', occurredAt: 'not a date' });
+        }
+      }
+      const knowledge = new Knowledge({
+        scopes: { 'docs:$orgId': {} },
+        storage: fixture.storage,
+        importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+      });
+      const importers = knowledge.importers! as any;
+      await importers.run('b1');
+      const keys: string[] = [];
+      let after: string | undefined;
+      do {
+        const page = await importers.refusals('b1', { limit: 2, ...(after ? { after } : {}) });
+        keys.push(...page.items.map((r: any) => `${r.sourceId}/${r.externalId ?? ''}:${r.field ?? ''}`));
+        after = page.next ?? undefined;
+      } while (after);
+      expect(keys).toEqual(['bad/:occurredAt', 'general/:', 'general/m000:', 'general/m001:', 'general/m002:']);
+    });
+
+    it("drops a binding's refusals when the binding is retired, and keeps other bindings' rows", async () => {
+      const { knowledge, importers, broken, all, setIds } = refusalSetup();
+      broken.add('m001');
+      setIds(['m001']);
+      await importers.run('b1');
+      expect(await all()).toHaveLength(1);
+      const storage = await knowledge.getStorage();
+      await storage.importers!.retireBinding('b1');
+      expect((await storage.importers!.listRefusals!('b1', {})).items).toEqual([]);
+    });
+
+    it('refuses a replay for an importer without a replay method, before a run starts', async () => {
+      const { knowledge, importers, broken, setIds } = refusalSetup(false);
+      broken.add('m001');
+      setIds(['m001']);
+      await importers.run('b1');
+      await expect(importers.run('b1', { replay: [{ sourceId: 'general', externalId: 'm001' }] })).rejects.toThrow(
+        /replay/,
+      );
+      const storage = await knowledge.getStorage();
+      expect(await storage.importers!.listRuns('b1')).toHaveLength(1);
+    });
+  });
 }
 
 /**
