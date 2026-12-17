@@ -1,6 +1,14 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  KnowledgeSchemaRequiredError,
+  KnowledgeSequenceNotFoundError,
+  KnowledgeSequenceItemInvalidError,
+  KnowledgeSequenceItemPropertiesError,
+  KnowledgeSequencePageItemError,
+  KnowledgeSequenceItemVersionError,
+} from '@mastra/core/storage';
 
 import { PlatformKnowledge, decodeKnowledgeTransport, encodeKnowledgeTransport } from './index';
 
@@ -146,6 +154,23 @@ describe('sequences through PlatformKnowledge', () => {
       { status: 'refused', error: new TypeError('Missing date') },
     ]);
     expect(calls).toEqual([{ operation: 'upsertSequenceItems', input }]);
+  });
+
+  it.each([
+    [400, new KnowledgeSchemaRequiredError()],
+    [404, new KnowledgeSequenceNotFoundError('p1')],
+    [409, new KnowledgeSequencePageItemError('p1', 'law')],
+    [409, new KnowledgeSequenceItemVersionError('p1', 'law', 3, null)],
+    [400, new KnowledgeSequenceItemInvalidError('occurredAt', 'Missing date')],
+    [400, new KnowledgeSequenceItemPropertiesError('law', 'edition', 'must be numeric')],
+  ] as const)('rebuilds a thrown sequence error (%i, %s)', async (status, original) => {
+    const { storage } = await service(() => ({ status, body: { ...original, detail: original.message } }));
+    const write = storage.sequences!.upsertItems({
+      sequenceId: 'p1',
+      items: [{ externalId: 'law', writtenBy: 'host', resolvedSchema: null }],
+    });
+    await expect(write).rejects.toBeInstanceOf(original.constructor);
+    await expect(write).rejects.toMatchObject({ ...original, message: original.message });
   });
 
   it('never sends raw sequence writes or locks', async () => {
