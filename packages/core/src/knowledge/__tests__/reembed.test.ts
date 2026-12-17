@@ -561,6 +561,33 @@ describe('Knowledge reembed()', () => {
     await plain.upsertPage({ scope: 'org:busy', path: 'long', name: 'Long', body });
   };
 
+  it('inspects without embedding and reconciles only the missing page chunks', async () => {
+    await seedLongPage();
+    const page = (await pageIds('org:busy')).find(p => p.name === 'Long')!;
+    const input = {
+      source: { kind: 'page' as const, id: page.id },
+      isCurrent: async () => true,
+      pauseOnError: shouldPause,
+    };
+    state.inputs = [];
+    await expect(knowledge.reconcileSearchSource({ ...input, inspectOnly: true })).resolves.toMatchObject({
+      eligible: true,
+      status: 'retry',
+      storedChunks: 0,
+    });
+    expect(state.inputs).toEqual([]);
+    state.pauseAt = state.calls + 2;
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({
+      status: 'retry',
+      paused: true,
+      storedChunks: 1,
+    });
+    const first = state.inputs[0];
+    state.inputs = [];
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ status: 'indexed' });
+    expect(state.inputs).not.toContain(first);
+  });
+
   it('resumes a rejected chunk without embedding the stored prefix again', async () => {
     await seedLongPage();
     const options = { scope: 'org:busy', pauseOnError: shouldPause };
@@ -733,6 +760,9 @@ describe('Knowledge reembed()', () => {
     const result = await knowledge.reembed({ scope: 'org:globex' });
     const page = (await pageIds('org:globex')).find(p => p.name === 'Huge')!;
 
+    await expect(
+      knowledge.reconcileSearchSource({ source: { kind: 'page', id: page.id }, isCurrent: async () => true }),
+    ).resolves.toMatchObject({ status: 'unchanged', overChunkCap: true, storedChunks: KNOWLEDGE_MAX_PAGE_CHUNKS });
     expect(result.overChunkCap).toEqual([{ pageId: page.id, chunks: expect.any(Number) }]);
     expect(result.overChunkCap[0]!.chunks).toBeGreaterThan(KNOWLEDGE_MAX_PAGE_CHUNKS);
     expect(vector.sources().filter(id => id.startsWith(`page:${page.id}`))).toHaveLength(KNOWLEDGE_MAX_PAGE_CHUNKS);
@@ -808,6 +838,33 @@ describe('Knowledge reembed()', () => {
       return { page, ids: ids.sort() };
     };
     const itemVectors = () => vector.sources().filter(id => id.startsWith('item:'));
+
+    it('counts notes and items once and excludes them after parent deletion', async () => {
+      const { page, ids } = await seedSequence(1);
+      const store = (await storage.getStore('knowledge'))!;
+      const note = await store.addNote({
+        pageId: page.id,
+        text: 'policy',
+        stampScopeIds: [page.scopeId],
+        mentions: [],
+        provenance: { author: 'host' },
+      });
+      const refs = [
+        { kind: 'note', id: note.id },
+        { kind: 'item', id: ids[0]!.split('/')[1]!, sequenceId: page.id },
+      ] as const;
+      const reconcile = (source: (typeof refs)[number]) =>
+        knowledge.reconcileSearchSource({ source, isCurrent: async () => true });
+      for (const ref of refs)
+        await expect(reconcile(ref)).resolves.toMatchObject({ status: 'indexed', storedChunks: 1 });
+      const calls = state.calls;
+      for (const ref of refs) await expect(reconcile(ref)).resolves.toMatchObject({ status: 'unchanged' });
+      const live = await store.getPage({ id: page.id, read: 'all' });
+      await store.deletePage({ id: page.id, expectedVersion: live!.version, deletedBy: 'host' });
+      for (const ref of refs)
+        await expect(reconcile(ref)).resolves.toMatchObject({ status: 'removed', eligible: false });
+      expect(state.calls).toBe(calls);
+    });
 
     it('resumes at the rejected item batch without replaying the page, note or completed items', async () => {
       const { ids } = await seedSequence(4);

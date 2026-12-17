@@ -49,6 +49,7 @@ export class SemanticManifest {
     indexName: string,
     changes: Parameters<SemanticManifest['commit']>[0],
     transition?: { from: KnowledgeIndexRecord; to: State },
+    live?: () => Promise<boolean>,
   ) {
     let row = transition?.from ?? (await this.state())?.row;
     for (let attempt = 0; attempt < 64; attempt++) {
@@ -60,6 +61,7 @@ export class SemanticManifest {
         expected: row.version,
         value: transition ? JSON.stringify(transition.to) : row.value,
       };
+      if (live && !(await live())) return false;
       if (await this.commit([...changes, guard])) return true;
       const previous = row.version;
       // Spread competing writers out and fetch the version after the wait.
@@ -278,9 +280,9 @@ export class SemanticManifest {
     }
     return remaining;
   }
-  async retire(source: Source, indexName: string) {
+  async retire(source: Source, indexName: string, expected?: string) {
     const { row, batch } = await this.active(source, indexName);
-    if (!row || !batch) return;
+    if (!row || !batch || (expected !== undefined && row.version !== expected)) return;
     const key = 'debt:' + indexName + ':' + batch.ids[0];
     if (await this.commit([drop(row), add(key, batch)])) {
       const [record] = await this.read([key]);
@@ -344,7 +346,7 @@ export class SemanticManifest {
       { ...add(key, { ...next, ids: [...before, ...ids] }), expected: row?.version ?? null },
     ];
     if (replaced.length) changes.push(add(debt, { ...batch, ids: replaced }));
-    if (!(await live()) || !(await this.commitFor(indexName, changes))) {
+    if (!(await this.commitFor(indexName, changes, undefined, live))) {
       if (await this.commitFor(indexName, [drop(reservation), add(debt, next)])) await this.cleanup(debt);
       return verifyPublication();
     }
