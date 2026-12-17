@@ -1,6 +1,6 @@
 {
   "name": "@mastra/langsmith",
-  "version": "1.5.3-alpha.0",
+  "version": "1.5.3-alpha.1",
   "description": "Langsmith observability provider for Mastra - includes tracing and future observability features",
   "type": "module",
   "main": "dist/index.js",
@@ -41,11 +41,11 @@
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
     "@observability/test-utils": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "dotenv": "^18.0.9",
-    "tsdown": "0.23.1",
+    "dotenv": "^18.0.10",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"

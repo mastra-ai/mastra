@@ -1,6 +1,6 @@
 {
   "name": "@mastra/react",
-  "version": "1.19.0-alpha.13",
+  "version": "1.19.0-alpha.15",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mastra-ai/mastra.git",
@@ -112,7 +112,7 @@
     "react-dom": "catalog:",
     "storybook": "^9.1.21",
     "tailwindcss": "^4.3.5",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vite": "^8.3.7",
     "vitest": "catalog:",

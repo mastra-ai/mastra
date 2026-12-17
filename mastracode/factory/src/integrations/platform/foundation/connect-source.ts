@@ -1,26 +1,9 @@
 import type { IntegrationConnection } from '../../../capabilities/connection.js';
-import type { Intake } from '../../../capabilities/intake.js';
 import type { IntegrationContext } from '../../base.js';
 import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
 import type { PlatformConnectBinding, PlatformConnection } from './connect-binding.js';
 import type { PlatformConnectEventDelivery, PlatformConnectEventRoute } from './connect-events.js';
-
-/** An integration whose provider is reached through its Mastra Connect binding. */
-export interface ConnectSource {
-  readonly binding: PlatformConnectBinding;
-}
-
-/**
- * An intake whose items are read through Connect connections. The connection
- * token carries a Platform connection id through intake storage; resolving it
- * only ever yields an active connection of the integration.
- */
-export interface ConnectIntake extends Intake {
-  connectionCredential(connectionId: string): IntegrationConnection;
-  connectionIdOf(connection: IntegrationConnection): string | null;
-  activeConnectionById(connectionId: string): Promise<PlatformConnection>;
-}
 
 /** The intake connection that names a Platform connection. */
 export function connectionCredential(tokenPrefix: string, connectionId: string): IntegrationConnection {
