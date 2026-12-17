@@ -13,13 +13,13 @@ Use `StagehandBrowser` when you want AI to interpret and execute browser actions
 
 ## Usage example
 
-```typescript title="src/mastra/agents/index.ts"
+```typescript no-model-switch title="src/mastra/agents/index.ts"
 import { Agent } from '@mastra/core/agent'
 import { StagehandBrowser } from '@mastra/stagehand'
 
 const browser = new StagehandBrowser({
   headless: true,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   selfHeal: true,
 })
 
@@ -29,7 +29,7 @@ export const browserAgent = new Agent({
   instructions: `You can browse the web using natural language.
 Use stagehand_act to perform actions like "click the login button".
 Use stagehand_extract to get data from pages.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   browser,
 })
 ```
@@ -98,9 +98,10 @@ Use stagehand_extract to get data from pages.`,
   {
     name: 'verbose',
     type: '0 | 1 | 2',
-    description: 'Logging verbosity level. 0 = silent, 1 = errors only, 2 = verbose.',
+    description:
+      'Logging verbosity level. 0 suppresses INFO and DEBUG logs, 1 includes INFO logs, 2 includes DEBUG logs.',
     isOptional: true,
-    defaultValue: '1',
+    defaultValue: '0',
   },
   {
     name: 'systemPrompt',
@@ -369,12 +370,12 @@ Close the browser and clean up resources.
 
 Run Stagehand in the cloud using Browserbase:
 
-```typescript
+```typescript no-model-switch
 const browser = new StagehandBrowser({
   env: 'BROWSERBASE',
   apiKey: process.env.BROWSERBASE_API_KEY,
   projectId: process.env.BROWSERBASE_PROJECT_ID,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -382,16 +383,16 @@ const browser = new StagehandBrowser({
 
 Configure the AI model for Stagehand operations:
 
-```typescript
+```typescript no-model-switch
 // String format: "provider/model"
 const browser = new StagehandBrowser({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 // Object format for custom configuration
 const browser = new StagehandBrowser({
   model: {
-    modelName: 'gpt-5.4',
+    modelName: '__AI_SDK_OPENAI_MODEL__',
     apiKey: process.env.OPENAI_API_KEY,
     baseURL: 'https://api.openai.com/v1',
   },

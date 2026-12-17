@@ -1,4 +1,4 @@
-import { CLOSES_WORK_ITEM_IDS_KEY } from '@internal/factory-contract';
+import { CLOSES_WORK_ITEM_IDS_KEY, CREATE_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 import type {
   FactoryGithubEventName,
   FactoryGithubRuleContext,
@@ -14,10 +14,9 @@ import {
   reviewedPullRequest,
   reviewsPullRequest,
 } from '../../boards/index.js';
-import { hasRecordedVerdict } from '../../boards/semantics.js';
+import { hasRecordedReview } from '../../boards/semantics.js';
 import { requestsChangesVerdict } from '../../review-verdict.js';
 import {
-  closedByRoutes,
   pullRequestMoveByRoutes,
   routedOnly,
   unreviewedPullRequestCard,
@@ -43,28 +42,20 @@ function githubActorLogin(context: Pick<FactoryGithubRuleContext, 'actor'>): str
  */
 function authoringCard(context: FactoryGithubRuleContext): boolean {
   return (
-    context.flow?.pullRequestReview !== undefined && context.item !== undefined && !isPullRequestCard(context.item)
+    context.pullRequestLoop?.pullRequestReview !== undefined &&
+    context.item !== undefined &&
+    !isPullRequestCard(context.item)
   );
 }
 
-/** Whether the card sits in `selfReview` with an approve verdict on the head its pull request opened with. */
-function selfReviewApprovedHead(context: FactoryGithubRuleContext, selfReview: string): boolean {
-  const { item, pullRequest } = context;
-  const metadata = item?.metadata;
-  const approvedHead = metadata?.selfReviewedHeadSha;
-  return (
-    item?.stages.length === 1 &&
-    item.stages[0] === selfReview &&
-    metadata?.selfReviewVerdict === 'approve' &&
-    typeof approvedHead === 'string' &&
-    pullRequest?.headSha !== undefined &&
-    approvedHead.toLowerCase() === pullRequest.headSha
-  );
+/** Whether the card sits in a phase that grants opening the pull request, such as self-review. */
+function opensChangeRequests(context: FactoryGithubRuleContext): boolean {
+  return context.phase?.tools?.includes(CREATE_CHANGE_REQUEST_TOOL) === true;
 }
 
 /** Whether the card sits in its board's pull request review phase, alone. */
 function inPullRequestReview(context: FactoryGithubRuleContext): boolean {
-  const phase = context.flow?.pullRequestReview;
+  const phase = context.pullRequestLoop?.pullRequestReview;
   return phase !== undefined && context.item?.stages.length === 1 && context.item.stages[0] === phase;
 }
 
@@ -137,31 +128,6 @@ function issueOpened(context: FactoryGithubRuleContext) {
   } as const;
 }
 
-function issueClosed(context: FactoryGithubRuleContext) {
-  if (!context.item || context.item.source !== 'github-issue' || !context.issue) return;
-  // The project's intake routes decide where a closed source sends the card. The board's
-  // `sourceClosed` mapping applies only when no route on the board handles closes; without
-  // one the close goes to the routes alone (see `routeEventDecision`).
-  const closure = context.boardClosure;
-  if (!context.board || !closure || closure.itemTerminal) return;
-  // Issue closure is a repository fact, not third-party input — no actor trust
-  // gate. `not_planned` (and `duplicate`) means abandoned, everything else is
-  // completed work.
-  const canceled = context.issue.stateReason === 'not_planned' || context.issue.stateReason === 'duplicate';
-  const target = canceled ? closure.canceled : closure.completed;
-  return closedByRoutes(canceled, {
-    idempotencyKey: `${context.ingress.id}:issue-closed`,
-    board: context.board,
-    stage: target.phase,
-    message: {
-      text:
-        `GitHub issue #${context.issue.number} was closed` +
-        `${context.issue.stateReason ? ` (${context.issue.stateReason})` : ''}; ` +
-        `this ${closure.boardTitle} card was moved to ${target.title}.`,
-    },
-  });
-}
-
 function materializePullRequestIntake(
   context: FactoryGithubRuleContext,
   { idempotencyKey }: { idempotencyKey: string },
@@ -210,19 +176,19 @@ function pullRequestOpened(context: FactoryGithubRuleContext) {
   // Opening a pull request is evaluated once per card it concerns. This rule
   // files the pull request's own card, which is the arrival — the
   // evaluation carrying `pullRequestIntake` — so the authoring card's own
-  // evaluation only moves it out for review: from its build phase (a board
-  // without self-review, or a pull request opened before self-review ran), or
-  // from self-review once it approved the very head the pull request opens
-  // with. Opening the pull request writes it onto the card, so the agent's own
-  // move at its pre-PR revision always loses that race; the event moves the
-  // card instead. It rests in the board's pull request review phase until the
-  // merge closes it, except when Factory's reviewer requests changes: its
-  // verdict sends the card back to the build phase once the review run ends.
+  // evaluation only moves it out for review: from a working phase outside
+  // review that may move into pull request review (a board without self-review,
+  // or a pull request opened before self-review ran), or from a phase that grants
+  // opening it, such as the self-review that opens it once it approves. Opening the pull request writes it onto the
+  // card, so the agent's own move at its pre-PR revision always loses that
+  // race; the event moves the card instead. It rests in the board's pull request
+  // review phase until the merge closes it, except when Factory's reviewer
+  // requests changes: its outcome sends the card back once the review run ends.
   if (context.item && context.pullRequestIntake !== true) {
     if (!authoringCard(context) || context.pullRequest.state !== 'open') return;
-    const { build, selfReview, pullRequestReview } = context.flow ?? {};
-    if (!context.board || !build || !pullRequestReview) return;
-    if (!context.item.stages.includes(build) && !(selfReview && selfReviewApprovedHead(context, selfReview))) return;
+    const { authorPhases = [], pullRequestReview } = context.pullRequestLoop ?? {};
+    if (!context.board || !pullRequestReview) return;
+    if (!context.item.stages.some(stage => authorPhases.includes(stage)) && !opensChangeRequests(context)) return;
     // Resolution can match a card by branch alone; the project's routes decide whether a fork's
     // pull request moves it (`actor.trusted`, `pullRequest.working`).
     return pullRequestMoveByRoutes('pull_request.opened', {
@@ -239,30 +205,14 @@ function pullRequestOpened(context: FactoryGithubRuleContext) {
 function pullRequestMerged(context: FactoryGithubRuleContext) {
   if (!context.item || !context.board || !context.pullRequest?.merged) return;
   if (unreviewedPullRequestCard(context)) return routedOnly(context, 'pull_request.merged');
-  const done = context.boardClosure?.completed ?? context.flow?.completed;
-  if (!done) return;
-  if (isPullRequestCard(context.item) && reviewsPullRequest(context)) {
-    // The event is bound to the PR's own card: a merged PR is finished
-    // review work, so always move the card to its board's completed phase. The
-    // message only reaches an active session (if any) — cards without one just
-    // move, instead of failing retries against a binding that never existed.
-    return pullRequestMoveByRoutes('pull_request.merged', {
-      idempotencyKey: `${context.ingress.id}:pull-request-merged`,
-      board: context.board,
-      stage: done.phase,
-      message: {
-        text:
-          `Pull request #${context.pullRequest.number} merged; this pull request card was moved to ${done.title}. ` +
-          'No further review is needed unless follow-up work was requested.',
-      },
-    });
-  }
+  // The PR's own card, once reviewed, is done with: the project's routes decide where it goes.
+  if (isPullRequestCard(context.item) && reviewsPullRequest(context)) return routedOnly(context, 'pull_request.merged');
   if (!authoringCard(context)) return;
   // Provenance bound the event to the card that authored the pull request instead: the merge
-  // is what finishes the work, so it closes that card alongside the PR's own card —
-  // unless the card has since opened another pull request, which is still out.
-  // A card carrying several pull requests waits for its working one: the one it has out, else
-  // the first trusted one linked. Merging that one, or any when the card has none, finishes it.
+  // is what finishes the work, unless the card has since opened another pull request, which is
+  // still out. A card carrying several pull requests waits for its working one: the one it has
+  // out, else the first trusted one linked. Merging that one, or any when the card has none, goes
+  // to the routes.
   const recorded = context.item.metadata?.openPullRequestNumber;
   const working = workingPullRequest(context.item);
   const openPullRequestNumber =
@@ -272,7 +222,7 @@ function pullRequestMerged(context: FactoryGithubRuleContext) {
         ? pullRequestSourceNumber(working)
         : undefined;
   if (typeof openPullRequestNumber === 'number' && openPullRequestNumber !== context.pullRequest.number) {
-    const role = context.flow?.buildRole;
+    const role = context.pullRequestLoop?.authorContext;
     if (!role) return;
     return {
       type: 'sendMessage',
@@ -283,12 +233,7 @@ function pullRequestMerged(context: FactoryGithubRuleContext) {
         'so this card stays where it is until it merges.',
     } as const;
   }
-  return pullRequestMoveByRoutes('pull_request.merged', {
-    idempotencyKey: `${context.ingress.id}:work-merged`,
-    board: context.board,
-    stage: done.phase,
-    message: { text: `Pull request #${context.pullRequest.number} merged; this card was moved to ${done.title}.` },
-  });
+  return routedOnly(context, 'pull_request.merged');
 }
 
 function addressReviewFeedback(context: FactoryGithubRuleContext) {
@@ -296,7 +241,7 @@ function addressReviewFeedback(context: FactoryGithubRuleContext) {
   // Only the card that authored the PR can act on the feedback. Provenance
   // binds the event there; the PR's own card seeing its posted review must not
   // react to it (that would loop the reviewer against itself).
-  const role = context.flow?.buildRole;
+  const role = context.pullRequestLoop?.authorContext;
   if (!authoringCard(context) || !role) return;
   // Someone else's pull request attached to the issue is not the builder's to fix.
   if (attachedPullRequest(context) && !context.pullRequest.factoryAuthored) return;
@@ -324,16 +269,18 @@ function addressReviewFeedback(context: FactoryGithubRuleContext) {
     `Changes were requested on pull request #${context.pullRequest.number} (${context.review.url}). ` +
     'Read the review comments on this PR, address the ones you agree with, and push the fixes to the PR branch. ' +
     'Reply on GitHub to anything you are deliberately not changing, explaining why.';
-  // A change request sends a card resting in review back to the build phase, but only once no run
-  // is in flight on it: Factory's reviewer posts its review before it records its verdict, so the
-  // review run still records it, and a person's request made meanwhile reaches the build pass
-  // alongside it. A card the verdict already sent back gets the message in its build pass instead.
-  if (context.board && context.flow?.build && inPullRequestReview(context)) {
+  // A change request sends a card resting in review back to the phase its review's outcomes send
+  // requested changes to, but only once no run is in flight on it: Factory's reviewer posts its
+  // review before it reports its outcome, so the review run still reports it, and a person's request
+  // made meanwhile reaches that pass alongside it. A card the outcome already sent back gets the
+  // message in that pass instead. The message goes to the session that authored the change request.
+  const sendBack = context.pullRequestLoop?.sendBack;
+  if (context.board && sendBack && inPullRequestReview(context)) {
     return {
       type: 'transition',
       idempotencyKey,
       board: context.board,
-      stage: context.flow.build,
+      stage: sendBack,
       afterRun: true,
       message: { text: message, role },
     } as const;
@@ -375,7 +322,7 @@ function addressPullRequestComment(context: FactoryGithubRuleContext) {
   // Provenance binds the comment to the card that authored the PR — the
   // only session that can act on it. The PR's own card must not react to
   // comments on the PR it is reviewing.
-  const role = context.flow?.buildRole;
+  const role = context.pullRequestLoop?.authorContext;
   if (!authoringCard(context) || !role) return;
   if (attachedPullRequest(context) && !context.pullRequest.factoryAuthored) return;
   if (context.pullRequest.state !== 'open' || context.pullRequest.merged) return;
@@ -408,37 +355,14 @@ function pullRequestClosed(context: FactoryGithubRuleContext) {
   if (!context.item || !context.board || !context.pullRequest || context.pullRequest.merged) return;
   if (unreviewedPullRequestCard(context)) return routedOnly(context, 'pull_request.closed');
   if (!reviewsPullRequest(context)) return;
+  // An issue card waiting in pull request review goes to the routes only on its last open pull
+  // request; the issue is still open, and another pull request keeps the review going.
   if (!isPullRequestCard(context.item)) {
-    // An issue card waiting in pull request review on its last open pull request goes back to
-    // where its board's cards rest; the issue is still open, and another pull request keeps the
-    // review going.
-    const initialPhase = context.flow?.initialPhase;
-    if (!initialPhase || !attachedPullRequest(context) || !inPullRequestReview(context)) return;
+    if (!attachedPullRequest(context) || !inPullRequestReview(context)) return;
     const other = workingPullRequest(context.item, context.pullRequest.number);
     if (other && isOpenPullRequestSource(other)) return;
-    return pullRequestMoveByRoutes('pull_request.closed', {
-      idempotencyKey: `${context.ingress.id}:pull-request-closed`,
-      board: context.board,
-      stage: initialPhase,
-      message: {
-        text: `Pull request #${context.pullRequest.number} was closed without merging; this card was moved back to ${initialPhase}.`,
-      },
-    });
   }
-  // A PR closed without merging is abandoned review work: clear the card off
-  // the board instead of leaving it in review forever.
-  const canceled = context.boardClosure?.canceled ?? context.flow?.canceled;
-  if (!canceled) return;
-  return pullRequestMoveByRoutes('pull_request.closed', {
-    idempotencyKey: `${context.ingress.id}:pull-request-closed`,
-    board: context.board,
-    stage: canceled.phase,
-    message: {
-      text:
-        `Pull request #${context.pullRequest.number} was closed without merging; ` +
-        `this pull request card was moved to ${canceled.title}.`,
-    },
-  });
+  return routedOnly(context, 'pull_request.closed');
 }
 
 function reReviewRequestedPullRequest(context: FactoryGithubRuleContext) {
@@ -460,13 +384,13 @@ function reReviewRequestedPullRequest(context: FactoryGithubRuleContext) {
   // Already in review with no verdict yet: a pass is pending or running.
   // Once a verdict is recorded the card rests in review, so a fresh request
   // re-enters the phase to start another pass.
-  const stage = context.flow?.pullRequestReview;
+  const stage = context.pullRequestLoop?.pullRequestReview;
   if (!context.board || !stage) return;
   const reviewing = inPullRequestReview(context);
   // On an issue card the pass reviews one pull request at a time; a request for another
   // waits until that one is reviewed or settled.
   if (reviewing && !reviewsThisPullRequest(context)) return;
-  if (reviewing && !hasRecordedVerdict(context.item)) return;
+  if (reviewing && !hasRecordedReview(context.item)) return;
   return pullRequestMoveByRoutes('pull_request.review_requested', {
     idempotencyKey: `${context.ingress.id}:re-review-requested`,
     board: context.board,
@@ -478,7 +402,7 @@ function reReviewRequestedPullRequest(context: FactoryGithubRuleContext) {
 function reReviewUpdatedPullRequest(context: FactoryGithubRuleContext) {
   if (!context.item || !context.board || !reviewsPullRequest(context)) return;
   if (!context.pullRequest || context.pullRequest.state !== 'open' || context.pullRequest.merged) return;
-  const stage = context.flow?.pullRequestReview;
+  const stage = context.pullRequestLoop?.pullRequestReview;
   if (!stage) return;
   const reviewing = inPullRequestReview(context);
   // An issue card re-reviews only while its PR review covers this pull request: a push to the
@@ -504,7 +428,7 @@ export const defaultGithubRules = Object.freeze({
   // Triage runs once, when a person moves the card into Triage or starts the run; later edits and
   // comments on the issue don't run it again.
   issueEdited: null,
-  issueClosed: issueClosed,
+  issueClosed: null,
   // A reopened issue with no card is filed the way a new one is; one with a card goes to its routes.
   issueReopened: context => (context.item ? undefined : issueOpened(context)),
   issueCommentCreated: null,

@@ -11,6 +11,7 @@ import { ComparisonDatasetVersion } from '@/domains/experiments/components/compa
 import {
   costDeltaFormatter,
   diff,
+  formatCostLabel,
   formatCostValue,
   formatDurationDelta,
   formatScore,
@@ -41,7 +42,7 @@ export interface ComparisonSideSummaryProps {
   baselineMetrics?: ComparisonSideMetrics;
   /** Highlights the dataset version when this experiment disagrees with the baseline on it. */
   versionMismatch?: boolean;
-  /** Shows the total cost and tokens lines. False when the observability storage cannot serve metrics. */
+  /** Shows the cost, judge cost and tokens lines. False when the observability storage cannot serve metrics. */
   showUsage?: boolean;
 }
 
@@ -124,13 +125,26 @@ export function ComparisonSideSummary({
           {
             id: 'total-cost',
             icon: <IconCoins />,
-            label: 'Total cost',
+            label: formatCostLabel(experiment?.targetType ?? undefined),
             value: formatCostValue(usage.cost, usage.costUnit),
             rawValue: usage.cost,
             delta: usage.costUnit === baselineMetrics?.costUnit ? trend(usage.cost, baselineMetrics?.cost) : null,
             formatDelta: costDeltaFormatter(usage.costUnit),
             higherIsBetter: false,
             emphasis: true,
+          },
+          {
+            id: 'judge-cost',
+            icon: <ScorersIcon />,
+            label: 'Judge cost',
+            value: formatCostValue(usage.judgeCost, usage.judgeCostUnit),
+            rawValue: usage.judgeCost,
+            delta:
+              usage.judgeCostUnit === baselineMetrics?.judgeCostUnit
+                ? trend(usage.judgeCost, baselineMetrics?.judgeCost)
+                : null,
+            formatDelta: costDeltaFormatter(usage.judgeCostUnit),
+            higherIsBetter: false,
           },
         ]
       : []),
@@ -191,10 +205,10 @@ export function ComparisonSideSummary({
           },
         ]
       : []),
-    ...(summary ?? []).map(({ scorerId, average, delta }) => ({
+    ...(summary ?? []).map(({ scorerId, scorerName, average, delta }) => ({
       id: `scorer:${scorerId}`,
       icon: <ScorersIcon />,
-      label: <ScorerLabel scorerId={scorerId} />,
+      label: <ScorerLabel scorerId={scorerId} scorerName={scorerName} />,
       value: formatScore(average),
       rawValue: average,
       delta: isContender ? delta : null,

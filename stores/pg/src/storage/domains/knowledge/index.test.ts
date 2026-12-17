@@ -2,12 +2,14 @@ import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
   createKnowledgeHeldScopeTests,
+  createKnowledgeKeepApartTests,
   createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgeImporterExportDDLTests,
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
+  checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
@@ -28,7 +30,7 @@ import type { DbClient } from '../../db';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
-import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -290,6 +292,7 @@ beforeAll(async () => {
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHeldScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
+createKnowledgeKeepApartTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeItemTypeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePersonaScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeUnicodeCaseSearchTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
@@ -750,3 +753,12 @@ async function hostWritesWithoutSequenceTables(storage: MastraCompositeStore) {
     warn.mockRestore();
   }
 }
+
+it('adds the manifest to existing schema 4 without resetting pages', async () => {
+  expect(KnowledgePG.getExportDDL('knowledge_contract_test').join(' ')).toContain(
+    '"knowledge_contract_test"."mastra_knowledge_index_manifest"',
+  );
+  await checkKnowledgeManifestUpgrade(new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }), () =>
+    pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_index_manifest'),
+  );
+});

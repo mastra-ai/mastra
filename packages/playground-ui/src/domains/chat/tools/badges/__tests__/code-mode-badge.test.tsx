@@ -39,11 +39,9 @@ const withProvider = (
 );
 
 const runningCall = (index: number): CodeModeProgressEvent => ({
-  type: 'code-mode-call',
-  key: `k${index}`,
-  tool: `tool_${index}`,
-  status: 'running',
-  startedAt: 1_000,
+  type: 'data-code-mode-call',
+  data: { key: `k${index}`, tool: `tool_${index}`, status: 'running', startedAt: 1_000 },
+  transient: true,
 });
 
 afterEach(() => cleanup());
@@ -132,7 +130,7 @@ describe('CodeModeBadge', () => {
     expect(screen.queryByTestId('code-mode-calls')).toBeNull();
   });
 
-  it('draws a call without a duration and says how many calls the result left out', () => {
+  it('draws a call without a duration', () => {
     renderWithProvider(
       <CodeModeBadge
         toolName="execute"
@@ -141,7 +139,6 @@ describe('CodeModeBadge', () => {
           success: true,
           result: 1,
           toolCalls: [{ key: 'k1', tool: 'linear.get_issue', status: 'success', input: { id: 'COR-1' } }],
-          toolCallsOmitted: 2,
         }}
         toolCallId="call-5"
         toolApprovalMetadata={undefined}
@@ -154,8 +151,7 @@ describe('CodeModeBadge', () => {
     const row = screen.getByTestId('code-mode-call');
     expect(row.textContent).toContain('linear.get_issue');
     expect(row.textContent).not.toMatch(/\d+(ms|s)\b/);
-    expect(screen.getByTestId('code-mode-calls-omitted').textContent).toBe('2 more calls not recorded');
-    expect(screen.getByText('3 calls')).toBeTruthy();
+    expect(screen.getByText('1 call')).toBeTruthy();
   });
 
   it('asks for approval when a nested call suspends the running program for it', () => {
@@ -165,11 +161,9 @@ describe('CodeModeBadge', () => {
         code='await tools["linear.save_issue"]({ title: "x" });'
         progress={[
           {
-            type: 'code-mode-call',
-            key: 'k1',
-            tool: 'linear.save_issue',
-            status: 'suspended',
-            durationMs: 3,
+            type: 'data-code-mode-call',
+            data: { key: 'k1', tool: 'linear.save_issue', status: 'suspended', durationMs: 3 },
+            transient: true,
           },
         ]}
         toolCallId="call-4"
@@ -248,11 +242,9 @@ describe('CodeModeBadge', () => {
 
   it('folds the middle of a long call list behind a control, but never a call still running', () => {
     const finished = (index: number): CodeModeProgressEvent => ({
-      type: 'code-mode-call',
-      key: `k${index}`,
-      tool: `tool_${index}`,
-      status: 'success',
-      durationMs: 1,
+      type: 'data-code-mode-call',
+      data: { key: `k${index}`, tool: `tool_${index}`, status: 'success', durationMs: 1 },
+      transient: true,
     });
     const progress = Array.from({ length: 120 }, (_, index) => (index === 60 ? runningCall(index) : finished(index)));
     renderWithProvider(

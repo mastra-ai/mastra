@@ -139,6 +139,8 @@ export default defineConfig({
     'src/auth/ee/index.ts',
     'src/auth/ee/fga-check.ts',
     'src/agent-builder/ee/index.ts',
+    'src/identity/ee/index.ts',
+    'src/vault/ee/index.ts',
     'src/storage/domains/agents/index.ts',
     'src/storage/domains/mcp-clients/index.ts',
     'src/storage/domains/mcp-servers/index.ts',
@@ -205,6 +207,7 @@ export default defineConfig({
       {
         rollupTypes: {
           'tools/mcp-types.d.ts': ['@modelcontextprotocol/server', '@modelcontextprotocol/core'],
+          'server/openapi-types.d.ts': ['hono-openapi', '@standard-community/standard-openapi'],
         },
       },
     );

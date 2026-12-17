@@ -49,12 +49,12 @@ describe('DurableAgent workflow.events.v2 topic cleanup (#20786)', () => {
     });
 
     // Spy the agent-facing pubsub (CachingPubSub wrapper), which is what
-    // #clearPubsubTopic calls — not the inner EventEmitterPubSub alone.
+    // DurableRunRuntime.clearPubsubTopic calls — not the inner EventEmitterPubSub alone.
     const clearTopic = vi.spyOn(durableAgent.pubsub, 'clearTopic');
 
     const { runId, cleanup, output } = await durableAgent.stream('hi');
     await output.consumeStream();
-    // cleanup() is what #clearPubsubTopic is wired through.
+    // cleanup() is what DurableRunRuntime.clearPubsubTopic is wired through.
     cleanup();
 
     await vi.waitFor(() => expect(clearTopic).toHaveBeenCalledWith(AGENT_STREAM_TOPIC(runId)));

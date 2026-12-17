@@ -1,19 +1,23 @@
+import type { IconAppearance } from '@internal/icons';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { BoardPhaseKind } from '../../board/board-icons';
 import { MAX_PHASE_INSTRUCTIONS, MAX_PHASE_OBJECTIVE, phaseGoalRunsValid } from '../../board/phase-run-fields';
 import type { AvailableModelOption } from '../../models/model-packs';
+import type { PhaseToolChanges } from '../../tools/phase-tool-access';
+import type { ToolCatalogState } from '../../tools/tool-catalog';
 import { SidePanel } from '../canvas-frame';
 import { LimitCount, PanelRow, PanelSection } from '../panel-parts';
 import { PhaseAgent } from './phase-agent';
+import { PhaseExitOutcome } from './phase-exit-outcome';
 import { PhaseHeader } from './phase-header';
 import { PhaseModel } from './phase-model';
 import { PhaseMovesPicker } from './phase-moves-picker';
 import { PhaseOutcomesList } from './phase-outcomes-list';
 import type { PhaseOutcomesInfo } from './phase-outcomes-list';
 import { PhaseRunsPanel } from './phase-runs-panel';
-import type { PhaseToolOption } from './phase-runs-panel';
 import { PhaseSkill } from './phase-skill';
+import { PhaseToolsPicker } from './phase-tools-picker';
 import type {
   PanelAgent,
   PanelModelPacks,
@@ -32,6 +36,7 @@ import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMediu
 import { IconDirection1 } from '@/ds/icons/central/IconDirection1';
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { IconFlag2 } from '@/ds/icons/central/IconFlag2';
+import { IconLock } from '@/ds/icons/central/IconLock';
 import { IconPlay } from '@/ds/icons/central/IconPlay';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
 import { IconTarget } from '@/ds/icons/central/IconTarget';
@@ -40,7 +45,7 @@ import type { LinkComponent } from '@/ds/types/link-component';
 
 const NO_MODELS: readonly AvailableModelOption[] = [];
 
-export interface PhaseSettingsPanelProps<Tool extends string> {
+export interface PhaseSettingsPanelProps {
   phase: PanelPhase;
   phases: readonly PanelPhase[];
   /** Where cards in this phase may go now. */
@@ -71,11 +76,10 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   skillBadges: readonly string[];
   /** What the board's rules work out about the phase's outcomes. */
   outcomes: PhaseOutcomesInfo;
+  /** The session tools a working phase can grant. */
+  toolCatalog: ToolCatalogState;
   /** The session a phase that names none works in. */
   defaultSession: string;
-  /** The Factory tools a phase can grant. */
-  phaseTools: readonly PhaseToolOption<Tool>[];
-  boardId: string;
   disabled: boolean;
   /** Cards in the phase now; undefined while loading. */
   total: number | undefined;
@@ -91,13 +95,18 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   onName: (name: string) => void;
   onDescription: (description: string | null) => void;
   onKind: (kind: BoardPhaseKind) => void;
+  /** `null` goes back to the default for the phase's kind. */
+  onIcon: (icon: IconAppearance | null) => void;
   onAutoStart: (on: boolean) => void;
   /** Merges into the phase's runner. */
   onRunner: (runner: Partial<PanelPhaseRunner>) => void;
-  onTools: (tools: Tool[] | null) => void;
   /** The exit tool's id, trimmed; empty takes the exit tool away. */
   onExitTool: (id: string) => void;
   onAutoApprove: (on: boolean) => void;
+  /** The outcome the exit tool's success reports; undefined takes the default. */
+  onExitOutcome: (result: 'approved' | 'refused', outcome: string | undefined) => void;
+  /** New tool grants by phase key: turning a tool off here can grant it to the phases that keep it. */
+  onTools: (changes: PhaseToolChanges) => void;
   onNextPhases: (nextPhases: string[]) => void;
   onOutcomes: (outcomes: PanelPhaseOutcome[] | null) => void;
   /** A rule editor has a half-filled condition row, which holds the save. */
@@ -109,9 +118,9 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
 
 /**
  * One phase's settings in the canvas's side panel, in the order a card meets them: how it starts, what the agent
- * runs, how it ends and where it goes. Instructions, goal, session and tools open in a panel of their own.
+ * runs, how it ends and where it goes. Instructions, goal and session open in a panel of their own.
  */
-export function PhaseSettingsPanel<Tool extends string>({
+export function PhaseSettingsPanel({
   phase,
   phases,
   nextPhases,
@@ -128,9 +137,8 @@ export function PhaseSettingsPanel<Tool extends string>({
   newSkillHref,
   skillBadges,
   outcomes,
+  toolCatalog,
   defaultSession,
-  phaseTools,
-  boardId,
   disabled,
   total,
   autoStartConditions,
@@ -141,17 +149,19 @@ export function PhaseSettingsPanel<Tool extends string>({
   onName,
   onDescription,
   onKind,
+  onIcon,
   onAutoStart,
   onRunner,
-  onTools,
   onExitTool,
   onAutoApprove,
+  onExitOutcome,
+  onTools,
   onNextPhases,
   onOutcomes,
   onUnfinished,
   onRemove,
   onClose,
-}: PhaseSettingsPanelProps<Tool>) {
+}: PhaseSettingsPanelProps) {
   const [runsOpen, setRunsOpen] = useState(false);
   const working = phase.kind === 'working';
   const exitToolId = phase.exitTool?.id ?? '';
@@ -167,12 +177,9 @@ export function PhaseSettingsPanel<Tool extends string>({
         <PhaseRunsPanel
           phase={phase}
           phases={phases}
-          boardId={boardId}
           defaultSession={defaultSession}
-          phaseTools={phaseTools}
           disabled={disabled}
           onRunner={onRunner}
-          onTools={onTools}
           onBack={() => setRunsOpen(false)}
         />
       </SidePanel>
@@ -203,7 +210,6 @@ export function PhaseSettingsPanel<Tool extends string>({
     <SidePanel label={phase.name}>
       <PhaseHeader
         phase={phase}
-        boardId={boardId}
         total={total}
         readOnly={disabled}
         kindLocked={kindLocked}
@@ -215,6 +221,7 @@ export function PhaseSettingsPanel<Tool extends string>({
           onUnfinished('autoApproveWhen', false);
           onKind(kind);
         }}
+        onIcon={onIcon}
         onClose={onClose}
       />
 
@@ -283,7 +290,7 @@ export function PhaseSettingsPanel<Tool extends string>({
               className="flex min-h-6 items-center justify-between gap-1.5 text-left text-muted-foreground hover:text-foreground"
             >
               <Txt as="span" variant="caption">
-                Instructions, goal, session, tools
+                Instructions, goal, session
               </Txt>
               {runProblems.length > 0 && (
                 <>
@@ -294,6 +301,16 @@ export function PhaseSettingsPanel<Tool extends string>({
               <IconChevronRightMedium aria-hidden className="size-icon-xs shrink-0" />
             </button>
             {runProblems}
+          </PanelSection>
+
+          <PanelSection icon={<IconLock />} title="Tools">
+            <PhaseToolsPicker
+              phase={phase}
+              phases={phases}
+              catalog={toolCatalog}
+              disabled={disabled}
+              onChange={onTools}
+            />
           </PanelSection>
 
           <PanelSection icon={<IconFlag2 />} title="Ends">
@@ -314,6 +331,19 @@ export function PhaseSettingsPanel<Tool extends string>({
             </PanelRow>
             {exitToolId !== '' && (
               <>
+                {(['approved', 'refused'] as const).map(result => (
+                  <PhaseExitOutcome
+                    key={result}
+                    result={result}
+                    phaseName={phase.name}
+                    exitToolId={exitToolId}
+                    outcome={phase.exitTool?.[result]}
+                    outcomes={phase.outcomes?.length ? phase.outcomes : outcomes.defaults}
+                    phases={phases}
+                    disabled={disabled}
+                    onChange={outcome => onExitOutcome(result, outcome)}
+                  />
+                ))}
                 <PanelRow label="Approve on its own">
                   <Switch
                     aria-label={`${phase.name}: approve ${exitToolId} on its own`}
@@ -347,7 +377,6 @@ export function PhaseSettingsPanel<Tool extends string>({
           phases={phases}
           next={nextPhases}
           required={requiredNextPhases}
-          boardId={boardId}
           disabled={disabled}
           onChange={onNextPhases}
         />

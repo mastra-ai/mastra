@@ -1,5 +1,35 @@
 # @mastra/schema-compat
 
+## 1.4.4-alpha.1
+
+### Patch Changes
+
+- JSON Schema validation issues now carry `code` and `expected` for type errors, and `code` and `missingProperty` for missing required properties, on both Node and Cloudflare Workers. Tools can use them to tell the model what to fix (#32643). ([#33296](https://github.com/mastra-ai/mastra/pull/33296))
+
+- Fixed `zodToJsonSchema` ignoring the `root`, `relative` and `seen` reference strategies for Zod 4 schemas. Passing one of these strategies now emits `$ref` pointers to shared `$defs` for reused subschemas, and those definitions get the same nullable normalization as inline schemas. Calls that omit the strategy or pass `none` keep the existing inline output. Recursive Zod 4 schemas, which are always placed in `$defs`, now also get this nullable normalization inside their definitions. Fixes [#32467](https://github.com/mastra-ai/mastra/issues/32467). ([#33292](https://github.com/mastra-ai/mastra/pull/33292))
+
+  ```ts
+  const location = z.object({ city: z.string() });
+  const trip = z.object({ origin: location, destination: location.optional() });
+
+  zodToJsonSchema(trip, 'jsonSchema7', 'root');
+  // properties.origin and properties.destination are now { $ref: '#/$defs/__schema0' }
+  ```
+
+## 1.4.4-alpha.0
+
+### Patch Changes
+
+- Fixed `JSONSchema7`, `Schema` and `jsonSchema` exported from `@mastra/schema-compat` being typed as `any`. The published declarations pointed at a `json-schema/index.js` file that does not exist, so these exports silently lost their types in every project. They now resolve to the real types. ([#33234](https://github.com/mastra-ai/mastra/pull/33234))
+
+## 1.4.3
+
+### Patch Changes
+
+- Fixed JSON Schema tool validation on Cloudflare Workers ([#14503](https://github.com/mastra-ai/mastra/issues/14503)). Workers block the code generation Ajv relies on, so every tool whose input schema is JSON Schema (including workflows used as agent tools) failed with "Code generation from strings disallowed for this context", even for valid input. On Workers, validation now runs on `@cfworker/json-schema`. Bundlers that target Workers (Wrangler, the Cloudflare Vite plugin, the `cf` CLI) pick it up through the `workerd` export condition. Ajv is still used everywhere else. ([#32139](https://github.com/mastra-ai/mastra/pull/32139))
+
+  Ajv isn't available on Workers, so passing `ajvOptions` to `toStandardSchema()` and calling `getAjv()` throw there. Three known differences from Ajv: `0.3` is accepted as a multiple of `0.1`, `a@b` is accepted as an `email`, and schemas that declare a `$schema` other than draft-07 or 2020-12 (such as 2019-09 or draft-04) are validated on Workers, while they fail validation elsewhere.
+
 ## 1.4.3-alpha.0
 
 ### Patch Changes

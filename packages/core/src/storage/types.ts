@@ -742,6 +742,13 @@ export type StorageListAgentsInput = {
    */
   status?: 'draft' | 'published' | 'archived';
   /**
+   * Resolve each listed agent with its latest version, whatever its status, instead of the version
+   * it resolves with by default (its active one). `status` still filters the rows alone.
+   * Defaults to false; `status: 'draft'` resolves with the latest version too.
+   * Honoured by `listResolved`.
+   */
+  resolveLatest?: boolean;
+  /**
    * Restrict results to this set of agent IDs. Used by the favorites feature
    * to fetch a specific subset of favorited agents. When provided as an
    * empty array, the result is empty.
@@ -793,9 +800,35 @@ export type ConditionOperator =
   | 'in'
   | 'not_in'
   | 'exists'
-  | 'not_exists';
+  | 'not_exists'
+  | ArrayConditionOperator;
 
-/** Leaf rule: evaluates a single condition against a context field */
+/**
+ * Operators that test each element of an array field against an {@link ElementRuleGroup}:
+ * `some` passes when at least one element matches, `every` when all of them do.
+ */
+export type ArrayConditionOperator = 'some' | 'every';
+
+/**
+ * The conditions `some` and `every` test each array element against. Fields are paths inside the
+ * element; an empty field is the element itself. Element rules don't use `some` or `every`.
+ */
+export interface ElementRuleGroup {
+  operator: 'AND' | 'OR';
+  conditions: ElementRule[];
+}
+
+/** A condition on one array element: any operator but `some` and `every`. */
+export interface ElementRule {
+  field: string;
+  operator: Exclude<ConditionOperator, ArrayConditionOperator>;
+  value?: unknown;
+}
+
+/**
+ * Leaf rule: evaluates a single condition against a context field. For `some` and `every`, `value`
+ * is an {@link ElementRuleGroup}.
+ */
 export interface Rule {
   field: string;
   operator: ConditionOperator;
@@ -2901,6 +2934,8 @@ export interface AddDatasetItemInput extends DatasetItemPayload {
 export interface UpdateDatasetItemInput extends Partial<Omit<DatasetItemPayload, 'externalId' | 'scorerIds'>> {
   id: string;
   datasetId: string;
+  /** Only save if this item's current datasetVersion matches the version the caller read. */
+  expectedItemVersion?: number;
   scorerIds?: string[] | null;
   filters?: DatasetTenancyFilters;
 }
@@ -3338,6 +3373,12 @@ export interface ListScoresByEntityIdInput {
 export interface ListScoresBySpanInput {
   traceId: string;
   spanId: string;
+  pagination: StoragePagination;
+  filters?: ScoreTenancyFilters;
+}
+
+export interface ListScoresByTraceInput {
+  traceId: string;
   pagination: StoragePagination;
   filters?: ScoreTenancyFilters;
 }

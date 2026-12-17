@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,12 +7,14 @@ import { execa } from 'execa';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  AGENTS_MD,
   cleanupOwnedStagingDirectory,
   createOwnedStagingDirectory,
   EMPTY_GITIGNORE,
   EMPTY_TSCONFIG,
   PNPM_WORKSPACE,
   publishStagedProject,
+  writeAgentsMd,
   writeEmptyScaffold,
   writePreviewRegistryConfig,
 } from './utils';
@@ -101,6 +104,10 @@ describe('empty scaffold', () => {
     expect(await fs.readFile(path.join(staging.projectPath, 'src/mastra/index.ts'), 'utf8')).toBe(
       "import { Mastra } from '@mastra/core/mastra';\n\nexport const mastra = new Mastra({});\n",
     );
+    // TypeScript 6 no longer loads @types/* automatically, so `process` needs the explicit node types.
+    expect(JSON.parse(await fs.readFile(path.join(staging.projectPath, 'tsconfig.json'), 'utf8'))).toMatchObject({
+      compilerOptions: { types: ['node'] },
+    });
 
     const allContent = await Promise.all(
       (await listRelativeFiles(staging.projectPath)).map(file =>
@@ -108,6 +115,26 @@ describe('empty scaffold', () => {
       ),
     );
     expect(allContent.join('\n')).not.toMatch(/openai|anthropic|google|xai|weather|agent|workflow|memory|storage/i);
+  });
+
+  it('ignores local env files but keeps .env.example committable', async () => {
+    const invocationCwd = await createInvocationDirectory();
+    const staging = await createOwnedStagingDirectory(invocationCwd, 'env-project');
+    await writeEmptyScaffold({
+      projectPath: staging.projectPath,
+      projectName: 'env-project',
+      versionTag: 'latest',
+      packageManager: 'npm',
+    });
+    execFileSync('git', ['init', '-q'], { cwd: staging.projectPath });
+
+    const isIgnored = (file: string) =>
+      spawnSync('git', ['check-ignore', '-q', file], { cwd: staging.projectPath }).status === 0;
+
+    expect(isIgnored('.env')).toBe(true);
+    expect(isIgnored('.env.local')).toBe(true);
+    expect(isIgnored('.env.production')).toBe(true);
+    expect(isIgnored('.env.example')).toBe(false);
   });
 
   it('adds only the approved pnpm workspace file when pnpm is selected', async () => {
@@ -311,6 +338,38 @@ describe('owned staging publication', () => {
   });
 });
 
+describe('AGENTS.md', () => {
+  it('writes AGENTS.md pointing coding agents at the Mastra skill and the bundled package docs', async () => {
+    const projectPath = await createInvocationDirectory();
+
+    await expect(writeAgentsMd(projectPath)).resolves.toBe(true);
+
+    const content = await fs.readFile(path.join(projectPath, 'AGENTS.md'), 'utf8');
+    expect(content).toBe(AGENTS_MD);
+    expect(content).toContain('`mastra` skill');
+    expect(content).toContain('node_modules/@mastra/<package>/dist/docs/');
+  });
+
+  it('keeps an AGENTS.md the template already has', async () => {
+    const projectPath = await createInvocationDirectory();
+    await fs.writeFile(path.join(projectPath, 'AGENTS.md'), '# Template instructions\n', 'utf8');
+
+    await expect(writeAgentsMd(projectPath)).resolves.toBe(false);
+
+    expect(await fs.readFile(path.join(projectPath, 'AGENTS.md'), 'utf8')).toBe('# Template instructions\n');
+  });
+
+  it.skipIf(process.platform === 'win32')('never writes through an AGENTS.md symlink', async () => {
+    const projectPath = await createInvocationDirectory();
+    const outsidePath = path.join(await createInvocationDirectory(), 'outside.md');
+    await fs.symlink(outsidePath, path.join(projectPath, 'AGENTS.md'));
+
+    await expect(writeAgentsMd(projectPath)).resolves.toBe(false);
+
+    await expect(fs.stat(outsidePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
 describe('preview registry config', () => {
   const previewRegistry = 'https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/';
 
@@ -408,7 +467,12 @@ describe('preview registry config', () => {
   });
 
   describe('when no registry is passed', () => {
-    const names = ['npm_config_registry', 'NPM_CONFIG_REGISTRY'] as const;
+    const names = [
+      'pnpm_config_registry',
+      'PNPM_CONFIG_REGISTRY',
+      'npm_config_registry',
+      'NPM_CONFIG_REGISTRY',
+    ] as const;
     const saved = new Map<string, string | undefined>();
 
     beforeEach(() => {
@@ -426,12 +490,31 @@ describe('preview registry config', () => {
       }
     });
 
-    it('writes nothing when neither registry environment variable is set', async () => {
+    it('writes nothing when no registry environment variable is set', async () => {
       const projectPath = await createInvocationDirectory();
 
       await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(false);
 
       expect(await listRelativeFiles(projectPath)).toEqual([]);
+    });
+
+    it.each(names)('persists the preview registry from %s', async envName => {
+      const projectPath = await createInvocationDirectory();
+      process.env[envName] = previewRegistry;
+
+      await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(true);
+
+      expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(`registry=${previewRegistry}\n`);
+    });
+
+    it('prefers pnpm_config_registry over npm_config_registry', async () => {
+      const projectPath = await createInvocationDirectory();
+      process.env.npm_config_registry = 'https://registry.npmjs.org/';
+      process.env.pnpm_config_registry = previewRegistry;
+
+      await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(true);
+
+      expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(`registry=${previewRegistry}\n`);
     });
   });
 

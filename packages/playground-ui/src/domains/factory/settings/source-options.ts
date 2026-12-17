@@ -1,5 +1,5 @@
-import type { Limit } from '..';
-import { limitedProviders } from '..';
+import type { Limit } from '../index';
+import { limitedProviders } from '../index';
 import type { FilterBarField, FilterBarOption } from '@/ds/components/FilterBar';
 
 /** A value `source.repository` can take, and the provider whose items carry it. */

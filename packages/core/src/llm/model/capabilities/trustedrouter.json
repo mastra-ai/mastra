@@ -27,13 +27,19 @@
     "trustedrouter/zdr"
   ],
   "reasoning": {
-    "trustedrouter/auto": [
+    "trustedrouter/cheap": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
       }
     ],
     "trustedrouter/zdr": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "trustedrouter/synth": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
@@ -51,19 +57,13 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "trustedrouter/synth": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
     "trustedrouter/fast": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "trustedrouter/cheap": [
+    "trustedrouter/auto": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]

@@ -2,12 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
-import { checkKnowledgeSchemas } from '../storage/domains/knowledge';
+import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
 import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
-import type { KnowledgeNote, KnowledgePage } from '../storage/domains/knowledge/pages';
+import type {
+  KnowledgePageSearchHit,
+  SearchKnowledgePagesInput,
+  KnowledgeNote,
+  KnowledgePage,
+} from '../storage/domains/knowledge/pages';
 import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
-import { knowledgeAccessGrants } from './access';
+import { knowledgeAccessGrants, knowledgeScopeDenials } from './access';
+import type { KnowledgeScopeDenial } from './access';
 import { emitKnowledgeChanges } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
@@ -17,6 +23,7 @@ import type {
   KnowledgeScopeDeclaration as ScopeDeclaration,
   KnowledgeScopeDeclarationInfo,
 } from './declarations';
+import { DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT, searchKnowledgeExplorerPages } from './explorer-pages';
 import type { HeldScopeEntry } from './held-scopes-state-processor';
 import {
   addKnowledgeNote,
@@ -58,14 +65,19 @@ import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
-import { reembedKnowledge } from './reembed';
+import { isRateLimit, reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
 import { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeResolvedItemSchema } from './schema-runtime';
+import { deleteKnowledgeScope } from './scope-delete';
+import type { KnowledgeDeleteScopeInput } from './scope-delete';
 import { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeAccessExplanation } from './scope-runtime';
+import { fuse, readSemanticPageHit } from './search';
+
+export type { KnowledgeDeleteScopeInput } from './scope-delete';
 
 function resolvePins(pins: KnowledgeConfig['pinnedContext']): false | PinBudget {
   if (!pins) return false;
@@ -182,7 +194,12 @@ export class Knowledge extends MastraBase {
       throw new Error('Knowledge semantic search needs both `vector` and `embedder`; pass both or neither.');
     }
     if (config.vector && config.embedder) {
-      this.#semantic = new KnowledgeSemanticIndex(config.vector, config.embedder, config.embedderOptions);
+      this.#semantic = new KnowledgeSemanticIndex(
+        config.vector,
+        config.embedder,
+        () => this.getStorage(),
+        config.embedderOptions,
+      );
     }
     this.#schemas = new KnowledgeSchemaRuntime(
       config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
@@ -270,6 +287,9 @@ export class Knowledge extends MastraBase {
    * declarations as last resolved, not storage (see {@link Knowledge.resolveScopeDeclarations}). For
    * browsing UIs that draw access between scopes.
    *
+   * Declared grants, not effective access: a `none` rule can remove them for runs holding its
+   * principal. See {@link Knowledge.scopeDenials} and {@link Knowledge.explainAccess}.
+   *
    * @experimental
    */
   scopeGrants(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeGrant[] {
@@ -279,6 +299,18 @@ export class Knowledge extends MastraBase {
       strongest.set(grant.principal, strongerKnowledgeRole(strongest.get(grant.principal) ?? null, grant.role));
     }
     return [...strongest].map(([principal, role]) => ({ principal, role }));
+  }
+
+  /**
+   * The `none` rules declared on one scope (a child scope includes its parent's): each principal
+   * bound for this scope's params, a wildcard param left as `$name`, with the declaration it sits on.
+   * A run holding a matching principal gets no role on the scope, whatever grants it. Reads the
+   * declarations as last resolved, not storage.
+   *
+   * @experimental
+   */
+  scopeDenials(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeDenial[] {
+    return knowledgeScopeDenials(this.#runtime.compiled, scope);
   }
 
   /**
@@ -333,6 +365,33 @@ export class Knowledge extends MastraBase {
   }
 
   /**
+   * Host-only page and note search under the caller's trusted read scope.
+   * Uses hybrid ranking when vector and embedder are configured, otherwise keyword search.
+   * Semantic failures warn and return keyword results. Defaults to 20 results, at most 100.
+   * @experimental
+   */
+  async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
+    const store = await this.getStorage();
+    if (input.scopeIds?.length === 0) return [];
+    if (!this.#semantic) return searchKnowledgeExplorerPages(store, input);
+    const limit = input.limit ?? DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge list limit must be a positive integer');
+    const max = Math.min(limit, MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const [lexical, semantic] = await Promise.all([
+      searchKnowledgeExplorerPages(store, { ...input, limit: max }),
+      !input.query.trim()
+        ? Promise.resolve([])
+        : this.#semantic
+            .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
+            .catch(error => {
+              this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
+              return [];
+            }),
+    ]);
+    return fuse([lexical, semantic], max);
+  }
+
+  /**
    * Creates or updates the page at `scope#path`, for apps that sync content in from outside an agent
    * run (a docs site, a CMS). The path is the page's identity, so running a sync again updates the
    * same pages; an unchanged page is not written. Notes on the page are kept. The page is embedded
@@ -347,6 +406,19 @@ export class Knowledge extends MastraBase {
    */
   upsertPage(input: KnowledgeUpsertPageInput): Promise<KnowledgeUpsertPageResult> {
     return upsertKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
+   * Host-only: soft-delete a count-confirmed scope, retaining nested scopes and their ancestors.
+   * Returns `status: 'refused'` before writes when the scope is missing, its identity changed, or
+   * the page count changed; `status: 'completed'` includes deletion and retention counts.
+   * Batch failures throw and may follow committed batches; confirm a new count before retrying.
+   * Vector cleanup is best effort. Failed cleanup or an in-flight embedding that finishes after
+   * deletion can leave orphan vectors; search re-reads stored content and omits deleted content.
+   * @experimental
+   */
+  deleteScope(input: KnowledgeDeleteScopeInput) {
+    return deleteKnowledgeScope(this.#hostWriter(), input);
   }
 
   /**
@@ -438,7 +510,16 @@ export class Knowledge extends MastraBase {
   get importers(): KnowledgeImporters | undefined {
     const importers = this.#importers;
     if (!importers) return undefined;
-    const host = createKnowledgeImporterHost(this, { bindings: importers.map(importer => importer.binding) });
+    const declared = new Map(
+      importers.map(importer => [
+        importer.binding.importer,
+        (importer.constructor as KnowledgeImporterClass).definition.propertySchemas,
+      ]),
+    );
+    const host = createKnowledgeImporterHost(this, {
+      bindings: importers.map(importer => importer.binding),
+      propertySchemas: importer => declared.get(importer),
+    });
     return {
       host,
       run: (bindingId, options) => runKnowledgeImport({ ...options, importers, host, bindingId }),
@@ -456,6 +537,7 @@ export class Knowledge extends MastraBase {
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
       schema: name => this.#schemas.schema(name),
+      invalidateSchemas: () => this.#schemas.invalidate(),
     };
   }
 
@@ -477,14 +559,65 @@ export class Knowledge extends MastraBase {
    * resume. Failures are listed, not thrown; if the embedder keeps rate limiting, the call stops
    * early with `rateLimited: true` and a cursor that resumes where it stopped, mid-page if need be; wait before resuming. The
    * cursor is not a snapshot: pages added or removed during a run can be missed or handled twice, and
-   * a page read before a concurrent edit can overwrite the vectors that edit wrote, so rerun after
-   * concurrent writes finish. Throws without `vector` and `embedder`.
+   * only a full run without failures activates a replacement index. Throws without `vector` and `embedder`.
    *
    * @experimental
    */
   async reembed(options?: KnowledgeReembedOptions): Promise<KnowledgeReembedResult> {
     if (!this.#semantic) throw new Error('Knowledge has no `vector` and `embedder` to embed into.');
-    return reembedKnowledge(await this.getStorage(), this.#semantic, options);
+    let cursor = options?.cursor;
+    const full = options?.scope === undefined;
+    const index = full ? this.#semantic.forBackfill() : this.#semantic;
+    const manifest = await index.manifest();
+    const current = await manifest.state();
+    let failed = false;
+    // A throttled probe has no page position yet. Bind its retry to this generation
+    // and start from the probe again, before rebuilding or sending any page text.
+    const probeCursor = `${current?.state.generation ?? 'empty'}.probe`;
+    if (full && (!cursor || cursor === probeCursor)) {
+      cursor = undefined;
+      try {
+        await this.#semantic.preflight(manifest);
+      } catch (error) {
+        if (!isRateLimit(error)) throw error;
+        return {
+          embedded: { pages: 0, notes: 0, items: 0 },
+          failed: [],
+          overChunkCap: [],
+          rateLimited: true,
+          nextCursor: probeCursor,
+        };
+      }
+    }
+    let first = !cursor;
+    if (full && cursor) {
+      const [generation, status, position, ...rest] = cursor.split('.');
+      if (
+        !position ||
+        rest.length ||
+        generation !== (current?.state.generation ?? 'empty') ||
+        !['first', 'ok', 'failed', 'failed-first'].includes(status!)
+      )
+        throw new Error('Invalid Knowledge reembed cursor. Restart knowledge.reembed().');
+      cursor = position;
+      failed = status === 'failed' || status === 'failed-first';
+      first = status === 'first' || status === 'failed-first';
+    }
+    if (full) manifest.beginScan(current?.state.generation, first);
+    if (full && !cursor && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
+      await manifest.open(current.state.dimension, true);
+    }
+    const result = await reembedKnowledge(await this.getStorage(), index, { ...options, cursor });
+    if (!full) return result;
+    const state = (await manifest.state())?.state;
+    manifest.checkScan(state);
+    failed ||= result.failed.length > 0;
+    if (result.nextCursor) {
+      // A failed scan cannot activate, but it can still select its first dimension.
+      const status = manifest.awaitingFirstPublication ? (failed ? 'failed-first' : 'first') : failed ? 'failed' : 'ok';
+      result.nextCursor = `${state?.generation ?? 'empty'}.${status}.${result.nextCursor}`;
+    } else if (state && !failed) await manifest.activate(state.indexName);
+    return result;
   }
 
   /** The usage block that goes with `createTools(options)`. */
@@ -649,6 +782,7 @@ export class Knowledge extends MastraBase {
     if (!storage) {
       throw new Error('The configured storage provider does not provide a Knowledge storage domain.');
     }
+    await this.#semantic?.prepare(storage);
     return emitKnowledgeChanges(
       storage,
       change => this.#emit(change),
@@ -738,6 +872,7 @@ export {
   readKnowledgePageActivity,
   readKnowledgePageGraph,
   readKnowledgeScopeGrants,
+  readKnowledgeScopeDenials,
   searchKnowledgeExplorerPages,
 } from './explorer-pages';
 export type {
@@ -745,6 +880,7 @@ export type {
   KnowledgeExplorerSequence,
   KnowledgeExplorerStore,
   KnowledgeGraphScopeGrant,
+  KnowledgeGraphScopeDenial,
   KnowledgeItemLinks,
   KnowledgePageGraph,
   KnowledgePageGraphEdge,
@@ -772,7 +908,8 @@ export type {
 } from './declarations';
 import { KnowledgeSemanticIndex } from './semantic';
 export type { KnowledgeAccessExplanation } from './scope-runtime';
-export type { KnowledgeAccessGrant } from './access';
+export type { KnowledgeAccessDenial, KnowledgeAccessGrant, KnowledgeScopeDenial } from './access';
+export { KnowledgeExclusiveScopeError } from './access';
 
 /** One principal scope's strongest declared role on a scope. See {@link Knowledge.scopeGrants}. @experimental */
 export interface KnowledgeScopeGrant {

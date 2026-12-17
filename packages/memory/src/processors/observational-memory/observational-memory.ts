@@ -5,6 +5,7 @@ import type { MastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import { modelSupportsTemperature, resolveModelConfig } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
 import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
+import type { StorageThreadType } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
 import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
 import { MessageHistory } from '@mastra/core/processors';
@@ -19,7 +20,6 @@ import type {
 import type { ProviderMetadata } from '@mastra/core/stream';
 import xxhash from 'xxhash-wasm';
 
-import type { Memory } from '../..';
 import {
   createThreadBranchError,
   MASTRA_THREAD_BRANCH_METADATA_KEY,
@@ -28,12 +28,13 @@ import {
 } from '../../branching/core-compat';
 import { compareMessageTuples, parseThreadBranchMetadata, resourceHasBranch } from '../../branching/lineage';
 import { getThreadBranchParticipation } from '../../branching/query';
+import type { Memory } from '../../index';
 import { WORKING_MEMORY_STATE_ID } from '../working-memory-state/processor';
 import { getMarkerActivationTTL, resolveActivationTTL } from './activation-ttl';
 import { resolveAutoModelId } from './auto-model';
 import { BufferingCoordinator } from './buffering-coordinator';
 import { composeObservationExtractors, composeReflectionExtractors } from './built-in-extractors';
-import { runOMCommit } from './commit-queue';
+import { runOMCommit, runOMFlagWrite } from './commit-queue';
 import {
   OBSERVATIONAL_MEMORY_DEFAULTS,
   getObservationContextPrompt,
@@ -47,6 +48,9 @@ import {
  */
 /** Re-reads of the head after an activation swap hit a generation retired by a reflection. */
 const MAX_ACTIVATION_RETIRED_RETRIES = 3;
+
+/** Counted parts a stored part is checked against when token counts are written back. */
+const MAX_WRITEBACK_CANDIDATES = 32;
 
 export function getLatestStepParts(parts: MastraDBMessage['content']['parts']): MastraDBMessage['content']['parts'] {
   for (let i = parts.length - 1; i >= 0; i--) {
@@ -318,8 +322,8 @@ function parseActivationTTLConfig(
 import { addObservationDateGaps, buildObservationDateHints } from './date-utils';
 import { omDebug, omError } from './debug';
 import {
+  applyReflectionValuesToThreadMetadata,
   buildExtractedValueContextSections,
-  buildThreadMetadataFromExtractedValues,
   getPriorExtractedValues,
 } from './extracted-values';
 import { readNewestWindow, readThreadWindow, trimToNewestWindow } from './history-window';
@@ -348,6 +352,7 @@ import type { CompressionLevel } from './reflector-agent';
 import { isReflectionApplied, ReflectorRunner } from './reflector-runner';
 import { isOmReproCaptureEnabled, writeObserverExchangeReproCapture } from './repro-capture';
 import { RETRY_CONFIG } from './retry';
+import { samePartExceptTokenEstimate } from './same-part-content';
 import {
   calculateDynamicThreshold,
   calculateProjectedMessageRemoval,
@@ -801,6 +806,7 @@ export class ObservationalMemory {
       ),
       previousObserverTokens: config.observation?.previousObserverTokens ?? false,
       instruction: config.observation?.instruction,
+      inputProcessors: config.observation?.inputProcessors,
       threadTitle: config.observation?.threadTitle ?? false,
       observeAttachments: config.observation?.observeAttachments ?? [
         ...OBSERVATIONAL_MEMORY_DEFAULTS.observation.observeAttachments,
@@ -842,6 +848,7 @@ export class ObservationalMemory {
             config.reflection?.observationTokens ?? OBSERVATIONAL_MEMORY_DEFAULTS.reflection.observationTokens,
           ),
       instruction: config.reflection?.instruction,
+      inputProcessors: config.reflection?.inputProcessors,
       extractors: composeReflectionExtractors({
         extract: config.reflection?.extract,
         continuationHints: config.reflection?.continuationHints,
@@ -850,6 +857,7 @@ export class ObservationalMemory {
 
     this.tokenCounter = new TokenCounter({
       model: typeof observationModel === 'string' ? observationModel : undefined,
+      apiKeys: config.observation?.tokenCounting?.apiKeys,
     });
     this.onDebugEvent = config.onDebugEvent;
 
@@ -1094,7 +1102,14 @@ export class ObservationalMemory {
         requestContext: options.requestContext,
       })) as ResolvedInvocationModel;
     }
-    const mainModelId = mainModel ? getModelId(mainModel) : getCurrentModel(options?.currentModel);
+    // A router without an id can't be rebuilt from its id alone, so it is kept as is, unless the
+    // host resolves picks itself: then its provider and model name are enough to choose a sibling.
+    const mainModelId = mainModel
+      ? (getModelId(mainModel) ??
+        (this.resolveAutoModelHook && typeof mainModel === 'object' && !Array.isArray(mainModel)
+          ? getCurrentModel(mainModel as { provider?: string; modelId?: string })
+          : undefined))
+      : getCurrentModel(options?.currentModel);
     const pick = resolveAutoModelId(mainModelId, this.autoModelOptions(options?.requestContext));
 
     // No cheaper sibling is known: reuse the main model exactly as configured.
@@ -1561,13 +1576,18 @@ export class ObservationalMemory {
       // Capture the timezone used for Observer date formatting
       const observedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+      // Processors are runtime objects: keep them out of the stored snapshot so
+      // records stay cloneable (copyThread/cloneThread use structuredClone).
+      const { inputProcessors: _observationProcessors, ...observation } = this.observationConfig;
+      const { inputProcessors: _reflectionProcessors, ...reflection } = this.reflectionConfig;
+
       return this.storage.initializeObservationalMemory({
         threadId: ids.threadId,
         resourceId: ids.resourceId,
         scope: this.scope,
         config: {
-          observation: this.observationConfig,
-          reflection: this.reflectionConfig,
+          observation,
+          reflection,
           scope: this.scope,
         },
         observedTimezone,
@@ -2286,6 +2306,8 @@ export class ObservationalMemory {
     resourceId: string | undefined,
     resaveIds?: ReadonlySet<string>,
     generatedMessageIds: readonly string[] = [],
+    /** Parent of the save's `memory: save` span. */
+    observabilityContext?: ObservabilityContext,
   ): Promise<void> {
     const filteredMessages: MastraDBMessage[] = [];
     const storedWithNewCounts: MastraDBMessage[] = [];
@@ -2308,6 +2330,7 @@ export class ObservationalMemory {
         generatedMessageIds,
         threadId,
         resourceId,
+        observabilityContext,
       });
     }
 
@@ -2330,26 +2353,48 @@ export class ObservationalMemory {
     type Part = MastraDBMessage['content']['parts'][number] & { providerMetadata?: Record<string, any> };
     // Everything but the count itself is compared: `providerMetadata.mastra.modelOutput` changes what the model
     // sees, so two parts with the same raw result but different model outputs must not share a count.
-    const contentOf = (part: Part) => {
-      const { tokenEstimate: _tokenEstimate, ...mastra } = part.providerMetadata?.mastra ?? {};
-      return JSON.stringify({ ...part, providerMetadata: { ...part.providerMetadata, mastra } });
+    // Counted parts are bucketed by a cheap key (type, tool call id and the full text) so a stored part is
+    // deep-compared only with parts that could match. Each bucket is matched first-in first-out from its first
+    // unmatched part, and a stored part looks at no more than MAX_WRITEBACK_CANDIDATES counted parts from there: many
+    // parts sharing a key would otherwise make the write-back quadratic. A part that finds no match keeps no count and
+    // is counted again on read.
+    const keyOf = (part: Part): string => {
+      const { type, text, toolCallId, toolInvocation } = part as Record<string, any>;
+      return `${type}|${toolCallId ?? toolInvocation?.toolCallId ?? ''}|${typeof text === 'string' ? text : ''}`;
     };
     const live = new Map(messages.map(message => [message.id, message]));
     const { messages: stored } = await this.storage.listMessagesById({ messageIds: [...live.keys()] });
     const updates: { id: string; content: MastraDBMessage['content'] }[] = [];
     for (const row of stored) {
-      const counts = new Map<string, unknown[]>();
+      const counted = new Map<string, { parts: { part: Part; taken: boolean }[]; next: number }>();
+      let countedParts = 0;
       for (const part of (live.get(row.id)?.content.parts ?? []) as Part[]) {
-        const tokenEstimate = part.providerMetadata?.mastra?.tokenEstimate;
-        if (!tokenEstimate) continue;
-        const key = contentOf(part);
-        counts.set(key, [...(counts.get(key) ?? []), tokenEstimate]);
+        if (!part.providerMetadata?.mastra?.tokenEstimate) continue;
+        const key = keyOf(part);
+        const bucket = counted.get(key);
+        const candidate = { part, taken: false };
+        if (bucket) bucket.parts.push(candidate);
+        else counted.set(key, { parts: [candidate], next: 0 });
+        countedParts++;
       }
-      if (counts.size === 0) continue;
+      if (countedParts === 0) continue;
       let changed = false;
       const parts = (row.content.parts as Part[]).map(part => {
-        const tokenEstimate = counts.get(contentOf(part))?.shift();
-        if (!tokenEstimate) return part;
+        const bucket = counted.get(keyOf(part));
+        if (!bucket) return part;
+        while (bucket.next < bucket.parts.length && bucket.parts[bucket.next]!.taken) bucket.next++;
+        let match: { part: Part; taken: boolean } | undefined;
+        const end = Math.min(bucket.parts.length, bucket.next + MAX_WRITEBACK_CANDIDATES);
+        for (let i = bucket.next; i < end; i++) {
+          const candidate = bucket.parts[i]!;
+          if (!candidate.taken && samePartExceptTokenEstimate(candidate.part, part)) {
+            match = candidate;
+            break;
+          }
+        }
+        if (!match) return part;
+        match.taken = true;
+        const tokenEstimate = match.part.providerMetadata?.mastra?.tokenEstimate;
         changed = true;
         const providerMetadata = part.providerMetadata ?? {};
         return {
@@ -2377,6 +2422,7 @@ export class ObservationalMemory {
     threadId: string,
     resourceId: string | undefined,
     record?: ObservationalMemoryRecord,
+    participation?: Awaited<ReturnType<typeof getThreadBranchParticipation>>,
   ): Promise<MastraDBMessage[]> {
     // Reload the cursor timestamp inclusively, then use observed message IDs to remove
     // processed rows. This avoids losing distinct messages with the same timestamp.
@@ -2390,7 +2436,7 @@ export class ObservationalMemory {
           }
         : undefined;
 
-    const participation = await getThreadBranchParticipation(this.storage, threadId);
+    participation ??= await getThreadBranchParticipation(this.storage, threadId);
     let messages: MastraDBMessage[];
 
     if (participation.participant) {
@@ -2698,9 +2744,11 @@ ${formattedMessages}
 
     // Set persistent flag so new instances (created per request) know buffering is in progress
     registerOp(record.id, 'bufferingObservation');
-    runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, true, currentTokens)).catch(err => {
-      omError('[OM] Failed to set buffering observation flag', err);
-    });
+    runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(record.id, true, currentTokens)).catch(
+      err => {
+        omError('[OM] Failed to set buffering observation flag', err);
+      },
+    );
 
     // Start the async operation - waits for any existing op to complete first
     const asyncOp = this.runAsyncBufferedObservation(
@@ -2722,7 +2770,7 @@ ${formattedMessages}
         }
         // Clear persistent flag
         unregisterOp(record.id, 'bufferingObservation');
-        return runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(err => {
+        return runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(err => {
           omError('[OM] Failed to clear buffering observation flag', err);
         });
       });
@@ -3250,7 +3298,7 @@ ${formattedMessages}
       // The activation or observation already committed, so the reset still runs if the owner
       // cancels while it waits for the commit queue.
       const reset = this.trackBackgroundWork(
-        runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(recordId, false, 0)).catch(() => {}),
+        runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(recordId, false, 0)).catch(() => {}),
         lockKey,
       );
       await waitWithAbort(reset, abortSignal);
@@ -3303,6 +3351,8 @@ ${formattedMessages}
     record?: ObservationalMemoryRecord | null;
     unobservedContextBlocks?: string;
     currentDate?: Date;
+    /** @internal The stored thread when the caller already read it; read here when omitted. */
+    thread?: StorageThreadType | null;
   }): Promise<string[] | undefined> {
     const { threadId, resourceId, unobservedContextBlocks } = opts;
     // null means the read-only caller already checked storage; do not create a record.
@@ -3326,7 +3376,7 @@ ${formattedMessages}
     // Read thread metadata for continuation hints. A persisted hint is only injected while a
     // pipeline can still produce it — once observation and reflection both disable a section,
     // a stale value stored by an earlier configuration must not keep steering the actor.
-    const thread = await this.storage.getThreadById({ threadId });
+    const thread = opts.thread !== undefined ? opts.thread : await this.storage.getThreadById({ threadId });
     const omMetadata = getThreadOMMetadata(thread?.metadata);
     const activeExtractors = [...this.observationConfig.extractors, ...this.reflectionConfig.extractors];
     const currentTask = activeExtractors.some(extractor => extractor.slug === 'current-task')
@@ -3420,6 +3470,35 @@ ${formattedMessages}
       record?.observedTimezone,
     );
     return blocks || undefined;
+  }
+
+  /**
+   * Save the pending message token count on a record, under the record's commit lock.
+   *
+   * This is the step's last write, so it also waits for this process's queued buffering-flag
+   * writes. The next step can run in another process, which knows a buffer is running only from
+   * the stored flag and `lastBufferedAtTokens`; if they had not landed it would start a second
+   * buffer over the same messages. The two queues run side by side, so the step waits for the
+   * slower of the two writes, not both in turn. It waits for the flag writes even when its own
+   * write fails, since the caller carries on to the next step. An aborted step stops waiting: a
+   * queued barrier rejects at once on abort.
+   * @internal
+   */
+  async setPendingMessageTokens(opts: {
+    recordId: string;
+    threadId: string;
+    resourceId?: string;
+    pendingTokens: number;
+    abortSignal?: AbortSignal;
+  }): Promise<void> {
+    const { recordId, threadId, resourceId, pendingTokens, abortSignal } = opts;
+    const lockKey = this.buffering.getLockKey(threadId, resourceId);
+    const [tokens, flags] = await Promise.allSettled([
+      runOMCommit(lockKey, () => this.storage.setPendingMessageTokens(recordId, pendingTokens), { abortSignal }),
+      runOMFlagWrite(lockKey, async () => {}, { abortSignal }),
+    ]);
+    if (tokens.status === 'rejected') throw tokens.reason;
+    if (flags.status === 'rejected') throw flags.reason;
   }
 
   /**
@@ -3755,9 +3834,14 @@ ${formattedMessages}
    * hasn't been observed yet (e.g. in a stateless gateway proxy that
    * only receives the latest message from the HTTP request).
    */
-  async loadUnobservedMessages(opts: { threadId: string; resourceId?: string }): Promise<MastraDBMessage[]> {
+  async loadUnobservedMessages(opts: {
+    threadId: string;
+    resourceId?: string;
+    /** The record the caller just read, to skip reading it again. */
+    record?: ObservationalMemoryRecord;
+  }): Promise<MastraDBMessage[]> {
     const { threadId, resourceId } = opts;
-    const record = await this.getOrCreateRecord(threadId, resourceId);
+    const record = opts.record ?? (await this.getOrCreateRecord(threadId, resourceId));
     const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
     return this.getUnobservedMessages(rawMessages, record);
   }
@@ -3848,11 +3932,6 @@ ${formattedMessages}
     });
     BufferingCoordinator.asyncBufferingOps.set(bufferKey, opPromise);
 
-    // Clear stale flag if it was set by a crashed process (non-blocking)
-    if (record.isBufferingObservation) {
-      await runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
-    }
-
     if (existingOp) {
       try {
         await existingOp;
@@ -3861,7 +3940,8 @@ ${formattedMessages}
       }
     }
 
-    // Set persistent flag and register op. Unregister under the same id: `record` is replaced by the
+    // Set persistent flag and register op. A stale flag left by a crashed process needs no clear
+    // first: this write sets it. Unregister under the same id: `record` is replaced by the
     // fresh head below, which a rollover may have given a new id.
     const opRecordId = record.id;
     registerOp(opRecordId, 'bufferingObservation');
@@ -3871,7 +3951,7 @@ ${formattedMessages}
     const ownsStartBoundary = BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
     inMemoryRecord.isBufferingObservation = true;
     if (ownsStartBoundary) inMemoryRecord.lastBufferedAtTokens = currentTokens;
-    runOMCommit(lockKey, () =>
+    runOMFlagWrite(lockKey, () =>
       this.storage.setBufferingObservationFlag(record.id, true, ownsStartBoundary ? currentTokens : undefined),
     ).catch(err => {
       omError('[OM] Failed to set buffering observation flag', err);
@@ -3895,18 +3975,18 @@ ${formattedMessages}
 
       // Load messages: use provided or load from storage
       let candidateMessages: MastraDBMessage[];
+      let branchParticipant = false;
       if (opts.messages) {
         candidateMessages = this.getUnobservedMessages(opts.messages, record, { excludeBuffered: true });
       } else {
-        const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
+        const participation = await getThreadBranchParticipation(this.storage, threadId);
+        branchParticipant = participation.participant;
+        const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record, participation);
         candidateMessages = this.getUnobservedMessages(rawMessages, record, { excludeBuffered: true });
       }
 
       // Apply cursor filtering only for storage-loaded, non-branch messages. Branch paths
       // may contain unobserved messages tied at the cursor timestamp, so their ID sets are authoritative.
-      const branchParticipant = !opts.messages
-        ? (await getThreadBranchParticipation(this.storage, threadId)).participant
-        : false;
       if (!opts.messages && !branchParticipant) {
         let bufferCursor = BufferingCoordinator.lastBufferedAtTime.get(bufferKey) ?? record.lastBufferedAtTime ?? null;
         if (record.lastObservedAt) {
@@ -3982,7 +4062,7 @@ ${formattedMessages}
         chunkRecorded = true;
         const ownsBoundary = BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
         if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, bufferedBoundary, boundaryOwner);
-        await runOMCommit(lockKey, () =>
+        await runOMFlagWrite(lockKey, () =>
           this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? bufferedBoundary : undefined),
         ).catch(() => {});
         flagCleared = true;
@@ -4060,7 +4140,7 @@ ${formattedMessages}
       // Only clear the flag if the success path didn't already clear it (with token count)
       if (!flagCleared) {
         setBufferingState(false);
-        await runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
+        await runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
       }
     }
   }
@@ -4124,16 +4204,21 @@ ${formattedMessages}
     if (this.buffering.isAsyncObservationEnabled()) {
       const lockKey = this.buffering.getLockKey(threadId, resourceId);
       const bufKey = this.buffering.getObservationBufferKey(lockKey);
-      const dbBoundary = record.lastBufferedAtTokens ?? 0;
-      if (dbBoundary > 0 && opts.messages) {
+      // This process's boundary can be ahead of the stored one: buffer() sets it in memory at once
+      // and queues the write. Decide from the larger, as shouldTriggerAsyncObservation does.
+      const boundary = Math.max(
+        record.lastBufferedAtTokens ?? 0,
+        BufferingCoordinator.lastBufferedBoundary.get(bufKey) ?? 0,
+      );
+      if (boundary > 0 && opts.messages) {
         const unobserved = this.getUnobservedMessages(opts.messages, record);
         const currentContextTokens = this.tokenCounter.countMessages(unobserved);
-        if (currentContextTokens < dbBoundary * 0.5) {
+        if (currentContextTokens < boundary * 0.5) {
           omDebug(
-            `[OM:activate] resetting stale lastBufferedBoundary: dbBoundary=${dbBoundary}, currentContextTokens=${currentContextTokens}`,
+            `[OM:activate] resetting stale lastBufferedBoundary: boundary=${boundary}, currentContextTokens=${currentContextTokens}`,
           );
           BufferingCoordinator.setObservationBoundary(bufKey, 0);
-          await runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false, 0), {
+          await runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false, 0), {
             abortSignal: opts.abortSignal,
           }).catch(() => {});
           opts.abortSignal?.throwIfAborted();
@@ -4293,7 +4378,7 @@ ${formattedMessages}
     // Clear buffering flag
     const swappedRecordId = freshRecord.id;
     const flagCleanup = this.trackBackgroundWork(
-      runOMCommit(commitKey, () => this.storage.setBufferingObservationFlag(swappedRecordId, false)).catch(() => {}),
+      runOMFlagWrite(commitKey, () => this.storage.setBufferingObservationFlag(swappedRecordId, false)).catch(() => {}),
       commitKey,
     );
     await waitWithAbort(flagCleanup, opts.abortSignal).catch(() => {});
@@ -4719,20 +4804,15 @@ ${formattedMessages}
         return { reflected: false, record: latestRecord, usage: reflectResult.usage };
       }
 
-      if (thread && reflectResult.extractedValues) {
-        const metadataUpdate = buildThreadMetadataFromExtractedValues(
-          this.reflectionConfig.extractors,
-          reflectResult.extractedValues,
-        );
-        const newMetadata = setThreadOMMetadata(thread.metadata, {
-          currentTask: metadataUpdate.currentTask ?? previousOmMetadata?.currentTask,
-          suggestedResponse: metadataUpdate.suggestedResponse ?? previousOmMetadata?.suggestedResponse,
-          threadTitle: metadataUpdate.threadTitle ?? previousOmMetadata?.threadTitle,
-          extracted: { ...(previousOmMetadata?.extracted ?? {}), ...(metadataUpdate.extracted ?? {}) },
-        });
-        await this.storage.patchThread({
+      if (reflectResult.extractedValues) {
+        await this.storage.updateThreadMetadata({
           id: threadId,
-          metadata: newMetadata,
+          update: thread =>
+            applyReflectionValuesToThreadMetadata(
+              thread.metadata,
+              this.reflectionConfig.extractors,
+              reflectResult.extractedValues,
+            ),
         });
       }
 

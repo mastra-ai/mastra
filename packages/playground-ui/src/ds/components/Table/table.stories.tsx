@@ -887,13 +887,23 @@ export const InsetPagination: Story = {
             <BillingPortalLink />
           </ActionRow.End>
         </ActionRow>
-        <Table variant="inset" aria-labelledby="credit-history-pagination">
+        <Table
+          variant="inset"
+          aria-labelledby="credit-history-pagination"
+          footer={
+            <Table.Pagination
+              aria-label="Credit history pages"
+              page={page}
+              pageCount={pageCount}
+              onPageChange={setPage}
+            />
+          }
+        >
           <CreditHeader />
           <Table.Body>
             <CreditRows credits={pageCredits} />
           </Table.Body>
         </Table>
-        <Table.Pagination aria-label="Credit history pages" page={page} pageCount={pageCount} onPageChange={setPage} />
       </div>
     );
   },
@@ -913,6 +923,16 @@ export const InsetPaginationManyPages: Story = {
   render: function ManyPages() {
     const [page, setPage] = useState(5);
     return <Table.Pagination page={page} pageCount={MANY_PAGES} onPageChange={setPage} />;
+  },
+};
+
+export const PaginationWithoutTotal: Story = {
+  parameters: {
+    docs: { description: { story: 'A cursor list passes `hasMore`: pages run to the current one, plus the next.' } },
+  },
+  render: function WithoutTotal() {
+    const [page, setPage] = useState(1);
+    return <Table.Pagination page={page} hasMore={page < 4} onPageChange={setPage} />;
   },
 };
 

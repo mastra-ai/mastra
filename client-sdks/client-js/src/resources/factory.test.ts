@@ -162,13 +162,15 @@ describe('Factory resource', () => {
     ]);
   });
 
-  it('pages audit events by actor and reads session activity', async () => {
+  it('pages audit events by action and actor, and reads session activity', async () => {
     const fetchMock = mockFetch({ body: { events: [], actors: {} } });
     const factory = client.getFactory('fp-1');
     await factory.auditEvents({ actorIds: ['u1', 'u2'], before: 'c1', limit: 200 });
+    await factory.auditEvents({ actions: ['factory.run.started', 'factory.run.ended'], limit: 200 });
     await factory.sessionActivity();
     expect(urls(fetchMock)).toEqual([
       'http://localhost:4111/web/factory/projects/fp-1/audit?actorIds=u1%2Cu2&before=c1&limit=200',
+      'http://localhost:4111/web/factory/projects/fp-1/audit?actions=factory.run.started%2Cfactory.run.ended&limit=200',
       'http://localhost:4111/web/factory/projects/fp-1/session-activity',
     ]);
   });
@@ -223,39 +225,19 @@ describe('Factory resource', () => {
     await expect(factory.auditEvents()).rejects.toThrow(/not a WireAuditPage/);
   });
 
-  describe('when the server is older than the board loop', () => {
+  it('returns each board as the server sends it, adding no loop parts by phase id', async () => {
     const phase = (id: string) => ({ id, title: id, kind: 'resting' });
+    const work = {
+      id: 'work',
+      title: 'Work',
+      initialPhase: 'triage',
+      phases: ['triage', 'execute', 'done'].map(phase),
+    };
+    mockFetch({ body: { boards: [work] } });
 
-    it('gives Work and the retired Review board the loop that server ran by fixed phase ids', async () => {
-      mockFetch({
-        body: {
-          boards: [
-            { id: 'work', title: 'Work', initialPhase: 'triage', phases: ['triage', 'execute', 'done'].map(phase) },
-            { id: 'review', title: 'Review', initialPhase: 'review', phases: ['review', 'done'].map(phase) },
-            { id: 'custom', title: 'Custom', initialPhase: 'triage', phases: [phase('triage')] },
-          ],
-        },
-      });
+    const { boards } = await client.getFactory('fp-1').boardCatalog();
 
-      const { boards } = await client.getFactory('fp-1').boardCatalog();
-
-      expect(boards.map(board => board.flow)).toEqual([
-        { triage: 'triage', build: 'execute', completed: 'done' },
-        { pullRequestReview: 'review', completed: 'done' },
-        undefined,
-      ]);
-    });
-
-    it('keeps the loop a newer server sends', async () => {
-      const flow = { triage: 'intake' };
-      mockFetch({
-        body: { boards: [{ id: 'work', title: 'Work', initialPhase: 'intake', phases: [phase('intake')], flow }] },
-      });
-
-      const { boards } = await client.getFactory('fp-1').boardCatalog();
-
-      expect(boards[0]?.flow).toEqual(flow);
-    });
+    expect(boards).toEqual([work]);
   });
 
   it('reads the board catalog, one board and the intake routes, and saves a board', async () => {

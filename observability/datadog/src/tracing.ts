@@ -17,7 +17,6 @@ import type {
   AnyExportedSpan,
   ModelGenerationAttributes,
   ModelInferenceAttributes,
-  ModelStepAttributes,
   ScoreEvent,
   FeedbackEvent,
 } from '@mastra/core/observability';
@@ -401,8 +400,8 @@ export class DatadogExporter extends BaseExporter {
     // is still the API call.
     const usageSpanType = isModelInferenceEnabled() ? SpanType.MODEL_INFERENCE : SpanType.MODEL_STEP;
     if (span.type === usageSpanType) {
-      const usage = (span.attributes as ModelStepAttributes | ModelInferenceAttributes | undefined)?.usage;
-      const metrics = formatUsageMetrics(usage);
+      const attrs = span.attributes as ModelInferenceAttributes | undefined;
+      const metrics = formatUsageMetrics(attrs?.usage, attrs?.costContext);
       if (metrics) {
         annotations.metrics = metrics;
       }

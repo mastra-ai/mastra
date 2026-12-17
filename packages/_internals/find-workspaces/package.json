@@ -1,6 +1,6 @@
 {
   "name": "@internal/find-workspaces",
-  "version": "0.0.8",
+  "version": "0.0.10",
   "description": "Vendored fork of find-workspaces@0.3.1 that globs with tinyglobby instead of fast-glob",
   "private": true,
   "type": "module",
@@ -38,8 +38,8 @@
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",
-    "@types/node": "22.19.15",
-    "tsdown": "0.23.1",
+    "@types/node": "22.20.8",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

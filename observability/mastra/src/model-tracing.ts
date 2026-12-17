@@ -55,7 +55,7 @@ function tracesSuspendedCallBeforeResume(): boolean {
 }
 
 import type { EndSpanOptionsWithTime } from './spans/default';
-import { extractOpenRouterCost, extractUsageMetrics } from './usage';
+import { extractOpenRouterCost, extractUsageMetrics, getServiceTier } from './usage';
 import type { OpenRouterCostResult } from './usage';
 
 // Run cancellation/deadlines interrupt work inside the model generation.
@@ -151,6 +151,12 @@ function getOpenRouterCostContext({ providerMetadata, stepProviderMetadata }: En
       reportedStepCount: costs.length,
     },
   };
+}
+
+/** Cost the provider reported for one model call. */
+function getCallCostContext(providerMetadata: EndGenerationOptions['providerMetadata'], model?: string) {
+  const stepProviderMetadata = [providerMetadata];
+  return getOpenRouterCostContext({ stepProviderMetadata }, model) ?? getGatewayCostContext({ stepProviderMetadata });
 }
 
 function formatPreviewLabel(label: unknown, fallback: string): string {
@@ -591,6 +597,12 @@ export class ModelSpanTracker {
         spanOptions.attributes.timeToFirstTokenMs = this.#timeToFirstTokenMs;
       }
       spanOptions.attributes.usage = extractUsageMetrics(usage, providerMetadata);
+      // Usage is summed over the generation, so it gets a service tier's price only when every call
+      // ran in that tier. A mix of tiers keeps the standard price.
+      const serviceTiers = (stepProviderMetadata ?? [providerMetadata]).map(getServiceTier);
+      if (serviceTiers[0] && serviceTiers.every(tier => tier === serviceTiers[0])) {
+        spanOptions.attributes.serviceTier = serviceTiers[0];
+      }
       spanOptions.attributes.costContext = providerCostContext ?? spanOptions.attributes.costContext;
       if (!spanOptions.attributes.costContext) {
         spanOptions.attributes.costContext = getGatewayCostContext({ stepProviderMetadata });
@@ -785,6 +797,7 @@ export class ModelSpanTracker {
 
     const usage = extractUsageMetrics(finish.output?.usage, finish.metadata?.providerMetadata);
     const responseModel = typeof finish.metadata?.modelId === 'string' ? finish.metadata.modelId : undefined;
+    const costContext = getCallCostContext(finish.metadata?.providerMetadata, responseModel ?? span.attributes?.model);
     const endOptions: EndSpanOptionsWithTime<SpanType.MODEL_INFERENCE> = {
       // This is the provider stream's completion boundary, before tool work
       // or a later continuation decision can change the enclosing run's result.
@@ -799,6 +812,7 @@ export class ModelSpanTracker {
       ...(options.endTime ? { endTime: options.endTime } : {}),
       attributes: {
         usage,
+        ...(costContext ? { costContext } : {}),
         finishReason: finish.stepResult.reason,
         warnings: finish.stepResult.warnings,
         ...(options.streamAttributes ?? this.#inferenceStreamAttributes()),

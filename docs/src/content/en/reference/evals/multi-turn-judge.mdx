@@ -96,7 +96,7 @@ const result = await runEvals({
     {
       // highlight-start
       scorer: createMultiTurnJudgeScorer({
-        model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+        model: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
         criterion:
           'The agent provided weather forecasts for London, Paris, and Tokyo, and gave weather-appropriate packing or clothing advice.',
       }),
@@ -107,7 +107,7 @@ const result = await runEvals({
 })
 ```
 
-Use `threshold: 1` to turn the verdict into a pass or fail: the score is binary, so any lower threshold always passes.
+Use `threshold: 1` to turn the verdict into a pass or fail: the score is binary, so any threshold above 0 passes only when the verdict is satisfied (score 1).
 
 ## Persisting scores
 
@@ -124,7 +124,7 @@ export const mastra = new Mastra({
   scorers: {
     // highlight-start
     'multi-turn-judge-scorer': createMultiTurnJudgeScorer({
-      model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+      model: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
       criterion: 'placeholder',
     }),
     // highlight-end

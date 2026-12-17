@@ -13,8 +13,15 @@ import { defineConfig } from 'tsdown';
 const EAGER_REQUIRE = 'var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();';
 const LAZY_REQUIRE = `var __createdRequire;
 var __require = (id) => (__createdRequire ??= createRequire(import.meta.url || 'file:///'))(id);`;
+// Newer Rolldown versions also emit a per-chunk helper that is already lazy but has no base path fallback.
+const CHUNK_REQUIRE = 'const require = __createRequire(import.meta.url);';
+const CHUNK_REQUIRE_WITH_FALLBACK = "const require = __createRequire(import.meta.url || 'file:///');";
+const REQUIRE_REWRITES: Array<[string, string]> = [
+  [EAGER_REQUIRE, LAZY_REQUIRE],
+  [CHUNK_REQUIRE, CHUNK_REQUIRE_WITH_FALLBACK],
+];
 
-// The replacement above matches Rolldown's helper as text. If a Rolldown update changes that text, the build
+// The replacements above match Rolldown's helper as text. If a Rolldown update changes that text, the build
 // must fail instead of shipping the eager helper again.
 function assertNoEagerRequire(dir: string) {
   for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
@@ -29,7 +36,10 @@ export default defineConfig({
   plugins: [
     {
       name: 'lazy-require-helper',
-      renderChunk: code => (code.includes(EAGER_REQUIRE) ? code.replaceAll(EAGER_REQUIRE, LAZY_REQUIRE) : null),
+      renderChunk: code => {
+        const rewritten = REQUIRE_REWRITES.reduce((out, [from, to]) => out.replaceAll(from, to), code);
+        return rewritten === code ? null : rewritten;
+      },
     },
   ],
   entry: [

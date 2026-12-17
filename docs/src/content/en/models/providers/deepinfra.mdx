@@ -7,7 +7,7 @@ description: "Browse Deep Infra model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/deepinfra.svg" alt="Deep Infra logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Deep Infra
 
-Access 81 Deep Infra models through Mastra's model router. Authentication is handled automatically using the `DEEPINFRA_API_KEY` environment variable.
+Access 80 Deep Infra models through Mastra's model router. Authentication is handled automatically using the `DEEPINFRA_API_KEY` environment variable.
 
 Learn more in the [Deep Infra documentation](https://deepinfra.com/models).
 
@@ -71,7 +71,7 @@ for await (const chunk of stream.textStream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 256000,
-    "maxOutput": 128000,
+    "maxOutput": 131072,
     "inputCost": 0.5,
     "outputCost": 3
   },
@@ -208,6 +208,18 @@ for await (const chunk of stream.textStream) {
     "outputCost": 0.294
   },
   {
+    "model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.098,
+    "outputCost": 0.294
+  },
+  {
     "model": "deepinfra/google/gemma-3-12b-it",
     "imageInput": true,
     "audioInput": false,
@@ -292,30 +304,6 @@ for await (const chunk of stream.textStream) {
     "outputCost": 0.76
   },
   {
-    "model": "deepinfra/inclusionAI/Ling-3.0-flash",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 32768,
-    "inputCost": 0.06,
-    "outputCost": 0.18
-  },
-  {
-    "model": "deepinfra/inclusionAI/Ling-3.0-flash-VL",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 32768,
-    "inputCost": 0.06,
-    "outputCost": 0.18
-  },
-  {
     "model": "deepinfra/inclusionAI/Ling-3.2-flash",
     "imageInput": true,
     "audioInput": false,
@@ -326,18 +314,6 @@ for await (const chunk of stream.textStream) {
     "maxOutput": 32768,
     "inputCost": 0.3,
     "outputCost": 0.9
-  },
-  {
-    "model": "deepinfra/inclusionAI/LingSante-3.1-air-VL",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 32768,
-    "inputCost": 0.12,
-    "outputCost": 0.36
   },
   {
     "model": "deepinfra/meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -796,6 +772,18 @@ for await (const chunk of stream.textStream) {
     "outputCost": 4.951
   },
   {
+    "model": "deepinfra/Qwen/Qwen4-35B-A3B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.06,
+    "outputCost": 0.36
+  },
+  {
     "model": "deepinfra/Qwen/Qwen4-Max",
     "imageInput": true,
     "audioInput": false,
@@ -864,8 +852,8 @@ for await (const chunk of stream.textStream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.285,
-    "outputCost": 0.95
+    "inputCost": 0.27,
+    "outputCost": 0.9
   },
   {
     "model": "deepinfra/thinkingmachines/Inkling-Small",

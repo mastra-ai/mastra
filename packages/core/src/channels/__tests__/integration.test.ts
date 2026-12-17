@@ -853,7 +853,7 @@ describe('reply mode through the agent loop', () => {
                       type: 'tool-call' as const,
                       toolCallId: `c${call}`,
                       toolName: 'reply_in_thread',
-                      input: JSON.stringify({ text: 'Replied via tool' }),
+                      input: JSON.stringify({ text: 'Replied via tool', final: true }),
                     },
                   ]
                 : [
@@ -892,7 +892,7 @@ describe('reply mode through the agent loop', () => {
     expect(posted).toEqual([{ markdown: 'Yes — Pablo acked all three tasks.' }]);
   });
 
-  it('posts once when the model replies with the tool', async () => {
+  it('posts once and ends the turn when the model sends its final reply with the tool', async () => {
     const { posted } = await slackRun(['read', 'reply', { text: 'Relayed.' }]);
 
     expect(posted).toEqual([{ markdown: 'Replied via tool' }]);

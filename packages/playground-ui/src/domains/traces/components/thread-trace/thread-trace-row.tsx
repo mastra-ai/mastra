@@ -227,7 +227,7 @@ export function ThreadTraceRow({
               {detailsHeader && (
                 // Measured: its height is taken out of the span tree budget so the card never overshoots the messages.
                 <div ref={detailsHeaderBox.ref} data-slot="thread-trace-details-header">
-                  <DataPanel.Header divided>{detailsHeader}</DataPanel.Header>
+                  <DataPanel.Header divider="always">{detailsHeader}</DataPanel.Header>
                 </div>
               )}
               {spans}

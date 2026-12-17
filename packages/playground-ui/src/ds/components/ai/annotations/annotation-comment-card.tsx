@@ -14,6 +14,7 @@ export interface AnnotationCommentCardProps {
   onCommentChange: (comment: string) => void;
   onRemove: () => void;
   onDone: () => void;
+  noun?: string;
 }
 
 export function AnnotationCommentCard({
@@ -23,20 +24,21 @@ export function AnnotationCommentCard({
   onCommentChange,
   onRemove,
   onDone,
+  noun = 'Annotation',
 }: AnnotationCommentCardProps) {
   return (
     <div data-slot="annotation-comment-card" className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <AnnotationNumber>{number}</AnnotationNumber>
         <Txt as="span" variant="label" className="flex-1">
-          Annotation {number}
+          {noun} {number}
         </Txt>
         <Button
           type="button"
           variant="ghost"
           size="icon-sm"
           className="-my-1 -me-1"
-          tooltip={`Remove annotation ${number}`}
+          tooltip={`Remove ${noun.toLowerCase()} ${number}`}
           onClick={onRemove}
         >
           <TrashIcon />
@@ -47,7 +49,7 @@ export function AnnotationCommentCard({
       </blockquote>
       <Textarea
         ref={commentRef}
-        aria-label={`Comment on annotation ${number}`}
+        aria-label={`Comment on ${noun.toLowerCase()} ${number}`}
         placeholder="Add a comment"
         rows={3}
         className="min-h-18 resize-none"

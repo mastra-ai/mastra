@@ -500,14 +500,19 @@ describe('Board card pending states', () => {
     stubBoardEndpoints();
     const requests: unknown[] = [];
     const ineligibleReads: string[] = [];
-    const { flow: _flow, ...boardWithoutLoop } = workBoardInfo;
+    // Without a review phase, the board has no pull request loop.
+    const boardWithoutLoop = {
+      ...workBoardInfo,
+      phases: workBoardInfo.phases
+        .filter(phase => phase.context !== 'review')
+        .map(({ tools: _tools, ...phase }) => phase),
+    };
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () =>
         HttpResponse.json({
           boards: [
             {
               ...boardWithoutLoop,
-              flow: {},
               phases: boardWithoutLoop.phases
                 .toSorted((a, b) => Number(b.id === 'triage') - Number(a.id === 'triage'))
                 .map(phase =>

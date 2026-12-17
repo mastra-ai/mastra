@@ -12,13 +12,7 @@ import { pruneAgentLoopSnapshot } from '../../../loop/workflows/prune-snapshot';
 import type { StepResultReads } from '../../../loop/workflows/prune-snapshot';
 import type { Mastra } from '../../../mastra';
 import { InternalSpans } from '../../../observability';
-import type {
-  AIModelGenerationSpan,
-  ExportedSpan,
-  ObservabilityInstance,
-  Span,
-  SpanType,
-} from '../../../observability';
+import type { AIModelGenerationSpan, ObservabilityInstance, Span, SpanType } from '../../../observability';
 import { calculateObservedUsage, isUsageIncomplete, subtractReportedUsage } from '../../../observability/usage';
 import { currentRunGeneration } from '../../../storage/run-fencing';
 import { ChunkFrom } from '../../../stream/types';
@@ -50,7 +44,7 @@ import {
 } from '../execution-fence';
 import { withExecutionStreamProducer } from '../execution-stream-publisher';
 import { getRunRegistryEntry, globalRunRegistry, takeRunScorerInstances } from '../run-registry';
-import { liveSegmentSpan, segmentSpanData } from '../segment-spans';
+import { liveOrRebuiltAgentSpan, liveSegmentSpan, segmentSpanData } from '../segment-spans';
 import {
   CONSUMED_SIGNAL_IDS_KEY,
   closeStoredSignalRun,
@@ -59,13 +53,13 @@ import {
 } from '../stored-signal-drain';
 import type { StoredSignalDrain } from '../stored-signal-drain';
 import { emitChunkEvent, emitFinishEvent, emitIterationCompleteEvent } from '../stream-adapter';
+import { publishesToReplay } from '../suspension-publishes';
 import type {
   DurableToolCallInput,
   DurableAgenticWorkflowInput,
   DurableAgenticExecutionOutput,
   DurableLLMStepOutput,
   DurableToolCallOutput,
-  RunRegistryEntry,
 } from '../types';
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
 import { createRunMessageList } from '../utils/run-message-list';
@@ -266,17 +260,6 @@ function runTopicReplays(rt: DurableLoopRuntime): boolean {
   return agentBus?.__replaysTopic?.(topic) ?? true;
 }
 
-function liveOrRebuiltAgentSpan(
-  agentSpanData: ExportedSpan<SpanType.AGENT_RUN> | undefined,
-  reg: RunRegistryEntry | undefined,
-  observability: ObservabilityInstance | undefined,
-): Span<SpanType.AGENT_RUN> | undefined {
-  if (!agentSpanData) return undefined;
-  return (
-    liveSegmentSpan(agentSpanData, reg?.resumeAgentSpan, reg?.agentSpan) ?? observability?.rebuildSpan(agentSpanData)
-  );
-}
-
 /**
  * Builds the durable agent loop on the shared `BaseAgenticLoopBuilder` shape.
  *
@@ -457,7 +440,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
 
   /** Each tool call runs as its own step with suspend support. */
   protected override toolCallStep() {
-    return createDurableToolCallStep();
+    return createDurableToolCallStep({ publishSuspensionAfterSave: this.#options?.engine === 'evented' });
   }
 
   protected override llmMappingStep() {
@@ -1198,6 +1181,35 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           // is owned by the dedicated opt-in path (`recovery.durableAgents:
           // 'auto'`) with leasing/fencing (issue #22598).
           autoRestartActiveRuns: false,
+          // The native evented engine saves a suspension after the tool step that raised it returns, so
+          // the step captures its prompts and they are published here, once it can be answered (COR-1627).
+          ...(this.#options?.engine === 'evented'
+            ? {
+                onSuspendPersisted: async ({ runId, pubsub, requestContext, result, mastra }) => {
+                  const claim = getExecutionClaim(requestContext, runId);
+                  const captured = publishesToReplay(result, runId, claim?.executionId);
+                  if (captured.publishes.length === 0) return;
+                  const agentId = claim?.agentId ?? captured.agentId;
+                  // Through the producer the step would have published with, which also writes the thread.
+                  const target = agentId
+                    ? withExecutionStreamProducer(pubsub, {
+                        runId,
+                        agentId,
+                        mastra: mastra as Mastra | undefined,
+                        claim,
+                      })
+                    : pubsub;
+                  const publishes = captured.publishes;
+                  for (const { topic, event } of publishes) {
+                    try {
+                      await target.publish(topic, event as Parameters<PubSub['publish']>[1]);
+                    } catch (error) {
+                      mastra?.getLogger?.()?.error?.(`Couldn't publish a suspension event of run ${runId}`, { error });
+                    }
+                  }
+                },
+              }
+            : {}),
           // Internal durable-agent execution plumbing — see singleIterationWorkflow.
           tracingPolicy: {
             internal: InternalSpans.WORKFLOW,

@@ -18,7 +18,7 @@ import type {
 import {
   boardEventHandlers,
   boardForWorkItem,
-  cardBoardFlow,
+  pullRequestReviewPhase,
   eventBoardId,
   isTerminalWorkItem,
   cardOwnsBranch,
@@ -29,11 +29,11 @@ import {
   sourceExternalId,
   trustedPullRequestSource,
   rulePhaseField,
-  withBoardClosure,
-  withBoardFlow,
+  withPullRequestLoop,
   workingPullRequest,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
+import { OUTCOME_RECORDS_METADATA_KEY, settledOutcomeRecords } from '../../boards/phase-outcomes.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { ProjectBoardSource } from '../../boards/project-boards.js';
 import {
@@ -648,7 +648,7 @@ export class GitLabRules {
         authoringItem &&
         (actorTrusted || mergeRequestAuthorTrusted) &&
         eligibleHome(authoringItem) &&
-        cardBoardFlow(this.#boards(authoringItem), authoringItem).pullRequestReview !== undefined
+        pullRequestReviewPhase(this.#boards(authoringItem).get(boardForWorkItem(authoringItem))) !== undefined
       ) {
         home = { card: authoringItem, reason: 'authored' };
       } else if (closed[0]) {
@@ -871,6 +871,11 @@ export class GitLabRules {
         if (input.event === 'mergeRequestMerged' && typeof item.metadata?.reviewVerdict === 'string') {
           patch.reviewVerdict = null;
         }
+        const settledReviews =
+          input.event === 'mergeRequestMerged'
+            ? settledOutcomeRecords(item.metadata, input.mergeRequestIid)
+            : undefined;
+        if (settledReviews) patch[OUTCOME_RECORDS_METADATA_KEY] = settledReviews;
       }
       try {
         await this.options.storage.update({
@@ -986,13 +991,13 @@ export class GitLabRules {
             },
             board: boardForWorkItem(input.item),
             itemRevision: input.item.revision,
-            ...withBoardClosure(this.#boards(input), input.item),
             ...rulePhaseField(this.#boards(input), input.item),
-            ...withBoardFlow(this.#boards(input), input.item),
+            ...withPullRequestLoop(this.#boards(input), input.item),
           }
         : {}),
       ...(input.board ? { intake: input.board } : {}),
       ...(input.pullRequestHome ? { pullRequestHome: input.pullRequestHome } : {}),
+      ...(input.mergeRequestOpenedScope === 'intake' ? { mergeRequestIntake: true } : {}),
       event: input.event,
       deliveryId: input.parsed.deliveryId,
       factory: { createdAt: input.factoryProject.createdAt.toISOString() },
@@ -1069,11 +1074,8 @@ export class GitLabRules {
       input.mergeRequestOpenedScope === 'intake' ? undefined : eventBoardId(context),
       'gitlab',
     );
-    const rule =
-      input.mergeRequestOpenedScope === 'board'
-        ? boardRules?.mergeRequestOpened
-        : selectEventRule(this.options.gitlab.rules, boardRules, input.event);
-    // Without a board handler the authoring card has nothing to answer; skip
+    const rule = selectEventRule(this.options.gitlab.rules, boardRules, input.event);
+    // A board that switched the handler off leaves the authoring card nothing to answer; skip
     // recording an empty evaluation for it.
     if (input.mergeRequestOpenedScope === 'board' && !rule) return { status: 'ignored' };
     const ownedByDeployment = deploymentOwnsEvent(boardRules, input.event);

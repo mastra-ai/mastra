@@ -272,7 +272,7 @@ export async function dispatchSlashCommand(
       await handlePermissionsCommand(ctx, args);
       return true;
     case 'yolo':
-      handleYoloCommand(ctx);
+      await handleYoloCommand(ctx);
       return true;
     case 'voice':
       await handleVoiceCommand(ctx, args);

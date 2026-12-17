@@ -77,13 +77,14 @@ export class PullTransport implements WorkerTransport {
 
   async stop(options?: WorkerTransportStopOptions): Promise<void> {
     const drainTimeout = assertDrainTimeout(options?.drainTimeout ?? this.#drainTimeout, 'PullTransport.stop()');
+    const deadline = Date.now() + drainTimeout;
     // Unsubscribe first so no new events land while we drain; events already
     // handed to the router keep running and may still publish/ack/nack.
     for (const { topic, cb } of this.#callbacks) {
       await this.#pubsub.unsubscribe(topic, cb);
     }
     this.#callbacks = [];
-    await this.#drainInFlight(drainTimeout);
+    await this.#drainInFlight(Math.max(0, deadline - Date.now()));
 
     await this.#pubsub.flush();
   }

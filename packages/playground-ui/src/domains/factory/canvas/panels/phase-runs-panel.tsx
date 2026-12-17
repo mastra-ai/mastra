@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
 import {
   MAX_PHASE_GOAL_RUNS,
   MAX_PHASE_INSTRUCTIONS,
@@ -20,48 +20,33 @@ import {
   InputNumberIncrement,
   InputNumberInput,
 } from '@/ds/components/InputNumber';
-import { Switch } from '@/ds/components/Switch';
 import { Txt } from '@/ds/components/Txt';
 import { IconChainLink3 } from '@/ds/icons/central/IconChainLink3';
 import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
 
-/** A Factory tool a phase can grant the session working a card there. */
-export interface PhaseToolOption<Tool extends string = string> {
-  id: Tool;
-  label: string;
-}
-
 /** The session a phase's agent works in: its own context, else the default every phase shares. */
 const sessionOf = (phase: PanelPhase, defaultSession: string) => phase.runner?.context || defaultSession;
 
-/** What the agent is told and given when the phase starts: instructions, goal, session and Factory tools. */
-export function PhaseRunsPanel<Tool extends string>({
+/** What the agent is told and given when the phase starts: instructions, goal and session. */
+export function PhaseRunsPanel({
   phase,
   phases,
-  boardId,
   defaultSession,
-  phaseTools,
   disabled,
   onRunner,
-  onTools,
   onBack,
 }: {
   phase: PanelPhase;
   phases: readonly PanelPhase[];
-  boardId: string;
   /** The session a phase that names none works in. */
   defaultSession: string;
-  /** The Factory tools a phase can grant. */
-  phaseTools: readonly PhaseToolOption<Tool>[];
   disabled: boolean;
   onRunner: (runner: Partial<PanelPhaseRunner>) => void;
-  onTools: (tools: Tool[] | null) => void;
   onBack: () => void;
 }) {
   const instructions = phase.runner?.instructions ?? '';
   const goal = phase.runner?.goal;
   const objective = goal?.objective ?? '';
-  const tools = phase.tools ?? [];
   const session = sessionOf(phase, defaultSession);
   const sharing = phases
     .filter(
@@ -75,7 +60,7 @@ export function PhaseRunsPanel<Tool extends string>({
         <Button size="icon-sm" variant="ghost" tooltip={`Back to ${phase.name}`} onClick={onBack}>
           <IconChevronLeftMedium />
         </Button>
-        <BoardStageIcon stage={phase.key} kind={phaseIconKind(boardId, phase.kind)} decorative />
+        <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
         <Txt as="h2" variant="card-title-strong" truncate className="min-w-0">
           {phase.name}
         </Txt>
@@ -159,30 +144,6 @@ export function PhaseRunsPanel<Tool extends string>({
             {sharing.length > 0 ? `Shared with ${sharing.join(', ')}, one per card` : 'One per card'}
           </Txt>
         </p>
-      </div>
-
-      <div role="group" aria-label="Factory tools" className="flex flex-col gap-2 px-1">
-        <Txt as="span" variant="caption" tone="muted">
-          Factory tools
-        </Txt>
-        {phaseTools.map(tool => (
-          <div key={tool.id} className="flex items-center justify-between gap-1.5">
-            <Txt as="span" variant="caption">
-              {tool.label}
-            </Txt>
-            <Switch
-              aria-label={`${phase.name}: ${tool.label}`}
-              checked={tools.includes(tool.id)}
-              disabled={disabled}
-              onCheckedChange={checked => {
-                const chosen = phaseTools
-                  .map(({ id }) => id)
-                  .filter(id => (id === tool.id ? checked : tools.includes(id)));
-                onTools(chosen.length > 0 ? chosen : null);
-              }}
-            />
-          </div>
-        ))}
       </div>
     </>
   );

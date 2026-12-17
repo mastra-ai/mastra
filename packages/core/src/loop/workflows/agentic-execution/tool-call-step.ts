@@ -6,6 +6,7 @@ import { resolveDeclineReason } from '../../../agent/tool-approval';
 import { executeAdoptedBackgroundOperation } from '../../../background-tasks/adoption';
 import { sanitizeToolArguments } from '../../../background-tasks/resolve-config';
 import type { BackgroundTaskProgressChunk, ToolBackgroundConfig } from '../../../background-tasks/types';
+import { BackgroundTaskWaitAbortedError } from '../../../background-tasks/wait-aborted-error';
 import type { MastraDBMessage } from '../../../memory';
 import { BACKGROUND_WORK_CONTEXT, notifyBackgroundWorkTerminal } from '../../../processors/background-work-signals';
 import { safeEnqueue } from '../../../stream/base';
@@ -14,6 +15,7 @@ import type { ChunkType, LanguageModelUsage, ProviderMetadata } from '../../../s
 import {
   getTransformedToolPayload,
   hasTransformedToolPayload,
+  transformToolPayloadForTargets,
   withToolPayloadTransformProviderMetadata,
 } from '../../../tools/payload-transform';
 import { findProviderToolByName } from '../../../tools/provider-tool-utils';
@@ -68,7 +70,7 @@ import { TOOL_ABORT_NOTICE } from '../../shared/tool-abort-grace';
 import { applyToolPayloadTransformToChunk } from '../../shared/tool-payload-transform';
 import { dehydrateStreamState } from '../../suspended-stream-state';
 import type { OuterLLMRun } from '../../types';
-import { serializeToolError, ToolNotFoundError } from '../errors';
+import { formatToolNotFoundMessage, serializeToolError, ToolNotFoundError } from '../errors';
 import { toolCallInputSchema, toolCallOutputSchema } from '../schema';
 import {
   EAGER_TOOL_ABORT_SIGNAL,
@@ -101,7 +103,8 @@ type AddToolMetadataOptions = {
 } & (
   | {
       type: 'approval';
-      suspendPayload?: never;
+      /** What a tool passed to `suspend()` along with its approval request. */
+      suspendPayload?: unknown;
     }
   | {
       type: 'suspension';
@@ -211,6 +214,35 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           },
         }) as Promise<ChunkType<OUTPUT>>;
 
+      /**
+       * A suspend payload that travels with an approval, as clients see it (`display`) and as the
+       * transcript stores it: each through the run's or tool's `suspend` transform, when one is set.
+       * The approval chunk's own transform only covers the args.
+       */
+      const approvalSuspendPayload = async (
+        suspendPayload: unknown,
+      ): Promise<{ display?: unknown; transcript?: unknown }> => {
+        if (suspendPayload === undefined) return {};
+        const transform = await transformToolPayloadForTargets(
+          {
+            phase: 'suspend',
+            toolName: inputData.toolName,
+            toolCallId: inputData.toolCallId,
+            input: inputData.args,
+            suspendPayload,
+            providerMetadata: inputData.providerMetadata as Record<string, unknown> | undefined,
+          },
+          transformSource,
+          logger,
+        );
+        const display = transform?.display?.suspend;
+        const transcript = transform?.transcript?.suspend;
+        return {
+          display: hasTransformedToolPayload(display) ? display.transformed : suspendPayload,
+          transcript: hasTransformedToolPayload(transcript) ? transcript.transformed : suspendPayload,
+        };
+      };
+
       const addToolMetadata = ({
         toolCallId,
         toolName,
@@ -241,12 +273,11 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               : hasTransformedToolPayload(suspendTransform)
                 ? suspendTransform.transformed
                 : args;
+        // An approval's chunk carries no suspend payload, so its caller passes the payload already transformed.
         const transformedSuspendPayload =
-          type === 'suspension'
-            ? hasTransformedToolPayload(suspendTransform)
-              ? suspendTransform.transformed
-              : suspendPayload
-            : undefined;
+          type === 'suspension' && hasTransformedToolPayload(suspendTransform)
+            ? suspendTransform.transformed
+            : suspendPayload;
         const entry = {
           toolCallId,
           toolName,
@@ -265,7 +296,9 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           // The delegate's own tool call that paused. Resume stays keyed on `toolCallId`.
           ...(delegatedToolCallId ? { delegatedToolCallId } : {}),
           ...(delegatedToolName ? { delegatedToolName } : {}),
-          ...(type === 'suspension' ? { suspendPayload: transformedSuspendPayload } : {}),
+          ...(type === 'suspension' || transformedSuspendPayload !== undefined
+            ? { suspendPayload: transformedSuspendPayload }
+            : {}),
           resumeSchema,
           ...(toolStateTransformMetadata ? { metadata: toolStateTransformMetadata } : {}),
         };
@@ -507,19 +540,32 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
       // Reject if tool doesn't exist or isn't in the active set for this step
       const isHiddenByActiveTools = stepActiveTools && toolKey && !stepActiveTools.includes(toolKey);
       if (!tool || isHiddenByActiveTools) {
-        const availableToolNames = stepActiveTools ?? Object.keys(stepTools || {});
-        const availableToolsStr =
-          availableToolNames.length > 0 ? ` Available tools: ${availableToolNames.join(', ')}` : '';
+        // Only name tools this step actually offers: an activeTools allowlist can
+        // list tools (such as load_tool in auto-load mode) that are not in the tool map.
+        const offeredToolNames = Object.keys(stepTools || {});
+        const availableToolNames = stepActiveTools
+          ? stepActiveTools.filter(name => offeredToolNames.includes(name))
+          : offeredToolNames;
         return {
           // The workflow step output crosses the evented engine's pubsub boundary, where
           // `JSON.stringify` reduces Error instances to `{}`. Serialize to a plain object
           // here so `name`/`message`/`stack` survive and the consumer can reify the Error.
           error: serializeToolError(
-            new ToolNotFoundError(
-              `Tool "${inputData.toolName}" not found.${availableToolsStr}. Call tools by their exact name only — never add prefixes, namespaces, or colons.`,
-            ),
+            new ToolNotFoundError(formatToolNotFoundMessage(inputData.toolName, availableToolNames)),
           ),
           ...inputData,
+        };
+      }
+
+      // A queued call must not start side effects after the run has stopped (#31160).
+      // Eager invocations settle on their own signal, and a workflow resume is work the
+      // caller already asked to continue. Model-supplied `args.resumeData` is untrusted and
+      // does not exempt a call. A tool already inside execute is not reached here.
+      if (!isEagerExecution && workflowResumeData == null && abortSignal?.aborted) {
+        return {
+          ...inputData,
+          result: TOOL_ABORT_NOTICE,
+          aborted: true,
         };
       }
 
@@ -687,6 +733,10 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               now: readScoped(scopeCtx, NOW_KEY, 'now'),
             });
             const { usage: suspendedStepUsage, providerMetadata: suspendedStepProviderMetadata } = takeSuspendedStep();
+            // What the tool passed along with its approval request, as a suspension carries its payload.
+            // Not for a delegated pause: there the payload is the wrapper's copy of the sub-agent's
+            // approval, whose args would be stored without their transcript transform.
+            const approvalPayload = fromDelegate ? {} : await approvalSuspendPayload(suspendPayload);
             const approvalChunk = await transformChunk({
               type: 'tool-call-approval',
               runId,
@@ -695,6 +745,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 toolCallId: inputData.toolCallId,
                 toolName: approvalToolName,
                 args: approvalArgs,
+                ...(approvalPayload.display !== undefined ? { suspendPayload: approvalPayload.display } : {}),
                 ...(delegatedToolCallId ? { delegatedToolCallId } : {}),
                 ...(delegatedToolName ? { delegatedToolName } : {}),
                 resumeSchema: approvalResumeSchema,
@@ -712,6 +763,8 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 ? { parentToolName: inputData.toolName, parentArgs: inputData.args }
                 : {}),
               type: 'approval',
+              // Stored too, so a client can read it after a reload.
+              suspendPayload: approvalPayload.transcript,
               suspendedToolRunId: options.runId,
               delegatedToolCallId,
               delegatedToolName,
@@ -1609,7 +1662,24 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           // restart-reattach was added during the shared-core extraction):
           // a replayed awaited call still owes the model the real result.
           if (bgOutcome.disposition === 'awaited') {
-            const completedTask = await bgOutcome.waitForCompletion({ abortSignal });
+            let completedTask: Awaited<ReturnType<typeof bgOutcome.waitForCompletion>>;
+            try {
+              completedTask = await bgOutcome.waitForCompletion({ abortSignal });
+            } catch (error) {
+              // Only the abort that stopped this wait: its reason, or the manager's stand-in when the
+              // signal carried none. An unrelated rejection still fails the step.
+              const stoppedByAbort =
+                abortSignal?.aborted &&
+                (abortSignal.reason != null
+                  ? error === abortSignal.reason
+                  : error instanceof BackgroundTaskWaitAbortedError);
+              if (!stoppedByAbort) throw error;
+              return {
+                ...inputData,
+                result: TOOL_ABORT_NOTICE,
+                aborted: true,
+              };
+            }
             // Cancellation deregisters the task context without calling onResult, so there is no reconciliation to await.
             let reconciledValidationError: ModelFacingValidationError | undefined;
             if (completedTask.status !== 'cancelled') {

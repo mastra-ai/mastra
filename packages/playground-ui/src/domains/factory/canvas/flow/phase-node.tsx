@@ -1,14 +1,13 @@
 import { TriangleAlert } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { ComponentType } from 'react';
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
-import type { BoardPhaseKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
+import type { BoardPhaseKind, PhaseLook } from '../../board/board-icons';
 import { CANVAS_SELECTED_RING } from './rule-chip';
 import type { FlowEmphasis } from './rule-chip';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { IconArrowSplitUp } from '@/ds/icons/central/IconArrowSplitUp';
 import { IconFlag2 } from '@/ds/icons/central/IconFlag2';
-import { IconHammer } from '@/ds/icons/central/IconHammer';
 import { IconHand5Finger } from '@/ds/icons/central/IconHand5Finger';
 import { IconLock } from '@/ds/icons/central/IconLock';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
@@ -21,7 +20,7 @@ import type { LinkComponent } from '@/ds/types/link-component';
 import { cn } from '@/utils/cn';
 
 /** A phase as the canvas draws it. */
-export interface FlowPhase {
+export interface FlowPhase extends PhaseLook {
   key: string;
   name: string;
   kind: BoardPhaseKind;
@@ -36,12 +35,9 @@ export interface FlowPhaseWork {
   /** The exit tool, and who approves it. */
   exit: { id: string; approval: string } | undefined;
   goal: { maxRuns?: number } | undefined;
-  /** The phase's tools by name, comma-separated; empty when it has none. */
-  tools: string;
 }
 
 interface PhaseNodeProps {
-  boardId: string;
   phase: FlowPhase;
   phases: readonly FlowPhase[];
   /** The phases its cards can move to, itself left out. */
@@ -71,7 +67,6 @@ export const PHASE_CARD = 'relative flex w-75 flex-col gap-1.5 rounded-2xl p-3 m
 
 /** A phase on the canvas: who works its cards, how they leave, and where they can go next. */
 export function PhaseNode({
-  boardId,
   phase,
   phases,
   next,
@@ -114,7 +109,7 @@ export function PhaseNode({
       )}
     >
       <div data-inlet-at="" className="flex min-w-0 items-center gap-2">
-        <BoardStageIcon stage={phase.key} kind={phaseIconKind(boardId, phase.kind)} decorative />
+        <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
         <Link
           href={href}
           aria-current={emphasis === 'selected' ? 'true' : undefined}
@@ -151,14 +146,7 @@ export function PhaseNode({
       {(next.length > 0 || moves) && (
         <div className="flex gap-2 border-t border-border pt-2">
           {moves ? (
-            <MovesPicker
-              boardId={boardId}
-              phase={phase}
-              phases={phases}
-              next={next}
-              shown={emphasis === 'selected'}
-              {...moves}
-            />
+            <MovesPicker phase={phase} phases={phases} next={next} shown={emphasis === 'selected'} {...moves} />
           ) : (
             // Centred on the 24px chips beside it, where the picker's 24px button sits when moves can change.
             <IconArrowSplitUp
@@ -172,7 +160,7 @@ export function PhaseNode({
               const target = phases.find(other => other.key === key);
               return (
                 <li key={key} className="flex h-6 min-w-0 items-center gap-1 rounded-lg bg-background px-1.5">
-                  {target && <BoardStageIcon stage={key} kind={phaseIconKind(boardId, target.kind)} decorative />}
+                  {target && <PhaseIcon kind={target.kind} icon={target.icon} decorative />}
                   <span className="truncate text-body-sm text-foreground">{target?.name ?? key}</span>
                   {automatic.has(key) && (
                     <IconZap tone="muted" className="size-icon-xs shrink-0" aria-label="on its own" />
@@ -190,7 +178,7 @@ export function PhaseNode({
 function PhaseWork({ kind, work }: { kind: BoardPhaseKind; work: FlowPhaseWork | undefined }) {
   if (kind === 'resting') return <WorkRow icon={IconHand5Finger} label="Waits for someone" />;
   if (kind !== 'working' || !work) return null;
-  const { goal, tools } = work;
+  const { goal } = work;
   return (
     <>
       <WorkRow
@@ -214,7 +202,6 @@ function PhaseWork({ kind, work }: { kind: BoardPhaseKind; work: FlowPhaseWork |
           detail={goal.maxRuns === undefined ? undefined : `Pauses after ${goal.maxRuns} runs`}
         />
       )}
-      {tools && <WorkRow icon={IconHammer} label={tools} />}
     </>
   );
 }
@@ -269,7 +256,6 @@ const SWAP =
  * of its own.
  */
 function MovesPicker({
-  boardId,
   phase,
   phases,
   next,
@@ -277,7 +263,6 @@ function MovesPicker({
   required,
   onChange,
 }: {
-  boardId: string;
   phase: FlowPhase;
   phases: readonly FlowPhase[];
   /** The phases its cards can move to now, itself left out. */
@@ -343,7 +328,7 @@ function MovesPicker({
                 disabled={locked}
                 onCheckedChange={() => toggle(other.key)}
               >
-                <BoardStageIcon stage={other.key} kind={phaseIconKind(boardId, other.kind)} decorative />
+                <PhaseIcon kind={other.kind} icon={other.icon} decorative />
                 <span className="truncate">{other.name}</span>
                 {locked && <IconLock className="ml-auto size-icon-xs" aria-label="Factory makes this move" />}
               </DropdownMenu.CheckboxItem>

@@ -1,6 +1,6 @@
 import type { FactoryProject, FactoryUserSession, LiveSessionResponse, WorkItem } from '@mastra/client-js';
 import { createContext, useContext } from 'react';
-import type { AnchorHTMLAttributes, ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes } from 'react';
+import type { AnchorHTMLAttributes, ComponentType, ForwardRefExoticComponent, RefAttributes } from 'react';
 
 import type { ModelDefaultsAnchor, SettingsSection, VOICE_INPUT_ANCHOR } from '../services/sessionSettings';
 
@@ -142,8 +142,6 @@ export interface SessionSlots {
    * `SubmitPlanCard` and `SubmitPlanCardSkeleton`. Without it a plan shows only when the call carries it inline.
    */
   SubmitPlan?: ComponentType<TranscriptSubmitPlanProps>;
-  /** Beside a run error the gateway's credits caused: where to add credits. */
-  gatewayCreditsAction?: ReactNode;
 }
 
 export const SessionHostContext = createContext<SessionHost | null>(null);

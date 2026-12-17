@@ -117,7 +117,7 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/xai',
-          label: 'xAI',
+          label: 'SpaceXSI',
         },
         {
           type: 'doc',
@@ -1223,6 +1223,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/regolo-ai',
           label: 'Regolo AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/respan',
+          label: 'Respan',
         },
         {
           type: 'doc',

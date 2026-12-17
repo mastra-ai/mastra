@@ -1,5 +1,18 @@
 # @mastra/auth-workos
 
+## 1.8.0-alpha.0
+
+### Minor Changes
+
+- Added `WorkOSAgentIdentity` for autonomous and user-delegated tokens, token verification, and session revocation. The provider creates WorkOS blueprints or uses IDs you supply, caches autonomous tokens until shortly before expiration, and exposes the verified organization as `organizationId`. This feature requires an Enterprise license in production. ([#33063](https://github.com/mastra-ai/mastra/pull/33063))
+
+## 1.7.2
+
+### Patch Changes
+
+- Updated dependencies [[`e3334db`](https://github.com/mastra-ai/mastra/commit/e3334dbc60bb9c255289722f8a945956be91e1f8)]:
+  - @mastra/auth@1.2.2
+
 ## 1.7.2-alpha.0
 
 ### Patch Changes

@@ -26,10 +26,8 @@ const speaker = new Speaker({
 
 // Initialize a real-time voice provider
 const voice = new OpenAIRealtimeVoice({
-  realtimeConfig: {
-    model: 'gpt-5.1',
-    apiKey: process.env.OPENAI_API_KEY,
-  },
+  model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
+  apiKey: process.env.OPENAI_API_KEY,
   speaker: 'alloy', // Default voice
 })
 // Connect to the real-time service
@@ -43,7 +41,7 @@ voice.on('speaker', stream => {
 const microphoneStream = getMicrophoneStream()
 await voice.send(microphoneStream)
 // Trigger the AI to respond
-await voice.answer()
+await voice.answer({})
 ```
 
 ## Parameters
@@ -53,10 +51,11 @@ await voice.answer()
 <PropertiesTable
   content={[
   {
-    name: 'options',
-    type: 'Record<string, unknown>',
-    description: 'Provider-specific options for the response',
-    isOptional: true,
+    name: 'params',
+    type: '{ options?: Realtime.ResponseConfig }',
+    description:
+      'For `OpenAIRealtimeVoice`, an object whose `options` field is sent as the response configuration (for example, `modalities` or `instructions`). Pass `{}` to use the session defaults. Other providers accept their own options object.',
+    isOptional: false,
   },
 ]}
 />

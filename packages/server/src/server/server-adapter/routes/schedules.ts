@@ -9,7 +9,7 @@ import {
   RUN_SCHEDULE_ROUTE,
   UPDATE_SCHEDULE_ROUTE,
 } from '../../handlers/schedules';
-import type { ServerRoute } from '.';
+import type { ServerRoute } from './index';
 
 export const SCHEDULES_ROUTES: ServerRoute<any, any, any>[] = [
   LIST_SCHEDULES_ROUTE,

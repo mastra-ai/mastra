@@ -592,6 +592,10 @@ export class DurableAgent<
     return this.#wrappedAgent.getToolPayloadTransform();
   }
 
+  override getToolSchemaCompat() {
+    return this.#wrappedAgent.getToolSchemaCompat();
+  }
+
   override __getGoalConfig() {
     return this.#wrappedAgent.__getGoalConfig();
   }
@@ -784,7 +788,6 @@ export class DurableAgent<
       this.executionEngine.workflow ??
       this.executionEngine.getWorkflow({
         maxSteps: this.#maxSteps,
-        workflowEngine: this.workflowEngine,
         storesRunsInJournal: this.storesRunsInJournal,
         shouldPersistSnapshot: this.userShouldPersistSnapshot,
         logger: this.logger,

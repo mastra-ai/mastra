@@ -1038,6 +1038,19 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
       expect(output).not.toMatch(/['"]lodash\/kebabCase(\.js)?['"]/);
     });
 
+    it('should not depend on hono-openapi at runtime', async () => {
+      const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+      const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
+      const output = (await Promise.all(bundleFiles.map(file => readFile(join(outputDir, file), 'utf-8')))).join('\n');
+      const packageJson = JSON.parse(await readFile(join(outputDir, 'package.json'), 'utf-8'));
+
+      // The deployer tags routes with its own `describeRoute`, so the built server must neither import
+      // `hono-openapi` nor install it (it pins Hono 4 as a peer dependency).
+      expect(bundleFiles.length).toBeGreaterThan(0);
+      expect(output).not.toMatch(/from\s*['"]hono-openapi['"]|import\(\s*['"]hono-openapi['"]\s*\)/);
+      expect(packageJson.dependencies ?? {}).not.toHaveProperty('hono-openapi');
+    });
+
     it('should retain the custom-route request retention through production bundling (#31937)', async () => {
       const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
       const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
@@ -1415,15 +1428,9 @@ export const mastra = new Mastra({
       timeout,
     );
 
-    // `server.drain: 'step'` hands runs to another process, which the in-process pubsub cannot
-    // reach. The generated server must forward it, and Mastra must warn and still drain the run.
-    const drainStepIgnored = 'needs a pubsub that redelivers unacknowledged events';
-    it.each([
-      { mode: 'the default drain', drain: undefined },
-      { mode: "server.drain: 'step' on the in-process pubsub", drain: 'step' },
-    ])(
-      'lets an in-flight evented workflow run finish before the generated server exits on SIGTERM ($mode)',
-      async ({ drain }) => {
+    it(
+      'lets an in-flight evented workflow run finish before the generated server exits on SIGTERM',
+      async () => {
         // The route starts the run without awaiting it and responds at once, so
         // there is no open HTTP connection for the request drain to hold the
         // process open. Only `mastra.shutdown({ drainTimeout })` — which the
@@ -1438,19 +1445,13 @@ export const mastra = new Mastra({
           env: {
             OPENAI_API_KEY: process.env.OPENAI_API_KEY,
             MASTRA_PORT: drainPort.toString(),
-            MASTRA_E2E_SERVER_DRAIN: drain,
           },
         });
         activeProcesses.push({ controller: drainController, proc: server });
 
         let stdout = '';
-        let output = '';
         server.stdout?.on('data', (chunk: Buffer) => {
           stdout += chunk.toString();
-          output += chunk.toString();
-        });
-        server.stderr?.on('data', (chunk: Buffer) => {
-          output += chunk.toString();
         });
 
         try {
@@ -1476,7 +1477,6 @@ export const mastra = new Mastra({
 
           await expect(server).resolves.toMatchObject({ exitCode: 0 });
           expect(stdout).toContain('shutdown-drain-workflow:finished');
-          expect(output.includes(drainStepIgnored)).toBe(drain === 'step');
         } finally {
           server.kill('SIGKILL');
           await Promise.race([server.catch(() => {}), new Promise(resolve => setTimeout(resolve, 5_000))]);

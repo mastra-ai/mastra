@@ -111,7 +111,14 @@ describe('Environment variables settings', () => {
     // The add form only opens from the header button.
     expect(screen.queryByRole('textbox', { name: 'Name' })).not.toBeInTheDocument();
     const headings = screen.getAllByRole('heading').map(heading => heading.textContent);
-    expect(headings).toEqual(['General', 'Environment', 'Environment variables', 'Builds', 'Danger zone']);
+    expect(headings).toEqual([
+      'General',
+      'Environment',
+      'Environment variables',
+      'Builds',
+      'Latest build',
+      'Danger zone',
+    ]);
   });
 
   it('shows an empty state when there are no variables', async () => {

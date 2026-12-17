@@ -4,9 +4,18 @@ import type { ProcessLLMRequestArgs, ProcessLLMRequestResult, Processor } from '
 /** How long Anthropic keeps a cached prefix after its last use. A `1h` write costs twice a `5m` one. */
 export type AnthropicCacheTTL = '5m' | '1h';
 
+/** What to mark: the whole prompt so far, or only system messages (for one-shot calls whose messages never come back). */
+export type AnthropicCacheScope = 'conversation' | 'system';
+
 export interface AnthropicCacheProcessorOptions {
   /** TTL of every cache mark this processor writes. Defaults to `1h`. */
   ttl?: AnthropicCacheTTL;
+  /**
+   * `'conversation'` (default) also marks the latest message, so the next step reads the conversation back.
+   * `'system'` marks system messages only: a one-shot call never sends its latest message again, so a mark on it
+   * would be a cache write nobody reads.
+   */
+  scope?: AnthropicCacheScope;
 }
 
 type PromptMessage = LanguageModelV2Prompt[number];
@@ -127,6 +136,9 @@ const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRe
  * messages into one, so only the last system message and the latest message are marked there. A mark already on a
  * message is kept as it is.
  *
+ * With `scope: 'system'` only the system messages in that list are marked. Use it for one-shot calls, such as a
+ * memory observer, where the next request never starts with this one's latest message.
+ *
  * Add it last among the agent's input processors, so it sees the prompt the other processors built.
  *
  * @example
@@ -142,12 +154,19 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
   readonly id = 'anthropic-cache' as const;
   readonly name = 'Anthropic Cache';
   readonly #ttl: AnthropicCacheTTL;
+  readonly #scope: AnthropicCacheScope;
 
-  constructor({ ttl = '1h' }: AnthropicCacheProcessorOptions = {}) {
+  constructor({ ttl = '1h', scope = 'conversation' }: AnthropicCacheProcessorOptions = {}) {
     if (ttl !== '5m' && ttl !== '1h') {
       throw new Error(`AnthropicCacheProcessor: ttl must be '5m' or '1h', got ${JSON.stringify(ttl)}`);
     }
+    if (scope !== 'conversation' && scope !== 'system') {
+      throw new Error(
+        `AnthropicCacheProcessor: scope must be 'conversation' or 'system', got ${JSON.stringify(scope)}`,
+      );
+    }
     this.#ttl = ttl;
+    this.#scope = scope;
   }
 
   processLLMRequest({
@@ -179,6 +198,7 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     for (const index of new Set(cacheMarkCandidates(out, chatRoute, memory))) {
       if (index < 0 || marks.length >= MAX_ANTHROPIC_CACHE_MARKS) continue;
       if (automaticCaching && index === out.length - 1) continue;
+      if (this.#scope === 'system' && out[index]!.role !== 'system') continue;
       const message = out[index]!;
       const part = typeof message.content === 'string' ? 0 : message.content.length - 1;
       // A mark already there is kept as it is.

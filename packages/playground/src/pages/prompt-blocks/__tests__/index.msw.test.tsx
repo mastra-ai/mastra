@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import PromptBlocksPage from '..';
+import PromptBlocksPage from '../index';
 import { fewPromptBlocks, noPromptBlocks, pagedPromptBlocks, systemPackages } from './fixtures/prompt-blocks';
 import { Link } from '@/lib/link';
 import { stubLinkPaths, TestLinkProvider } from '@/test/link-provider';
@@ -158,12 +158,13 @@ describe('Prompt Blocks page', () => {
       expect(screen.queryByText('Prompt Block 51')).toBeNull();
     });
 
-    it('shows a Next control but no Previous control', async () => {
+    it('shows numbered pages with Prev disabled on the first page', async () => {
       usePagedPromptBlocks();
       renderPage();
 
-      expect(await screen.findByRole('button', { name: 'Next' })).not.toBeNull();
-      expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+      expect((await screen.findByRole('button', { name: 'Page 1' })).getAttribute('aria-current')).toBe('page');
+      expect(screen.getByRole('button', { name: 'Page 2' })).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Prev' }).getAttribute('aria-disabled')).toBe('true');
     });
   });
 
@@ -186,7 +187,7 @@ describe('Prompt Blocks page', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
       await screen.findByText('Prompt Block 51');
 
-      fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Prev' }));
 
       expect(await screen.findByText('Prompt Block 1')).not.toBeNull();
     });
@@ -359,7 +360,7 @@ describe('Prompt Blocks page', () => {
 
       expect(await screen.findByText('Prompt Block 1')).not.toBeNull();
       expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Prev' })).toBeNull();
     });
   });
 });

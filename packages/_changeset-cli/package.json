@@ -1,6 +1,6 @@
 {
   "name": "@internal/changeset-cli",
-  "version": "0.0.107",
+  "version": "0.0.109",
   "description": "Custom changeset CLI for Mastra monorepo versioning",
   "type": "module",
   "main": "dist/src/index.js",
@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@types/semver": "^7.8.0",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",

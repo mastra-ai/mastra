@@ -2,7 +2,7 @@ import { Agent } from '@mastra/core/agent';
 import type { AgentMemoryOption, MessageList, ModelWithRetries } from '@mastra/core/agent';
 import type { WidenedMastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
-import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
+import { getThreadOMMetadata } from '@mastra/core/memory';
 import type { MastraMemory } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
 import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
@@ -10,7 +10,7 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type { MemoryStorage, ObservationalMemoryRecord } from '@mastra/core/storage';
 import type { ProviderMetadata } from '@mastra/core/stream';
 
-import type { Memory } from '../..';
+import type { Memory } from '../../index';
 import { getMarkerActivationTTL, resolveActivationTTL } from './activation-ttl';
 import { publishBufferedReflectionValues, stageBufferedReflectionValues } from './buffered-reflection-values';
 import { BufferingCoordinator } from './buffering-coordinator';
@@ -20,7 +20,7 @@ import { omDebug, omError } from './debug';
 import { isOmModelExecutionError, isOmModelExecutionFailure, OmModelExecutionError } from './error';
 import {
   applyExtractorHooks,
-  buildThreadMetadataFromExtractedValues,
+  applyReflectionValuesToThreadMetadata,
   getBuiltInExtractedValues,
   getPriorExtractedValues,
   mergeExtractedValues,
@@ -29,6 +29,7 @@ import {
 import { extractStructuredValues } from './extraction-runner';
 import type { Extractor } from './extractor';
 import { resolveExtractors } from './extractor';
+import { geminiThinkingDefaultsProcessors } from './gemini-thinking-defaults';
 import { withOmInternalThreadId } from './internal-request-context';
 import {
   createActivationMarker,
@@ -97,24 +98,14 @@ async function persistThreadExtractedValues(
     return;
   }
 
-  const metadataUpdate = buildThreadMetadataFromExtractedValues(extractors, values);
-  const thread = await storage.getThreadById({ threadId });
-  if (!thread) {
-    return;
-  }
-
-  const previousOmMetadata = getThreadOMMetadata(thread.metadata);
-  const newMetadata = setThreadOMMetadata(thread.metadata, {
-    currentTask: metadataUpdate.currentTask ?? previousOmMetadata?.currentTask,
-    suggestedResponse: metadataUpdate.suggestedResponse ?? previousOmMetadata?.suggestedResponse,
-    threadTitle: metadataUpdate.threadTitle ?? previousOmMetadata?.threadTitle,
-    extracted: { ...(previousOmMetadata?.extracted ?? {}), ...(metadataUpdate.extracted ?? {}) },
+  // The abort is checked once the thread is read, and thrown outside the callback: pg wraps
+  // what the callback throws in a MastraError.
+  await storage.updateThreadMetadata({
+    id: threadId,
+    update: thread =>
+      abortSignal?.aborted ? undefined : applyReflectionValuesToThreadMetadata(thread.metadata, extractors, values),
   });
   abortSignal?.throwIfAborted();
-  await storage.patchThread({
-    id: threadId,
-    metadata: newMetadata,
-  });
 }
 
 function formatModelContext(provider?: string, modelId?: string): string | undefined {
@@ -379,6 +370,10 @@ export class ReflectorRunner {
       name: 'Reflector',
       instructions: buildReflectorSystemPrompt(this.reflectionConfig.instruction, extractors),
       model: agentModel,
+      inputProcessors: [
+        ...geminiThinkingDefaultsProcessors(this.reflectionConfig.providerOptions, 'reflection'),
+        ...(this.reflectionConfig.inputProcessors ?? []),
+      ],
       maxRetries: 0,
       // withRetry owns retries and restarts each attempt from a clean prompt.
       // Processor retries would continue from the failed attempt instead.

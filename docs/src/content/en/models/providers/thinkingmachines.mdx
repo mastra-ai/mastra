@@ -7,7 +7,7 @@ description: "Browse Thinking Machines model IDs, capabilities, context windows,
 
 # <img src="https://models.dev/logos/thinkingmachines.svg" alt="Thinking Machines logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Thinking Machines
 
-Access 40 Thinking Machines models through Mastra's model router. Authentication is handled automatically using the `TINKER_API_KEY` environment variable.
+Access 42 Thinking Machines models through Mastra's model router. Authentication is handled automatically using the `TINKER_API_KEY` environment variable.
 
 Learn more in the [Thinking Machines documentation](https://tinker-docs.thinkingmachines.ai/tinker/compatible-apis/anthropic/).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "thinkingmachines/Qwen/Qwen3-8B"
+  model: "thinkingmachines/Qwen/Qwen3.5-397B-A17B"
 });
 
 // Generate a response
@@ -47,6 +47,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   models={[
   {
     "model": "thinkingmachines/deepseek-ai/DeepSeek-V4.1-Flash-1017:peft:262144",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.35,
+    "outputCost": 1.4
+  },
+  {
+    "model": "thinkingmachines/deepseek-ai/DeepSeek-V4.1-Flash-1017:peft:262144:serving",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.35,
+    "outputCost": 1.4
+  },
+  {
+    "model": "thinkingmachines/deepseek-ai/DeepSeek-V4.1-Flash-1214:peft:262144",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
@@ -310,6 +334,54 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 3.5
   },
   {
+    "model": "thinkingmachines/Qwen/Qwen3.8-27B:peft:262144:serving",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.5,
+    "outputCost": 3.5
+  },
+  {
+    "model": "thinkingmachines/Qwen/Qwen4-35B-A3B",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 65536,
+    "maxOutput": 65536,
+    "inputCost": 0.12,
+    "outputCost": 0.96
+  },
+  {
+    "model": "thinkingmachines/Qwen/Qwen4-35B-A3B:peft:262144",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.12,
+    "outputCost": 0.96
+  },
+  {
+    "model": "thinkingmachines/Qwen/Qwen4-35B-A3B:peft:262144:serving",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.12,
+    "outputCost": 0.96
+  },
+  {
     "model": "thinkingmachines/thinkingmachines/Inkling-2-Mini",
     "imageInput": true,
     "audioInput": false,
@@ -322,6 +394,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.5
   },
   {
+    "model": "thinkingmachines/thinkingmachines/Inkling-2-Mini-Base",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 524288,
+    "maxOutput": 65536,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
+    "model": "thinkingmachines/thinkingmachines/Inkling-2-Mini-Base:peft:262144",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 524288,
+    "maxOutput": 65536,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
     "model": "thinkingmachines/thinkingmachines/Inkling-2-Mini:peft:262144",
     "imageInput": true,
     "audioInput": false,
@@ -329,6 +425,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
+    "model": "thinkingmachines/thinkingmachines/Inkling-2-Mini:peft:262144:serving",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
     "maxOutput": 65536,
     "inputCost": 0.15,
     "outputCost": 0.5
@@ -358,6 +466,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1
   },
   {
+    "model": "thinkingmachines/thinkingmachines/Inkling-2-Small:peft:262144:serving",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.3,
+    "outputCost": 1
+  },
+  {
     "model": "thinkingmachines/thinkingmachines/Inkling-Small",
     "imageInput": true,
     "audioInput": false,
@@ -382,30 +502,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.44
   },
   {
-    "model": "thinkingmachines/thinkingmachines/Inkling-Small:peft:262144:sampling-nvfp4",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 0.3,
-    "outputCost": 1.2
-  },
-  {
-    "model": "thinkingmachines/thinkingmachines/Inkling:peft:262144:sampling-nvfp4",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 1,
-    "outputCost": 4.05
-  },
-  {
     "model": "thinkingmachines/zai-org/GLM-5.3-Flash:peft:262144",
     "imageInput": false,
     "audioInput": false,
@@ -418,7 +514,31 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.4
   },
   {
+    "model": "thinkingmachines/zai-org/GLM-5.3-Flash:peft:262144:serving",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.6,
+    "outputCost": 1.4
+  },
+  {
     "model": "thinkingmachines/zai-org/GLM-5.3:peft:262144",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 3.78,
+    "outputCost": 12.15
+  },
+  {
+    "model": "thinkingmachines/zai-org/GLM-5.3:peft:262144:serving",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
@@ -447,7 +567,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://tinker.thinkingmachines.dev/services/tinker-prod/anthropic/api/v1",
-    id: "thinkingmachines/Qwen/Qwen3-8B",
+    id: "thinkingmachines/Qwen/Qwen3.5-397B-A17B",
     apiKey: process.env.TINKER_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -468,8 +588,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "thinkingmachines/zai-org/GLM-5.3:peft:262144"
-      : "thinkingmachines/Qwen/Qwen3-8B";
+      ? "thinkingmachines/zai-org/GLM-5.3:peft:262144:serving"
+      : "thinkingmachines/Qwen/Qwen3.5-397B-A17B";
   }
 });
 ```

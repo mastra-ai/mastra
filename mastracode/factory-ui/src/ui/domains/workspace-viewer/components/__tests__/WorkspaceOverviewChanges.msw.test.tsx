@@ -92,7 +92,7 @@ describe('workspace overview of the branch’s changes', () => {
   it('calls a checkout git could not read unavailable, without blaming the sandbox', async () => {
     server.use(
       http.get(`${TEST_BASE_URL}/web/workspace/changes`, () =>
-        HttpResponse.json({ workspacePath: WORKSPACE, available: false, changes: [] }),
+        HttpResponse.json({ workspacePath: WORKSPACE, available: false, reason: 'unreadable', changes: [] }),
       ),
     );
 

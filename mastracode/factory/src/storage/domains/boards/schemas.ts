@@ -10,6 +10,10 @@ export const FACTORY_BOARDS_SCHEMA: CollectionSchema = {
     board_key: { type: 'text' },
     name: { type: 'text' },
     description: { type: 'text', nullable: true },
+    // Icon slug, e.g. "rocket"; null draws the default board icon.
+    icon_name: { type: 'text', nullable: true },
+    // OKLCH hue of the icon in degrees, 0 to 359; null draws it neutral.
+    icon_hue: { type: 'integer', nullable: true },
     position: { type: 'integer' },
     // Rises on every write to the board or its phases; the compare-and-set token for edits.
     revision: { type: 'integer' },
@@ -41,10 +45,14 @@ export const FACTORY_BOARD_PHASES_SCHEMA: CollectionSchema = {
     auto_start: { type: 'boolean', default: false },
     auto_start_when: { type: 'json', nullable: true },
     exit_tool: { type: 'json', nullable: true },
-    // Factory tools the phase grants the session working the card there, e.g. ["factory_record_review_verdict"].
+    // Restricted tools a working phase grants, e.g. ["source_control_create_change_request"].
     tools: { type: 'json', nullable: true },
     // Outcomes the phase's session may report, e.g. [{ key: "advance", label: "Plan approved", to: "execute" }].
     outcomes: { type: 'json', nullable: true },
+    // Icon slug, e.g. "burst"; null draws the default for the phase's kind.
+    icon_name: { type: 'text', nullable: true },
+    // OKLCH hue of the icon in degrees, 0 to 359; null draws it neutral.
+    icon_hue: { type: 'integer', nullable: true },
   },
   uniqueIndexes: [
     {

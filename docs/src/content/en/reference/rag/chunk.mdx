@@ -163,14 +163,14 @@ const chunks = await doc.chunk({
 const chunks = await doc.chunk({
   strategy: 'semantic-markdown',
   joinThreshold: 500, // Semantic Markdown-specific option
-  modelName: 'gpt-3.5-turbo', // Semantic Markdown-specific option
+  modelName: 'gpt-5', // Semantic Markdown-specific option
 })
 
 // Token strategy example
 const chunks = await doc.chunk({
   strategy: 'token',
   encodingName: 'gpt2', // Token-specific option
-  modelName: 'gpt-3.5-turbo', // Token-specific option
+  modelName: 'gpt-5', // Token-specific option
   maxSize: 1000, // general option
 })
 ```
@@ -344,7 +344,7 @@ When using the `headers` option, the markdown strategy ignores all general optio
     type: 'string',
     isOptional: true,
     description:
-      "Name of the model for tokenization. If provided, the model's underlying tokenization `encodingName` will be used.",
+      "Name of the model for tokenization, such as `gpt-5`. If provided, the model's underlying tokenization `encodingName` will be used. Must be a model that `js-tiktoken` recognizes. Newer model names may not be supported yet. Use `encodingName` for those.",
   },
   {
     name: 'encodingName',
@@ -383,7 +383,8 @@ When using the `headers` option, the markdown strategy ignores all general optio
     name: 'modelName',
     type: 'string',
     isOptional: true,
-    description: 'Name of the model for tokenization',
+    description:
+      'Name of the model for tokenization, such as `gpt-5`. Must be a model that `js-tiktoken` recognizes. Newer model names may not be supported yet. Use `encodingName` for those.',
   },
   {
     name: 'allowedSpecial',
@@ -436,6 +437,15 @@ When using the `headers` option, the markdown strategy ignores all general optio
 ### Latex
 
 The Latex strategy uses only the general chunking options listed above. It provides LaTeX-aware splitting optimized for mathematical and academic documents.
+
+The strategy splits on sectioning commands such as `\section{`. Without `separatorPosition`, the separator is discarded and a chunk starts with `Intro}` instead of `\section{Intro}`. Set `separatorPosition: 'start'` to keep sectioning commands in the text. This doesn't start a new chunk at every command: short sections can still merge into one chunk, up to the size limits.
+
+```typescript
+const chunks = await doc.chunk({
+  strategy: 'latex',
+  separatorPosition: 'start',
+})
+```
 
 ## Return value
 

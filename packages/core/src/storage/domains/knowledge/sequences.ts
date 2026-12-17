@@ -4,7 +4,7 @@ import { knowledgePositionBetween } from './pages';
 import type { KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeProperties,
-  checkKnowledgeSchemaName,
+  checkKnowledgeSchemaRef,
   KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
@@ -74,7 +74,7 @@ export interface MarkKnowledgeSequenceInput {
   /** Default `timeline`. Fixed once marked. */
   orderBy?: KnowledgeSequenceOrderBy;
   /**
-   * A property schema name (`KNOWLEDGE_SCHEMA_NAME`). Storage checks the name, not that config
+   * A property schema name, or `<importer id>/<name>` (`KNOWLEDGE_SCHEMA_REF`). Storage checks the name, not that config
    * declares it. Left out means none.
    */
   itemSchema?: string | null;
@@ -161,7 +161,8 @@ export interface UpsertKnowledgeSequenceItemInput {
    * The `[[ref]]`s in `body` as core resolved them, rows as {@link KnowledgePageBodyLink} (one per ref
    * key, refs at most `MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH` long). Not the item's own `links`. Written in
    * the item's transaction when the upsert creates or updates the item; an unchanged, ignored or refused
-   * item writes none. Left out, the item's rows stay as they are; `[]` clears them.
+   * item writes none. Left out, the item's rows stay as they are; `[]` clears them. Rewriting a stored
+   * item's rows bumps its link revision, as {@link KnowledgeSequencesStorage.replaceItemLinks} does.
    */
   bodyLinks?: KnowledgePageBodyLink[];
   /** A JSON object of at most {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes. */
@@ -459,7 +460,7 @@ export class KnowledgeSequencePurgeRefusedError extends Error {
 export abstract class KnowledgeSequencesStorage {
   /**
    * Makes a live page a sequence, writing a page item for each live child page: on a `timeline`
-   * sequence at the child's `createdAt`, on a `position` one at the child's position (a child whose
+   * sequence at the child's `occurredAt` (else its `createdAt`), on a `position` one at the child's position (a child whose
    * key is missing or held by an earlier sibling gets a new key, written to the page too). Refuses with
    * {@link KnowledgeSequenceTooManyChildrenError} above {@link MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN}
    * children, `KnowledgeNotFoundError` when it isn't live, and
@@ -582,15 +583,25 @@ export abstract class KnowledgeSequencesStorage {
   /**
    * Replaces the body-link rows of one item (an empty list clears them), as core re-resolves them
    * after pages are created, moved, renamed or deleted. Rows are keyed by (`sequenceId`, `itemId`,
-   * `ref`), as {@link UpsertKnowledgeSequenceItemInput.bodyLinks}. Bumps no version and logs nothing.
-   * When `expectedVersion` is supplied, a missing or changed item leaves its links untouched.
+   * `ref`), as {@link UpsertKnowledgeSequenceItemInput.bodyLinks}. Bumps no version and logs nothing,
+   * but bumps the item's link revision ({@link getItemLinkRevisions}). When `expectedVersion` is
+   * supplied, a missing or changed item leaves its links untouched; when `expectedLinkRevision` is,
+   * so does a link revision that moved on. Returns whether it wrote.
    */
   abstract replaceItemLinks(input: {
     sequenceId: string;
     itemId: string;
     expectedVersion?: number;
+    expectedLinkRevision?: number;
     bodyLinks: KnowledgePageBodyLink[];
-  }): Promise<void>;
+  }): Promise<boolean>;
+  /**
+   * The link revision of each stored item in `itemIds` (missing ones are left out): a counter that
+   * every rewrite of a stored item's body-link rows bumps. Core reads it before it re-resolves an
+   * item's links and passes it back as `expectedLinkRevision`, so a re-resolution that read the store
+   * before a newer one wrote can't overwrite it.
+   */
+  abstract getItemLinkRevisions(input: { sequenceId: string; itemIds: string[] }): Promise<Map<string, number>>;
   /**
    * Items (distinct, unfiltered: core-internal) with a body link whose `ref` is in `refs`
    * (resolved or not), starts with a ref followed by `@`, resolved to a page in `toPageIds`, or that has any
@@ -615,6 +626,20 @@ export abstract class KnowledgeSequencesStorage {
     deletedBefore: Date;
     limit: number;
   }): Promise<KnowledgeSequencePurgeResult>;
+  /**
+   * The property schemas importers saved ({@link saveImporterSchemas}), keyed `<importer id>/<name>`,
+   * as stored: Knowledge checks each before use. Empty before the first save.
+   */
+  abstract listImporterSchemas(): Promise<Record<string, unknown>>;
+  /**
+   * Saves property schemas for `importer`, in one transaction that holds off every other save of its
+   * schemas. `plan` gets the schemas saved for it before, by local name, and returns the ones to
+   * write; throwing from it writes nothing. Saved schemas it leaves out stay as they are.
+   */
+  abstract saveImporterSchemas(input: {
+    importer: string;
+    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
+  }): Promise<void>;
 }
 
 /**
@@ -625,7 +650,7 @@ export function checkKnowledgeSequenceMark(input: Pick<MarkKnowledgeSequenceInpu
   itemSchema: string | null;
 } {
   const itemSchema = input.itemSchema ?? null;
-  if (itemSchema !== null) checkKnowledgeSchemaName(itemSchema);
+  if (itemSchema !== null) checkKnowledgeSchemaRef(itemSchema);
   return { itemSchema };
 }
 

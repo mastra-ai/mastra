@@ -208,6 +208,46 @@ describe('resolveIntake with a derived order', () => {
     expect(resolveIntakePlacement(to('review', 'review'), pullRequest, registry)).toBeUndefined();
   });
 
+  it("keeps a custom board's pull request review to pull requests, read from its outcomes, and a board that only reviews to them", () => {
+    const review = (key: string) => ({
+      name: 'QA',
+      kind: 'working' as const,
+      runner: { context: 'review' },
+      outcomes: [{ key: 'ok', label: 'Looks good', to: key }],
+      nextPhases: ['shipped'],
+    });
+    const boards = boardRegistryOf([
+      defineBoard({
+        id: 'delivery',
+        name: 'Delivery',
+        initialPhase: 'todo',
+        phases: {
+          todo: { name: 'To do', kind: 'resting', nextPhases: ['make', 'qa'] },
+          make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['qa'] },
+          qa: review('qa'),
+          shipped: { name: 'Shipped', kind: 'terminal' },
+        },
+      }),
+      defineBoard({
+        id: 'audit',
+        name: 'Audit',
+        initialPhase: 'inbox',
+        phases: {
+          inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['check'] },
+          check: review('check'),
+          shipped: { name: 'Shipped', kind: 'terminal' },
+        },
+      }),
+    ]);
+    const to = (boardKey: string, phaseKey: string) => [route({ target: { boardKey, phaseKey } })];
+    expect(resolveIntakePlacement(to('delivery', 'qa'), pullRequest, boards)).toMatchObject({ phase: 'qa' });
+    expect(resolveIntakePlacement(to('delivery', 'make'), pullRequest, boards)).toBeUndefined();
+    expect(resolveIntakePlacement(to('delivery', 'make'), issue(), boards)).toMatchObject({ phase: 'make' });
+    expect(resolveIntakePlacement(to('delivery', 'qa'), issue(), boards)).toBeUndefined();
+    expect(resolveIntakePlacement(to('audit', 'inbox'), issue(), boards)).toBeUndefined();
+    expect(resolveIntakePlacement(to('audit', 'check'), pullRequest, boards)).toMatchObject({ phase: 'check' });
+  });
+
   it('places new cards only by routes that handle an arrival event', () => {
     const reopened = route({
       id: 'reopened',
@@ -286,5 +326,22 @@ describe('card-move traces', () => {
       reason: 'board "platform" is not installed',
     });
     expect(seen).toEqual(logged);
+  });
+
+  // The tester answers what the dispatcher does: with no route and no queued move of the
+  // integration's own, nothing moves the card.
+  it.each([
+    { fallback: undefined, plan: { outcome: 'stays' } },
+    { fallback: { stage: 'done' }, plan: { outcome: 'rule_default', phase: 'done' } },
+  ])('leaves a closed card put when no route takes the close: queued move $fallback', ({ fallback, plan }) => {
+    expect(
+      planEventMove({
+        routes: [toShip],
+        event: { type: 'work_item.closed', reason: 'completed' },
+        item: card,
+        registry: twoBoards,
+        ...(fallback && { fallback }),
+      }),
+    ).toEqual({ ...plan, rules: [] });
   });
 });

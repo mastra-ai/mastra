@@ -121,6 +121,30 @@ describe('createGithubReviewStatusReporter', () => {
     );
   });
 
+  it("never shows the card's review of another pull request as this one's", async () => {
+    const review = (changeRequestNumber: number) => ({
+      outcome: 'approve',
+      label: 'Approved',
+      to: 'review',
+      reason: 'Looks right',
+      context: 'review',
+      sentBack: false,
+      at: '2026-11-05T10:03:00Z',
+      headSha: REVIEWED,
+      changeRequestNumber,
+    });
+    const { report, comments } = setup(card({ outcomeRecords: { review: review(8) } }));
+    await report(event('reviewing', { startedAt }));
+    await report(event('completed', { endedAt: new Date('2026-11-05T10:04:00Z') }));
+    expect(comments[0]!.body).toContain('Review finished');
+    expect(comments[0]!.body).not.toContain('bbbbbbb');
+
+    const own = setup(card({ outcomeRecords: { review: review(7) } }));
+    await own.report(event('reviewing', { startedAt }));
+    await own.report(event('completed', { endedAt: new Date('2026-11-05T10:04:00Z') }));
+    expect(own.comments[0]!.body).toContain('Review complete: approved');
+  });
+
   it('reports on the pull request attached to an issue card', async () => {
     const issue = {
       id: 'item-1',
