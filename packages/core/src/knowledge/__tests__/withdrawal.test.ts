@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { KnowledgeStorage } from '../../storage/domains/knowledge';
+import { InMemoryStore } from '../../storage/mock';
+import { knowledgeImporterFlushDigest } from '../importers/host';
+import { createLocalKnowledgeImporterHost } from '../importers/local-host';
+import { applyKnowledgeImportFlush } from '../importers/sink';
+import type { KnowledgeImporterOp } from '../importers/types';
+import { KnowledgeScopeRuntime } from '../scope-runtime';
+
+const provenance = { author: 'agent:test' };
+const denied = { name: 'KnowledgeWithdrawnError' };
+const source = (id: string, item?: string) => JSON.stringify(['synthetic', id, item]);
+
+// Run this contract with a fresh store. Provisioning is deliberately separate from page init.
+describe('withdrawal transactions', () => {
+  let store: KnowledgeStorage;
+  let pageId: string;
+  let scopeId: string;
+  beforeEach(async () => {
+    const raw = (await new InMemoryStore().getStore('knowledge'))!;
+    await raw.init();
+    expect(raw.withdrawals).toBeDefined();
+    const { withWithdrawalChecks } = await import('../../storage/domains/knowledge/withdrawal');
+    await expect(withWithdrawalChecks(raw, source)).rejects.toMatchObject({
+      name: 'KnowledgeUnsupportedCapabilityError',
+    });
+    await raw.withdrawals!.init();
+    await raw.withdrawals!.init();
+    store = await withWithdrawalChecks(raw, source);
+    await store.importers!.init();
+    const { scope } = await store.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      provenance,
+    });
+    scopeId = scope.id;
+    pageId = (await store.createPage({ parentId: scopeId, key: 'docs', name: 'Docs', provenance })).id;
+  });
+  it('serializes restore after a marker and rolls back both marker and removal on failure', async () => {
+    const note = await store.addNote({ pageId, text: 'test', stampScopeIds: [scopeId], mentions: [], provenance });
+    const id = note.id;
+    const withdraw = async (tx: KnowledgeStorage) => {
+      await tx.removeNote({ id, deletedBy: provenance.author, provenance });
+      await tx.withdrawals!.mark({ groupId: 'group', entities: [{ kind: 'note', id }], sources: [] });
+    };
+    await expect(
+      store.transaction(async tx => {
+        await withdraw(tx);
+        throw new Error('rollback');
+      }),
+    ).rejects.toThrow('rollback');
+    expect(await store.getNote({ id, read: 'all' })).toMatchObject({ text: 'test' });
+    let ready!: () => void;
+    const marked = new Promise<void>(resolve => {
+      ready = resolve;
+    });
+    let finish!: () => void;
+    const wait = new Promise<void>(resolve => {
+      finish = resolve;
+    });
+    const first = store.transaction(async tx => {
+      await withdraw(tx);
+      ready();
+      await wait;
+    });
+    await Promise.race([marked, first]);
+    const second = store.restoreNote({ id, provenance });
+    finish();
+    await first;
+    await expect(second).rejects.toMatchObject(denied);
+    await expect(
+      store.restampNote({ id, expectedVersion: 1, stampScopeIds: [scopeId], provenance }),
+    ).rejects.toMatchObject(denied);
+  });
+  it('refuses direct and batch item writes including restore, but not the neighboring item', async () => {
+    const items = store.sequences!;
+    await items.markSequence({ pageId, orderBy: 'position' });
+    const item = { externalId: 'i', body: 'text', writtenBy: 'agent:test', resolvedSchema: null };
+    await items.upsertItem({ sequenceId: pageId, ...item });
+    await items.removeItem({ sequenceId: pageId, externalId: 'i', writtenBy: 'agent:test' });
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'g', entities: [{ kind: 'item', id: pageId, externalId: 'i' }], sources: [] }),
+    );
+    await expect(items.upsertItem({ sequenceId: pageId, ...item, restore: true })).rejects.toMatchObject(denied);
+    await expect(items.upsertItems({ sequenceId: pageId, items: [item] })).rejects.toMatchObject(denied);
+    await items.upsertItem({ sequenceId: pageId, ...item, externalId: 'other' });
+  });
+  it('denies a marked page and its linked source after rollback of an unrelated write', async () => {
+    await store.transaction(async tx => {
+      await tx.withdrawals!.link({ kind: 'page', id: pageId }, source('a'));
+      await tx.withdrawals!.mark({ groupId: 'g', entities: [{ kind: 'page', id: pageId }], sources: [] });
+    });
+    await expect(
+      store.updatePage({ id: pageId, expectedVersion: 1, body: 'change', provenance }),
+    ).rejects.toMatchObject(denied);
+    await expect(store.createPage({ id: pageId, parentId: scopeId, name: 'again', provenance })).rejects.toMatchObject(
+      denied,
+    );
+    await expect(
+      store.transaction(async tx => {
+        await tx.createPage({ parentId: scopeId, name: 'other', key: 'other', provenance });
+        const [scope] = await tx.getScopesByAddress(['org:acme']);
+        await applyKnowledgeImportFlush({
+          storage: tx,
+          importers: tx.importers!,
+          scope: scope!,
+          binding: {
+            id: 'rebound',
+            target: 'org:acme#new',
+            importer: 'notes',
+            anchorPageId: null,
+            createdAt: new Date(),
+          },
+          runId: 'r',
+          ops: [{ op: 'upsert', item: { sourceId: 'a', title: 'again', body: 'payload' } }],
+          provenance,
+        });
+      }),
+    ).rejects.toMatchObject(denied);
+    expect(await store.getPageByPath({ scopeId, path: ['other'], read: 'all' })).toBeNull();
+  });
+  it.each([source('seq'), source('seq', 'i')])('refuses a sequence-only flush for denied source %s', async key => {
+    const getStorage = async () => store;
+    const warn = () => {};
+    const host = createLocalKnowledgeImporterHost(
+      {
+        runtime: new KnowledgeScopeRuntime({ 'org:$orgId': {} }, getStorage, warn),
+        getStorage,
+        warn,
+        schema: async () => null,
+        invalidateSchemas: () => {},
+      },
+      { bindings: [{ id: 'b', importer: 'notes', target: 'org:acme#new', settings: {}, credentials: {} }] },
+    );
+    const run = await host.startRun('b');
+    if (run.status !== 'started') throw new Error('not started');
+    await store.transaction(tx => tx.withdrawals!.mark({ groupId: 'g', entities: [], sources: [key] }));
+    const ops: KnowledgeImporterOp[] = [
+      { op: 'sequenceItem', sequence: 'seq', sequenceItem: { externalId: 'i', body: 'text' } },
+    ];
+    await expect(
+      host.flush({
+        runId: run.runId,
+        generation: run.generation,
+        seq: run.lastSeq + 1,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      }),
+    ).rejects.toMatchObject({ cause: denied });
+  });
+});
