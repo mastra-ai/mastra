@@ -58,12 +58,20 @@ export function parseArguments(args: string[]): CliArgs {
   const message = stringValues('message', values.message).at(-1);
   if (message !== undefined && !message.trim()) throw new Error('Changeset message cannot be empty');
 
+  function packagesFor(type: 'major' | 'minor' | 'patch') {
+    const names = stringValues(type, values[type])
+      .flatMap(value => value.split(','))
+      .map(name => name.trim())
+      .filter(Boolean);
+    return [...new Set(names)];
+  }
+
   return {
     message: message ?? '',
     skipPrompt: booleanValue('skipPrompt', values.skipPrompt),
-    major: stringValues('major', values.major),
-    minor: stringValues('minor', values.minor),
-    patch: stringValues('patch', values.patch),
+    major: packagesFor('major'),
+    minor: packagesFor('minor'),
+    patch: packagesFor('patch'),
   };
 }
 

@@ -150,6 +150,21 @@ test('add scopes packages, legacy flags include changed packages, and summaries 
   assert.match(run('pnpm', 'changeset', '--help'), /Usage/i);
 });
 
+test('legacy comma-separated minors take precedence over automatic patches', t => {
+  const { run, read, write, commit, cwd } = workspace(t);
+  commit();
+  run('git', 'switch', '-qc', 'feature');
+  write('packages/other/index.js', 'export const value = 1;');
+  commit();
+  run('pnpm', 'changeset', '-s', '--minor', '@mastra/core,@mastra/other', '-m', 'Minor updates');
+  const files = readdirSync(path.join(cwd, '.changeset')).filter(file => file.endsWith('.md'));
+  assert.equal(files.length, 1);
+  const text = read(`.changeset/${files[0]}`);
+  assert.match(text, /"@mastra\/core": minor/);
+  assert.match(text, /"@mastra\/other": minor/);
+  assert.doesNotMatch(text, /: patch/);
+});
+
 test('a fixed-group major updates peer ranges through the wrapper', t => {
   const { run, write, manifest, commit } = workspace(t);
   write('packages/other/package.json', {
