@@ -305,6 +305,9 @@ export class WorkflowEventProcessor extends EventProcessor {
   // Delivery keys the processor gave up on without publishing a compensating terminal for their run. Keyed like
   // deliveryAttempts so a redelivery of the same event still sees it, and evicted with its TERMINAL_SENTINEL entry.
   #abandonedUnpublished = new Set<string>();
+  // A storage v2 event's data as its dispatch filled it in from the stored run. The durable agent hooks that run after
+  // the dispatch read it: the event leaves out step results and state, and the handler may have deleted the run.
+  #hydratedData = new WeakMap<Event, Record<string, any>>();
   // Runs whose workflow.start this processor handled. Their abort controller and
   // parent link belong to the start path and live until cleanupRun; for other
   // runs, the step path drops both once its last step releases the run.
@@ -5916,7 +5919,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       await carryEndedSegment(this.mastra, event);
       const result = await this.#handle(event);
       if (result.ok) {
-        endFailedIteration(this.mastra, event);
+        endFailedIteration(this.mastra, this.#asDispatched(event));
         // No settle runs for a claim without run fencing, and the starting process that settles it may be gone, so a
         // produced stream ends here, with the failure part nothing else in this process writes. The thread lease stays
         // with the starting process, which releases it, or lets it expire. A failure the dispatch dropped because the
@@ -5932,8 +5935,9 @@ export class WorkflowEventProcessor extends EventProcessor {
       const execute = async () => {
         const result = await this.#handle(event, prefetched);
         if (result.ok) {
-          endFailedIteration(this.mastra, event);
-          await settleEventedDurableExecution(this.mastra, event);
+          const dispatched = this.#asDispatched(event);
+          endFailedIteration(this.mastra, dispatched);
+          await settleEventedDurableExecution(this.mastra, dispatched);
         }
         // No delivery is left to settle an abandoned root terminal, so stop renewing its claim.
         else if (!result.retry)
@@ -5951,6 +5955,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       this.mastra.getLogger()?.warn('WorkflowEventProcessor.handle: durable execution delivery failed', { error });
       return { ok: false, retry: true };
     }
+  }
+
+  /** `event` with the data its dispatch read, which on storage v2 holds the stored run's step results and state. */
+  #asDispatched(event: Event): Event {
+    const data = this.#hydratedData.get(event);
+    return data ? { ...event, data } : event;
   }
 
   /**
@@ -6410,6 +6420,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     if (type === 'workflow.step.run') control.storedRun = currentState ?? null;
     if (storageVersion === 2) {
       data = hydrateEventData(type, data, currentState);
+      this.#hydratedData.set(event, data);
     }
     const { sentStartedBy, ...eventData } = data as Record<string, any>;
     const workflowData = { ...(eventData as Omit<ProcessorArgs, 'workflow'>), eventId: event.id };
