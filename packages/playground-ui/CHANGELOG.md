@@ -1,5 +1,77 @@
 # @mastra/playground-ui
 
+## 75.1.0-alpha.0
+
+### Minor Changes
+
+- Activity lines now have one look everywhere: inline text beside the reply, whose line lifts on hover. Studio's chat, which drew its tool calls, signals and skills as rows on a hover surface, now matches the managed-agents chat and Factory. Tool approval prompts and the trace views draw inline too. ([#33740](https://github.com/mastra-ai/mastra/pull/33740))
+
+  Signals, skills and notifications draw the same in every chat: a signal names its tag or state as words ("Knowledge scopes"), and skills and notifications read at answer size. A signal opens only when it has more to show than its line: the full detail, then the message, with a copy for it when `copyable` is set. A short message the line holds whole, or an empty one, leaves nothing to open, and a message read in the line keeps its paths as written. `ActivityDetail` takes `verbatim` for that: it shows the text as given instead of relative to the working directory. A long activity label is now cut with an ellipsis, after its detail has given up its room, so the status and duration after it stay in view.
+
+  **Removed from `@mastra/playground-ui`**
+
+  - The `appearance` prop on `Activity`, `ActivityItem`, `SignalActivity`, `NotificationActivity`, `SkillMessage`, `ActivityFold` and `ToolRunLine`
+  - `ActivityAppearanceProvider` and the `ActivityAppearance` type
+  - `activityAppearance` in `AgentChatFeatures`
+  - `ActivitySpacer`, which only filled the room in a full-width row
+
+  Drop the prop or setting; the inline look is what you get:
+
+  ```tsx
+  // Before
+  <AgentChatFeaturesProvider value={{ activityAppearance: 'inline', toolActivity: { summary: 'words' } }}>
+    <AgentChat agentId={agentId} threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  <Activity appearance="inline" aria-label="Reasoning">…</Activity>
+
+  // After
+  <AgentChatFeaturesProvider value={{ toolActivity: { summary: 'words' } }}>
+    <AgentChat agentId={agentId} threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  <Activity aria-label="Reasoning">…</Activity>
+  ```
+
+- Restyled the sidebar and app frame. ([#33791](https://github.com/mastra-ai/mastra/pull/33791))
+
+  - Added `LogoWithText`: the Mastra mark with the "mastra" letters, sized for a sidebar header. `mark` swaps in another mark.
+
+    ```tsx
+    <Sidebar.Header>
+      <LogoWithText />
+    </Sidebar.Header>
+    ```
+
+  - Made the sidebar more compact: rows sit 9px from its edge (was 10px) and their icons and text 10px in from the row's edge (was 12px). Headings, Show more and the header's logo line up with them. The values are CSS variables, `--sidebar-outside` and `--sidebar-inside`, for an app's own rows to read: `px-(--sidebar-inside)`.
+  - Tightened the app frame's corners from 24px to 18px (`--studio-frame-radius` now defaults to `1.125rem`).
+  - Moved the sidebar header's search and collapse buttons closer to the edge (6px).
+  - Dimmed and shrank (14px) the chevron on sidebar rows that open a submenu, so it hints instead of competing with the label. Its color is a new token, `--hint-icon` (`text-hint-icon`), which keeps 3:1 contrast in both themes.
+
+- Signals, pinned Knowledge, notifications and skills now draw one shared line, `SignalLine`, so they look the same in every chat. Each reads at answer size, with plain-text facts such as a signal's mode (`snapshot`, `delta`) or a notification's status and pending count beside its name. Only what needs color to stand out, such as a notification's priority, stays a pill. Pinned Knowledge now matches the signals around it: same size, its mode in plain text, a neutral pin. Each line keeps its own body, such as pinned Knowledge's changed pages, a notification's link and a skill's instructions. ([#33749](https://github.com/mastra-ai/mastra/pull/33749))
+
+  Build your own signal-style line with `SignalLine`:
+
+  ```tsx
+  import { SignalLine } from '@mastra/playground-ui/components/ai/activity';
+  import { IconPin } from '@mastra/playground-ui/icons/central/IconPin';
+
+  <SignalLine
+    icon={<IconPin aria-hidden />}
+    label="Pinned knowledge updated"
+    notes={['delta']}
+    detail="+1 ~1"
+    aria-label="Signal: Pinned knowledge updated"
+  >
+    <p>Security review lens was added and Dispatch rules changed.</p>
+  </SignalLine>;
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`6671dad`](https://github.com/mastra-ai/mastra/commit/6671dad3b3aafaf397278aafa19192c5f0907778), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc)]:
+  - @mastra/core@1.91.0-alpha.0
+  - @mastra/client-js@1.66.1-alpha.0
+  - @mastra/react@1.19.1-alpha.0
+
 ## 75.0.0
 
 ### Minor Changes

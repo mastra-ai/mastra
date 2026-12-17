@@ -1,5 +1,46 @@
 # @mastra/core
 
+## 1.91.0-alpha.0
+
+### Minor Changes
+
+- Added an optional `accessibility` part to `SandboxComputer`. When a workspace sandbox's computer exposes it, the workspace also emits `mastra_workspace_computer_accessibility_tree`, `mastra_workspace_computer_accessibility_act` and `mastra_workspace_computer_accessibility_set_text`, so agents can read a desktop's control tree and operate controls by ref instead of by pixels. New exports: `supportsComputerAccessibility`, `AccessibilityRefError` and the accessibility types. ([#30824](https://github.com/mastra-ai/mastra/pull/30824))
+
+  ```ts
+  import { supportsComputerAccessibility } from '@mastra/core/workspace';
+
+  if (supportsComputerAccessibility(sandbox)) {
+    const tree = await sandbox.computer.accessibility.getTree({ maxDepth: 10 });
+    const save = tree.nodes.find(node => node.role === 'push button' && node.name === 'Save');
+    if (save) await sandbox.computer.accessibility.act(save.ref, 'click');
+  }
+  ```
+
+### Patch Changes
+
+- dependencies updates: ([#29601](https://github.com/mastra-ai/mastra/pull/29601))
+  - Updated dependency [`@ai-sdk/provider-utils-v6@npm:@ai-sdk/provider-utils@4.0.69` ↗︎](https://www.npmjs.com/package/@ai-sdk/provider-utils-v6/v/4.0.69) (from `npm:@ai-sdk/provider-utils@4.0.66`, in `dependencies`)
+  - Updated dependency [`@ai-sdk/provider-utils-v7@npm:@ai-sdk/provider-utils@5.0.92` ↗︎](https://www.npmjs.com/package/@ai-sdk/provider-utils-v7/v/5.0.92) (from `npm:@ai-sdk/provider-utils@5.0.81`, in `dependencies`)
+  - Updated dependency [`@ai-sdk/provider-v7@npm:@ai-sdk/provider@4.0.40` ↗︎](https://www.npmjs.com/package/@ai-sdk/provider-v7/v/4.0.40) (from `npm:@ai-sdk/provider@4.0.38`, in `dependencies`)
+
+- Update provider registry and model documentation with latest models and providers ([`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da))
+
+- Fixed durable agent runs not streaming the message that started them when the run's first step executes on a different process than the one that received the message. Live subscribers (such as Factory's run watcher) now see that message on every process, so Factory no longer drops a card's second "finished" report when its run moves between processes. ([#33704](https://github.com/mastra-ai/mastra/pull/33704))
+
+- Fixed a memory leak when deleting an `AgentController` session whose durable agent run was waiting on a tool suspension, such as a question to the user. The deleted session, its tools, workspace, and request context stayed in memory for the life of the process. Fixes #30743. ([#33705](https://github.com/mastra-ai/mastra/pull/33705))
+
+- Fixed evented workflow runs storing the last step's result record as the run's `result`. A successful run now stores the workflow output, as the default engine does, so `getWorkflowRunById()` returns the same `result` for both engines. ([#33730](https://github.com/mastra-ai/mastra/pull/33730))
+
+  Suspended and canceled evented runs no longer store a `result`. Runs stored before this fix keep their old `result` shape.
+
+  Fixes [#29759](https://github.com/mastra-ai/mastra/issues/29759) and [#32991](https://github.com/mastra-ai/mastra/issues/32991).
+
+- Fixed sessions switching to the mode's built-in model when opening a thread that has no saved model. The session now keeps the default model the host configured (for example a project's default), so it no longer drops to a different model after a reload or on another server. ([#33795](https://github.com/mastra-ai/mastra/pull/33795))
+
+- Knowledge now throws a named `KnowledgeTokenBoundError` when a page description or note text is over its token limit. Hosts can map it to a 400 by `error.name` instead of matching the message text. The message is unchanged and it is still an `Error`. ([#31525](https://github.com/mastra-ai/mastra/pull/31525))
+
+- Fixed model call spans dropping the model's reasoning and the results of provider-executed tools such as OpenAI or Anthropic web search. `MODEL_INFERENCE` output now includes `reasoningText` and `toolResults`, and `gen_ai.output.messages` exports them as `reasoning`, `server_tool_call` and `server_tool_call_response` parts. ([#33692](https://github.com/mastra-ai/mastra/pull/33692))
+
 ## 1.90.0
 
 ### Minor Changes
