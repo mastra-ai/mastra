@@ -62,17 +62,11 @@ export class IntakeRunner extends MastraWorker {
     super();
     this.sweep = new IntakeSweep(id, storage, {
       intervals: source.intervals,
-      discover: batch =>
-        this.#track(
-          (async () => {
-            const operations =
-              id === 'gitlab' ? ['backlog-pulls', 'backlog-issues'] : ['backlog-issues', 'backlog-pulls'];
-            return [
-              ...batch.backlog.flatMap(key => operations.map(operation => ({ key, operation }))),
-              ...(await source.discover(batch)),
-            ];
-          })(),
-        ),
+      discover: batch => this.#track(source.discover(batch)),
+      backlogTargets: keys => {
+        const operations = id === 'gitlab' ? ['backlog-pulls', 'backlog-issues'] : ['backlog-issues', 'backlog-pulls'];
+        return keys.flatMap(key => operations.map(operation => ({ key, operation })));
+      },
       execute: (target, check) =>
         this.#track(
           this.#leased(check, verify =>

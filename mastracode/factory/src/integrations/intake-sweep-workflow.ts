@@ -10,6 +10,7 @@ export type IntakeExecutor = (target: IntakeTarget, check: () => Promise<void>) 
 export interface IntakeSource {
   intervals: Record<string, number>;
   discover(batch: IntakeBatch): Promise<IntakeTarget[]>;
+  backlogTargets?(keys: string[]): IntakeTarget[];
   execute: IntakeExecutor;
 }
 const targetSchema = z.object({ index: z.number().int().nonnegative(), operation: z.string() });
@@ -161,16 +162,21 @@ export function intakeWorkflow(sweep: IntakeSweep, enabled: () => boolean, settl
     inputSchema,
     outputSchema: z.array(targetSchema),
     retries: 2,
-    execute: async ({ runId, abortSignal }) => {
+    execute: async ({ runId, abortSignal, retryCount }) => {
       if (!enabled() || !(await sweep.claim(runId))) return [];
       const targets = await sweep.owned(
         runId,
         abortSignal,
         async batch => {
+          if (batch.targets) return batch.targets;
+          const known = sweep.source.backlogTargets?.(batch.backlog) ?? [];
+          if (sweep.source.backlogTargets && !batch.due.length) return known;
           try {
-            return batch.targets ?? (await sweep.source.discover(batch));
+            return [...known, ...(await sweep.source.discover(batch))];
           } catch {
-            throw new Error('Intake discovery failed');
+            if (retryCount < 2) throw new Error('Intake discovery failed');
+            // Record exhaustion alongside known imports so aggregation can release the batch.
+            return [...known, { operation: 'discovery-failed', key: '' }];
           }
         },
         (batch, value) => {
@@ -196,6 +202,7 @@ export function intakeWorkflow(sweep: IntakeSweep, enabled: () => boolean, settl
           if (previous) return previous;
           const target = batch.targets?.[inputData.index];
           if (!target || batch.results.length !== inputData.index) throw lost();
+          if (target.operation === 'discovery-failed') return { ...inputData, attempts: 3, status: 'failed' };
           const result = { ...inputData, attempts: retryCount + 1 };
           try {
             const status = await sweep.source.execute(target, check);

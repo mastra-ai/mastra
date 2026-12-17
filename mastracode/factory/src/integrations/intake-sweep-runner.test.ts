@@ -7,7 +7,7 @@ import { intakeRunGuard } from '../routes/intake-run-guard.js';
 import { IntegrationStorage } from '../storage/domains/integrations/base.js';
 import { cadence, IntakeRunner } from './intake-sweep-runner.js';
 
-async function host(interval = 300000, schedules = true) {
+async function host(interval = 300000, schedules = true, failDiscovery = false) {
   const db = new LibSQLFactoryStorage({ id: 'intake', url: ':memory:' });
   const storage = db.registerDomain(new IntegrationStorage());
   await db.init();
@@ -18,7 +18,10 @@ async function host(interval = 300000, schedules = true) {
     storage,
     {
       intervals: { issues: interval },
-      discover: async batch => batch.due.map(operation => ({ operation, key: 'private' })),
+      discover: async batch => {
+        if (failDiscovery) throw new Error('offline');
+        return batch.due.map(operation => ({ operation, key: 'private' }));
+      },
       execute: async ({ operation }, check) => {
         await check();
         calls.push(operation);
@@ -140,3 +143,20 @@ it('bounds terminal history without deleting a suspended run or another workflow
   expect(await store.loadWorkflowSnapshot({ workflowName: 'factory-board', runId: 'board' })).toBeTruthy();
   expect(await store.loadWorkflowSnapshot({ workflowName, runId: sample.runId })).toBeFalsy();
 }, 15000);
+
+it('drains known and later imports even when periodic discovery stays broken', async () => {
+  const { mastra, runner, calls } = await host(300000, false, true);
+  runner.backlog = async ({ key, operation }) => {
+    calls.push(key + operation);
+  };
+  await runner.request(['first']);
+  await mastra.startWorkers();
+  await vi.waitFor(
+    async () => expect((await runner.workflow.listWorkflowRuns({ status: 'failed' })).runs).toHaveLength(1),
+    { timeout: 5000 },
+  );
+  await runner.request(['later']);
+  await vi.waitFor(() =>
+    expect(calls).toEqual(['firstbacklog-issues', 'firstbacklog-pulls', 'laterbacklog-issues', 'laterbacklog-pulls']),
+  );
+});
