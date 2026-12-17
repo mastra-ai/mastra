@@ -3,8 +3,16 @@
  */
 import type { VaultStorage } from '../../storage/domains/vault/base';
 
-/** Bindings use only their own grants. Other sessions check agent, then user, then org. */
-export type VaultSubject = { kind: 'user' | 'agent' | 'org' | 'sandbox' | 'server'; id: string };
+/** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
+export type VaultSubject = { kind: 'user' | 'agent' | 'sandbox' | 'server'; id: string };
+
+/**
+ * Agents allowed to use a user-owned grant while acting for that user.
+ * Without an audience, only the owning user can use the grant; every agent is refused.
+ */
+export interface VaultGrantAudience {
+  agentIds: string[];
+}
 
 export interface VaultScope {
   orgId: string;
@@ -51,6 +59,7 @@ export interface VaultGrant extends VaultScope {
   /** Exact hosts (`api.github.com`) or one-level-or-deeper wildcards (`*.googleapis.com`). */
   hosts: string[];
   credential: VaultCredential;
+  audience?: VaultGrantAudience;
   createdAt: Date;
   revokedAt?: Date;
 }
@@ -64,6 +73,7 @@ export interface NewVaultGrant extends VaultScope {
   label: string;
   hosts: string[];
   credential: NewVaultCredential;
+  audience?: VaultGrantAudience;
 }
 
 /** Signs and verifies session tokens without exposing key material. */
@@ -244,14 +254,15 @@ export interface VaultOptions {
   tokenClaim?: string;
 }
 
-type PersonalScope = VaultScope & { userId: string };
+/** A grant is owned by exactly one user or one agent. */
+type OwnerScope = VaultScope & ({ userId: string; agentId?: never } | { agentId: string; userId?: never });
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
 export interface VaultBroker {
   readonly grants: {
-    create(input: PersonalScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential'>): Promise<VaultGrant>;
-    list(input: PersonalScope): Promise<VaultGrant[]>;
-    revoke(input: PersonalScope & { grantId: string }): Promise<boolean>;
+    create(input: OwnerScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential' | 'audience'>): Promise<VaultGrant>;
+    list(input: OwnerScope): Promise<VaultGrant[]>;
+    revoke(input: OwnerScope & { grantId: string }): Promise<boolean>;
   };
   bind(options: VaultBindingOptions): Promise<VaultBinding>;
   getBinding(options: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding>;

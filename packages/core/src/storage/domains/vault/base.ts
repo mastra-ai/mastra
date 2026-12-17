@@ -2,6 +2,7 @@ import { MastraBase } from '../../../base';
 import type {
   VaultAuthority,
   VaultCredential,
+  VaultGrantAudience,
   VaultSession,
   VaultSessionWrite,
   VaultScope,
@@ -14,6 +15,8 @@ export interface StorageVaultGrant extends StorageVaultOwnerKey, VaultAuthority 
   label: string;
   hosts: string[];
   credential: VaultCredential;
+  /** Covered by the grant MAC. Adapters must return `undefined`, not `null`, when absent. */
+  audience?: VaultGrantAudience;
   secretCiphertext?: string;
   createdAt: Date;
   revokedAt?: Date;

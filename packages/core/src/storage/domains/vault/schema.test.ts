@@ -7,7 +7,11 @@ it.each([
     key: 'sessionId',
     nullable: ['projectId', 'environmentId', 'bindingId', 'inactiveReason', 'metadata'],
   },
-  { table: TABLE_VAULT_GRANTS, key: 'id', nullable: ['projectId', 'environmentId', 'secretCiphertext', 'revokedAt'] },
+  {
+    table: TABLE_VAULT_GRANTS,
+    key: 'id',
+    nullable: ['projectId', 'environmentId', 'audience', 'secretCiphertext', 'revokedAt'],
+  },
 ])('$table exposes its primary key and nullable columns to storage adapters', ({ table, key, nullable }) => {
   const columns = Object.entries(TABLE_SCHEMAS[table]);
   expect(columns.filter(([, column]) => column.primaryKey).map(([name]) => name)).toEqual([key]);
