@@ -21,22 +21,27 @@ Managed agents aren't enabled for every organization yet, and how they work may 
 
 ## Build an agent
 
+A new agent only needs a name. It opens a chat with you, and you can set it up by telling it what you want: it can change its own instructions, model, and tools, and asks you to approve each change by default.
+
 An agent is instructions, a model, and what it can use:
 
 - **Model**: Any model available through the [Gateway](/docs/mastra-platform/gateway/overview).
-- **Your accounts**: Attach [Mastra Connect](/docs/mastra-platform/connect) connections to give the agent tools for the services you connected, such as your issue tracker or your sales tools. For each connection, you choose which tools the agent gets and which ones pause for your approval before they run.
-- **MCP servers**: Add any public MCP server, or one from the project's deploys.
+- **Your accounts**: Attach [Mastra Connect](/docs/mastra-platform/connect) connections to give the agent tools for the services you connected, such as your issue tracker or your sales tools.
+- **MCP servers**: Add any public MCP server, including ones you sign in to, or one from the project's deploys.
 - **Skills and prompt blocks**: Reuse instructions across the project's agents instead of copying them into each one.
 - **Workspace**: A file store that keeps files between conversations and a sandbox for running commands, built on [Workspaces](/docs/mastra-platform/workspaces). An agent can also use a hosted browser, and a coding agent can work in an environment with your repositories cloned in.
 - **Built-in tools**: Tools that let the agent work with the rest of the project, such as managing other agents, running experiments, or querying traces. You pick which ones each agent gets.
+
+For every tool, from a connection, an MCP server, the browser, or the built-in tools, you choose whether the agent can use it freely, must ask first, or can't use it. A tool that asks pauses the run until someone approves or denies the call. **Always allow** approves it from then on.
 
 You can adjust an agent while your team is using it. See [What the platform handles](#what-the-platform-handles) for how changes roll out.
 
 ## Use an agent
 
 - **Chat**: Talk to the agent in the platform, or from a terminal with `mastra agents chat`.
-- **Channels**: Connect the agent to Slack, Microsoft Teams, or Telegram, so people can message it where they already work.
-- **Events**: Subscribe a conversation to events from a connected service. Each matching event wakes the agent to act on it, without anyone sending a message.
+- **Channels**: Connect the agent to Slack, Microsoft Teams, or Telegram, so people can message it where they already work. In Slack, only people who connect their Slack account to a Mastra platform account in the project can talk to the agent, and they can approve its tool calls in the thread.
+- **Events**: Subscribe a conversation to events from a connected service, with conditions on the event's fields. Each matching event wakes the agent to act on it, without anyone sending a message.
+- **Schedules**: Ask the agent to do something later or on a repeating [schedule](/docs/harness/schedules), such as a daily summary. Each scheduled run starts a new conversation, unless you ask for it to run in the current one.
 - **Scripts**: Create, update, and run agents from scripts and continuous integration (CI) with the [`mastra agents` commands](/reference/cli/mastra#mastra-agents).
 
 ### Who sees a conversation
@@ -45,7 +50,8 @@ Each conversation is a thread in the agent's memory. A thread is either private 
 
 | Conversation | Default visibility | Whose connected accounts the agent uses |
 | - | - | - |
-| A shared channel, such as a Slack channel | Project | None of a single person's, so one poster's accounts are never used for everyone in the channel |
+| A thread in a Slack channel | Project | Those of the person who started the thread, whoever replies in it |
+| A thread in a Teams or Telegram channel | Project | None of a single person's, so one poster's accounts are never used for everyone in the channel |
 | A direct message, such as one in Slack | Private | The sender's |
 | A chat with the agent in the platform | Private | The agent's own, shared by everyone who chats with it |
 
@@ -55,7 +61,7 @@ The owner of a platform chat can change its visibility. Conversations in a chann
 
 Instead of one agent that does everything, you can build a team: specialist agents that each do one job well, and a coordinator agent that runs the team.
 
-Give the coordinator the built-in tools for managing agents. It can then create new agents, and change the instructions, model, connections, skills, and tools of the others. The specialists only get the tools for their own job. When the coordinator learns that a specialist needs a new skill or tighter instructions, it updates that agent, and the change applies on the specialist's next run.
+Give the coordinator the built-in tools for managing agents. It can then create new agents, and change the instructions, model, connections, skills, tools, MCP servers, and goals of the others. An agent changes its own settings with a separate tool, and can never stop its own tools from asking first. The specialists only get the tools for their own job. When the coordinator learns that a specialist needs a new skill or tighter instructions, it updates that agent, and the change applies on the specialist's next run.
 
 Agents work together through [signals](/docs/signals/overview):
 
@@ -94,3 +100,4 @@ When someone asks an agent to keep going until a task is done, the agent sets a 
 - [Observability](/docs/mastra-platform/observability/overview)
 - [Signals](/docs/signals/overview)
 - [Goals](/docs/harness/goals)
+- [Schedules](/docs/harness/schedules)
