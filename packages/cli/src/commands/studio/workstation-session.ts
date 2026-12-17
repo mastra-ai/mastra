@@ -1,0 +1,96 @@
+import type { WorkstationAuth } from '@mastra/workstation';
+import {
+  loadCredentials,
+  openBrowser as openInBrowser,
+  saveCredentials,
+  startBrowserLogin,
+  tryRefreshToken,
+} from '../auth/credentials.js';
+import type { Credentials } from '../auth/credentials.js';
+
+/**
+ * The saved login's Platform session for one Workstation run. The SDK keeps the token it was built
+ * with for the whole run, so `fetch` puts the session's current token on each request carrying that
+ * one. When the Platform refuses it, `fetch` takes a newer token another `mastra` command saved, or
+ * refreshes it with the saved refresh token, and sends the request once more; `auth` signs in again
+ * in the browser when neither works.
+ */
+export function workstationSession(
+  credentials: Credentials,
+  options: { openBrowser?: (url: string) => void } = {},
+): { fetch: typeof fetch; auth: WorkstationAuth } {
+  const launchToken = credentials.token;
+  let session = { token: credentials.token, userId: credentials.user.id };
+  let refreshing: Promise<string | null> | undefined;
+
+  /** A token to send again with, after `used` was refused; null when only signing in can help. */
+  const renew = (used: string): Promise<string | null> => {
+    // Refused on a token already replaced: send it again with the replacement.
+    if (used !== session.token) return Promise.resolve(session.token);
+    refreshing ??= (async () => {
+      const before = session;
+      const saved = await loadCredentials();
+      // Signed out, or signed in as someone else, since launch: leave that login as it is.
+      if (saved?.user.id !== before.userId) return null;
+      let token: string | null = saved.token;
+      // Another command refreshed or signed in since; its refresh token replaced ours.
+      if (token === used) token = await tryRefreshToken(saved);
+      if (token && session === before) session = { token, userId: before.userId };
+      return token;
+    })().finally(() => {
+      refreshing = undefined;
+    });
+    return refreshing;
+  };
+
+  const sessionFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const request = new Request(input, init);
+    if (request.headers.get('authorization') !== `Bearer ${launchToken}`) return fetch(request);
+    // Kept unread, so a refused request with a body can still go again.
+    const again = request.clone();
+    const used = session.token;
+    const response = await fetch(withToken(request, used));
+    if (response.status !== 401) return response;
+    const token = await renew(used);
+    if (!token) return response;
+    await response.body?.cancel();
+    return fetch(withToken(again, token));
+  };
+
+  const auth: WorkstationAuth = {
+    async signIn(signal) {
+      const before = await loadCredentials();
+      const login = await startBrowserLogin({ signal, source: 'mastra-cli' });
+      try {
+        (options.openBrowser ?? openInBrowser)(login.url);
+      } catch {
+        // The Workstation shows the address for a browser that didn't open.
+      }
+      return {
+        url: login.url,
+        paste: address => login.paste(address),
+        done: login.credentials.then(async signedIn => {
+          // The login replaced the saved credentials; keep the organization this person last chose.
+          if (before?.currentOrgId && before.user.id === signedIn.user.id) {
+            signedIn.currentOrgId = before.currentOrgId;
+            await saveCredentials(signedIn);
+          }
+          session = { token: signedIn.token, userId: signedIn.user.id };
+          return {
+            id: signedIn.user.id,
+            name: signedIn.user.firstName || signedIn.user.email,
+            organizationId: signedIn.currentOrgId ?? signedIn.organizationId,
+          };
+        }),
+      };
+    },
+  };
+
+  return { fetch: sessionFetch, auth };
+}
+
+function withToken(request: Request, token: string): Request {
+  const headers = new Headers(request.headers);
+  headers.set('authorization', `Bearer ${token}`);
+  return new Request(request, { headers });
+}

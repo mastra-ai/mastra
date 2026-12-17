@@ -27,7 +27,20 @@ const launched = vi.hoisted(() => ({
           };
         };
         onOrganizationChange?: (organizationId: string) => void | Promise<void>;
+        auth?: {
+          signIn(signal: AbortSignal): Promise<{
+            url: string;
+            paste(address: string): boolean;
+            done: Promise<{ id: string; name?: string; organizationId?: string }>;
+          }>;
+        };
       },
+}));
+// Opening a real browser is the other edge: record the address the launcher opened instead.
+const opened = vi.hoisted(() => [] as string[]);
+vi.mock('node:child_process', async importOriginal => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  execFileSync: (_command: string, args: string[]) => void opened.push(args.at(-1)!),
 }));
 vi.mock('@mastra/workstation', () => ({
   launchWorkstation: async (options: { platform: MastraPlatform }) => {
@@ -182,5 +195,162 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
     await launch();
     // An environment token is not tied to the saved login, so there is nothing durable to update.
     expect(launched.options!.onOrganizationChange).toBeUndefined();
+  });
+});
+
+/**
+ * The Platform's auth API and a session-checked route, as the saved login's session meets them: a
+ * token is accepted while it's in `valid`, and the refresh route trades the live refresh token once.
+ */
+function platformAuth() {
+  const auth = {
+    valid: new Set(['saved-token']),
+    refreshToken: 'refresh-1',
+    refreshes: 0,
+    /** The authorization each project request carried, in order. */
+    sent: [] as { method: string; authorization?: string; body: string }[],
+  };
+  server.removeAllListeners('request');
+  server.on('request', (req, res) => {
+    let body = '';
+    req.on('data', chunk => (body += chunk));
+    req.on('end', () => {
+      const reply = (status: number, json: unknown) => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(json));
+      };
+      const token = req.headers.authorization?.replace(/^Bearer /, '') ?? '';
+      if (req.url === '/v1/auth/verify') return reply(auth.valid.has(token) ? 200 : 401, {});
+      if (req.url === '/v1/auth/refresh-token') {
+        if (JSON.parse(body).refreshToken !== auth.refreshToken) return reply(401, { error: 'Invalid refresh token' });
+        auth.refreshes++;
+        const accessToken = `refreshed-${auth.refreshes}`;
+        auth.valid.add(accessToken);
+        auth.refreshToken = `refresh-${auth.refreshes + 1}`;
+        return reply(200, { accessToken, refreshToken: auth.refreshToken });
+      }
+      auth.sent.push({ method: req.method!, authorization: req.headers.authorization, body });
+      if (!auth.valid.has(token)) return reply(401, { error: 'Missing or invalid credentials' });
+      if (req.method === 'POST') return reply(201, { project: { id: 'proj-new', ...JSON.parse(body) } });
+      return reply(200, { projects: [] });
+    });
+  });
+  return auth;
+}
+
+async function savedLogin(extra: Record<string, unknown> = {}) {
+  const path = join(home, '.mastra', 'credentials.json');
+  const credentials = { ...JSON.parse(await readFile(path, 'utf-8')), refreshToken: 'refresh-1', ...extra };
+  await writeFile(path, JSON.stringify(credentials));
+  delete process.env.MASTRA_API_TOKEN;
+  process.env.MASTRA_PLATFORM_API_URL = apiUrl;
+}
+
+const readLogin = async () => JSON.parse(await readFile(join(home, '.mastra', 'credentials.json'), 'utf-8'));
+
+describe('mastra workstation, when the saved login expires mid-session', { timeout: 30_000 }, () => {
+  beforeEach(() => {
+    opened.length = 0;
+  });
+
+  it('refreshes once and sends every refused request again, keeping the chosen organization', async () => {
+    const auth = platformAuth();
+    await savedLogin({ currentOrgId: 'org_chosen' });
+    await launch();
+    auth.valid.clear();
+
+    const platform = launched.options!.platform;
+    const [, created] = await Promise.all([
+      platform.projects.list(),
+      platform.projects.create({ name: 'after-expiry' }),
+    ]);
+    // The create's body went again whole with the refreshed token.
+    expect(created.name).toBe('after-expiry');
+    expect(auth.sent.at(-1)).toMatchObject({ authorization: 'Bearer refreshed-1' });
+    expect(auth.sent.filter(request => request.method === 'POST').map(request => request.body)).toEqual([
+      '{"name":"after-expiry"}',
+      '{"name":"after-expiry"}',
+    ]);
+    // Two refusals, one refresh: the second request waited on the first's.
+    expect(auth.refreshes).toBe(1);
+    // Saved for later commands, with the organization chosen in the Workstation kept.
+    expect(await readLogin()).toMatchObject({
+      token: 'refreshed-1',
+      refreshToken: 'refresh-2',
+      currentOrgId: 'org_chosen',
+    });
+    await platform.projects.list();
+    expect(auth.refreshes).toBe(1);
+  });
+
+  it('takes the token another mastra command saved instead of refreshing', async () => {
+    const auth = platformAuth();
+    await savedLogin();
+    await launch();
+    auth.valid.clear();
+    // `mastra auth login` in another terminal replaced the session, refresh token included.
+    await writeFile(
+      join(home, '.mastra', 'credentials.json'),
+      JSON.stringify({ ...(await readLogin()), token: 'other-command', refreshToken: 'refresh-other' }),
+    );
+    auth.valid.add('other-command');
+    await launched.options!.platform.projects.list();
+    expect(auth.refreshes).toBe(0);
+    expect(auth.sent.at(-1)!.authorization).toBe('Bearer other-command');
+  });
+
+  it('leaves a refused session alone once the login was signed out', async () => {
+    const auth = platformAuth();
+    await savedLogin();
+    await launch();
+    auth.valid.clear();
+    await rm(join(home, '.mastra', 'credentials.json'));
+    await expect(launched.options!.platform.projects.list()).rejects.toMatchObject({ status: 401 });
+    expect(auth.refreshes).toBe(0);
+    await expect(stat(join(home, '.mastra', 'credentials.json'))).rejects.toThrow();
+  });
+
+  it('signs in again in the browser when the refresh token is refused too', async () => {
+    const auth = platformAuth();
+    await savedLogin({ currentOrgId: 'org_chosen' });
+    await launch();
+    auth.valid.clear();
+    auth.refreshToken = 'revoked';
+    await expect(launched.options!.platform.projects.list()).rejects.toMatchObject({ status: 401 });
+
+    const signIn = await launched.options!.auth!.signIn(new AbortController().signal);
+    expect(opened).toEqual([signIn.url]);
+    // The browser finishes on the Platform, which redirects it to the callback with the new session.
+    const login = new URL(signIn.url);
+    const user = { id: 'user_saved', email: 'saved@example.test', firstName: 'Ada', lastName: null };
+    const callback = new URL(`http://127.0.0.1:${login.searchParams.get('cli_port')}/callback`);
+    for (const [name, value] of Object.entries({
+      state: login.searchParams.get('state')!,
+      token: 'signed-in',
+      refresh_token: 'refresh-signed-in',
+      user: JSON.stringify(user),
+      org: 'org_saved',
+    }))
+      callback.searchParams.set(name, value);
+    auth.valid.add('signed-in');
+    expect((await fetch(callback)).status).toBe(200);
+
+    expect(await signIn.done).toEqual({ id: 'user_saved', name: 'Ada', organizationId: 'org_chosen' });
+    expect(await readLogin()).toMatchObject({ token: 'signed-in', currentOrgId: 'org_chosen' });
+    // The same client carries the new session from here on.
+    await launched.options!.platform.projects.list();
+    expect(auth.sent.at(-1)!.authorization).toBe('Bearer signed-in');
+  });
+
+  it('sends requests that never carried the session as they were', async () => {
+    const auth = platformAuth();
+    await savedLogin();
+    const { workstationSession } = await import('./workstation-session.js');
+    const session = workstationSession({ ...(await readLogin()), token: 'saved-token' });
+    const response = await session.fetch(`${apiUrl}/gateway`, { headers: { authorization: 'Bearer gateway-key' } });
+    // Not the session's token, so it isn't swapped, refreshed or retried.
+    expect(response.status).toBe(401);
+    expect(auth.sent.map(request => request.authorization)).toEqual(['Bearer gateway-key']);
+    expect(auth.refreshes).toBe(0);
   });
 });

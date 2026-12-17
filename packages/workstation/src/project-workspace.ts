@@ -41,7 +41,10 @@ const GLOBAL_KEYS = 'Ctrl+K go to · Ctrl+Q quit';
 type Overlay = 'palette' | 'help' | undefined;
 
 const keyHelp = [
-  ['Ctrl+K', 'Go to a section, agent, environment, project, theme or help; opens on your last jump from here'],
+  [
+    'Ctrl+K',
+    'Go to a section, agent, environment, project, theme or help, or sign in; opens on your last jump from here',
+  ],
   ['Tab', 'Next pane: chat → threads → navigation → content'],
   ['Esc', 'Back out one level: cancel, close details, then return to navigation'],
   ['↑↓', 'Move through projects and sections in the rail'],
@@ -75,6 +78,8 @@ export interface ProjectWorkspaceHandlers {
   onSwitchOrganization: () => void;
   /** Opens the shell's new-project dialog. */
   onNewProject: () => void;
+  /** Starts signing in again, for a session the Platform refused. */
+  onSignIn: () => void;
   /** Opens a dialog over the whole app; the returned function closes it. */
   openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
 }
@@ -444,6 +449,15 @@ export class ProjectWorkspace extends Screen {
         run: () => {
           close();
           this.#newAgent();
+        },
+      },
+      {
+        id: 'sign-in',
+        label: 'Sign in…',
+        hint: 'account · browser',
+        run: () => {
+          close();
+          this.handlers.onSignIn();
         },
       },
       {

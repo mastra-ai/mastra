@@ -417,7 +417,7 @@ describe('Agent configuration', () => {
     await press(app, 'y', /Not saved: .*/);
     expect(frame(app)).toContain('1 unsaved change');
     expect((await read(sdk, 'publisher')).codeMode).toBe(false);
-    expect(frame(app)).not.toContain('mastra auth login');
+    expect(frame(app)).not.toContain('missing or expired');
 
     // A refused credential says how to sign in again rather than looking like a permission refusal.
     config.failNextPatch(401);
@@ -426,7 +426,7 @@ describe('Agent configuration', () => {
     await press(
       app,
       'y',
-      /Update failed \(401\) · The Platform session is missing[\s\S]*Run mastra auth[\s\S]*login, then restart mastra workstation\./,
+      /Update failed \(401\) · The Platform session is missing[\s\S]*Ctrl\+K › Sign in[\s\S]*starts a new one\./,
     );
     expect(frame(app)).toContain('1 unsaved change');
   });

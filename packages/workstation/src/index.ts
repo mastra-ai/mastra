@@ -10,6 +10,7 @@ import { isKey } from './components/keys.js';
 import type { ProjectList } from './components/rail.js';
 import type { Env } from './components/screen.js';
 import { block, fitLine, paint, withBackground } from './components/style.js';
+import { describeError } from './conversation.js';
 import { parseSgrMouse } from './mastracode/sgr.js';
 import { applyThemeMode } from './mastracode/theme.js';
 import { DirtyRegistry } from './navigation.js';
@@ -23,6 +24,37 @@ export type { ThemeName } from './theme.js';
 
 export type { AssistantGatewayOptions } from './screens/assistant.js';
 export type { EditorConnect, EditorConnectRequest, EditorLaunch, NvimRelease } from './editor/editor-session.js';
+
+/** Who a sign-in signed in. */
+export interface WorkstationUser {
+  id: string;
+  /** For Operator's welcome. */
+  name?: string;
+  /** The organization the sign-in chose; used only when a different person signed in. */
+  organizationId?: string;
+}
+
+/** A browser sign-in the launcher started. */
+export interface WorkstationSignIn {
+  /** Where the sign-in starts; shown in case the browser didn't open. */
+  url: string;
+  /**
+   * Takes the address a browser on another machine ended on. False when it isn't this sign-in's
+   * callback; the sign-in keeps waiting.
+   */
+  paste(address: string): boolean;
+  /** Who signed in, once the browser finishes; rejects when the sign-in ends without that. */
+  done: Promise<WorkstationUser>;
+}
+
+/** Signing in again without leaving the Workstation, when the launcher can. */
+export interface WorkstationAuth {
+  /**
+   * Starts a browser sign-in. Once `done` resolves, requests through `platform` carry the new
+   * session, and the Workstation reloads what it shows. Aborting `signal` ends the sign-in.
+   */
+  signIn(signal: AbortSignal): Promise<WorkstationSignIn>;
+}
 
 export interface WorkstationOptions {
   platform: MastraPlatform;
@@ -43,6 +75,8 @@ export interface WorkstationOptions {
    * choice for the next start. The session already switched; a failure here only affects later launches.
    */
   onOrganizationChange?: (organizationId: string) => void | Promise<void>;
+  /** Lets Ctrl+K › Sign in replace a refused session; without it, that explains how to restart. */
+  auth?: WorkstationAuth;
 }
 
 /** What the app needs from its terminal: its height, a repaint and a way to finish. */
@@ -70,6 +104,11 @@ export class Workstation implements Component {
   /** Replaced wholesale when the user switches organizations. */
   #platform: MastraPlatform;
   #organization?: { id: string; name: string };
+  /** Change only when someone else signs in. */
+  #resourceId: string;
+  #userName?: string;
+  /** Ends the sign-in in progress, closing its callback server. */
+  #signInAbort?: AbortController;
   #dialog?: Dialog;
   /** Where the open dialog sat in the last render, so clicks can find it. */
   #dialogBox?: { top: number; left: number; width: number; height: number };
@@ -96,6 +135,8 @@ export class Workstation implements Component {
   ) {
     this.#themeName = options.theme ?? 'dark';
     this.#platform = options.platform;
+    this.#resourceId = options.resourceId;
+    this.#userName = options.userName;
     applyThemeMode(this.#themeName);
     const app = this;
     this.#projectList = {
@@ -201,6 +242,14 @@ export class Workstation implements Component {
     this.#dialog = undefined;
     this.#platform = this.#platform.withOrganization(choice.id);
     this.#organization = { id: choice.id, name: choice.label };
+    this.#reload();
+    // The session already switched; persisting is for the next launch and may quietly fail.
+    void Promise.resolve(this.options.onOrganizationChange?.(choice.id)).catch(() => {});
+    this.host.requestRender();
+  }
+
+  /** Drops every project's workspace and lists projects again, as a new organization or person needs. */
+  #reload() {
     for (const slot of this.#slots.values()) slot.workspace.dispose();
     this.#slots.clear();
     this.#current = undefined;
@@ -209,9 +258,110 @@ export class Workstation implements Component {
     this.#projects = [];
     this.#projectsState = { kind: 'loading', message: 'Loading projects…' };
     this.#loadProjects();
-    // The session already switched; persisting is for the next launch and may quietly fail.
-    void Promise.resolve(this.options.onOrganizationChange?.(choice.id)).catch(() => {});
-    this.host.requestRender();
+  }
+
+  #signIn = () => {
+    const auth = this.options.auth;
+    const onChange = () => this.host.requestRender();
+    const close = (dialog: Dialog) => () => {
+      if (this.#dialog === dialog) this.#dialog = undefined;
+    };
+    if (!auth) {
+      const dialog: Dialog = new Dialog({
+        title: 'Sign in',
+        note: 'This session uses an access token given at launch, so it can’t sign in again here. Restart mastra workstation with a valid token, or without one to use your mastra auth login.',
+        submitLabel: 'Close',
+        onSubmit: () => close(dialog)(),
+        onCancel: () => close(dialog)(),
+        onChange,
+      });
+      this.#dialog = dialog;
+      return;
+    }
+    this.#signInAbort?.abort();
+    const controller = new AbortController();
+    this.#signInAbort = controller;
+    const cancel = (dialog: Dialog) => () => {
+      controller.abort();
+      close(dialog)();
+    };
+    const starting: Dialog = new Dialog({
+      title: 'Sign in',
+      state: { kind: 'loading', message: 'Starting browser sign-in…' },
+      onSubmit: () => {},
+      onCancel: () => cancel(starting)(),
+      onChange,
+    });
+    this.#dialog = starting;
+    void auth
+      .signIn(controller.signal)
+      .then(login => {
+        if (controller.signal.aborted || this.#disposed) return;
+        const dialog: Dialog = new Dialog({
+          title: 'Sign in',
+          note: `Finish in your browser; this closes once you’re signed in, and everything here stays as it is. If no browser opened, visit ${login.url}`,
+          fields: [
+            {
+              id: 'address',
+              label: 'Or paste the address the browser ended on',
+              placeholder: 'http://127.0.0.1:…/callback?…',
+            },
+          ],
+          submitLabel: 'Use address',
+          onSubmit: async ({ values }) => {
+            if (!values.address) throw new Error('Finish in the browser, or paste the address it ended on.');
+            if (!login.paste(values.address))
+              throw new Error(
+                'That isn’t this sign-in’s address. Copy the whole address from the browser’s address bar.',
+              );
+          },
+          onCancel: () => cancel(dialog)(),
+          onChange,
+        });
+        if (this.#dialog === starting) this.#dialog = dialog;
+        return login.done.then(user => {
+          if (this.#disposed) return;
+          close(dialog)();
+          this.#signedIn(user);
+        });
+      })
+      .catch(error => {
+        if (controller.signal.aborted || this.#disposed) return;
+        const failed: Dialog = new Dialog({
+          title: 'Sign-in failed',
+          note: describeError(error),
+          submitLabel: 'Try again',
+          onSubmit: this.#signIn,
+          onCancel: () => close(failed)(),
+          onChange,
+        });
+        this.#dialog = failed;
+      })
+      .finally(() => {
+        if (this.#signInAbort === controller) this.#signInAbort = undefined;
+        this.host.requestRender();
+      });
+  };
+
+  /**
+   * The same person keeps every workspace: their reads go out again on the new session. Someone else
+   * starts over in their organization, since threads and drafts belong to the person.
+   */
+  #signedIn(user: WorkstationUser) {
+    if (user.id !== this.#resourceId) {
+      this.#resourceId = user.id;
+      this.#userName = user.name;
+      if (user.organizationId) this.#platform = this.#platform.withOrganization(user.organizationId);
+      this.#organization = undefined;
+      this.#reload();
+      this.#nameOrganization();
+      return;
+    }
+    if (user.name) this.#userName = user.name;
+    this.#loadProjects();
+    if (!this.#organization) this.#nameOrganization();
+    for (const slot of this.#slots.values()) for (const listener of [...slot.refreshListeners]) listener();
+    if (this.#current) this.#current.workspace.notice = `Signed in${user.name ? ` as ${user.name}` : ''}`;
   }
 
   /** A dialog a project asks for; the returned function closes it if it is still the open one. */
@@ -326,15 +476,16 @@ export class Workstation implements Component {
       this.#platform.getProject(projectId),
       projectId,
       name,
-      this.options.resourceId,
+      this.#resourceId,
       {
         onTheme: this.#toggleTheme,
         onOpenProject: id => this.#open(id),
         projects: () => this.#projectList,
         organization: () => this.#organization?.name,
-        userName: this.options.userName,
+        userName: this.#userName,
         onSwitchOrganization: this.#switchOrganization,
         onNewProject: this.#newProject,
+        onSignIn: this.#signIn,
         openDialog: this.#openDialog,
       },
       this.options.assistant,
@@ -495,6 +646,7 @@ export class Workstation implements Component {
 
   dispose(): void {
     this.#disposed = true;
+    this.#signInAbort?.abort();
     for (const slot of this.#slots.values()) slot.workspace.dispose();
     this.#slots.clear();
   }

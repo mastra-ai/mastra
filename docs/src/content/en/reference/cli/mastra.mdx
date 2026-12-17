@@ -28,6 +28,8 @@ npx mastra workstation
 
 `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_API_TOKEN` overrides saved CLI credentials. When using either variable, also provide `--resource-id` or `MASTRA_RESOURCE_ID`, and set `MASTRA_ORG_ID` to choose the organization. The saved login's organization isn't used with an environment token. Live thread subscriptions require a signed user session, and supplying a resource ID doesn't grant access to another user's threads.
 
+When the saved login's session expires, the Workstation refreshes it and sends the refused request again, so you stay signed in. If the refresh is refused too, run **Sign in…** from Ctrl+K: it opens the browser (or shows the address to open, with a field for pasting the address the browser ends up on) and keeps your drafts, open threads and editor. Signing in as someone else reloads your projects. An environment token can't be renewed from inside the Workstation.
+
 The Traces section reads traces from the project's region. Set `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` to a JSON object mapping each region to its query service URL, for example `{"us":"https://<us-query-service>"}`. Without an endpoint for the project's region, Traces shows a setup message and makes no request.
 
 The Workstation section, the default view, answers plain-language questions about the project and asks before every change. It runs on the Mastra Gateway. Without a key it creates one for itself on your first question, labelled "Mastra Workstation" with a $25/month spend limit (change or revoke it on the project's Gateway page), and keeps one key per project under `~/.mastra` for later launches. Set `MASTRA_GATEWAY_API_KEY` to use your own key instead, and `MASTRA_GATEWAY_URL` for a non-default Gateway. If creating a key is refused, the section explains the setup and makes no request.
@@ -46,7 +48,7 @@ A rail on the left names your organization, lists your projects, then the shown 
 
 | Shortcut | Action |
 | - | - |
-| Ctrl+K | Go to a section, managed agent, environment, project, theme or help; opens on the jump last made from the current section |
+| Ctrl+K | Go to a section, managed agent, environment, project, theme or help, or sign in again; opens on the jump last made from the current section |
 | Ctrl+P | Move to the project list; arrow keys and Enter switch project |
 | Ctrl+A | Open agents |
 | Ctrl+E | Edit the selected agent's configuration. In the Workstation section, open Neovim in the coding sandbox |

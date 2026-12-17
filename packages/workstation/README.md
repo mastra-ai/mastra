@@ -11,7 +11,7 @@ npx mastra auth login
 pnpm workstation
 ```
 
-`pnpm workstation` runs `mastra workstation` from the CLI's source with your saved login, so no build is needed. CLI options pass through, for example `pnpm workstation --project <project-id>`. `MASTRA_PLATFORM_ACCESS_TOKEN` (with `MASTRA_RESOURCE_ID` and `MASTRA_ORG_ID`) overrides the saved login, and `MASTRA_PLATFORM_API_URL` points it at a local Platform API. To read traces, set `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS`; see the CLI reference. A project token alone cannot subscribe to live threads. Authorization remains server-side.
+`pnpm workstation` runs `mastra workstation` from the CLI's source with your saved login, so no build is needed. CLI options pass through, for example `pnpm workstation --project <project-id>`. `MASTRA_PLATFORM_ACCESS_TOKEN` (with `MASTRA_RESOURCE_ID` and `MASTRA_ORG_ID`) overrides the saved login, and `MASTRA_PLATFORM_API_URL` points it at a local Platform API. To read traces, set `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS`; see the CLI reference. A project token alone cannot subscribe to live threads. Authorization remains server-side. When the saved login's session expires, the Workstation refreshes it and sends the refused request again, so you stay signed in. If the refresh is refused too, run **Sign in…** from Ctrl+K: it opens the browser (or shows the address to open, with a field for pasting the address the browser ends up on) and keeps your drafts, open threads and editor. Signing in as someone else reloads your projects. An environment token can't be renewed from inside the Workstation.
 
 To try it without an account, `pnpm --filter @mastra/workstation dev:demo` starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery, model responses and the Workstation section's Gateway are fixtures. It opens on **Local project**'s Workstation section, with **Second project** listed in the rail; open **Agents** and select **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
 
@@ -120,7 +120,7 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 ## Controls
 
 - Type to filter agent lists; arrows and Enter select.
-- Ctrl+K: go to a section, managed agent, environment, project, theme or help. It opens on the jump you last made from the current section, so Ctrl+K then Enter repeats it. `?` on the rail opens keyboard help.
+- Ctrl+K: go to a section, managed agent, environment, project, theme or help, or sign in again. It opens on the jump you last made from the current section, so Ctrl+K then Enter repeats it. `?` on the rail opens keyboard help.
 - Ctrl+P: the project list in the rail. Ctrl+A: agents. Ctrl+N: new thread (in the agent list, a new agent; in schedules, a new schedule). Ctrl+R: refresh. Ctrl+Q: quit.
 - Tab moves focus between the composer, the thread list and the rail. Escape closes details or help first, then moves focus back towards the rail. Under a dialog, the footer lists the dialog's keys.
 - On the rail: arrows move through projects and sections; Enter opens the highlighted project or section.

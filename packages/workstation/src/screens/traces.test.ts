@@ -237,7 +237,7 @@ describe('Traces', () => {
     server!.failObservability(projectId, 401);
     await press(app, '\r', /./);
     await press(app, 'r', 'Signed out');
-    await see(app, () => expect(flat(app)).toContain('mastraauthlogin'));
+    await see(app, () => expect(flat(app)).toContain('Ctrl+K›Signin'));
     expect(frame(app)).not.toContain('Access denied');
 
     server!.failObservability(projectId, undefined);

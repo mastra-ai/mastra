@@ -135,7 +135,10 @@ export class Thread extends Screen {
       })().catch(error => {
         if (disposed) return;
         this.#connected = false;
-        this.#notice = statusOf(error) === 401 ? describeError(error) : `${describeError(error)} · /reconnect to retry`;
+        this.#notice =
+          statusOf(error) === 401
+            ? `${describeError(error)} Then /reconnect.`
+            : `${describeError(error)} · /reconnect to retry`;
         this.changed();
       });
       return () => {

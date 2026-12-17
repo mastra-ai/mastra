@@ -248,6 +248,14 @@ export async function startTestPlatform({
   await mastra.startWorkers();
   await seedTeamThread(storage);
   const app = new Hono();
+  // An expired session: every request carrying the session's token is refused the way the Platform
+  // refuses one. The Gateway has keys of its own and is unaffected.
+  let sessionExpired = false;
+  app.use('*', async (c, next) => {
+    if (sessionExpired && c.req.header('authorization') === 'Bearer local-demo')
+      return c.json({ error: 'Missing or invalid credentials' }, 401);
+    return next();
+  });
   const holds = new Map<string, { promise: Promise<void>; resume: () => void }>();
   let projectsFailure: number | undefined;
   // Two organizations: switching in the rail lands on the second one's own projects.
@@ -782,6 +790,10 @@ export async function startTestPlatform({
       new MastraPlatform({ accessToken: 'project-token', apiUrl, organizationId: 'local-org' }),
     release,
     approved: () => approved,
+    /** Refuses the session's token, as after it expired, until called again with false. */
+    expireSession: (expired: boolean) => {
+      sessionExpired = expired;
+    },
     /** Fails the project list with `status` until called again with undefined. */
     failProjects: (status: number | undefined) => {
       projectsFailure = status;

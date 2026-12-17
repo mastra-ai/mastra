@@ -4,6 +4,7 @@ import { DirtyRegistry } from './navigation.js';
 import { projectId, reply, resourceId, secondProjectId, startTestPlatform } from './test-server.js';
 import { renderApp } from './test-terminal.js';
 import type { TestApp } from './test-terminal.js';
+import type { WorkstationAuth, WorkstationUser } from './index.js';
 
 const keys = {
   escape: '\x1b',
@@ -580,5 +581,130 @@ describe('Organizations and project creation', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('triage'));
     expect(frame(app)).toContain('Managed agents');
     expect(server!.agentCreates).toHaveLength(1);
+  });
+});
+
+/**
+ * A launcher's sign-in, played by the test: it records each start and its abort signal, and the
+ * test decides when the browser finishes. The callback address is the one pasting accepts.
+ */
+function browserSignIn() {
+  const starts: AbortSignal[] = [];
+  let finish: (user: WorkstationUser) => void = () => {};
+  let fail: (error: Error) => void = () => {};
+  const callback = 'http://127.0.0.1:4555/callback?state=s&token=t';
+  const auth: WorkstationAuth = {
+    async signIn(signal) {
+      starts.push(signal);
+      const done = new Promise<WorkstationUser>((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+        signal.addEventListener('abort', () => reject(signal.reason));
+      });
+      return {
+        url: 'https://platform.test/v1/auth/login?state=s',
+        paste: address => {
+          if (address !== callback) return false;
+          finish({ id: resourceId, name: 'Ada' });
+          return true;
+        },
+        done,
+      };
+    },
+  };
+  return {
+    auth,
+    starts,
+    callback,
+    finish: (user: WorkstationUser) => finish(user),
+    fail: (error: Error) => fail(error),
+  };
+}
+
+describe('Signing in again', () => {
+  async function expiredSession() {
+    server = await startTestPlatform();
+    const login = browserSignIn();
+    const app = track(
+      renderApp({ platform: server.platform, resourceId, auth: login.auth }, { columns: 120, rows: 40 }),
+    );
+    await press(app, '', 'Ask about agents');
+    await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
+    await press(app, 'half a thought', 'half a thought');
+    await press(app, keys.ctrlA, 'Managed agents · 2');
+    server.expireSession(true);
+    await press(app, '\x12', 'Signed out');
+    expect(frame(app)).toMatch(/Ctrl\+K › Sign in[\s\S]*starts a new one/);
+    return { app, login, server };
+  }
+
+  it('signs in from Go to without losing drafts, and reads what was refused again', async () => {
+    const { app, login, server } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    // The address is there for a browser that didn't open.
+    expect(frame(app)).toContain('platform.test');
+    expect(login.starts).toHaveLength(1);
+
+    server.expireSession(false);
+    login.finish({ id: resourceId, name: 'Ada' });
+    await vi.waitFor(() => expect(frame(app)).toContain('Signed in as Ada'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Support'));
+    expect(frame(app)).not.toContain('Signed out');
+    expect(frame(app)).not.toContain('Finish in your browser');
+    // Same person, same workspace: the draft is where it was left.
+    await jump(app, 'Workstation', 'half a thought');
+  });
+
+  it('stops the sign-in on Escape, and finishes it from an address pasted from another machine', async () => {
+    const { app, login, server } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    app.stdin.write(keys.escape);
+    await gone(app, 'Finish in your browser');
+    // Backing out ends the launcher's sign-in, which closes its callback server.
+    expect(login.starts[0]!.aborted).toBe(true);
+
+    await jump(app, 'Sign in', 'Finish in your browser');
+    await press(app, 'http://example.com/elsewhere', 'example.com');
+    await press(app, '\r', 'That isn’t this sign-in’s address');
+    expect(frame(app)).toContain('Finish in your browser');
+
+    app.stdin.write(keys.backspace.repeat('http://example.com/elsewhere'.length));
+    await gone(app, 'example.com');
+    server.expireSession(false);
+    app.stdin.write(login.callback);
+    await press(app, '\r', 'Signed in as Ada');
+    await vi.waitFor(() => expect(frame(app)).toContain('Support'));
+    expect(login.starts).toHaveLength(2);
+  });
+
+  it('says why a sign-in failed and tries again from there', async () => {
+    const { app, login } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    login.fail(new Error('Sign-in failed: email_domain_not_allowed.'));
+    await vi.waitFor(() => expect(frame(app)).toContain('email_domain_not_allowed'));
+    expect(frame(app)).toContain('[ Try again ]');
+    await press(app, '\r', 'Finish in your browser');
+    expect(login.starts).toHaveLength(2);
+  });
+
+  it('starts over in their organization when someone else signs in', async () => {
+    const { app, login, server } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    server.expireSession(false);
+    login.finish({ id: 'another-user', name: 'Bo', organizationId: 'second-org' });
+    await vi.waitFor(() => expect(frame(app)).toContain('EU rollout'));
+    await vi.waitFor(() => expect(frame(app)).toContain('⌂ Acme EU'));
+    // Threads and drafts were the other person's, so none of them carry over.
+    expect(frame(app)).not.toContain('Local project');
+    expect(frame(app)).not.toContain('half a thought');
+  });
+
+  it('explains how to sign in again when the launcher gave a fixed token', async () => {
+    server = await startTestPlatform();
+    const app = track(renderApp({ platform: server.platform, resourceId }, { columns: 120, rows: 40 }));
+    await press(app, '', 'Ask about agents');
+    await jump(app, 'Sign in', 'access token given at launch');
+    await press(app, '\r', 'Ask about agents');
+    expect(frame(app)).not.toContain('access token given at launch');
   });
 });
