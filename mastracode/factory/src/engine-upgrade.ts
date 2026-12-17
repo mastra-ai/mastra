@@ -24,7 +24,8 @@ export interface PlainParkedRun {
  * starts the session again so the call parks anew, on the evented engine.
  *
  * Every process runs this at boot; a run is ended by one of them only, and only that one
- * continues it. Answers how many runs this process continued.
+ * continues it. Answers how many runs this process continued, and how many it left parked because
+ * their continuation failed or is not sure to be sent yet, for a later pass to try again.
  */
 export async function continueRunsParkedOnPlainEngine({
   storage,
@@ -34,9 +35,9 @@ export async function continueRunsParkedOnPlainEngine({
   storage: Pick<MastraStorage, 'getStore'> | undefined;
   agent: Pick<Agent, 'listSuspendedRuns'>;
   continueRun: (run: PlainParkedRun) => Promise<void>;
-}): Promise<number> {
+}): Promise<{ continued: number; leftParked: number }> {
   const workflows = await storage?.getStore('workflows');
-  if (!workflows) return 0;
+  if (!workflows) return { continued: 0, leftParked: 0 };
   const plain = new Set<string>();
   for (let page = 0; ; page++) {
     const { runs } = await workflows.listWorkflowRuns({
@@ -48,11 +49,12 @@ export async function continueRunsParkedOnPlainEngine({
     for (const run of runs) plain.add(run.runId);
     if (runs.length < PAGE_SIZE) break;
   }
-  if (plain.size === 0) return 0;
+  if (plain.size === 0) return { continued: 0, leftParked: 0 };
 
   // The agent lists only its own runs, with the thread each parked on.
   const { runs } = await agent.listSuspendedRuns();
   let continued = 0;
+  let leftParked = 0;
   for (const run of runs) {
     if (!plain.has(run.runId) || !run.threadId) continue;
     try {
@@ -68,23 +70,25 @@ export async function continueRunsParkedOnPlainEngine({
       // Another process ended it first.
       if (ended) continued += 1;
     } catch (error) {
+      leftParked += 1;
       console.warn(
         `[factory] could not continue run ${run.runId}, parked on an approval before the engine upgrade:`,
         error instanceof Error ? error.message : error,
       );
     }
   }
-  return continued;
+  return { continued, leftParked };
 }
 
-/** How long a continuation may sit stored but unsent before a later boot schedules it itself. */
-const UNSENT_GRACE_MS = 60_000;
+/** How long a continuation may sit stored but unsent before a later pass schedules it itself. */
+export const UNSENT_GRACE_MS = 60_000;
 
 /**
  * Whether the continuation already stored under `id` on `threadId` reaches its session: it was sent
- * or is scheduled. One a process stored and then stopped before sending (no signal, no schedule,
- * older than a minute) is scheduled for now, so the notification dispatcher sends it. A younger one
- * may still be on its way from another process, and the run waits for the next boot.
+ * or is scheduled. One that never went out (stored by a process that stopped before sending it,
+ * older than a minute, or failed, discarded or dismissed undelivered) is queued again for now, so
+ * the notification dispatcher sends it. A younger unsent one may still be on its way from another
+ * process, and the run waits for a later pass.
  */
 export async function continuationOnItsWay({
   storage,
@@ -100,8 +104,13 @@ export async function continuationOnItsWay({
   const notifications = await storage?.getStore('notifications');
   const record = await notifications?.getNotification({ threadId, id });
   if (!notifications || !record) return false;
-  if (record.status !== 'pending' || record.deliveredSignalId || record.deliverAt || record.summaryAt) return true;
-  if (now.getTime() - record.createdAt.getTime() < UNSENT_GRACE_MS) return false;
-  await notifications.updateNotification({ id, threadId, deliverAt: now });
+  if (record.deliveredAt || record.deliveredSignalId) return true;
+  if (record.status === 'pending') {
+    if (record.deliverAt || record.summaryAt) return true;
+    if (now.getTime() - record.createdAt.getTime() < UNSENT_GRACE_MS) return false;
+  }
+  // Stored and never sent: stopped before its send, or failed, discarded or dismissed undelivered.
+  // The run must not end without it, so it goes back in the queue, due now.
+  await notifications.updateNotification({ id, threadId, status: 'pending', deliverAt: now });
   return true;
 }

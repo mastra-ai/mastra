@@ -91,7 +91,12 @@ import type { IntegrationBoardSetup } from './boards/integration-board-setup.js'
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
 import type { ProjectBoardSource } from './boards/project-boards.js';
 import { publishDispatchWake, subscribeDispatchWakes } from './dispatch-wake.js';
-import { continuationOnItsWay, continueRunsParkedOnPlainEngine, ENGINE_UPGRADE_CONTINUE } from './engine-upgrade.js';
+import {
+  continuationOnItsWay,
+  continueRunsParkedOnPlainEngine,
+  ENGINE_UPGRADE_CONTINUE,
+  UNSENT_GRACE_MS,
+} from './engine-upgrade.js';
 import { EnvironmentBuildRunner } from './environment/build-runner.js';
 import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
@@ -826,7 +831,8 @@ export class MastraFactory {
   /** Puts the open cards no board run holds yet on one; set when the engine can adopt cards. */
   #adoptOpenCards: ((signal: AbortSignal) => Promise<AdoptOpenCardsResult>) | undefined;
   /** Ends runs parked on an approval before Factory ran its agent on the evented engine, and continues them. */
-  #continuePlainParkedRuns: (() => Promise<number>) | undefined;
+  #continuePlainParkedRuns: (() => Promise<{ continued: number; leftParked: number }>) | undefined;
+  #continuePlainParkedRunsRetry: ReturnType<typeof setTimeout> | undefined;
   #stopAdoption: (() => Promise<void>) | undefined;
   /** The background session resource migration; resolves `true` when it moved run bindings. */
   #sessionResourceMigration: Promise<boolean> | undefined;
@@ -1683,7 +1689,7 @@ export class MastraFactory {
     };
     this.#continuePlainParkedRuns = async () => {
       const messaging = await factoryMessaging();
-      if (!messaging) return 0;
+      if (!messaging) return { continued: 0, leftParked: 0 };
       return continueRunsParkedOnPlainEngine({
         storage: messaging.controller.getMastra()?.getStorage(),
         agent: messaging.agent,
@@ -3335,15 +3341,7 @@ export class MastraFactory {
     await this.#environmentBuilds?.probeSchedules();
     await this.#warnIfDeferredNotificationsCannotDispatch();
     // In the background: waking sessions must not hold boot up.
-    void this.#continuePlainParkedRuns?.()
-      .then(continued => {
-        if (continued > 0) console.info(`[factory] continued ${continued} run(s) parked before the engine upgrade`);
-      })
-      .catch(error =>
-        console.warn(
-          `[factory] continuing runs parked before the engine upgrade failed: ${error instanceof Error ? error.message : error}`,
-        ),
-      );
+    this.#continueParkedRunsInBackground(true);
     // Results written while no process was watching are caught up by the
     // dispatcher's first tick, in the background. Awaiting that walk here held
     // boot for one sequential pass over every active binding.
@@ -3479,8 +3477,33 @@ export class MastraFactory {
   }
 
   /** Stop Factory-owned background work and channel transports before the host process shuts down. */
+  /**
+   * Continues the runs parked before the engine upgrade, in the background. A first pass that left
+   * runs parked (a continuation that failed, or another process's not yet sent) tries once more
+   * after the time a stored continuation gets before this process sends it itself.
+   */
+  #continueParkedRunsInBackground(first: boolean): void {
+    void this.#continuePlainParkedRuns?.()
+      .then(({ continued, leftParked }) => {
+        if (continued > 0) console.info(`[factory] continued ${continued} run(s) parked before the engine upgrade`);
+        if (!first || leftParked === 0 || this.#shutdownPromise) return;
+        this.#continuePlainParkedRunsRetry = setTimeout(() => {
+          this.#continuePlainParkedRunsRetry = undefined;
+          this.#continueParkedRunsInBackground(false);
+        }, UNSENT_GRACE_MS);
+        this.#continuePlainParkedRunsRetry.unref?.();
+      })
+      .catch(error =>
+        console.warn(
+          `[factory] continuing runs parked before the engine upgrade failed: ${error instanceof Error ? error.message : error}`,
+        ),
+      );
+  }
+
   async shutdown(): Promise<void> {
     if (this.#shutdownPromise) return this.#shutdownPromise;
+    clearTimeout(this.#continuePlainParkedRunsRetry);
+    this.#continuePlainParkedRunsRetry = undefined;
 
     const channelShutdowns = this.#channelShutdowns;
     this.#channelShutdowns = [];
