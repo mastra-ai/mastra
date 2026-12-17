@@ -64,7 +64,9 @@ For GitHub issues, check the connection in this order:
 1. In **Settings → Work Intake → GitHub issues**, confirm **Sync GitHub issues** is on and the repository is selected.
 1. Read any source error, reconnect if requested, and allow synchronization to complete.
 
-App access and repository linking alone don't select an issue source.
+App access and repository linking alone don't select an issue source. When you select a linked GitHub repository for the first time, Factory queues an import of its existing open items. Linking a GitHub or GitLab repository also queues an import. You don't need to keep the settings page open.
+
+If you self-host Factory, check that the integration worker is running. On a trusted local instance, open **Workflows** in Studio and inspect the latest `factory-intake-github` run. Each `reconcile` result shows the operation, target index, attempt count, and status. A failed run can still import items from other repositories. Authenticated hosts restrict access to these details because a run can cover multiple organizations.
 
 For Linear, confirm the issue is active in the intended project or team. Check workspace authorization, the project or team selection, and each source's destination Factory in **Settings → Work Intake**. A source with **Not routed** selected won't supply issues to a Factory. See [Linear troubleshooting](#linear-connection-or-intake-fails) for source errors or expired authorization.
 
