@@ -1,4 +1,5 @@
 import { MastraClient } from '@mastra/client-js';
+import type { GetAgentResponse } from '@mastra/client-js';
 import { ConnectClient } from '@mastra/connect';
 import type { MastraStorage } from '@mastra/core/storage';
 import { PlatformClient, PlatformFilesystem, PlatformSandbox } from '@mastra/platform-workspace';
@@ -403,11 +404,12 @@ export class MastraProject {
 
   /**
    * An existing managed agent, with its name, instructions, model, and tools read from the
-   * Platform.
+   * Platform. `signal` cancels the read.
    */
-  async getAgent(agentId: string): Promise<PlatformAgent> {
+  async getAgent(agentId: string, options: { signal?: AbortSignal } = {}): Promise<PlatformAgent> {
     const client = this.#services.client;
-    const details = await client.getAgent(agentId).details();
+    // `details()` takes no signal; this is its request, with one.
+    const details = await client.request<GetAgentResponse>(`/agents/${agentId}`, { signal: options.signal });
     return new PlatformAgent(client, {
       id: agentId,
       name: details.name,

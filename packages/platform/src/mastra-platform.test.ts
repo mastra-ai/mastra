@@ -312,6 +312,22 @@ describe('MastraPlatform managed agents', () => {
     expect(JSON.stringify(messages)).toContain(REPLY);
   });
 
+  it('cancels agent, thread and message reads through their signal', async () => {
+    const created = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    await created.generate('Where is my invoice?', { memory: { thread: 'thread-3', resource: 'user-3' } });
+    const agent = await platform().getAgent(created.id);
+    const live = new AbortController().signal;
+    expect((await agent.listThreads({ resourceId: 'user-3' }, { signal: live })).threads).toHaveLength(1);
+    expect((await agent.listMessages('thread-3', { resourceId: 'user-3' }, { signal: live })).messages).toHaveLength(2);
+
+    const aborted = AbortSignal.abort();
+    await expect(platform().getAgent(created.id, { signal: aborted })).rejects.toThrow(/abort/i);
+    await expect(agent.listThreads({ resourceId: 'user-3' }, { signal: aborted })).rejects.toThrow(/abort/i);
+    await expect(agent.listMessages('thread-3', { resourceId: 'user-3' }, { signal: aborted })).rejects.toThrow(
+      /abort/i,
+    );
+  });
+
   it("reads the agent's memory configuration and observational memory, and says when it doesn't observe", async () => {
     platformApi.setup.observe = 'turn';
     const observing = await platform()
