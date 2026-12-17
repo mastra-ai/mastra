@@ -1384,6 +1384,21 @@ describe('approvalHold: a message while a run waits on an approval', () => {
     expect(notices).toEqual([]);
   });
 
+  it('times the hold from when this instance posted the card, not when the message was saved', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+    // A long generation: the card went out a minute after its message was saved.
+    (channels as any).pendingApprovalCards.set('call-1', { startedAt: asked + 60_000 });
+
+    await write('bob', asked + HOLD_MS);
+
+    expect(channels.decisions).toEqual([]);
+    expect(notices.map(n => n.user)).toEqual(['bob']);
+  });
+
   it('does nothing once the approval has been answered', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { channels, notices, write } = await waiting([

@@ -2056,7 +2056,7 @@ export class AgentChannels {
           sender,
           { markdown: `Waiting on ${who} to answer the ${tools} request.` },
           {
-            fallbackToDM: false,
+            fallbackToDM: true,
           },
         );
         return;
@@ -2111,7 +2111,8 @@ export class AgentChannels {
     return {
       approvals,
       requesterId: lookup.authors.length === 1 && !lookup.unattributed ? lookup.authors[0] : undefined,
-      since: new Date(newest.createdAt).getTime(),
+      // When this instance posted the card; another instance only has the message's time.
+      since: this.pendingApprovalCards.get(first.toolCallId)?.startedAt ?? new Date(newest.createdAt).getTime(),
     };
   }
 
