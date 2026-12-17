@@ -556,10 +556,16 @@ export class Knowledge extends MastraBase {
    * `vector` and `embedder` were configured, or before switching embedders. Each call handles up to
    * `limit` pages (default 50, at most 500) with their notes and returns `nextCursor`; pass it to the
    * next call until it's absent. Handling a page again overwrites its vectors, so a run can stop and
-   * resume. Failures are listed, not thrown; if the embedder keeps rate limiting, the call stops
+   * resume. Source failures are listed; if the embedder keeps rate limiting, the call stops
    * early with `rateLimited: true` and a cursor that resumes where it stopped, mid-page if need be; wait before resuming. The
    * cursor is not a snapshot: pages added or removed during a run can be missed or handled twice, and
    * only a full run without failures activates a replacement index. Throws without `vector` and `embedder`.
+   *
+   * `pauseOnPaymentRequired: true` serializes embedding batches within this call only. HTTP 402
+   * from the embedder (`statusCode` or `lastError.statusCode`) returns `paymentRequired: true`
+   * and `nextCursor`. Earlier work can already be stored. A paused run does not activate a replacement.
+   * After funding, pass `nextCursor` as `cursor` with the same scope and option. Other runs,
+   * foreground writes and searches continue independently.
    *
    * @experimental
    */

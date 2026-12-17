@@ -14,7 +14,7 @@ export interface KnowledgeReembedOptions {
   scope?: string;
   /** Pages handled in this call, 1 to 500. A page's notes, and a sequence page's items, go with it; in a whole-store run, each scope whose page notes are embedded also counts as one. Default 50. */
   limit?: number;
-  /** Stop at an embedding HTTP 402. Resume with the same option after restoring funding. Serializes embedding batches to avoid starting later work. */
+  /** @experimental Stop on HTTP 402 from the embedder. Only this call serializes embedding batches. */
   pauseOnPaymentRequired?: boolean;
   /** `nextCursor` from the previous call. Omit to start. */
   cursor?: string;
@@ -30,7 +30,7 @@ export interface KnowledgeReembedResult {
   overChunkCap: Array<{ pageId: string; chunks: number }>;
   /** The embedder kept rate limiting, so the call stopped early. Wait before passing `nextCursor`, which resumes where it stopped, mid-page if need be. `embedded` and `failed` still count what this call got done. */
   rateLimited?: true;
-  /** An opted-in run stopped at HTTP 402. Save nextCursor and do not retry until funded. */
+  /** @experimental An embedding call returned HTTP 402. Resume after funding with nextCursor, the same scope and pauseOnPaymentRequired enabled. */
   paymentRequired?: true;
   /** Pass it to the next call to go on. Absent when everything has been handled. */
   nextCursor?: string;

@@ -62,6 +62,12 @@ do {
 } while (cursor)
 ```
 
+### Pause when the embedder requires payment
+
+Set `pauseOnPaymentRequired: true` on each `reembed()` call to stop on HTTP 402 from the embedder. Knowledge checks `statusCode` and `lastError.statusCode`. If `paymentRequired` is `true`, save `nextCursor` and stop the loop. After you restore funding, pass that value as `cursor` with the same scope and option.
+
+The call runs embedding batches one at a time. It can store earlier work but won't activate a replacement index while paused. Other runs, writes and searches continue. If the process stops before you save the cursor, you may pay for an input again.
+
 ### Upgrade an existing semantic index
 
 Older vectors have no revision or text digest. Knowledge can't tell whether they still describe the current text. After upgrading, search warns and uses keywords only until a full `knowledge.reembed()` completes.
