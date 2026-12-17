@@ -74,6 +74,7 @@ export async function getInputOptions(
     sourcemap = false,
     minify = false,
     isDev = false,
+    externalServer = false,
     projectRoot,
     workspaceRoot = undefined,
     enableEsmShim = true,
@@ -85,6 +86,7 @@ export async function getInputOptions(
     sourcemap?: boolean;
     minify?: boolean;
     isDev?: boolean;
+    externalServer?: boolean;
     workspaceRoot?: string;
     projectRoot: string;
     enableEsmShim?: boolean;
@@ -140,7 +142,7 @@ export async function getInputOptions(
           };
         },
       } satisfies Plugin,
-      mastraInternalAliasPlugin(entryFile, isDev && platform === 'node'),
+      mastraInternalAliasPlugin(entryFile, externalServer && isDev && platform === 'node'),
       tsConfigPaths({ cwd: projectRoot }),
       mastraToolsAliasPlugin(),
       esbuild({

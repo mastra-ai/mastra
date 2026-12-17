@@ -111,15 +111,7 @@ export class DevBundler extends Bundler {
     const sourcemapEnabled = !!bundlerOptions?.sourcemap;
     this.sourcemapEnabled = sourcemapEnabled;
 
-    // Node loads the packaged server directly; only the workflow needs workspace analysis.
-    const devServerAnalysisEntry =
-      this.platform === 'node'
-        ? `export { scoreTracesWorkflow } from '@mastra/core/evals/scoreTraces';`
-        : `
-      import { scoreTracesWorkflow } from '@mastra/core/evals/scoreTraces';
-      import { createNodeServer, getToolExports } from '#server';
-      export { scoreTracesWorkflow, createNodeServer, getToolExports };
-    `;
+    const devServerAnalysisEntry = `export { scoreTracesWorkflow } from '@mastra/core/evals/scoreTraces';`;
     // Tool files aren't reachable from the entry, so analyze them too; otherwise workspace
     // packages lose exports that only tools import.
     const toolsInputOptions = await this.listToolsInputOptions(toolsPaths);
@@ -138,6 +130,7 @@ export class DevBundler extends Bundler {
         sourcemap: sourcemapEnabled,
         transpilePackages,
         analysisEntries: [entryFile, devServerAnalysisEntry, ...Object.values(toolsInputOptions)],
+        devServerOutputDir: join(outputDirectory, this.outputDir),
         outputDir: join(outputDirectory, this.analyzeOutputDir),
         configEntryFile: this.getConfigEntryFile(entryFile),
       },
