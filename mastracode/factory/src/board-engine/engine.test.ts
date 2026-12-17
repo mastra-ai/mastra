@@ -33,7 +33,8 @@ async function prepared(config: Record<string, unknown> = {}) {
   }
 }
 
-describe('the board engine a Factory runs on', () => {
+// Each test imports Factory afresh, which takes a while on a busy machine.
+describe('the board engine a Factory runs on', { timeout: 30_000 }, () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
