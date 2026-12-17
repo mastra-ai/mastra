@@ -330,10 +330,10 @@ export async function observeDurableRun<OUTPUT>(
     if (controller && !controller.signal.aborted) {
       controller.abort(reason);
     }
-    await hooks.requestRemoteAbort(runId);
     // A run parked on a suspension has no steps left to stop; release it so
     // it is no longer listed as suspended, as the stream abort does.
     if (agentThreadStreamRuntime.isRunParked(runId, agent.getPubSub())) agent.abortRunStream(runId);
+    await hooks.requestRemoteAbort(runId);
   };
 
   return {

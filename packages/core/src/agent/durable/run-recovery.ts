@@ -477,13 +477,14 @@ export async function recoverDurableRun<OUTPUT>(
       if (!abortController.signal.aborted) {
         abortController.abort(reason);
       }
+      // A run parked on a suspension has no steps left to stop; release it so
+      // it is no longer listed as suspended. Released before the remote stop is
+      // awaited, so a resume made once abort() returns finds the run released.
+      if (agentThreadStreamRuntime.isRunParked(runId, agent.getPubSub())) agent.abortRunStream(runId);
       // Also stop the run wherever it is actually executing — see
       // `requestRemoteAbort`. The local controller above only reaches steps
       // running in this process.
       await hooks.requestRemoteAbort(runId);
-      // A run parked on a suspension has no steps left to stop; release it so
-      // it is no longer listed as suspended.
-      if (agentThreadStreamRuntime.isRunParked(runId, agent.getPubSub())) agent.abortRunStream(runId);
     };
 
     return {
