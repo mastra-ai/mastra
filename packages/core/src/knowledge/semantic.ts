@@ -381,15 +381,41 @@ export class KnowledgeSemanticIndex {
     return accepted;
   }
 
+  // Intercept doEmbed before the SDK can retry a retryable 402. Keep the
+  // original receiver for providers that use private fields.
+  #sdkModel() {
+    const model = this.embedder;
+    if (!this.pauseOnPaymentRequired) return model;
+    return {
+      specificationVersion: model.specificationVersion,
+      provider: model.provider,
+      modelId: model.modelId,
+      maxEmbeddingsPerCall: model.maxEmbeddingsPerCall,
+      supportsParallelCalls: model.supportsParallelCalls,
+      doEmbed: new Proxy(model.doEmbed, {
+        async apply(target, _receiver, args) {
+          try {
+            return await Reflect.apply(target, model, args);
+          } catch (error) {
+            const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
+            if (e?.statusCode === 402 || e?.lastError?.statusCode === 402)
+              throw new EmbeddingPaymentRequired('Payment required', { cause: error });
+            throw error;
+          }
+        },
+      }),
+    };
+  }
+
   async #retryEmbedding<T>(work: () => Promise<T>): Promise<T> {
     if (!this.pauseOnPaymentRequired) return this.#retry(work);
     return this.#retry(async () => {
       try {
         return await work();
       } catch (error) {
-        const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
-        if (e?.statusCode === 402 || e?.lastError?.statusCode === 402)
-          throw new EmbeddingPaymentRequired('Payment required', { cause: error });
+        // A prior transient error makes the SDK wrap the final refusal.
+        const last = (error as { lastError?: unknown } | undefined)?.lastError;
+        if (last instanceof EmbeddingPaymentRequired) throw last;
         throw error;
       }
     });
@@ -415,7 +441,7 @@ export class KnowledgeSemanticIndex {
 
   /** Through the SDK's `embed`, so `maxRetries`, `headers`, `providerOptions` and `telemetry` mean what they do elsewhere. */
   async #embed(value: string): Promise<number[]> {
-    const model = this.embedder;
+    const model = this.#sdkModel();
     const { maxRetries, headers, providerOptions, telemetry } = this.embedderOptions ?? {};
     const options = { value, maxRetries, headers, providerOptions, experimental_telemetry: telemetry } as any;
     let embedding: number[] | undefined;
@@ -428,7 +454,7 @@ export class KnowledgeSemanticIndex {
   }
 
   async #embedMany(values: string[]): Promise<number[][]> {
-    const model = this.embedder;
+    const model = this.#sdkModel();
     const { maxRetries, headers, providerOptions, telemetry } = this.embedderOptions ?? {};
     const options = { values, maxRetries, headers, providerOptions, experimental_telemetry: telemetry } as any;
     let embeddings: number[][] | undefined;
