@@ -191,6 +191,9 @@ function parseConnectionString(
   }
 
   let sslParam: unknown = overrides.ssl ?? url.searchParams.get('ssl') ?? undefined;
+  if (sslParam === true) {
+    sslParam = {};
+  }
   if (typeof sslParam === 'string') {
     const trimmed = sslParam.trim();
     const lowered = trimmed.toLowerCase();

@@ -15,3 +15,5 @@ new MySQLStore({ id: 'mysql', host, user, password, database, serverPublicKey: p
 new MySQLStore({ id: 'mysql', host, user, password, database, allowPublicKeyRetrieval: true });
 new MySQLStore({ id: 'mysql', connectionString: 'mysql://user:pass@host:3306/mastra?allowPublicKeyRetrieval=true' });
 ```
+
+Also fixed `ssl: true` being ignored when `MySQLStore` is created with a `connectionString`, which left those connections without TLS.
