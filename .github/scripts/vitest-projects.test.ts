@@ -11,6 +11,7 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 // are selected as affected tests but never run. Extra projects under other names (typecheck:, models:) are
 // run by their own jobs or by hand.
 const CI_PROJECT = /^(unit|e2e):/;
+const selectedByCi = (name: unknown) => typeof name === 'string' && CI_PROJECT.test(name);
 
 type ProjectConfig = { test?: { name?: unknown; projects?: unknown[] } };
 
@@ -28,6 +29,14 @@ describe('package Vitest projects', () => {
     expect(publishedPackageConfigs).toContain('packages/platform/vitest.config.ts');
   });
 
+  test('accepts only project names the CI selectors pick', () => {
+    expect(selectedByCi('unit:packages/platform')).toBe(true);
+    expect(selectedByCi('e2e:packages/rag')).toBe(true);
+    expect(selectedByCi('e2e:platform')).toBe(false);
+    expect(selectedByCi('models:packages/fastembed')).toBe(false);
+    expect(selectedByCi('@mastra/platform')).toBe(false);
+  });
+
   test.each(publishedPackageConfigs)('%s has a project the CI test jobs select', async configPath => {
     const loaded = await loadConfigFromFile(
       { command: 'serve', mode: 'test' },
@@ -37,7 +46,7 @@ describe('package Vitest projects', () => {
     );
     const names = projectNames((loaded?.config ?? {}) as ProjectConfig);
     expect(
-      names.some(name => typeof name === 'string' && CI_PROJECT.test(name)),
+      names.some(selectedByCi),
       `no unit: or e2e: project among ${JSON.stringify(names)}`,
     ).toBe(true);
   });
