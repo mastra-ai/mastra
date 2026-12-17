@@ -793,14 +793,14 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       });
       return { execute, result };
     };
+    // A strict: true tool reads its own { entries } wrapper. For a tool built without strict, the AI SDK v5 model
+    // wrapper that applied the strict rewrite unwraps the call to the entries list (see model.test.ts).
     it.each([
-      ['a tool that does not set strict', undefined],
-      ['a strict: false tool', false],
-      ['a strict: true tool', true],
-    ])('passes a root map sent as { entries } to execute for %s', async (_, strict) => {
-      const { execute, result } = await runRootMap(strict, z.record(z.string(), z.string()), {
-        entries: [{ key: 'color', value: 'red' }],
-      });
+      ['a tool that does not set strict', undefined, [{ key: 'color', value: 'red' }]],
+      ['a strict: false tool', false, [{ key: 'color', value: 'red' }]],
+      ['a strict: true tool', true, { entries: [{ key: 'color', value: 'red' }] }],
+    ])('passes a root map to execute for %s', async (_, strict, input) => {
+      const { execute, result } = await runRootMap(strict, z.record(z.string(), z.string()), input);
       expect(result).not.toHaveProperty('error');
       expect(execute).toHaveBeenCalledWith({ color: 'red' }, expect.any(Object));
     });
