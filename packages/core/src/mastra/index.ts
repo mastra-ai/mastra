@@ -8738,8 +8738,18 @@ export class Mastra<
     // avoids unsubscribing listeners that startWorkers never owned. Concurrent
     // because the pairs are independent, and a backend whose unsubscribe waits
     // on a blocking read would otherwise pay that wait once per pair.
-    await Promise.all(this.#userEventSubscriptions.map(({ topic, cb }) => this.#pubsub.unsubscribe(topic, cb)));
-    this.#userEventSubscriptions = [];
+    const userEventSubscriptions = this.#userEventSubscriptions;
+    const unsubscribed = await Promise.allSettled(
+      userEventSubscriptions.map(({ topic, cb }) => this.#pubsub.unsubscribe(topic, cb)),
+    );
+    // Keep only the pairs whose unsubscribe failed. The others are gone, so a
+    // later startWorkers() must subscribe them again, and a later stopWorkers()
+    // retries the failed ones.
+    this.#userEventSubscriptions = userEventSubscriptions.filter(
+      (_, index) => unsubscribed[index]!.status === 'rejected',
+    );
+    const failed = unsubscribed.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
     await this.#unwireSchedulerWakeSubscription();
 
     await this.#pubsub.flush();

@@ -30,7 +30,54 @@ class ParkingPubSub extends PubSub implements PubSubType {
   async flush(): Promise<void> {}
 }
 
+/** Tracks which topics still have a listener, and fails the first unsubscribe of one topic. */
+class FailingOncePubSub extends PubSub implements PubSubType {
+  readonly listening = new Set<string>();
+  #failures = 1;
+
+  constructor(private readonly failingTopic: string) {
+    super();
+  }
+
+  async publish(): Promise<void> {}
+  async subscribe(topic: string, _cb: EventCallback, _options?: SubscribeOptions): Promise<void> {
+    this.listening.add(topic);
+  }
+  async unsubscribe(topic: string, _cb: EventCallback): Promise<void> {
+    if (topic === this.failingTopic && this.#failures-- > 0) throw new Error('unsubscribe failed');
+    this.listening.delete(topic);
+  }
+  async flush(): Promise<void> {}
+}
+
 describe('Mastra.stopWorkers() user event unsubscribe', () => {
+  // The unsubscribes run concurrently, so one that fails no longer stops the
+  // others. A listener that did unsubscribe must be subscribed again by the
+  // next startWorkers(), and the one that failed must be retried by the next stop.
+  it('restores the listeners that unsubscribed when another unsubscribe failed', async () => {
+    const pubsub = new FailingOncePubSub('topic-a');
+    const mastra = new Mastra({
+      logger: false,
+      workers: false,
+      pubsub,
+      events: {
+        'topic-a': (_event: Event) => {},
+        'topic-b': (_event: Event) => {},
+      },
+    });
+    await mastra.startWorkers();
+    expect([...pubsub.listening].sort()).toEqual(['topic-a', 'topic-b']);
+
+    await expect(mastra.stopWorkers()).rejects.toThrow('unsubscribe failed');
+    expect([...pubsub.listening]).toEqual(['topic-a']);
+
+    await mastra.startWorkers();
+    expect([...pubsub.listening].sort()).toEqual(['topic-a', 'topic-b']);
+
+    await mastra.stopWorkers();
+    expect([...pubsub.listening]).toEqual([]);
+  });
+
   it('unsubscribes every user event listener concurrently, not one at a time', async () => {
     const pubsub = new ParkingPubSub();
     // workers: false keeps the test to the user-listener subscriptions alone.
