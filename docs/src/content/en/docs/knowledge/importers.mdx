@@ -155,14 +155,14 @@ Some sources can't tell an importer everything it needs on every run, for exampl
 const stored = (await ctx.items.lookup?.(['meeting:1'])) ?? {}
 const meeting = stored['meeting:1']
 if (meeting?.state === 'live' && !meeting.edited) {
-  // meeting.name, meeting.body (as you sent it), meeting.parent and meeting.links (as sourceIds)
+  // meeting.name, meeting.body (as you sent it, trimmed), meeting.parent and meeting.links (as sourceIds)
 }
 
 const page = meeting && (await ctx.knowledge?.getPage({ id: meeting.pageId }))
 const history = meeting && (await ctx.knowledge?.pageActivity(meeting.pageId))
 ```
 
-- **`ctx.items.lookup(sourceIds)`** returns what your binding committed for each item: its page ID, its `state` (`live`, `stub` or `merged`), name, parent and links as source IDs, fingerprint, and body as you sent it. It reads committed batches only, never items still waiting in this run's buffer. An item with no page in the target scope is left out. It takes at most 100 distinct source IDs a call. When a person has edited the page body since your binding last wrote it, `edited` is `true` and `body` is the whole current page body. Items your binding last wrote before this was added have no stored baseline, so for them `edited` only reflects changes to the `Links:` section or to a body with link markers. The next upsert of the item stores a baseline.
+- **`ctx.items.lookup(sourceIds)`** returns what your binding committed for each item: its page ID, its `state` (`live`, `stub` or `merged`), name, parent and links as source IDs, fingerprint, and body as you sent it, with leading and trailing whitespace removed. It reads committed batches only, never items still waiting in this run's buffer. An item with no page in the target scope is left out. It takes at most 100 distinct source IDs a call. When a person has edited the page body since your binding last wrote it, `edited` is `true` and `body` is the whole current page body. Items your binding last wrote before this was added have no stored baseline. Until the next upsert of the item stores one, `edited` is `true` only when the `Links:` section changed, or the body changed for a body with link markers. Other edits to those pages aren't detected.
 - **`ctx.knowledge`** reads the binding's target page and the pages under it as the importer: `getPage({ id })` or `getPage({ path })`, `listPages({ under })` for child pages (the target page by default), and `pageActivity(pageId)` to see who changed a page and when. Any other page reads as missing, including other pages in the same scope. Lists return at most 100 entries a call, with a `nextCursor`.
 
 Writes still go through `ctx.items` only.
