@@ -152,7 +152,7 @@ export const knowledge = new PlatformKnowledge({
 })
 ```
 
-The instance refuses a version that is out of date, so two deploys can't overwrite each other's changes. Remove `updateScopes` after the change is applied.
+The instance refuses an outdated version, so two deploys can't overwrite each other's changes. Remove `updateScopes` after the change is applied.
 
 A Knowledge service that can't store declared scopes refuses them with `KnowledgeScopeDeclarationUnsupportedError`. `PlatformKnowledge` never drops your declarations without telling you.
 
