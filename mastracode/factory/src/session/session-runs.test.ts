@@ -23,8 +23,11 @@ function row(sessionId: string, { userId = 'u1', visibility = 'org' as RowSessio
   return { id: sessionId, sessionId, userId, title: sessionId, visibility, updatedAt: new Date(0) };
 }
 
-/** What the session routes ask for one reader: the sessions it sees, and the sessions the project's cards name. */
-function query(rows: RowSession[], { viewer = 'u1', cards = [] as string[] } = {}) {
+/**
+ * What the session routes ask for one reader: the sessions it sees, the sessions the project's cards name,
+ * and those of them isolated under their own id.
+ */
+function query(rows: RowSession[], { viewer = 'u1', cards = [] as string[], isolated = [] as string[] } = {}) {
   const sessions = new ProjectSessions(rows);
   return {
     orgId: 'org1',
@@ -32,6 +35,7 @@ function query(rows: RowSession[], { viewer = 'u1', cards = [] as string[] } = {
     viewerUserId: viewer,
     seen: sessions.seenBy(viewer),
     cardSessionIds: new Set(cards),
+    isolatedSessionIds: new Set(isolated),
     session: (sessionId: string) => sessions.get(sessionId),
   };
 }
@@ -123,16 +127,19 @@ describe('a Factory session on a real controller', () => {
   it('shows a session isolated for untrusted work waiting, though its run sits under its own id', async () => {
     // A run on a pull request keeps its own resource, so it neither reads nor plants the project's memory.
     const { session, events, ask, hosts } = await sessionAsking({ sessionId: 'review', resourceId: 'review' });
-    const sources = hosts['a host whose runs go through this process']!;
-    const reader = query([row('review'), row('quiet')], { cards: ['review'] });
+    const reader = query([row('review'), row('quiet')], { cards: ['review'], isolated: ['review'] });
 
     void session.sendMessage({ content: 'review the pull request' }).catch(() => {});
     await vi.waitFor(() => expect(session.run.isRunning()).toBe(true));
-    await expect(readSessionRuns(sources, reader)).resolves.toEqual(facts(['review'], []));
+    for (const [host, sources] of Object.entries(hosts)) {
+      await expect(readSessionRuns(sources, reader), host).resolves.toEqual(facts(['review'], []));
+    }
 
     ask();
     await vi.waitFor(() => expect(events.some(event => event.type === 'tool_approval_required')).toBe(true));
-    await vi.waitFor(async () => expect(await readSessionRuns(sources, reader)).toEqual(facts([], ['review'])));
+    for (const [host, sources] of Object.entries(hosts)) {
+      await vi.waitFor(async () => expect(await readSessionRuns(sources, reader), host).toEqual(facts([], ['review'])));
+    }
   });
 });
 
@@ -217,6 +224,27 @@ describe('readSessionRuns', () => {
     );
 
     await expect(readSessionRuns(sources(workflows, runs), reader)).resolves.toEqual(facts(['their-card', 'old'], []));
+  });
+
+  it("lists parked runs only under the project's, the reader's and isolated sessions' resources, so others' parked runs cost the read nothing", async () => {
+    const workflows = await workflowsStore();
+    await park(workflows, 'shared-asks', { threadId: 'chat', resourceId: PROJECT });
+    await park(workflows, 'review-asks', { threadId: 'review', resourceId: 'review' });
+    const listings = vi.spyOn(workflows, 'listWorkflowRuns');
+    const reader = query([row('chat'), row('review')], { cards: ['review'], isolated: ['review'] });
+
+    await expect(readSessionRuns(sources(workflows, []), reader)).resolves.toEqual(facts([], ['chat', 'review']));
+    const before = listings.mock.calls.length;
+    expect(new Set(listings.mock.calls.map(([filter]) => filter?.resourceId))).toEqual(
+      new Set([PROJECT, 'u1', 'review']),
+    );
+
+    for (let i = 0; i < 150; i++) {
+      await park(workflows, `elsewhere-${i}`, { threadId: `thread-${i}`, resourceId: `other-project-${i % 3}` });
+    }
+    listings.mockClear();
+    await expect(readSessionRuns(sources(workflows, []), reader)).resolves.toEqual(facts([], ['chat', 'review']));
+    expect(listings).toHaveBeenCalledTimes(before);
   });
 
   it('reads no parked run where the host stores none, and refuses to answer when parked runs cannot be listed', async () => {

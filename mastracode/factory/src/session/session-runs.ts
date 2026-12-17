@@ -27,6 +27,11 @@ export interface SessionRunsQuery {
   seen: SeenSessions<RowSession>;
   /** Every session the project's cards name, whoever may see it, by the id its row goes by. */
   cardSessionIds: ReadonlySet<string>;
+  /**
+   * The cards' sessions that keep their threads under their own id: runs on untrusted content, as their run
+   * bindings record. Every other session keeps its threads under the project's resource or its owner's.
+   */
+  isolatedSessionIds?: ReadonlySet<string>;
   /** Any of the project's sessions, seen by the reader or not. */
   session(sessionId: string): RowSession | undefined;
 }
@@ -128,7 +133,9 @@ const PAGE_SIZE = 100;
  *
  * A thread belongs to a session when it is the session's own thread, sits under the session's id, or names
  * the session (`sessionOfThread`), and only under a resource the reader's sessions use: the project's
- * shared one, the reader's own, or a session's id. Rejects when parked runs can't be listed.
+ * shared one, the reader's own, or a session's id. Parked runs are only listed under the project's resource,
+ * the reader's and the isolated sessions' ids, so other projects' runs cost the read nothing. Rejects when
+ * parked runs can't be listed.
  */
 export async function readSessionRuns(sources: SessionRunSources, query: SessionRunsQuery): Promise<SessionRunFacts> {
   const shared = sources.sharedResource(query.factoryProjectId);
@@ -136,18 +143,24 @@ export async function readSessionRuns(sources: SessionRunSources, query: Session
   const facts = { running: new Set<string>(), parked: new Set<string>() };
   if (asked.size === 0) return facts;
 
+  const isolated = new Set([...(query.isolatedSessionIds ?? [])].filter(sessionId => asked.has(sessionId)));
   const ownThreads = [...asked].map(sessionId => {
     const session = query.session(sessionId);
-    // A card's run sits under the project's resource, as a shared session's does.
-    const resourceId =
-      session?.visibility === 'private' && !query.cardSessionIds.has(sessionId) ? session.userId : shared;
+    // A card's run sits under the project's resource, as a shared session's does, unless it was isolated.
+    const resourceId = isolated.has(sessionId)
+      ? sessionId
+      : session?.visibility === 'private' && !query.cardSessionIds.has(sessionId)
+        ? session.userId
+        : shared;
     return { threadId: sessionId, resourceId };
   });
   const reaches = (resourceId: string) =>
     resourceId === shared || resourceId === query.viewerUserId || asked.has(resourceId);
+  // Only these resources hold a parked run the reader may see: a private session parks on its owner alone.
+  const parkedUnder = new Set([shared, query.viewerUserId, ...isolated]);
   const [runs, parked] = await Promise.all([
     sources.runs(ownThreads),
-    Promise.resolve(sources.workflows()).then(workflows => parkedRunsByThread(workflows, reaches)),
+    Promise.resolve(sources.workflows()).then(workflows => parkedRunsByThread(workflows, parkedUnder)),
   ]);
 
   const sessionOf = async (thread: RunThread): Promise<string | undefined> => {
@@ -185,49 +198,39 @@ function threadKey({ resourceId, threadId }: RunThread): string {
 }
 
 /**
- * The runs stored parked on a person under a resource the reader reaches, by thread. A session keeps its
- * threads under the project's resource, its owner's, or its own id (a run on untrusted content, or a session
- * from before resources were shared), so every parked run's resource is listed first, without its snapshot;
- * only the resources the reader reaches are then read whole. A read costs one listing per loop workflow, and
- * one more per resource holding a parked run the reader may see.
+ * The runs stored parked on a person under `resources`, by thread. A read costs one listing per loop workflow
+ * and resource, whatever other projects and people have parked.
  */
 async function parkedRunsByThread(
   workflows: WorkflowsStorage | undefined,
-  reaches: (resourceId: string) => boolean,
+  resources: ReadonlySet<string>,
 ): Promise<Map<string, { thread: RunThread; runIds: Set<string> }>> {
   const parked = new Map<string, { thread: RunThread; runIds: Set<string> }>();
   if (!workflows) return parked;
-  const holding = await Promise.all(
-    AGENTIC_LOOP_WORKFLOWS.map(async workflowName => {
-      const resources = new Set<string>();
-      for await (const run of suspendedRuns(workflows, { workflowName, summary: true })) {
-        if (run.resourceId && reaches(run.resourceId)) resources.add(run.resourceId);
-      }
-      return [...resources].map(resourceId => ({ workflowName, resourceId }));
-    }),
-  );
   await Promise.all(
-    holding.flat().map(async ({ workflowName, resourceId }) => {
-      for await (const run of suspendedRuns(workflows, { workflowName, resourceId })) {
-        const snapshot = parsedSnapshot(run.snapshot);
-        if (snapshot?.status !== 'suspended') continue;
-        const memory = getSnapshotMemoryInfo(snapshot);
-        // Adapters may ignore a filter and return more; the run must sit under this resource.
-        if (!memory?.threadId || (run.resourceId ?? memory.resourceId) !== resourceId) continue;
-        const thread = { threadId: memory.threadId, resourceId };
-        const entry = parked.get(threadKey(thread)) ?? { thread, runIds: new Set<string>() };
-        entry.runIds.add(run.runId);
-        parked.set(threadKey(thread), entry);
-      }
-    }),
+    AGENTIC_LOOP_WORKFLOWS.flatMap(workflowName =>
+      [...resources].map(async resourceId => {
+        for await (const run of suspendedRuns(workflows, { workflowName, resourceId })) {
+          const snapshot = parsedSnapshot(run.snapshot);
+          if (snapshot?.status !== 'suspended') continue;
+          const memory = getSnapshotMemoryInfo(snapshot);
+          // Adapters may ignore a filter and return more; the run must sit under this resource.
+          if (!memory?.threadId || (run.resourceId ?? memory.resourceId) !== resourceId) continue;
+          const thread = { threadId: memory.threadId, resourceId };
+          const entry = parked.get(threadKey(thread)) ?? { thread, runIds: new Set<string>() };
+          entry.runIds.add(run.runId);
+          parked.set(threadKey(thread), entry);
+        }
+      }),
+    ),
   );
   return parked;
 }
 
-/** Every run of `workflowName` stored suspended, page by page; `summary` leaves their snapshots out. */
+/** Every run of `workflowName` stored suspended under `resourceId`, page by page. */
 async function* suspendedRuns(
   workflows: WorkflowsStorage,
-  filter: { workflowName: string; resourceId?: string; summary?: boolean },
+  filter: { workflowName: string; resourceId: string },
 ): AsyncGenerator<WorkflowRun> {
   for (let page = 0; ; page++) {
     const { runs } = await workflows.listWorkflowRuns({ ...filter, status: 'suspended', perPage: PAGE_SIZE, page });

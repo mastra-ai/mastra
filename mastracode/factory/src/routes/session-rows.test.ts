@@ -397,6 +397,34 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
     expect(rowOf(body, 'quiet-run')?.status).toBe('idle');
   });
 
+  it("marks a pull request card's session waiting while its run, kept under the session's own id, waits on a person", async () => {
+    // A run on untrusted content keeps its own resource, and its card's run binding records it.
+    await createSession('review', { branch: 'factory/review' });
+    await seed.workItems.prepareRunStart({
+      orgId: ORG,
+      userId: 'u1',
+      factoryProjectId: projectId,
+      workItem: {
+        input: {
+          externalSource: { integrationId: 'github', type: 'pull-request', externalId: '42' },
+          title: 'Review',
+          stages: ['intake'],
+          sessions: {},
+          metadata: {},
+        },
+      },
+      role: 'work',
+      session: { sessionId: 'review', branch: 'factory/review', threadId: 'review' },
+      resourceId: 'review',
+      kickoffKey: 'review',
+      kickoffMessage: null,
+    });
+
+    const body = await readRows(buildApp('u1', { parked: [{ threadId: 'review', resourceId: 'review' }] }));
+
+    expect(rowOf(body, 'review')?.status).toBe('waiting');
+  });
+
   it("marks a person's session waiting while its run waits on their answer", async () => {
     await createSession('asking');
 

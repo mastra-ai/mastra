@@ -31,8 +31,8 @@ export interface SessionRowRouteDependencies {
   /** The caller and the project in the `:id` param; throws the refusal otherwise. */
   resolveProject(input: OperationInput, ctx: OperationContext): Promise<ViewerScope>;
   auth: RouteAuth;
-  /** Its pending decisions say which cards wait on a person. */
-  workItems: Pick<WorkItemsStorage, 'ensureReady' | 'listDeferredDecisionPage'>;
+  /** Its pending decisions say which cards wait on a person, and its run bindings where each card's run sits. */
+  workItems: Pick<WorkItemsStorage, 'ensureReady' | 'listDeferredDecisionPage' | 'listRunBindings'>;
   boards: ProjectBoardSource;
   /** The project's cards that name a session. */
   sessionCards(scope: ProjectScope): Promise<readonly Card[]>;
@@ -52,9 +52,9 @@ interface SessionFacts {
 async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScope): Promise<SessionFacts> {
   const project = { orgId: scope.orgId, factoryProjectId: scope.factoryProjectId };
   await deps.workItems.ensureReady();
-  const [sessions, cards, boards, { decisions }] = await Promise.all([
+  const [sessions, [cards, isolatedSessionIds], boards, { decisions }] = await Promise.all([
     deps.projectSessions({ ...project, viewerUserId: scope.userId }),
-    deps.sessionCards(project),
+    deps.sessionCards(project).then(async cards => [cards, await isolatedSessions(deps, project, cards)] as const),
     deps.boards.load(project),
     deps.workItems.listDeferredDecisionPage({
       ...project,
@@ -70,6 +70,7 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
     viewerUserId: scope.userId,
     seen,
     cardSessionIds,
+    isolatedSessionIds,
     session: sessionId => sessions.get(sessionId),
   });
   const { parked } = live;
@@ -90,6 +91,20 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
       ]),
     },
   };
+}
+
+/** The cards' sessions whose runs keep their own id as resource (untrusted content), as their bindings record. */
+async function isolatedSessions(
+  deps: SessionRowRouteDependencies,
+  { orgId, factoryProjectId }: ProjectScope,
+  cards: readonly Card[],
+): Promise<ReadonlySet<string>> {
+  const bindings = await deps.workItems.listRunBindings(
+    orgId,
+    factoryProjectId,
+    cards.map(card => card.id),
+  );
+  return new Set(bindings.flatMap(binding => (binding.resourceId === binding.sessionId ? [binding.sessionId] : [])));
 }
 
 export function sessionRowOperations(deps: SessionRowRouteDependencies): FactoryOperation[] {
@@ -153,8 +168,11 @@ export function buildSessionRowRoutes(deps: SessionRowRouteDependencies): ApiRou
 
 export interface SessionRowRoutesDeps extends RouteDependencies {
   projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
-  /** Its cards name the sessions, and its pending decisions say which cards wait on a person. */
-  workItems: Pick<WorkItemsStorage, 'ensureReady' | 'listDeferredDecisionPage' | 'listShared'>;
+  /**
+   * Its cards name the sessions, its pending decisions say which cards wait on a person, and its run bindings
+   * where each card's run sits.
+   */
+  workItems: Pick<WorkItemsStorage, 'ensureReady' | 'listDeferredDecisionPage' | 'listRunBindings' | 'listShared'>;
   boards: ProjectBoardSource;
   /** The project's sessions: at least those the reader sees, as `viewerUserId` names them. */
   projectSessions: ProjectSessionsReader<RowSession>;
