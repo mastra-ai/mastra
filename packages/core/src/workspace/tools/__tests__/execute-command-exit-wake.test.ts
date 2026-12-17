@@ -7,12 +7,17 @@
  * notification goes through a real Agent registered on Mastra with in-memory
  * notification storage. Only the model is mocked.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTextStreamModel, readNextRunWithParts, withTimeout } from '../../../agent/__tests__/signals-test-utils';
 import { Agent } from '../../../agent/agent';
 import { agentThreadStreamRuntime } from '../../../agent/thread-stream-runtime';
 import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
 import { InMemoryNotificationsStorage } from '../../../notifications/storage';
 import { MastraCompositeStore } from '../../../storage/base';
 import { WORKSPACE_TOOLS } from '../../constants';
@@ -25,13 +30,22 @@ import type { ExecuteCommandToolConfig } from '../types';
 
 const thread = { resourceId: 'user-1', threadId: 'thread-1' };
 
-async function setup(config: ExecuteCommandToolConfig = {}) {
+async function setup(
+  config: ExecuteCommandToolConfig = {},
+  {
+    threadAtTopLevel = false,
+    abortSignal,
+    memory,
+  }: { threadAtTopLevel?: boolean; abortSignal?: AbortSignal; memory?: MockMemory } = {},
+) {
   const notifications = new InMemoryNotificationsStorage();
+  const model = createTextStreamModel('saw it');
   const agent = new Agent({
     id: 'builder',
     name: 'Builder',
     instructions: 'Test',
-    model: createTextStreamModel('saw it'),
+    model,
+    ...(memory ? { memory } : {}),
   });
   const mastra = new Mastra({
     agents: { builder: agent },
@@ -49,13 +63,32 @@ async function setup(config: ExecuteCommandToolConfig = {}) {
   const context = {
     workspace,
     mastra,
-    agent: { agentId: 'builder', toolCallId: 'call-1', ...thread },
+    // Direct `execute()` callers may pass the thread and resource at the top level.
+    ...(threadAtTopLevel ? thread : {}),
+    agent: { agentId: 'builder', toolCallId: 'call-1', ...(threadAtTopLevel ? {} : thread) },
+    abortSignal,
   } as any;
   const run = (input: Record<string, unknown>) => executeCommandWithBackgroundTool.execute!(input as any, context);
   const read = (input: Record<string, unknown>) =>
     getProcessOutputTool.execute!(input as any, context) as Promise<string>;
 
-  return { notifications, workspace, subscription, runs, run, read };
+  // A process started after the one under test whose exit does notify. Its wake
+  // arriving first, and alone, proves the earlier exit was observed and sent nothing.
+  const expectOnlySentinelWake = async () => {
+    await run({ command: 'echo sentinel', background: true });
+    const signal = await nextWake(runs);
+    expect(signal.contents).toContain('sentinel');
+    await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toHaveLength(1);
+  };
+
+  return { model, context, notifications, workspace, subscription, runs, run, read, expectOnlySentinelWake };
+}
+
+/** An `onExit` callback that settles once the exit observer has run, so a test can wait on it. */
+function observedExit() {
+  let resolve!: () => void;
+  const done = new Promise<void>(r => (resolve = r));
+  return { onExit: () => resolve(), done };
 }
 
 /** The notification signal that woke the next run. */
@@ -116,19 +149,18 @@ describe('execute_command: telling the agent when a process it stopped waiting o
   });
 
   it('returns a foreground command that finishes in time as usual, without a notification', async () => {
-    const { run, notifications, subscription, workspace } = await setup({ foregroundDetachMs: 2_000 });
+    const { run, expectOnlySentinelWake, subscription, workspace } = await setup({ foregroundDetachMs: 2_000 });
     cleanup.push(
       () => subscription.unsubscribe(),
       () => workspace.destroy(),
     );
 
     await expect(run({ command: 'echo quick' })).resolves.toBe('quick\n');
-    await new Promise(resolve => setTimeout(resolve, 200));
-    await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
+    await expectOnlySentinelWake();
   });
 
   it("doesn't notify about a process the agent killed", async () => {
-    const { run, notifications, subscription, workspace } = await setup();
+    const { run, expectOnlySentinelWake, subscription, workspace } = await setup();
     cleanup.push(
       () => subscription.unsubscribe(),
       () => workspace.destroy(),
@@ -137,14 +169,14 @@ describe('execute_command: telling the agent when a process it stopped waiting o
     const started = (await run({ command: 'sleep 30', background: true })) as string;
     const pid = started.match(/PID: (\d+)/)![1]!;
     await workspace.sandbox!.processes!.kill(pid);
-    await new Promise(resolve => setTimeout(resolve, 300));
 
-    await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
+    await expectOnlySentinelWake();
   });
 
   it("doesn't notify unless the host turns notifyOnExit on", async () => {
+    const exit = observedExit();
     const { run, notifications, subscription, workspace } = await setup({
-      backgroundProcesses: { notifyOnExit: undefined },
+      backgroundProcesses: { notifyOnExit: undefined, onExit: exit.onExit },
     });
     cleanup.push(
       () => subscription.unsubscribe(),
@@ -152,13 +184,14 @@ describe('execute_command: telling the agent when a process it stopped waiting o
     );
 
     await run({ command: 'echo hi', background: true });
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await exit.done;
     await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
   });
 
   it('stays quiet when notifyOnExit is off', async () => {
+    const exit = observedExit();
     const { run, notifications, subscription, workspace } = await setup({
-      backgroundProcesses: { notifyOnExit: false },
+      backgroundProcesses: { notifyOnExit: false, onExit: exit.onExit },
     });
     cleanup.push(
       () => subscription.unsubscribe(),
@@ -168,7 +201,7 @@ describe('execute_command: telling the agent when a process it stopped waiting o
     await expect(run({ command: 'echo hi', background: true })).resolves.toMatch(
       /^Started background process \(PID: \d+\)$/,
     );
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await exit.done;
     await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
   });
 
@@ -195,18 +228,94 @@ describe('execute_command: telling the agent when a process it stopped waiting o
   });
 
   it("doesn't notify about an exit get_process_output already returned", async () => {
-    const { run, read, notifications, subscription, workspace } = await setup();
+    const { run, read, expectOnlySentinelWake, subscription, workspace } = await setup();
+    const dir = await mkdtemp(join(tmpdir(), 'exit-seen-'));
+    cleanup.push(
+      () => subscription.unsubscribe(),
+      () => workspace.destroy(),
+      () => rm(dir, { recursive: true, force: true }),
+    );
+
+    // The process can't exit until the test lets it, so the read is already waiting.
+    const go = join(dir, 'go');
+    const started = (await run({
+      command: `while [ ! -f ${go} ]; do sleep 0.05; done; echo all done`,
+      background: true,
+    })) as string;
+    const pid = started.match(/PID: (\d+)/)![1]!;
+    const reading = read({ pid, waitSeconds: 5 });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await writeFile(go, '');
+    expect(await reading).toContain('Exit code: 0');
+
+    await expectOnlySentinelWake();
+  });
+
+  it('records a process the cancelled run stopped for the next turn, without waking the thread', async () => {
+    const cancel = new AbortController();
+    const memory = new MockMemory();
+    await memory.createThread(thread);
+    const { model, context, run, notifications, subscription, workspace } = await setup(
+      {},
+      { abortSignal: cancel.signal, memory },
+    );
     cleanup.push(
       () => subscription.unsubscribe(),
       () => workspace.destroy(),
     );
 
-    const started = (await run({ command: 'sleep 0.3; echo all done', background: true })) as string;
-    const pid = started.match(/PID: (\d+)/)![1]!;
-    expect(await read({ pid, waitSeconds: 5 })).toContain('Exit code: 0');
+    await run({ command: 'echo serving; sleep 30', background: true });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    cancel.abort();
 
-    await new Promise(resolve => setTimeout(resolve, 300));
-    await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
+    await vi.waitFor(async () => {
+      const [record] = await notifications.listNotifications({ threadId: thread.threadId });
+      expect(record?.summary).toContain('was stopped when the run was cancelled');
+      expect(record?.summary).toContain('serving');
+    });
+    // Saved to the thread for the agent's next turn, without a model call.
+    await vi.waitFor(async () => {
+      const { messages } = await memory.recall(thread);
+      expect(JSON.stringify(messages)).toContain('was stopped when the run was cancelled');
+    });
+    expect(model.doStreamCalls).toHaveLength(0);
+
+    // A process from the next run exits normally and wakes the thread, so the count
+    // above could have moved, and that call's prompt carries the cancelled notice.
+    context.abortSignal = undefined;
+    await run({ command: 'echo sentinel', background: true });
+    await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
+    const prompt = JSON.stringify(model.doStreamCalls[0]!.prompt);
+    expect(prompt).toContain('was stopped when the run was cancelled');
+    expect(prompt).toContain('sentinel');
+  });
+
+  it('notifies about a process that hit its timeout', async () => {
+    const { run, runs, subscription, workspace } = await setup();
+    cleanup.push(
+      () => subscription.unsubscribe(),
+      () => workspace.destroy(),
+    );
+
+    await run({ command: 'echo started; sleep 30', background: true, timeout: 0.3 });
+
+    const signal = await nextWake(runs);
+    expect(signal.contents).toContain('timed out');
+    expect(signal.contents).toContain('started');
+  });
+
+  it('notifies when the thread and resource are passed at the top level of a direct call', async () => {
+    const { run, runs, subscription, workspace } = await setup({}, { threadAtTopLevel: true });
+    cleanup.push(
+      () => subscription.unsubscribe(),
+      () => workspace.destroy(),
+    );
+
+    const started = await run({ command: 'echo direct', background: true });
+    expect(started).toContain("You'll be notified when it exits");
+
+    const signal = await nextWake(runs);
+    expect(signal.contents).toContain('direct');
   });
 });
 
