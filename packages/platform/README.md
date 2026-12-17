@@ -111,6 +111,10 @@ Inference runs on the Mastra Gateway: `gatewayUrl` and `gatewayApiKey` fall back
 
 Pass `coding`, a `WorkstationCodingHost`, to let Operator take coding tasks. It adds three tools: `start_coding_task` (guarded by `confirm`, with the task, an optional repository URL and whether the run may proceed without asking), `list_coding_runs` (read-only) and `stop_coding_task` (guarded). The host decides where and how the work runs; its results pass through the same redaction before reaching the model, and a host that throws reaches the model as a failure carrying the error's message. `assistant.gatewayUrl` and `assistant.modelId` expose the resolved Gateway so a host can run on the same one.
 
+Pass `resourceId`, the person the assistant acts for, to add fleet tools: `delegate_task` posts a task as a new turn in one of that person's threads with an agent (creating the thread when none is named) and `signal_agent` sends a note into an existing thread, waking the agent only when asked. Both go through `confirm` first.
+
+Three read-only diagnosis tools are always on: `list_failing_runs` (failed traces and low-scored runs, optionally for one agent, in the last 24 hours unless widened), `inspect_failure` (one trace's failure path from the cause up, its slowest leaf spans, model calls, error logs and scores) and `compare_runs` (where a failing run first diverges from a passing one). Results are capped, and error text, logs and payloads pass through redaction before clipping, so a cut can't leave a credential half-masked. `read_agent_config` reports `instructionsEditable: false` when redaction or clipping altered the instructions the model saw, and `update_agent_config` refuses to write instructions back in that case.
+
 ### Background conversations
 
 Use `agent.conversation` for remote background turns and thread subscriptions. These methods are separate from the inherited `Agent` execution APIs. Platform subscriptions require a signed user session; a project token alone isn't sufficient.
@@ -154,6 +158,13 @@ await platform.deleteAgent('agent_123');
 const agent = await platform.getAgent('planner');
 const { open, due } = await agent.listOpenRequests('thread-1', { resourceId: 'user-1' });
 const events = await agent.listSignalActivity('thread-1', { resourceId: 'user-1' });
+// Send a signal into a thread (the managed-agent client's signal API, scoped to this agent).
+await agent.conversation.sendSignal({
+  threadId: 'thread-1',
+  resourceId: 'user-1',
+  signal: { type: 'user-message', contents: 'Status?' },
+  ifIdle: { behavior: 'persist' }, // 'wake' starts a run if the agent is idle
+});
 
 // Schedules: long-running participants. No public update route exists —
 // lifecycle is pause/resume or delete-and-recreate.
@@ -199,9 +210,10 @@ const { items, hasMore } = await observability.listTraces({ status: 'error', per
 const trace = await observability.getTrace(items[0]!.traceId);
 const span = await observability.getSpan(trace.traceId, trace.spans[0]!.spanId);
 const logs = await observability.listLogs({ traceId: trace.traceId });
+const scores = await observability.listScores({ traceId: trace.traceId });
 ```
 
-Every request carries the project and organization scope. `environmentId` only filters results by that environment; it never changes which region is queried. Pass `allEnvironments: true` to `listTraces()` or `listLogs()` to include every environment and managed-agent runs with no environment, for example when looking up a run by `runId` or `threadId`. Endpoints must use HTTPS (plain HTTP is accepted only for loopback addresses), and redirects are rejected so credentials aren't sent elsewhere. Span inputs and outputs are application data and can contain sensitive values.
+Every request carries the project and organization scope. `environmentId` only filters results by that environment; it never changes which region is queried. `listScores()` filters by `traceId`, `scorerId`, `entityName` (the scored agent's or workflow's name) and an `after`/`before` range, newest first. Pass `allEnvironments: true` to `listTraces()`, `listLogs()` or `listScores()` to include every environment and managed-agent runs with no environment, for example when looking up a run by `runId` or `threadId`. Endpoints must use HTTPS (plain HTTP is accepted only for loopback addresses), and redirects are rejected so credentials aren't sent elsewhere. Span inputs and outputs are application data and can contain sensitive values.
 
 ### Memory, knowledge, connected accounts, and sandboxes
 
