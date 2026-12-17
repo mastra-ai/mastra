@@ -553,10 +553,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     );
     const going = runs.find(record => record.status !== 'proposed');
     if (going) return { state: 'running', runKey: String(going.decision.idempotencyKey) };
-    // So is a phase kickoff queued, being started or waiting to start again on this role's seat
-    // (a host's kickoffs wait there for their run): the dispatcher starts it.
+    // So is a phase kickoff queued, being started or waiting to start again on this role's seat, or
+    // one a host took and whose run it hasn't reported ended.
     const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId, {
-      statuses: ['pending', 'leased', 'retry'],
+      statuses: ['pending', 'leased', 'retry', 'running'],
     });
     if (starts?.length) {
       const seats = await this.#context.workItems.listRunBindings?.(card.orgId, card.factoryProjectId, card.workItemId);

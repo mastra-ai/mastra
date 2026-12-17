@@ -2573,6 +2573,51 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       });
     });
 
+    it("takes on a card whose phase kickoff a host took, and whose run it hasn't reported ended, as running", async () => {
+      const { storage, engine } = await setup();
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:hosted' },
+            title: 'Hosted item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-hosted', branch: 'factory/hosted', threadId: 'thread-hosted' },
+        resourceId: 'resource-hosted',
+        kickoffKey: 'kickoff-hosted',
+        kickoffMessage: 'Plan this.',
+      });
+      const now = new Date();
+      const claimed = (
+        await storage.claimPendingStarts({
+          ownerId: 'worker',
+          now,
+          leaseExpiresAt: new Date(now.getTime() + 30_000),
+          limit: 10,
+        })
+      ).find(start => start.bindingId === binding.id);
+      await storage.handOffPendingStart({ ...claimed!, ownerId: 'worker' }, now);
+      expect(
+        (await storage.listPendingStarts(ORG, PROJECT_ID, { statuses: ['running'] })).map(s => s.bindingId),
+      ).toEqual([binding.id]);
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'running',
+        phase: 'planning',
+        probes: 0,
+        deadlineAt: expect.any(Number),
+      });
+    });
+
     it('takes on a card with a run in flight but no run decision as running, naming no run', async () => {
       // A run the dispatcher queued no decision for (a person's turn with the phase's session):
       // the card's record names no run, so a Stop or failure told of a run in its phase is its.

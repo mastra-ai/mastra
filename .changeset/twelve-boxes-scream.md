@@ -9,7 +9,6 @@ Factory now runs boards on the workflow board engine by default. Each card gets 
 - On first boot, Factory takes every open card on in the state it's in: queued and retrying runs, kickoffs waiting to start again, and plans waiting for approval keep going.
 - A person's move answers `202` with an `inputId`, and its verdict follows on the project's feed events. A move into a phase that starts a run stops the card's running phase first (waiting up to two minutes) instead of being refused with `card_busy`.
 - A phase run still going after 6 hours (30 minutes for a probe) is stopped and its card flagged. Change these limits with `createWorkflowBoardEngine({ deadlines: { runningMs, probingMs } })`. A flagged card records the audit action `factory.work_item.needs_attention`.
-- The workflow board engine needs Mastra's default workflow execution engine.
 
 **Keep the dispatcher engine for now**
 
