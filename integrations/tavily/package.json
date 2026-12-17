@@ -50,7 +50,7 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "@tavily/core": "^0.7.14"
+    "@tavily/core": "^1.1.0"
   },
   "peerDependencies": {
     "@mastra/core": ">=1.0.0-0 <2.0.0-0",
@@ -60,7 +60,7 @@
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"

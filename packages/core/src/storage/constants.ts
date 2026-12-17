@@ -914,6 +914,9 @@ export const KNOWLEDGE_PROPOSALS_SCHEMA: Record<string, StorageColumn> = {
 };
 
 export const VAULT_SESSIONS_SCHEMA: Record<string, StorageColumn> = {
+  keyId: { type: 'text', nullable: false },
+  mac: { type: 'text', nullable: false },
+  expiresAt: { type: 'timestamp', nullable: false },
   sessionId: { type: 'text', nullable: false, primaryKey: true },
   orgId: { type: 'text', nullable: false },
   projectId: { type: 'text', nullable: true },
@@ -928,6 +931,8 @@ export const VAULT_SESSIONS_SCHEMA: Record<string, StorageColumn> = {
 };
 
 export const VAULT_GRANTS_SCHEMA: Record<string, StorageColumn> = {
+  keyId: { type: 'text', nullable: false },
+  mac: { type: 'text', nullable: false },
   id: { type: 'text', nullable: false, primaryKey: true },
   orgId: { type: 'text', nullable: false },
   projectId: { type: 'text', nullable: true },

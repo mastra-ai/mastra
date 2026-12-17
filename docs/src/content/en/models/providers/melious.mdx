@@ -7,7 +7,7 @@ description: "Browse Melious model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/melious.svg" alt="Melious logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Melious
 
-Access 8 Melious models through Mastra's model router. Authentication is handled automatically using the `MELIOUS_API_KEY` environment variable.
+Access 10 Melious models through Mastra's model router. Authentication is handled automatically using the `MELIOUS_API_KEY` environment variable.
 
 Learn more in the [Melious documentation](https://melious.ai/docs/reference/models).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "melious/deepseek-v4-flash-0731"
+  model: "melious/amazon-ergo"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "melious/amazon-ergo",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.008902,
+    "outputCost": 3.00524
+  },
   {
     "model": "melious/deepseek-v4-flash-0731",
     "imageInput": false,
@@ -140,6 +152,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 0.61325,
     "outputCost": 3.28925
+  },
+  {
+    "model": "melious/kimi-k3.1-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 1.93194,
+    "outputCost": 9.6597
   }
 ]}
 />
@@ -159,7 +183,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.melious.ai/v1",
-    id: "melious/deepseek-v4-flash-0731",
+    id: "melious/amazon-ergo",
     apiKey: process.env.MELIOUS_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -180,8 +204,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "melious/kimi-k2.7-code"
-      : "melious/deepseek-v4-flash-0731";
+      ? "melious/kimi-k3.1-pro"
+      : "melious/amazon-ergo";
   }
 });
 ```
