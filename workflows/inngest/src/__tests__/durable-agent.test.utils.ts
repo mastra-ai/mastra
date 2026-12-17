@@ -183,11 +183,14 @@ async function waitForInngestReady(maxAttempts = 30, intervalMs = 1000): Promise
 
 /** Stop a dev server process, escalating to SIGKILL if it ignores SIGTERM. */
 export async function stopInngestDevServer(proc: ChildProcess | null): Promise<void> {
-  if (!proc) return;
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  // Wait for the exit, so a server started next on the same ports can bind them.
+  const exited = new Promise<boolean>(resolve => proc.once('exit', () => resolve(true)));
   proc.kill('SIGTERM');
-  await new Promise(resolve => setTimeout(resolve, 500));
-  if (!proc.killed) {
+  const timedOut = new Promise<boolean>(resolve => setTimeout(() => resolve(false), 5_000).unref());
+  if (!(await Promise.race([exited, timedOut]))) {
     proc.kill('SIGKILL');
+    await exited;
   }
 }
 

@@ -30,7 +30,8 @@ describeForAllEngines('AIMock loop scenario: shared request context', engine => 
         expect(JSON.stringify(requests[0].body.messages)).toContain(`Answer the ${question} question.`);
       }
     } finally {
-      await shared.mastra.shutdown();
+      // On Inngest `shared.mastra` is the worker host every later scenario file runs against.
+      if (engine !== 'inngest') await shared.mastra.shutdown();
       await pubsub?.close();
     }
   }, 10_000);

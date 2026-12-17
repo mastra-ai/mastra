@@ -50,7 +50,9 @@ describeForAllEngines(
           },
         });
         const { agent, mastra } = await createSharedAgent(llm, { engine, tools: { waitForJob } });
-        const runId = `threadless-${engine}`;
+        // Each case gets its own run: Inngest settles a run only after its reader finishes, so a
+        // reused id can still be marked aborted by the previous case when the next one starts.
+        const runId = `threadless-${engine}-${cooperative}`;
         const chunks: any[] = [];
         const stream: { fullStream: AsyncIterable<any>; cleanup?: () => void } = await agent.stream(
           'Wait for the job.',
