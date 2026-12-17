@@ -9,7 +9,7 @@ export async function bind(
     write(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
   },
   {
-    target,
+    target: inputTarget,
     session,
     passThroughHosts = [],
     env = {},
@@ -19,11 +19,13 @@ export async function bind(
     userId,
     agentId,
     proxyUrl,
-    delivery = { type: 'remote' },
+    delivery: inputDelivery = { type: 'remote' },
   }: VaultBindingOptions,
   header: string,
   bindingId?: string,
 ): Promise<VaultBinding> {
+  const target = { ...inputTarget };
+  const delivery = { ...inputDelivery };
   const ttlMs = session?.ttlMs ?? 300000;
   const targetId = target.type === 'server' ? target.serverId : target.sandboxId;
   if (bindingId === '') throw new Error('Missing binding ID');
@@ -160,7 +162,6 @@ export async function bind(
     let nextEgress: typeof egress;
     const sessionId = crypto.randomUUID();
     const expires = Date.now() + ttlMs;
-    let committed = false;
     current = { sessionId };
     try {
       const token = await vault.startSession({
@@ -200,15 +201,11 @@ export async function bind(
         }))
       )
         throw new Error('Vault binding changed');
-      committed = true;
       refreshAtMs = expires - Math.min(60000, Math.floor(ttlMs / 2));
       config = next;
       egress = nextEgress;
       if (current.remove) removals.set(sessionId, current.remove);
-      await drain();
-      return next;
     } catch (error) {
-      if (committed) throw error;
       try {
         await retire();
       } finally {
@@ -216,6 +213,12 @@ export async function bind(
       }
       throw error;
     }
+    try {
+      await drain();
+    } catch {
+      // Rotation already fenced the old token. Pending cleanup persists for renewal, recovery or revoke.
+    }
+    return config;
   }
   function close(reason?: string) {
     closed = true;

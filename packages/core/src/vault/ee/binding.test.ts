@@ -194,3 +194,89 @@ it('refreshes cached source grants, serializes rotation and clears grants on rev
   await daytona.revoke();
   expect(remove).toHaveBeenCalledTimes(2);
 });
+
+async function sandboxVault() {
+  const db = new InMemoryStore();
+  await db.init();
+  const storage = await db.getStore('vault');
+  if (!storage) throw new Error('missing vault');
+  const vault = new Vault({
+    storage,
+    signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
+    onAudit: () => {},
+    encryptionKey: 'e'.repeat(32),
+  });
+  const options = {
+    orgId: 'org',
+    userId: 'user',
+    target: { type: 'sandbox' as const, sandboxId: 'original' },
+    proxyUrl: 'https://vault.example.com',
+  };
+  return { vault, options };
+}
+
+it('keeps the original sandbox and proxy when caller options change', async () => {
+  const { vault, options } = await sandboxVault();
+  const delivery = { type: 'egressProxy' as const, address: 'vault.example.com:8443' };
+  const binding = await vault.bind({ ...options, delivery });
+  await binding.grants.add({
+    label: 'api',
+    hosts: ['api.example.com'],
+    credential: { type: 'static', secret: 'private' },
+  });
+  options.target.sandboxId = 'other';
+  delivery.address = 'other.example.com:8443';
+  const { egressProxy } = await binding.renew();
+  expect.soft(egressProxy?.address).toBe('vault.example.com:8443');
+  expect(
+    await vault.check({
+      token: egressProxy?.password,
+      request: { method: 'GET', url: new URL('https://api.example.com') },
+    }),
+  ).toMatchObject({ ok: true, session: { target: { sandboxId: 'original' } } });
+});
+
+it('delivers a committed rotation and retries failed Daytona cleanup on revoke', async () => {
+  const { vault, options } = await sandboxVault();
+  const secrets = new Map<string, string>();
+  let fail = true;
+  const binding = await vault.bind({
+    ...options,
+    delivery: {
+      type: 'daytona',
+      async createSecret({ sessionId, token }) {
+        secrets.set(sessionId, token);
+        return {
+          name: sessionId,
+          async remove() {
+            if (fail) {
+              fail = false;
+              throw new Error('provider unavailable');
+            }
+            secrets.delete(sessionId);
+          },
+        };
+      },
+      async removeSecret({ name }) {
+        secrets.delete(name);
+      },
+    },
+  });
+  await binding.grants.add({
+    label: 'api',
+    hosts: ['api.example.com'],
+    credential: { type: 'static', secret: 'private' },
+  });
+  const check = (config: typeof binding.config) =>
+    vault.check({
+      token: secrets.get(config.secrets!.MASTRA_VAULT_TOKEN!),
+      request: { method: 'GET', url: new URL('https://api.example.com') },
+    });
+  const old = binding.config;
+  const next = await binding.renew();
+  expect(secrets.size).toBe(2);
+  expect(await check(old)).toMatchObject({ status: 401 });
+  expect(await check(next)).toMatchObject({ ok: true });
+  await binding.revoke();
+  expect(secrets.size).toBe(0);
+});
