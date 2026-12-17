@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
-import { FLEET_AGENTS, FLEET_THREAD_PAGES, FLEET_THREADS, POLL_MS } from './fleet.js';
+import { CONCURRENCY, FLEET_AGENTS, FLEET_THREAD_PAGES, FLEET_THREADS, POLL_MS } from './fleet.js';
 
 const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b', ctrlR: '\x12' };
 
@@ -289,9 +289,11 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       await new Promise(resolve => setTimeout(resolve, 200));
       expect(server!.threadListReads('support')).toBe(before + 1);
 
-      // Stuck for about a minute: given up, Support is asked again, and the row says so.
+      // Stuck for about a minute: given up, Support is asked again, and the row says so. The
+      // abandoned request is cancelled before its replacement goes out, so one list stays open.
       vi.advanceTimersByTime(POLL_MS);
       await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 2));
+      await vi.waitFor(() => expect(server!.threadListsOpen().now).toBe(1));
       vi.advanceTimersByTime(POLL_MS);
       await vi.waitFor(() =>
         expect(frame(app)).toContain(
@@ -309,6 +311,45 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       const settled = server!.threadListReads('support');
       vi.advanceTimersByTime(POLL_MS);
       await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(settled + 1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it(`keeps at most ${CONCURRENCY} requests open across polls while many agents hang`, async () => {
+    await seedFleet();
+    const project = server!.platform.getProject(projectId);
+    for (let n = 1; n <= 6; n++) await project.createAgent({ name: `worker-${n}`, instructions: 'Work.' });
+    const ids = Object.keys(await project.listAgents());
+    expect(ids.length).toBe(8);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support\s+owes 1/);
+      const before = Object.fromEntries(ids.map(id => [id, server!.threadListReads(id)]));
+      // Two agents hang first; their reads are carried into polls that read the rest afresh.
+      const releases = ids.slice(0, 2).map(id => server!.holdThreadLists(id));
+      for (let tick = 0; tick < 2; tick++) {
+        vi.advanceTimersByTime(POLL_MS);
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      releases.push(...ids.slice(2).map(id => server!.holdThreadLists(id)));
+      // Long enough for every read to be given up and asked again at least once.
+      for (let tick = 0; tick < 12; tick++) {
+        vi.advanceTimersByTime(POLL_MS);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(server!.threadListsOpen().now).toBeLessThanOrEqual(CONCURRENCY);
+      }
+      expect(server!.threadListsOpen().peak).toBeLessThanOrEqual(CONCURRENCY);
+      // Every agent was reached, and the first ones asked again after being given up.
+      for (const id of ids) expect(server!.threadListReads(id)).toBeGreaterThan(before[id]!);
+      expect(ids.some(id => server!.threadListReads(id) >= before[id]! + 2)).toBe(true);
+      for (const release of releases) release();
+      await vi.waitFor(() => {
+        vi.advanceTimersByTime(POLL_MS);
+        expect(frame(app)).not.toContain('Showing its last read');
+      });
+      expect(server!.threadListsOpen().peak).toBeLessThanOrEqual(CONCURRENCY);
     } finally {
       vi.useRealTimers();
     }
@@ -544,11 +585,13 @@ describe('fleet overview', { timeout: 30_000 }, () => {
   });
 
   it.each([
-    { scheduled: true, pages: 2 },
-    { scheduled: false, pages: 1 },
+    { scheduled: true, listFails: false, pages: 2 },
+    { scheduled: false, listFails: false, pages: 1 },
+    // Without the schedule list, any agent may have runs, so it pages for one.
+    { scheduled: true, listFails: true, pages: 2 },
   ])(
-    'pages past newer conversations to a scheduled run only when the agent has a schedule (scheduled: $scheduled)',
-    async ({ scheduled, pages }) => {
+    'pages past newer conversations to a scheduled run only when the agent may have a schedule (scheduled: $scheduled, list fails: $listFails)',
+    async ({ scheduled, listFails, pages }) => {
       server = await startTestPlatform();
       if (scheduled)
         await server.seedAgentSchedule({
@@ -572,6 +615,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
           at: minutesAgo(200 - chat),
           messages: [{ role: 'assistant', text: `Answer ${chat}.` }],
         });
+      server.failScheduleLists(listFails);
       const app = await openFleet();
       await press(app, '', `Answer ${FLEET_THREADS * 4 + 1}.`);
       expect(server.threadListReads('support')).toBe(pages);
