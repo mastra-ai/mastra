@@ -26,7 +26,7 @@ export function SidebarHeader({ className, children, collapsedLogo, actions, ...
       className={cn(
         'flex h-header-default shrink-0 items-center gap-0.5',
         // The nav rows' 12px inset.
-        !collapsed && 'pr-2 pl-3',
+        !collapsed && 'pr-1 pl-3',
         // Collapsed, the logo sits on the rail's centre like every icon.
         collapsed && collapsedLogo && 'justify-center px-0',
         collapsed && !collapsedLogo && 'px-1',
