@@ -312,7 +312,7 @@ export const supportAgent = new Agent({
 })
 ```
 
-The step that reaches an event waits for its hooks. A hook that throws or takes longer than 30 seconds is tried again, up to 3 times. After that, Mastra logs the failure and the run continues. A durable engine can deliver the same event more than once, for example when another process takes over a step, so make hooks idempotent: `eventId` stays the same for every delivery of an event.
+The step that reaches an event waits for its hooks. The run's end reaches the caller before the `onFinish` hooks run, so a slow hook doesn't hold up the caller or fail a run that finished. A hook that throws or takes longer than 30 seconds is tried again, up to 3 times. After that, Mastra logs the failure and the run continues. A durable engine can deliver the same event more than once, for example when another process takes over a step, so make hooks idempotent: `eventId` stays the same for every delivery of an event.
 
 Set `runHooks` on `Mastra` to report on every agent registered on it, sub-agents included. Mastra's hooks run before the agent's. Every process that runs the agent's steps needs the same agent and `Mastra` configuration, because each process runs the hooks it was configured with.
 

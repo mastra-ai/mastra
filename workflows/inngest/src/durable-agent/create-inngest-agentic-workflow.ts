@@ -991,8 +991,8 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             });
           }
 
-          // After the messages are saved and before FINISH, so run hooks finish before the caller's onFinish,
-          // as on the regular loop. This step is memoized, so a replay does not report the run again.
+          // Read before FINISH: once the run ends, the caller can drop its registry entry.
+          const finishEntry = getRunRegistryEntry(state.runId, mastra);
           const hookEvent = {
             mastra,
             agentId: state.agentId,
@@ -1002,21 +1002,15 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             requestContext: restoreRequestContext(
               state.requestContextEntries ?? initData.requestContextEntries,
               requestContext,
-              getLiveRunRequestContext(getRunRegistryEntry(state.runId, mastra), state.runId, requestContext),
+              getLiveRunRequestContext(finishEntry, state.runId, requestContext),
               state.state?.scopeGrant,
             ),
           };
-          const agentLookup = { agentVersionId: initData.agentVersionId, logger: mastra?.getLogger?.() };
-          if (!deadlineError) {
-            await fireDurableFinishHooks(hookEvent, agentLookup, {
-              finishReason: finalOutput.stepResult.reason,
-              text: finalText ?? '',
-              accumulatedUsage: state.accumulatedUsage,
-            });
-          } else if (state.lastStepResult?.reason !== 'error') {
-            // A model step that failed has already reported the failure.
-            await fireDurableErrorHooks(hookEvent, agentLookup, deadlineError, state.accumulatedUsage);
-          }
+          const agentLookup = {
+            agent: finishEntry?.agent,
+            agentVersionId: initData.agentVersionId,
+            logger: mastra?.getLogger?.(),
+          };
 
           // Memory is saved above, so the deadline error goes out after the turn is stored. The caller's
           // process reports the same error at the deadline; its stream keeps one of them.
@@ -1029,6 +1023,19 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
               ...(textRewritten && { textRewritten }),
               ...(stopCause && { stopCause }),
             });
+          }
+
+          // After FINISH, so a slow hook can't keep the caller waiting past the run's deadline and fail a run
+          // that finished. This step is memoized, so a replay does not report the run again.
+          if (!deadlineError) {
+            await fireDurableFinishHooks(hookEvent, agentLookup, {
+              finishReason: finalOutput.stepResult.reason,
+              text: finalText ?? '',
+              accumulatedUsage: state.accumulatedUsage,
+            });
+          } else if (state.lastStepResult?.reason !== 'error') {
+            // A model step that failed has already reported the failure.
+            await fireDurableErrorHooks(hookEvent, agentLookup, deadlineError, state.accumulatedUsage);
           }
 
           return finalOutput;
