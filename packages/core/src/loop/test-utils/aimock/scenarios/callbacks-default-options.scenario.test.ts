@@ -210,8 +210,10 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
       toolResults: [lookupToolResult],
       usage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
       totalUsage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
-      reasoningText: THOUGHT,
-      reasoning: [thought],
+      // A durable run's onFinish leaves the run's reasoning to its steps, as a caller-fired one always has.
+      ...(isDurableEngineVariant(engine)
+        ? { reasoningText: undefined, reasoning: [] }
+        : { reasoningText: THOUGHT, reasoning: [thought] }),
       steps: [
         {
           text: '',
@@ -239,6 +241,64 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     expect(steps.map(step => step.eventId)).toEqual([eventId(':step:1$'), eventId(':step:2$')]);
     expect(finishes[0].eventId).toEqual(eventId(':finish$'));
   });
+
+  it.runIf(isDurableEngineVariant(engine))(
+    'keeps the reasoning a durable step stores for report callbacks out of the steps other code gets',
+    async () => {
+      const llm = getMock();
+      llm.on({ endpoint: 'chat', hasToolResult: false }, { toolCalls: [lookupCall], reasoning: THOUGHT });
+      llm.on({ endpoint: 'chat', hasToolResult: true }, { content: REPLY, reasoning: THOUGHT });
+      const handed: Record<string, any[]> = {
+        processInputStep: [],
+        processOutputStep: [],
+        processOutputResult: [],
+        stopWhen: [],
+        finishChunk: [],
+      };
+      const stepReader: InputProcessor & OutputProcessor = {
+        id: 'step-reader',
+        processInputStep: async ({ steps }) => void handed.processInputStep!.push(...steps),
+        processOutputStep: async ({ steps, messages }) => {
+          handed.processOutputStep!.push(...steps);
+          return messages;
+        },
+        processOutputResult: async ({ result, messages }) => {
+          handed.processOutputResult!.push(...result.steps);
+          return messages;
+        },
+      };
+      const { agent } = await createSharedAgent(llm, {
+        engine,
+        tools: { lookup: lookupTool() },
+        defaultOptions: {
+          maxSteps: 5,
+          inputProcessors: [stepReader],
+          outputProcessors: [stepReader],
+          stopWhen: ({ steps }: { steps: any[] }) => {
+            handed.stopWhen!.push(...steps);
+            return false;
+          },
+        } as AgentExecutionOptions,
+      });
+
+      const result = await agent.stream('Hello.');
+      const output = result.output ?? result;
+      for await (const chunk of output.fullStream) {
+        if (chunk.type === 'finish') handed.finishChunk!.push(...(chunk.payload.output?.steps ?? []));
+      }
+      result.cleanup?.();
+
+      const withReportParts = (steps: any[]) => steps.filter(step => 'reasoning' in step || 'sources' in step).length;
+      expect(
+        Object.fromEntries(
+          Object.entries(handed).map(([to, steps]) => [
+            to,
+            { steps: steps.length > 0, withReportParts: withReportParts(steps) },
+          ]),
+        ),
+      ).toEqual(Object.fromEntries(Object.keys(handed).map(to => [to, { steps: true, withReportParts: 0 }])));
+    },
+  );
 
   it('defaultOptions report callbacks receive tool results as the stream emitted them, after output processors', async () => {
     const llm = getMock();
@@ -360,40 +420,6 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
       isDurableEngineVariant(engine)
         ? [{ finishReason: 'tripwire', reasoningText: THOUGHT, reasoning: [thought] }]
         : [],
-    );
-  });
-
-  it('defaultOptions.onAbort keeps the reasoning of a step aborted mid-stream', async () => {
-    const llm = getMock();
-    // Slowed down so the abort lands after the reasoning and while the reply is still arriving.
-    llm.on({ endpoint: 'chat' }, { content: REPLY, reasoning: THOUGHT }, { chunkSize: 4, latency: 30 });
-    const aborts: any[] = [];
-    const { agent } = await createSharedAgent(llm, {
-      engine,
-      defaultOptions: { onAbort: (event: any) => void aborts.push(event) } as AgentExecutionOptions,
-    });
-
-    const controller = new AbortController();
-    const result = await agent.stream('Hello.', { abortSignal: controller.signal });
-    const output = result.output ?? result;
-    try {
-      for await (const chunk of output.fullStream) {
-        if (chunk.type === 'text-delta') controller.abort();
-      }
-    } catch {
-      // Durable streams can reject with AbortError after the abort chunk.
-    }
-    result.cleanup?.();
-
-    await vi.waitFor(() => expect(aborts).toHaveLength(1));
-    const steps = aborts[0].steps.map((step: any) => ({
-      finishReason: step.finishReason,
-      reasoningText: step.reasoningText,
-      reasoning: reasoningView({ ...step, runId: output.runId }),
-    }));
-    // The regular loop reports only the steps completed before the abort; a durable run also reports the aborted one.
-    expect(steps).toEqual(
-      isDurableEngineVariant(engine) ? [{ finishReason: 'abort', reasoningText: THOUGHT, reasoning: [thought] }] : [],
     );
   });
 

@@ -1,3 +1,4 @@
+import { withoutReportParts } from '@internal/core/durable';
 import { getChunkProducedAt } from '../../stream/base/produced-at';
 import { ChunkFrom } from '../../stream/types';
 import type { ChunkType } from '../../stream/types';
@@ -10,12 +11,13 @@ import type { AgentAbortEventData, AgentErrorEventData, AgentFinishEventData } f
  * producer writes the same chunk to the thread of a produced stream.
  */
 export function finishChunkOf<OUTPUT = undefined>(runId: string, data: AgentFinishEventData): ChunkType<OUTPUT> {
+  const steps = data.output?.steps;
   return {
     type: 'finish',
     runId,
     from: ChunkFrom.AGENT,
     payload: {
-      output: data.output,
+      output: Array.isArray(steps) ? { ...data.output, steps: steps.map(withoutReportParts) } : data.output,
       stepResult: data.stepResult,
       ...(data.messages ? { messages: data.messages } : {}),
       ...(data.textRewritten ? { textRewritten: true } : {}),
