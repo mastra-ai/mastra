@@ -311,8 +311,8 @@ export const ActivityHeadline = ({
       <span className={cn('contents', hasBadges && 'flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1')}>
         <ActivityLabel>{description || label}</ActivityLabel>
         {badges}
+        {/* Beside badges the detail moves under them rather than squeezing below 10rem. */}
         {!description && detail && (
-          // Beside badges the detail moves under them rather than squeezing below 10rem.
           <ActivityDetail wrap={wrapDetail} className={cn(hasBadges && 'shrink basis-40')}>
             {detail}
           </ActivityDetail>
