@@ -136,6 +136,11 @@ async function authenticatedFetch(input: string | URL | Request, init?: RequestI
 
   const response = await fetch(input, init);
 
+  if (response.status === 403 && !isEnvApiToken(requestToken) && (await needsSignInAgain(response))) {
+    const token = await signInAgainOnce();
+    return token ? retryWith(token, input, init, clonedRequest) : response;
+  }
+
   // A rejected MASTRA_API_TOKEN has no login session to refresh.
   if (response.status !== 401 || !_currentToken || isEnvApiToken(requestToken)) {
     return response;
@@ -169,16 +174,62 @@ async function authenticatedFetch(input: string | URL | Request, init?: RequestI
     return response;
   }
 
-  // Retry with the refreshed token.
+  return retryWith(newToken, input, init, clonedRequest);
+}
+
+/**
+ * The platform's answer when an admin action needs a sign-in newer than the org's window. A
+ * token refresh doesn't renew that sign-in, so only a browser sign-in clears it.
+ */
+const CONFIRMATION_REQUIRED = 'confirmation_required';
+
+async function needsSignInAgain(response: Response): Promise<boolean> {
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => undefined)) as { code?: unknown } | undefined;
+  return body?.code === CONFIRMATION_REQUIRED;
+}
+
+let _signInInFlight: Promise<string | undefined> | null = null;
+
+/**
+ * Opens the browser sign-in once for concurrent callers. Undefined where it can't run, so the
+ * caller keeps the platform's 403, which says what to do.
+ */
+function signInAgainOnce(): Promise<string | undefined> {
+  if (process.env.MASTRA_API_TOKEN) return Promise.resolve(undefined);
+  _signInInFlight ??= (async () => {
+    try {
+      const { login, isInteractive } = await import('./credentials.js');
+      if (!isInteractive()) return undefined;
+      const creds = await login();
+      _currentToken = creds.token;
+      return creds.token;
+    } catch {
+      return undefined;
+    } finally {
+      _signInInFlight = null;
+    }
+  })();
+  return _signInInFlight;
+}
+
+function retryWith(
+  token: string,
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+  clonedRequest: Request | null,
+): Promise<Response> {
   if (clonedRequest) {
     // Rebuild from the clone so headers + body are intact.
     const retryHeaders = new Headers(clonedRequest.headers);
-    retryHeaders.set('Authorization', `Bearer ${newToken}`);
+    retryHeaders.set('Authorization', `Bearer ${token}`);
     return fetch(new Request(clonedRequest, { headers: retryHeaders }));
   }
 
   const retryHeaders = new Headers(init?.headers);
-  retryHeaders.set('Authorization', `Bearer ${newToken}`);
+  retryHeaders.set('Authorization', `Bearer ${token}`);
   return fetch(input, { ...init, headers: retryHeaders });
 }
 
