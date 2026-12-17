@@ -1230,7 +1230,7 @@ export function sessionBranchGit(sandbox: ExecutableSandbox, workdir: string, br
   };
   return {
     async fetch(access: RepositoryAccess) {
-      const head = await localHead();
+      await localHead();
       const shallow = await git('rev-parse', '--is-shallow-repository');
       const result = await transfer(access, 'fetch', [
         '--atomic',
@@ -1247,7 +1247,7 @@ export function sessionBranchGit(sandbox: ExecutableSandbox, workdir: string, br
       if (result.exitCode !== 0) throw new Error('GitLab fetch failed. Check repository access and both branches.');
       const expectedHead = await oid(tracking(branch));
       const targetHead = await oid(tracking(baseBranch));
-      return { expectedHead, targetHead, includesRemote: await ancestor(expectedHead, head) };
+      return { expectedHead, targetHead, includesRemote: await ancestor(expectedHead, await localHead()) };
     },
     checkCommit,
     async push(access: RepositoryAccess, expectedHead: string, commit: string, targetHead: string) {
