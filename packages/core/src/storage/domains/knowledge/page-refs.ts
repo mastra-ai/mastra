@@ -12,8 +12,8 @@ export interface KnowledgePageRefs {
 /**
  * The full ref of each page, in the form a page ref resolves: a scope page's address, an ordinary
  * page's key path from its scope (`docs:acme#guides/cli`), or its id when a page on that path has
- * no key or an ancestor can't be read. Ancestors are fetched one level at a time, one store call
- * per level, under the same read scope.
+ * no key or an ancestor can't be read. Fetch missing chains together where supported, otherwise one
+ * level at a time, under the same read scope.
  * @internal
  */
 export async function knowledgePageRefs(
@@ -32,6 +32,17 @@ export async function knowledgePageRefs(
       if (!page.isScope && !known.has(page.scopeId)) missing.add(page.scopeId);
     }
     if (missing.size === 0) break;
+    if (storage.getPageChains) {
+      const chains = await storage.getPageChains({ ids: [...missing], read });
+      for (const chain of Object.values(chains)) {
+        for (const ancestor of chain) {
+          // Unlike getPages, chains include deleted rows. Keep supplied page snapshots authoritative.
+          if (known.has(ancestor.id) || ancestor.deletedAt) break;
+          known.set(ancestor.id, ancestor);
+        }
+      }
+      break;
+    }
     const found = await storage.getPages({ ids: [...missing], read });
     if (found.length === 0) break;
     for (const page of found) known.set(page.id, page);

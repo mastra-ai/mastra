@@ -1272,7 +1272,6 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const params = new Params();
     const lookups = params.add(JSON.stringify(input.lookups.map(lookup => [lookup.scopeId, lookup.path])));
     const filter = new ReadFilter(input.read, params, this.#pages);
-    // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
     const live = `p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.readable('s')}`;
     const rows = await this.#rows(
       this.#client,
@@ -1364,22 +1363,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
     path: string[];
     read: KnowledgeReadScope;
   }): Promise<KnowledgePage | null> {
-    if (!input.path.length) return null;
-    let page: KnowledgePage | undefined;
-    let parentId = input.scopeId;
-    for (const key of input.path) {
-      const params = new Params();
-      const filter = new ReadFilter(input.read, params, this.#pages);
-      const rows = await this.#rows(
-        this.#client,
-        `SELECT p.* FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId"
-         WHERE p."parentId" = ${params.add(parentId)} AND p."key" = ${params.add(key)} AND p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.readable('s')}`,
-        params.values,
-      );
-      if (!rows[0]) return null;
-      page = toPage(rows[0]);
-      parentId = page.id;
-    }
+    const [page] = await this.getPagesAtPaths({
+      lookups: [{ scopeId: input.scopeId, path: input.path }],
+      read: input.read,
+    });
     return page ?? null;
   }
 

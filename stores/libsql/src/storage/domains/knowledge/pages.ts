@@ -1074,7 +1074,6 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const found: (KnowledgePage | null)[] = input.lookups.map(() => null);
     if (!input.lookups.some(lookup => lookup.path.length)) return found;
     const readable = pageReadable('p', input.read);
-    // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
     const live = `p.isScope = 0 AND p.deletedAt IS NULL AND ${readable.sql}`;
     const rows = await this.#query(
       this.#read,
@@ -1164,21 +1163,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     path: string[];
     read: KnowledgeReadScope;
   }): Promise<KnowledgePage | null> {
-    const readable = pageReadable('p', input.read);
-    let parentId = input.scopeId;
-    let row: Row | undefined;
-    for (const key of input.path) {
-      row = (
-        await this.#query(
-          this.#read,
-          `SELECT p.* FROM "${T.pages}" p WHERE p.parentId = ? AND p.isScope = 0 AND p.key = ? AND p.deletedAt IS NULL AND ${readable.sql}`,
-          [parentId, key, ...readable.args],
-        )
-      )[0];
-      if (!row) return null;
-      parentId = String(row.id);
-    }
-    return row ? toPage(row) : null;
+    const [page] = await this.getPagesAtPaths({
+      lookups: [{ scopeId: input.scopeId, path: input.path }],
+      read: input.read,
+    });
+    return page ?? null;
   }
 
   async findPagesByName(input: {
