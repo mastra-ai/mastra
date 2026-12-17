@@ -43,9 +43,17 @@ export class IntakeSweep {
     });
   }
 
-  pending() {
-    return this.change(state => !state.active && (state.requested || state.backlog.length > 0));
+  async pending(includeDue = false) {
+    const state = (await this.storage.readSweep<State>(this.id)) ?? initial;
+    if (state.active) return state.active.expires <= this.now();
+    return (
+      state.requested ||
+      state.backlog.length > 0 ||
+      (includeDue && Object.keys(this.source.intervals).some(key => (state.next[key] ?? 0) <= this.now()))
+    );
   }
+
+  cronInterval?: number;
 
   claim(run: string) {
     return this.change(state => {
@@ -57,7 +65,9 @@ export class IntakeSweep {
       } else {
         const due = Object.keys(this.source.intervals).filter(key => state.requested || (state.next[key] ?? 0) <= now);
         if (!due.length && !state.backlog.length) return;
-        for (const key of due) state.next[key] = now + this.source.intervals[key]!;
+        // Anchor to the scheduled minute, not jitter in scheduler delivery.
+        const anchor = this.cronInterval ? now - (now % this.cronInterval) : now;
+        for (const key of due) state.next[key] = anchor + this.source.intervals[key]!;
         state.active = { run, expires: now + this.ttl, due, backlog: state.backlog, results: [] };
         state.requested = false;
         state.backlog = [];

@@ -4,11 +4,15 @@ import { MastraWorker } from '@mastra/core/worker';
 import type { WorkerDeps } from '@mastra/core/worker';
 
 import { recordReconcileSweep, recordSweepWorkerStarted } from '../../metrics/intake.js';
+import type { IntegrationStorage } from '../../storage/domains/integrations/base.js';
 import type {
   ConfiguredExternalRepositoryKey,
   ExternalRepositoryProjectTarget,
   SourceControlRepository,
 } from '../../storage/domains/source-control/base.js';
+import { inRepositorySweep } from '../intake-scope.js';
+import { IntakeRunner } from '../intake-sweep-runner.js';
+import type { IntakeSource } from '../intake-sweep-workflow.js';
 import type { GithubIssueReconciler } from './issue-reconciler.js';
 import type { GithubPullRequestDiscovery, GithubPullRequestReconciler, ReconcileRepository } from './rules.js';
 
@@ -100,6 +104,55 @@ export class GithubReconcileWorker extends MastraWorker {
       Math.min(this.#intervalMs, this.#issueIntervalMs, this.#discoveryIntervalMs) * 3,
     );
     this.#now = config.now ?? Date.now;
+  }
+
+  durable(storage: IntegrationStorage) {
+    const source: IntakeSource = {
+      intervals: {
+        ...(this.#reconcile ? { pullRequests: this.#intervalMs } : {}),
+        ...(this.#discover ? { discovery: this.#discoveryIntervalMs } : {}),
+        ...(this.#reconcileIssues ? { issues: this.#issueIntervalMs } : {}),
+      },
+      discover: async ({ due }) => {
+        const keys = await this.#sourceControl.projectRepositories.listConfiguredExternalKeys();
+        if (!keys.length) {
+          if (due.includes('pullRequests')) recordReconcileSweep('github', 'merge_close', { replayed: 0, ok: true });
+          if (due.includes('discovery')) recordReconcileSweep('github', 'open', { replayed: 0, ok: true });
+        }
+        return due.flatMap(operation => keys.map(key => ({ operation, key: JSON.stringify(key) })));
+      },
+      execute: async ({ operation, key }, check) => {
+        const repository: ConfiguredExternalRepositoryKey = JSON.parse(key);
+        const targets = await this.#targets([repository]);
+        if (!targets.length) return 'skipped';
+        return inRepositorySweep(operation, check, async () => {
+          await check();
+          const kind = operation === 'pullRequests' ? 'merge_close' : operation === 'discovery' ? 'open' : undefined;
+          let ok = false;
+          let replayed = 0;
+          try {
+            if (operation === 'pullRequests' && this.#reconcile) {
+              const result = await this.#reconcile(targets);
+              replayed = result.merged + result.closed;
+              ok = !result.failed;
+            } else if (operation === 'discovery' && this.#discover) {
+              const result = await this.#discover(targets);
+              replayed = result.created + result.repaired;
+              ok = !result.failed;
+            } else if (operation === 'issues' && this.#reconcileIssues) {
+              ok = !(await this.#reconcileIssues(targets)).failed;
+            } else return 'skipped' as const;
+            if (!ok) throw new Error('GitHub reconcile failed');
+          } finally {
+            if (kind) recordReconcileSweep('github', kind, { replayed, ok });
+          }
+        });
+      },
+    };
+    return new IntakeRunner(this.name, 'github', storage, source, LEASE_KEY, () => {
+      if (this.#reconcile) recordSweepWorkerStarted('github', 'merge_close');
+      if (this.#discover) recordSweepWorkerStarted('github', 'open');
+    });
   }
 
   async init(deps: WorkerDeps): Promise<void> {
@@ -295,8 +348,8 @@ export class GithubReconcileWorker extends MastraWorker {
    * slug the sweep addresses GitHub with. A pair whose repository row is gone
    * is skipped rather than failing the sweep for the others.
    */
-  async #targets(): Promise<ReconcileRepository[]> {
-    const keys = await this.#sourceControl.projectRepositories.listConfiguredExternalKeys();
+  async #targets(selected?: ConfiguredExternalRepositoryKey[]): Promise<ReconcileRepository[]> {
+    const keys = selected ?? (await this.#sourceControl.projectRepositories.listConfiguredExternalKeys());
     const targets: ReconcileRepository[] = [];
     for (const key of keys) {
       const installationId = Number(key.installationExternalId);

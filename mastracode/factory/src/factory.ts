@@ -105,6 +105,7 @@ import {
 import { getGithubPatStrict } from './integrations/github/pat.js';
 import { resolveFactoryPullRequestParentWorkItemId } from './integrations/github/provenance.js';
 import type { FactoryPullRequestProvenanceData } from './integrations/github/provenance.js';
+import { GithubReconcileWorker } from './integrations/github/reconcile-worker.js';
 import {
   createGithubReviewStatusReporter,
   reviewStatusAnimationFromEnv,
@@ -112,6 +113,8 @@ import {
 import { isFactoryGithubLogin, trustedCollaborator } from './integrations/github/rules.js';
 import { dismissStaleFactoryReviews } from './integrations/github/stale-reviews.js';
 import type { GitLabIntegrationBase } from './integrations/gitlab/integration.js';
+import type { IntakeRunner } from './integrations/intake-sweep-runner.js';
+import { IssueReconcileWorker } from './integrations/issue-reconcile-worker.js';
 import { KeptCards } from './integrations/kept-cards.js';
 import {
   buildConnectToolListRoute,
@@ -164,6 +167,7 @@ import {
   registerCustomProvidersSource,
 } from './routes/custom-provider-source.js';
 import { buildFeedEventsRoutes } from './routes/feed-events.js';
+import { intakeRunGuard } from './routes/intake-run-guard.js';
 import { ProjectRoutes } from './routes/projects.js';
 import { tenantOrgId } from './routes/provider-credentials.js';
 import { createRunStopMarker } from './routes/run-stop-marker.js';
@@ -1587,6 +1591,8 @@ export class MastraFactory {
       };
     }
     const knowledgeEnabled = this.#config.knowledge !== undefined;
+    const runners = new Map<string, IntakeRunner>();
+    const intakeIds = ['github', 'gitlab', 'jira', 'linear', 'vanta', 'incidentio'];
     const githubIntegration = integrations.find(integration => integration.id === 'github') as
       | GithubIntegration
       | undefined;
@@ -2966,7 +2972,14 @@ export class MastraFactory {
           const builtinMcp = {
             mcp: mcpEnabled
               ? { enabled: false }
-              : { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } },
+              : {
+                  exclude: {
+                    workflows: [
+                      ...Object.keys(this.#boardEngineWorkflows ?? {}),
+                      ...intakeIds.map(id => `factory-intake-${id}`),
+                    ],
+                  },
+                },
           };
           if (!auth) {
             // Auth disabled: no gate. Still prime the sentinel-local custom
@@ -2976,6 +2989,7 @@ export class MastraFactory {
                 ...timing,
                 createReservedNotificationSourceGuard(),
                 boardRunGuard,
+                intakeRunGuard(Boolean(auth)),
                 sessionActivity,
                 runStopMarker,
                 createFactoryInteractiveMarker(),
@@ -3009,6 +3023,7 @@ export class MastraFactory {
               createUserProfileRecorder(userProfilesStorage),
               createReservedNotificationSourceGuard(),
               boardRunGuard,
+              intakeRunGuard(Boolean(auth)),
               createSessionAccessGuard({
                 auth: routeAuth,
                 sessions: sourceControlSessions,
@@ -3222,7 +3237,19 @@ export class MastraFactory {
         ),
       }));
     const integrationWorkers: MastraWorker[] = readyContexts.flatMap(({ integration, context }) =>
-      integration.workers ? integration.workers(context) : [],
+      (integration.workers?.(context) ?? []).map(worker => {
+        const id = integration.id;
+        if (!intakeIds.includes(id)) return worker;
+        const runner =
+          worker instanceof GithubReconcileWorker && id === 'github'
+            ? worker.durable(integrationStorage)
+            : worker instanceof IssueReconcileWorker && worker.name === `${id}-issue-reconcile`
+              ? worker.durable(integrationStorage, context)
+              : undefined;
+        if (!runner) return worker;
+        runners.set(id, runner);
+        return runner;
+      }),
     );
     // One event poller per deployment reads the platform event log of every
     // Platform integration's connections and routes each event to its
@@ -3248,10 +3275,11 @@ export class MastraFactory {
       // requests (`x-mastra-client-type: studio` routes to `studio.auth`).
       ...(auth ? { studio: { auth } } : {}),
       ...(integrationWorkers.length > 0 ? { workers: integrationWorkers } : {}),
-      ...(environmentBuilds || this.#boardEngineWorkflows
+      ...(runners.size || environmentBuilds || this.#boardEngineWorkflows
         ? {
             workflows: {
               ...this.#boardEngineWorkflows,
+              ...Object.fromEntries([...runners.values()].map(({ workflow }) => [workflow.id, workflow])),
               ...(environmentBuilds ? { [ENVIRONMENT_BUILD_WORKFLOW_ID]: environmentBuilds.workflow } : {}),
             },
           }

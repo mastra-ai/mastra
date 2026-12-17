@@ -1,6 +1,7 @@
 import type { Intake, IntakeIssue, ResolvedIntakeDispatch } from '../capabilities/intake.js';
 import type { FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { checkSweep, sweepOperation, sweepProjects } from './intake-scope.js';
 import { storageCards } from './kept-cards.js';
 import type { CardSource } from './kept-cards.js';
 
@@ -160,10 +161,10 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
 
     // A scoped sweep with zero targets is a no-op: the caller is telling us
     // there are no configured repositories to consider.
-    if (scope && scope.scopes.length === 0) return summary;
+    if (!sweepOperation('cards') || (scope && scope.scopes.length === 0)) return summary;
 
     const cards = options.cards ?? storageCards({ projects: options.projects, workItems: options.storage });
-    for (const project of await cards.projects()) {
+    for (const project of await sweepProjects(() => cards.projects())) {
       let all: readonly Card[];
       try {
         all = await cards.cards({ orgId: project.orgId, factoryProjectId: project.id });
@@ -196,6 +197,7 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
             externalSource: options.externalSource?.(item) ?? item.externalSource!,
           });
           if (!resolved) {
+            await checkSweep();
             await options.storage.syncCard({
               orgId: project.orgId,
               id: item.id,
@@ -208,6 +210,7 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
           const issueId = options.issueId(item) ?? resolved.issueId;
           const issue = await options.intake.getIssue({ ...resolved, issueId });
           if (!issue) {
+            await checkSweep();
             await options.storage.syncCard({
               orgId: project.orgId,
               id: item.id,
@@ -223,10 +226,12 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
           // Close detection for Linear: replay through rules ingress if closed
           const isClosed = issue.stateType === 'completed' || issue.stateType === 'canceled';
           if (isClosed && !options.isTerminal(item) && options.onClosed) {
+            await checkSweep();
             const closedMetadata = withoutUndefined((await options.onClosed(item, issue, project, resolved)) ?? {});
             if (hadMissingMarker || !metadataMatches(baseMetadata, closedMetadata)) {
               const storedMetadata = await storedCardMetadata(options, project, item);
               if (!storedMetadata) continue;
+              await checkSweep();
               await options.storage.syncCard({
                 orgId: project.orgId,
                 id: item.id,
@@ -249,6 +254,7 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
           if (!hadMissingMarker && metadataMatches(baseMetadata, metadata)) continue;
           const storedMetadata = await storedCardMetadata(options, project, item);
           if (!storedMetadata) continue;
+          await checkSweep();
           await options.storage.syncCard({
             orgId: project.orgId,
             id: item.id,

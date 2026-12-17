@@ -1,6 +1,7 @@
 import type { IntakeIssue } from '../../capabilities/intake.js';
 import type { IntakeStorage } from '../../storage/domains/intake/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
+import { checkSweep, sweepOperation, sweepProjects, sweepSourceIds } from '../intake-scope.js';
 import type { LinearIntegration } from './integration.js';
 import type { LinearIssueIngress, LinearRules } from './rules.js';
 
@@ -60,7 +61,8 @@ export function createLinearIntakeDiscovery(options: LinearIntakeDiscoveryOption
   return async function discover(): Promise<LinearIntakeDiscoverySummary> {
     const summary: LinearIntakeDiscoverySummary = { observed: 0, failed: 0, errors: [] };
     const projectsByOrg = new Map<string, string[]>();
-    for (const project of await options.projects.listAll()) {
+    if (!sweepOperation('discover')) return summary;
+    for (const project of await sweepProjects(() => options.projects.listAll())) {
       projectsByOrg.set(project.orgId, [...(projectsByOrg.get(project.orgId) ?? []), project.id]);
     }
 
@@ -78,7 +80,9 @@ export function createLinearIntakeDiscovery(options: LinearIntakeDiscoveryOption
           .map((id): [string, string[]] => [
             id,
             bindings
-              .filter(binding => binding.factoryProjectId === id && selectedIds.includes(binding.sourceId))
+              .filter(
+                binding => binding.factoryProjectId === id && sweepSourceIds(selectedIds).includes(binding.sourceId),
+              )
               .map(binding => binding.sourceId),
           ])
           .filter(([, sourceIds]) => sourceIds.length > 0);
@@ -111,6 +115,7 @@ export function createLinearIntakeDiscovery(options: LinearIntakeDiscoveryOption
             cursor = result.nextCursor;
           }
           if (issues.length === 0) continue;
+          await checkSweep();
           await rules.ingest({ orgId, userId: 'factory-rule-dispatcher', factoryProjectId, issues });
           summary.observed += issues.length;
         } catch (error) {

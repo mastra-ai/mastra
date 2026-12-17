@@ -4,6 +4,7 @@ import { registerApiRoute } from '@mastra/core/server';
 import type { Intake, IntakeSource } from '../../../capabilities/intake.js';
 import { loose } from '../../../routes/route.js';
 import type { IntegrationContext } from '../../base.js';
+import { sweepProjects } from '../../intake-scope.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
 import { attachVantaRules } from '../../vanta/rules.js';
 import {
@@ -145,7 +146,7 @@ export class PlatformVantaIntegration extends PlatformConnectIntegration {
     return createVantaSync({
       connected: async () => (await this.activeConnections()).length > 0,
       listVulnerabilities: async orgId => this.listVulnerabilitiesForOrg(orgId, await projects.listAll()),
-      listProjects: () => projects.listAll(),
+      listProjects: async () => sweepProjects(() => projects.listAll()),
       intakeEnabled: async orgId =>
         vantaVulnerabilitiesSelected((await intake.getConfig({ orgId, integrationIds: [this.id] }))[this.id]),
       boundProjectIds: async orgId =>

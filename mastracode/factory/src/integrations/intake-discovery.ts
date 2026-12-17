@@ -1,5 +1,6 @@
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
 import type { FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
+import { checkSweep, sweepOperation, sweepProjects, sweepSourceIds } from './intake-scope.js';
 import type { IssueReconcileSummary } from './issue-reconciler.js';
 
 export const INTAKE_DISCOVERY_MAX_PAGES = 5;
@@ -46,7 +47,8 @@ export function withIntakeDiscovery<TIssue>(
 ): () => Promise<IntakeDiscoverySummary> {
   return async () => {
     const summary: IntakeDiscoverySummary = { ...(await reconcile()), observed: 0 };
-    for (const project of await options.projects.listAll()) {
+    if (!sweepOperation('discover')) return summary;
+    for (const project of await sweepProjects(() => options.projects.listAll())) {
       try {
         await options.intake.ensureReady();
         const config = await options.intake.getConfig({
@@ -55,7 +57,7 @@ export function withIntakeDiscovery<TIssue>(
         });
         const selection = config[options.integrationId];
         if (!selection?.enabled) continue;
-        for (const listPage of await options.open(project, selection.sourceIds ?? [])) {
+        for (const listPage of await options.open(project, sweepSourceIds(selection.sourceIds ?? []))) {
           // A failing source, such as a revoked connection, must not skip the project's other sources.
           try {
             let cursor: string | undefined;
@@ -63,6 +65,7 @@ export function withIntakeDiscovery<TIssue>(
             for (let page = 0; page < (options.maxPages ?? INTAKE_DISCOVERY_MAX_PAGES); page += 1) {
               const { issues, nextCursor } = await listPage(cursor);
               if (issues.length > 0) {
+                await checkSweep();
                 await options.ingest({
                   orgId: project.orgId,
                   userId: 'factory-rule-dispatcher',

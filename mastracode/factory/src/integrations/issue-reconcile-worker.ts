@@ -3,6 +3,10 @@ import type { LeaseProvider, PubSub } from '@mastra/core/events';
 import { MastraWorker } from '@mastra/core/worker';
 import type { WorkerDeps } from '@mastra/core/worker';
 
+import type { IntegrationStorage } from '../storage/domains/integrations/base.js';
+import type { IntegrationContext } from './base.js';
+import { issueSource } from './intake-scope.js';
+import { IntakeRunner } from './intake-sweep-runner.js';
 import type { IssueReconciler } from './issue-reconciler.js';
 
 export const DEFAULT_ISSUE_RECONCILE_INTERVAL_MS = 5 * 60_000;
@@ -72,7 +76,16 @@ export class IssueReconcileWorker extends MastraWorker {
    * Runs a sweep now instead of waiting for the next interval. A request
    * that arrives during a sweep runs one more sweep right after it.
    */
+  #runner?: IntakeRunner;
+
+  durable(storage: IntegrationStorage, context: IntegrationContext) {
+    const source = issueSource(this.#integrationId, context, this.#intervalMs, this.#reconcile);
+    this.#runner = new IntakeRunner(this.name, this.#integrationId, storage, source, this.#leaseKey);
+    return this.#runner;
+  }
+
   requestRun(): void {
+    if (this.#runner) return this.#runner.requestRun();
     if (!this.#running) return;
     if (this.#inFlight) {
       this.#rerun = true;

@@ -225,6 +225,11 @@ export class IntegrationStorage extends FactoryStorageDomain {
 
   // updateAtomic serializes a single LibSQL client, not separate replicas. Retry the
   // pure transition against the winning revision when another writer gets there first.
+  async readSweep<T>(integrationId: string) {
+    const row = await this.ops.findOne<{ data: T }>(SWEEPS.name, { integration_id: integrationId });
+    return row?.data;
+  }
+
   async transitionSweep<T, R>(integrationId: string, initial: T, change: (data: T) => R): Promise<R> {
     const key = { integration_id: integrationId };
     for (;;) {

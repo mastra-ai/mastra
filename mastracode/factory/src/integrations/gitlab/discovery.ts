@@ -1,4 +1,5 @@
 import type { IntegrationContext } from '../base.js';
+import { checkSweep, sweepOperation, sweepProjects, sweepSourceIds } from '../intake-scope.js';
 import type { IssueReconciler, IssueReconcileSummary } from '../issue-reconciler.js';
 import type { GitLabIntegrationBase } from './integration.js';
 import {
@@ -52,7 +53,8 @@ export function attachGitLabDiscovery(
       failed: 0,
       errors: [],
     };
-    for (const project of await projects.listAll()) {
+    if (!sweepOperation('discover') && !sweepOperation('merge-requests')) return summary;
+    for (const project of await sweepProjects(() => projects.listAll())) {
       summary.projects += 1;
       const scope = { orgId: project.orgId, factoryProjectId: project.id };
       const failed = (error: unknown) => {
@@ -67,6 +69,7 @@ export function attachGitLabDiscovery(
           return false;
         });
       const remembered = async (event: ParsedGitLabWebhook) => {
+        await checkSweep();
         const result = await ingest(event);
         if (result.settled) listed.add(key(event));
         return result;
@@ -77,7 +80,12 @@ export function attachGitLabDiscovery(
       };
 
       await each(
-        () => sourceControl.projectRepositories.listByProject(scope),
+        async () =>
+          sweepOperation('merge-requests')
+            ? (await sourceControl.projectRepositories.listByProject(scope)).filter(
+                link => sweepSourceIds([link.id]).length,
+              )
+            : [],
         async link => {
           const linked = await gitlab.getLinkedRepository({ ...scope, projectRepositoryId: link.id });
           const projectId = linked && positiveId(linked.repository.externalId);
@@ -102,7 +110,8 @@ export function attachGitLabDiscovery(
       );
 
       await each(
-        async () => (await routedGitLabSourceIds(intake, scope)) ?? [],
+        async () =>
+          sweepOperation('discover') ? sweepSourceIds((await routedGitLabSourceIds(intake, scope)) ?? []) : [],
         async sourceId => {
           let cursor: string | undefined;
           for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
@@ -119,7 +128,7 @@ export function attachGitLabDiscovery(
         },
       );
     }
-    settled = listed;
+    if (sweepOperation('cards')) settled = listed;
     return summary;
   };
 }

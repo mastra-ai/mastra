@@ -5,6 +5,7 @@ import type { FactoryProject } from '../../storage/domains/projects/base.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
 import type { Card } from '../../storage/domains/work-items/base.js';
 import type { IntegrationContext } from '../base.js';
+import { checkSweep, sweepOperation, sweepProjects } from '../intake-scope.js';
 import type { IssueReconcileSummary } from '../issue-reconciler.js';
 import { storageCards } from '../kept-cards.js';
 import { decodeMergeRequestReference, gitlabConnection, GITLAB_TRUSTED_ACCESS_LEVEL } from './integration.js';
@@ -186,7 +187,8 @@ export function attachGitLabMergeRequestReconciler(
       failed: 0,
       errors: [],
     };
-    for (const project of await source.projects()) {
+    if (!sweepOperation('cards')) return summary;
+    for (const project of await sweepProjects(() => source.projects())) {
       let mergeRequests: Card[];
       try {
         const cards = await source.cards({ orgId: project.orgId, factoryProjectId: project.id });
@@ -280,6 +282,7 @@ export function attachGitLabMergeRequestReconciler(
               // Retire whatever the card still had pending, as the GitHub sweep
               // does, so a stale proposal cannot resurface on a settled card.
               try {
+                await checkSweep();
                 await context.runtime!.workItems.supersedeDecisionsForWorkItem({
                   orgId: project.orgId,
                   factoryProjectId: project.id,
@@ -296,14 +299,15 @@ export function attachGitLabMergeRequestReconciler(
                 });
               }
             }
-            const terminalTransition =
-              current.state !== 'closed' || current.merged !== pullRequest.merged || !terminal;
+            const terminalTransition = current.state !== 'closed' || current.merged !== pullRequest.merged || !terminal;
             if (terminalTransition) {
+              await checkSweep();
               await ingest(terminalEvent(item, pullRequest, identity));
               // The webhook path retires thread subscriptions itself; a missed
               // terminal event must not leave the session's MR chip open.
               const subscriptions = subscriptionStorage(gitlab);
               if (subscriptions) {
+                await checkSweep();
                 await retireMergeRequestSubscriptions(
                   {
                     host,
@@ -321,6 +325,7 @@ export function attachGitLabMergeRequestReconciler(
               ? {}
               : { [FACTORY_PULL_REQUEST_RECONCILIATION_KEY]: pullRequest.merged ? 'merged' : 'closed' };
             if (metadataChanged({ ...desired, ...settled })) {
+              await checkSweep();
               await context.runtime!.workItems.syncCard({
                 orgId: project.orgId,
                 id: item.id,
@@ -339,6 +344,7 @@ export function attachGitLabMergeRequestReconciler(
               ? {}
               : { [FACTORY_PULL_REQUEST_RECONCILIATION_KEY]: null };
           if (!metadataChanged({ ...desired, ...reopened })) continue;
+          await checkSweep();
           await context.runtime!.workItems.syncCard({
             orgId: project.orgId,
             id: item.id,

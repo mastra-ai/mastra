@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-
 import {
   authorTrusted,
   closeReason,
@@ -11,6 +10,7 @@ import {
   workItemBranch,
   workItemBranchSource,
 } from '@internal/factory-contract';
+
 import type {
   BoardEventFacts,
   ExternalWorkItemSource,
@@ -72,6 +72,7 @@ import {
 } from '../../storage/domains/work-items/base.js';
 import type { IntegrationContext, IntegrationHooks } from '../base.js';
 import { closingIssueNumbers } from '../closing-references.js';
+import { checkSweep } from '../intake-scope.js';
 import { storageCards } from '../kept-cards.js';
 import type { CardSource } from '../kept-cards.js';
 import { recordPullRequestHead } from '../pull-request-head.js';
@@ -237,7 +238,10 @@ export function githubPullRequestWorking(
 /** Whether an issue card points at, or works on, the repository's pull request `number`. */
 function worksOnPullRequest(
   item: Parameters<typeof workingPullRequest>[0],
-  repositoryId: number, repositoryName: string, number: number): boolean {
+  repositoryId: number,
+  repositoryName: string,
+  number: number,
+): boolean {
   if (pointedPullRequest(item) === number) return true;
   const working = workingPullRequest(item);
   return working !== undefined && isRepositoryPullRequest(working, repositoryId, repositoryName, number);
@@ -1418,7 +1422,8 @@ export class GithubRules {
       const boardEvent = boardEventFor(context);
       if (boardEvent) context.boardEvent = boardEvent;
 
-      const ownedByDeployment = deploymentOwnsEvent(boardEventHandlers(this.#boards(project), eventBoardId(context), 'github'),
+      const ownedByDeployment = deploymentOwnsEvent(
+        boardEventHandlers(this.#boards(project), eventBoardId(context), 'github'),
         event,
       );
       const rule = selectEventRule(
@@ -2507,6 +2512,7 @@ export function createGithubPullRequestReconciler(
       const authorTrust = sweepTrustLookup(options.github, repository);
       for (const { item, author } of unanswered) {
         try {
+          await checkSweep();
           await options.storage.syncCard({
             orgId: item.orgId,
             id: item.id,
@@ -2551,6 +2557,7 @@ export function createGithubPullRequestReconciler(
             const reconciliation = metadata[FACTORY_PULL_REQUEST_RECONCILIATION_KEY];
             if (!metadataChanged && reconciliation !== 'merged' && reconciliation !== 'closed') continue;
             try {
+              await checkSweep();
               await options.storage.syncCard({
                 orgId: card.orgId,
                 id: card.id,
@@ -2573,6 +2580,7 @@ export function createGithubPullRequestReconciler(
             if (workItemPhaseSemantics(toBoardSource(options.boards).forProject(card), card)?.kind !== 'terminal')
               continue;
             try {
+              await checkSweep();
               await options.storage.supersedeDecisionsForWorkItem({
                 orgId: card.orgId,
                 factoryProjectId: card.factoryProjectId,
@@ -2584,12 +2592,15 @@ export function createGithubPullRequestReconciler(
               cleanupFailures.add(card.id);
             }
           }
+          await checkSweep();
           await rules.ingest(reconciledClosedEvent(repository, pullRequestNumber, state));
+          await checkSweep();
           await retireReconciledSubscriptions(options.integrationStorage, repository, pullRequestNumber, state.merged);
           for (const card of cards) {
             if (cleanupFailures.has(card.id)) continue;
             const trustStale = authorTrusted !== undefined && (card.metadata ?? {}).authorTrusted !== authorTrusted;
             try {
+              await checkSweep();
               await options.storage.syncCard({
                 orgId: card.orgId,
                 id: card.id,
@@ -2618,7 +2629,9 @@ export function createGithubPullRequestReconciler(
           });
           summary.checked += 1;
           if (state?.state !== 'closed') continue;
+          await checkSweep();
           await rules.ingest(reconciledClosedEvent(repository, pullRequestNumber, state));
+          await checkSweep();
           await retireReconciledSubscriptions(options.integrationStorage, repository, pullRequestNumber, state.merged);
           if (state.merged) summary.merged += 1;
           else summary.closed += 1;
@@ -2759,6 +2772,7 @@ export function createGithubPullRequestDiscovery(
       for (const pullRequest of open) {
         try {
           if (!carded.has(pullRequest.number)) {
+            await checkSweep();
             const result = await rules.ingest(
               reconciledPullRequestOpenedEvent(repository, pullRequest.number, pullRequest),
             );
@@ -2775,6 +2789,7 @@ export function createGithubPullRequestDiscovery(
           );
           if (!candidate) continue;
           restored.add(candidate.id);
+          await checkSweep();
           await rules.ingest(reconciledPullRequestOpenedEvent(repository, pullRequest.number, pullRequest));
           const after = await options.storage.get({ orgId: candidate.orgId, id: candidate.id });
           if (after?.metadata?.openPullRequestNumber === pullRequest.number) summary.repaired += 1;

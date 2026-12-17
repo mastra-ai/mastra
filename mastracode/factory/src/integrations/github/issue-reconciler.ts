@@ -1,6 +1,7 @@
 import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { IntegrationContext } from '../base.js';
+import { checkSweep } from '../intake-scope.js';
 import { githubIssueIntakeSelected } from './issue-intake.js';
 import {
   githubItemSources,
@@ -111,7 +112,8 @@ export function createGithubIssueReconciler(
             const issueNumber = reconcilableIssueNumber(item, repository);
             if (!issueNumber) continue;
             carded.add(issueNumber);
-            if (workItemPhaseSemantics(toBoardSource(options.boards).forProject(item), item)?.kind === 'terminal') continue;
+            if (workItemPhaseSemantics(toBoardSource(options.boards).forProject(item), item)?.kind === 'terminal')
+              continue;
             let list = itemsByNumber.get(issueNumber);
             if (!list) {
               list = [];
@@ -155,6 +157,7 @@ export function createGithubIssueReconciler(
             const createdAt = issue.createdAt ? Date.parse(issue.createdAt) : Number.NaN;
             if (!Number.isFinite(createdAt) || createdAt < linkedAt) continue;
             try {
+              await checkSweep();
               const result = await rules.ingest(reconciledIssueOpenedEvent(repository, issue.number, issue));
               if (result.status === 'committed') summary.created += 1;
             } catch (error) {
@@ -176,6 +179,7 @@ export function createGithubIssueReconciler(
 
             // Close detection: replay through rules ingress
             if (state.state === 'closed') {
+              await checkSweep();
               await rules.ingest(reconciledIssueClosedEvent(repository, issueNumber, state));
               summary.closed += 1;
               continue; // card transitions, skip metadata patch
@@ -209,9 +213,11 @@ export function createGithubIssueReconciler(
             if (
               state.labels !== undefined &&
               items.some(
-                item => Array.isArray(item.workItem.metadata?.labels) && !sameStrings(item.workItem.labels, state.labels),
+                item =>
+                  Array.isArray(item.workItem.metadata?.labels) && !sameStrings(item.workItem.labels, state.labels),
               )
             ) {
+              await checkSweep();
               await rules.ingest(reconciledIssueRelabeledEvent(repository, issueNumber, state));
               summary.relabeled += 1;
             }
@@ -230,6 +236,7 @@ export function createGithubIssueReconciler(
 
               if (!metadataChanged) continue;
 
+              await checkSweep();
               await options.storage.syncCard({
                 orgId: item.orgId,
                 id: item.id,

@@ -1,4 +1,5 @@
 import type { IntakeConfig, IntakeSelection } from '../../storage/domains/intake/base.js';
+import { checkSweep } from '../intake-scope.js';
 import type { IssueReconcileSummary } from '../issue-reconciler.js';
 import { vantaLabels } from './rules.js';
 import type { VantaRulesIngress, VantaVulnerabilityIngress } from './rules.js';
@@ -89,7 +90,10 @@ export function createVantaSync(options: {
     if (!(await options.connected())) return summary;
     const projects = await options.listProjects();
     if (projects.length === 0) return summary;
-    const orgTargets = new Map<string, { enabled: boolean; bound: string[]; loaded: boolean; vulnerabilities: VantaVulnerabilityIngress[] | null }>();
+    const orgTargets = new Map<
+      string,
+      { enabled: boolean; bound: string[]; loaded: boolean; vulnerabilities: VantaVulnerabilityIngress[] | null }
+    >();
     for (const project of projects) {
       try {
         let target = orgTargets.get(project.orgId);
@@ -110,6 +114,7 @@ export function createVantaSync(options: {
           target.loaded = true;
         }
         if (target.vulnerabilities === null) continue;
+        await checkSweep();
         await options.ingest({
           orgId: project.orgId,
           userId: options.userId,
