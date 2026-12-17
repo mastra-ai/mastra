@@ -245,8 +245,10 @@ function send(
 }
 
 /** Calls the handler directly with `x` for every path param, skipping validation. */
-function callHandler(route: ServerRoute<any, any, any>, s: Setup) {
-  const pathParams = Object.fromEntries([...route.path.matchAll(/:([A-Za-z0-9_]+)/g)].map(([, name]) => [name, 'x']));
+function callHandler(route: ServerRoute<any, any, any>, s: Setup, pathValue = 'x') {
+  const pathParams = Object.fromEntries(
+    [...route.path.matchAll(/:([A-Za-z0-9_]+)/g)].map(([, name]) => [name, pathValue]),
+  );
   const path = route.path.replace(/:([A-Za-z0-9_]+)\??/g, 'x');
   return route.handler({
     ...pathParams,
@@ -821,6 +823,17 @@ describe('observability reader', () => {
         status: 502,
         body: { error: `The observability reader was refused (${status}) for /scores: check its credentials` },
       });
+    });
+
+    // HTTP adapters decode `%2E%2E` to a `..` path param without `dispatchRoute`'s check, and the reader's URL
+    // would resolve it: `/traces/../../scores` is `/scores`.
+    it.each(['.', '..'])('answers 400 to a "%s" path param, without calling the reader', async value => {
+      const s = setup();
+
+      const error = await refusal(callHandler(LIST_SCORES_BY_SPAN_ROUTE, s, value));
+
+      expect(error.status).toBe(400);
+      expect(s.calls).toEqual([]);
     });
 
     it("passes an error response's status and body through, without the reader's other headers", async () => {

@@ -217,7 +217,13 @@ function refuseTenantScope(requestContext: RequestContext | undefined) {
 function fillPath(path: string, params: Record<string, unknown>): string {
   return path.replace(ROUTE_PATH_PARAM, (_segment, name: string) => {
     const value = params[name];
-    return value === undefined ? '' : `/${encodeURIComponent(String(value))}`;
+    if (value === undefined) return '';
+    // `encodeURIComponent` keeps dots, and a URL resolves a `.` or `..` segment, so the reader would fetch a
+    // path outside the route's (e.g. `/traces/../../scores` is `/scores`).
+    if (value === '.' || value === '..') {
+      throw new HTTPException(400, { message: `The path param ${name} can't be "${value}"` });
+    }
+    return `/${encodeURIComponent(String(value))}`;
   });
 }
 

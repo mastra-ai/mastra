@@ -76,6 +76,19 @@ function getWithHost(url: string, path: string, host: (port: string) => string) 
   });
 }
 
+/** Sends `GET path` as written: `fetch` and `new URL` resolve `.` and `..` segments, `%2E%2E` included. */
+function getRawPath(url: string, path: string) {
+  return new Promise<number | undefined>((resolve, reject) => {
+    const { hostname, port } = new URL(url);
+    httpRequest({ hostname, port, path }, res => {
+      res.resume();
+      resolve(res.statusCode);
+    })
+      .on('error', reject)
+      .end();
+  });
+}
+
 /**
  * `new Observability({ reader })` answers the app's observability routes, after the server's own
  * auth and permission checks. Run on every server adapter. Tests without server auth run as
@@ -299,6 +312,14 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     expect(calls).toMatchObject([{ method: 'GET', path: '/traces/t1/s1/scores' }]);
     expect(new URL(calls[0]!.url).search).toBe('?page=0&perPage=10');
     expect(calls[0]!.body).toBe('');
+  });
+
+  // Some adapters decode `%2E%2E` to a `..` path param; others resolve it before routing.
+  it("doesn't let a path param take the reader outside the route's path", async () => {
+    const { url, calls } = await start();
+    const status = await getRawPath(url, '/api/observability/traces/%2E%2E/%2E%2E/scores');
+    expect(calls).toEqual([]);
+    expect(status).not.toBe(200);
   });
 
   it('sends path params in the path', async () => {
