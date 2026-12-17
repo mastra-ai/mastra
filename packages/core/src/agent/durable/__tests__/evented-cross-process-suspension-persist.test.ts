@@ -113,6 +113,29 @@ function makeModel(toolCallIds = ['call-1'], toolNameOf: (toolCallId: string) =>
   });
 }
 
+// The tool step reads the saved tool call message by id; a cold resume recalls the thread.
+// Fails both while `failing()` holds; each failure calls `onFail`.
+async function failMemoryReads(memory: MockMemory, storage: InMemoryStore, failing: () => boolean, onFail = () => {}) {
+  const recall = memory.recall.bind(memory);
+  vi.spyOn(memory, 'recall').mockImplementation(async args => {
+    if (failing()) {
+      onFail();
+      throw new Error('storage unavailable');
+    }
+    return recall(args);
+  });
+  const store = (await storage.getStore('memory'))!;
+  const listMessagesById = store.listMessagesById.bind(store);
+  vi.spyOn(store, 'listMessagesById').mockImplementation(async args => {
+    if (failing()) {
+      onFail();
+      throw new Error('storage unavailable');
+    }
+    return listMessagesById(args);
+  });
+  return recall;
+}
+
 describe('evented agent cross-process tool suspension persistence (#30123)', () => {
   let pubsub: EventEmitterPubSub | undefined;
   let mastra: Mastra | undefined;
@@ -208,12 +231,8 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
       pubsub = crossProcess;
       const storage = new InMemoryStore();
       const memory = new MockMemory({ storage });
-      const recall = memory.recall.bind(memory);
       // Storage goes down once the tool step starts; the LLM step's reads have already happened.
-      vi.spyOn(memory, 'recall').mockImplementation(async args => {
-        if (crossProcess.toolSteps > 0) throw new Error('storage unavailable');
-        return recall(args);
-      });
+      await failMemoryReads(memory, storage, () => crossProcess.toolSteps > 0);
       const askColour = createTool({
         id: 'askColour',
         description: 'Asks the user for a colour',
@@ -421,12 +440,8 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
     pubsub = crossProcess;
     const storage = new InMemoryStore();
     const memory = new MockMemory({ storage });
-    const recall = memory.recall.bind(memory);
     // The third tool step is call-2 in the starting process, whose list still holds call-1's suspension.
-    vi.spyOn(memory, 'recall').mockImplementation(async args => {
-      if (crossProcess.toolSteps === 3) throw new Error('storage unavailable');
-      return recall(args);
-    });
+    const recall = await failMemoryReads(memory, storage, () => crossProcess.toolSteps === 3);
     const askColour = createTool({
       id: 'askColour',
       description: 'Asks the user for a colour',
@@ -569,19 +584,17 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
     pubsub = crossProcess;
     const storage = new InMemoryStore();
     const memory = new MockMemory({ storage });
-    const recall = memory.recall.bind(memory);
     let release!: () => void;
     let releasedFlag = false;
     const released = new Promise<void>(resolve => (release = resolve));
     let failedRecalls = 0;
     // Storage is unreadable only while call-2's background task starts in the starting process.
-    vi.spyOn(memory, 'recall').mockImplementation(async args => {
-      if (crossProcess.toolSteps === 3 && !releasedFlag) {
-        failedRecalls++;
-        throw new Error('storage unavailable');
-      }
-      return recall(args);
-    });
+    const recall = await failMemoryReads(
+      memory,
+      storage,
+      () => crossProcess.toolSteps === 3 && !releasedFlag,
+      () => failedRecalls++,
+    );
     const askColour = createTool({
       id: 'askColour',
       description: 'Asks the user for a colour',
@@ -685,7 +698,6 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
       pubsub = new CrossProcessToolStepPubSub('same-process');
       const storage = new InMemoryStore();
       const memory = new MockMemory({ storage });
-      const recall = memory.recall.bind(memory);
       let releaseLookUp!: () => void;
       const lookUpReleased = new Promise<void>(resolve => (releaseLookUp = resolve));
       let suspending = false;
@@ -721,17 +733,19 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
         }
         return saveMessages(args);
       });
-      vi.spyOn(memory, 'recall').mockImplementation(async args => {
+      const store = (await storage.getStore('memory'))!;
+      const listMessagesById = store.listMessagesById.bind(store);
+      vi.spyOn(store, 'listMessagesById').mockImplementation(async args => {
         // The first read after call-2 suspends is its refresh; let call-1 complete around it.
-        if (!suspending || interleaved) return recall(args);
+        if (!suspending || interleaved) return listMessagesById(args);
         interleaved = true;
         if (order === 'before') {
           releaseLookUp();
           await lookUpApplied();
           callOneApplied = true;
-          return recall(args);
+          return listMessagesById(args);
         }
-        const saved = await recall(args);
+        const saved = await listMessagesById(args);
         releaseLookUp();
         await lookUpApplied();
         callOneApplied = true;

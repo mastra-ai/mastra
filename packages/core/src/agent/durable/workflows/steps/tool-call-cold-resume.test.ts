@@ -243,7 +243,9 @@ describe('cold durable tool-call resume (#25978)', () => {
     });
     vi.mocked(resolveRuntime.rebuildRunToolsFromMastra).mockResolvedValueOnce({
       tools: { ask: { id: 'ask', execute } as any },
-      memory: { recall: vi.fn().mockResolvedValue({ messages: [] }) } as any,
+      memory: {
+        storage: { getStore: async () => ({ listMessagesById: vi.fn().mockResolvedValue({ messages: [] }) }) },
+      } as any,
       saveQueueManager: { flushMessages } as any,
     });
 

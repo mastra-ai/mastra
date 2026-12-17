@@ -134,14 +134,14 @@ describe('durable tool-call FGA error propagation', () => {
       require,
       filterAccessible: vi.fn(),
     };
-    const recall = vi.fn().mockResolvedValue({ messages: [] });
+    const listMessagesById = vi.fn().mockResolvedValue({ messages: [] });
     const flushMessages = vi.fn();
     toolRequiresApproval.mockResolvedValueOnce(true);
     // A live list without the assistant tool call, as in a worker other than the LLM step's.
     globalRunRegistry.set(runId, {
       tools: { secureTool: { execute: vi.fn() } },
       saveQueueManager: { flushMessages },
-      memory: { recall },
+      memory: { storage: { getStore: async () => ({ listMessagesById }) } },
       messageList: new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' }),
     } as any);
     // The LLM step's transcript, which carries the assistant tool call.
@@ -185,7 +185,7 @@ describe('durable tool-call FGA error propagation', () => {
       ).rejects.toBe(denial);
 
       expect(require.mock.calls.map(([, { permission }]) => permission)).toEqual(['memory:write', 'memory:read']);
-      expect(recall).not.toHaveBeenCalled();
+      expect(listMessagesById).not.toHaveBeenCalled();
       expect(flushMessages).not.toHaveBeenCalled();
     } finally {
       globalRunRegistry.delete(runId);
@@ -214,13 +214,13 @@ describe('durable tool-call FGA error propagation', () => {
         }),
         filterAccessible: vi.fn(),
       };
-      const recall = vi.fn().mockResolvedValue({ messages: [] });
+      const listMessagesById = vi.fn().mockResolvedValue({ messages: [] });
       const flushMessages = vi.fn();
       const suspend = vi.fn();
       globalRunRegistry.set(runId, {
         tools: { secureTool: { execute } },
         saveQueueManager: { flushMessages },
-        memory: { recall },
+        memory: { storage: { getStore: async () => ({ listMessagesById }) } },
         messageList: new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' }),
       } as any);
       const messageListState = new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' })
@@ -263,7 +263,7 @@ describe('durable tool-call FGA error propagation', () => {
           ),
         ).rejects.toBe(denial);
         expect(suspend).not.toHaveBeenCalled();
-        expect(recall).not.toHaveBeenCalled();
+        expect(listMessagesById).not.toHaveBeenCalled();
         expect(flushMessages).not.toHaveBeenCalled();
       } finally {
         globalRunRegistry.delete(runId);
@@ -331,7 +331,7 @@ describe('durable tool-call FGA error propagation', () => {
     // and the LLM step's transcript, which carries it.
     async function runApproval(
       runId: string,
-      recall: () => Promise<unknown>,
+      read: () => Promise<unknown>,
       getState?: (keys?: string[]) => Promise<unknown>,
       // A tool that suspends while it runs; without one the call waits for approval first.
       execute?: (input: unknown, context: any) => Promise<unknown>,
@@ -342,7 +342,7 @@ describe('durable tool-call FGA error propagation', () => {
       globalRunRegistry.set(runId, {
         tools: { secureTool: { execute: execute ?? vi.fn() } },
         saveQueueManager: { flushMessages },
-        memory: { recall: vi.fn(recall) },
+        memory: { storage: { getStore: async () => ({ listMessagesById: vi.fn(read) }) } },
         messageList: new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' }),
       } as any);
       const messageListState = new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' })
@@ -382,7 +382,7 @@ describe('durable tool-call FGA error propagation', () => {
       return { run, suspend, flushMessages };
     }
 
-    it('still suspends for approval when the recall fails, without annotating a copy of the message', async () => {
+    it('still suspends for approval when the saved message cannot be read, without annotating a copy of the message', async () => {
       const runId = 'durable-tool-recovery-recall-fails';
       try {
         const { run, suspend, flushMessages } = await runApproval(runId, async () => {
@@ -396,6 +396,39 @@ describe('durable tool-call FGA error propagation', () => {
         // Nothing to save: the only copy at hand may be stale against storage.
         for (const [list] of flushMessages.mock.calls) {
           expect(list.get.all.db().some((m: any) => m.content.metadata?.pendingToolApprovals)).toBe(false);
+        }
+      } finally {
+        globalRunRegistry.delete(runId);
+      }
+    });
+
+    it('reads the saved message by id and ignores one from another thread or resource', async () => {
+      const runId = 'durable-tool-recovery-read-by-id';
+      const foreign = (threadId: string, resourceId: string) => ({
+        id: 'assistant-1',
+        role: 'assistant',
+        createdAt: new Date(),
+        threadId,
+        resourceId,
+        content: {
+          format: 2,
+          parts: [{ type: 'text', text: 'not this thread' }],
+        },
+      });
+      try {
+        const read = vi.fn(async () => ({
+          messages: [foreign('thread-2', 'resource-1'), foreign('thread-1', 'resource-2')],
+        }));
+        const { run, flushMessages } = await runApproval(runId, read);
+        await run;
+        expect(read).toHaveBeenCalledWith({ messageIds: ['assistant-1'] });
+        const saved = flushMessages.mock.calls
+          .flatMap(([list]) => list.get.all.db())
+          .filter((m: any) => m.id === 'assistant-1');
+        expect(saved.length).toBeGreaterThan(0);
+        for (const message of saved) {
+          expect(message.content.parts.some((part: any) => part.type === 'tool-invocation')).toBe(true);
+          expect(message.content.metadata?.pendingToolApprovals?.['call-1']).toBeDefined();
         }
       } finally {
         globalRunRegistry.delete(runId);
@@ -441,7 +474,7 @@ describe('durable tool-call FGA error propagation', () => {
       }
     });
 
-    it('stops without suspending when the recall hits the execution fence', async () => {
+    it('stops without suspending when reading the saved message hits the execution fence', async () => {
       const runId = 'durable-tool-recovery-recall-fenced';
       const fenced = new DurableExecutionFenceError(EXECUTION_SUPERSEDED_ERROR_ID, {
         agentId: 'agent-1',

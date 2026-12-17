@@ -1413,13 +1413,23 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         resourceId: string,
         messageId: string,
       ) => {
-        // Recovery exists only to write, so check that first; the read check gates the recall.
+        // Recovery exists only to write, so check that first; the read check gates the read.
         await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
         await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
-        const recalled = await readForRecovery<{ messages: MastraDBMessage[] }>(() =>
-          threadMemory.recall({ threadId, resourceId, perPage: false }),
+        // By id: the recall of a whole thread grows with its length, and this runs on every recovery.
+        const recalled = await readForRecovery(async () => {
+          const store = await threadMemory.storage.getStore('memory');
+          if (!store) throw new Error('Memory storage has no message store');
+          return store.listMessagesById({ messageIds: [messageId] });
+        });
+        return (
+          recalled && {
+            // A message by that id outside the authorized thread is not this call's message.
+            saved: recalled.value.messages.find(
+              message => message.id === messageId && message.threadId === threadId && message.resourceId === resourceId,
+            ),
+          }
         );
-        return recalled && { saved: recalled.value.messages.find(message => message.id === messageId) };
       };
       // The saved copy wins, except for a sibling's background result applied to the retained copy but not
       // saved yet: its save can queue behind this one, which would otherwise write the placeholder over it.

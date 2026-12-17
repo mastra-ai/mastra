@@ -1342,7 +1342,8 @@ describe('durable tool-call background task dispatch', () => {
     // The shared message as storage holds it: no start recorded yet. Loaded from memory, so a start refreshes it.
     let stored = JSON.parse(JSON.stringify(assistant));
     const messageList = new MessageList({ threadId: 'thread-1', resourceId: 'user-1' }).add(assistant, 'memory');
-    const memory = { recall: vi.fn(async () => ({ messages: [JSON.parse(JSON.stringify(stored))] })) };
+    const listMessagesById = vi.fn(async () => ({ messages: [JSON.parse(JSON.stringify(stored))] }));
+    const memory = { storage: { getStore: async () => ({ listMessagesById }) } };
     // A save queue: each flush runs its beforePersist, then saves, one at a time. The first waits on a gate.
     let openGate!: () => void;
     const gate = new Promise<void>(resolve => (openGate = resolve));
