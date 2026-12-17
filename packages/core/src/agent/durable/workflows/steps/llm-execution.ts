@@ -80,6 +80,7 @@ import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import type { ExecuteFunctionParams } from '../../../../workflows/step';
 import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
+import { getInitialSignalEchoes } from '../../../helpers';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
 import { startRunStep } from '../../../run-lease-fence';
 import { narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
@@ -932,6 +933,16 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       const lastStep = previousSteps.at(-1);
       const processorRetryFeedback = lastStep?.finishReason === 'retry' ? lastStep.tripwire?.reason : undefined;
 
+      // Preparation leaves the input signals to echo on its own process's registry entry. A process that claimed
+      // the run's first step without preparing it rebuilds them from the serialized list, before this step adds
+      // signals of its own, so subscribers still see the signal that started the run. Only the first request echoes
+      // them: a later one, or one replacing a preempted first request, may run where the first request did not, and
+      // drops the prepared echoes it finds there.
+      const isFirstRequest = (inputData.stepIndex ?? 0) === 0 && !inputData.signalPreempted;
+      const preparedEchoes = signalRegistry?.initialSignalEchoes?.splice(0);
+      const initialEchoes = isFirstRequest ? (preparedEchoes ?? getInitialSignalEchoes(messageList)) : [];
+      if (signalRegistry) signalRegistry.initialSignalEchoes = [];
+
       // The abort reason from a processor-requested retry goes at the end of the conversation
       // as a reminder signal (mirrors the main loop). The response message id is rotated first
       // so the retry streams into a new message after the signal.
@@ -949,11 +960,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           await emitChunkEvent(pubsub, runId, feedbackSignal.toDataPart(), finalMark);
         }
       }
-      const initialEchoes = signalRegistry?.initialSignalEchoes?.splice(0) ?? [];
       // Pre-run signals join the first request. Later requests also take signals
       // queued since the loop's last drain: they arrived before this step subscribed, so they
       // could not interrupt it, and this is the request they would restart.
-      const isFirstRequest = (inputData.stepIndex ?? 0) === 0 && !inputData.signalPreempted;
       // A run that keeps its signals in storage takes every signal waiting for it, whatever the request.
       const storedRead = executionAbortSignalEarly?.aborted
         ? undefined
