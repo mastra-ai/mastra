@@ -5,13 +5,20 @@ import type { BoardRegistry, BoardTransitionPolicy } from '../boards/index.js';
 import { boardRegistryOf, defineBoard, workBoard } from '../boards/index.js';
 import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
 import { compileStoredBoard } from '../boards/stored-board.js';
-import { createPolicyTestRegistry, selfReviewWorkBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
+import {
+  createPolicyTestRegistry,
+  selfReviewWorkBoard,
+  createTriageWorkRegistry,
+  reportedReviewWorkBoard,
+} from '../boards/test-utils.js';
 import { FactoryRunBindingRevokedError } from '../storage/domains/work-items/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { ingestToolResult } from './test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
 
+/** Work whose Review ends with factory_report_outcome, as boards without the review exit tool do. */
+const reportedReview = new Map([['work', reportedReviewWorkBoard]]);
 const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
 
 type ExecutableTool = {
@@ -337,7 +344,7 @@ describe('factory_report_outcome', () => {
           metadata: { githubPullRequestNumber: 34, pullRequestHeadSha: PULL_REQUEST_HEAD.toUpperCase() },
         },
       });
-      const { report } = await tool(storage);
+      const { report } = await tool(storage, reportedReview);
 
       // A push landed while the review ran: the record names the commit the reviewer checked.
       await report({ outcome: 'approve', reason: 'Reviewed.', headSha: SESSION_HEAD }, 'report-1');
@@ -787,8 +794,9 @@ describe('factory_report_outcome', () => {
         const reviewer = (await createFactoryStorageForTests()).workItems;
         await reviewingItem(reviewer);
         const reviewing = requestContext();
-        const reviewerTool = (await createFactoryOutcomeTools({ requestContext: reviewing, storage: reviewer }))
-          .factory_report_outcome as ExecutableTool;
+        const reviewerTool = (
+          await createFactoryOutcomeTools({ requestContext: reviewing, storage: reviewer, boards: reportedReview })
+        ).factory_report_outcome as ExecutableTool;
         await expect(
           execute(reviewerTool, reviewing, { outcome: 'approve', reason: 'Looks good.', headSha: HEAD }),
         ).resolves.toMatchObject({ status: 'reported', outcome: 'approve' });
@@ -797,8 +805,9 @@ describe('factory_report_outcome', () => {
         const prepared = await prepareBoundItem(builder, 'github-pr', 'work');
         await inPhase(builder, prepared.item.id, 'pr-review');
         const building = requestContext();
-        const builderTool = (await createFactoryOutcomeTools({ requestContext: building, storage: builder }))
-          .factory_report_outcome as ExecutableTool;
+        const builderTool = (
+          await createFactoryOutcomeTools({ requestContext: building, storage: builder, boards: reportedReview })
+        ).factory_report_outcome as ExecutableTool;
         await expect(execute(builderTool, building, { outcome: 'approve', reason: 'Mine.' })).rejects.toThrow(
           'does not work the card in its current phase (pr-review)',
         );
@@ -876,7 +885,7 @@ describe('factory_report_outcome', () => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const id = await reviewingItem(storage, { pullRequestHeadSha: HEAD.toUpperCase() });
       const context = requestContext();
-      const tools = await createFactoryOutcomeTools({ requestContext: context, storage });
+      const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: reportedReview });
 
       await expect(
         execute(tools.factory_report_outcome as ExecutableTool, context, {
@@ -915,7 +924,7 @@ describe('factory_report_outcome', () => {
         });
         await storage.update({ orgId: 'org-1', id, userId: 'user-1', patch: { parentWorkItemId: parent.item.id } });
         const context = requestContext();
-        const tools = await createFactoryOutcomeTools({ requestContext: context, storage });
+        const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: reportedReview });
 
         await execute(tools.factory_report_outcome as ExecutableTool, context, {
           outcome,

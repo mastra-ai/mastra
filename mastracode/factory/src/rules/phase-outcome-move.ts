@@ -3,7 +3,7 @@ import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import type { FactoryBoardEngine, FactoryRunEndedBinding } from '../board-engine/engine.js';
 import { boardForWorkItem } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { outcomeStays, pendingPhaseOutcome, reportedPhaseOutcome } from '../boards/phase-outcomes.js';
+import { outcomeStays, pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
@@ -35,25 +35,14 @@ export async function applyPhaseOutcome(
   for (let attempt = 1; ; attempt++) {
     const item = await deps.storage.get({ orgId: binding.orgId, id: binding.workItemId });
     if (!item) return false;
-    const reported = expected && reportedPhaseOutcome(item, expected.phase);
-    if (
-      expected &&
-      (item.factoryProjectId !== binding.factoryProjectId ||
-        item.stages.length !== 1 ||
-        item.stages[0] !== expected.phase ||
-        reported?.bindingId !== binding.id ||
-        reported.source !== 'reported')
-    )
+    if (expected && (item.factoryProjectId !== binding.factoryProjectId || item.stages[0] !== expected.phase))
       return false;
+    const activeBindingId = expected ? binding.id : undefined;
     const board = boardForWorkItem(item);
     const definition = (await toBoardSource(deps.boards).load(binding)).get(board);
-    const pending = definition ? pendingPhaseOutcome(definition, item) : undefined;
-    if (
-      !pending ||
-      outcomeStays(definition!, item, pending) ||
-      (expected && (pending.exitTool || pending.at !== reported?.at))
-    )
-      return false;
+    if (!definition) return false;
+    const pending = pendingPhaseOutcome(definition, item, activeBindingId);
+    if (!pending || outcomeStays(definition, item, pending)) return false;
     const result = await deps.boardEngine.requestMove({
       orgId: binding.orgId,
       factoryProjectId: binding.factoryProjectId,
@@ -61,7 +50,7 @@ export async function applyPhaseOutcome(
       board,
       stage: pending.to,
       expectedRevision: item.revision,
-      activeBindingId: expected ? binding.id : undefined,
+      activeBindingId,
       actor: { type: 'agent', bindingId: binding.id, role: binding.role },
       ingress: { type: 'agent', identity: `${binding.id}:outcome:${item.stages[0]}:${pending.at}` },
       cause: `${pending.label}: ${pending.reason}`,

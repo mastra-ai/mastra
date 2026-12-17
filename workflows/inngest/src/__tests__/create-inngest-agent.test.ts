@@ -3247,8 +3247,8 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     const wrappedSpy = vi.spyOn(Agent.prototype, 'resumeStream');
     const listSpy = vi.spyOn(Agent.prototype, 'listSuspendedRuns').mockResolvedValue({
       runs: [
-        { runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
-        { runId: 'r2', toolCalls: [{ requiresApproval: true }] },
+        { runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
+        { runId: 'r2', threadId: 'th', resourceId: 'res', toolCalls: [{ requiresApproval: true }] },
       ],
       total: 2,
     } as any);
@@ -3305,7 +3305,7 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     const durableAgent = makeDurable('send-tool-approval-custom-data');
     const { resumeSpy } = spyResume(durableAgent);
     const listSpy = vi.spyOn(Agent.prototype, 'listSuspendedRuns').mockResolvedValue({
-      runs: [{ runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval }] }],
+      runs: [{ runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval }] }],
       total: 1,
     } as any);
 
@@ -3365,7 +3365,9 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
       .spyOn(Agent.prototype, 'listSuspendedRuns')
       .mockResolvedValueOnce({ runs: [], total: 0 })
       .mockResolvedValue({
-        runs: [{ runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] }],
+        runs: [
+          { runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
+        ],
         total: 1,
       } as any);
 
@@ -3455,7 +3457,9 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     const durableAgent = makeDurable('send-tool-approval-invalid-data');
     const { resumeSpy } = spyResume(durableAgent);
     const listSpy = vi.spyOn(Agent.prototype, 'listSuspendedRuns').mockResolvedValue({
-      runs: [{ runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] }],
+      runs: [
+        { runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
+      ],
       total: 1,
     } as any);
 
@@ -3546,7 +3550,9 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     const durableAgent = makeDurable('send-tool-approval-merge');
     const { resumeSpy } = spyResume(durableAgent);
     const listSpy = vi.spyOn(Agent.prototype, 'listSuspendedRuns').mockResolvedValue({
-      runs: [{ runId: 'r1', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] }],
+      runs: [
+        { runId: 'r1', threadId: 'th', resourceId: 'res', toolCalls: [{ toolCallId: 't1', requiresApproval: true }] },
+      ],
       total: 1,
     } as any);
 

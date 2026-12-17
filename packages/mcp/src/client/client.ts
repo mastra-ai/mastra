@@ -520,7 +520,7 @@ export class InternalMastraMCPClient extends MastraBase {
   name: string;
   private client: Client;
   private readonly timeout: number;
-  private readonly processHooks: boolean;
+  private processHooks: boolean;
   private logHandler?: LogHandler;
   private readonly serverLogLevel?: LoggingLevel;
   private enableProgressTracking: boolean;
@@ -1192,6 +1192,19 @@ export class InternalMastraMCPClient extends MastraBase {
       this.releaseProcessHooks();
       this.releaseProcessHooks = undefined;
     }
+  }
+
+  /**
+   * Transfers lifecycle ownership away from this client's own process hooks.
+   * Releases any currently registered hooks without disconnecting and prevents
+   * future connects from re-registering them. Called by {@link MCPClient} when
+   * `toMCPServerProxies()` delegates lifecycle to a Mastra instance.
+   *
+   * @internal
+   */
+  __transferLifecycle(): void {
+    this.processHooks = false;
+    this.unregisterProcessHooks();
   }
 
   /**

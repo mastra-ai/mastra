@@ -1,4 +1,9 @@
 import {
+  INDEX_MANIFEST,
+  checkIndexRequest,
+  commitIndexBatch,
+  indexRecords,
+  orderIndexRecords,
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
   compareKnowledgeSearchHits,
@@ -8,7 +13,12 @@ import {
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeSearchRank,
+} from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -137,6 +147,13 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     id VARCHAR(64) ${BIN} NOT NULL PRIMARY KEY,
     schemaVersion INT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS ${INDEX_MANIFEST} (
+      ns VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      record_key VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      payload LONGTEXT ${BIN} NOT NULL,
+      revision VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      PRIMARY KEY(ns,record_key)
+    ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS ${T.pages} (
     id VARCHAR(255) ${BIN} NOT NULL PRIMARY KEY,
     scopeId VARCHAR(255) ${BIN} NOT NULL,
@@ -471,10 +488,73 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     this.#transaction = config.transaction;
   }
 
+  #manifest(client: PageExecutor) {
+    const table = INDEX_MANIFEST;
+    const run = async (sql: string, args: string[]) => (await client.execute({ sql, args })).rows;
+    const select = `SELECT record_key,payload,revision FROM ${table} WHERE ns=? AND`;
+    const read = async ({ namespace, keys }: KnowledgeIndexRead) => {
+      if (!keys.length) return [];
+      const placeholders = keys.map(() => '?').join(',');
+      const rows = await run(`${select} record_key IN (${placeholders})`, [namespace, ...keys]);
+      return orderIndexRecords(keys, indexRecords(rows));
+    };
+    return {
+      async read(input: KnowledgeIndexRead) {
+        checkIndexRequest(input);
+        return read(input);
+      },
+      async list(input: KnowledgeIndexList) {
+        checkIndexRequest(input);
+        return indexRecords(
+          await run(
+            `${select} record_key >= ? AND record_key < ? AND record_key > ? ORDER BY record_key LIMIT ${input.limit}`,
+            [input.namespace, input.prefix, input.prefix + '~', input.after ?? ''],
+          ),
+        );
+      },
+      commit(input: KnowledgeIndexCommit) {
+        const { namespace } = input;
+        const put = async (key: string, value: string, version: string) => {
+          await run(
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?)
+            ON DUPLICATE KEY UPDATE payload=VALUES(payload), revision=VALUES(revision)`,
+            [namespace, key, value, version],
+          );
+        };
+        return commitIndexBatch(input, {
+          lock: () => put('', '', ''),
+          read: keys => read({ namespace, keys }),
+          put: row => put(row.key, row.value, row.version),
+          async remove(key) {
+            await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [namespace, key]);
+          },
+        });
+      },
+    };
+  }
+  readIndexRecords(input: KnowledgeIndexRead) {
+    return this.#manifest(this.#read).read(input);
+  }
+  listIndexRecords(input: KnowledgeIndexList) {
+    return this.#manifest(this.#read).list(input);
+  }
+  commitIndexRecords(input: KnowledgeIndexCommit) {
+    return this.#transaction(tx => this.#manifest(tx).commit(input));
+  }
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity). */
   async clearAll(): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.links, T.pages]) {
+      for (const table of [
+        INDEX_MANIFEST,
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.links,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
     });

@@ -59,7 +59,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { operationRoute, requestCaller } from '../api/http.js';
 import { defineOperation, json, OperationError } from '../api/operation.js';
-import type { OperationCaller } from '../api/operation.js';
+import type { OperationCaller, OperationInput } from '../api/operation.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { resolveFactoryModelPolicy, routedPersonalDefaults } from '../session/credential-policy.js';
@@ -1012,53 +1012,45 @@ interface MemorySettingsContext {
 }
 
 /**
- * Resolve the memory-settings context for a request, or a ready-to-return
- * error response. When `factoryProjectId` is provided the row addressed is the
- * factory project's shared settings (a sentinel user id in the caller's org)
- * instead of the caller's personal row — the row requests paid with the
- * Factory's credentials read.
+ * Resolve the memory-settings context for a caller, or refuse. When
+ * `factoryProjectId` is provided the row addressed is the factory project's
+ * shared settings (a sentinel user id in the caller's org) instead of the
+ * caller's personal row — the row requests paid with the Factory's credentials read.
  */
 async function resolveMemorySettingsContext({
-  c,
-  auth,
+  caller,
   memorySettings,
   factoryProjectId,
   factoryProjects,
   write = false,
 }: {
-  c: Context;
-  auth: RouteAuth;
+  caller: OperationCaller;
   memorySettings?: MemorySettingsStorage;
   factoryProjectId?: string;
   factoryProjects?: FactoryProjectsStorage;
   /** A change, not a read: a Factory's shared row then takes an organization admin. */
   write?: boolean;
-}): Promise<MemorySettingsContext | { response: Response }> {
-  await auth.ensureUser(c);
-  const tenant = auth.tenant(c);
-  if (!tenant && auth.enabled()) return { response: c.json({ error: 'unauthorized' }, 401) };
+}): Promise<MemorySettingsContext> {
+  const { tenant } = caller;
+  if (!tenant && caller.authEnabled) throw new OperationError(401, { error: 'unauthorized' });
   // Factory-scoped rows are shared org state: the target project must exist in
   // the caller's org before its settings row can be read or written.
   if (factoryProjectId && tenant) {
-    if (!factoryProjects) return { response: c.json({ error: 'factory_unavailable' }, 503) };
+    if (!factoryProjects) throw new OperationError(503, { error: 'factory_unavailable' });
+    let project: unknown;
     try {
       await factoryProjects.ensureReady();
-      const project = await factoryProjects.get({ orgId: tenantOrgId(tenant), id: factoryProjectId });
-      if (!project) return { response: c.json({ error: 'factory_project_not_found' }, 404) };
+      project = await factoryProjects.get({ orgId: tenantOrgId(tenant), id: factoryProjectId });
     } catch {
-      return { response: c.json({ error: 'factory_unavailable' }, 503) };
+      throw new OperationError(503, { error: 'factory_unavailable' });
     }
+    if (!project) throw new OperationError(404, { error: 'factory_project_not_found' });
     // Sessions paid with the Factory's credentials all read its row, so changing it takes an admin.
-    if (write && !(await auth.isOrganizationAdmin(c, tenantOrgId(tenant)).catch(() => false))) {
-      return {
-        response: c.json(
-          {
-            error: 'organization_admin_required',
-            message: "Only organization admins can change a Factory's memory settings.",
-          },
-          403,
-        ),
-      };
+    if (write && !(await caller.isAdmin(tenantOrgId(tenant)).catch(() => false))) {
+      throw new OperationError(403, {
+        error: 'organization_admin_required',
+        message: "Only organization admins can change a Factory's memory settings.",
+      });
     }
   }
   if (memorySettings) {
@@ -1069,18 +1061,13 @@ async function resolveMemorySettingsContext({
         ? { storage: memorySettings, orgId: tenantOrgId(tenant), userId: factoryUserId ?? tenant.userId }
         : { storage: memorySettings, orgId: 'local', userId: factoryUserId ?? 'local' };
     } catch {
-      // fall through to the unavailable response
+      // fall through to the unavailable refusal
     }
   }
-  return {
-    response: c.json(
-      {
-        error: 'memory_settings_unavailable',
-        message: 'Memory settings storage is unavailable — the app database is not configured or failed to start.',
-      },
-      503,
-    ),
-  };
+  throw new OperationError(503, {
+    error: 'memory_settings_unavailable',
+    message: 'Memory settings storage is unavailable — the app database is not configured or failed to start.',
+  });
 }
 
 /** Persist an OM knob change to the caller's memory-settings row. */
@@ -1541,7 +1528,7 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
     };
 
     const resolveOMResponseContext = async (
-      c: Context,
+      caller: OperationCaller,
       {
         sessionId,
         threadId,
@@ -1554,7 +1541,6 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
         factoryProjectId?: string;
       },
     ) => {
-      const caller = await requestCaller(c, auth);
       let tenantCredentials = await listTenantCredentialsForRequest({ caller, credentials: options.modelCredentials });
       const { tenant } = caller;
       // Custom providers follow the same scope as the credentials below.
@@ -1568,20 +1554,18 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           })
           .transform(data => ({ ...data, resourceId: data.resourceId ?? data.sessionId }))
           .safeParse({ sessionId, threadId, resourceId });
-        if (!address.success) return { response: c.json({ error: 'invalid_session_context' }, 400) };
+        if (!address.success) throw new OperationError(400, { error: 'invalid_session_context' });
         const sessionContext = await sessionModelContext(caller, address.data, false);
-        if (sessionContext && 'refusal' in sessionContext) {
-          return { response: c.json(sessionContext.refusal.body, sessionContext.refusal.status as never) };
-        }
+        if (sessionContext && 'refusal' in sessionContext) throw sessionContext.refusal;
         tenantCredentials = sessionContext?.tenantCredentials;
         customProviderTenant = sessionContext?.credentialTenant;
       } else if (threadId !== undefined) {
-        return { response: c.json({ error: 'invalid_session_context' }, 400) };
+        throw new OperationError(400, { error: 'invalid_session_context' });
       } else if (tenantCredentials && factoryProjectId && tenant) {
-        if (!options.factoryProjects) return { response: c.json({ error: 'factory_unavailable' }, 503) };
+        if (!options.factoryProjects) throw new OperationError(503, { error: 'factory_unavailable' });
         await options.factoryProjects.ensureReady();
         const project = await options.factoryProjects.get({ orgId: tenantOrgId(tenant), id: factoryProjectId });
-        if (!project) return { response: c.json({ error: 'factory_project_not_found' }, 404) };
+        if (!project) throw new OperationError(404, { error: 'factory_project_not_found' });
         const credentialScope = effectiveModelScope(project.modelScope, 'run');
         tenantCredentials = tenantCredentials.filter(record => record.scope === storedScopeFor(credentialScope));
         customProviderTenant = { ...tenant, credentialScope };
@@ -1626,6 +1610,63 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           : controller.listModes?.().find(mode => mode.defaultModelId)?.defaultModelId;
       } catch {
         return undefined;
+      }
+    };
+
+    type OMBody = Record<string, unknown>;
+    const omBody = async (input: OperationInput): Promise<OMBody> => {
+      try {
+        const body = await input.json();
+        return body && typeof body === 'object' ? (body as OMBody) : {};
+      } catch {
+        throw new OperationError(400, { error: 'Invalid JSON body' });
+      }
+    };
+    const optionalString = (value: unknown) => (typeof value === 'string' ? value : undefined);
+
+    /** The settings as stored, with Auto resolved against the live session or the configured default. */
+    const omConfig = async (
+      record: MemorySettingsRecord | null,
+      sessionId: string | undefined,
+      fallback: string | undefined,
+      { availableProviders }: { availableProviders: ReadonlySet<string> },
+    ) => {
+      const session = sessionId ? await controller.getSession?.(sessionId) : undefined;
+      const sessionModelId = session?.model.get();
+      return readStoredOMConfig(
+        record,
+        sessionModelId || fallback,
+        sessionModelId ? 'live-session' : 'configured-default',
+        availableProviders,
+      );
+    };
+
+    /** Writes one knob to the addressed row and answers with the settings it now resolves to. */
+    const changeOM = async (ctx: OperationCaller, body: OMBody, patch: MemorySettingsPatch) => {
+      const sessionId = optionalString(body.sessionId);
+      const factoryProjectId = typeof body.factoryId === 'string' && body.factoryId ? body.factoryId : undefined;
+      const context = await resolveMemorySettingsContext({
+        caller: ctx,
+        memorySettings: options.memorySettings,
+        factoryProjectId,
+        factoryProjects: options.factoryProjects,
+        write: true,
+      });
+      // Resolve the response context before persisting: a provider-enumeration
+      // failure must not report 500 for a write that already succeeded.
+      const responseContext = await resolveOMResponseContext(ctx, {
+        sessionId,
+        threadId: optionalString(body.threadId),
+        resourceId: optionalString(body.resourceId),
+        factoryProjectId,
+      });
+      try {
+        await persistMemorySettings(context, patch);
+        const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
+        const config = await omConfig(record, sessionId, await factoryOmFallback(factoryProjectId), responseContext);
+        return json({ ok: true, config });
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : String(error) }, 500);
       }
     };
 
@@ -1996,250 +2037,114 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
       // per-(org, user) `memory-settings` app table — never settings.json or
       // mutable session state.
 
-      registerApiRoute('/web/config/om', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          const sessionId = c.req.query('sessionId');
-          const threadId = c.req.query('threadId');
-          const resourceId = c.req.query('resourceId');
-          const factoryProjectId = c.req.query('factoryId') || undefined;
-          const context = await resolveMemorySettingsContext({
-            c: loose(c),
-            auth,
-            memorySettings: options.memorySettings,
-            factoryProjectId,
-            factoryProjects: options.factoryProjects,
-          });
-          if ('response' in context) return context.response;
-          try {
-            const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
-            const fallback = await factoryOmFallback(factoryProjectId);
-            const responseContext = await resolveOMResponseContext(loose(c), {
-              sessionId,
-              threadId,
-              resourceId,
+      operationRoute(
+        defineOperation('memorySettingsGet', {
+          access: 'read',
+          effect: 'read',
+          handle: async (input, ctx) => {
+            const sessionId = input.query('sessionId');
+            const threadId = input.query('threadId');
+            const resourceId = input.query('resourceId');
+            const factoryProjectId = input.query('factoryId') || undefined;
+            const context = await resolveMemorySettingsContext({
+              caller: ctx,
+              memorySettings: options.memorySettings,
               factoryProjectId,
+              factoryProjects: options.factoryProjects,
             });
-            if ('response' in responseContext) return responseContext.response;
-            const session = sessionId ? await controller.getSession?.(sessionId) : undefined;
-            const sessionModelId = session?.model.get();
-            return c.json({
-              config: readStoredOMConfig(
-                record,
-                sessionModelId || fallback,
-                sessionModelId ? 'live-session' : 'configured-default',
-                responseContext.availableProviders,
-              ),
-            });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
+            try {
+              const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
+              const fallback = await factoryOmFallback(factoryProjectId);
+              const responseContext = await resolveOMResponseContext(ctx, {
+                sessionId,
+                threadId,
+                resourceId,
+                factoryProjectId,
+              });
+              return json({ config: await omConfig(record, sessionId, fallback, responseContext) });
+            } catch (error) {
+              if (error instanceof OperationError) throw error;
+              return json({ error: error instanceof Error ? error.message : String(error) }, 500);
+            }
+          },
+        }),
+        { auth },
+      ),
 
-      registerApiRoute('/web/config/om/:role/model', {
-        method: 'PUT',
-        requiresAuth: false,
-        handler: async c => {
-          const role = c.req.param('role');
-          if (role !== 'observer' && role !== 'reflector') {
-            return c.json({ error: `Unknown OM role "${role}"` }, 400);
-          }
-          let body: {
-            sessionId?: unknown;
-            threadId?: unknown;
-            resourceId?: unknown;
-            modelId?: unknown;
-            factoryId?: unknown;
-          };
-          try {
-            body = await c.req.json();
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined;
-          const threadId = typeof body.threadId === 'string' ? body.threadId : undefined;
-          const resourceId = typeof body.resourceId === 'string' ? body.resourceId : undefined;
-          const factoryProjectId = typeof body.factoryId === 'string' && body.factoryId ? body.factoryId : undefined;
-          const model = typeof body.modelId === 'string' ? body.modelId.trim() : '';
-          if (!model) {
-            return c.json({ error: 'Missing required field: modelId' }, 400);
-          }
-          // `'auto'` is selection intent, not a model ID: store null so the role
-          // follows the active main model instead of pinning a model named "auto".
-          const wantsAuto = model === 'auto';
-          const context = await resolveMemorySettingsContext({
-            c: loose(c),
-            auth,
-            memorySettings: options.memorySettings,
-            factoryProjectId,
-            factoryProjects: options.factoryProjects,
-            write: true,
-          });
-          if ('response' in context) return context.response;
-          // Resolve the response context before persisting: a provider-enumeration
-          // failure must not report 500 for a write that already succeeded.
-          const responseContext = await resolveOMResponseContext(loose(c), {
-            sessionId,
-            threadId,
-            resourceId,
-            factoryProjectId,
-          });
-          if ('response' in responseContext) return responseContext.response;
-          try {
-            await persistMemorySettings(context, {
+      operationRoute(
+        defineOperation('memoryModelUpdate', {
+          access: 'write',
+          effect: 'destructive',
+          handle: async (input, ctx) => {
+            const role = input.param('role');
+            if (role !== 'observer' && role !== 'reflector') {
+              return json({ error: `Unknown OM role "${role}"` }, 400);
+            }
+            const body = await omBody(input);
+            const model = typeof body.modelId === 'string' ? body.modelId.trim() : '';
+            if (!model) return json({ error: 'Missing required field: modelId' }, 400);
+            // `'auto'` is selection intent, not a model ID: store null so the role
+            // follows the active main model instead of pinning a model named "auto".
+            const wantsAuto = model === 'auto';
+            return changeOM(ctx, body, {
               [role === 'observer' ? 'observerModelId' : 'reflectorModelId']: wantsAuto ? null : model,
             });
-            const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
-            const session = sessionId ? await controller.getSession?.(sessionId) : undefined;
-            const sessionModelId = session?.model.get();
-            const config = readStoredOMConfig(
-              record,
-              sessionModelId || (await factoryOmFallback(factoryProjectId)),
-              sessionModelId ? 'live-session' : 'configured-default',
-              responseContext.availableProviders,
-            );
-            return c.json({ ok: true, config });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
+          },
+        }),
+        { auth },
+      ),
 
-      registerApiRoute('/web/config/om/thresholds', {
-        method: 'PUT',
-        requiresAuth: false,
-        handler: async c => {
-          let body: {
-            sessionId?: unknown;
-            threadId?: unknown;
-            resourceId?: unknown;
-            observationThreshold?: unknown;
-            reflectionThreshold?: unknown;
-            factoryId?: unknown;
-          };
-          try {
-            body = await c.req.json();
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined;
-          const threadId = typeof body.threadId === 'string' ? body.threadId : undefined;
-          const resourceId = typeof body.resourceId === 'string' ? body.resourceId : undefined;
-          const factoryProjectId = typeof body.factoryId === 'string' && body.factoryId ? body.factoryId : undefined;
-          const observation =
-            typeof body.observationThreshold === 'number' && body.observationThreshold > 0
-              ? Math.round(body.observationThreshold)
-              : undefined;
-          const reflection =
-            typeof body.reflectionThreshold === 'number' && body.reflectionThreshold > 0
-              ? Math.round(body.reflectionThreshold)
-              : undefined;
-          if (observation === undefined && reflection === undefined) {
-            return c.json({ error: 'Provide observationThreshold and/or reflectionThreshold (positive numbers)' }, 400);
-          }
-          if (observation !== undefined && observation < MIN_OBSERVATION_THRESHOLD) {
-            return c.json(
-              { error: `observationThreshold must be greater than ${MIN_OBSERVATION_THRESHOLD - 1} tokens` },
-              400,
-            );
-          }
-          const context = await resolveMemorySettingsContext({
-            c: loose(c),
-            auth,
-            memorySettings: options.memorySettings,
-            factoryProjectId,
-            factoryProjects: options.factoryProjects,
-            write: true,
-          });
-          if ('response' in context) return context.response;
-          const responseContext = await resolveOMResponseContext(loose(c), {
-            sessionId,
-            threadId,
-            resourceId,
-            factoryProjectId,
-          });
-          if ('response' in responseContext) return responseContext.response;
-          try {
-            await persistMemorySettings(context, {
+      operationRoute(
+        defineOperation('memoryThresholdsUpdate', {
+          access: 'write',
+          effect: 'destructive',
+          handle: async (input, ctx) => {
+            const body = await omBody(input);
+            const observation =
+              typeof body.observationThreshold === 'number' && body.observationThreshold > 0
+                ? Math.round(body.observationThreshold)
+                : undefined;
+            const reflection =
+              typeof body.reflectionThreshold === 'number' && body.reflectionThreshold > 0
+                ? Math.round(body.reflectionThreshold)
+                : undefined;
+            if (observation === undefined && reflection === undefined) {
+              return json({ error: 'Provide observationThreshold and/or reflectionThreshold (positive numbers)' }, 400);
+            }
+            // A fraction under half a token rounds to 0, which no reflection can run at.
+            if (reflection === 0) {
+              return json({ error: 'reflectionThreshold must be at least 1 token' }, 400);
+            }
+            if (observation !== undefined && observation < MIN_OBSERVATION_THRESHOLD) {
+              return json(
+                { error: `observationThreshold must be greater than ${MIN_OBSERVATION_THRESHOLD - 1} tokens` },
+                400,
+              );
+            }
+            return changeOM(ctx, body, {
               ...(observation !== undefined ? { observationThreshold: observation } : {}),
               ...(reflection !== undefined ? { reflectionThreshold: reflection } : {}),
             });
-            const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
-            const session = sessionId ? await controller.getSession?.(sessionId) : undefined;
-            const sessionModelId = session?.model.get();
-            const config = readStoredOMConfig(
-              record,
-              sessionModelId || (await factoryOmFallback(factoryProjectId)),
-              sessionModelId ? 'live-session' : 'configured-default',
-              responseContext.availableProviders,
-            );
-            return c.json({ ok: true, config });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
+          },
+        }),
+        { auth },
+      ),
 
-      registerApiRoute('/web/config/om/observe-attachments', {
-        method: 'PUT',
-        requiresAuth: false,
-        handler: async c => {
-          let body: {
-            sessionId?: unknown;
-            threadId?: unknown;
-            resourceId?: unknown;
-            value?: unknown;
-            factoryId?: unknown;
-          };
-          try {
-            body = await c.req.json();
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined;
-          const threadId = typeof body.threadId === 'string' ? body.threadId : undefined;
-          const resourceId = typeof body.resourceId === 'string' ? body.resourceId : undefined;
-          const factoryProjectId = typeof body.factoryId === 'string' && body.factoryId ? body.factoryId : undefined;
-          const raw = body.value;
-          const value: 'auto' | boolean = raw === 'auto' || raw === true || raw === false ? raw : 'auto';
-          if (raw !== 'auto' && raw !== true && raw !== false) {
-            return c.json({ error: "value must be 'auto', true, or false" }, 400);
-          }
-          const context = await resolveMemorySettingsContext({
-            c: loose(c),
-            auth,
-            memorySettings: options.memorySettings,
-            factoryProjectId,
-            factoryProjects: options.factoryProjects,
-            write: true,
-          });
-          if ('response' in context) return context.response;
-          const responseContext = await resolveOMResponseContext(loose(c), {
-            sessionId,
-            threadId,
-            resourceId,
-            factoryProjectId,
-          });
-          if ('response' in responseContext) return responseContext.response;
-          try {
-            await persistMemorySettings(context, { observeAttachments: value });
-            const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
-            const session = sessionId ? await controller.getSession?.(sessionId) : undefined;
-            const sessionModelId = session?.model.get();
-            const config = readStoredOMConfig(
-              record,
-              sessionModelId || (await factoryOmFallback(factoryProjectId)),
-              sessionModelId ? 'live-session' : 'configured-default',
-              responseContext.availableProviders,
-            );
-            return c.json({ ok: true, config });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
+      operationRoute(
+        defineOperation('memoryAttachmentsUpdate', {
+          access: 'write',
+          effect: 'destructive',
+          handle: async (input, ctx) => {
+            const body = await omBody(input);
+            const raw = body.value;
+            if (raw !== 'auto' && raw !== true && raw !== false) {
+              return json({ error: "value must be 'auto', true, or false" }, 400);
+            }
+            return changeOM(ctx, body, { observeAttachments: raw });
+          },
+        }),
+        { auth },
+      ),
     ];
   }
 }

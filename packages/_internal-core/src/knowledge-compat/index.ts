@@ -1,4 +1,6 @@
-export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
+import { INDEX_MANIFEST } from './manifest';
+export * from './manifest';
+export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
 export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
 const TABLE_KNOWLEDGE_NODES = 'mastra_knowledge_nodes';
@@ -85,7 +87,12 @@ export const KNOWLEDGE_PAGES_TABLE_NAMES = [
 
 /** Every Knowledge table any schema version created. Reset drops these and nothing else. */
 export const KNOWLEDGE_RESETTABLE_TABLE_NAMES: readonly string[] = [
-  ...new Set<string>([...KNOWLEDGE_PAGES_TABLE_NAMES, ...KNOWLEDGE_TABLE_NAMES, ...RETIRED_KNOWLEDGE_TABLE_NAMES]),
+  ...new Set<string>([
+    INDEX_MANIFEST,
+    ...KNOWLEDGE_PAGES_TABLE_NAMES,
+    ...KNOWLEDGE_TABLE_NAMES,
+    ...RETIRED_KNOWLEDGE_TABLE_NAMES,
+  ]),
 ];
 
 /** Schema-1/2 tables whose presence means the store needs a reset before schema 4 can run. */
