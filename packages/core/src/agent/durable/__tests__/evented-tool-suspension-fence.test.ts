@@ -9,7 +9,7 @@
  * run's registry entry, as a step claimed by another process does, so it reads the tool call back.
  */
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
@@ -176,14 +176,15 @@ describe.each([1, 2] as const)(
 
         if (scenario === 'approval') {
           // Another process recovers the run as the approval reads the tool call back.
-          const recall = memory.recall.bind(memory);
-          memory.recall = (async (args: any) => {
+          const store = (await storage.getStore('memory'))!;
+          const listMessagesById = store.listMessagesById.bind(store);
+          vi.spyOn(store, 'listMessagesById').mockImplementation(async args => {
             if (!taken && workers.toolStepStarted) {
               taken = true;
               await takeOver(storage, fence);
             }
-            return recall(args);
-          }) as typeof memory.recall;
+            return listMessagesById(args);
+          });
         }
 
         const { output, cleanup } = await evented.stream('Ask me my colour', {
