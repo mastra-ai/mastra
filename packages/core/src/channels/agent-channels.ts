@@ -1077,16 +1077,21 @@ export class AgentChannels {
                 fallback: PostableMessage,
               ): Promise<void> => {
                 const onlyToRequester = resolved?.toRequester === true && !stashed?.private && !chatThread.isDM;
-                // Null means the platform has no ephemeral messages; the card then shows it to everyone.
-                const deliveredPrivately =
-                  onlyToRequester && !!resumedFor
-                    ? (await chatThread.postEphemeral(resumedFor, resolved.message, { fallbackToDM: false })) != null
-                    : false;
-                await adapter.editMessage(
-                  chatThread.id,
-                  messageId,
-                  !resolved || deliveredPrivately ? fallback : resolved.message,
-                );
+                // Null means the platform has no ephemeral messages, so the card shows it to everyone; a
+                // failed send still settles the card, with the default text so nothing private leaks.
+                const sent =
+                  onlyToRequester && resumedFor
+                    ? await chatThread
+                        .postEphemeral(resumedFor, resolved.message, { fallbackToDM: false })
+                        .catch(err => {
+                          this.log('debug', 'Failed to send the resolved message privately', {
+                            ...actionEventContext,
+                            error: err,
+                          });
+                          return 'failed' as const;
+                        })
+                    : null;
+                await adapter.editMessage(chatThread.id, messageId, !resolved || sent ? fallback : resolved.message);
               };
 
               if (!approved) {

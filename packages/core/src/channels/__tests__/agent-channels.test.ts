@@ -1105,6 +1105,19 @@ describe('AgentChannels', () => {
         expect(adapter.editMessage).toHaveBeenCalledWith('channel-1:thread-1', 'card-1', 'PRIVATE');
       });
 
+      it('settles the card with the default text when the private send fails', async () => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;
+        const { adapter, click, postEphemeral } = await setup(toolDisplay);
+        postEphemeral.mockRejectedValueOnce(new Error('slack down'));
+
+        await click('tool_approve:tool-call-1');
+
+        const edited = JSON.stringify(adapter.editMessage.mock.calls[0]![2]);
+        expect(edited).toContain('Approved');
+        expect(edited).not.toContain('PRIVATE');
+      });
+
       it('edits a requester-only message onto a card that was already private', async () => {
         const toolDisplay = (event: any) =>
           event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;
