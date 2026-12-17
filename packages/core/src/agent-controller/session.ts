@@ -594,14 +594,13 @@ export interface SessionMachinery {
     requestContext?: RequestContext;
   }): Promise<AgentThreadSubscription<any, true>>;
   /** Read a retained run outcome from a fresh thread subscription. */
-  getRunStatus(input: {
-    agent?: Agent;
-    resourceId: string;
-    threadId: string;
-    runId?: string;
-    signalId?: string;
-    requestContext?: RequestContext;
-  }): Promise<SessionRunStatus | undefined>;
+  getRunStatus(
+    input: {
+      agent?: Agent;
+      resourceId: string;
+      threadId: string;
+    } & ({ runId: string; signalId?: never } | { signalId: string; runId?: never }),
+  ): Promise<SessionRunStatus | undefined>;
   /** Build the per-call stream options (instructions, memory, toolsets, abort signal, tracing). */
   buildStreamOptions(input: {
     requestContext?: RequestContext;
@@ -5681,20 +5680,20 @@ export class Session<TState = unknown> {
   }
 
   /** Read the retained status of a run on the session's current thread. */
-  async getRunStatus(input: {
-    runId?: string;
-    signalId?: string;
-    requestContext?: RequestContext;
-  }): Promise<SessionRunStatus | undefined> {
+  async getRunStatus(
+    input: { runId: string; signalId?: never } | { signalId: string; runId?: never },
+  ): Promise<SessionRunStatus | undefined>;
+  async getRunStatus(input: { runId?: string; signalId?: string }): Promise<SessionRunStatus | undefined> {
     if ((!input.runId && !input.signalId) || (input.runId && input.signalId)) {
       throw new Error('Provide exactly one of runId or signalId');
     }
     const threadId = this.thread.getId();
     if (!threadId) throw new Error('Cannot get run status without an active thread');
+    const identity = input.runId ? { runId: input.runId } : { signalId: input.signalId! };
     const status = await this.machinery.getRunStatus({
       resourceId: this.identity.getResourceId(),
       threadId,
-      ...input,
+      ...identity,
     });
     if (
       status?.status === 'running' &&

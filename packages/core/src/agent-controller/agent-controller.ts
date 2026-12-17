@@ -615,13 +615,13 @@ export class AgentController<TState = {}> {
           withInitialHistory: true,
           requestContext: await this.buildRequestContext(session, requestContext),
         }),
-      getRunStatus: async ({ agent, resourceId, threadId, runId, signalId, requestContext }) => {
+      getRunStatus: async ({ agent, resourceId, threadId, runId, signalId }) => {
         const subscription = await (agent ?? this.getCurrentAgent(session)).subscribeToThread({
           resourceId,
           threadId,
           withInitialHistory: true,
           withRunStatus: true,
-          requestContext: await this.buildRequestContext(session, requestContext),
+          requestContext: await this.buildRequestContext(session),
         });
         try {
           return subscription.__getRunStatus?.({ runId, signalId });

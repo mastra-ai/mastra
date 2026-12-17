@@ -266,7 +266,7 @@ const runId = session.getCurrentRunId()
 
 Returns: `string | null`
 
-#### `getRunStatus({ runId?, signalId?, requestContext? })`
+#### `getRunStatus({ runId })` / `getRunStatus({ signalId })`
 
 Read the retained status of a run on the Session's current thread. Pass exactly one of `runId` or `signalId`.
 

@@ -339,7 +339,9 @@ describe('AgentController durable run status', () => {
     const session = await controller.createSession({ id: 'lookup-validation-session', ownerId: 'owner-1' });
     await session.thread.create({ id: 'lookup-validation-thread' });
 
+    // @ts-expect-error Exactly one lookup identity is required.
     await expect(session.getRunStatus({})).rejects.toThrow('Provide exactly one of runId or signalId');
+    // @ts-expect-error Lookup identities are mutually exclusive.
     await expect(session.getRunStatus({ runId: 'run', signalId: 'signal' })).rejects.toThrow(
       'Provide exactly one of runId or signalId',
     );
