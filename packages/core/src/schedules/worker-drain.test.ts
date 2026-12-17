@@ -10,6 +10,7 @@ import type { AgentScheduleFireEventData } from './worker';
 class FakePubSub extends PubSub {
   #subscribers = new Set<EventCallback>();
   #modes: ReadonlyArray<PubSubDeliveryMode>;
+  unsubscribeDelayMs = 0;
 
   constructor(modes: ReadonlyArray<PubSubDeliveryMode>) {
     super();
@@ -35,6 +36,7 @@ class FakePubSub extends PubSub {
   }
 
   async unsubscribe(_topic: string, cb: EventCallback): Promise<void> {
+    if (this.unsubscribeDelayMs) await new Promise(r => setTimeout(r, this.unsubscribeDelayMs));
     this.#subscribers.delete(cb);
   }
 
@@ -96,7 +98,7 @@ async function setup(modes: ReadonlyArray<PubSubDeliveryMode>) {
   await pubsub.publish(TOPIC_AGENT_SCHEDULES, { type: 'agent-schedule.fire', runId: 'c1', data });
   await prepareStarted.promise;
 
-  return { worker, events, releasePrepare, logger };
+  return { worker, events, releasePrepare, logger, pubsub };
 }
 
 describe.each([
@@ -154,5 +156,17 @@ describe.each([
     releasePrepare.resolve();
     await worker.stop({ drainTimeout: 30_000 });
     expect(worker.isRunning).toBe(false);
+  });
+
+  it('counts a slow unsubscribe against the drainTimeout', async () => {
+    const { worker, releasePrepare, pubsub } = await setup(modes);
+    pubsub.unsubscribeDelayMs = 300;
+
+    const started = Date.now();
+    await worker.stop({ drainTimeout: 400 });
+    // Without a shared deadline the drain restarts after unsubscribe and waits ~700 ms.
+    expect(Date.now() - started).toBeLessThan(600);
+
+    releasePrepare.resolve();
   });
 });
