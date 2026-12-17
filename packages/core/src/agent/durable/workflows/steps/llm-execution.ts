@@ -1226,7 +1226,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Older observability releases expose only the step snapshot API.
             // Preserve their cleanup path without requiring a package upgrade.
             const endAttempt = (termination: SpanTermination) => {
-              recordStepFinish();
+              // Cancellation can end the attempt before a processor approves the response.
+              heldStepFinish = undefined;
               if (modelSpanTracker?.endAttempt) {
                 modelSpanTracker.endAttempt(termination);
               } else {
@@ -1265,7 +1266,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     : cause,
               });
               recordTermination(termination);
-              heldStepFinish = undefined;
               endAttempt(termination);
             };
 

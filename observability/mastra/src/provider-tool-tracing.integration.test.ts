@@ -14,6 +14,7 @@ import { Agent } from '@mastra/core/agent';
 import type { AgentConfig } from '@mastra/core/agent';
 import { createDurableAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
+import { SpanType } from '@mastra/core/observability';
 import { MockStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { describe, it, expect } from 'vitest';
@@ -265,8 +266,8 @@ async function settle(testExporter: TestExporter, maxMs = 2000) {
   }
 }
 
-async function runToCompletion(agent: any, testExporter: TestExporter) {
-  const res = await agent.stream('Search for AI news');
+async function runToCompletion(agent: any, testExporter: TestExporter, abortSignal?: AbortSignal) {
+  const res = await agent.stream('Search for AI news', { abortSignal });
   for await (const _ of res.fullStream) {
     // drain
   }
@@ -401,6 +402,30 @@ describe('MODEL_INFERENCE output', () => {
   ];
 
   describe.each(loops)('in the %s', (_loop, build) => {
+    it('keeps usage but omits unapproved output when the caller cancels during a processor check', async () => {
+      const controller = new AbortController();
+      const { agent, testExporter } = build(reasoningProviderToolModel(), {
+        outputProcessors: [
+          {
+            id: 'reject-on-cancellation',
+            processOutputStep: async ({ abort }) => {
+              controller.abort();
+              abort('rejected');
+            },
+          },
+        ],
+      });
+      await runToCompletion(agent, testExporter, controller.signal);
+
+      expect(controller.signal.aborted).toBe(true);
+      const spans = testExporter.getSpansByType(SpanType.MODEL_INFERENCE);
+      expect(spans).toHaveLength(1);
+      expect(spans[0]?.attributes?.usage).toMatchObject({ outputTokens: testUsage.outputTokens });
+      expect(spans[0]?.output?.reasoningText).toBeUndefined();
+      expect(spans[0]?.output?.toolResults).toBeUndefined();
+      expect(spans[0]?.output?.toolCalls ?? []).toEqual([]);
+    });
+
     it.each(rejections)('drops the content of a response %s', async (_case, overrides) => {
       const { agent, testExporter } = build(reasoningProviderToolModel(), overrides);
       await runToCompletion(agent, testExporter);
