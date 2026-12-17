@@ -1250,9 +1250,10 @@ export function sessionBranchGit(sandbox: ExecutableSandbox, workdir: string, br
       return { expectedHead, targetHead, includesRemote: await ancestor(expectedHead, await localHead()) };
     },
     checkCommit,
-    async push(access: RepositoryAccess, expectedHead: string, commit: string, targetHead: string) {
+    async push(access: RepositoryAccess, expectedHead: string, commit: string, targetHead: string, consume: () => Promise<void>) {
       // Approval covers exactly this object, even if HEAD moves during the transfer.
       await checkCommit(commit, targetHead);
+      await consume();
       const result = await transfer(access, 'push', [
         '--porcelain',
         '--no-follow-tags',

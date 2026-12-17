@@ -673,7 +673,9 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
       this.sessionRepositoriesRows.push(created);
       return structuredClone(created);
     },
-    changeBranchRewrite: async ({ id, branch, changeRequestId, expectedId, next }: ChangeBranchRewrite) => {
+    changeBranchRewrite: async ({ id, branch, changeRequestId, expectedId, next, binding }: ChangeBranchRewrite) => {
+      // This standalone adapter has no run bindings against which to authorize a worker.
+      if (binding) return false;
       const row = this.sessionRepositoriesRows.find(candidate => candidate.id === id);
       if (
         !row ||

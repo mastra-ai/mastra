@@ -435,6 +435,8 @@ export interface ChangeBranchRewrite {
   changeRequestId: string;
   expectedId: string | null;
   next: BranchRewrite | null;
+  /** A worker may only consume a proposal while this run still owns its session. */
+  binding?: { id: string; orgId: string; sessionId: string };
 }
 
 /** One repository a session pushed to; the branch and change request it holds there. */
@@ -1955,15 +1957,27 @@ export class SourceControlStorage extends FactoryStorageDomain {
             return update();
           }
         },
-        changeBranchRewrite: async ({ id, branch, changeRequestId, expectedId, next }) => {
+        changeBranchRewrite: async ({ id, branch, changeRequestId, expectedId, next, binding }) => {
           // Compare in the UPDATE predicate so two independent DB clients cannot both consume a call.
           const { id: nextId, ...details } = next ?? { id: null };
-          const count = await db().updateMany(
-            SESSION_REPOSITORIES,
-            { id, branch, change_request_id: changeRequestId, branch_rewrite_id: expectedId },
-            { branch_rewrite_id: nextId, branch_rewrite: next ? details : null, updated_at: new Date() },
-          );
-          return count === 1;
+          const change = async (ops: FactoryStorageOps) => {
+            if (binding) {
+              // Hold the binding row lock until the proposal write commits, serializing with revocation.
+              const active = await ops.updateAtomic(
+                'factory_run_bindings',
+                { id: binding.id, org_id: binding.orgId, session_id: binding.sessionId, status: 'active' },
+                () => null,
+              );
+              if (!active) return false;
+            }
+            const count = await ops.updateMany(
+              SESSION_REPOSITORIES,
+              { id, branch, change_request_id: changeRequestId, branch_rewrite_id: expectedId },
+              { branch_rewrite_id: nextId, branch_rewrite: next ? details : null, updated_at: new Date() },
+            );
+            return count === 1;
+          };
+          return binding ? this.storage.withTransaction(change) : change(db());
         },
         listBySession: async ({ sessionId }) =>
           (

@@ -96,16 +96,17 @@ export function createBranchRewriteTools(options: {
       ownerId: session.userId,
     };
     const saved = row.branchRewrite;
-    const change = (expectedId: string | null, next: BranchRewrite | null) =>
+    const change = (expectedId: string | null, next: BranchRewrite | null, bindingId?: string) =>
       rows.changeBranchRewrite({
         id: row.id,
         branch,
         changeRequestId,
         expectedId,
         next,
+        ...(bindingId ? { binding: { id: bindingId, orgId, sessionId } } : {}),
       });
-    const replace = async (next: BranchRewrite | null) => {
-      if (!(await change(saved?.id ?? null, next)))
+    const replace = async (next: BranchRewrite | null, bindingId?: string) => {
+      if (!(await change(saved?.id ?? null, next, bindingId)))
         throw new Error('The session or rewrite changed. Review the branch before trying again.');
     };
     return { target, changeRequestId, mr, git, access, identity, saved, replace, change };
@@ -210,8 +211,7 @@ export function createBranchRewriteTools(options: {
           return;
         }
         // Consume before the network write. A timeout, duplicate or resumed call cannot retry the push.
-        await replace(prepared);
-        await git.push(access, expectedHead, commit, saved.targetHead);
+        await git.push(access, expectedHead, commit, saved.targetHead, () => replace(prepared, grant?.bindingId));
         await change(prepared.id, null);
         await options.record(target, {
           branch: session.branch,
