@@ -147,6 +147,19 @@ unsubscribe()
 
 Returns: `() => void`
 
+Run lifecycle updates arrive as `run_status` events with the authoritative `runId`, a status of `running`, `suspended`, `interrupted`, `success`, `failed`, or `aborted`, and an optional retained `failure`. Retained statuses are replayed when the Session reconnects to its thread.
+
+```typescript
+const unsubscribe = session.subscribe(event => {
+  if (event.type === 'run_status') {
+    console.log(event.runId, event.status)
+    if (event.status === 'failed') console.error(event.failure)
+  }
+})
+```
+
+Use `getRunStatus()` for a point-in-time lookup when no subscriber is attached.
+
 When a processor such as Mastra Code's model rotation emits a `data-mastracode-model-fallback` part after moving a request to a fallback model, the reply gets that part under the same message ID the reply is saved with. The part is held until the reply's `step-start` arrives, so it isn't sent if the stream ends before then. If the reply hasn't started yet, the part arrives in its `message_start` event. Otherwise it arrives in a `message_update` event of type `part`, with its index. Its data holds `from` and `to` (each with `entryId` and `label`), `reason` (`'pool-exhausted'` or `'persistent-outage'`), `at`, and an optional `failure.kind`. To check a stored failure kind at runtime, compare it against `PROVIDER_FAILURE_KINDS` from `@mastra/core/error`:
 
 ```typescript

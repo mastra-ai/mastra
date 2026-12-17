@@ -2,14 +2,21 @@
 '@mastra/core': minor
 ---
 
-Added durable AgentController run status lookup by authoritative `runId` or caller-provided `signalId`, including terminal failure details after reconnecting. `Session.sendMessage()` accepts a stable `signalId` that can be passed to `Session.getRunStatus({ signalId })` to resolve the authoritative `runId` and its current or terminal status.
+Added durable AgentController run observation by authoritative `runId` or caller-provided `signalId`, including terminal failure details after reconnecting. `Session.subscribe()` now emits `run_status` lifecycle events, and `Session.getRunStatus()` provides point-in-time lookup from the retained thread journal.
 
 ```typescript
 const signalId = 'order-command-123'
+const unsubscribe = session.subscribe(event => {
+  if (event.type === 'run_status') {
+    console.log(event.runId, event.status)
+  }
+})
+
 await session.sendMessage({
   content: 'Place my order.',
   signalId,
 })
 
 const status = await session.getRunStatus({ signalId })
+unsubscribe()
 ```

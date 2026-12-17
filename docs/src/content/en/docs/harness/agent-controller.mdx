@@ -104,23 +104,28 @@ A Session is live state. Arbitrary [`session.state`](/reference/agent-controller
 
 ### Track a run after reconnecting
 
-Assign a stable `signalId` before sending so the application can recover the admitted run during execution or after reconnecting:
+Assign a stable `signalId` before sending, then subscribe to lifecycle updates while the Session is connected:
 
 ```typescript
 const signalId = 'order-command-123'
 
-const send = session.sendMessage({
+const unsubscribe = session.subscribe(event => {
+  if (event.type === 'run_status') {
+    console.log(event.runId, event.status, event.failure)
+  }
+})
+
+await session.sendMessage({
   content: 'Place my order.',
   signalId,
 })
 
-const status = await session.getRunStatus({ signalId })
-await send
+unsubscribe()
 ```
 
-The status includes the authoritative `runId` and reports `running`, `suspended`, `interrupted`, `success`, `failed`, or `aborted`. Failed runs include the retained failure when one is available. Before admission, `getRunStatus()` returns `undefined`. Retry the lookup using the same `signalId`.
+A `run_status` event includes the authoritative `runId` and reports `running`, `suspended`, `interrupted`, `success`, `failed`, or `aborted`. Failed runs include the retained failure when one is available. The Session also replays retained status events when it reconnects to a thread.
 
-After recreating the controller and Session on the same thread, use the same identity:
+For point-in-time lookup after reconnecting, use the original signal identity:
 
 ```typescript
 const status = await session.getRunStatus({

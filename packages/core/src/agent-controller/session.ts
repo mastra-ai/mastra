@@ -592,7 +592,7 @@ export interface SessionMachinery {
     resourceId: string;
     threadId: string;
     requestContext?: RequestContext;
-  }): Promise<AgentThreadSubscription<any, true>>;
+  }): Promise<AgentThreadSubscription<any, true, true>>;
   /** Read a retained run outcome from a fresh thread subscription. */
   getRunStatus(
     input: {
@@ -2362,7 +2362,7 @@ export class SessionThread {
  */
 export class SessionStream {
   /** The live subscription to the active thread, or null when none is open. */
-  #subscription: AgentThreadSubscription<any, true> | null = null;
+  #subscription: AgentThreadSubscription<any, true, true> | null = null;
   /** Agent that created the live subscription, or null when none is open. */
   #agent: Agent | null = null;
   /** Dedup key (`agentId:resourceId:threadId`) for the open subscription, or null. */
@@ -2392,7 +2392,7 @@ export class SessionStream {
    * subscription has replaced it, consumer-failure waiters receive the error, so
    * callers awaiting a run on this stream don't wait on a loop that is gone.
    */
-  trackConsumer(subscription: AgentThreadSubscription<any, true>, consumer: Promise<void>): void {
+  trackConsumer(subscription: AgentThreadSubscription<any, true, true>, consumer: Promise<void>): void {
     consumer.catch((error: unknown) => {
       if (this.#subscription !== null && this.#subscription !== subscription) return;
       this.#consumerFailure = { error };
@@ -2455,7 +2455,7 @@ export class SessionStream {
     resourceId,
     threadId,
   }: {
-    subscription: AgentThreadSubscription<any, true>;
+    subscription: AgentThreadSubscription<any, true, true>;
     agent?: Agent;
     key: string;
     resourceId: string;
@@ -2474,14 +2474,14 @@ export class SessionStream {
     subscription,
     runId,
   }: {
-    subscription: AgentThreadSubscription<any, true>;
+    subscription: AgentThreadSubscription<any, true, true>;
     runId: string | null;
   }): void {
     if (this.#subscription === subscription) this.#abortedRunId = runId;
   }
 
   /** The run id `subscription` is dropping chunks for, or null. */
-  abortedRunId({ subscription }: { subscription: AgentThreadSubscription<any, true> }): string | null {
+  abortedRunId({ subscription }: { subscription: AgentThreadSubscription<any, true, true> }): string | null {
     return this.#subscription === subscription ? this.#abortedRunId : null;
   }
 
@@ -2501,12 +2501,12 @@ export class SessionStream {
   }
 
   /** Agent that owns `subscription`, when it is the live subscription. */
-  getAgent({ subscription }: { subscription: AgentThreadSubscription<any, true> }): Agent | null {
+  getAgent({ subscription }: { subscription: AgentThreadSubscription<any, true, true> }): Agent | null {
     return this.#subscription === subscription ? this.#agent : null;
   }
 
   /** Durable binding owned by `subscription`, when it is the live subscription. */
-  getBinding({ subscription }: { subscription: AgentThreadSubscription<any, true> }): {
+  getBinding({ subscription }: { subscription: AgentThreadSubscription<any, true, true> }): {
     resourceId: string;
     threadId: string;
   } | null {
@@ -2519,7 +2519,7 @@ export class SessionStream {
   }
 
   /** Whether `subscription` is the one currently adopted (identity check). */
-  isCurrent({ subscription }: { subscription: AgentThreadSubscription<any, true> }): boolean {
+  isCurrent({ subscription }: { subscription: AgentThreadSubscription<any, true, true> }): boolean {
     return this.#subscription === subscription;
   }
 
@@ -5666,7 +5666,7 @@ export class Session<TState = unknown> {
    * Drive the run loop for a subscribed thread stream: process each run's chunks
    * and finalize it. Delegates to the per-session run engine.
    */
-  processSubscribedThreadStream(subscription: AgentThreadSubscription<any, true>): Promise<void> {
+  processSubscribedThreadStream(subscription: AgentThreadSubscription<any, true, true>): Promise<void> {
     return this.runEngine.processSubscribedThreadStream(subscription);
   }
 

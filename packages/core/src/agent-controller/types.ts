@@ -932,6 +932,14 @@ export type AgentControllerEvent =
   | { type: 'state_changed'; state: Record<string, unknown>; changedKeys: string[] }
   | { type: 'agent_start' }
   | {
+      /** Authoritative lifecycle update for a run on the active thread. */
+      type: 'run_status';
+      runId: string;
+      status: 'running' | 'success' | 'failed' | 'aborted' | 'suspended' | 'interrupted';
+      /** Retained failure details when `status` is `failed`. */
+      failure?: unknown;
+    }
+  | {
       type: 'agent_end';
       reason?: 'complete' | 'aborted' | 'error' | 'suspended';
       /**

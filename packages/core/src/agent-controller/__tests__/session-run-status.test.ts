@@ -65,6 +65,10 @@ describe('AgentController durable run status', () => {
     const session = await controller.createSession({ id: 'run-status-session', ownerId: 'owner-1' });
     const thread = await session.thread.create({ id: 'run-status-thread' });
     const signalId = 'message-1';
+    const liveStatuses: Array<{ runId: string; status: string; failure?: unknown }> = [];
+    session.subscribe(event => {
+      if (event.type === 'run_status') liveStatuses.push(event);
+    });
 
     const result: void = await session.sendMessage({ content: 'Complete this work', signalId });
 
@@ -78,6 +82,10 @@ describe('AgentController durable run status', () => {
       status: 'success',
     });
     const runId = completedStatus!.runId;
+    expect(liveStatuses.filter(status => status.runId === runId)).toEqual([
+      { type: 'run_status', runId, status: 'running' },
+      { type: 'run_status', runId, status: 'success' },
+    ]);
 
     const defaultResult: void = await session.sendMessage({ content: 'Complete another task' });
     expect(defaultResult).toBeUndefined();
@@ -93,7 +101,19 @@ describe('AgentController durable run status', () => {
       ownerId: 'owner-1',
       createInitialThread: false,
     });
+    const replayedStatuses: Array<{ runId: string; status: string; failure?: unknown }> = [];
+    restartedSession.subscribe(event => {
+      if (event.type === 'run_status') replayedStatuses.push(event);
+    });
     await restartedSession.thread.switch({ threadId: thread.id });
+
+    await vi.waitFor(() =>
+      expect(replayedStatuses).toContainEqual({
+        type: 'run_status',
+        runId,
+        status: 'success',
+      }),
+    );
 
     await expect(restartedSession.getRunStatus({ runId })).resolves.toEqual({
       runId,
@@ -136,12 +156,18 @@ describe('AgentController durable run status', () => {
     const session = await controller.createSession({ id: 'failing-run-status-session', ownerId: 'owner-1' });
     await session.thread.create({ id: 'failing-run-status-thread' });
     const signalId = 'failed-message';
+    const statuses: Array<{ runId: string; status: string; failure?: unknown }> = [];
+    session.subscribe(event => {
+      if (event.type === 'run_status') statuses.push(event);
+    });
 
     await session.sendMessage({ content: 'Fail', signalId });
 
     const status = await session.getRunStatus({ signalId });
     expect(status).toMatchObject({ status: 'failed' });
     expect(JSON.stringify(status?.failure)).toContain('The model is overloaded, try again later');
+    expect(statuses.at(-1)).toMatchObject({ runId: status?.runId, status: 'failed' });
+    expect(JSON.stringify(statuses.at(-1)?.failure)).toContain('The model is overloaded, try again later');
   });
 
   it('reports running and then aborted for the same run', async () => {
@@ -249,8 +275,10 @@ describe('AgentController durable run status', () => {
     const session = await controller.createSession({ id: 'suspended-run-status-session', ownerId: 'owner-1' });
     await session.thread.create({ id: 'suspended-run-status-thread' });
     let toolCallId: string | undefined;
+    const statuses: Array<{ runId: string; status: string }> = [];
     session.subscribe(event => {
       if (event.type === 'tool_suspended') toolCallId = event.toolCallId;
+      if (event.type === 'run_status') statuses.push(event);
     });
 
     await session.sendMessage({ content: 'Ask me', signalId: 'suspended-message' });
@@ -261,6 +289,12 @@ describe('AgentController durable run status', () => {
       status: 'suspended',
     });
     const runId = suspendedStatus!.runId;
+    await vi.waitFor(() =>
+      expect(statuses.filter(status => status.runId === runId).map(status => status.status)).toEqual([
+        'running',
+        'suspended',
+      ]),
+    );
 
     await session.respondToToolSuspension({ toolCallId: toolCallId!, resumeData: 'Ada' });
 
@@ -270,6 +304,12 @@ describe('AgentController durable run status', () => {
         status: 'success',
       }),
     );
+    expect(statuses.filter(status => status.runId === runId).map(status => status.status)).toEqual([
+      'running',
+      'suspended',
+      'running',
+      'success',
+    ]);
   });
 
   it('reports interrupted handoff and the recovered terminal outcome under one run id', async () => {

@@ -613,6 +613,7 @@ export class AgentController<TState = {}> {
           resourceId,
           threadId,
           withInitialHistory: true,
+          withRunStatus: true,
           requestContext: await this.buildRequestContext(session, requestContext),
         }),
       getRunStatus: async ({ agent, resourceId, threadId, runId, signalId }) => {
