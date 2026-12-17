@@ -413,6 +413,8 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     const log: Logged[] = [];
     const onError = vi.fn();
     const hooks = recordingHooks('agent', log);
+    // A run through the Inngest dev server takes more than a second on its own.
+    const deadlineMs = engine === 'inngest' ? 3_000 : 1_000;
 
     const { output } = await runLoopScenario({
       engine,
@@ -423,17 +425,17 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       runHooks: {
         ...hooks,
         onFinish: async event => {
-          await new Promise(resolve => setTimeout(resolve, 1_500));
+          await new Promise(resolve => setTimeout(resolve, deadlineMs + 500));
           hooks.onFinish!(event);
         },
       },
-      modelSettings: { timeout: { totalMs: 1_000 } },
+      modelSettings: { timeout: { totalMs: deadlineMs } },
       onError,
       fixtures: toolThenAnswer,
     });
 
     expect(await output.text).toBe(ANSWER);
-    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'), { timeout: 3_000 });
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'), { timeout: deadlineMs * 3 });
     // Long enough past the deadline for a failure reported at it to arrive.
     await new Promise(resolve => setTimeout(resolve, 300));
     expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
