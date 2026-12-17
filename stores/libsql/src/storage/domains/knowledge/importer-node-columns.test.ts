@@ -153,3 +153,47 @@ it('checks the node columns again after an init whose transaction rolled back', 
     raw.close();
   }
 });
+
+it('leaves the shared node column flag unset when a transaction view adds the columns and the outer transaction rolls back', async () => {
+  const url = `file:${join(dir, 'view-rollback.db')}`;
+  await open(url, 'provision');
+  const raw = createClient({ url });
+  await raw.execute('ALTER TABLE mastra_knowledge_importer_nodes DROP COLUMN bodyHash');
+  raw.close();
+
+  const storage = new LibSQLStore({ id: 'view-rollback', url, disableInit: true });
+  try {
+    const knowledge = (await storage.getStore('knowledge'))!;
+    const node = {
+      bindingId: 'b4',
+      parentSourceId: null,
+      kind: null,
+      aliases: [],
+      unresolvedLinks: [],
+      links: [],
+      linkSection: null,
+      template: 't',
+      fingerprint: 'v1',
+      bodyHash: 'h1',
+      stub: false,
+      adopted: false,
+      unsettled: false,
+    };
+    // Both cache assignments run inside the view: init adds the column, and a write then reads it back.
+    await expect(
+      knowledge.transaction(async view => {
+        await view.importers!.init();
+        await view.importers!.registerBinding({ id: 'b4', importer: 'notes', target: 'org:acme#notes' });
+        await view.importers!.saveNode({ ...node, sourceId: 'a', pageId: 'page-a' });
+        throw new Error('roll the outer transaction back');
+      }),
+    ).rejects.toThrow('roll the outer transaction back');
+
+    // The column is gone again, and writes outside the view still check for it.
+    await knowledge.importers!.registerBinding({ id: 'b4', importer: 'notes', target: 'org:acme#notes' });
+    await knowledge.importers!.saveNode({ ...node, sourceId: 'b', pageId: 'page-b' });
+    expect(await knowledge.importers!.getNode('b4', 'b')).toMatchObject({ fingerprint: 'v1', bodyHash: null });
+  } finally {
+    await storage.close?.();
+  }
+});

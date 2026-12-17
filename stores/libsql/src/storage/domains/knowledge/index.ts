@@ -147,10 +147,20 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         : {}),
     });
     if (coreFeatures.has('knowledge-importers')) {
+      const shared = sequenceTables(this.#client);
       this.#importers = new LibSQLKnowledgeImporters({
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
-        provisioned: sequenceTables(this.#client),
+        // A view's schema changes commit only with the enclosing transaction, so a view reads the
+        // shared column flag but never sets it: an outer rollback would leave it claiming columns gone.
+        provisioned: this.#inTransaction
+          ? {
+              get importerNodeColumns() {
+                return shared.importerNodeColumns;
+              },
+              set importerNodeColumns(_value: boolean) {},
+            }
+          : shared,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {
