@@ -68,13 +68,30 @@ export interface FactoryRunFailure {
   code: FactoryDispatchFailureCode | FactoryRuleRejectionCode;
   /** Which attempt of the decision failed, counting from 1. */
   attempt: number;
-  /** True when no attempt follows this one. */
+  /**
+   * True when no attempt can follow this one, whatever the engine decides: a board rule refused
+   * the run's move, say. Otherwise an engine that answers with a verdict decides.
+   */
   terminal: boolean;
-  /** The decision that ran the phase; with `attempt`, it names this failure. */
+  /** The decision or kickoff that ran the phase; with `attempt`, it names this failure. */
   decisionId: string;
-  /** The decision's `idempotencyKey`: a failure of another run than the card's current one is not its. */
+  /**
+   * The run's key (its decision's `idempotencyKey`, or its kickoff's key): a failure of another
+   * run than the card's current one is not its.
+   */
   runKey: string;
+  /**
+   * For a caller that holds no queue row for the run (a host reporting how its run ended): the
+   * session binding whose phase kickoff the engine starts again itself when it answers with a retry.
+   */
+  startAgain?: { bindingId: string };
 }
+
+/**
+ * Whether a failed phase run runs again: at `retryAt`, as its next attempt (resuming the run's
+ * session), or not, leaving the card for a person.
+ */
+export type FactoryRunRetry = { retryAt: Date } | { retry: false };
 
 /**
  * Decides how a card moves across its board. Every stage change from outside the engine (a
@@ -118,10 +135,13 @@ export interface FactoryBoardEngine {
   runPaused?(binding: FactoryRunEndedBinding, reason: 'approval'): Promise<void>;
   /**
    * Tells the engine that an attempt at running a card's phase failed, for an engine that keeps
-   * what a card is doing. The dispatcher tells it once it recorded the failure, `terminal` when
-   * it won't try again. It can be told more than once for one attempt.
+   * what a card is doing, and asks whether the phase runs again. The dispatcher asks before it
+   * settles the run's queue row and settles it by the answer: a retry at `retryAt`, or none. An
+   * engine that answers nothing (for a failure of a run that isn't the card's, say) leaves that to
+   * the dispatcher's own policy. It can be told more than once for one attempt, and answers each
+   * time as it did the first.
    */
-  runFailed?(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<void>;
+  runFailed?(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<FactoryRunRetry | undefined | void>;
   /**
    * Tells the engine that a person stopped the run of a session bound to a card, for an engine
    * that keeps what a card is doing. The card stays in its phase until someone starts it again.

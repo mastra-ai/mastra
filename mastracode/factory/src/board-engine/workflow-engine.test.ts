@@ -24,7 +24,7 @@ import { FIRST_RECORDS_ERA } from '../storage/domains/work-items/board-engine-er
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { boardRunId } from './board-workflow.js';
 import { DispatcherBoardEngine } from './engine.js';
-import type { FactoryBoardEngine, FactoryCardRuns } from './engine.js';
+import type { FactoryBoardEngine, FactoryCardRuns, FactoryRunFailure } from './engine.js';
 import { createWorkflowBoardEngine, WorkflowBoardEngine } from './workflow-engine.js';
 import type { WorkflowBoardEngineOptions } from './workflow-engine.js';
 
@@ -1410,6 +1410,119 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
 
     expect(probing).toMatchObject({ state: 'probing', deadlineAt: expect.any(Number), attempts: 1 });
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(probing);
+  });
+
+  describe('deciding whether a failed phase run runs again', () => {
+    /** A card a person started, whose run names the run decision its move queued. */
+    async function started() {
+      const context = await setup();
+      const { storage, engine, item, binding } = context;
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const [decision] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+      const failure = (attempt: number, code: FactoryRunFailure['code'] = 'run_failed', terminal = false) => ({
+        code,
+        attempt,
+        terminal,
+        decisionId: decision!.id,
+        runKey: String(decision!.decision.idempotencyKey),
+      });
+      return { ...context, card, failure };
+    }
+
+    it('runs a failed phase again after a doubling backoff, and flags the card after the fifth attempt', async () => {
+      const { engine, item, card, failure } = await started();
+
+      for (const [attempt, backoffMs] of [
+        [1, 1_000],
+        [2, 2_000],
+        [3, 4_000],
+        [4, 8_000],
+      ] as const) {
+        const before = Date.now();
+        const verdict = await engine.runFailed(card, failure(attempt));
+        const after = Date.now();
+        expect(verdict).toEqual({ retryAt: expect.any(Date) });
+        const { retryAt } = verdict as { retryAt: Date };
+        expect(retryAt.getTime()).toBeGreaterThanOrEqual(before + backoffMs);
+        expect(retryAt.getTime()).toBeLessThanOrEqual(after + backoffMs);
+        // The card is running: its next attempt is due. When is the dispatcher's to keep, not the card's.
+        await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+          state: 'running',
+          phase: 'planning',
+          probes: 0,
+          attempts: attempt,
+          deadlineAt: expect.any(Number),
+        });
+      }
+
+      await expect(engine.runFailed(card, failure(5))).resolves.toEqual({ retry: false });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        attempts: 5,
+        failure: 'run_failed',
+        reason: 'Agent run ended in error',
+      });
+    });
+
+    it("runs no failure again that no attempt can fix, or that its caller can't run again", async () => {
+      const unfixable = await started();
+      await expect(
+        unfixable.engine.runFailed(unfixable.card, unfixable.failure(1, 'run_configuration_invalid')),
+      ).resolves.toEqual({ retry: false });
+      await expect(unfixable.engine.describe({ workItemId: unfixable.item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        attempts: 1,
+        failure: 'run_configuration_invalid',
+      });
+
+      // Refused by a board rule: the refusal's code is no dispatch failure, and the caller says it's the last.
+      const refused = await started();
+      await expect(refused.engine.runFailed(refused.card, refused.failure(1, 'forbidden', true))).resolves.toEqual({
+        retry: false,
+      });
+      await expect(refused.engine.describe({ workItemId: refused.item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        failure: 'forbidden',
+      });
+
+      // A run the caller can't start again (its decision was overtaken, say) isn't run again either.
+      const ended = await started();
+      await expect(ended.engine.runFailed(ended.card, ended.failure(1, 'run_failed', true))).resolves.toEqual({
+        retry: false,
+      });
+    });
+
+    it('answers a failure told again as it did the first time, counting it once', async () => {
+      const { engine, item, binding, card, failure } = await started();
+      const first = await engine.runFailed(card, failure(2));
+      const recorded = await engine.describe({ workItemId: item.id });
+
+      await expect(engine.runFailed(card, failure(2))).resolves.toEqual(first);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(recorded);
+
+      // Told once more after the retry ran and ended without an outcome, it isn't run again a second time.
+      await engine.runEnded({ ...binding, runEnd: 'run-retried' }, engine);
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'probing' });
+      await expect(engine.runFailed(card, failure(2))).resolves.toEqual({ retry: false });
+    });
+
+    it("leaves a failure of a run that isn't the card's to its caller, and runs a stopped card's run no more", async () => {
+      const { engine, item, card, failure } = await started();
+      await engine.runFailed(card, failure(3));
+      const recorded = await engine.describe({ workItemId: item.id });
+
+      // Another run's failure, and an earlier attempt told after a later one: the card's run has no say.
+      await expect(engine.runFailed(card, { ...failure(4), runKey: 'another-run' })).resolves.toBeUndefined();
+      await expect(engine.runFailed(card, failure(2))).resolves.toBeUndefined();
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(recorded);
+
+      // A card a person stopped isn't set going by its run's failure.
+      await engine.runStopped({ ...card, runKey: failure(4).runKey });
+      const stopped = await engine.describe({ workItemId: item.id });
+      await expect(engine.runFailed(card, failure(4))).resolves.toEqual({ retry: false });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(stopped);
+    });
   });
 
   it('keeps the last attempt where it stands when an earlier attempt of the run is told after it', async () => {

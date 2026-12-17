@@ -10,6 +10,7 @@ import { moveCardToBoard } from '../boards/relocate.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { failureLabel } from '../rules/public-failure-reason.js';
+import { isTerminalRunFailure, retryBackoff } from '../rules/run-retry-policy.js';
 import { markRunInterrupted } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { Card, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
@@ -34,6 +35,7 @@ import type {
   FactoryCardStop,
   FactoryStoppedBy,
   FactoryRunFailure,
+  FactoryRunRetry,
   FactorySubmittedMove,
 } from './engine.js';
 
@@ -90,7 +92,7 @@ type PendingInput =
   | {
       runFailed: FactoryCardSeat;
       failure: FactoryRunFailure;
-      answer?: { heard: true } | { error: unknown };
+      answer?: { verdict?: FactoryRunRetry } | { error: unknown };
     }
   | {
       runStopped: FactoryCardStop;
@@ -165,6 +167,17 @@ function carried(previous: FactoryCardRunRecord): Partial<FactoryCardRunRecord> 
     ...(previous.countedFailures ? { countedFailures: previous.countedFailures } : {}),
     ...(previous.runKey !== undefined ? { runKey: previous.runKey } : {}),
   };
+}
+
+/**
+ * Whether a failed attempt the record counted runs again: when the record set the card going again
+ * for it, at the time it named. Read from the record, a failure told twice gets the same answer,
+ * and one told after the card did anything else since gets none.
+ */
+function retryVerdict(record: FactoryCardRunRecord, failure: FactoryRunFailure): FactoryRunRetry {
+  return record.state === 'running' && record.attempts === failure.attempt && record.retryAt !== undefined
+    ? { retryAt: new Date(record.retryAt) }
+    : { retry: false };
 }
 
 /** The failed attempts counted in this visit of the phase; a phase entered anew starts with none. */
@@ -269,8 +282,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if ('runFailed' in pending) {
       if (pending.runFailed.workItemId !== workItemId) return undefined;
       try {
-        const next = await this.#stateAfterRunFailure(pending.runFailed, pending.failure, state);
-        pending.answer = { heard: true };
+        const answer: { verdict?: FactoryRunRetry } = {};
+        const next = await this.#stateAfterRunFailure(pending.runFailed, pending.failure, state, answer);
+        pending.answer = answer;
         return next;
       } catch (error) {
         pending.answer = { error };
@@ -459,16 +473,21 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   }
 
   /**
-   * Tells the card's run that an attempt at running its phase failed: it counts the attempt, and
-   * the last one leaves the card needing attention, with the failure's label as the reason.
+   * Tells the card's run that an attempt at running its phase failed, and answers whether the phase
+   * runs again. The run counts the attempt and decides: another attempt after a backoff, or, for
+   * the last attempt or a failure no attempt can fix, none, leaving the card needing attention with
+   * the failure's label as the reason. Told again, it answers as it did the first time. A failure
+   * that isn't the card's current run's changes nothing and gets no answer; one of a run a person
+   * stopped gets no retry.
    */
-  async runFailed(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<void> {
+  async runFailed(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<FactoryRunRetry | undefined> {
     const pending = { runFailed: seat, failure } satisfies PendingInput as Extract<
       PendingInput,
       { runFailed: unknown }
     >;
     await this.#ask(seat, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+    return pending.answer?.verdict;
   }
 
   /**
@@ -618,6 +637,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       runKey: _run,
       board: _board,
       era: _era,
+      retryAt: _retryAt,
       ...state
     } = recorded;
     return state;
@@ -781,13 +801,16 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   }
 
   /**
-   * What the card is doing once an attempt at running its phase failed. A failure of a session
-   * that doesn't work the card's phase, or one already counted, changes nothing.
+   * What the card is doing once an attempt at running its phase failed, with whether the phase runs
+   * again in `answer`. A failure of a session that doesn't work the card's phase, or of a run that
+   * isn't the card's, changes nothing and gets no verdict: the caller's own policy stands. One
+   * already counted changes nothing and gets the verdict it got then.
    */
   async #stateAfterRunFailure(
     card: FactoryCardSeat,
     failure: FactoryRunFailure,
     previous: FactoryCardRunRecord,
+    answer: { verdict?: FactoryRunRetry },
   ): Promise<FactoryCardRunRecord | undefined> {
     const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
@@ -803,11 +826,19 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       // An earlier attempt told after a later one: the later one already said where the run stands.
       if (failure.attempt < (previous.attempts ?? 0)) return undefined;
       // A card that already needs attention (stopped, say) is not set going by a retry it won't get.
-      if (previous.state === 'needs_attention' && !failure.terminal) return undefined;
+      if (previous.state === 'needs_attention' && !failure.terminal) {
+        answer.verdict = { retry: false };
+        return undefined;
+      }
     }
     const key = `${failure.decisionId}:${failure.attempt}`;
     const heard = previous.countedFailures ?? [];
-    if (heard.includes(key)) return undefined;
+    if (heard.includes(key)) {
+      answer.verdict = retryVerdict(previous, failure);
+      return undefined;
+    }
+    const retryAt = isTerminalRunFailure(failure) ? undefined : retryBackoff(new Date(), failure.attempt);
+    answer.verdict = retryAt ? { retryAt } : { retry: false };
     return {
       phase,
       board: board.id,
@@ -815,10 +846,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...carried(previous),
       countedFailures: [...heard, key].slice(-COUNTED_FAILURES),
       attempts: failure.attempt,
-      // Not the last attempt: the dispatcher runs the phase again.
-      ...(failure.terminal
-        ? { state: 'needs_attention' as const, failure: failure.code, reason: failureLabel(failure.code) }
-        : { state: 'running' as const }),
+      // Not the last attempt: the phase runs again once the backoff is over.
+      ...(retryAt
+        ? { state: 'running' as const, retryAt: retryAt.getTime() }
+        : { state: 'needs_attention' as const, failure: failure.code, reason: failureLabel(failure.code) }),
     };
   }
 
