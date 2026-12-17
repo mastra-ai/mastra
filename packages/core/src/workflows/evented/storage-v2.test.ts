@@ -1059,11 +1059,14 @@ describe('evented step code on storage v2', () => {
  */
 class SerializingPubSub extends EventEmitterPubSub {
   sent: { topic: string; event: any }[] = [];
+  /** Changes what a sender published, as an older sender would have published it. */
+  rewrite?: (topic: string, event: any) => any;
   constructor(private readonly serialize = true) {
     super();
   }
   async publish(topic: string, event: any) {
-    const copy = this.serialize ? JSON.parse(JSON.stringify(event)) : event;
+    const published = this.rewrite?.(topic, event) ?? event;
+    const copy = this.serialize ? JSON.parse(JSON.stringify(published)) : published;
     if (topic === 'workflows' || topic === 'workflows-finish') this.sent.push({ topic, event: copy });
     return super.publish(topic, copy);
   }
@@ -1254,6 +1257,170 @@ describe('evented event sizes on storage v2 (COR-1716)', () => {
       );
     },
   );
+});
+
+// #30236: a nested run's workflow.end carried its whole state twice (`state` and
+// `stepResults.__state`); for a durable agent that is the transcript, once per model step. On v2
+// it now carries the state once, as a patch on the nested run's stored state.
+describe('evented nested run state on storage v2 (#30236)', () => {
+  /** A nested workflow that adds `key` to the state it was started with. */
+  const child = (id: string, key: string) =>
+    createWorkflow({ id, inputSchema: z.any(), outputSchema: z.any(), stateSchema: looseObject })
+      .then(
+        anyStep(`${id}-sets`, async ({ inputData, getState, setState }) => {
+          await setState({ ...(await getState()), [key]: `${key}:${BIG}` });
+          return inputData;
+        }),
+      )
+      .commit();
+  const reads = anyStep('reads', async ({ getState }) => getState());
+  const parent = (storageVersion: 1 | 2) =>
+    createWorkflow({
+      id: 'nested-state',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      stateSchema: looseObject,
+      options: { storageVersion },
+    });
+
+  const shapes: Record<string, { input: unknown; build: (storageVersion: 1 | 2) => any }> = {
+    'a nested step': {
+      input: {},
+      build: v => parent(v).then(child('child', 'a')).then(reads).commit(),
+    },
+    'a dountil over a nested workflow': {
+      input: { n: 0 },
+      build: v =>
+        parent(v)
+          .dountil(
+            createWorkflow({ id: 'child', inputSchema: z.any(), outputSchema: z.any(), stateSchema: looseObject })
+              .then(
+                anyStep('counts', async ({ inputData, getState, setState }) => {
+                  await setState({ ...(await getState()), [`n${inputData.n}`]: BIG });
+                  return { n: inputData.n + 1 };
+                }),
+              )
+              .commit(),
+            async ({ inputData }) => inputData.n >= 3,
+          )
+          .then(reads)
+          .commit(),
+    },
+    'a parallel with two nested arms': {
+      input: {},
+      build: v =>
+        parent(v)
+          .parallel([child('left', 'left'), child('right', 'right')])
+          .then(reads)
+          .commit(),
+    },
+    'a foreach over a nested workflow, two at a time': {
+      input: {},
+      build: v =>
+        parent(v)
+          .then(anyStep('items', async () => [1, 2, 3]))
+          .foreach(child('item', 'item'), { concurrency: 2 })
+          .then(reads)
+          .commit(),
+    },
+    'a nested workflow two levels deep': {
+      input: {},
+      build: v =>
+        parent(v)
+          .then(
+            createWorkflow({ id: 'middle', inputSchema: z.any(), outputSchema: z.any(), stateSchema: looseObject })
+              .then(child('child', 'deep'))
+              .commit(),
+          )
+          .then(reads)
+          .commit(),
+    },
+    'a nested run that bails': {
+      input: {},
+      build: v =>
+        parent(v)
+          .then(
+            createWorkflow({ id: 'child', inputSchema: z.any(), outputSchema: z.any(), stateSchema: looseObject })
+              .then(
+                anyStep('bails', async ({ getState, setState, bail }) => {
+                  await setState({ ...(await getState()), bailed: BIG });
+                  return bail({ early: true });
+                }),
+              )
+              .then(anyStep('skipped', async () => ({ skipped: true })))
+              .commit(),
+          )
+          .then(reads)
+          .commit(),
+    },
+  };
+
+  async function runShape(name: string, storageVersion: 1 | 2, serialize: boolean) {
+    const shape = shapes[name]!;
+    const workflow = shape.build(storageVersion);
+    return withWorkers(
+      workflow,
+      async pubsub => {
+        const run = await workflow.createRun();
+        const result = await run.start({
+          inputData: shape.input,
+          initialState: { root: true },
+          outputOptions: { includeState: true },
+        });
+        const ends = pubsub.sent.filter(({ topic, event }) => topic === 'workflows' && event.type === 'workflow.end');
+        return { result, ends: ends.map(({ event }) => event.data) };
+      },
+      { serialize },
+    );
+  }
+
+  describe.each([true, false])('serialized: %s', serialize => {
+    it.each(Object.keys(shapes))('%s: hands back the same state as v1', async name => {
+      const v1 = await runShape(name, 1, serialize);
+      const v2 = await runShape(name, 2, serialize);
+
+      expect(v2.result.status).toBe('success');
+      expect(v2.result.result).toEqual(v1.result.result);
+      expect(v2.result.state).toEqual(v1.result.state);
+      expect(v2.result.state).toMatchObject({ root: true });
+
+      const nested = v2.ends.filter(data => data.parentWorkflow);
+      expect(nested.length).toBeGreaterThan(0);
+      for (const data of nested) {
+        expect(data).not.toHaveProperty('state');
+        expect(data.stepResults ?? {}).not.toHaveProperty('__state');
+        expect(data.prevResult ?? {}).not.toHaveProperty('__state');
+      }
+      // Callers read the root end as published.
+      const [root] = v2.ends.filter(data => !data.parentWorkflow);
+      expect(root.state).toEqual(v2.result.state);
+      expect(root.stepResults.__state).toEqual(v2.result.state);
+    });
+  });
+
+  // A worker on an older release sends the nested end with its whole state.
+  it("takes the whole state of an older sender's nested end", async () => {
+    const workflow = shapes['a nested step']!.build(2);
+    const sent = { root: true, a: `a:${BIG}`, sender: 'old' };
+    await withWorkers(workflow, async pubsub => {
+      pubsub.rewrite = (topic, event) =>
+        topic === 'workflows' && event.type === 'workflow.end' && event.data.parentWorkflow
+          ? {
+              ...event,
+              data: { ...event.data, state: sent, stepResults: { ...event.data.stepResults, __state: sent } },
+            }
+          : undefined;
+      const run = await workflow.createRun();
+      const result = await run.start({
+        inputData: {},
+        initialState: { root: true },
+        outputOptions: { includeState: true },
+      });
+      expect(result.status).toBe('success');
+      expect((result as any).result).toEqual(sent);
+      expect((result as any).state).toEqual(sent);
+    });
+  });
 });
 
 describe('evented run results on storage v2', () => {
