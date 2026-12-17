@@ -343,7 +343,9 @@ export interface ObservabilityReader {
    *   query params the route declares; on other methods than GET, the validated fields its body schema declares, as
    *   JSON with `content-type: application/json`. Of the caller's headers, only `accept` is sent. Anything else in
    *   the caller's query string is dropped. Not called for signed-out callers outside `mastra dev`, or for requests
-   *   scoped by `organizationId` on the routes that filter by it (they answer 501).
+   *   scoped by the reserved `organizationId` request-context key: those answer 501 with code
+   *   `OBSERVABILITY_READER_UNSUPPORTED`, since the reader's source covers the whole project and can't filter by
+   *   the app's tenants.
    * @param context.path The path below the app's `/observability` route prefix, e.g. `/traces/abc`.
    * @param context.environment The app's environment (`mastra.getEnvironment()`).
    */

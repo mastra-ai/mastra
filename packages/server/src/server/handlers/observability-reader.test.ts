@@ -669,41 +669,64 @@ describe('observability reader', () => {
     });
   });
 
-  // These routes filter by the request's tenant (`organizationId`) in the app's own storage. The
-  // reader's source can't, so it would answer with every tenant's data.
-  describe("on routes that filter by the request's organizationId", () => {
-    const scoped = [
-      [QUERY_TRACES, 'TRACE_QUERY_UNSUPPORTED'],
-      [QUERY_SPANS, 'SPAN_QUERY_UNSUPPORTED'],
-      [AGGREGATE_TRACES, 'TRACE_AGGREGATE_UNSUPPORTED'],
-      [AGGREGATE_SPANS, 'SPAN_AGGREGATE_UNSUPPORTED'],
-      [GET_TRACE_QUERY_FIELDS, 'TRACE_QUERY_DISCOVERY_UNSUPPORTED'],
-      [GET_TRACE_QUERY_VALUES, 'TRACE_QUERY_DISCOVERY_UNSUPPORTED'],
-      [QUERY_THREADS, 'TRACE_QUERY_UNSUPPORTED'],
-    ] as const;
-
-    it.each(scoped.map(([route, code]) => [routeName(route), route, code] as const))(
-      '%s answers 501 for a tenant-scoped request without calling the reader',
-      async (_name, route, code) => {
-        const s = setup();
-        s.requestContext.set('organizationId', 'acme');
-
-        const error = await refusal(callHandler(route, s));
-
-        expect(error.status).toBe(501);
-        expect(await error.getResponse().json()).toEqual({
-          code,
-          message: "The observability reader can't apply this request's organizationId scope.",
-        });
-        expect(s.calls).toHaveLength(0);
-      },
-    );
-
-    it('leaves routes the app does not filter by tenant to the reader', async () => {
+  // The reader's source covers the whole project and can't filter by the app's tenants, so it would
+  // answer a tenant-scoped request with every tenant's data.
+  describe('for a request scoped to a tenant (organizationId)', () => {
+    it.each(routesIn('read'))('%s answers 501 without calling the reader', async (_name, route) => {
       const s = setup();
       s.requestContext.set('organizationId', 'acme');
+
+      const error = await refusal(callHandler(route, s));
+
+      expect(error.status).toBe(501);
+      expect(await error.getResponse().json()).toEqual({
+        code: 'OBSERVABILITY_READER_UNSUPPORTED',
+        message: "The observability reader can't apply this request's organizationId scope.",
+      });
+      expect(s.calls).toHaveLength(0);
+    });
+
+    it('passes an empty organizationId to the reader', async () => {
+      const s = setup();
+      s.requestContext.set('organizationId', '');
       expect(await callHandler(LIST_SCORES, s)).toEqual({ from: 'reader' });
       expect(s.calls).toHaveLength(1);
+    });
+
+    it("reads the app's own storage without a reader", async () => {
+      const s = setup({ reader: false });
+      await seed(s);
+      s.requestContext.set('organizationId', 'acme');
+
+      const result = await send(s, LIST_SCORES);
+
+      expect(result).toMatchObject({ ok: true, result: { scores: [{ scoreId: 'score-1' }] } });
+    });
+
+    it("writes with the app's handler, stamping the tenant", async () => {
+      const s = setup();
+      s.requestContext.set('organizationId', 'acme');
+
+      const result = await send(s, CREATE_FEEDBACK, { body: { feedback: { ...feedbackInput, feedbackId: 'f-4' } } });
+
+      expect(result).toMatchObject({ ok: true });
+      expect(await (await s.store()).getFeedbackById('f-4')).toMatchObject({ organizationId: 'acme' });
+      expect(s.calls).toHaveLength(0);
+    });
+
+    it("answers an unsupported route's own 501", async () => {
+      const s = setup();
+      await seed(s);
+      s.requestContext.set('organizationId', 'acme');
+
+      const result = await send(s, DELETE_SCORES, { body: { scoreIds: ['score-1'] } });
+
+      expect((result as { body: unknown }).body).toEqual({
+        code: 'OBSERVABILITY_READER_UNSUPPORTED',
+        message:
+          "DELETE /observability/scores isn't supported when observability is read through a reader: the app can't change the data the reader reads.",
+      });
+      expect(s.calls).toHaveLength(0);
     });
   });
 

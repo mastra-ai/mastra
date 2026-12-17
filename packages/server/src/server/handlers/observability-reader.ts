@@ -21,30 +21,18 @@ const SERVER_CONTEXT: Record<keyof ServerContext, true> = {
 };
 export const SERVER_CONTEXT_KEYS: ReadonlySet<string> = new Set([...Object.keys(SERVER_CONTEXT), 'tools']);
 
-/** The 501 codes the routes that filter by the request's `organizationId` declare. */
-export type OrganizationScopeUnsupportedCode =
-  | 'TRACE_QUERY_UNSUPPORTED'
-  | 'TRACE_QUERY_DISCOVERY_UNSUPPORTED'
-  | 'TRACE_AGGREGATE_UNSUPPORTED'
-  | 'SPAN_QUERY_UNSUPPORTED'
-  | 'SPAN_AGGREGATE_UNSUPPORTED';
-
 /**
  * What an app with an observability reader does with an observability route. A route without one (the
  * writes: adding scores and feedback, replacing feedback, reviewing it) is left alone: its own handler
  * answers, and the app's exporters carry the write to the reader's source.
- * - `read`: the reader answers. `organizationScopeCode` is set on routes that filter by the request's
- *   `organizationId`, which the reader can't apply, so they answer 501 with that code instead. `enrich`
+ * - `read`: the reader answers, unless the request is scoped to a tenant (`organizationId`): the reader's
+ *   source covers the whole project and can't filter by the app's tenants, so those answer 501. `enrich`
  *   adds to the reader's result what only the app knows (e.g. feedback authors).
  * - `unsupported`: 501, since the app can't change the data the reader reads (deletes, trace scoring).
  *   Without a reader the handler answers.
  */
 export type ObservabilityReaderAccess =
-  | {
-      mode: 'read';
-      organizationScopeCode?: OrganizationScopeUnsupportedCode;
-      enrich?: (result: any, params: ReaderParams) => Promise<unknown>;
-    }
+  | { mode: 'read'; enrich?: (result: any, params: ReaderParams) => Promise<unknown> }
   | { mode: 'unsupported' };
 
 export interface ReaderParams {
@@ -106,7 +94,7 @@ function readHandler(route: ServerRoute<any, any, any>, access: Extract<Observab
     // who can reach its port (see `isDevPlaygroundRequest`); the host and origin checks only stop
     // other web pages, since a client off the browser can send any `Host`.
     if (!params.requestContext?.get(MASTRA_USER_KEY)) refuseUnlessDevStudio(params.request);
-    refuseOrganizationScope(access.organizationScopeCode, params.requestContext);
+    refuseTenantScope(params.requestContext);
 
     const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), params);
     const response = await reader.handle(toReaderRequest(route, path, params, queryKeys, bodyShape), {
@@ -192,14 +180,13 @@ function refuseUnlessDevStudio(request: Request | undefined) {
   }
 }
 
-// Same fail-closed answer the routes give when their store can't apply the request's scope.
-function refuseOrganizationScope(
-  code: OrganizationScopeUnsupportedCode | undefined,
-  requestContext: RequestContext | undefined,
-) {
+function refuseTenantScope(requestContext: RequestContext | undefined) {
   const organizationId = requestContext?.get('organizationId');
-  if (code && typeof organizationId === 'string' && organizationId.length > 0) {
-    const body = { code, message: "The observability reader can't apply this request's organizationId scope." };
+  if (typeof organizationId === 'string' && organizationId.length > 0) {
+    const body = {
+      code: 'OBSERVABILITY_READER_UNSUPPORTED',
+      message: "The observability reader can't apply this request's organizationId scope.",
+    };
     throw new HTTPException(501, { message: body.message, res: Response.json(body, { status: 501 }) });
   }
 }

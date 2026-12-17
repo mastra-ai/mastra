@@ -22,6 +22,6 @@ The reader only answers reads:
 - Reviewing or replacing feedback only works on feedback stored in the app.
 - Deleting scores, feedback or traces, and scoring traces from Studio, answer 501 (`OBSERVABILITY_READER_UNSUPPORTED`).
 - The legacy `/api/scores` and `/api/logs` routes still read the app's storage.
-- Requests scoped by `organizationId` answer 501 on the trace, span and thread query routes.
+- Reads scoped by the reserved `organizationId` request-context key answer 501 (`OBSERVABILITY_READER_UNSUPPORTED`): the project can't filter by your app's tenants.
 - Results default to the app's environment, but anyone who may read observability can read every environment in the project.
 - Without `server.auth`, it only answers Studio at `localhost` under `mastra dev`.

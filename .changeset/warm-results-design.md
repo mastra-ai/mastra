@@ -15,4 +15,4 @@ new Observability({
 - **Writes** (adding scores and feedback, replacing feedback, updating its review status) run the app's own route: they're written to the app's observability store as the signed-in user, with the usual ownership checks, and handed to the exporters. The reader never sees them.
 - **Deletes and trace scoring** answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED` while a reader is configured, so the app doesn't report a delete it can't make in the reader's data.
 
-Requests scoped by `organizationId` answer 501 on the routes that filter by it. Without `server.auth`, the reader only answers Studio at `localhost` under `mastra dev`; a built app answers 403.
+Reads scoped by the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`, since the reader's source covers the whole project and can't filter by your app's tenants. Without `server.auth`, the reader only answers Studio at `localhost` under `mastra dev`; a built app answers 403.

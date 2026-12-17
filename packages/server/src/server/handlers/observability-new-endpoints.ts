@@ -330,7 +330,7 @@ function resolveTraceQueryScope(
 }
 
 export const QUERY_TRACES = createNewRoute(NEW_ROUTE_DEFS.QUERY_TRACES, {
-  reader: { mode: 'read', organizationScopeCode: 'TRACE_QUERY_UNSUPPORTED' },
+  reader: { mode: 'read' },
   mcp: {
     toolset: 'observability',
     name: 'query_traces',
@@ -525,7 +525,7 @@ const traceAggregateValidationError: ValidationErrorHook = error => ({
 });
 
 export const AGGREGATE_TRACES = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_TRACES, {
-  reader: { mode: 'read', organizationScopeCode: 'TRACE_AGGREGATE_UNSUPPORTED' },
+  reader: { mode: 'read' },
   mcp: {
     toolset: 'observability',
     name: 'aggregate_traces',
@@ -675,7 +675,7 @@ const spanAggregateValidationError: ValidationErrorHook = error => ({
 });
 
 export const AGGREGATE_SPANS = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_SPANS, {
-  reader: { mode: 'read', organizationScopeCode: 'SPAN_AGGREGATE_UNSUPPORTED' },
+  reader: { mode: 'read' },
   mcp: {
     toolset: 'observability',
     name: 'aggregate_spans',
@@ -816,7 +816,7 @@ const spanQueryValidationError: ValidationErrorHook = error => ({
 });
 
 export const QUERY_SPANS = createNewRoute(NEW_ROUTE_DEFS.QUERY_SPANS, {
-  reader: { mode: 'read', organizationScopeCode: 'SPAN_QUERY_UNSUPPORTED' },
+  reader: { mode: 'read' },
   mcp: {
     toolset: 'observability',
     name: 'query_spans',
@@ -947,7 +947,7 @@ if (QUERY_SPANS.openapi) {
 }
 
 export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_FIELDS, {
-  reader: { mode: 'read', organizationScopeCode: 'TRACE_QUERY_DISCOVERY_UNSUPPORTED' },
+  reader: { mode: 'read' },
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_fields',
@@ -1045,7 +1045,7 @@ export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QU
 });
 
 export const GET_TRACE_QUERY_VALUES = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_VALUES, {
-  reader: { mode: 'read', organizationScopeCode: 'TRACE_QUERY_DISCOVERY_UNSUPPORTED' },
+  reader: { mode: 'read' },
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_values',
@@ -1120,7 +1120,7 @@ for (const route of [GET_TRACE_QUERY_FIELDS, GET_TRACE_QUERY_VALUES]) {
 }
 
 export const QUERY_THREADS = createNewRoute(NEW_ROUTE_DEFS.QUERY_THREADS, {
-  reader: { mode: 'read', organizationScopeCode: 'TRACE_QUERY_UNSUPPORTED' },
+  reader: { mode: 'read' },
   mcp: {
     toolset: 'observability',
     name: 'query_threads',

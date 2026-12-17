@@ -144,7 +144,7 @@ The reader only answers reads. The server calls it after its own auth and permis
 - Reviewing or replacing feedback only works on feedback stored in your app. Feedback that only exists in the project answers 404.
 - Deleting scores, feedback or traces, and scoring traces from Studio, answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`: the app can't change the project's data. Studio still shows the feedback delete button.
 - The legacy `/api/scores` and `/api/logs` routes still read your app's storage.
-- Requests scoped to a tenant with the reserved `organizationId` request-context key answer 501 on the trace, span and thread query routes, which filter by it in local storage. The project can't filter by your app's tenants.
+- Reads scoped to a tenant with the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`. The project holds every tenant's data and can't filter by your app's tenants.
 - Results default to the app's environment (`Mastra({ environment })`, `development` under `mastra dev`). Anyone who may read observability can still filter for any other environment in the project.
 - Without `server.auth`, the server only uses the reader under `mastra dev`, for Studio at `localhost`. A built app without `server.auth` answers 403. `mastra dev` trusts anyone who can reach its port, so set `server.auth` when it runs on a shared network.
 
