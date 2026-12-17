@@ -142,16 +142,14 @@ export async function readSessionRuns(sources: SessionRunSources, query: Session
   if (asked.size === 0) return facts;
 
   const isolated = new Set([...(query.isolatedSessionIds ?? [])].filter(sessionId => asked.has(sessionId)));
-  const ownThreads = [...asked].map(sessionId => {
+  // A card's run sits under the project's resource, as a shared session's does, unless it was isolated.
+  const ownResource = (sessionId: string): string => {
+    if (isolated.has(sessionId)) return sessionId;
     const session = query.session(sessionId);
-    // A card's run sits under the project's resource, as a shared session's does, unless it was isolated.
-    const resourceId = isolated.has(sessionId)
-      ? sessionId
-      : session?.visibility === 'private' && !query.cardSessionIds.has(sessionId)
-        ? session.userId
-        : shared;
-    return { threadId: sessionId, resourceId };
-  });
+    if (session?.visibility === 'private' && !query.cardSessionIds.has(sessionId)) return session.userId;
+    return shared;
+  };
+  const ownThreads = [...asked].map(sessionId => ({ threadId: sessionId, resourceId: ownResource(sessionId) }));
   const reaches = (resourceId: string) =>
     resourceId === shared || resourceId === query.viewerUserId || asked.has(resourceId);
   // Only these resources hold a parked run the reader may see: a private session parks on its owner alone.
@@ -165,7 +163,7 @@ export async function readSessionRuns(sources: SessionRunSources, query: Session
     if (!reaches(thread.resourceId)) return undefined;
     if (asked.has(thread.threadId)) return thread.threadId;
     if (asked.has(thread.resourceId)) return thread.resourceId;
-    const named = sources.sessionOfThread ? await sources.sessionOfThread(thread) : undefined;
+    const named = await sources.sessionOfThread?.(thread);
     if (!named || !asked.has(named)) return undefined;
     // Anyone in the project can write a thread under its resource, so only a shared session's name counts there.
     if (thread.resourceId === shared && query.session(named)?.visibility === 'private') return undefined;
