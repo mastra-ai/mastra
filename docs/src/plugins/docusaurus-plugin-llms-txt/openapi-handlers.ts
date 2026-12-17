@@ -163,25 +163,15 @@ function handleSchemaItem(state: State, node: Element): ListItem {
     header = holder.children.find(
       (child): child is Element => isElement(child) && hasClass(child, 'openapi-schema__container'),
     )
-    // Object rows hide their nested schema in a "Show details" disclosure; keep only its content.
-    body = holder.children
-      .filter(child => child !== header)
-      .flatMap(child =>
-        isElement(child) && child.tagName === 'details' && hasClass(child, 'openapi-schema__children')
-          ? child.children.filter(grand => !(isElement(grand) && grand.tagName === 'summary'))
-          : [child],
-      )
+    body = holder.children.filter(child => child !== header)
     bodyParent = holder
   }
 
   const headerChildren: PhrasingContent[] = []
   if (header) {
-    // Nested names are prefixed with their parent path, which the list nesting already shows.
-    const ownText = (el: ElementContent): string =>
-      isElement(el) ? (hasClass(el, 'openapi-schema__parents') ? '' : el.children.map(ownText).join('')) : textOf(el)
     const part = (name: string) => {
       const el = findDescendant(header, child => hasClass(child, name))
-      return el ? ownText(el).trim() : ''
+      return el ? textOf(el).trim() : ''
     }
     const name = part('openapi-schema__property')
     const type = part('openapi-schema__name') || part('openapi-schema__type')
@@ -201,25 +191,19 @@ function handleSchemaItem(state: State, node: Element): ListItem {
   }
 
   const blocks = asBlocks(convertChildren(state, bodyParent, body))
-  const compositionOf = (block: Block | undefined) => {
-    if (block?.type !== 'paragraph' || block.children.length !== 1) return undefined
-    const only = block.children[0]
-    return only?.type === 'text' ? COMPOSITION_LABELS[only.value.trim()] : undefined
-  }
   const first = blocks[0]
-  if (
-    first?.type === 'paragraph' &&
-    !compositionOf(first) &&
-    headerChildren.length > 0 &&
-    first.children[0]?.type !== 'strong'
-  ) {
-    // Fold the description into the header line.
-    headerChildren.push({ type: 'text', value: ': ' }, ...first.children)
-    blocks.shift()
+  if (first?.type === 'paragraph') {
+    const only = first.children.length === 1 ? first.children[0] : undefined
+    const composition = only?.type === 'text' ? COMPOSITION_LABELS[only.value.trim()] : undefined
+    if (composition) {
+      // A bare "anyOf"/"oneOf" badge introduces the variant tabs that follow.
+      first.children = [{ type: 'text', value: composition }]
+    } else if (headerChildren.length > 0 && first.children[0]?.type !== 'strong') {
+      // Fold the description into the header line.
+      headerChildren.push({ type: 'text', value: ': ' }, ...first.children)
+      blocks.shift()
+    }
   }
-  // A bare "anyOf"/"oneOf" badge, before or after the description, introduces the variant tabs that follow.
-  const composition = compositionOf(blocks[0])
-  if (composition && blocks[0]?.type === 'paragraph') blocks[0].children = [{ type: 'text', value: composition }]
 
   const children: Block[] = headerChildren.length > 0 ? [{ type: 'paragraph', children: headerChildren }] : []
   children.push(...blocks)

@@ -71,44 +71,6 @@ describe('OpenAPI schema properties', () => {
         '  - **type** (`string`)',
     )
   })
-
-  // Since theme 5.3.0, object rows keep their header outside a "Show details" disclosure
-  // and nested names carry their parent path.
-  function nodeProperty(name: string, type: string, inner: string, description = ''): string {
-    return `<div class=openapi-schema__list-item id=request-${name}><div class=openapi-schema__node><span class=openapi-schema__container><strong class=openapi-schema__property>${name}</strong><a class=hash-link href=#request-${name}></a><span class=openapi-schema__name> <!-- -->${type}</span></span>${description}<details class="openapi-markdown__details openapi-schema__children" data-collapsed=true><summary>Show details<span class=openapi-explorer__sr-only> (${name})</span></summary><div><div><div style=margin-left:1rem>${inner}</div></div></div></details></div></div>`
-  }
-
-  function childProperty(parents: string, name: string, type: string): string {
-    return `<div class=openapi-schema__list-item><div><span class=openapi-schema__container><strong class=openapi-schema__property><span class=openapi-schema__parents>${parents}</span>${name}</strong><span class=openapi-schema__name>${type}</span></span></div></div>`
-  }
-
-  it('unwraps the "Show details" disclosure and drops parent paths from names', async () => {
-    const md = await convert(
-      `<ul>${nodeProperty('messages', 'object[]', childProperty('messages.', 'role', 'string'), '<p>Chat messages.</p>')}</ul>`,
-    )
-
-    expect(md).toBe('- **messages** (`object[]`): Chat messages.\n  - **role** (`string`)')
-  })
-
-  it('labels anyOf variants inside a "Show details" disclosure', async () => {
-    const variants = tabs(
-      'openapi-tabs__schema-container',
-      ['string', 'object'],
-      [`<ul>${property('', 'string')}</ul>`, `<ul>${childProperty('error.', 'type', 'string')}</ul>`],
-    )
-    const md = await convert(
-      `<ul>${nodeProperty('error', 'object', `<span class="badge badge--info">anyOf</span>${variants}`)}</ul>`,
-    )
-
-    expect(md).toBe(
-      '- **error** (`object`)\n\n' +
-        '  Any of:\n\n' +
-        '  **string**:\n' +
-        '  - `string`\n\n' +
-        '  **object**:\n' +
-        '  - **type** (`string`)',
-    )
-  })
 })
 
 describe('OpenAPI collapsibles and tabs', () => {
