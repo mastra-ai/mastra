@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react';
 import { ActivityItem } from '../activity';
-import type { ActivityAppearance } from '../activity';
 import { messagePreview, messagePreviewShowsAll } from './message-preview';
 import { Badge } from '@/ds/components/Badge';
 import type { BadgeVariant } from '@/ds/components/Badge';
@@ -22,8 +21,6 @@ export interface NotificationActivityProps {
   extraBadges?: ReactNode;
   /** A label shown above the message once opened, e.g. to flag it as untrusted. */
   messageLabel?: string;
-  /** `inline` reads like the transcript's other activity lines: their icon size and type, no row surface. */
-  appearance?: ActivityAppearance;
 }
 
 const priorityBadgeVariants: Partial<Record<string, BadgeVariant>> = {
@@ -44,15 +41,14 @@ export function NotificationActivity({
   defaultOpen,
   extraBadges,
   messageLabel,
-  appearance = 'row',
 }: NotificationActivityProps) {
   const lineHoldsMessage = messagePreviewShowsAll(message) && !messageLabel;
   const hasBadges = Boolean(priority || status || pending || extraBadges);
 
   return (
     <ActivityItem
-      appearance={appearance}
-      prominent={appearance === 'inline'}
+      // It sits among the transcript's activity lines, which read at answer size.
+      prominent
       label={label}
       detail={messagePreview(message)}
       icon={icon ?? <IconBell2 className="text-warning-foreground" aria-hidden />}

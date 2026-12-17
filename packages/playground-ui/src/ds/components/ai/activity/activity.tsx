@@ -12,14 +12,10 @@ import { cn } from '@/lib/utils';
 
 type ActivityStatus = 'idle' | 'running' | 'error';
 
-/** `row` sits on a hover surface; `inline` reads as text beside prose: no surface, no inset, the line lifts on hover. */
-type ActivityAppearance = 'row' | 'inline';
-
 interface ActivityContextValue {
   open: boolean;
   foldable: boolean;
   status: ActivityStatus;
-  appearance: ActivityAppearance;
   nested: boolean;
   prominent: boolean;
   toggle: () => void;
@@ -31,13 +27,6 @@ const LIFTS_TO_MUTED = `${LIFTS} group-hover/row:text-muted-foreground group-has
 
 const ActivityContext = createContext<ActivityContextValue | undefined>(undefined);
 
-const DefaultAppearanceContext = createContext<ActivityAppearance>('row');
-
-/** Sets the appearance of every `Activity` below it that doesn't set its own, such as `inline` for a whole transcript. */
-export function ActivityAppearanceProvider({ value, children }: { value: ActivityAppearance; children: ReactNode }) {
-  return <DefaultAppearanceContext value={value}>{children}</DefaultAppearanceContext>;
-}
-
 // Stryker disable next-line ArrowFunction: the default callback is intentionally behaviorless.
 const noopOpenChange = () => {};
 
@@ -45,10 +34,6 @@ function useActivity() {
   const context = useContext(ActivityContext);
   if (!context) throw new Error('Activity compounds must be rendered within Activity');
   return context;
-}
-
-function useInline() {
-  return useContext(ActivityContext)?.appearance === 'inline';
 }
 
 export interface ActivityProps extends Omit<
@@ -60,7 +45,6 @@ export interface ActivityProps extends Omit<
   onOpenChange?: (open: boolean) => void;
   foldable?: boolean;
   status?: ActivityStatus;
-  appearance?: ActivityAppearance;
   /** Reads at answer size, for the line that leads a run: a 20px icon, the label in `subheading`, the detail in
    * `body`. By default the line is a caption beside the prose. */
   prominent?: boolean;
@@ -75,15 +59,12 @@ export function Activity({
   onOpenChange = noopOpenChange,
   foldable = true,
   status = 'idle',
-  appearance: appearanceProp,
   prominent = false,
   appear = false,
   className,
   children,
   ...props
 }: ActivityProps) {
-  const defaultAppearance = useContext(DefaultAppearanceContext);
-  const appearance = appearanceProp ?? defaultAppearance;
   const nested = useContext(ActivityContext) !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const open = controlledOpen ?? (foldable && uncontrolledOpen);
@@ -96,14 +77,13 @@ export function Activity({
 
   return (
     <ActivityContext.Provider
-      value={{ open, foldable, status, appearance, nested, prominent, toggle: () => handleOpenChange(!open) }}
+      value={{ open, foldable, status, nested, prominent, toggle: () => handleOpenChange(!open) }}
     >
       <Collapsible
         open={open}
         onOpenChange={handleOpenChange}
-        // `--activity-inset`: a row header's start padding, which the content's rail also reads to sit under the icon.
         className={cn(
-          'max-w-full min-w-0 [--activity-inset:calc(var(--spacing)*1.5)]',
+          'max-w-full min-w-0',
           appear && 'fade-in-0 slide-in-from-bottom-1 motion-safe:animate-in',
           className,
         )}
@@ -112,7 +92,6 @@ export function Activity({
         aria-invalid={status === 'error' || undefined}
         aria-describedby={status === 'idle' ? undefined : statusId}
         data-status={status}
-        data-appearance={appearance}
         {...props}
       >
         {children}
@@ -126,18 +105,11 @@ export function Activity({
 }
 
 export const ActivityTrigger = ({ className, children, ...props }: ComponentProps<'div'>) => {
-  const { foldable, appearance } = useActivity();
+  const { foldable } = useActivity();
   const lineId = useId();
 
   return (
-    <div
-      className={cn(
-        'group/row relative w-full min-w-0 rounded-md transition-colors motion-reduce:transition-none',
-        foldable && appearance === 'row' && 'hover:bg-fill',
-        className,
-      )}
-      {...props}
-    >
+    <div className={cn('group/row relative w-full min-w-0 rounded-md', className)} {...props}>
       {foldable && (
         <CollapsibleTrigger
           aria-labelledby={lineId}
@@ -152,16 +124,12 @@ export const ActivityTrigger = ({ className, children, ...props }: ComponentProp
 };
 
 export const ActivityHeader = ({ className, children, ...props }: ComponentProps<'span'>) => {
-  const { status, appearance } = useActivity();
+  const { status } = useActivity();
 
   return (
     <Shimmer
       active={status === 'running'}
-      className={cn(
-        'flex min-w-0 items-center gap-2 py-1',
-        appearance === 'inline' ? 'w-fit max-w-full' : 'w-full px-(--activity-inset)',
-        className,
-      )}
+      className={cn('flex w-fit max-w-full min-w-0 items-center gap-2 py-1', className)}
       {...props}
     >
       {children}
@@ -186,7 +154,7 @@ export const ActivityLeading = ({ className, children, ...props }: ComponentProp
 };
 
 export const ActivityIcon = ({ className, ...props }: ComponentProps<'span'>) => {
-  const { status, appearance, prominent } = useActivity();
+  const { status, prominent } = useActivity();
 
   return (
     <span
@@ -194,8 +162,7 @@ export const ActivityIcon = ({ className, ...props }: ComponentProps<'span'>) =>
         'flex size-icon-sm shrink-0 items-center justify-center [&_svg]:shrink-0',
         // A prominent icon grows past its box instead of growing the box, so the line keeps its height.
         prominent ? '[&_svg]:size-icon-md' : '[&_svg]:size-icon-sm',
-        status === 'error' ? 'text-destructive-foreground' : 'text-subtle-foreground',
-        status !== 'error' && appearance === 'inline' && LIFTS_TO_MUTED,
+        status === 'error' ? 'text-destructive-foreground' : cn('text-subtle-foreground', LIFTS_TO_MUTED),
         className,
       )}
       {...props}
@@ -215,7 +182,6 @@ export interface ActivityLabelProps extends Omit<ComponentProps<typeof Txt>, 'wr
 }
 
 export const ActivityLabel = ({ wrap = false, clip = false, className, ...props }: ActivityLabelProps) => {
-  const inline = useInline();
   const prominent = useContext(ActivityContext)?.prominent ?? false;
 
   return (
@@ -225,7 +191,7 @@ export const ActivityLabel = ({ wrap = false, clip = false, className, ...props 
       tone="muted"
       className={cn(
         clip ? CLIPPED : wrap ? 'min-w-0 break-words' : 'shrink-0 truncate',
-        inline ? `max-w-none ${LIFTS_TO_FOREGROUND}` : 'max-w-[55%]',
+        LIFTS_TO_FOREGROUND,
         className,
       )}
       {...props}
@@ -248,7 +214,6 @@ export interface ActivityDetailProps extends Omit<ComponentProps<typeof Txt>, 'f
 
 export const ActivityDetail = ({ wrap = false, clip = false, className, children, ...props }: ActivityDetailProps) => {
   const arriving = useArriving();
-  const inline = useInline();
   const prominent = useContext(ActivityContext)?.prominent ?? false;
   const relative = useRelativePaths();
 
@@ -259,7 +224,7 @@ export const ActivityDetail = ({ wrap = false, clip = false, className, children
       tone="muted"
       className={cn(
         clip ? CLIPPED : cn('min-w-0', wrap ? 'break-words' : 'truncate'),
-        inline && LIFTS_TO_FOREGROUND,
+        LIFTS_TO_FOREGROUND,
         arriving,
         className,
       )}
@@ -273,27 +238,6 @@ export const ActivityDetail = ({ wrap = false, clip = false, className, children
 export const ActivitySummary = ({ className, ...props }: ComponentProps<'span'>) => (
   <span className={cn('flex min-w-0 items-center gap-1', className)} {...props} />
 );
-
-export interface ActivitySpacerProps extends ComponentProps<'span'> {
-  rule?: boolean;
-}
-
-export const ActivitySpacer = ({ rule, className, ...props }: ActivitySpacerProps) => {
-  const inline = useInline();
-
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        'min-w-2 flex-1',
-        rule && 'h-px bg-border mask-r-from-[calc(100%-min(100%,160px))]',
-        inline && !rule && 'hidden',
-        className,
-      )}
-      {...props}
-    />
-  );
-};
 
 const trailingGaps = {
   icons: 'gap-1',
@@ -358,18 +302,16 @@ export const ActivityHeadline = ({
   badges,
   ...props
 }: ActivityHeadlineProps) => {
-  const { status, appearance } = useActivity();
+  const { status } = useActivity();
   const hasBadges = Boolean(badges);
-  const labelShrinks = Boolean(description) || (appearance === 'inline' && !detail);
+  const labelShrinks = Boolean(description) || !detail;
 
   return (
     <ActivityHeader {...props}>
       <ActivityLeading>{leading}</ActivityLeading>
       <ActivityIcon>{icon}</ActivityIcon>
       <span className={cn('contents', hasBadges && 'flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1')}>
-        <ActivityLabel className={cn(labelShrinks && 'max-w-none min-w-0 shrink')}>
-          {description || label}
-        </ActivityLabel>
+        <ActivityLabel className={cn(labelShrinks && 'min-w-0 shrink')}>{description || label}</ActivityLabel>
         {badges}
         {!description && detail && (
           <ActivityDetail wrap={wrapDetail} className={cn(hasBadges && 'grow basis-40')}>
@@ -377,7 +319,6 @@ export const ActivityHeadline = ({
           </ActivityDetail>
         )}
       </span>
-      <ActivitySpacer className={cn(hasBadges && 'flex-none')} />
       {status === 'error' && (
         <ActivityTrailing>
           <IconCrossMedium
@@ -395,8 +336,7 @@ export const ActivityHeadline = ({
 export interface ActivityContentProps extends ComponentProps<typeof CollapsibleContent> {
   /** Drop the rail and its indent, so the content lines up with the text around the line. */
   flush?: boolean;
-  /** For a list of rows that bring their own inset (nested activities on a hover surface): the indent gives that
-   * inset back, so a row's text lines up with plain content, and the room above and below tightens to 2px. */
+  /** For a list of nested activity lines: the room above and below tightens to 2px. */
   rows?: boolean;
 }
 
@@ -406,31 +346,24 @@ export const ActivityContent = ({
   className,
   children,
   ...props
-}: ActivityContentProps) => {
-  const inline = useInline();
-
-  return (
-    <CollapsibleContent className="max-w-full min-w-0" {...props}>
-      <div
-        className={cn(
-          'relative flex max-w-full min-w-0 flex-col',
-          rows ? 'py-0.5' : 'py-1.5',
-          !flush &&
-            "gap-1.5 before:absolute before:inset-y-0 before:left-0 before:w-px before:bg-border before:mask-b-from-[calc(100%-min(40%,80px))] before:content-['']",
-          !flush && (rows ? 'pl-[calc(--spacing(4)-var(--activity-inset))]' : 'pr-1 pl-4'),
-          // The rail runs under the icon's centre: half the icon's box, after the row header's inset when it has one.
-          !flush &&
-            (inline
-              ? 'ml-[calc(var(--spacing-icon-sm)/2)]'
-              : 'ml-[calc(var(--activity-inset)+var(--spacing-icon-sm)/2)]'),
-          className,
-        )}
-      >
-        <ArrivalScope>{children}</ArrivalScope>
-      </div>
-    </CollapsibleContent>
-  );
-};
+}: ActivityContentProps) => (
+  <CollapsibleContent className="max-w-full min-w-0" {...props}>
+    <div
+      className={cn(
+        'relative flex max-w-full min-w-0 flex-col',
+        rows ? 'py-0.5' : 'py-1.5',
+        !flush &&
+          "gap-1.5 before:absolute before:inset-y-0 before:left-0 before:w-px before:bg-border before:mask-b-from-[calc(100%-min(40%,80px))] before:content-['']",
+        !flush && cn('pl-4', !rows && 'pr-1'),
+        // The rail runs under the icon's centre: half the icon's box.
+        !flush && 'ml-[calc(var(--spacing-icon-sm)/2)]',
+        className,
+      )}
+    >
+      <ArrivalScope>{children}</ArrivalScope>
+    </div>
+  </CollapsibleContent>
+);
 
 export interface ActivityItemProps extends Omit<ActivityProps, 'children' | 'open' | 'onOpenChange' | 'foldable'> {
   icon: ReactNode;
@@ -463,4 +396,4 @@ export function ActivityItem({
   );
 }
 
-export type { ActivityAppearance, ActivityStatus };
+export type { ActivityStatus };

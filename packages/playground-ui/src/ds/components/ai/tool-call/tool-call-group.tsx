@@ -9,7 +9,6 @@ import {
   ActivityIcon,
   ActivityLabel,
   ActivityLeading,
-  ActivitySpacer,
   ActivitySummary,
   ActivityTrailing,
   ActivityTrigger,
@@ -59,7 +58,6 @@ export function ToolCallGroup({ steps, leading, children }: ToolCallGroupProps) 
             live && live.detail && <ActivityDetail>{live.detail}</ActivityDetail>
           )}
           <GroupKinds steps={steps} />
-          <ActivitySpacer rule />
           <ActivityTrailing>
             <GroupProgress steps={steps} />
           </ActivityTrailing>

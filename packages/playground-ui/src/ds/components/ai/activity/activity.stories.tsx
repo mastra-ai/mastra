@@ -10,7 +10,6 @@ import {
   ActivityIcon,
   ActivityItem,
   ActivityLabel,
-  ActivitySpacer,
   ActivityTrigger,
 } from './activity';
 import { Badge } from '@/ds/components/Badge';
@@ -39,7 +38,6 @@ const meta = {
   },
   argTypes: {
     status: { control: 'inline-radio', options: ['idle', 'running', 'error'] },
-    appearance: { control: 'inline-radio', options: ['row', 'inline'] },
     collapsible: { control: 'boolean' },
     icon: { control: false },
     children: { control: false },
@@ -70,7 +68,7 @@ export const Folded: Story = {};
 export const Expanded: Story = { args: { defaultOpen: true } };
 
 export const Inline: Story = {
-  args: { appearance: 'inline', defaultOpen: true },
+  args: { defaultOpen: true },
   decorators: [
     Story => (
       <div className="flex flex-col gap-2 text-body-sm text-foreground">
@@ -176,7 +174,6 @@ function ControlledExample() {
           <ActivityIcon>◆</ActivityIcon>
           <ActivityLabel>Custom result</ActivityLabel>
           <ActivityDetail>{open ? 'Expanded' : 'Collapsed'}</ActivityDetail>
-          <ActivitySpacer rule />
           <ActivityDisclosure />
         </ActivityHeader>
       </ActivityTrigger>

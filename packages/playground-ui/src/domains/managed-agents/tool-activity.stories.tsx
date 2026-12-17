@@ -12,7 +12,6 @@ import { ChatRunningContext } from '@/domains/chat/context/chat-context';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import type { ToolApprovalOptions } from '@/domains/chat/context/tool-call-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
-import { ActivityAppearanceProvider } from '@/ds/components/ai/activity';
 import { Message } from '@/ds/components/Message';
 import { Txt } from '@/ds/components/Txt';
 
@@ -166,8 +165,6 @@ interface ToolActivityReplayProps {
   summary: NonNullable<ToolActivityOptions['summary']>;
   /** Names Slack and Linear from their tool names, as Platform does from its integration catalog. */
   namesIntegrations: boolean;
-  /** How the activity lines read: on a hover surface, or as text beside the reply. */
-  appearance: NonNullable<AgentChatFeatures['activityAppearance']>;
   /** Plays the run on its own, holding on the approval until it is answered. */
   autoplay: boolean;
   /** The frame the run opens on. */
@@ -184,7 +181,6 @@ function ToolActivityReplay({
   collapseFrom,
   summary,
   namesIntegrations,
-  appearance,
   autoplay,
   startAt,
 }: ToolActivityReplayProps) {
@@ -230,7 +226,6 @@ function ToolActivityReplay({
   if (!frame) return null;
   const features: AgentChatFeatures = {
     contextSignals,
-    activityAppearance: appearance,
     toolActivity: { collapses, collapseFrom, summary, toolSource: namesIntegrations ? toolSource : undefined },
   };
   return (
@@ -242,26 +237,24 @@ function ToolActivityReplay({
       </Txt>
       <Message from="user">Check our refund window, tell #billing and file a Linear issue to document it.</Message>
       <AgentChatFeaturesProvider value={features}>
-        <ActivityAppearanceProvider value={appearance}>
-          <ToolCallProvider
-            approveToolcall={answer}
-            declineToolcall={answer}
-            approveToolcallGenerate={noop}
-            declineToolcallGenerate={noop}
-            approveNetworkToolcall={noop}
-            declineNetworkToolcall={noop}
-            isRunning={false}
-            toolCallApprovals={{}}
-            networkToolCallApprovals={{}}
-            approvalOptions={APPROVAL}
+        <ToolCallProvider
+          approveToolcall={answer}
+          declineToolcall={answer}
+          approveToolcallGenerate={noop}
+          declineToolcallGenerate={noop}
+          approveNetworkToolcall={noop}
+          declineNetworkToolcall={noop}
+          isRunning={false}
+          toolCallApprovals={{}}
+          networkToolCallApprovals={{}}
+          approvalOptions={APPROVAL}
+        >
+          <ChatRunningContext.Provider
+            value={{ isRunning: frame.running, activeRunId: 'run-1', cancelRun: noop, canSendWhileStreaming: false }}
           >
-            <ChatRunningContext.Provider
-              value={{ isRunning: frame.running, activeRunId: 'run-1', cancelRun: noop, canSendWhileStreaming: false }}
-            >
-              <MessageRow message={reply(frame.parts, frame.awaiting)} />
-            </ChatRunningContext.Provider>
-          </ToolCallProvider>
-        </ActivityAppearanceProvider>
+            <MessageRow message={reply(frame.parts, frame.awaiting)} />
+          </ChatRunningContext.Provider>
+        </ToolCallProvider>
       </AgentChatFeaturesProvider>
     </div>
   );
@@ -287,7 +280,6 @@ const meta = {
     collapseFrom: 2,
     summary: 'words',
     namesIntegrations: true,
-    appearance: 'inline',
     autoplay: false,
     startAt: 'start',
   },
@@ -297,7 +289,6 @@ const meta = {
     collapseFrom: { control: { type: 'number', min: 2, max: 8, step: 1 } },
     summary: { control: 'inline-radio', options: ['count', 'words'] },
     namesIntegrations: { control: 'boolean' },
-    appearance: { control: 'inline-radio', options: ['row', 'inline'] },
     autoplay: { control: 'boolean' },
     startAt: { control: 'inline-radio', options: Object.keys(START_AT) },
   },
@@ -385,13 +376,12 @@ export const StudioDefaults: Story = {
     collapseFrom: 3,
     summary: 'count',
     namesIntegrations: false,
-    appearance: 'row',
     startAt: 'done',
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(await canvas.findByRole('group', { name: 'Tool group: 7 steps' })).toBeVisible();
-    await expect(canvas.getByText('knowledge-scopes')).toBeVisible();
+    await expect(canvas.getByText('Knowledge scopes')).toBeVisible();
   },
 };
 
