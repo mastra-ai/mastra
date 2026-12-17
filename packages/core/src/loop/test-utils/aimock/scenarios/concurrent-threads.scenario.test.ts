@@ -32,7 +32,8 @@ describeForAllEngines('Concurrent conversations preserve replies and isolate can
     const sameThread = variant === 'same-thread' || variant === 'same-thread-generate';
     it(`${variant}: neither conversation loses or steals the other reply`, async ({ skip }) => {
       // Inngest is not covered by the #30069 fix and still interleaves. Its generate() variant has not been run there.
-      if (variant === 'same-thread-generate' && engine === 'inngest') skip();
+      if (variant === 'same-thread-generate' && engine === 'inngest' && process.env.INNGEST_AGENT_RUNTIME !== '1')
+        skip();
       const llm = getMock();
       for (const run of [0, 1]) {
         for (const done of [0, 1]) {
@@ -109,10 +110,12 @@ describeForAllEngines('Concurrent conversations preserve replies and isolate can
       try {
         await entered[0]![0]!.promise;
         second = start(1);
-        // A second run on a busy thread waits for the first (#30069). Inngest has its own
-        // stream() that does not take the thread yet, so its runs still interleave.
-        const serialized = sameThread && engine !== 'inngest';
-        const interleaved = sameThread && engine === 'inngest';
+        // A second run on a busy thread waits for the first (#30069). createInngestAgent() has its
+        // own stream() that does not take the thread yet, so its runs still interleave. Spike: an
+        // Inngest agent on Core's run runtime (INNGEST_AGENT_RUNTIME=1) takes the thread.
+        const legacyInngest = engine === 'inngest' && process.env.INNGEST_AGENT_RUNTIME !== '1';
+        const serialized = sameThread && !legacyInngest;
+        const interleaved = sameThread && legacyInngest;
         if (!serialized) await entered[1]![0]!.promise;
         released[0]![0]!.release();
         await entered[0]![1]!.promise;

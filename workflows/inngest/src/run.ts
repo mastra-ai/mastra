@@ -4,6 +4,7 @@ import { ErrorCategory, ErrorDomain, getErrorFromUnknown, MastraError } from '@m
 import type { Mastra } from '@mastra/core/mastra';
 import type { TracingContext, TracingOptions } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
+import type { RunFence, WorkflowsStorage } from '@mastra/core/storage';
 import { WorkflowRunOutput, ChunkFrom } from '@mastra/core/stream';
 import {
   createTimeTravelExecutionParams,
@@ -34,6 +35,7 @@ import {
   buildDurableTimeTravelEventData,
   buildDurableTriggerEventData,
   mergeResumeRequestContext,
+  RESUME_CLAIM_DISPATCH_LEASE_MS,
 } from './durable-event-payload';
 import type { InngestEngineType } from './types';
 
@@ -48,6 +50,17 @@ const CANCELABLE_RUN_STATUSES: WorkflowRunStatus[] = [
   'paused',
   'skipped',
 ];
+
+const FINAL_SUSPENSION_WAIT_MS = 10_000;
+const FINAL_SUSPENSION_POLL_MS = 50;
+
+/** Whether `store` can hold resume claims: they need an atomic status change and a lease. */
+async function holdsResumeClaims(store: WorkflowsStorage): Promise<boolean> {
+  if (!store.supportsConcurrentUpdates?.()) return false;
+  return Promise.resolve()
+    .then(() => store.supportsRunFencing())
+    .catch(() => false);
+}
 
 export class InngestRun<
   TEngineType = InngestEngineType,
@@ -68,6 +81,7 @@ export class InngestRun<
   private inngest: Inngest;
   serializedStepGraph: SerializedStepFlowEntry[];
   #mastra: Mastra;
+  readonly #resumeClaimKey?: (runId: string) => string;
 
   constructor(
     params: {
@@ -86,6 +100,11 @@ export class InngestRun<
       workflowSteps: Record<string, StepWithComponent>;
       workflowEngineType: WorkflowEngineType;
       validateInputs?: boolean;
+      /**
+       * Run ownership key of the claim a resume holds on the run until the resumed segment ends (the
+       * durable agent loop). Without it, resumes claim the run by its status alone.
+       */
+      resumeClaimKey?: (runId: string) => string;
     },
     inngest: Inngest,
   ) {
@@ -93,6 +112,17 @@ export class InngestRun<
     this.inngest = inngest;
     this.serializedStepGraph = params.serializedStepGraph;
     this.#mastra = params.mastra!;
+    this.#resumeClaimKey = params.resumeClaimKey;
+  }
+
+  #resumeAlreadyClaimedError() {
+    return new MastraError({
+      id: 'WORKFLOW_RESUME_ALREADY_CLAIMED',
+      domain: ErrorDomain.MASTRA_WORKFLOW,
+      category: ErrorCategory.USER,
+      text: `This suspended workflow run was already resumed by another caller. Workflow "${this.workflowId}" run "${this.runId}" is no longer suspended.`,
+      details: { workflowId: this.workflowId, runId: this.runId, expectedStatus: 'suspended' },
+    });
   }
 
   /**
@@ -549,14 +579,40 @@ export class InngestRun<
     }
     // A step can call resume() right after suspend(), before the suspended snapshot is
     // persisted, so wait briefly while the run is still running/pending (as core resume does).
-    const snapshot = await waitForSuspendedSnapshot(workflowsStore, this.workflowId, this.runId);
+    let snapshot = await waitForSuspendedSnapshot(workflowsStore, this.workflowId, this.runId);
+    const claimKey = this.#resumeClaimKey?.(this.runId);
+    const claimStore = claimKey && (await holdsResumeClaims(workflowsStore)) ? workflowsStore : undefined;
+    let owner = claimStore && claimKey ? await claimStore.getRunOwnership({ runId: claimKey }) : null;
+    if (claimKey) {
+      // The engine saves a suspension while its step parks, and the workflow function saves it again,
+      // last and with `activePaths: []`, once it returns. A claim on the earlier write is overwritten
+      // by the last one (#27925). A segment that parked again also holds its claim until just after
+      // that last write.
+      const deadline = Date.now() + FINAL_SUSPENSION_WAIT_MS;
+      while (
+        snapshot?.status === 'suspended' &&
+        (snapshot.activePaths?.length || owner?.live) &&
+        Date.now() < deadline
+      ) {
+        await new Promise(resolve => setTimeout(resolve, FINAL_SUSPENSION_POLL_MS));
+        snapshot = await workflowsStore.loadWorkflowSnapshot({ workflowName: this.workflowId, runId: this.runId });
+        owner = claimStore && claimKey ? await claimStore.getRunOwnership({ runId: claimKey }) : null;
+      }
+    }
     if (!snapshot) {
       throw new NonRetriableError(`Cannot resume run ${this.runId}: snapshot not found`);
     }
+    if (owner?.live) {
+      throw this.#resumeAlreadyClaimedError();
+    }
+    // A claimed run is `running` with the suspension it was claimed on. With no live lease, the
+    // resume that claimed it died before its segment started, so this resume takes it over.
+    const takeover =
+      !!claimStore && snapshot.status === 'running' && Object.keys(snapshot.suspendedPaths ?? {}).length > 0;
 
     // Only a suspended run can be resumed. Resuming any other run would overwrite its
     // saved result or error with a fresh 'running' snapshot and dispatch another execution.
-    if (snapshot.status !== 'suspended') {
+    if (snapshot.status !== 'suspended' && !takeover) {
       throw new MastraError({
         id: 'WORKFLOW_RUN_NOT_SUSPENDED',
         domain: ErrorDomain.MASTRA_WORKFLOW,
@@ -607,6 +663,28 @@ export class InngestRun<
     // Merge persisted requestContext from snapshot with any new values from params
     const mergedRequestContext = mergeResumeRequestContext((snapshot as any)?.requestContext, params.requestContext);
 
+    // The claim lease is the mutex between resumes: racing claimers read the same generation, so only
+    // one gets it. The resumed segment holds it until it ends.
+    let claim: RunFence | undefined;
+    if (claimStore && claimKey) {
+      const ownerId = `${globalThis.crypto.randomUUID()}/${params.label ?? ''}`;
+      const lease = await claimStore.claimRunOwnership({
+        runId: claimKey,
+        ownerId,
+        leaseMs: RESUME_CLAIM_DISPATCH_LEASE_MS,
+        expectedGeneration: owner?.generation ?? 0,
+      });
+      if (!lease.acquired) throw this.#resumeAlreadyClaimedError();
+      claim = { runId: claimKey, generation: lease.record.generation, ownerId };
+      // Every suspension persist rewrites the timestamp, so a changed one means another resume ran
+      // and parked the run again after `snapshot` was read. That newer suspension is not ours.
+      const current = await workflowsStore.loadWorkflowSnapshot({ workflowName: this.workflowId, runId: this.runId });
+      if (current?.timestamp !== snapshot.timestamp) {
+        await claimStore.releaseRunOwnership(claim);
+        throw this.#resumeAlreadyClaimedError();
+      }
+    }
+
     // Mark the snapshot as 'running' before sending the event so that
     // snapshot-based polling doesn't return the stale suspended/paused result.
     // The write only applies while the run is still suspended, so when two resumes race,
@@ -622,22 +700,22 @@ export class InngestRun<
         error: undefined,
         timestamp: Date.now(),
       } as any,
-      expectedStatus: 'suspended',
+      expectedStatus: takeover ? 'running' : 'suspended',
     });
 
     if (claimed === false) {
-      throw new MastraError({
-        id: 'WORKFLOW_RESUME_ALREADY_CLAIMED',
-        domain: ErrorDomain.MASTRA_WORKFLOW,
-        category: ErrorCategory.USER,
-        text: `This suspended workflow run was already resumed by another caller. Workflow "${this.workflowId}" run "${this.runId}" is no longer suspended.`,
-        details: { workflowId: this.workflowId, runId: this.runId, expectedStatus: 'suspended' },
-      });
+      if (claim) await claimStore?.releaseRunOwnership(claim);
+      throw this.#resumeAlreadyClaimedError();
     }
 
     let eventOutput;
     try {
       eventOutput = await this.inngest.send({
+        // The id names the suspension and the claim on it, so Inngest accepts one resume event per
+        // claim even when the event is delivered twice. A takeover is a new claim, so its event runs.
+        ...(claim && snapshot.timestamp
+          ? { id: `${this.runId}:resume:${snapshot.timestamp}:${claim.generation}` }
+          : {}),
         name: `workflow.${this.workflowId}`,
         data: buildDurableResumeEventData({
           inputData: resumeDataToUse,
@@ -650,6 +728,7 @@ export class InngestRun<
             label: params.label,
             // A label can name one item of a foreach; only that item resumes, as in core's resume.
             forEachIndex: snapshotResumeLabel?.foreachIndex,
+            claim,
           },
           requestContext: mergedRequestContext,
           actor: params.actor,
@@ -670,6 +749,7 @@ export class InngestRun<
       } catch (rollbackErr) {
         console.error('Failed to rollback snapshot during resume error recovery:', rollbackErr);
       }
+      if (claim) await claimStore?.releaseRunOwnership(claim).catch(() => {});
       throw err;
     }
 

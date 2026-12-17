@@ -18,6 +18,9 @@ process.env.INNGEST_TEST_PORT_OFFSET ??= String(1000 + PORTS_PER_WORKER * Number
 
 // Imported after the port offset is set: the test utils read it at load time.
 const { createInngestAgent } = await import('../../durable-agent');
+const { createInngestRuntimeAgent } = await import('../../durable-agent/create-inngest-runtime-agent');
+// Spike: INNGEST_AGENT_RUNTIME=1 runs the scenarios on an Inngest agent that goes through Core's durable runtime.
+const wrap = process.env.INNGEST_AGENT_RUNTIME === '1' ? createInngestRuntimeAgent : createInngestAgent;
 const testUtils = await import('../durable-agent.test.utils');
 const { getSharedInngest, getSharedMastra, setupSharedTestInfrastructure, teardownSharedTestInfrastructure } =
   testUtils;
@@ -25,7 +28,7 @@ const { getSharedInngest, getSharedMastra, setupSharedTestInfrastructure, teardo
 setScenarioEngineHost({
   engine: 'inngest',
   getMastra: getSharedMastra,
-  wrapAgent: (agent: Agent) => createInngestAgent({ agent, inngest: getSharedInngest() }),
+  wrapAgent: (agent: Agent) => wrap({ agent, inngest: getSharedInngest() }),
 });
 
 const globalState = globalThis as {

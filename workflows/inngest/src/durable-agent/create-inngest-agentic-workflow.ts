@@ -261,6 +261,7 @@ export function createInngestDurableAgenticWorkflow(options: InngestDurableAgent
   // The chained `.commit()` builder loses the InngestWorkflow subtype, so cast back.
   const inngestWorkflow = workflow as unknown as InngestWorkflow;
   inngestWorkflow.__addHostFunctions([createResumeClaimReleaseFunction(options.inngest, inngestWorkflow)]);
+  inngestWorkflow.__setResumeClaimKey(resumeClaimKey);
   return workflow;
 }
 

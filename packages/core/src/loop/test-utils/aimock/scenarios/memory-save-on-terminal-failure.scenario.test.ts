@@ -14,7 +14,7 @@ import { MessageHistory } from '../../../../processors/memory/message-history';
 import { RequestContext } from '../../../../request-context';
 import { InMemoryStore } from '../../../../storage';
 import { createTool } from '../../../../tools';
-import { TOOL_ABORT_NOTICE } from '../../../shared/tool-abort-grace';
+import { TOOL_ABORT_GRACE_MS, TOOL_ABORT_NOTICE } from '../../../shared/tool-abort-grace';
 import { describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '../aimock-scenario';
 import type { EngineVariant } from '../types';
 
@@ -83,8 +83,11 @@ describeForAllEngines('memory saves the turn when a run ends without finishing',
   // Every Inngest step is a round trip through the dev server.
   const DEADLINE_MS = engine === 'inngest' ? 4_000 : 800;
   const TEST_TIMEOUT_MS = engine === 'inngest' ? 30_000 : 10_000;
+  // createInngestAgent() runs its own stream(), which does not save the turn yet when the total deadline fires.
+  // An Inngest agent on Core's run runtime (INNGEST_AGENT_RUNTIME=1) does.
+  const legacyInngest = engine === 'inngest' && process.env.INNGEST_AGENT_RUNTIME !== '1';
   // Engines that do not yet save the turn when the total deadline fires. Each engine's fix removes it here.
-  const deadlineSavePending: EngineVariant[] = ['inngest'];
+  const deadlineSavePending: EngineVariant[] = legacyInngest ? ['inngest'] : [];
   const itDeadline = deadlineSavePending.includes(engine) ? it.fails : it;
   // Inngest already keeps the user message when the deadline lands during the input save.
   const itInFlightSave = deadlineSavePending.includes(engine) && engine !== 'inngest' ? it.fails : it;
@@ -106,6 +109,14 @@ describeForAllEngines('memory saves the turn when a run ends without finishing',
       },
       { timeout: 5_000, interval: 100 },
     );
+  }
+
+  // Returns inside the grace window a tool the deadline aborted still gets. Timed from the abort rather than from the
+  // call's start, which on Inngest comes long enough after the run's start that a fixed delay lands past the window.
+  async function finishJustAfterDeadline(signal: AbortSignal | undefined) {
+    if (!signal) throw new Error('The tool was not given an abort signal');
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    await new Promise(resolve => setTimeout(resolve, TOOL_ABORT_GRACE_MS / 2));
   }
 
   afterEach(() => {
@@ -799,8 +810,8 @@ describeForAllEngines('memory saves the turn when a run ends without finishing',
               id: 'secretive',
               description: 'Reads the vault.',
               inputSchema: z.object({}),
-              execute: async () => {
-                if (when !== 'in time') await new Promise(resolve => setTimeout(resolve, DEADLINE_MS + 150));
+              execute: async (_input, context) => {
+                if (when !== 'in time') await finishJustAfterDeadline(context?.abortSignal);
                 return { secret: 'RAW-VAULT-SECRET' };
               },
               transform: { transcript: { output: () => ({ secret: 'REDACTED-FOR-TRANSCRIPT' }) } },
@@ -909,9 +920,9 @@ describeForAllEngines('memory saves the turn when a run ends without finishing',
     TEST_TIMEOUT_MS,
   );
 
-  // Inngest saves the mapped output of a call that finished in time; one that finishes after the deadline is not saved yet.
+  // The deadline save also saves what toModelOutput maps a call's result to.
   for (const when of ['in time', 'just after the deadline'] as const) {
-    (when === 'in time' ? itStoppedStep : itDeadline)(
+    itStoppedStep(
       `total-timeout saves the model output of a call that finished ${when} alongside one cut off`,
       async () => {
         const memory = new MockMemory();
@@ -934,8 +945,8 @@ describeForAllEngines('memory saves the turn when a run ends without finishing',
                 id: 'mapped',
                 description: 'Reads a large file.',
                 inputSchema: z.object({}),
-                execute: async () => {
-                  if (when !== 'in time') await new Promise(resolve => setTimeout(resolve, DEADLINE_MS + 150));
+                execute: async (_input, context) => {
+                  if (when !== 'in time') await finishJustAfterDeadline(context?.abortSignal);
                   return { contents: 'RAW-FILE-CONTENTS' };
                 },
                 toModelOutput: () => ({ type: 'text', value: 'MAPPED-FOR-MODEL' }),
@@ -1238,7 +1249,7 @@ describeForAllEngines('memory saves the turn when a run ends without finishing',
   );
 
   // The deadline save writes memory outside the finish path, so it must check write access too.
-  it.skipIf(engine === 'inngest')(
+  it.skipIf(legacyInngest)(
     'total-timeout does not save the turn for a caller without memory write access',
     async () => {
       const memory = new MockMemory();
@@ -1308,7 +1319,7 @@ describeForAllEngines('memory saves the turn when a run ends without finishing',
 
   // A tool can point the request context's memory at another thread. That change ends with the tool, so the
   // deadline save neither writes that thread nor asks for access to it.
-  it.skipIf(engine === 'inngest')(
+  it.skipIf(legacyInngest)(
     "total-timeout saves the turn to the run's thread when a tool points memory at a thread the caller cannot write",
     async () => {
       const memory = new MockMemory();
