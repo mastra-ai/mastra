@@ -6,11 +6,10 @@ Added durable AgentController run status lookup by authoritative `runId` or call
 
 ```typescript
 const signalId = 'order-command-123'
-const send = session.sendMessage({
+await session.sendMessage({
   content: 'Place my order.',
   signalId,
 })
 
 const status = await session.getRunStatus({ signalId })
-await send
 ```
