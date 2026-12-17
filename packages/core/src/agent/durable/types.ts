@@ -581,6 +581,12 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
    */
   emittedResult?: { value: unknown };
   /**
+   * Set when the stream may not show the result as recorded: an output processor dropped the result of a call
+   * `beforeApproval` rejected, or may rewrite an awaited background task's result. Callbacks still report the
+   * recorded result, as they do on main; run hooks leave it out.
+   */
+  hiddenFromRunHooks?: boolean;
+  /**
    * Non-transient data-* chunks emitted by output processors via
    * writer.custom() during this tool call. The tool-call step's messageList
    * is a local copy whose mutations don't cross the step boundary, so parts
