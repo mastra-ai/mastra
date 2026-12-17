@@ -65,7 +65,9 @@ export interface SessionRunSources {
  * `runs` for a host whose runs may go through other processes: the run holding each thread's lease,
  * wherever it runs. A thread whose lease can't be read is left out.
  */
-export function leasedThreadRuns(pubsub: PubSub | (() => PubSub | Promise<PubSub>)): SessionRunSources['runs'] {
+export function leasedThreadRuns(
+  pubsub: PubSub | undefined | (() => PubSub | undefined | Promise<PubSub | undefined>),
+): SessionRunSources['runs'] {
   return async threads => {
     const bus = typeof pubsub === 'function' ? await pubsub() : pubsub;
     const runs = await Promise.all(
