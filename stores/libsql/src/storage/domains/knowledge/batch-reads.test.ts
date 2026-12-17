@@ -176,3 +176,18 @@ describe('KnowledgeLibSQL batch reads', () => {
     expect(nodes).toHaveLength(leaves.length);
   });
 });
+
+it('reports verified limits and resolves 100-level paths', async () => {
+  expect(store).toMatchObject({ knowledgeLimits: { pageDepth: 100, linkRefLength: 8192 } });
+  let parentId = scopeId;
+  const path: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    const key = `depth-${i}`;
+    path.push(key);
+    parentId = (await store.createPage({ parentId, key, name: key, provenance })).id;
+  }
+  expect((await store.getPageByPath({ scopeId, path, read: 'all' }))?.id).toBe(parentId);
+  await expect(store.createPage({ parentId, key: 'extra', name: 'extra', provenance })).rejects.toThrow(
+    'more than 100 levels',
+  );
+});

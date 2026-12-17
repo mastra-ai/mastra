@@ -468,3 +468,27 @@ describe('Knowledge write feedback on unresolved links', () => {
     expect(warn.mock.calls.flat().join('\n')).toContain('the write itself succeeded: Error: adapter down');
   });
 });
+
+it('links a 100-level UUID path and refuses level 101', async () => {
+  const storage = new InMemoryStore();
+  const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+  const { page } = caller(knowledge, ['org:acme']);
+  const name = Array.from({ length: 100 }, (_, i) => `12345678-1234-1234-1234-${String(i).padStart(12, '0')}`).join(
+    '/',
+  );
+  const created = await page({ name });
+  expect(created.page.ref).toBe(`org:acme#${name}`);
+  const linker = await page({ name: 'Linker', body: `[[${created.page.ref}]]` });
+  const store = (await storage.getStore('knowledge'))!;
+  expect(await store.listPageLinks({ pageIds: [linker.page.id], direction: 'out', read: 'all' })).toMatchObject([
+    { toPageId: created.page.id },
+  ]);
+  await expect(page({ name: `${name}/extra` })).rejects.toThrow('more than 100 levels');
+});
+it('checks the full path at 8192 UTF-16 units before creating parents', async () => {
+  const { page } = setup();
+  const prefix = Array.from({ length: 31 }, (_, i) => String(i).padStart(255, 'k')).join('/');
+  const name = `${prefix}/${'😀'.repeat(123)}a`;
+  await expect(page({ name: name + 'b' })).rejects.toThrow('over the 8192');
+  expect((await page({ name })).page.ref).toHaveLength(8192);
+});
