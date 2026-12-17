@@ -108,11 +108,13 @@ describe('ValkeyStreamsPubSub reclaim loop', () => {
     // The in-flight guard must be cleared only AFTER the entry is settled.
     // Slow down the settle script (a grouped ack runs it to check the consumer
     // still holds the entry) on every client so the window between ack() being
-    // called and the entry leaving the PEL spans several reclaim ticks.
+    // called and the entry leaving the PEL spans several reclaim ticks. Only
+    // the settle script is slowed (it alone uses pcall): a slowed claim would
+    // land after the settle and find nothing, whatever the guard did.
     hooks.wrap = client => {
       const origEval = client.eval.bind(client);
       client.eval = async (...args: Parameters<typeof origEval>) => {
-        await sleep(500);
+        if (args[0].includes('redis.pcall("XPENDING"')) await sleep(500);
         return origEval(...args);
       };
       return client;

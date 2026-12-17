@@ -33,6 +33,8 @@ const DEFAULT_DELETE_ACKNOWLEDGED_TOPICS = ['workflows', 'workflows-finish'];
 // the event (e.g. a finished step's step.end, whose step then runs again).
 const PUBLISH_RETRY_BUDGET_MS = 120_000;
 const PUBLISH_RETRY_DELAY_MS = 250;
+/** The longest delay a Node timer accepts. */
+const MAX_TIMER_MS = 2_147_483_647;
 const TRANSIENT_SOCKET_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED']);
 
 function isLoadingError(error: unknown): boolean {
@@ -634,6 +636,7 @@ export interface RedisStreamsPubSubConfig {
   /**
    * How long `publish` keeps retrying a write that failed with a transient
    * connection error (or `-LOADING`) before giving up. Defaults to 120000.
+   * `0` makes one attempt and never retries.
    */
   publishRetryBudgetMs?: number;
 }
@@ -785,7 +788,15 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       );
     }
     this.#redeliveryDelayMs = redeliveryDelay;
-    this.#publishRetryBudgetMs = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
+    const publishRetryBudget = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
+    // The budget arms a timer, and Node turns a delay it cannot represent
+    // (NaN, Infinity, above 2^31-1) into 1 ms, which would fail healthy publishes.
+    if (!Number.isFinite(publishRetryBudget) || publishRetryBudget < 0 || publishRetryBudget > MAX_TIMER_MS) {
+      throw new Error(
+        `redis-streams: publishRetryBudgetMs must be a number of milliseconds from 0 to ${MAX_TIMER_MS}, got ${publishRetryBudget}`,
+      );
+    }
+    this.#publishRetryBudgetMs = publishRetryBudget;
   }
 
   /**
@@ -1068,9 +1079,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     };
     const streamKey = this.#streamKey(topic);
     const idleTtlMs = this.#idleTtlFor(topic);
+    // Serialized once so every attempt sends the same bytes.
+    const serialized = JSON.stringify(payload);
+    const budgetMs = this.#publishRetryBudgetMs;
+    // No budget: one attempt, bounded only by the client's own timeout.
+    if (budgetMs === 0) return this.#xaddEvent(topic, streamKey, serialized, idleTtlMs);
     // A retry after a lost reply can append the event twice with the same event
     // id. Every event is handled as an at-least-once delivery.
-    const budgetMs = this.#publishRetryBudgetMs;
     const deadline = Date.now() + budgetMs;
     let lastError: unknown;
     for (;;) {
@@ -1088,14 +1103,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         );
       });
       try {
-        return await Promise.race([
-          this.#xaddEvent(topic, streamKey, JSON.stringify(payload), idleTtlMs),
-          budgetExhausted,
-        ]);
+        return await Promise.race([this.#xaddEvent(topic, streamKey, serialized, idleTtlMs), budgetExhausted]);
       } catch (error) {
-        if (!isTransientPublishError(error) || this.#closed || Date.now() >= deadline) throw error;
+        const left = deadline - Date.now();
+        if (!isTransientPublishError(error) || this.#closed || left <= 0) throw error;
         lastError = error;
-        await new Promise(resolve => setTimeout(resolve, PUBLISH_RETRY_DELAY_MS));
+        // Never sleep past the deadline.
+        await new Promise(resolve => setTimeout(resolve, Math.min(PUBLISH_RETRY_DELAY_MS, left)));
       } finally {
         clearTimeout(timer);
       }

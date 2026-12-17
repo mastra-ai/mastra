@@ -4,7 +4,7 @@
 
 Fixed lost events when the Valkey connection drops, a request times out, or Valkey restarts and reloads its dataset. A publish on a connected pubsub that fails for one of those reasons now retries for up to two minutes instead of failing on the first attempt. If Valkey wrote the event but the reply was lost or came too late, the retry appends it again, so subscribers can receive a duplicate delivery with the same event id.
 
-Use the new `publishRetryBudgetMs` option to change how long a publish keeps retrying. When the budget runs out, `publish` rejects with the last error, or with `PublishRetryBudgetExhaustedError` when an attempt was still pending:
+Use the new `publishRetryBudgetMs` option to change how long a publish keeps retrying. `0` makes one attempt and never retries. When the budget runs out, `publish` rejects with the last error, or with `PublishRetryBudgetExhaustedError` when an attempt was still pending:
 
 ```ts
 import { ValkeyStreamsPubSub, PublishRetryBudgetExhaustedError } from '@mastra/valkey-streams';

@@ -1,15 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import type { Event } from '@mastra/core/events';
 import { ClosingError, ConnectionError, TimeoutError } from '@valkey/valkey-glide';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeLoadingProxy, makeOutageProxy, VALKEY_URL, valkeyTarget } from '../test-fixtures/harness';
 import { createClient } from './client';
 import type { ValkeyClientType } from './client';
 import { ValkeyStreamsPubSub } from './index';
 
+// Lets one test slow a command on the clients the pubsub creates.
+const hooks = vi.hoisted(() => ({ wrap: undefined as undefined | ((client: any) => any) }));
+vi.mock('./client', async importOriginal => {
+  const mod = await importOriginal<typeof import('./client')>();
+  return {
+    ...mod,
+    createClient: (options: Parameters<typeof mod.createClient>[0]) => {
+      const client = mod.createClient(options);
+      return hooks.wrap ? hooks.wrap(client) : client;
+    },
+  };
+});
+
 const cleanups: Array<() => Promise<unknown>> = [];
 
 afterEach(async () => {
+  hooks.wrap = undefined;
   while (cleanups.length) await cleanups.pop()!().catch(() => {});
 });
 
@@ -125,6 +139,48 @@ describe('a fan-out subscription whose reader cannot connect', () => {
       await expect(ps.subscribe(topic, () => {})).rejects.toBeInstanceOf(ClosingError);
 
       await expect.poll(() => raw.xInfoGroups(streamKey), { timeout: 2_000 }).toEqual([]);
+    },
+    15_000,
+  );
+
+  // The group is destroyed without holding up the subscribe's rejection, so a
+  // close() right after must wait for that destroy before it quits the writer.
+  // The destroy is slowed here the way a busy server would slow it.
+  it.each(['topic', 'workflows'])(
+    'leaves no fan-out group on the %s stream when close() follows at once',
+    async topic => {
+      const proxy = makeOutageProxy(valkeyTarget());
+      cleanups.push(() => proxy.close());
+      const keyPrefix = `connect-failure-${randomUUID()}`;
+      const slow = () => new Promise(resolve => setTimeout(resolve, 150));
+      hooks.wrap = (client: ValkeyClientType) => {
+        const xGroupDestroy = client.xGroupDestroy.bind(client);
+        client.xGroupDestroy = async (...args: Parameters<typeof xGroupDestroy>) => {
+          await slow();
+          return xGroupDestroy(...args);
+        };
+        // On a topic in deleteAcknowledgedTopics the destroy is a script.
+        const evalScript = client.eval.bind(client);
+        client.eval = async (...args: Parameters<typeof evalScript>) => {
+          if (args[0].includes('"DESTROY"')) await slow();
+          return evalScript(...args);
+        };
+        return client;
+      };
+      const ps = createPubSub(await proxy.listening, keyPrefix);
+      hooks.wrap = undefined;
+      const raw = await rawClient();
+      const streamKey = `${keyPrefix}:${topic}`;
+      cleanups.push(() => raw.del(streamKey));
+      await ps.publish(topic, { type: 'test', data: {}, runId: 'warmup' });
+      await proxy.refuseNew();
+
+      const subscribing = rejection(ps.subscribe(topic, () => {}));
+      // close() waits for the subscribe, which rejects once the reader's connect fails.
+      await ps.close();
+
+      expect(await subscribing).toBeInstanceOf(ClosingError);
+      expect(await raw.xInfoGroups(streamKey)).toEqual([]);
     },
     15_000,
   );

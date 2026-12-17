@@ -17,6 +17,8 @@ const DEFAULT_DELETE_ACKNOWLEDGED_TOPICS = ['workflows', 'workflows-finish'];
 // event (e.g. a finished step's step.end, whose step then runs again).
 const PUBLISH_RETRY_BUDGET_MS = 120_000;
 const PUBLISH_RETRY_DELAY_MS = 250;
+/** The longest delay a Node timer accepts. */
+const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * Heartbeat: reset a pending entry's idle time only if this consumer still
@@ -385,7 +387,7 @@ export interface ValkeyStreamsPubSubConfig {
   /**
    * How long `publish` keeps retrying a write that failed with a transient
    * connection error, a request timeout, or `-LOADING` before giving up.
-   * Defaults to 120000.
+   * Defaults to 120000. `0` makes one attempt and never retries.
    */
   publishRetryBudgetMs?: number;
 }
@@ -537,7 +539,15 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       );
     }
     this.#redeliveryDelayMs = redeliveryDelay;
-    this.#publishRetryBudgetMs = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
+    const publishRetryBudget = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
+    // The budget arms a timer, and Node turns a delay it cannot represent
+    // (NaN, Infinity, above 2^31-1) into 1 ms, which would fail healthy publishes.
+    if (!Number.isFinite(publishRetryBudget) || publishRetryBudget < 0 || publishRetryBudget > MAX_TIMER_MS) {
+      throw new Error(
+        `valkey-streams: publishRetryBudgetMs must be a number of milliseconds from 0 to ${MAX_TIMER_MS}, got ${publishRetryBudget}`,
+      );
+    }
+    this.#publishRetryBudgetMs = publishRetryBudget;
   }
 
   /**
@@ -738,9 +748,13 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     };
     const streamKey = this.#streamKey(topic);
     const idleTtlMs = this.#idleTtlFor(topic);
+    // Serialized once so every attempt sends the same bytes.
+    const serialized = JSON.stringify(payload);
+    const budgetMs = this.#publishRetryBudgetMs;
+    // No budget: one attempt, bounded only by the client's own timeout.
+    if (budgetMs === 0) return this.#xaddEvent(topic, streamKey, serialized, idleTtlMs);
     // A retry after a lost reply can append the event twice with the same event
     // id. Every event is handled as an at-least-once delivery.
-    const budgetMs = this.#publishRetryBudgetMs;
     const deadline = Date.now() + budgetMs;
     let lastError: unknown;
     for (;;) {
@@ -757,14 +771,13 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         );
       });
       try {
-        return await Promise.race([
-          this.#xaddEvent(topic, streamKey, JSON.stringify(payload), idleTtlMs),
-          budgetExhausted,
-        ]);
+        return await Promise.race([this.#xaddEvent(topic, streamKey, serialized, idleTtlMs), budgetExhausted]);
       } catch (error) {
-        if (!isTransientError(error) || this.#closed || Date.now() >= deadline) throw error;
+        const left = deadline - Date.now();
+        if (!isTransientError(error) || this.#closed || left <= 0) throw error;
         lastError = error;
-        await new Promise(resolve => setTimeout(resolve, PUBLISH_RETRY_DELAY_MS));
+        // Never sleep past the deadline.
+        await new Promise(resolve => setTimeout(resolve, Math.min(PUBLISH_RETRY_DELAY_MS, left)));
       } finally {
         clearTimeout(timer);
       }
@@ -1015,11 +1028,22 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       // No Subscription exists yet, so #stopSubscription will never destroy
       // this fan-out group. Without this, every retry would leave one behind.
       // Not awaited: if Valkey stopped answering, this command stalls too, and
-      // the caller must still get the connect error.
+      // the caller must still get the connect error. Tracked as a teardown so
+      // close() does not quit the writer under it.
       if (!isGrouped) {
-        void this.#destroyFanoutGroup(topic, streamKey, group).catch(destroyErr => {
-          this.#logger?.debug?.('valkey-streams: xGroupDestroy failed', { topic, group, err: errorText(destroyErr) });
-        });
+        this.#trackTeardown(
+          topic,
+          this.#destroyFanoutGroup(topic, streamKey, group).then(
+            () => undefined,
+            destroyErr => {
+              this.#logger?.debug?.('valkey-streams: xGroupDestroy failed', {
+                topic,
+                group,
+                err: errorText(destroyErr),
+              });
+            },
+          ),
+        );
       }
       throw err;
     }

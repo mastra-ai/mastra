@@ -155,6 +155,59 @@ describe('publish gives up when Valkey stays down', () => {
   }, 15_000);
 });
 
+describe('publish with a retry budget of 0', () => {
+  // A budget of 0 used to be spent before the first attempt, so every publish
+  // rejected without writing anything.
+  it('delivers on a healthy connection', async () => {
+    const keyPrefix = `publish-no-budget-${randomUUID()}`;
+    const publisher = createPubSub(VALKEY_URL, keyPrefix, { publishRetryBudgetMs: 0 });
+    const received = await collect(keyPrefix, 'topic');
+
+    await publisher.publish('topic', { type: 'test.event', runId: 'run-1', data: { n: 1 } });
+
+    await waitFor(() => received.length > 0);
+    expect(received.map(event => event.data)).toEqual([{ n: 1 }]);
+  }, 15_000);
+
+  it('makes one attempt and does not retry a write the connection dropped', async () => {
+    const proxy = makeXaddDropProxy(valkeyTarget(), 'before');
+    cleanups.push(() => proxy.close());
+    const keyPrefix = `publish-no-budget-${randomUUID()}`;
+    const publisher = createPubSub(`valkey://127.0.0.1:${await proxy.listening}`, keyPrefix, {
+      publishRetryBudgetMs: 0,
+    });
+    const received = await collect(keyPrefix, 'topic');
+
+    await expect(publisher.publish('topic', { type: 'test.event', runId: 'run-1', data: {} })).rejects.toThrow();
+
+    expect(proxy.dropped).toBe(true);
+    // The proxy is reachable again at once, so a retry would have delivered.
+    await sleep(700);
+    expect(received).toEqual([]);
+  }, 15_000);
+});
+
+describe('publish with a retry budget shorter than the retry delay', () => {
+  // The wait between attempts is 250 ms. It used to run in full, so a publish
+  // with a 100 ms budget rejected after about 260 ms.
+  it('rejects at the budget, not after a full retry delay', async () => {
+    const proxy = makeXaddDropProxy(valkeyTarget(), 'before', { closeListenerAfterDrop: true });
+    cleanups.push(() => proxy.close());
+    const publisher = createPubSub(`valkey://127.0.0.1:${await proxy.listening}`, `publish-budget-${randomUUID()}`, {
+      publishRetryBudgetMs: 100,
+    });
+    // Connect the writer first, so the measurement holds only the publish.
+    await publisher.getLeaseOwner('warmup');
+
+    const startedAt = Date.now();
+    await expect(publisher.publish('topic', { type: 'test.event', runId: 'run-1', data: {} })).rejects.toThrow();
+    const elapsed = Date.now() - startedAt;
+
+    expect(proxy.dropped).toBe(true);
+    expect(elapsed).toBeLessThan(220);
+  }, 15_000);
+});
+
 describe('publish retries while Valkey is loading its dataset', () => {
   // GLIDE reports the LOADING reply to the XADD queued in MULTI as the batch's
   // error, so both publish paths see `BusyLoadingError`. LOADING reaches an
