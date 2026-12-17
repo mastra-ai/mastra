@@ -13,7 +13,7 @@ import { failureLabel } from '../rules/public-failure-reason.js';
 import { isTerminalRunFailure, retryBackoff } from '../rules/run-retry-policy.js';
 import { markRunInterrupted } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
-import type { Card, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
+import type { Card, FactoryPendingStartRecord, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
 import { FIRST_RECORDS_ERA } from '../storage/domains/work-items/board-engine-era.js';
 import {
   boardRunId,
@@ -27,6 +27,7 @@ import type { FactoryBoardWorkflow, FactoryCardRunRecord, FactoryCardRunState } 
 import type {
   FactoryBoardEngine,
   FactoryBoardEngineContext,
+  FactoryBoardRun,
   FactoryBoardEngineFactory,
   FactoryCardPlacement,
   FactoryCardPlacementResult,
@@ -55,6 +56,11 @@ const RUN_TAKEN_ERROR_IDS = new Set(['WORKFLOW_RUN_NOT_SUSPENDED', 'WORKFLOW_RES
 const INTERRUPT_WAIT_MS = 120_000;
 /** How long a card may be `running` or `probing` before the sweeper looks at it. */
 const RUNNING_DEADLINE_MS = 6 * 60 * 60_000;
+/**
+ * How long after a failed run's retry is due the sweep looks whether it started: the dispatcher
+ * claims a due run within a poll, and a host's kickoff is opened again as the failure is told.
+ */
+const RETRY_START_GRACE_MS = 60_000;
 const PROBING_DEADLINE_MS = 30 * 60_000;
 /** A phase run the dispatcher still has to start, start again, or see end. */
 const UNSETTLED_DECISIONS = ['pending', 'leased', 'retry'] as const;
@@ -481,13 +487,40 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * stopped gets no retry.
    */
   async runFailed(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<FactoryRunRetry | undefined> {
-    const pending = { runFailed: seat, failure } satisfies PendingInput as Extract<
-      PendingInput,
-      { runFailed: unknown }
-    >;
+    const { startAgain } = failure;
+    let kickoff: FactoryPendingStartRecord | undefined;
+    if (startAgain) {
+      const starts = await this.#context.workItems.listPendingStarts?.(seat.orgId, seat.factoryProjectId);
+      kickoff = starts?.find(start => start.bindingId === startAgain.bindingId);
+      if (!kickoff) return undefined;
+    }
+    const pending = {
+      runFailed: seat,
+      // A host may name its run's attempts its own way; the kickoff names the run the card knows.
+      failure: kickoff ? { ...failure, decisionId: kickoff.kickoffKey, runKey: kickoff.kickoffKey } : failure,
+    } satisfies PendingInput as Extract<PendingInput, { runFailed: unknown }>;
     await this.#ask(seat, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
-    return pending.answer?.verdict;
+    const verdict = pending.answer?.verdict;
+    if (kickoff && verdict && 'retryAt' in verdict) await this.#startAgain(kickoff, failure.attempt, verdict.retryAt);
+    return verdict;
+  }
+
+  /**
+   * Opens a host's kickoff again for the attempt after `attempt`, and tells the dispatcher it has a
+   * run to start. Opened only once per attempt, so a failure told again starts nothing more.
+   */
+  async #startAgain(kickoff: FactoryPendingStartRecord, attempt: number, availableAt: Date): Promise<boolean> {
+    const reopened = await this.#context.workItems.reopenPendingStart?.({
+      orgId: kickoff.orgId,
+      factoryProjectId: kickoff.factoryProjectId,
+      bindingId: kickoff.bindingId,
+      attempt,
+      availableAt,
+      now: new Date(),
+    });
+    if (reopened) this.#context.startsQueued?.();
+    return reopened !== null && reopened !== undefined;
   }
 
   /**
@@ -643,6 +676,21 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     return state;
   }
   /** The card's run's whole last record, internal keys included. */
+  async boardRuns(workItemIds: readonly string[]): Promise<ReadonlyMap<string, FactoryBoardRun>> {
+    const runs = new Map<string, FactoryBoardRun>();
+    for (const workItemId of new Set(workItemIds)) {
+      const record = await this.#recorded({ workItemId });
+      if (!record?.state) continue;
+      runs.set(workItemId, {
+        state: record.state,
+        ...(record.runKey !== undefined ? { runKey: record.runKey } : {}),
+        ...(record.attempts !== undefined ? { attempts: record.attempts } : {}),
+        ...(record.retryAt !== undefined ? { retryAt: new Date(record.retryAt) } : {}),
+      });
+    }
+    return runs;
+  }
+
   async #recorded(card: CardRef): Promise<FactoryCardRunRecord | undefined> {
     if (!this.workflow.mastra) return undefined;
     const run = await this.workflow.getWorkflowRunById(boardRunId(card.workItemId), { withNestedWorkflows: false });
@@ -848,7 +896,14 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       attempts: failure.attempt,
       // Not the last attempt: the phase runs again once the backoff is over.
       ...(retryAt
-        ? { state: 'running' as const, retryAt: retryAt.getTime() }
+        ? {
+            state: 'running' as const,
+            retryAt: retryAt.getTime(),
+            // The engine opens a host's kickoff again itself, so the sweep looks soon after: the next
+            // attempt has started by then, or opening it was lost. A queue row the dispatcher holds
+            // starts its own retry, and the run keeps its deadline.
+            ...(failure.startAgain ? { deadlineAt: retryAt.getTime() + RETRY_START_GRACE_MS } : {}),
+          }
         : { state: 'needs_attention' as const, failure: failure.code, reason: failureLabel(failure.code) }),
     };
   }
@@ -1075,26 +1130,40 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     // A probe is the phase run once more, and gets as long as any run of the phase, once.
     if (inFlight && previous.state === 'probing' && !previous.probeExtended)
       return { ...previous, probeExtended: true, deadlineAt: Date.now() + this.#deadlines.running };
-    // A run the dispatcher still holds a decision for is its to start, watch, retry or give up: one
-    // that started late is still within its own watch, and one whose watch died is taken over.
     const decisions = await this.#context.workItems.listDeferredDecisions?.(card.orgId, card.factoryProjectId, {
       workItemId: card.workItemId,
       statuses: UNSETTLED_DECISIONS,
     });
-    if (decisions?.some(record => record.decision.type === 'invokeSkill')) return later;
-    // So does a kickoff queued to start again or being started again, or a hosted run not yet reported
-    // ended, whose end may start it again. A hosted run gets as long as any run before the sweep stops
-    // waiting for its report, so a lost report cannot hold the card forever.
-    const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId);
+    const queuedRun = decisions?.some(record => record.decision.type === 'invokeSkill') ?? false;
     const now = pending.sweptAt;
-    const open = starts?.some(start => {
-      if (start.bindingId !== binding.id) return false;
-      if (start.status === 'retry') return true;
-      if (start.status === 'leased') return start.attempts > 1 && (start.leaseExpiresAt?.getTime() ?? 0) > now;
-      if (start.status === 'running') return start.updatedAt.getTime() + this.#deadlines.running > now;
-      return false;
-    });
-    if (open) return later;
+    const starts = (await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId))?.filter(
+      start => start.bindingId === binding.id,
+    );
+    // A kickoff queued to start again, or being started again.
+    const open =
+      starts?.some(
+        start =>
+          start.status === 'retry' ||
+          (start.status === 'leased' && start.attempts > 1 && (start.leaseExpiresAt?.getTime() ?? 0) > now),
+      ) ?? false;
+    // A deadline the engine set to see a host's kickoff it opened again start (see `#stateAfterRunFailure`).
+    if (previous.retryAt !== undefined && previous.deadlineAt === previous.retryAt + RETRY_START_GRACE_MS) {
+      const { retryAt: _due, ...rest } = previous;
+      // The failed run's next attempt started (or is the dispatcher's to start): it gets a run's time.
+      const attempts = previous.attempts ?? 0;
+      if (inFlight || queuedRun || open || starts?.some(start => start.attempts > attempts)) {
+        return { ...rest, deadlineAt: now + this.#deadlines.running };
+      }
+      // Nothing started it: a host's kickoff the failure was to open again wasn't. Open it now.
+      const kickoff = starts?.find(start => start.kickoffKey === previous.runKey);
+      if (kickoff && (await this.#startAgain(kickoff, attempts, new Date(now)))) {
+        return { ...previous, retryAt: now, deadlineAt: now + RETRY_START_GRACE_MS };
+      }
+    }
+    // A run the dispatcher still holds a decision for is its to start, watch, retry or give up: one
+    // that started late is still within its own watch, and one whose watch died is taken over. So is
+    // a kickoff queued to start again or being started again.
+    if (queuedRun || open) return later;
     if (inFlight) {
       const { deadlineAt: _expired, ...kept } = previous;
       if (await runs.stop(card)) {

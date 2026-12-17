@@ -406,7 +406,7 @@ export interface FactoryPendingStartRecord {
   bindingId: string;
   kickoffKey: string;
   message: string | null;
-  /** `running`: a host took the kickoff and its run, attempt `attempts`, has not been reported ended. */
+  /** `running` is no longer written: hosts once kept a kickoff open there until they reported its run's end. */
   status: 'pending' | 'leased' | 'retry' | 'running' | 'sent' | 'failed';
   attempts: number;
   availableAt: Date;
@@ -3918,53 +3918,46 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return row ? toPendingStart(row) : null;
   }
 
-  /** Hands a leased kickoff to its host: the start stays open as `running` until the host reports its run's end. */
-  async handOffPendingStart(identity: FactoryLeaseIdentity, now: Date): Promise<FactoryPendingStartRecord | null> {
-    const row = await this.#completeLease('factory_pending_starts', identity, now, 'running');
-    return row ? toPendingStart(row) : null;
-  }
-
   /**
-   * Settles a hosted kickoff by its run's end: `sent` once done, `retry` at `availableAt` to start it
-   * again, or `failed`. Only the open attempt is settled, so a late or repeated report changes nothing.
-   * The attempt may still be leased: a run can end before the executor hands it off. A run whose
-   * binding was revoked is settled `sent` and returned as `revoked`: it is never started again and
-   * its card has moved on, so there is nothing to report.
+   * Opens a kickoff again, to start at `availableAt`, once the run attempt `attempt` started failed
+   * and the card's board run decided it runs again. Only that attempt's kickoff is opened, sent or
+   * still leased (a run can end before its start is settled), and only while its binding is active:
+   * a repeated or late report, or one for a card that moved on, opens nothing and answers `null`.
+   * A `running` kickoff, left by a host that kept starts open until it reported their run's end, is
+   * opened like a sent one.
    */
-  async endHostedPendingStart(input: {
+  async reopenPendingStart(input: {
     orgId: string;
     factoryProjectId: string;
     bindingId: string;
     attempt: number;
-    status: 'sent' | 'retry' | 'failed';
     availableAt: Date;
     now: Date;
-  }): Promise<{ start: FactoryPendingStartRecord; revoked: boolean } | null> {
+  }): Promise<FactoryPendingStartRecord | null> {
     return this.#withTransaction(async ops => {
-      const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
-        org_id: input.orgId,
-        factory_project_id: input.factoryProjectId,
-        binding_id: input.bindingId,
-      });
-      if (!pending) return null;
       const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
         id: input.bindingId,
         org_id: input.orgId,
         factory_project_id: input.factoryProjectId,
         status: 'active',
       });
-      const revoked = !binding;
-      const status = revoked ? 'sent' : input.status;
-      let ended = false;
+      if (!binding) return null;
+      const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+        binding_id: input.bindingId,
+      });
+      if (!pending) return null;
+      let reopened = false;
       const row = await ops.updateAtomic<GovernanceDbRow>(
         'factory_pending_starts',
         { id: pending.id, org_id: input.orgId, factory_project_id: input.factoryProjectId },
         current => {
-          if (current.status !== 'running' && current.status !== 'leased') return null;
+          if (current.status !== 'sent' && current.status !== 'running' && current.status !== 'leased') return null;
           if (current.attempts !== input.attempt) return null;
-          ended = true;
+          reopened = true;
           return {
-            status,
+            status: 'retry',
             lease_owner: null,
             lease_expires_at: null,
             available_at: input.availableAt,
@@ -3972,7 +3965,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           };
         },
       );
-      return ended && row ? { start: toPendingStart(row), revoked } : null;
+      return reopened && row ? toPendingStart(row) : null;
     });
   }
 

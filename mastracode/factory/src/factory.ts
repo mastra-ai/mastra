@@ -1878,6 +1878,7 @@ export class MastraFactory {
           workflowStorageVersion,
           audit: auditDomain,
           era: () => boardEngineEra,
+          startsQueued: () => this.#dispatcher?.wake(),
           // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
           runs: {
             inFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,

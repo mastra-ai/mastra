@@ -82,9 +82,22 @@ export interface FactoryRunFailure {
   runKey: string;
   /**
    * For a caller that holds no queue row for the run (a host reporting how its run ended): the
-   * session binding whose phase kickoff the engine starts again itself when it answers with a retry.
+   * session binding whose phase kickoff started the run. The engine names the run by that kickoff,
+   * whatever `decisionId` and `runKey` say, and starts the kickoff again itself, as attempt
+   * `attempt + 1`, when it answers with a retry.
    */
   startAgain?: { bindingId: string };
+}
+
+/** Where a card's run stands, for counting the runs a host started; see `FactoryBoardEngine.boardRuns`. */
+export interface FactoryBoardRun {
+  state: FactoryCardRunState['state'];
+  /** The run the card's phase is on: the key of the decision or kickoff that started it. */
+  runKey?: string;
+  /** The attempt the run is on, once one failed. */
+  attempts?: number;
+  /** When a failed run's next attempt is due, while it waits for it. */
+  retryAt?: Date;
 }
 
 /**
@@ -173,6 +186,12 @@ export interface FactoryBoardEngine {
    */
   describe?(card: Pick<FactoryTransitionRequest, 'workItemId'>): Promise<FactoryCardRunState | undefined>;
   /**
+   * Where the runs of cards `workItemIds` stand as the engine last recorded them, for a host counting
+   * the phase runs it started: each card's state, the run it names and, while a failed run waits to
+   * run again, when it does. Cards the engine has no record of are left out.
+   */
+  boardRuns?(workItemIds: readonly string[]): Promise<ReadonlyMap<string, FactoryBoardRun>>;
+  /**
    * Asks to move a card without waiting for the move, for an engine whose moves can take a while.
    * The engine checks what it can tell right away (the card, its revision, the move's edge). A
    * move that passes is answered with an input id and settles later; one that doesn't is
@@ -204,6 +223,7 @@ export interface FactoryBoardEngineContext {
         | 'listDeferredDecisions'
         | 'listPendingStarts'
         | 'listRunBindings'
+        | 'reopenPendingStart'
       >
     >;
   /** The boards cards are filed on, built in and stored. */
@@ -224,6 +244,11 @@ export interface FactoryBoardEngineContext {
    * another era may miss what an engine that keeps none did to its card meanwhile.
    */
   era?: () => string | undefined;
+  /**
+   * Tells whoever starts queued runs (Factory's decision dispatcher) that the engine queued one,
+   * for an engine that starts a phase kickoff again itself, so it doesn't wait for its next poll.
+   */
+  startsQueued?: () => void;
 }
 
 type CardAddress = Pick<FactoryTransitionRequest, 'orgId' | 'factoryProjectId' | 'workItemId'>;

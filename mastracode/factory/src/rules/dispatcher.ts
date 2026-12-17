@@ -652,9 +652,12 @@ export interface FactoryDecisionDispatcherOptions {
    * owns those. Must be idempotent per `record.kickoffKey`: the dispatcher may call it again after a
    * lease loss and does not store the receipt.
    *
-   * The kickoff stays open as `running` until the host reports its run's end with `hostedRunEnded`.
-   * `resume` is set on every attempt after the first: an earlier attempt may have done part of the
-   * phase, so the host should continue that work rather than start it over.
+   * The kickoff is settled once this returns. The host reports its run's end to the board engine:
+   * a completed run through `applyPhaseOutcome` (or `runEnded`), a stopped one through `runStopped`,
+   * and a failed one through `runFailed` with `startAgain` naming the binding, so the engine, which
+   * needs `runFailed`, decides whether the kickoff starts again. `resume` is set on every attempt
+   * after the first: an earlier attempt may have done part of the phase, so the host should continue
+   * that work rather than start it over.
    */
   executePhaseKickoff?: (input: {
     record: FactoryPendingStartRecord;
@@ -998,6 +1001,10 @@ export class FactoryDecisionDispatcher {
     if (options.preparePhaseKickoff && !options.executePhaseKickoff) {
       throw new Error('preparePhaseKickoff requires executePhaseKickoff.');
     }
+    // A host's failed run starts again only when the board engine decides so and opens its kickoff.
+    if (options.executePhaseKickoff && !this.#boardEngine.runFailed) {
+      throw new Error('executePhaseKickoff requires a board engine with runFailed, such as the workflow board engine.');
+    }
     this.#preparePhaseKickoff = options.preparePhaseKickoff;
     this.#executePhaseKickoff = options.executePhaseKickoff;
     this.#beforeSkillRun = options.beforeSkillRun;
@@ -1062,35 +1069,6 @@ export class FactoryDecisionDispatcher {
     if (this.#loop) return;
     this.#clearTimer();
     this.#loop = this.#runLoop();
-  }
-
-  /**
-   * For hosts with `executePhaseKickoff`: the run a binding's kickoff started, attempt `attempt`, ended.
-   * A completed or stopped run settles the kickoff; a failed one is started again, resumed, with the
-   * dispatcher's backoff while attempts remain. The report may arrive before `executePhaseKickoff`
-   * returns. Returns the attempt and whether it was the last, for a failed run's `runFailed`, or
-   * `null` when there is nothing to report: this attempt was already reported or superseded, or its
-   * binding was revoked because the card moved on.
-   */
-  async hostedRunEnded(input: {
-    orgId: string;
-    factoryProjectId: string;
-    bindingId: string;
-    attempt: number;
-    result: 'completed' | 'stopped' | 'failed';
-  }): Promise<{ attempt: number; terminal: boolean } | null> {
-    const { result, ...identity } = input;
-    const now = new Date();
-    const terminal = result !== 'failed' || isTerminalFailure(input.attempt, 'run_failed');
-    const ended = await this.#storage.endHostedPendingStart({
-      ...identity,
-      status: result !== 'failed' ? 'sent' : terminal ? 'failed' : 'retry',
-      availableAt: terminal ? now : retryAt(now, input.attempt),
-      now,
-    });
-    if (!ended || ended.revoked) return null;
-    if (ended.start.status === 'retry') this.wake();
-    return { attempt: input.attempt, terminal: ended.start.status !== 'retry' };
   }
 
   /**
@@ -4038,10 +4016,10 @@ export class FactoryDecisionDispatcher {
         },
       );
       const identity = leaseIdentity(record, this.#ownerId);
-      // A hosted run ends outside this process: its kickoff stays open until the host reports that end.
-      // The host may have reported it already, settling the kickoff while it was still leased here.
+      // A hosted run ends outside this process, and its host tells the board engine how. A run that
+      // already ended in failure may have had its kickoff opened again while it was leased here.
       if (hosted) {
-        await this.#storage.handOffPendingStart(identity, new Date());
+        await this.#storage.completePendingStart(identity, new Date());
         return;
       }
       const completed = await this.#storage.completePendingStart(identity, new Date());
