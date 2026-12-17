@@ -3627,6 +3627,11 @@ export class AgentController<TState = {}> {
       const binding = this.#boundRun(event);
       if (binding) await this.recordStepUsage(binding.threadId, event.eventId, event.usage);
     },
+    // A model step that failed is reported only here, with the tokens it used.
+    onError: async event => {
+      const binding = this.#boundRun(event);
+      if (binding && event.usage) await this.recordStepUsage(binding.threadId, event.eventId, event.usage);
+    },
     onTitleGenerated: async event => {
       const binding = this.#boundRun(event);
       if (!binding) return;
