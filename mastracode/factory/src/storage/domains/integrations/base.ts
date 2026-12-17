@@ -24,6 +24,17 @@ import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
 import { createPlaintextFactorySecretEncryption } from '../../../secret-encryption.js';
 import type { FactorySecretEncryption } from '../../../secret-encryption.js';
 
+const SWEEPS: CollectionSchema = {
+  name: 'integration_sweeps',
+  columns: {
+    id: { type: 'uuid-pk' },
+    integration_id: { type: 'text' },
+    revision: { type: 'text' },
+    data: { type: 'json' },
+  },
+  uniqueIndexes: [{ name: 'integration_sweeps_unique', columns: ['integration_id'] }],
+};
+
 export const INTEGRATION_CONNECTIONS_SCHEMA: CollectionSchema = {
   name: 'integration_connections',
   columns: {
@@ -212,12 +223,34 @@ export class IntegrationStorage extends FactoryStorageDomain {
     super('integrations');
   }
 
+  // updateAtomic serializes a single LibSQL client, not separate replicas. Retry the
+  // pure transition against the winning revision when another writer gets there first.
+  async transitionSweep<T, R>(integrationId: string, initial: T, change: (data: T) => R): Promise<R> {
+    const key = { integration_id: integrationId };
+    for (;;) {
+      const row = await this.ops.findOne<{ revision: string; data: T }>(SWEEPS.name, key);
+      const data = row ? row.data : structuredClone(initial);
+      const result = change(data);
+      const patch = { data, revision: crypto.randomUUID() };
+      if (row) {
+        if (await this.ops.updateMany(SWEEPS.name, { ...key, revision: row.revision }, patch)) return result;
+      } else {
+        try {
+          await this.ops.insertOne(SWEEPS.name, { ...key, ...patch });
+          return result;
+        } catch (error) {
+          if (!(error instanceof UniqueViolationError)) throw error;
+        }
+      }
+    }
+  }
+
   /**
    * Create the collections, then re-encrypt connection and settings payloads written under an
    * older key. A throw here leaves the whole domain, and so every integration, unavailable.
    */
   async init(): Promise<void> {
-    await this.ensureCollections([INTEGRATION_CONNECTIONS_SCHEMA, INTEGRATION_SETTINGS_SCHEMA]);
+    await this.ensureCollections([INTEGRATION_CONNECTIONS_SCHEMA, INTEGRATION_SETTINGS_SCHEMA, SWEEPS]);
     await this.#ensureSubscriptions();
     const [connections, settings] = await Promise.all([
       this.ops.findMany<ConnectionRow>('integration_connections', {}),

@@ -43,6 +43,14 @@ describe('IntegrationStorage', () => {
     await backend.close();
   });
 
+  it('keeps simultaneous sweep requests separate from connection and settings data', async () => {
+    const append = (key: string) => domain.transitionSweep('incidentio', new Array<string>(), keys => keys.push(key));
+    await Promise.all([append('a'), append('b')]);
+    const keys = await domain.transitionSweep('incidentio', new Array<string>(), current => current.sort());
+    expect(keys).toEqual(['a', 'b']);
+    expect(await store.connections.get('incidentio')).toBeNull();
+  });
+
   it('throws before init', async () => {
     const fresh = new IntegrationStorage();
     await expect(fresh.forIntegration('x').connections.get('org-1')).rejects.toThrow(/has not been registered/);
