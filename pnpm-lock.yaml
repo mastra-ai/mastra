@@ -244,7 +244,7 @@ patchedDependencies:
   '@joshwooding/vite-plugin-react-docgen-typescript@0.7.0': b12da0e1afbb3227d182cd3f3a5812bae17b2b04fc5c8e4f4fd4c530a76ad4c4
   body-parser@2.4.0: 7d9c103b0e037f8eb979d4cddbfabb13eedde34858ca1168365d426ff8175aa2
   co-body@6.2.0: 1702c49cad650dc4e1f4b928671fb2d06036472e6e5fcd761721b00224ce14c7
-  docusaurus-theme-openapi-docs@5.2.0: e6d41a311ccf87f9322234b695b55a746434c2fd15a0c65567566480e5357540
+  docusaurus-theme-openapi-docs@5.3.0: f3bf1e43ea7c7b2364f3383dfa9e32e02aa5be6a93f0efa3160eeae956022243
   react-docgen-typescript@2.4.0: 72ad9e4cf9a40a5fe81ef734342a161c384244ff341bd04215a405bbea3bbbe6
   read-yaml-file@1.1.0: 834a9a43c1785ff0b4911ae833daf9fc54055df0834080003b572e6cf4131eb9
   zod-to-ts@2.1.0: 4fd3930faeffe118339c6942a03d3eb69e27314979282e96314285c45a89099b
@@ -1894,11 +1894,11 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       docusaurus-plugin-openapi-docs:
-        specifier: ^5.2.0
-        version: 5.2.0(@docusaurus/plugin-content-docs@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@docusaurus/utils-validation@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@docusaurus/utils@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@types/json-schema@7.0.15)(encoding@0.1.14)(react@19.3.1)
+        specifier: ^5.3.0
+        version: 5.3.0(@docusaurus/plugin-content-docs@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@docusaurus/utils-validation@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@docusaurus/utils@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@types/json-schema@7.0.15)(encoding@0.1.14)(react@19.3.1)(supports-color@10.2.2)
       docusaurus-theme-openapi-docs:
-        specifier: ^5.2.0
-        version: 5.2.0(patch_hash=e6d41a311ccf87f9322234b695b55a746434c2fd15a0c65567566480e5357540)(96661267e3a86d390ff9c4a467f81a5d)
+        specifier: ^5.3.0
+        version: 5.3.0(patch_hash=f3bf1e43ea7c7b2364f3383dfa9e32e02aa5be6a93f0efa3160eeae956022243)(8e2121497ef02bd522d74ed362c227aa)
       dotenv:
         specifier: ^17.4.2
         version: 17.4.2
@@ -11388,9 +11388,9 @@ packages:
     peerDependencies:
       '@types/json-schema': ^7.0.15
 
-  '@apidevtools/json-schema-ref-parser@15.5.2':
-    resolution: {integrity: sha512-B+C9Ok0DF/rjANIUHgwcV5/d4C72MB7f2IbKFL8jDGcGq2qn3yr893s8vAn2kbhmyaelAin0JK8EKF9P1+y7aQ==}
-    engines: {node: '>=20'}
+  '@apidevtools/json-schema-ref-parser@16.1.1':
+    resolution: {integrity: sha512-RY1qaEozeVToivXj1lBq6X5pdmPz7sRxxXL7QloUPeOUYALWSM18hf/sI6JqzVXGsCLrZPkGGK19oHKP6UPQJw==}
+    engines: {node: '>=22.19.0'}
     peerDependencies:
       '@types/json-schema': ^7.0.15
 
@@ -24613,10 +24613,6 @@ packages:
       srvx:
         optional: true
 
-  crypto-js@4.2.0:
-    resolution: {integrity: sha512-KALDyEYgpY+Rlob/iriUtjV6d5Eq+Y191A5g4UqLAi8CyGP9N1+FdVbkc1SxKc2r4YAYqG8JzO2KGL+AizD70Q==}
-    deprecated: Active development of CryptoJS has been discontinued. This library is no longer maintained.
-
   crypto-random-string@4.0.0:
     resolution: {integrity: sha512-x8dy3RnvYdlUcPOjkEHqozhiwzKNSq7GcPuXFbnyMOCHxX8V3OgIg/pYuabl2sbUPfIJaeAQB7PMOK8DFIdoRA==}
     engines: {node: '>=12'}
@@ -25260,9 +25256,9 @@ packages:
     resolution: {integrity: sha512-yS+Q5i3hBf7GBkd4KG8a7eBNNWNGLTaEwwYWUijIYM7zrlYDM0BFXHjjPWlWZ1Rg7UaddZeIDmi9jF3HmqiQ2w==}
     engines: {node: '>=6.0.0'}
 
-  docusaurus-plugin-openapi-docs@5.2.0:
-    resolution: {integrity: sha512-MjrfRAMB64uvdxRVz6L9AXWe4QFjCdoBAzYs306yyI3nnXHsFj2lv2FnLA90JV9CAUZaGiYMvvkzBo2Nrkq/9w==}
-    engines: {node: '>=14'}
+  docusaurus-plugin-openapi-docs@5.3.0:
+    resolution: {integrity: sha512-iOpEvmMSyGYAxQkRta4Cd+6GZIV28NKx6wFs00ERTHVKPO6CY/AvjGAxWlKNwpFmMtkKtVlNHKNUVBXwzmzbWw==}
+    engines: {node: '>=22.19'}
     peerDependencies:
       '@docusaurus/plugin-content-docs': ^3.10.0
       '@docusaurus/utils': ^3.10.0
@@ -25275,9 +25271,9 @@ packages:
       '@docusaurus/core': ^2.0.0-beta || ^3.0.0-alpha
       sass: ^1.30.0
 
-  docusaurus-theme-openapi-docs@5.2.0:
-    resolution: {integrity: sha512-L0b80LzaMUfr76a9EQXRPCf8nxkEz8Xo6Aknnke1UeE2oXsgoiVki6U+RTE7GmJRjO8zSNKXyckGmGmqqWuHeA==}
-    engines: {node: '>=14'}
+  docusaurus-theme-openapi-docs@5.3.0:
+    resolution: {integrity: sha512-kuzivAxAfHSvsaJtHzpNGZKtLSl5P1KEHlgTILNBb8JjfLjJCPSSEM6NnUE6l87/FVCQl9Ry/332zN/7O7m3OA==}
+    engines: {node: '>=22.19'}
     peerDependencies:
       '@docusaurus/theme-common': ^3.10.0
       docusaurus-plugin-openapi-docs: ^5.0.0
@@ -30450,9 +30446,8 @@ packages:
   react-lifecycles-compat@3.0.4:
     resolution: {integrity: sha512-fBASbA6LnOU9dOU2eW7aQ8xmYBSXUIWr+UmF9b1efZBazGNO+rcXT/icdKnYm2pTwcRylVUYwW7H1PHfLekVzA==}
 
-  react-live@4.1.8:
-    resolution: {integrity: sha512-B2SgNqwPuS2ekqj4lcxi5TibEcjWkdVyYykBEUBshPAPDQ527x2zPEZg560n8egNtAjUpwXFQm7pcXV65aAYmg==}
-    engines: {node: '>= 0.12.0', npm: '>= 2.0.0'}
+  react-live@5.0.1:
+    resolution: {integrity: sha512-DWx3NEsTLClPbluciIopnaaq+wlcKE5nV3oyIuipSnfYmU4JfGdPDFrhpp75bFCbMMzXzRlKMsbLk0aT7tYJ5Q==}
     peerDependencies:
       react: '>=18.0.0'
       react-dom: '>=18.0.0'
@@ -34120,11 +34115,10 @@ snapshots:
       '@types/json-schema': 7.0.15
       js-yaml: 4.3.2
 
-  '@apidevtools/json-schema-ref-parser@15.5.2(@types/json-schema@7.0.15)':
+  '@apidevtools/json-schema-ref-parser@16.1.1(@types/json-schema@7.0.15)':
     dependencies:
       '@types/json-schema': 7.0.15
       js-yaml: 5.5.0
-      undici: 8.12.4
 
   '@arcadeai/arcadejs@2.4.1':
     dependencies:
@@ -49694,8 +49688,6 @@ snapshots:
     optionalDependencies:
       srvx: 0.11.22
 
-  crypto-js@4.2.0: {}
-
   crypto-random-string@4.0.0:
     dependencies:
       type-fest: 1.4.0
@@ -50451,9 +50443,9 @@ snapshots:
     dependencies:
       esutils: 2.0.3
 
-  docusaurus-plugin-openapi-docs@5.2.0(@docusaurus/plugin-content-docs@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@docusaurus/utils-validation@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@docusaurus/utils@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@types/json-schema@7.0.15)(encoding@0.1.14)(react@19.3.1):
+  docusaurus-plugin-openapi-docs@5.3.0(@docusaurus/plugin-content-docs@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@docusaurus/utils-validation@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@docusaurus/utils@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@types/json-schema@7.0.15)(encoding@0.1.14)(react@19.3.1)(supports-color@10.2.2):
     dependencies:
-      '@apidevtools/json-schema-ref-parser': 15.5.2(@types/json-schema@7.0.15)
+      '@apidevtools/json-schema-ref-parser': 16.1.1(@types/json-schema@7.0.15)
       '@docusaurus/plugin-content-docs': 3.10.2(1b10bd4afde7e4afb3eabd1299071403)
       '@docusaurus/utils': 3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3)
       '@docusaurus/utils-validation': 3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3)
@@ -50465,6 +50457,9 @@ snapshots:
       json-pointer: 0.6.2
       json5: 2.2.3
       lodash: 4.18.1
+      mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
+      mdast-util-gfm: 3.1.0(supports-color@10.2.2)
+      micromark-extension-gfm: 3.0.0
       mustache: 4.2.0
       openapi-to-postmanv2: 6.4.1(encoding@0.1.14)
       postman-collection: 5.3.1
@@ -50475,6 +50470,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/json-schema'
       - encoding
+      - supports-color
 
   docusaurus-plugin-sass@0.2.7(@docusaurus/core@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@rspack/core@1.7.12(@swc/helpers@0.5.23))(sass@1.108.2)(webpack@5.112.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(sharp@0.35.5(@types/node@22.20.8))(svgo@3.3.5)(uglify-js@3.19.3)):
     dependencies:
@@ -50487,7 +50483,7 @@ snapshots:
       - sass-embedded
       - webpack
 
-  docusaurus-theme-openapi-docs@5.2.0(patch_hash=e6d41a311ccf87f9322234b695b55a746434c2fd15a0c65567566480e5357540)(96661267e3a86d390ff9c4a467f81a5d):
+  docusaurus-theme-openapi-docs@5.3.0(patch_hash=f3bf1e43ea7c7b2364f3383dfa9e32e02aa5be6a93f0efa3160eeae956022243)(8e2121497ef02bd522d74ed362c227aa):
     dependencies:
       '@docusaurus/theme-common': 3.10.2(@docusaurus/plugin-content-docs@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3)
       '@hookform/error-message': 2.0.1(react-dom@19.3.1(react@19.3.1))(react-hook-form@7.91.0(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
@@ -50496,8 +50492,7 @@ snapshots:
       buffer: 6.0.3
       clsx: 2.1.1
       copy-text-to-clipboard: 3.2.2
-      crypto-js: 4.2.0
-      docusaurus-plugin-openapi-docs: 5.2.0(@docusaurus/plugin-content-docs@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@docusaurus/utils-validation@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@docusaurus/utils@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@types/json-schema@7.0.15)(encoding@0.1.14)(react@19.3.1)
+      docusaurus-plugin-openapi-docs: 5.3.0(@docusaurus/plugin-content-docs@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@docusaurus/utils-validation@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@docusaurus/utils@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.20.8))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@types/json-schema@7.0.15)(encoding@0.1.14)(react@19.3.1)(supports-color@10.2.2)
       docusaurus-plugin-sass: 0.2.7(@docusaurus/core@3.10.2(1b10bd4afde7e4afb3eabd1299071403))(@rspack/core@1.7.12(@swc/helpers@0.5.23))(sass@1.108.2)(webpack@5.112.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(sharp@0.35.5(@types/node@22.20.8))(svgo@3.3.5)(uglify-js@3.19.3))
       file-saver: 2.0.5
       lodash: 4.18.1
@@ -50511,7 +50506,7 @@ snapshots:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
       react-hook-form: 7.91.0(@types/react@19.3.0)(react@19.3.1)
-      react-live: 4.1.8(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react-live: 5.0.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react-magic-dropzone: 1.0.1
       react-markdown: 10.1.0(@types/react@19.3.0)(react@19.3.1)(supports-color@10.2.2)
       react-modal: 3.16.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -56810,7 +56805,7 @@ snapshots:
 
   react-lifecycles-compat@3.0.4: {}
 
-  react-live@4.1.8(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  react-live@5.0.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       prism-react-renderer: 2.4.1(react@19.3.1)
       react: 19.3.1
