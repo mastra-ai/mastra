@@ -303,7 +303,7 @@ export interface DelegationHookError {
 export interface IterationCompleteContext {
   /** Current iteration number (1-based) */
   iteration: number;
-  /** Maximum iterations allowed */
+  /** Step limit the run stops at; `undefined` when it has none (a regular agent with `stopWhen` and no `maxSteps`) */
   maxIterations?: number;
   /** The text output from this iteration */
   text: string;

@@ -129,7 +129,7 @@ const stream = await agent.stream('message for agent')
                     name: 'context.maxIterations',
                     type: 'number | undefined',
                     description:
-                      'Step limit the run stops at: `maxSteps`, or 5 when neither `maxSteps` nor `stopWhen` is set.',
+                      'Step limit the run stops at, or `undefined` when it has none: `maxSteps` when set, otherwise 5. A regular agent with `stopWhen` and no `maxSteps` has no step limit.',
                   },
                 ],
               },
