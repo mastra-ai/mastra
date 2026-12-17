@@ -162,8 +162,8 @@ function createNewRoute<
     preserveHttpExceptions?: boolean;
     isCoreSupported?: () => boolean;
     onUnsupportedCore?: () => never;
-    /** What an app with an observability reader does with this route. */
-    reader: ObservabilityReaderAccess;
+    /** What an app with an observability reader does with this route. Without it, the reader is skipped. */
+    reader?: ObservabilityReaderAccess;
     handler: ServerRouteHandler<InferParams<TPathSchema, TQuerySchema, TBodySchema>>;
   },
 ) {
@@ -194,7 +194,7 @@ function createNewRoute<
       'json'
     >,
   });
-  return withObservabilityReader(route, reader);
+  return reader ? withObservabilityReader(route, reader) : route;
 }
 
 // ============================================================================
@@ -1338,7 +1338,6 @@ export const LIST_SCORES = createNewRoute(NEW_ROUTE_DEFS.LIST_SCORES, {
 });
 
 export const CREATE_SCORE = createNewRoute(NEW_ROUTE_DEFS.CREATE_SCORE, {
-  reader: { mode: 'write' },
   bodySchema: createScoreBodySchema,
   responseSchema: createScoreResponseSchema,
   preserveHttpExceptions: true,
@@ -1532,7 +1531,6 @@ export const LIST_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.LIST_FEEDBACK, {
 });
 
 export const CREATE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.CREATE_FEEDBACK, {
-  reader: { mode: 'write' },
   bodySchema: createFeedbackBodySchema,
   responseSchema: createFeedbackResponseSchema,
   preserveHttpExceptions: true,
@@ -1585,7 +1583,6 @@ export const CREATE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.CREATE_FEEDBACK, {
 });
 
 export const REPLACE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.REPLACE_FEEDBACK, {
-  reader: { mode: 'write' },
   pathParamSchema: z.object({ feedbackId: z.string() }),
   bodySchema: replaceFeedbackBodySchema,
   responseSchema: createFeedbackResponseSchema,
@@ -1687,7 +1684,6 @@ export const DELETE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.DELETE_FEEDBACK, {
 });
 
 export const UPDATE_FEEDBACK_REVIEW_STATUS = createNewRoute(NEW_ROUTE_DEFS.UPDATE_FEEDBACK_REVIEW_STATUS, {
-  reader: { mode: 'write' },
   pathParamSchema: z.object({ feedbackId: z.string() }),
   bodySchema: z.object({ reviewStatus: feedbackReviewStatusSchema }),
   responseSchema: feedbackRecordSchema,

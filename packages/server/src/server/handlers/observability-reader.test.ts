@@ -41,12 +41,12 @@ import {
 } from './observability-new-endpoints';
 import { getObservabilityReaderAccess, SERVER_CONTEXT_KEYS, withObservabilityReader } from './observability-reader';
 
-type Mode = 'read' | 'write' | 'unsupported';
+type Mode = 'read' | 'skipped' | 'unsupported';
 
 // Every observability route and what an app with a reader does with it. A new route has to be added
 // here, so whether the reader answers it is a reviewed decision. `read`: the reader answers.
-// `write`: the route's own handler answers and the app's exporters carry the write to the reader's
-// source. `unsupported`: 501, since the app can't change the data the reader reads.
+// `skipped` (no `reader` on the route): the route's own handler answers, and for writes the app's
+// exporters carry them to the reader's source. `unsupported`: 501, since the app can't change the data the reader reads.
 const ACCESS: Record<string, Mode> = {
   'GET /observability/traces': 'read',
   'GET /observability/traces/light': 'read',
@@ -71,7 +71,7 @@ const ACCESS: Record<string, Mode> = {
   'GET /observability/metrics': 'read',
   'GET /observability/logs': 'read',
   'GET /observability/scores': 'read',
-  'POST /observability/scores': 'write',
+  'POST /observability/scores': 'skipped',
   'DELETE /observability/scores': 'unsupported',
   'GET /observability/scores/:scoreId': 'read',
   'POST /observability/scores/aggregate': 'read',
@@ -80,10 +80,10 @@ const ACCESS: Record<string, Mode> = {
   'POST /observability/scores/percentiles': 'read',
   'GET /observability/feedback': 'read',
   'GET /observability/feedback/:feedbackId': 'read',
-  'POST /observability/feedback': 'write',
-  'PUT /observability/feedback/:feedbackId': 'write',
+  'POST /observability/feedback': 'skipped',
+  'PUT /observability/feedback/:feedbackId': 'skipped',
   'DELETE /observability/feedback': 'unsupported',
-  'PATCH /observability/feedback/:feedbackId/review-status': 'write',
+  'PATCH /observability/feedback/:feedbackId/review-status': 'skipped',
   'POST /observability/feedback/aggregate': 'read',
   'POST /observability/feedback/breakdown': 'read',
   'POST /observability/feedback/timeseries': 'read',
@@ -271,20 +271,21 @@ const feedbackInput = { traceId: 't1', feedbackType: 'thumbs', value: 1 };
 
 describe('observability reader', () => {
   describe('route classification', () => {
-    // A route built with plain `createRoute` and added to OBSERVABILITY_ROUTES has no access, and
-    // would answer from the app's own storage, which an app reading from the Platform doesn't use.
-    it('records an access for every observability route, matching the reviewed table', () => {
+    // A route without `reader` skips the reader. A new route has to be added to the table, so a read
+    // route that forgets `reader` (it would answer from the app's own storage) or a delete that forgets
+    // it (it would delete only the app's copy) fails here.
+    it('matches the reviewed table for every observability route', () => {
       const actual = Object.fromEntries(
-        OBSERVABILITY_ROUTES.map(route => [routeName(route), getObservabilityReaderAccess(route)?.mode]),
+        OBSERVABILITY_ROUTES.map(route => [routeName(route), getObservabilityReaderAccess(route)?.mode ?? 'skipped']),
       );
       expect(actual).toEqual(ACCESS);
     });
 
-    it('never treats a GET as a write or a DELETE as a read', () => {
+    it('reads every GET through the reader and never skips or reads a DELETE', () => {
       for (const route of OBSERVABILITY_ROUTES) {
         const mode = getObservabilityReaderAccess(route)?.mode;
         if (route.method === 'GET') expect(mode, routeName(route)).toBe('read');
-        if (route.method === 'DELETE') expect(mode, routeName(route)).not.toBe('read');
+        if (route.method === 'DELETE') expect(mode, routeName(route)).toBe('unsupported');
       }
     });
   });
@@ -339,7 +340,7 @@ describe('observability reader', () => {
 
     it('covers every write route', () => {
       expect(Object.keys(writes).sort()).toEqual(
-        routesIn('write')
+        routesIn('skipped')
           .map(([name]) => name)
           .sort(),
       );

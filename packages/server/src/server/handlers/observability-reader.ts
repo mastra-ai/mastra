@@ -30,11 +30,12 @@ export type OrganizationScopeUnsupportedCode =
   | 'SPAN_AGGREGATE_UNSUPPORTED';
 
 /**
- * What an app with an observability reader does with an observability route:
+ * What an app with an observability reader does with an observability route. A route without one (the
+ * writes: adding scores and feedback, replacing feedback, reviewing it) is left alone: its own handler
+ * answers, and the app's exporters carry the write to the reader's source.
  * - `read`: the reader answers. `organizationScopeCode` is set on routes that filter by the request's
  *   `organizationId`, which the reader can't apply, so they answer 501 with that code instead. `enrich`
  *   adds to the reader's result what only the app knows (e.g. feedback authors).
- * - `write`: the route's own handler answers; the app's exporters carry the write to the reader's source.
  * - `unsupported`: 501, since the app can't change the data the reader reads (deletes, trace scoring).
  *   Without a reader the handler answers.
  */
@@ -44,7 +45,6 @@ export type ObservabilityReaderAccess =
       organizationScopeCode?: OrganizationScopeUnsupportedCode;
       enrich?: (result: any, params: ReaderParams) => Promise<unknown>;
     }
-  | { mode: 'write' }
   | { mode: 'unsupported' };
 
 export interface ReaderParams {
@@ -72,13 +72,10 @@ export function withObservabilityReader<TRoute extends ServerRoute<any, any, any
   route: TRoute,
   access: ObservabilityReaderAccess,
 ): TRoute {
-  const wrapped =
-    access.mode === 'write'
-      ? route
-      : ({
-          ...route,
-          handler: access.mode === 'read' ? readHandler(route, access) : unsupportedHandler(route),
-        } as TRoute);
+  const wrapped = {
+    ...route,
+    handler: access.mode === 'read' ? readHandler(route, access) : unsupportedHandler(route),
+  } as TRoute;
   ACCESS.set(wrapped, access);
   return wrapped;
 }

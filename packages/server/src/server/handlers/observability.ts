@@ -124,7 +124,7 @@ const listTracesQueryParamSchema = createObservabilityListQuerySchema(tracesList
 
 /**
  * `createRoute`, plus `reader`: what an app with an observability reader (`new Observability({ reader })`)
- * does with the route.
+ * does with the route. Without it, the reader is skipped and the route's own handler answers.
  */
 function createObservabilityRoute<
   TPathSchema extends z.ZodTypeAny | undefined = undefined,
@@ -138,9 +138,10 @@ function createObservabilityRoute<
   reader,
   ...config
 }: RouteConfig<TPathSchema, TQuerySchema, TBodySchema, TResponseSchema, TResponseType, TMethod, TPath> & {
-  reader: ObservabilityReaderAccess;
+  reader?: ObservabilityReaderAccess;
 }) {
-  return withObservabilityReader(createRoute(config), reader);
+  const route = createRoute(config);
+  return reader ? withObservabilityReader(route, reader) : route;
 }
 
 /** Route: GET /observability/traces - paginated trace listing with filtering and sorting. */
