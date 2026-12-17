@@ -462,6 +462,9 @@ describe('MODEL_INFERENCE output', () => {
     expect(spans).toHaveLength(1);
     expect(spans[0]?.attributes?.usage).toMatchObject({ outputTokens: testUsage.outputTokens });
     expect(spans[0]?.output).toBeUndefined();
+    expect(testExporter.getSpansByType(SpanType.MODEL_STEP)[0]).toMatchObject({
+      attributes: { usage: { outputTokens: testUsage.outputTokens }, finishReason: 'tool-calls' },
+    });
   });
 
   it.each(loops)(

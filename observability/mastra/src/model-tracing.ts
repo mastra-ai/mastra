@@ -876,13 +876,23 @@ export class ModelSpanTracker {
   endAttempt(termination: SpanTermination): void {
     termination = interruptedByRun(termination);
     const payload = this.#pendingStepFinishPayload;
+    // The provider finished but no processor approved the response: the step keeps its usage, not its content.
+    const finish = this.#pendingInferenceFinish?.payload;
     this.#settlePendingInference();
     if (payload) {
       this.#endStepSpan(payload, termination);
     } else {
       this.#endChunkSpan();
       this.#currentInferenceSpan?.end({ ...termination, attributes: this.#inferenceStreamAttributes() });
-      this.#currentStepSpan?.end(termination);
+      this.#currentStepSpan?.end({
+        ...termination,
+        ...(finish && {
+          attributes: {
+            usage: extractUsageMetrics(finish.output?.usage, finish.metadata?.providerMetadata),
+            finishReason: finish.stepResult.reason,
+          },
+        }),
+      });
       this.#currentStepSpan = undefined;
       this.#currentInferenceSpan = undefined;
     }
