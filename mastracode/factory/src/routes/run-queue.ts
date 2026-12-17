@@ -1,3 +1,4 @@
+import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import { isInteractiveDecision } from '../rules/dispatcher.js';
 import { isRunBearingDecision } from '../rules/run-bearing.js';
 import { currentStage } from '../rules/transition-service.js';
@@ -45,9 +46,17 @@ export type ReadHostedRunStates = (input: {
   bindingIds: string[];
 }) => Promise<HostedRunStates>;
 
+/** The board engine's run state of a card, which says whether a host's run of it is going. */
+export type ReadBoardRunState = NonNullable<FactoryBoardEngine['describe']>;
+
+/** A kickoff a host was handed: its run is going while the card's board run is. */
+function handedOff(record: FactoryPendingStartRecord): boolean {
+  return record.status === 'sent' || record.status === 'running';
+}
+
 function runState(run: QueuedRun, now: Date, hosted: HostedRunStates | undefined): RunState | undefined {
   const { record } = run;
-  if (run.source === 'kickoff' && record.status === 'running') {
+  if (run.source === 'kickoff' && handedOff(run.record)) {
     return hosted ? hosted.get(run.binding.id) : 'running';
   }
   if (record.status === 'leased') return holdsLease(record, now) ? 'running' : 'waiting';
@@ -104,25 +113,38 @@ function entry(run: QueuedRun, state: RunQueueEntry['state'], cards: ReadonlyMap
 
 /**
  * Kickoffs that start a run, on a binding still active. A kickoff with no message starts none, and a
- * revoked binding means its card moved on: the host neither starts it nor counts the card busy.
+ * revoked binding means its card moved on: the host neither starts it nor counts the card busy. With
+ * `boardRunState`, a kickoff handed to the host counts while its card's board run is going, so a run
+ * paused for approval or given up on drops out, and one the board starts again is queued again.
  */
 async function openKickoffs(
   workItems: WorkItemsStorage,
   orgId: string,
   factoryProjectId: string,
+  boardRunState: ReadBoardRunState | undefined,
 ): Promise<KickoffRun[]> {
-  const kickoffs = (
-    await workItems.listPendingStarts(orgId, factoryProjectId, { statuses: ['pending', 'retry', 'leased', 'running'] })
-  ).filter(kickoff => kickoff.message !== null);
+  const statuses: FactoryPendingStartRecord['status'][] = ['pending', 'retry', 'leased'];
+  if (boardRunState) statuses.push('sent', 'running');
+  const kickoffs = (await workItems.listPendingStarts(orgId, factoryProjectId, { statuses })).filter(
+    kickoff => kickoff.message !== null,
+  );
   const bindings = new Map(
     (
       await workItems.listRunBindingsByIds({ orgId, factoryProjectId, ids: kickoffs.map(kickoff => kickoff.bindingId) })
     ).map(binding => [binding.id, binding]),
   );
-  return kickoffs.flatMap(record => {
+  const active = kickoffs.flatMap(record => {
     const binding = bindings.get(record.bindingId);
     return binding?.status === 'active' ? [{ source: 'kickoff' as const, record, binding }] : [];
   });
+  const going = await Promise.all(
+    active.map(async run => {
+      if (!handedOff(run.record)) return true;
+      const state = await boardRunState?.({ workItemId: run.binding.workItemId });
+      return state?.state === 'running' || state?.state === 'probing';
+    }),
+  );
+  return active.filter((_, index) => going[index]);
 }
 
 /**
@@ -152,17 +174,19 @@ export async function readRunQueue(input: {
   factoryProjectId: string;
   /** This server's dispatcher slots, when the host reports them. */
   slots: RunSlots | undefined;
+  /** For a host whose `executePhaseKickoff` runs each phase itself: how a handed-off run's card stands. */
+  boardRunState?: ReadBoardRunState;
   hostedRunStates?: ReadHostedRunStates;
   now: Date;
 }): Promise<RunQueueResponse> {
   const { workItems, orgId, factoryProjectId, now } = input;
   const [decisions, kickoffs] = await Promise.all([
     workItems.listDeferredDecisions(orgId, factoryProjectId, { statuses: ['pending', 'retry', 'leased'] }),
-    openKickoffs(workItems, orgId, factoryProjectId),
+    openKickoffs(workItems, orgId, factoryProjectId, input.boardRunState),
   ]);
   const decisionRuns = decisionRunsNotHandedOff(decisions, kickoffs);
 
-  const bindingIds = kickoffs.filter(run => run.record.status === 'running').map(run => run.binding.id);
+  const bindingIds = kickoffs.filter(run => handedOff(run.record)).map(run => run.binding.id);
   const hosted = bindingIds.length ? await input.hostedRunStates?.({ orgId, factoryProjectId, bindingIds }) : undefined;
   const { going, waitingReplies, waitingAutomated } = queueLanes([...kickoffs, ...decisionRuns], now, hosted);
   const listedGoing = going.slice(0, LISTED_RUNS);

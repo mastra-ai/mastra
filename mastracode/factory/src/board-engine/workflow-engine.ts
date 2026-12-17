@@ -1068,16 +1068,14 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       statuses: UNSETTLED_DECISIONS,
     });
     if (decisions?.some(record => record.decision.type === 'invokeSkill')) return later;
-    // So does a kickoff queued to start again or being started again, or a hosted run not yet reported
-    // ended, whose end may start it again. A hosted run gets as long as any run before the sweep stops
-    // waiting for its report, so a lost report cannot hold the card forever.
+    // So does a kickoff queued to start again or being started again. A hosted run's deadline is the
+    // card's own: the host reports its end to the board, and a lost report cannot hold the card forever.
     const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId);
     const now = pending.sweptAt;
     const open = starts?.some(start => {
       if (start.bindingId !== binding.id) return false;
       if (start.status === 'retry') return true;
       if (start.status === 'leased') return start.attempts > 1 && (start.leaseExpiresAt?.getTime() ?? 0) > now;
-      if (start.status === 'running') return start.updatedAt.getTime() + this.#deadlines.running > now;
       return false;
     });
     if (open) return later;

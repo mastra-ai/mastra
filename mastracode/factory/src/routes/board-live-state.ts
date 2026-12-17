@@ -27,7 +27,7 @@ import { decisionSummary, encodeDecisionCursor } from './decision-wire.js';
 import type { RouteDependencies } from './route.js';
 import { Route } from './route.js';
 import { readRunQueue } from './run-queue.js';
-import type { ReadHostedRunStates } from './run-queue.js';
+import type { ReadBoardRunState, ReadHostedRunStates } from './run-queue.js';
 import { workItemActivity } from './work-item-activity.js';
 import {
   CARD_DECISION_PAGE_SIZE,
@@ -49,9 +49,15 @@ export interface BoardLiveStateRoutesDeps extends RouteDependencies {
    */
   runSlots?: () => Parameters<typeof readRunQueue>[0]['slots'];
   /**
-   * The host's queue state by binding id, read once for the project's handed off kickoffs.
-   * Omit paused or ended runs from the map. Without this reader, each kickoff counts as
-   * running until the host reports its end. This read never settles or cancels a run.
+   * For a host whose `executePhaseKickoff` runs each phase itself: the board engine's `describe`.
+   * A kickoff handed to the host counts as running while its card's board run is going. Without
+   * it, the queue shows a handed-off run as neither going nor waiting.
+   */
+  boardRunState?: ReadBoardRunState;
+  /**
+   * The host's queue state by binding id, read once for the project's going handed-off kickoffs,
+   * to tell a run waiting on the host's queue from one running. Omit paused or ended runs from
+   * the map. Read only with `boardRunState`. This read never settles or cancels a run.
    */
   hostedRunStates?: ReadHostedRunStates;
 }
@@ -227,6 +233,7 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
               orgId: resolved.orgId,
               factoryProjectId: resolved.factoryProjectId,
               slots: this.deps.runSlots?.(),
+              boardRunState: this.deps.boardRunState,
               hostedRunStates: this.deps.hostedRunStates,
               now: new Date(),
             }),

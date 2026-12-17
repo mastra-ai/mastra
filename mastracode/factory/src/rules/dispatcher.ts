@@ -640,9 +640,11 @@ export interface FactoryDecisionDispatcherOptions {
    * owns those. Must be idempotent per `record.kickoffKey`: the dispatcher may call it again after a
    * lease loss and does not store the receipt.
    *
-   * The kickoff stays open as `running` until the host reports its run's end with `hostedRunEnded`.
-   * `resume` is set on every attempt after the first: an earlier attempt may have done part of the
-   * phase, so the host should continue that work rather than start it over.
+   * The kickoff settles as `sent` once this returns. The host reports its run's end to the board
+   * engine (`runEnded`, `runFailed` with the kickoff's `record.attempts`, or `runStopped`), and the
+   * board starts a failed run again by reopening this kickoff, so it requires a board engine with
+   * `ownsRunRetries`. `resume` is set on every attempt after the first: an earlier attempt may have
+   * done part of the phase, so the host should continue that work rather than start it over.
    */
   executePhaseKickoff?: (input: {
     record: FactoryPendingStartRecord;
@@ -986,6 +988,10 @@ export class FactoryDecisionDispatcher {
     if (options.preparePhaseKickoff && !options.executePhaseKickoff) {
       throw new Error('preparePhaseKickoff requires executePhaseKickoff.');
     }
+    // The host reports a hosted run's end to the board, so only a board that retries runs can start them.
+    if (options.executePhaseKickoff && !this.#boardEngine.ownsRunRetries) {
+      throw new Error('executePhaseKickoff requires a board engine that retries failed runs (ownsRunRetries).');
+    }
     this.#preparePhaseKickoff = options.preparePhaseKickoff;
     this.#executePhaseKickoff = options.executePhaseKickoff;
     this.#beforeSkillRun = options.beforeSkillRun;
@@ -1050,35 +1056,6 @@ export class FactoryDecisionDispatcher {
     if (this.#loop) return;
     this.#clearTimer();
     this.#loop = this.#runLoop();
-  }
-
-  /**
-   * For hosts with `executePhaseKickoff`: the run a binding's kickoff started, attempt `attempt`, ended.
-   * A completed or stopped run settles the kickoff; a failed one is started again, resumed, with the
-   * dispatcher's backoff while attempts remain. The report may arrive before `executePhaseKickoff`
-   * returns. Returns the attempt and whether it was the last, for a failed run's `runFailed`, or
-   * `null` when there is nothing to report: this attempt was already reported or superseded, or its
-   * binding was revoked because the card moved on.
-   */
-  async hostedRunEnded(input: {
-    orgId: string;
-    factoryProjectId: string;
-    bindingId: string;
-    attempt: number;
-    result: 'completed' | 'stopped' | 'failed';
-  }): Promise<{ attempt: number; terminal: boolean } | null> {
-    const { result, ...identity } = input;
-    const now = new Date();
-    const terminal = result !== 'failed' || isTerminalFailure(input.attempt, 'run_failed');
-    const ended = await this.#storage.endHostedPendingStart({
-      ...identity,
-      status: result !== 'failed' ? 'sent' : terminal ? 'failed' : 'retry',
-      availableAt: terminal ? now : retryAt(now, input.attempt),
-      now,
-    });
-    if (!ended || ended.revoked) return null;
-    if (ended.start.status === 'retry') this.wake();
-    return { attempt: input.attempt, terminal: ended.start.status !== 'retry' };
   }
 
   /**
@@ -3987,15 +3964,9 @@ export class FactoryDecisionDispatcher {
           }
         },
       );
-      const identity = leaseIdentity(record, this.#ownerId);
-      // A hosted run ends outside this process: its kickoff stays open until the host reports that end.
-      // The host may have reported it already, settling the kickoff while it was still leased here.
-      if (hosted) {
-        await this.#storage.handOffPendingStart(identity, new Date());
-        return;
-      }
-      const completed = await this.#storage.completePendingStart(identity, new Date());
-      if (!completed) throw new Error('Factory kickoff lease was lost before completion.');
+      const completed = await this.#storage.completePendingStart(leaseIdentity(record, this.#ownerId), new Date());
+      // A hosted run may already have failed and been reopened by the board, taking the lease with it.
+      if (!completed && !hosted) throw new Error('Factory kickoff lease was lost before completion.');
     } catch (error) {
       // The stop is about a run this kickoff started, on this attempt or an earlier one; retrying would undo it.
       if (error instanceof FactoryRunStopped) {

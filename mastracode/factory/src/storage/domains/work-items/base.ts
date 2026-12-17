@@ -400,7 +400,10 @@ export interface FactoryPendingStartRecord {
   bindingId: string;
   kickoffKey: string;
   message: string | null;
-  /** `running`: a host took the kickoff and its run, attempt `attempts`, has not been reported ended. */
+  /**
+   * `running`: written only before hosts reported a run's end to the board, for a kickoff a host
+   * took. Nothing writes it now; stored rows keep it, and the board can still start one again.
+   */
   status: 'pending' | 'leased' | 'retry' | 'running' | 'sent' | 'failed';
   attempts: number;
   availableAt: Date;
@@ -2014,7 +2017,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     table: 'factory_deferred_decisions' | 'factory_pending_starts',
     identity: FactoryLeaseIdentity,
     now: Date,
-    status?: 'superseded' | 'running',
+    status?: 'superseded',
   ): Promise<GovernanceDbRow | null> {
     let completed = false;
     const row = await this.#db.updateAtomic<GovernanceDbRow>(
@@ -3892,64 +3895,6 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return row ? toPendingStart(row) : null;
   }
 
-  /** Hands a leased kickoff to its host: the start stays open as `running` until the host reports its run's end. */
-  async handOffPendingStart(identity: FactoryLeaseIdentity, now: Date): Promise<FactoryPendingStartRecord | null> {
-    const row = await this.#completeLease('factory_pending_starts', identity, now, 'running');
-    return row ? toPendingStart(row) : null;
-  }
-
-  /**
-   * Settles a hosted kickoff by its run's end: `sent` once done, `retry` at `availableAt` to start it
-   * again, or `failed`. Only the open attempt is settled, so a late or repeated report changes nothing.
-   * The attempt may still be leased: a run can end before the executor hands it off. A run whose
-   * binding was revoked is settled `sent` and returned as `revoked`: it is never started again and
-   * its card has moved on, so there is nothing to report.
-   */
-  async endHostedPendingStart(input: {
-    orgId: string;
-    factoryProjectId: string;
-    bindingId: string;
-    attempt: number;
-    status: 'sent' | 'retry' | 'failed';
-    availableAt: Date;
-    now: Date;
-  }): Promise<{ start: FactoryPendingStartRecord; revoked: boolean } | null> {
-    return this.#withTransaction(async ops => {
-      const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
-        org_id: input.orgId,
-        factory_project_id: input.factoryProjectId,
-        binding_id: input.bindingId,
-      });
-      if (!pending) return null;
-      const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
-        id: input.bindingId,
-        org_id: input.orgId,
-        factory_project_id: input.factoryProjectId,
-        status: 'active',
-      });
-      const revoked = !binding;
-      const status = revoked ? 'sent' : input.status;
-      let ended = false;
-      const row = await ops.updateAtomic<GovernanceDbRow>(
-        'factory_pending_starts',
-        { id: pending.id, org_id: input.orgId, factory_project_id: input.factoryProjectId },
-        current => {
-          if (current.status !== 'running' && current.status !== 'leased') return null;
-          if (current.attempts !== input.attempt) return null;
-          ended = true;
-          return {
-            status,
-            lease_owner: null,
-            lease_expires_at: null,
-            available_at: input.availableAt,
-            updated_at: input.now,
-          };
-        },
-      );
-      return ended && row ? { start: toPendingStart(row), revoked } : null;
-    });
-  }
-
   /**
    * Starts attempt `attempt` of the phase run decision `decisionId` started, no earlier than
    * `availableAt`, by reopening the run's own record: the kickoff a host runs it from (the pending
@@ -3974,7 +3919,9 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       if (start) {
         let reopened = false;
         await ops.updateAtomic<GovernanceDbRow>('factory_pending_starts', { ...scope, id: start.id }, current => {
-          if (current.status !== 'running' && current.status !== 'sent' && current.status !== 'failed') return null;
+          // A hosted run can fail before the dispatcher that started it settles its lease, and a
+          // `running` row is one a host was handed before hosts reported to the board.
+          if (!['leased', 'running', 'sent', 'failed'].includes(String(current.status))) return null;
           if (Number(current.attempts) !== input.attempt - 1) return null;
           reopened = true;
           return {
