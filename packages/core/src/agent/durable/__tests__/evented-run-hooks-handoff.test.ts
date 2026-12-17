@@ -187,6 +187,7 @@ describe('run hooks of an evented run whose later steps run on a process that di
       },
     });
 
+    await vi.waitFor(() => expect(log.map(({ entry }) => entry)).toContain(`agent:onFinish@${host}`));
     // The title is saved alongside the finish, so its hooks may run on either side of onFinish.
     const reports = log.filter(({ entry }) => !entry.includes('onTitleGenerated'));
     expect(reports.map(({ entry }) => entry)).toEqual([
