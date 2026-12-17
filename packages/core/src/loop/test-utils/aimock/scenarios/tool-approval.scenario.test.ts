@@ -345,8 +345,10 @@ describeForAllEngines('AIMock loop scenario: tool approval suspend/resume', engi
         release();
       }
 
+      // `createInngestAgent()` reports the canceled run's status; an agent on core's run runtime
+      // reports it as an aborted run, as the other durable engines do.
       await expect(shared.agent.approveToolCall({ runId: output.runId, toolCallId: 'call_archive' })).rejects.toThrow(
-        /not suspended \(status: canceled\)/,
+        /not suspended \(status: canceled\)|cannot resume aborted run/,
       );
       expect(executions).toBe(1);
     },

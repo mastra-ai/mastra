@@ -1,6 +1,7 @@
+import type { DurableExecutionEngineClass } from '../durable/execution-engine';
 import type { AgentStreamsConfig } from './types';
 
-export type ExecutionEngine = 'default' | 'evented' | false;
+export type ExecutionEngine = 'default' | 'evented' | DurableExecutionEngineClass | false;
 export type ExecutionEngineDefaults = Omit<AgentStreamsConfig, 'pubsub' | 'cache'>;
 type DurableOption = boolean | AgentStreamsConfig | undefined;
 

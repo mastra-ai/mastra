@@ -1,4 +1,9 @@
-import { DURABLE_STOP_WHEN_ERROR_ID, emitErrorEvent, getRunRegistryEntry } from '@mastra/core/agent/durable';
+import {
+  DURABLE_STOP_WHEN_ERROR_ID,
+  emitErrorEvent,
+  getRunRegistryEntry,
+  isExecutionFenceError,
+} from '@mastra/core/agent/durable';
 import { RequestContext } from '@mastra/core/di';
 import { getErrorFromUnknown } from '@mastra/core/error';
 import { PubSub } from '@mastra/core/events';
@@ -192,6 +197,7 @@ export class InngestWorkflow<
   #emitWorkflowEvents = true;
   /** Functions a host (e.g. the durable agent loop) serves alongside this workflow's own. */
   #hostFunctions: ReturnType<Inngest['createFunction']>[] = [];
+  #resumeClaimKey?: (runId: string) => string;
 
   constructor(
     params: InngestWorkflowConfig<
@@ -295,6 +301,11 @@ export class InngestWorkflow<
     this.#hostFunctions.push(...functions);
   }
 
+  /** Makes resumes of this workflow's runs hold a claim on the run, keyed by `key`, until the resumed segment ends. */
+  __setResumeClaimKey(key: (runId: string) => string) {
+    this.#resumeClaimKey = key;
+  }
+
   __setEmitWorkflowEvents(enabled: boolean) {
     this.#emitWorkflowEvents = enabled;
     const updateNested = (step: StepFlowEntry) => {
@@ -372,6 +383,7 @@ export class InngestWorkflow<
         workflowSteps: this.steps,
         workflowEngineType: this.engineType,
         validateInputs: this.options.validateInputs,
+        resumeClaimKey: this.#resumeClaimKey,
       },
       this.inngest,
     );
@@ -737,7 +749,8 @@ export class InngestWorkflow<
             const durableAgentInput = [inputData, resume?.stepResults?.input].find(
               input => input?.__workflowKind === 'durable-agent' && input.runId,
             );
-            if (result.status === 'failed' && durableAgentInput) {
+            // An execution that lost its claim doesn't report: the claim's owner reports the run's end.
+            if (result.status === 'failed' && durableAgentInput && !isExecutionFenceError(result.error)) {
               const { error, delivery } = durableAgentWorkflowError(result.error);
               try {
                 await emitErrorEvent(pubsub, durableAgentInput.runId, error, undefined, delivery);
@@ -874,7 +887,13 @@ export class InngestWorkflow<
               durableAgentInput ??
               [inputData, resume?.stepResults?.input].find(input => input?.iterationCount !== undefined && input.runId);
             let segmentEnded = false;
-            if (result.status === 'failed' && agentState && !engine.segmentEnded) {
+            // Like the error event above: the claim's owner ends the spans of a run this execution lost.
+            if (
+              result.status === 'failed' &&
+              agentState &&
+              !engine.segmentEnded &&
+              !isExecutionFenceError(result.error)
+            ) {
               const steps = result.steps as Record<string, any>;
               segmentEnded = segmentEndedBySuspension(
                 segmentSpanData(requestContext, agentState.runId, agentState),

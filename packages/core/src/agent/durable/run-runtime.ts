@@ -20,7 +20,7 @@ import type { AgentRunRequest, AgentRunRuntime, RunHooks, RunRuntimeHost } from 
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { releaseRemoteAbortListener } from './abort-transport';
-import { AgentStreamEventTypes, DurableStepIds, shouldRejectStream } from './constants';
+import { AgentStreamEventTypes, shouldRejectStream } from './constants';
 import type { DefaultAgentExecutionEngine, TerminalPublishWrapper } from './execution-engine';
 import type { DurableExecutionClaim, ExecutionFence, UntrackedRunLiveness } from './execution-fence';
 import {
@@ -623,7 +623,7 @@ export class DurableRunRuntime implements AgentRunRuntime {
             return false;
           }
           if (workflowsStore) {
-            for (const workflowName of [DurableStepIds.AGENTIC_LOOP, DurableStepIds.AGENTIC_EXECUTION]) {
+            for (const workflowName of [this.#engine.workflowIds.loop, this.#engine.workflowIds.execution]) {
               const record = await workflowsStore.getWorkflowRunById({ runId, workflowName });
               if (!record) continue;
               const snapshot =
@@ -831,7 +831,9 @@ export class DurableRunRuntime implements AgentRunRuntime {
       }
       // The observable deadline must not wait for snapshot I/O.
       if (error) await reportError(error);
-      if (finished) await this.#hooks.deleteRunSnapshots(runId);
+      if (finished && (totalTimeout || !this.#engine.keepsFinishedRunHistory)) {
+        await this.#hooks.deleteRunSnapshots(runId);
+      }
       // Final runs no longer need abort listeners; suspended runs keep theirs for resume.
       if (finished) await releaseRemoteAbortListener(runId, this.#mastra);
       // The claim is held until the save lands (bounded), so it is not rejected as a stale write.

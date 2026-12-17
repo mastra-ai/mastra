@@ -63,6 +63,17 @@ export abstract class AgentExecutionEngine {
    */
   abstract get abortsRemoteExecutors(): boolean;
 
+  /** Whether this process runs the run's steps. */
+  abstract get executesStepsLocally(): boolean;
+
+  /**
+   * Whether a local-only thread abort leaves the thread's until-idle stream open: the run never
+   * executes in this process, so the stream's idle loop here keeps continuing it.
+   */
+  get keepsStreamOnLocalAbort(): boolean {
+    return false;
+  }
+
   /** Abort the controller this process holds for a run it executes. Returns whether it holds one. */
   abstract abortLocalExecution(
     runId: string,

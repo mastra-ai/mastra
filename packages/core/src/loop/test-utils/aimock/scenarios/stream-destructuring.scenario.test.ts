@@ -65,8 +65,9 @@ function expectRunCrossedBoundaries(writes: Record<string, number>, engine: stri
  */
 describeForAllEngines('AIMock loop scenario: stream result destructuring', engine => {
   const getMock = useLoopScenarioAimock();
-  // Remote Inngest workers intentionally retain the existing empty request metadata.
-  const localRequestTest = engine === 'inngest' ? it.fails : it;
+  // createInngestAgent() leaves the request metadata empty. Spike: an Inngest agent on Core's run runtime
+  // (INNGEST_AGENT_RUNTIME=1) reads it from the registry like other durable engines.
+  const localRequestTest = engine === 'inngest' && process.env.INNGEST_AGENT_RUNTIME !== '1' ? it.fails : it;
 
   async function streamHello() {
     const llm = getMock();

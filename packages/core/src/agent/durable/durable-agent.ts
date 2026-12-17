@@ -12,6 +12,7 @@ import type { AgentStreamBus } from '../streams/bus';
 import type { AgentStreamsConfig } from '../streams/types';
 import type { AgentDurableOption, ToolsInput } from '../types';
 
+import type { DurableExecutionEngineClass } from './execution-engine';
 import type { ExtendedRunRegistry } from './run-registry';
 import type {
   AgentAbortEventData,
@@ -185,7 +186,7 @@ export class DurableAgent<
   TOutput = undefined,
 > extends Agent<TAgentId, TTools, TOutput> {
   /** Engine this wrapper class runs on, selected through the Agent's `durable` policy. @internal */
-  protected static readonly executionEngine: 'default' | 'evented' = 'default';
+  protected static readonly executionEngine: 'default' | 'evented' | DurableExecutionEngineClass = 'default';
 
   protected override get returnsDurableStreamResult(): boolean {
     return true;

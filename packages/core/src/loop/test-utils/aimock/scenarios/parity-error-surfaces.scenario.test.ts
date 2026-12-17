@@ -516,8 +516,10 @@ describeForAllEngines('error-surfaces: tool-timeout', engine => {
         const errors = result.chunks!.filter(chunk => chunk.type === 'error');
         expect(errors).toHaveLength(1);
         expect(errors[0]!.payload.error).toMatchObject({ name: 'MastraTimeoutError' });
-        expect(heldSaves).toHaveLength(1);
-        await Promise.all(heldSaves);
+        // The input save was held. The deadline saves the accepted request again under the claim that replaced the
+        // one the held save was made under, so a store that fences runs rejects the held save; saves upsert by ID.
+        expect(heldSaves.length).toBeGreaterThan(0);
+        await Promise.allSettled(heldSaves);
         // Give the startup chain time to continue past the input save.
         await new Promise(resolve => setTimeout(resolve, 1_000));
         for (const [args] of persistSpy.mock.calls) {
@@ -528,6 +530,9 @@ describeForAllEngines('error-surfaces: tool-timeout', engine => {
         // The deadline already cleared the run's rows, so startup stops before writing a new one.
         expect(runningWrites).toEqual([]);
         expect(getMock().getRequests()).toHaveLength(0);
+        // The request was accepted before the deadline, so the deadline alone must not drop it (#28659).
+        const { messages } = await memory.recall({ threadId, resourceId: RESOURCE });
+        expect(messages.map(message => message.role)).toEqual(['user']);
       } finally {
         saveSpy.mockRestore();
         persistSpy.mockRestore();
@@ -572,7 +577,8 @@ describeForAllEngines('error-surfaces: tool-timeout', engine => {
         expect(errors[0]!.payload.error).toMatchObject({ name: 'MastraTimeoutError' });
         // The running row write must have been held, or the post-write cleanup was never exercised.
         expect(heldWrites).toHaveLength(1);
-        await Promise.all(heldWrites);
+        // A store that fences runs rejects the late write, since the deadline replaced the claim it was made under.
+        await Promise.allSettled(heldWrites);
         // Give a run started after the deadline time to reach the model and write its rows.
         await new Promise(resolve => setTimeout(resolve, 3_000));
         expect(getMock().getRequests()).toHaveLength(0);

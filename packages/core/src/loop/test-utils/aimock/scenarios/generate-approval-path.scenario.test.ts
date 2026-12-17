@@ -56,8 +56,8 @@ describeForAllEngines('Generate() approval decisions', engine => {
 
   // A UI watching the thread shows the answer to an approval the app sent through approveToolCallGenerate(), which
   // doesn't name the thread again. createInngestAgent resumes generate() runs in its own wrapper, which doesn't
-  // publish them to the thread yet.
-  (engine === 'inngest' ? it.fails : it)(
+  // publish them to the thread yet. Spike: an Inngest agent on Core's run runtime (INNGEST_AGENT_RUNTIME=1) does.
+  (engine === 'inngest' && process.env.INNGEST_AGENT_RUNTIME !== '1' ? it.fails : it)(
     'shows thread watchers the run approveToolCallGenerate() resumes',
     async () => {
       const llm = getMock();
