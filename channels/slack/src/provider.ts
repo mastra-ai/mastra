@@ -975,9 +975,11 @@ export class SlackProvider implements ChannelProvider {
       | SlackAdapter;
     const existing = agent.getChannels() as AgentChannels | undefined;
     const existingConfig = existing?.channelConfig;
+    const { dispatchAgent } = this.#channelConfig;
     const agentChannels = new AgentChannels({
       ...existingConfig,
       ...this.#forwardedChannelOptions(),
+      ...(dispatchAgent ? { dispatchAgent } : {}),
       adapters: { ...existingConfig?.adapters, slack: slackEntry },
       userName: agent.name,
     });

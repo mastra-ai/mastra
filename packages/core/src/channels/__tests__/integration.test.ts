@@ -576,6 +576,233 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s inbound channel exec
   );
 });
 
+// One bot, two engines: the host pins each Mastra thread to the default
+// durable agent or the evented one, and channel traffic must follow the pin.
+describe('per-thread dispatchAgent', () => {
+  const getLLM = useLoopScenarioAimock();
+
+  async function setup(options: {
+    decision?: 'approve' | 'deny';
+    dispatchAgent?: ChannelConfig['dispatchAgent'] | 'evented-thread';
+  }) {
+    const realCrypto = await vi.importActual<typeof import('node:crypto')>('node:crypto');
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(realCrypto.randomUUID);
+    const llm = getLLM();
+    if (options.decision) {
+      llm.on(
+        { endpoint: 'chat', hasToolResult: false },
+        { toolCalls: [{ id: 'approval-1', name: 'sendEmail', arguments: { to: 'alice@example.com' } }] },
+      );
+      llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'Channel answer' });
+    } else {
+      llm.on({ endpoint: 'chat' }, { content: 'Channel answer' });
+    }
+    const execute = vi.fn(async () => ({ sent: true }));
+    const storage = new InMemoryStore();
+    const adapter = createMockAdapter('slack');
+    adapter.userName = 'TestBot';
+    adapter.isDM = () => false;
+    adapter.fetchMessages = async () => ({ messages: [] });
+    adapter.postMessage = vi.fn(async () => ({ id: 'reply', text: '' }));
+    adapter.editMessage = vi.fn(async () => {});
+    const testId = randomUUID();
+    const resourceId = 'channel-user';
+    const threadFor = (chatThreadId: string) => `thread-${testId}-${chatThreadId.replace(':', '-')}`;
+    const eventedThreadId = threadFor('C2:thread');
+    const hookCalls: Array<{ threadId: string; resourceId: string; channel: unknown }> = [];
+    let evented: EventedAgent | undefined;
+    const inner = new Agent({
+      id: `dispatch-${testId}`,
+      name: 'TestBot',
+      instructions: 'Answer the message.',
+      model: createOpenAI({ baseURL: `${llm.url.replace(/\/+$/, '')}/v1`, apiKey: 'test' }).chat('gpt-4o'),
+      memory: new MockMemory({ storage }),
+      tools: options.decision
+        ? {
+            sendEmail: createTool({
+              id: 'sendEmail',
+              description: 'Send an email',
+              inputSchema: z.object({ to: z.string().email() }),
+              requireApproval: true,
+              execute,
+            }),
+          }
+        : undefined,
+      channels: {
+        adapters: { slack: { adapter, streaming: false } },
+        resolveResourceId: () => resourceId,
+        resolveThreadId: ({ thread }) => threadFor(thread.id),
+        dispatchAgent:
+          options.dispatchAgent === 'evented-thread'
+            ? args => {
+                hookCalls.push({ ...args, channel: args.requestContext.get('channel') });
+                return args.threadId === eventedThreadId ? evented : undefined;
+              }
+            : options.dispatchAgent,
+      },
+    });
+    evented = new EventedAgent({ agent: inner, id: `evented-${testId}` });
+    // Constructed last, so the durable agent stays the channel's default target.
+    const durable = createDurableAgent({ agent: inner });
+    const channels = inner.getChannels()!;
+    const sendMessage = {
+      durable: vi.spyOn(durable, 'sendMessage'),
+      evented: vi.spyOn(evented, 'sendMessage'),
+      inner: vi.spyOn(inner, 'sendMessage'),
+    };
+    const sendToolApproval = {
+      durable: vi.spyOn(durable, 'sendToolApproval'),
+      evented: vi.spyOn(evented, 'sendToolApproval'),
+    };
+    const mastra = new Mastra({ logger: false, storage, agents: { durable, evented } });
+    await mastra.startWorkers();
+    await channels.initialize(mastra);
+    const sdk = channels.sdk as unknown as {
+      processMessage(adapter: unknown, threadId: string, message: Message): Promise<void>;
+      processAction(event: unknown): Promise<void>;
+    };
+    const messageOn = (chatThreadId: string): Message => ({
+      id: `inbound-${chatThreadId}`,
+      threadId: chatThreadId,
+      text: '@TestBot hello',
+      formatted: { type: 'root', children: [] },
+      raw: {},
+      attachments: [],
+      author: { userId: 'U1', userName: 'alice', fullName: 'Alice', isBot: false, isMe: false },
+      metadata: { dateSent: new Date(), edited: false },
+    });
+    const close = async () => {
+      await channels.close();
+      await mastra.stopWorkers();
+    };
+    return {
+      adapter,
+      channels,
+      sdk,
+      messageOn,
+      execute,
+      llm,
+      hookCalls,
+      threadFor,
+      eventedThreadId,
+      resourceId,
+      evented,
+      durable,
+      sendMessage,
+      sendToolApproval,
+      close,
+    };
+  }
+
+  const answers = (adapter: ReturnType<typeof createMockAdapter>) =>
+    JSON.stringify(adapter.postMessage.mock.calls).split('Channel answer').length - 1;
+
+  it('routes inbound messages on one AgentChannels to the agent pinned for each thread', async () => {
+    const ctx = await setup({ dispatchAgent: 'evented-thread' });
+    try {
+      expect(ctx.evented.getWorkflow().engineType).toBe('evented');
+      expect(ctx.durable.getWorkflow().engineType).not.toBe('evented');
+
+      await ctx.sdk.processMessage(ctx.adapter, 'C1:thread', ctx.messageOn('C1:thread'));
+      await vi.waitFor(() => expect(answers(ctx.adapter)).toBe(1), { timeout: 5000 });
+      await ctx.sdk.processMessage(ctx.adapter, 'C2:thread', ctx.messageOn('C2:thread'));
+      await vi.waitFor(() => expect(answers(ctx.adapter)).toBe(2), { timeout: 5000 });
+
+      expect(ctx.sendMessage.durable).toHaveBeenCalledTimes(1);
+      expect(ctx.sendMessage.durable.mock.calls[0]?.[1]).toMatchObject({
+        threadId: ctx.threadFor('C1:thread'),
+        resourceId: ctx.resourceId,
+      });
+      expect(ctx.sendMessage.evented).toHaveBeenCalledTimes(1);
+      expect(ctx.sendMessage.evented.mock.calls[0]?.[1]).toMatchObject({
+        threadId: ctx.eventedThreadId,
+        resourceId: ctx.resourceId,
+      });
+      expect(ctx.sendMessage.inner).not.toHaveBeenCalled();
+      expect(ctx.llm.getRequests()).toHaveLength(2);
+      // The hook sees the mapped thread and the populated channel context.
+      expect(ctx.hookCalls.map(call => call.threadId)).toEqual(
+        expect.arrayContaining([ctx.threadFor('C1:thread'), ctx.eventedThreadId]),
+      );
+      for (const call of ctx.hookCalls) {
+        expect(call.resourceId).toBe(ctx.resourceId);
+        expect(call.channel).toMatchObject({ platform: 'slack' });
+      }
+    } finally {
+      await ctx.close();
+    }
+  }, 20_000);
+
+  it.each(['approve', 'deny'] as const)(
+    'resumes a %s click on the agent pinned for the card thread',
+    async decision => {
+      const ctx = await setup({ decision, dispatchAgent: 'evented-thread' });
+      try {
+        // The suspended run keeps the delivery open until the click resumes it.
+        const delivery = ctx.sdk.processMessage(ctx.adapter, 'C2:thread', ctx.messageOn('C2:thread'));
+        await vi.waitFor(
+          () => {
+            expect(JSON.stringify([ctx.adapter.postMessage.mock.calls, ctx.adapter.editMessage.mock.calls])).toContain(
+              'tool_approve:approval-1',
+            );
+          },
+          { timeout: 5000 },
+        );
+        expect(ctx.execute).not.toHaveBeenCalled();
+        await ctx.sdk.processAction({
+          actionId: `tool_${decision}:approval-1`,
+          adapter: ctx.adapter,
+          messageId: 'reply',
+          threadId: 'C2:thread',
+          thread: { id: 'C2:thread', channelId: 'C2', isDM: false },
+          user: ctx.messageOn('C2:thread').author,
+          raw: {},
+        });
+        await vi.waitFor(() => expect(answers(ctx.adapter)).toBe(1), { timeout: 5000 });
+        await delivery;
+
+        expect(ctx.sendToolApproval.evented).toHaveBeenCalledTimes(1);
+        expect(ctx.sendToolApproval.evented.mock.calls[0]?.[0]).toMatchObject({
+          toolCallId: 'approval-1',
+          approved: decision === 'approve',
+          threadId: ctx.eventedThreadId,
+          resourceId: ctx.resourceId,
+        });
+        expect(ctx.sendToolApproval.durable).not.toHaveBeenCalled();
+        expect(ctx.sendMessage.durable).not.toHaveBeenCalled();
+        expect(ctx.execute).toHaveBeenCalledTimes(decision === 'approve' ? 1 : 0);
+        expect(ctx.llm.getRequests()).toHaveLength(2);
+      } finally {
+        await ctx.close();
+      }
+    },
+    20_000,
+  );
+
+  it('surfaces hook errors without falling back to the default agent', async () => {
+    const error = new Error('engine pin lookup failed');
+    const ctx = await setup({
+      dispatchAgent: () => {
+        throw error;
+      },
+    });
+    const log = vi.spyOn(ctx.channels as any, 'log');
+    try {
+      await ctx.sdk.processMessage(ctx.adapter, 'C1:thread', ctx.messageOn('C1:thread'));
+      await vi.waitFor(
+        () =>
+          expect(log).toHaveBeenCalledWith('error', 'dispatchAgent hook failed', expect.objectContaining({ error })),
+        { timeout: 5000 },
+      );
+      expect(ctx.sendMessage.durable).not.toHaveBeenCalled();
+      expect(ctx.sendMessage.evented).not.toHaveBeenCalled();
+      expect(ctx.llm.getRequests()).toHaveLength(0);
+    } finally {
+      await ctx.close();
+    }
+  }, 20_000);
+});
+
 describe('reaction guidance reaches the model only with the reaction tool', () => {
   async function systemPromptSent(withReactionTools: boolean): Promise<string> {
     const channels = new AgentChannels({ adapters: { slack: createMockAdapter('slack') } });

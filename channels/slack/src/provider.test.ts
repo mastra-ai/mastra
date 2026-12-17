@@ -688,7 +688,7 @@ describe('memory owner resolvers', () => {
     vi.unstubAllGlobals();
   });
 
-  type ResolverOptions = Pick<SlackProviderConfig, 'resolveResourceId' | 'resolveThreadId'>;
+  type ResolverOptions = Pick<SlackProviderConfig, 'resolveResourceId' | 'resolveThreadId' | 'dispatchAgent'>;
 
   async function installedOwner(owner: 'agent' | 'controller', options: ResolverOptions = {}) {
     vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
@@ -829,6 +829,23 @@ describe('memory owner resolvers', () => {
     expect(threads).toEqual([
       expect.objectContaining({ id: 'app-user-for-U-SLACK-42:slack-dm', resourceId: 'app-user-for-U-SLACK-42' }),
     ]);
+  });
+
+  it('routes inbound messages through the provider dispatchAgent hook', async () => {
+    const pinned = new Agent({ id: 'agent-evented', name: 'Helper', instructions: 'Helps', model: 'openai/gpt-4o' });
+    const sendMessage = vi.spyOn(pinned, 'sendMessage').mockReturnValue({
+      accepted: Promise.resolve({ action: 'deliver', runId: 'run-2' }),
+    } as never);
+    const dispatchAgent = vi.fn(async () => pinned);
+    const { mastra, channels } = await installedOwner('agent', { dispatchAgent });
+
+    const threads = await receiveSlackMessage(channels, mastra);
+
+    expect(dispatchAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: threads[0]!.id, resourceId: 'slack:U-SLACK-42' }),
+    );
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(mastra.getAgentById('agent-1').sendMessage).not.toHaveBeenCalled();
   });
 
   it('keeps the slack:<user id> owner when no resolver is configured', async () => {

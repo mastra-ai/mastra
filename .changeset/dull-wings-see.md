@@ -1,0 +1,8 @@
+---
+'@mastra/slack': minor
+'@mastra/discord': minor
+'@mastra/teams': minor
+'@mastra/telegram': minor
+---
+
+Added the `dispatchAgent` option to the Slack, Discord, Teams, and Telegram providers. The option is forwarded to every connected agent so each channel thread can run on a different agent.

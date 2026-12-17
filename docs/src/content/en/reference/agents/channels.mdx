@@ -128,6 +128,13 @@ The `channels` property accepts a `ChannelConfig` object with the following fiel
       'Decide the internal Mastra thread id for a channel thread. Runs after `resolveResourceId` with the resolved owner on the context, and only when a new thread is created; reused threads keep their stored id and never call the hook. The returned id must be unique across the memory store — on collision a generated id is used instead. Return `ctx.defaultThreadId` (a random UUID) to keep the built-in behavior.',
   },
   {
+    name: 'dispatchAgent',
+    type: '(ctx: ResolveDispatchAgentContext) => Agent | undefined | Promise<Agent | undefined>',
+    isOptional: true,
+    description:
+      'Pick which agent handles a channel thread. Runs after the thread is mapped, for inbound messages, tool approval and decline clicks, attachment saving, and thread history. Return `undefined` to use the default agent. Webhook routes and stored thread ownership do not change. Errors are logged and rethrown. See [Per-thread dispatch agent](#per-thread-dispatch-agent).',
+  },
+  {
     name: 'waitUntil',
     type: '(promise: Promise<unknown>) => void',
     isOptional: true,
@@ -870,6 +877,57 @@ The `ResolveThreadIdContext` passed to the function:
     name: 'requestContext',
     type: 'RequestContext',
     description: 'The per-message request context, the same instance passed to `resolveResourceId`.',
+  },
+]}
+/>
+
+## Per-thread dispatch agent
+
+By default every channel thread runs on the agent that owns the channels. Pass `dispatchAgent` to choose a different agent per thread, for example to run some threads on an evented agent and others on the default engine.
+
+The hook runs after the channel thread is mapped to a Mastra thread. Mastra calls the returned agent for inbound messages and for tool approval and decline clicks. An approval resumes on the same agent that started the run. The same agent also provides the workspace used to save attachments and the memory used to store thread history. Return `undefined` to use the default agent.
+
+The hook doesn't change webhook routes, thread ids, or the stored thread owner. The agents you return should share the same channel processors as the default agent. If the hook throws, Mastra logs the error and rethrows it instead of falling back to the default agent. The hook can run more than once for a single event, so keep it fast and free of side effects.
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createSlackAdapter } from '@chat-adapter/slack'
+
+const agent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  instructions: '...',
+  model: '__ROUTER_OPENAI_MODEL__',
+  channels: {
+    adapters: {
+      slack: createSlackAdapter(),
+    },
+    // Run threads pinned to the evented engine on a separate agent
+    dispatchAgent: async ({ threadId }) => {
+      return (await isEventedThread(threadId)) ? eventedSupportAgent : undefined
+    },
+  },
+})
+```
+
+The `ResolveDispatchAgentContext` passed to the function:
+
+<PropertiesTable
+  content={[
+  {
+    name: 'threadId',
+    type: 'string',
+    description: 'The mapped Mastra thread id.',
+  },
+  {
+    name: 'resourceId',
+    type: 'string',
+    description: 'The stored owner of the Mastra thread.',
+  },
+  {
+    name: 'requestContext',
+    type: 'RequestContext',
+    description: 'The request context for the current event.',
   },
 ]}
 />

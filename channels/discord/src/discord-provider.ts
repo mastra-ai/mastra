@@ -933,6 +933,7 @@ export class DiscordProvider implements ChannelProvider {
       chatOptions: cfg.chatOptions ?? existingConfig?.chatOptions,
       tools: cfg.tools ?? existingConfig?.tools,
       resolveResourceId: cfg.resolveResourceId ?? existingConfig?.resolveResourceId,
+      dispatchAgent: cfg.dispatchAgent ?? existingConfig?.dispatchAgent,
       waitUntil: cfg.waitUntil ?? existingConfig?.waitUntil,
       resolveWaitUntil: cfg.resolveWaitUntil ?? existingConfig?.resolveWaitUntil,
     });

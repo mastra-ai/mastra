@@ -85,6 +85,7 @@ import type {
   ChannelHandlerContext,
   ChannelHandlers,
   PostableMessage,
+  ResolveDispatchAgent,
   ResolveResourceId,
   ResolveThreadId,
   StreamingConfig,
@@ -254,6 +255,8 @@ export class AgentChannels {
   private botDisplayNames = new Map<string, Promise<string | undefined>>();
   /** Optional hook to resolve the internal thread id for newly-created channel threads. */
   private resolveThreadId: ResolveThreadId | undefined;
+  /** Optional hook to pick the execution target per mapped thread. */
+  private resolveDispatchAgent: ResolveDispatchAgent | undefined;
   /**
    * The original `ChannelConfig` passed to the constructor.
    *
@@ -337,6 +340,7 @@ export class AgentChannels {
     this.toolsEnabled = config.tools !== false;
     this.resolveResourceId = config.resolveResourceId;
     this.resolveThreadId = config.resolveThreadId;
+    this.resolveDispatchAgent = config.dispatchAgent;
     this.channelConfig = config;
     this.channelToolNames = new Set(Object.keys(this.getTools()));
     // The card itself is the output; a tool card for the call would duplicate it.
@@ -363,6 +367,25 @@ export class AgentChannels {
 
   private getDispatchAgent(): ChannelAgent {
     return this.dispatchAgent ?? this.agent;
+  }
+
+  /** The `dispatchAgent` hook's agent for a mapped thread, else {@link getDispatchAgent}. */
+  private async getThreadDispatchAgent(
+    memory: { thread: string; resource: string },
+    requestContext: RequestContext,
+  ): Promise<ChannelAgent> {
+    let agent: ChannelAgent | undefined;
+    try {
+      agent = await this.resolveDispatchAgent?.({
+        threadId: memory.thread,
+        resourceId: memory.resource,
+        requestContext,
+      });
+    } catch (err) {
+      this.log('error', 'dispatchAgent hook failed', { threadId: memory.thread, error: err });
+      throw err;
+    }
+    return agent ?? this.getDispatchAgent();
   }
 
   /**
@@ -475,7 +498,8 @@ export class AgentChannels {
       autoResumeSuspendedTools,
     } = args;
 
-    const result = this.getDispatchAgent().sendMessage(
+    const agent = await this.getThreadDispatchAgent(memory, requestContext);
+    const result = agent.sendMessage(
       {
         contents: signalContents,
         attributes,
@@ -573,7 +597,8 @@ export class AgentChannels {
     },
     approved: boolean,
   ): Promise<void> {
-    await this.getDispatchAgent().sendToolApproval({
+    const agent = await this.getThreadDispatchAgent(memory, requestContext);
+    await agent.sendToolApproval({
       threadId: memory.thread,
       resourceId: memory.resource,
       toolCallId,
@@ -1870,7 +1895,14 @@ export class AgentChannels {
         if (hasHistory) {
           const persisted = await this.persistThreadHistorySignals({
             buildSignals: () =>
-              this.buildThreadHistorySignals({ history, chatThread, platform, mastraThread, requestContext }),
+              this.buildThreadHistorySignals({
+                history,
+                chatThread,
+                platform,
+                mastraThread,
+                memory: { thread: mastraThread.id, resource: threadResourceId },
+                requestContext,
+              }),
             requestContext,
             thread: mastraThread,
             memory: { thread: mastraThread.id, resource: threadResourceId },
@@ -1904,7 +1936,10 @@ export class AgentChannels {
     });
     const parts: Exclude<AgentSignalContents, string> = [
       { type: 'text', text },
-      ...(await this.attachmentsToParts(attachments, requestContext)),
+      ...(await this.attachmentsToParts(attachments, requestContext, {
+        thread: mastraThread.id,
+        resource: threadResourceId,
+      })),
     ];
 
     // Promote URLs in message text to file parts based on `inlineLinks` config.
@@ -2016,6 +2051,7 @@ export class AgentChannels {
   private async attachmentsToParts(
     attachments: Attachment[],
     requestContext: RequestContext,
+    memory: { thread: string; resource: string },
   ): Promise<Exclude<AgentSignalContents, string>> {
     const parts: Exclude<AgentSignalContents, string> = [];
     let filesystem: Promise<WorkspaceFilesystem | undefined> | undefined;
@@ -2095,7 +2131,7 @@ export class AgentChannels {
         // fallback: some adapters with fetchData (Discord) have public URLs.
         let savedPath: string | undefined;
         if (att.fetchData && !(att.size !== undefined && att.size > MAX_ATTACHMENT_DOWNLOAD_BYTES)) {
-          filesystem ??= this.resolveAttachmentFilesystem(requestContext);
+          filesystem ??= this.resolveAttachmentFilesystem(requestContext, memory);
           const fs = await filesystem;
           if (fs) savedPath = await this.saveAttachmentToWorkspace(fs, att, att.fetchData, filename, mimeType);
         }
@@ -2116,9 +2152,15 @@ export class AgentChannels {
    * the same policy as the write tool so a deployer who disables or gates
    * writes doesn't get channel participants' files written anyway.
    */
-  private async resolveAttachmentFilesystem(requestContext: RequestContext): Promise<WorkspaceFilesystem | undefined> {
+  private async resolveAttachmentFilesystem(
+    requestContext: RequestContext,
+    memory: { thread: string; resource: string },
+  ): Promise<WorkspaceFilesystem | undefined> {
+    // Resolved outside the try: a failing dispatchAgent hook must surface, not
+    // silently drop attachments to inline.
+    const agent = await this.getThreadDispatchAgent(memory, requestContext);
     try {
-      const workspace = await this.getDispatchAgent()?.getWorkspace?.({ requestContext });
+      const workspace = await agent?.getWorkspace?.({ requestContext });
       if (!workspace) return undefined;
       const writeConfig = await resolveToolConfig(workspace.getToolsConfig(), WORKSPACE_TOOLS.FILESYSTEM.WRITE_FILE, {
         requestContext: Object.fromEntries(requestContext.entries()),
@@ -2192,9 +2234,10 @@ export class AgentChannels {
     chatThread: Thread;
     platform: string;
     mastraThread: Pick<StorageThreadType, 'id'>;
+    memory: { thread: string; resource: string };
     requestContext: RequestContext;
   }): Promise<AgentSignalInput[]> {
-    const { history, chatThread, platform, mastraThread, requestContext } = args;
+    const { history, chatThread, platform, mastraThread, memory, requestContext } = args;
     const ordered: Array<{ message: Message; gapAfter: boolean }> = [];
     if (history.root) ordered.push({ message: history.root, gapAfter: history.omitted > 0 });
     for (const message of history.recent) ordered.push({ message, gapAfter: false });
@@ -2223,7 +2266,7 @@ export class AgentChannels {
       const text = messageText(message);
       const parts: Exclude<AgentSignalContents, string> = [
         ...(text ? [{ type: 'text' as const, text }] : []),
-        ...(await this.attachmentsToParts(message.attachments ?? [], requestContext)),
+        ...(await this.attachmentsToParts(message.attachments ?? [], requestContext, memory)),
       ];
       if (parts.length > 0) {
         const { attributes, providerOptions } = await this.buildEventContext({
@@ -2292,7 +2335,8 @@ export class AgentChannels {
     /** Platform and message identifiers for log lines. */
     logContext: ThreadHistoryLogContext;
   }): Promise<boolean> {
-    const memory = await this.getDispatchAgent().getMemory({ requestContext: args.requestContext });
+    const agent = await this.getThreadDispatchAgent(args.memory, args.requestContext);
+    const memory = await agent.getMemory({ requestContext: args.requestContext });
     if (!memory) return false;
     return this.saveThreadHistorySignals({ ...args, memory, target: args.memory });
   }

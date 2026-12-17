@@ -10,6 +10,7 @@ import type {
   Thread,
 } from 'chat';
 
+import type { Agent } from '../agent/agent';
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { ApiRoute, CorsOptions } from '../server/types';
@@ -599,6 +600,24 @@ export interface ResolveThreadIdContext {
  */
 export type ResolveThreadId = (ctx: ResolveThreadIdContext) => string | Promise<string>;
 
+/** Context passed to {@link ChannelConfig.dispatchAgent}. */
+export interface ResolveDispatchAgentContext {
+  /** The mapped Mastra thread id. */
+  threadId: string;
+  /** The mapped thread's resourceId. */
+  resourceId: string;
+  /** The per-event request context. */
+  requestContext: RequestContext;
+}
+
+/**
+ * Pick the agent that runs a channel thread. Return `undefined` to use the
+ * channel's default execution target.
+ */
+export type ResolveDispatchAgent = (
+  ctx: ResolveDispatchAgentContext,
+) => Agent<any, any, any, any> | undefined | Promise<Agent<any, any, any, any> | undefined>;
+
 /** Handler overrides for built-in channel event handlers. */
 export interface ChannelHandlers {
   /**
@@ -842,6 +861,27 @@ export interface ChannelConfig {
    * ```
    */
   resolveThreadId?: ResolveThreadId;
+
+  /**
+   * Pick the agent that runs each channel thread, after the chat thread is
+   * mapped to a Mastra thread. Inbound messages, tool approval and decline
+   * clicks, attachment saving, and thread history all go through the agent it
+   * returns, so a host can run different threads on different agents (for
+   * example a default and an evented durable agent) behind one bot.
+   *
+   * Return `undefined` to use the channel's default target. Channel ownership
+   * (webhook routes, stored-thread ownership) is unchanged. The returned agent
+   * should share this channel's processors, e.g. wrap the agent that owns it.
+   * Errors propagate as dispatch errors. May run more than once per event.
+   * Not set: behavior is unchanged.
+   *
+   * @example
+   * ```ts
+   * dispatchAgent: async ({ threadId }) =>
+   *   (await isEventedThread(threadId)) ? eventedAgent : undefined
+   * ```
+   */
+  dispatchAgent?: ResolveDispatchAgent;
 
   /**
    * Keep the serverless invocation alive while background work (agent stream → platform)
