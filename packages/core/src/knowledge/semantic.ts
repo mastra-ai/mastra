@@ -45,6 +45,9 @@ function notRetryable(error: unknown): boolean {
   return e?.isRetryable === false || e?.lastError?.isRetryable === false;
 }
 
+/** Internal checkpoint signal. Only embedding calls can suspend for billing. */
+export class EmbeddingPaymentRequired extends Error {}
+
 export type KnowledgeSemanticCandidate = Source & { digest: string };
 export const pageDigest = (p: KnowledgePage) => hash([p.name, p.description, p.body]);
 export const noteDigest = (n: KnowledgeNote) => hash(n.text);
@@ -81,6 +84,7 @@ export class KnowledgeSemanticIndex {
     private readonly storage: () => Promise<KnowledgeStorage>,
     private readonly embedderOptions?: MastraEmbeddingOptions,
     private readonly backfill = false,
+    private readonly pauseOnPaymentRequired = false,
   ) {
     if (!embedder.provider || !embedder.modelId)
       throw new Error('Knowledge requires a stable embedding provider and model ID');
@@ -88,9 +92,16 @@ export class KnowledgeSemanticIndex {
 
   // Keep permission to open a replacement local to this backfill, never a
   // mutable flag that concurrent foreground writes could inherit.
-  forBackfill() {
-    const index = new KnowledgeSemanticIndex(this.vector, this.embedder, this.storage, this.embedderOptions, true);
-    index.initiallyEmpty = false;
+  forBackfill(full = true, pauseOnPaymentRequired = false) {
+    const index = new KnowledgeSemanticIndex(
+      this.vector,
+      this.embedder,
+      this.storage,
+      this.embedderOptions,
+      full,
+      pauseOnPaymentRequired,
+    );
+    index.initiallyEmpty = full ? false : this.initiallyEmpty;
     return index;
   }
   private nextMaintenance = 0;
@@ -123,7 +134,7 @@ export class KnowledgeSemanticIndex {
   // Probe once before the first batch, without sending any Knowledge content.
   async preflight(manifest: SemanticManifest) {
     if (manifest.vector.knowledgeIndexOptions) {
-      const probe = await this.#retry(() => this.#embed('dimension'));
+      const probe = await this.#retryEmbedding(() => this.#embed('dimension'));
       manifest.vector.knowledgeIndexOptions(probe.length);
     }
   }
@@ -180,13 +191,13 @@ export class KnowledgeSemanticIndex {
       async (chunk, i) => {
         if (failed.at !== undefined) return undefined;
         try {
-          return await this.#retry(() => this.#embed([head, chunk].filter(Boolean).join('\n')));
+          return await this.#retryEmbedding(() => this.#embed([head, chunk].filter(Boolean).join('\n')));
         } catch (error) {
           if (failed.at === undefined || i < failed.at) Object.assign(failed, { at: i, error });
           return undefined;
         }
       },
-      { concurrency: parallel ? EMBED_CONCURRENCY : 1 },
+      { concurrency: parallel && !this.pauseOnPaymentRequired ? EMBED_CONCURRENCY : 1 },
     );
     const done = failed.at === undefined ? embeddings.length : embeddings.findIndex(e => !e);
     const stored = embeddings.slice(0, done) as number[][];
@@ -209,7 +220,7 @@ export class KnowledgeSemanticIndex {
 
   async indexNote(note: KnowledgeNote): Promise<void> {
     if (note.deletedAt) return this.remove([`note:${note.id}`]);
-    const embedding = await this.#retry(() => this.#embed(note.text));
+    const embedding = await this.#retryEmbedding(() => this.#embed(note.text));
     await this.#publish({ source: { kind: 'note', id: note.id }, digest: noteDigest(note) }, [embedding]);
   }
 
@@ -252,13 +263,13 @@ export class KnowledgeSemanticIndex {
       async (batch, i) => {
         if (failed.at !== undefined) return undefined;
         try {
-          return await this.#retry(() => this.#embedMany(batch.map(entry => entry.text)));
+          return await this.#retryEmbedding(() => this.#embedMany(batch.map(entry => entry.text)));
         } catch (error) {
           if (failed.at === undefined || i < failed.at) Object.assign(failed, { at: i, error });
           return undefined;
         }
       },
-      { concurrency: parallel ? EMBED_CONCURRENCY : 1 },
+      { concurrency: parallel && !this.pauseOnPaymentRequired ? EMBED_CONCURRENCY : 1 },
     );
     const done = failed.at === undefined ? batches.length : embeddings.findIndex(e => !e);
     const stored = batches.slice(0, done).flat();
@@ -370,13 +381,32 @@ export class KnowledgeSemanticIndex {
     return accepted;
   }
 
+  async #retryEmbedding<T>(work: () => Promise<T>): Promise<T> {
+    if (!this.pauseOnPaymentRequired) return this.#retry(work);
+    return this.#retry(async () => {
+      try {
+        return await work();
+      } catch (error) {
+        const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
+        if (e?.statusCode === 402 || e?.lastError?.statusCode === 402)
+          throw new EmbeddingPaymentRequired('Payment required', { cause: error });
+        throw error;
+      }
+    });
+  }
+
   /** Tries `work` again after each of `retryDelaysMs` while it fails with an error that may pass. */
   async #retry<T>(work: () => Promise<T>): Promise<T> {
     for (const delay of KnowledgeSemanticIndex.retryDelaysMs) {
       try {
         return await work();
       } catch (error) {
-        if (notRetryable(error) || (error instanceof Error && error.message === MIGRATE)) throw error;
+        if (
+          error instanceof EmbeddingPaymentRequired ||
+          notRetryable(error) ||
+          (error instanceof Error && error.message === MIGRATE)
+        )
+          throw error;
         await new Promise(resolve => setTimeout(resolve, delay));
       }
     }

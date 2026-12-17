@@ -65,7 +65,7 @@ import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
-import { isRateLimit, reembedKnowledge } from './reembed';
+import { pauseReason, reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
@@ -567,24 +567,28 @@ export class Knowledge extends MastraBase {
     if (!this.#semantic) throw new Error('Knowledge has no `vector` and `embedder` to embed into.');
     let cursor = options?.cursor;
     const full = options?.scope === undefined;
-    const index = full ? this.#semantic.forBackfill() : this.#semantic;
+    const index =
+      full || options?.pauseOnPaymentRequired
+        ? this.#semantic.forBackfill(full, options?.pauseOnPaymentRequired)
+        : this.#semantic;
     const manifest = await index.manifest();
     const current = await manifest.state();
     let failed = false;
-    // A throttled probe has no page position yet. Bind its retry to this generation
+    // A paused probe has no page position yet. Bind its retry to this generation
     // and start from the probe again, before rebuilding or sending any page text.
     const probeCursor = `${current?.state.generation ?? 'empty'}.probe`;
     if (full && (!cursor || cursor === probeCursor)) {
       cursor = undefined;
       try {
-        await this.#semantic.preflight(manifest);
+        await index.preflight(manifest);
       } catch (error) {
-        if (!isRateLimit(error)) throw error;
+        const reason = pauseReason(error);
+        if (!reason) throw error;
         return {
           embedded: { pages: 0, notes: 0, items: 0 },
           failed: [],
           overChunkCap: [],
-          rateLimited: true,
+          [reason]: true,
           nextCursor: probeCursor,
         };
       }
