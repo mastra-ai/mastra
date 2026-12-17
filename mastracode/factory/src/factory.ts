@@ -692,6 +692,22 @@ async function reportPendingMigrations(storage: FactoryStorage): Promise<void> {
   }
 }
 
+/**
+ * Sessions run evented: a run continues after its process stops only when the pubsub hands the
+ * step that process held to another one.
+ */
+function warnUnlessRunsSurviveRestart(pubsub: PubSub): void {
+  if (pubsub.redeliversUnacked) return;
+  const singleProcess = pubsub.deliversAcrossProcesses
+    ? ''
+    : ' It also delivers only within this process, so run a single Factory process.';
+  console.warn(
+    `[factory] The pubsub (${pubsub.constructor.name}) does not redeliver messages a stopped process never acknowledged, ` +
+      `so a session or phase run whose process stops mid-run fails instead of continuing.${singleProcess} ` +
+      "Pass a pubsub that redelivers, such as RedisStreamsPubSub from '@mastra/redis-streams'.",
+  );
+}
+
 function warnIgnoredMcpConfig(): void {
   const mcpPath = getGlobalMcpPath();
   if (!existsSync(mcpPath)) return;
@@ -1041,6 +1057,7 @@ export class MastraFactory {
     // One bus for board events: a second fallback instance would leave SSE
     // subscribers and producers on different emitters in single-process runs.
     const eventBus = pubsub ?? new EventEmitterPubSub();
+    warnUnlessRunsSurviveRestart(eventBus);
     // Default auth: honor an explicitly-passed provider (including `null` to
     // disable auth) as-is; otherwise fall back to `MastraAuthStudio`
     // (platform-proxied identity). The default derives its cookie domain
@@ -2205,6 +2222,9 @@ export class MastraFactory {
     const prepared = await timedPhase('prepare.controllerMount', () =>
       prepareAgentControllerMount({
         controllerId: CONTROLLER_ID,
+        // Each agent step is a pubsub message, so on a pubsub that redelivers what a dead
+        // process held, another process continues the run.
+        agentEngine: 'evented',
         browser: this.#config.browser,
         coAuthor: this.#config.coAuthor ?? { name: 'mastra-platform[bot]' },
         ...(this.#config.disableBuiltinTools?.length ? { disableBuiltinTools: this.#config.disableBuiltinTools } : {}),
