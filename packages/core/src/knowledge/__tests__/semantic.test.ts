@@ -53,6 +53,39 @@ describe('Knowledge semantic search', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it('reconciles only the changed source and retires deleted pages without billing retries', async () => {
+    const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
+    const input = { scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' };
+    const { page } = await host.upsertPage(input);
+    const ref = { kind: 'page' as const, id: page.id };
+    const reconcile = () => knowledge.reconcileSearchSource({ source: ref, isCurrent: async () => true });
+    await expect(reconcile()).resolves.toMatchObject({ status: 'indexed', eligible: true, storedChunks: 1 });
+    const calls = embedder.calls;
+    await expect(reconcile()).resolves.toMatchObject({ status: 'unchanged' });
+    expect(embedder.calls).toBe(calls);
+    const edit = await host.upsertPage({ ...input, body: 'holiday' });
+    await expect(reconcile()).resolves.toMatchObject({ status: 'indexed' });
+    await store.deletePage({ id: page.id, expectedVersion: edit.page.version, deletedBy: 'host' });
+    await expect(reconcile()).resolves.toMatchObject({ status: 'removed', eligible: false });
+    expect(vector.ids()).toEqual([]);
+    expect(embedder.calls).toBe(calls + 1);
+  });
+
+  it('does not publish a superseded source after vector I/O', async () => {
+    const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
+    const { page } = await host.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+    let current = true;
+    const upsert = vector.upsert.bind(vector);
+    vi.spyOn(vector, 'upsert').mockImplementationOnce(async input => {
+      current = false;
+      return upsert(input);
+    });
+    await expect(
+      knowledge.reconcileSearchSource({ source: { kind: 'page', id: page.id }, isCurrent: async () => current }),
+    ).resolves.toMatchObject({ status: 'retry' });
+    expect(vector.ids()).toEqual([]);
+  });
+
   describe('automatic model retirement', () => {
     const query = { query: 'reimbursement', read: 'all' as const };
     const write = (path: string) => knowledge.upsertPage({ scope: 'org:acme', path, name: path, body: 'refund' });
