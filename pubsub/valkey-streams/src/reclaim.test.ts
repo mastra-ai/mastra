@@ -106,13 +106,14 @@ describe('ValkeyStreamsPubSub reclaim loop', () => {
 
   it('does not redeliver during the ack-time settlement window', async () => {
     // The in-flight guard must be cleared only AFTER the entry is settled.
-    // Slow down xAck on every client so the window between ack() being called
-    // and the entry leaving the PEL spans several reclaim ticks.
+    // Slow down the settle script (a grouped ack runs it to check the consumer
+    // still holds the entry) on every client so the window between ack() being
+    // called and the entry leaving the PEL spans several reclaim ticks.
     hooks.wrap = client => {
-      const origXAck = client.xAck.bind(client);
-      client.xAck = async (...args: Parameters<typeof origXAck>) => {
+      const origEval = client.eval.bind(client);
+      client.eval = async (...args: Parameters<typeof origEval>) => {
         await sleep(500);
-        return origXAck(...args);
+        return origEval(...args);
       };
       return client;
     };
@@ -248,6 +249,142 @@ describe('ValkeyStreamsPubSub reclaim loop', () => {
       expect(deliveriesB).toBe(redelivers ? 1 : 0);
     },
   );
+
+  // A worker that dies mid-handler never nacks, so only Valkey sees the delivery. If the event kept
+  // saying attempt 1, a message that kills every worker it reaches would be redelivered forever.
+  // (COR-1611)
+  it('counts each hand-over of an abandoned message as a delivery attempt', async () => {
+    const topic = `t-${randomUUID()}`;
+    const group = `abandoned-${randomUUID()}`;
+    const attempts: number[] = [];
+    // Each consumer takes one delivery and never settles it, as a worker that died mid-step.
+    const abandon: EventCallback = event => void attempts.push(event.deliveryAttempt ?? 1);
+
+    const first = createPubSub();
+    await first.subscribe(topic, abandon, { group });
+    await first.publish(topic, makeEvent({ type: 'kills-workers' }));
+    await waitFor(() => attempts.length === 1, 5000);
+
+    await createPubSub().subscribe(topic, abandon, { group });
+    await waitFor(() => attempts.length === 2, 5000);
+    await createPubSub().subscribe(topic, abandon, { group });
+    await waitFor(() => attempts.length === 3, 5000);
+
+    expect(attempts).toEqual([1, 2, 3]);
+  });
+
+  it('keeps counting from a reclaimed delivery when it is nacked', async () => {
+    const topic = `t-${randomUUID()}`;
+    const group = `reclaimed-nack-${randomUUID()}`;
+    const attempts: number[] = [];
+
+    const first = createPubSub();
+    await first.subscribe(topic, event => void attempts.push(event.deliveryAttempt ?? 1), { group });
+    await first.publish(topic, makeEvent({ type: 'kills-then-fails' }));
+    await waitFor(() => attempts.length === 1, 5000);
+
+    // The sibling that reclaims the abandoned delivery fails it; the retry must count both.
+    await createPubSub().subscribe(
+      topic,
+      (event, _ack, nack) => {
+        attempts.push(event.deliveryAttempt ?? 1);
+        if (attempts.length === 2) void nack?.();
+      },
+      { group },
+    );
+    await waitFor(() => attempts.length === 3, 5000);
+
+    expect(attempts).toEqual([1, 2, 3]);
+  });
+
+  // A worker can stall after listing an idle entry and before claiming it. If a sibling claims the
+  // entry meanwhile and the entry goes idle again, the stalled claim still succeeds, so the attempt
+  // it reports must count the sibling's delivery too.
+  it('counts a sibling delivery that lands between listing an entry and claiming it', async () => {
+    const topic = `t-${randomUUID()}`;
+    const group = `delayed-claim-${randomUUID()}`;
+    const attempts: Array<[string, number]> = [];
+    // Every consumer takes its delivery and never settles it, as a worker that died mid-step.
+    const abandon =
+      (name: string): EventCallback =>
+      event =>
+        void attempts.push([name, event.deliveryAttempt ?? 1]);
+
+    const first = createPubSub();
+    await first.subscribe(topic, abandon('A'), { group });
+    await first.publish(topic, makeEvent());
+    await waitFor(() => attempts.length === 1, 5000);
+
+    // B's writer (the first client its constructor creates) holds its first non-empty pending
+    // listing until released.
+    let listed = false;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    hooks.wrap = client => {
+      hooks.wrap = undefined;
+      const listPending = client.xPendingRange.bind(client);
+      client.xPendingRange = async (...args: Parameters<typeof listPending>) => {
+        const page = await listPending(...args);
+        if (page.length > 0 && !listed) {
+          listed = true;
+          await released;
+        }
+        return page;
+      };
+      return client;
+    };
+    // Release B even if anything below fails, or closing B waits on its held reclaim pass.
+    try {
+      await createPubSub().subscribe(topic, abandon('B'), { group });
+      await waitFor(() => listed, 5000);
+
+      // C takes the entry over, then the entry goes idle again: twice reclaimIdleMs.
+      await createPubSub().subscribe(topic, abandon('C'), { group });
+      await waitFor(() => attempts.length === 2, 5000);
+      await sleep(400);
+    } finally {
+      release();
+    }
+    await waitFor(() => attempts.length === 3, 5000);
+
+    expect(attempts).toEqual([
+      ['A', 1],
+      ['C', 2],
+      ['B', 3],
+    ]);
+  });
+
+  it('does not let a sibling reclaim an entry whose handler keeps extending it', async () => {
+    const psA = createPubSub({ inFlightTimeoutMs: 300 });
+    const psB = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const group = `extend-${randomUUID()}`;
+
+    let deliveriesA = 0;
+    let acked = false;
+    await psA.subscribe(
+      topic,
+      async (_event, ack, _nack, extend) => {
+        deliveriesA++;
+        const heartbeat = setInterval(() => void extend?.(), 80);
+        await sleep(1200);
+        clearInterval(heartbeat);
+        await ack?.();
+        acked = true;
+      },
+      { group },
+    );
+    await psA.publish(topic, makeEvent({ type: 'long' }));
+    await waitFor(() => deliveriesA === 1, 5000);
+
+    let deliveriesB = 0;
+    await psB.subscribe(topic, () => void deliveriesB++, { group });
+
+    await waitFor(() => acked, 5000);
+    await sleep(400);
+    expect(deliveriesA).toBe(1);
+    expect(deliveriesB).toBe(0);
+  });
 
   it('nacks a hung handler on its behalf after inFlightTimeoutMs, honoring the attempt cap', async () => {
     // Single consumer, handler never settles. With inFlightTimeoutMs set the
@@ -404,7 +541,8 @@ describe('ValkeyStreamsPubSub reclaim loop', () => {
     // Cover A's timeout (t≈1000ms) and B's ack (t≈1600ms) with margin.
     await sleep(2000);
     expect(attemptsA).toEqual([1]);
-    expect(attemptsB).toEqual([1]);
+    // B's reclaim is the entry's second delivery; the stream length below shows A republished nothing.
+    expect(attemptsB).toEqual([2]);
 
     const raw = await rawClient();
     try {
