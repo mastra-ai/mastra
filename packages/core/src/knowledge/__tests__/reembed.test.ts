@@ -156,13 +156,13 @@ describe('Knowledge reembed()', () => {
   let state: EmbedderState;
   let knowledge: Knowledge;
 
-  const withEmbedder = (s: EmbedderState) =>
+  const withEmbedder = (s: EmbedderState, maxRetries = 0) =>
     new Knowledge({
       storage,
       scopes: knowledgeMemoryScopes(),
       vector,
       embedder: embedder(s),
-      embedderOptions: { maxRetries: 0 },
+      embedderOptions: { maxRetries },
     });
 
   beforeEach(async () => {
@@ -634,6 +634,53 @@ describe('Knowledge reembed()', () => {
     expect(state.calls).toBe(1);
   });
 
+  const retryable = (statusCode: number) =>
+    new APICallError({
+      message: `Retryable ${statusCode}`,
+      statusCode,
+      isRetryable: true,
+      url: 'https://example.com',
+      requestBodyValues: {},
+      responseHeaders: { 'retry-after': '0' },
+    });
+
+  it.each([1, 3])('pauses before SDK retries a retryable 402 at call %i', async refusal => {
+    Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
+    state.inputs = [];
+    state.beforeEmbed = async call => {
+      if (call === refusal) throw retryable(402);
+    };
+    const client = withEmbedder(state, 1);
+    const paused = await client.reembed({ pauseOnPaymentRequired: true });
+    expect(state.calls).toBe(refusal);
+    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), failed: [] });
+    const resumed = await client.reembed({ pauseOnPaymentRequired: true, cursor: paused.nextCursor });
+    expect(resumed.failed).toEqual([]);
+    expect(resumed.nextCursor).toBeUndefined();
+    expect(state.inputs[refusal]).toBe(state.inputs[refusal - 1]);
+    expect(new Set(state.inputs).size).toBe(8);
+    expect(state.calls).toBe(9);
+  });
+
+  it('preserves SDK retries for default 402 and opted-in 429 and 503 responses', async () => {
+    KnowledgeSemanticIndex.retryDelaysMs = [];
+    for (const status of [402, 429, 503]) {
+      const run = {
+        calls: 0,
+        beforeEmbed: async (call: number) => {
+          if (call === 1) throw retryable(status);
+        },
+      };
+      const result = await withEmbedder(run, 1).reembed({
+        scope: 'org:globex',
+        pauseOnPaymentRequired: status !== 402,
+      });
+      expect(result.embedded.pages).toBe(1);
+      expect(run.calls).toBe(2);
+      expect(result.nextCursor).toBeUndefined();
+    }
+  });
+
   it('retries a passing 429 and carries on', async () => {
     state.rateLimited = 1;
     const result = await knowledge.reembed({ scope: 'org:acme' });
@@ -747,6 +794,31 @@ describe('Knowledge reembed()', () => {
       expect(resumed.failed).toEqual([]);
       expect(state.inputs.slice(unpaid + 1)).toEqual(expected.slice(unpaid));
       expect(itemVectors()).toEqual(ids);
+    });
+
+    it('stops SDK retries on a retryable payment refusal during embedMany', async () => {
+      await seedSequence(3);
+      state.inputs = [];
+      let refused = false;
+      state.beforeEmbed = async () => {
+        if (!refused && state.inputs?.at(-1) === 'message 1') {
+          refused = true;
+          throw retryable(402);
+        }
+      };
+      const client = withEmbedder(state, 1);
+      const options = { scope: 'org:acme', pauseOnPaymentRequired: true };
+      const paused = await client.reembed(options);
+      expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), embedded: { items: 1 } });
+      expect(state.inputs.filter(input => input.startsWith('message'))).toEqual(['message 2', 'message 1']);
+      const resumed = await client.reembed({ ...options, cursor: paused.nextCursor });
+      expect(resumed.embedded.items).toBe(2);
+      expect(state.inputs.filter(input => input.startsWith('message'))).toEqual([
+        'message 2',
+        'message 1',
+        'message 1',
+        'message 0',
+      ]);
     });
 
     it("embeds a sequence page's items written before an embedder was configured", async () => {
