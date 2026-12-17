@@ -36,15 +36,17 @@ const FACTORY_TRANSCRIPT_SLOTS: TranscriptSlots = {
 };
 
 export function TranscriptEntries(props: ComponentProps<typeof HostTranscriptEntries>) {
-  const HostSubmitPlan = useContext(SessionHostContext)?.slots?.SubmitPlan;
+  const host = useContext(SessionHostContext);
+  const HostSubmitPlan = host?.slots?.SubmitPlan;
   const slots = useMemo(
     () => (HostSubmitPlan ? { ...FACTORY_TRANSCRIPT_SLOTS, SubmitPlan: HostSubmitPlan } : FACTORY_TRANSCRIPT_SLOTS),
     [HostSubmitPlan],
   );
+  const toolSource = props.toolSource ?? host?.toolSource;
   return (
     <TranscriptSlotsProvider slots={slots}>
       <FactoryKnowledgeLinks>
-        <HostTranscriptEntries {...props} />
+        <HostTranscriptEntries {...props} toolSource={toolSource} />
       </FactoryKnowledgeLinks>
     </TranscriptSlotsProvider>
   );

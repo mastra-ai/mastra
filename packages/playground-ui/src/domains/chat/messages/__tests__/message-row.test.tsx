@@ -305,7 +305,7 @@ describe('MessageRow', () => {
         },
       }),
     );
-    expect(screen.getByText('cart')).toBeTruthy();
+    expect(screen.getByText('Cart')).toBeTruthy();
   });
 
   // Regression: a persisted reactive (non-user) `signal` row must render a
@@ -324,7 +324,7 @@ describe('MessageRow', () => {
         } as never,
       }),
     );
-    expect(container.textContent).toContain('system-reminder');
+    expect(container.textContent).toContain('System reminder');
     expect(container.textContent).toContain('reactive signal body');
   });
 
@@ -440,13 +440,13 @@ describe('MessageRow', () => {
       it('folds back-to-back plain calls into one group', () => {
         renderReadBack({ message: threeCalls() });
 
-        expect(screen.getByRole('group', { name: 'Tool group: 3 steps' })).toBeTruthy();
+        expect(screen.getByRole('group', { name: 'Used SearchHotels' })).toBeTruthy();
       });
 
       it('draws each call of an MCP app on its own, as an app', () => {
         renderReadBack({ message: threeCalls(), mcpAppTools: { searchHotels: hotelsApp } });
 
-        expect(screen.queryByRole('group', { name: /Tool group/ })).toBeNull();
+        expect(screen.queryByRole('group', { name: 'Used SearchHotels' })).toBeNull();
         expect(screen.getAllByText('searchHotels drawn by the host')).toHaveLength(3);
       });
     });
@@ -540,7 +540,7 @@ describe('MessageRow', () => {
     it('folds three of them into one group row that opens onto the cards', () => {
       const { container } = renderRow(withCalls([toolCall('call-1'), toolCall('call-2'), toolCall('call-3')]));
 
-      const group = screen.getByRole('group', { name: 'Tool group: 3 steps' });
+      const group = screen.getByRole('group', { name: 'Used GenericTool' });
       expect(container.querySelectorAll('[data-testid="tool-badge"]')).toHaveLength(0);
 
       fireEvent.click(within(group).getByRole('button'));
@@ -564,7 +564,7 @@ describe('MessageRow', () => {
           toolCall('call-3'),
         ]),
       );
-      const group = screen.getByRole('group', { name: 'Tool group: 3 steps' });
+      const group = screen.getByRole('group', { name: 'Used GenericTool' });
       fireEvent.click(within(group).getByRole('button'));
       expect(screen.getAllByRole('img', { name: 'Failed' })).toHaveLength(2);
       const [, failedCard] = screen.getAllByTestId('tool-badge');
@@ -572,9 +572,10 @@ describe('MessageRow', () => {
       expect(failedCard.textContent).toContain('Grouped tool failed');
     });
 
-    it('summarizes successful results without expanding the group', () => {
+    it('says what the calls did without expanding the group', () => {
       renderRow(withCalls([toolCall('call-1'), toolCall('call-2'), toolCall('call-3')]));
-      expect(screen.getByText('3 OK')).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Used GenericTool' })).toBeTruthy();
+      expect(screen.queryByText(/OK/)).toBeNull();
     });
 
     it('includes recorded failures in the collapsed summary', () => {
@@ -594,7 +595,7 @@ describe('MessageRow', () => {
           toolCall('call-3'),
         ]),
       );
-      expect(screen.getByText('2 OK')).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Used GenericTool' })).toBeTruthy();
       expect(screen.getByText('1 failed')).toBeTruthy();
     });
 
@@ -616,7 +617,7 @@ describe('MessageRow', () => {
           toolCall('three'),
         ]),
       );
-      expect(screen.getByText('2 OK')).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Used GenericTool' })).toBeTruthy();
       expect(screen.getByText('1 failed')).toBeTruthy();
     });
 
@@ -628,7 +629,7 @@ describe('MessageRow', () => {
           toolCall('call-3', 'genericTool', 'call'),
         ]),
       );
-      expect(screen.getByText('1 OK')).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Used GenericTool' })).toBeTruthy();
       expect(screen.getByText('2 incomplete')).toBeTruthy();
     });
 
@@ -649,7 +650,7 @@ describe('MessageRow', () => {
           toolCall('pending', 'unfinishedTool', 'call'),
         ]),
       );
-      const group = screen.getByRole('group', { name: 'Tool group: 3 steps' });
+      const group = screen.getByRole('group', { name: 'Used FinishedTool, used FailedTool, used UnfinishedTool' });
       fireEvent.click(within(group).getByRole('button'));
       expect(within(screen.getByRole('group', { name: 'unfinishedTool' })).getByText('Incomplete')).toBeTruthy();
       expect(within(screen.getByRole('group', { name: 'finishedTool' })).queryByText('Incomplete')).toBeNull();
@@ -672,7 +673,7 @@ describe('MessageRow', () => {
       );
       const stored = messages.get.all.db();
       renderRow(stored[0]);
-      expect(screen.getByText('2 OK')).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Used GenericTool' })).toBeTruthy();
       expect(screen.getByText('1 incomplete')).toBeTruthy();
     });
 
@@ -691,29 +692,29 @@ describe('MessageRow', () => {
         </ChatRunningContext.Provider>
       );
       const { rerender, unmount } = render(row(true), { wrapper: Providers });
-      expect(screen.getByText('1/3')).toBeTruthy();
-      fireEvent.click(within(screen.getByRole('group', { name: 'Tool group: 3 steps' })).getByRole('button'));
+      expect(screen.getByRole('group', { name: 'Using GenericTool' }).getAttribute('aria-busy')).toBe('true');
+      fireEvent.click(within(screen.getByRole('group', { name: 'Using GenericTool' })).getByRole('button'));
       expect(screen.queryByText('Incomplete')).toBeNull();
       const pendingCall = within(screen.getAllByRole('group', { name: 'genericTool' })[1]).getByRole('button');
       fireEvent.click(pendingCall);
       rerender(row(false));
-      expect(screen.getByText('1 OK')).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Used GenericTool' })).toBeTruthy();
       expect(screen.getByText('2 incomplete')).toBeTruthy();
       expect(screen.getAllByText('Incomplete')).toHaveLength(2);
       expect(pendingCall.getAttribute('aria-expanded')).toBe('true');
       expect(pendingCall.isConnected).toBe(true);
       unmount();
       renderRow(structuredClone(message));
-      expect(screen.getByText('1 OK')).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Used GenericTool' })).toBeTruthy();
       expect(screen.getByText('2 incomplete')).toBeTruthy();
-      fireEvent.click(within(screen.getByRole('group', { name: 'Tool group: 3 steps' })).getByRole('button'));
+      fireEvent.click(within(screen.getByRole('group', { name: 'Used GenericTool' })).getByRole('button'));
       expect(screen.getAllByText('Incomplete')).toHaveLength(2);
     });
 
     it('leaves two of them as their own rows', () => {
       const { container } = renderRow(withCalls([toolCall('call-1'), toolCall('call-2')]));
 
-      expect(screen.queryByRole('group', { name: /Tool group/ })).toBeNull();
+      expect(screen.queryByRole('group', { name: 'Used GenericTool' })).toBeNull();
       expect(container.querySelectorAll('[data-testid="tool-badge"]')).toHaveLength(2);
     });
 
@@ -724,7 +725,7 @@ describe('MessageRow', () => {
         }),
       );
 
-      expect(screen.queryByRole('group', { name: /Tool group/ })).toBeNull();
+      expect(screen.queryByRole('group', { name: 'Used GenericTool' })).toBeNull();
       expect(screen.getByText('Approve')).toBeTruthy();
     });
 
@@ -733,7 +734,7 @@ describe('MessageRow', () => {
         withCalls([toolCall('call-1'), toolCall('task-1', 'task_update'), toolCall('call-2'), toolCall('call-3')]),
       );
 
-      expect(screen.getByRole('group', { name: 'Tool group: 3 steps' })).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Used GenericTool' })).toBeTruthy();
     });
 
     // A thread read back without its suspend payload draws the question as a plain badge. It is still
@@ -752,7 +753,7 @@ describe('MessageRow', () => {
         { wrapper: Providers },
       );
 
-      expect(screen.queryByRole('group', { name: /Tool group/ })).toBeNull();
+      expect(screen.queryByRole('group', { name: 'Used GenericTool' })).toBeNull();
       expect(container.querySelectorAll('[data-testid="tool-badge"]')).toHaveLength(4);
     });
   });
@@ -1075,7 +1076,7 @@ describe('MessageRow', () => {
           },
         }),
       );
-      expect(screen.getByText('current-task-list')).toBeTruthy();
+      expect(screen.getByText('Current task list')).toBeTruthy();
     });
   });
 });

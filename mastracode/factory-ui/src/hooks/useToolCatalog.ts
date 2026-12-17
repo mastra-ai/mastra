@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { CatalogConnection, ToolCatalogState } from '@mastra/playground-ui/domains/factory';
+import type { ToolSource } from '@mastra/playground-ui/domains/chat/activity';
 
 import { useApiConfig } from '../api/config';
 import { queryKeys } from '../api/keys';
@@ -14,6 +15,17 @@ export function useToolCatalogQuery() {
     queryFn: () => listToolCatalog(baseUrl),
     retry: false,
   });
+}
+
+/** Names a tool by the integration that provides it in the catalog, using exact tool ids. */
+export function toolSourceFromCatalog(
+  tools: readonly { id: string; integrationName?: string }[] | undefined,
+): ToolSource | undefined {
+  const names = new Map<string, string>();
+  for (const tool of tools ?? []) {
+    if (tool.integrationName) names.set(tool.id, tool.integrationName);
+  }
+  return names.size > 0 ? toolName => names.get(toolName) : undefined;
 }
 
 /**

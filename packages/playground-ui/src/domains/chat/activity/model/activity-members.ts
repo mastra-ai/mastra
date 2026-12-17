@@ -24,5 +24,12 @@ export interface ActivityThought {
   content: ReasoningContent;
 }
 
+/** A context signal carried before the run. Its row is the app's own signal row. */
+export interface ActivitySignal {
+  kind: 'signal';
+  key: string;
+  row: ReactNode;
+}
+
 /** One uninterrupted run of tool calls and thoughts, read as a single activity line. */
-export type ActivityMember = ActivityCall | ActivityThought;
+export type ActivityMember = ActivityCall | ActivityThought | ActivitySignal;

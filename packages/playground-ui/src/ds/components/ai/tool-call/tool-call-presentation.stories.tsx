@@ -2,13 +2,14 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, within } from 'storybook/test';
 import { Activity, ActivityContent, ActivityHeadline, ActivityTrigger } from '../activity';
 import { ToolCallArguments } from './tool-call-arguments';
-import { ToolCallGroup } from './tool-call-group';
-import type { ToolCallGroupStep } from './tool-call-group';
 import { ToolCallCommand } from './tool-call-mono';
 import { ToolCallOutput } from './tool-call-output';
 import { hasToolArguments, presentTool } from './tool-presentation';
 
-interface ToolBlocksExampleProps extends ToolCallGroupStep {
+interface ToolBlocksExampleProps {
+  toolName: string;
+  args?: unknown;
+  status?: 'idle' | 'running' | 'error';
   argsText?: string;
   hideArguments?: boolean;
   commandOnly?: boolean;
@@ -71,7 +72,7 @@ const meta = {
     docs: {
       description: {
         component:
-          '`Activity` composed with the tool blocks from `components/ai/tool-call`, the way Studio and Factory each build a tool line. `ToolBlocksExample` exists only in this story; import `presentTool`, `ToolCallArguments`, `ToolCallCommand`, `ToolCallOutput` and `ToolCallGroup` instead. Apps normalize their tool data and choose which output to show; these blocks own presentation and copying. Results show in full, including successful edit results, and scroll inside their box. Approval actions are also shared; requests and lifecycle stay with each app.',
+          '`Activity` composed with the tool blocks from `components/ai/tool-call`, the way Studio and Factory each build a tool line. `ToolBlocksExample` exists only in this story; import `presentTool`, `ToolCallArguments`, `ToolCallCommand` and `ToolCallOutput` instead. Apps normalize their tool data and choose which output to show; these blocks own presentation and copying. Results show in full, including successful edit results, and scroll inside their box. Approval actions are also shared; requests and lifecycle stay with each app.',
       },
     },
   },
@@ -159,70 +160,4 @@ export const LongOutput: Story = {
     await user.click(within(output).getByRole('button', { name: 'Copy to clipboard' }));
     await expect(await navigator.clipboard.readText()).toBe(args.output);
   },
-};
-
-const readStep: ToolBlocksExampleProps = {
-  toolName: 'view',
-  args: { path: 'src/agent.ts' },
-  status: 'idle',
-  hasResult: true,
-  output: 'Agent source',
-};
-const searchStep: ToolBlocksExampleProps = {
-  toolName: 'search_content',
-  args: { pattern: 'TODO' },
-  status: 'idle',
-  hasResult: true,
-  output: 'No matches',
-};
-const commandStep: ToolBlocksExampleProps = {
-  toolName: 'execute_command',
-  args: { command: 'pnpm test' },
-  status: 'idle',
-  hasResult: true,
-  output: 'Tests passed',
-};
-const completedSteps = [readStep, searchStep, commandStep];
-
-function ToolGroupPreview({ steps }: { steps: ToolBlocksExampleProps[] }) {
-  return (
-    <ToolCallGroup steps={steps}>
-      {steps.map(step => (
-        <ToolBlocksExample key={step.toolName} {...step} />
-      ))}
-    </ToolCallGroup>
-  );
-}
-
-export const CompletedGroup: Story = { render: () => <ToolGroupPreview steps={completedSteps} /> };
-
-export const MixedOutcomes: Story = {
-  render: () => (
-    <ToolGroupPreview
-      steps={[
-        readStep,
-        { ...searchStep, status: 'error', hasResult: false, output: 'Search failed: permission denied' },
-        { ...commandStep, hasResult: false, output: undefined },
-      ]}
-    />
-  ),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const group = canvas.getByRole('group', { name: 'Tool group: 3 steps' });
-    for (const outcome of ['1 OK', '1 failed', '1 incomplete']) {
-      await expect(within(group).getByText(outcome)).toBeVisible();
-    }
-    await userEvent.click(within(group).getByRole('button'));
-    const failed = canvas.getByRole('group', { name: 'Tool: search_content' });
-    await userEvent.click(within(failed).getByRole('button'));
-    await expect(within(failed).getByText('Search failed: permission denied')).toBeVisible();
-  },
-};
-
-export const RunningGroup: Story = {
-  render: () => (
-    <ToolGroupPreview
-      steps={[readStep, searchStep, { ...commandStep, status: 'running', hasResult: false, output: 'Running tests…' }]}
-    />
-  ),
 };

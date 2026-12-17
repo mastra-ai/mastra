@@ -40,8 +40,7 @@ import type { ToolCardContext } from '@/domains/chat/tools/tool-card-kind';
 import { collectToolGroups, drawsNothing, isContextSignalPart, toolGroupKey } from '@/domains/chat/tools/tool-groups';
 import type { ToolGroupMember } from '@/domains/chat/tools/tool-groups';
 import { useRevealedParts } from '@/ds/components/ai/message-reveal';
-import { isTaskTool, ToolCallGroup } from '@/ds/components/ai/tool-call';
-import type { ConsecutiveGroups } from '@/ds/components/ai/tool-call';
+import { isTaskTool } from '@/ds/components/ai/tool-call';
 import { Arriving } from '@/ds/components/Arrival';
 import { Message, MessageActions } from '@/ds/components/Message';
 import { Notice } from '@/ds/components/Notice';
@@ -99,8 +98,6 @@ const toDisplayMessage = (message: MastraDBMessage): MastraDBMessage | null => {
 };
 
 const NO_PARTS: MessagePart[] = [];
-
-const NO_TOOL_GROUPS: ConsecutiveGroups<ToolGroupMember> = { byFirstKey: new Map(), memberKeys: new Set() };
 
 const ACTIVITY_CALL_STATUS = { running: 'running', idle: 'done', error: 'error' } as const;
 
@@ -198,29 +195,26 @@ export const MessageRowView = memo(function MessageRowView({
   const revealing = shownParts !== parts;
 
   const toolContext = useMemo<ToolCardContext>(() => ({ metadata, mcpAppTools }), [metadata, mcpAppTools]);
-  const { contextSignals, toolActivity, activityAppearance = 'row' } = useAgentChatFeatures();
-  const contextWithTools = contextSignals === 'with-tools';
-  const collapses = toolActivity?.collapses ?? true;
+  const { toolActivity } = useAgentChatFeatures();
   const collapseFrom = toolActivity?.collapseFrom;
-  const summary = toolActivity?.summary ?? 'count';
   const toolSource = toolActivity?.toolSource;
   const toolGroups = useMemo(
-    () =>
-      collapses
-        ? collectToolGroups(shownParts, toolContext, { withContextSignals: contextWithTools, min: collapseFrom })
-        : NO_TOOL_GROUPS,
-    [shownParts, toolContext, contextWithTools, collapses, collapseFrom],
+    () => collectToolGroups(shownParts, toolContext, { min: collapseFrom }),
+    [shownParts, toolContext, collapseFrom],
   );
 
   const sharedRenderers = useMemo<MessageRenderers>(() => {
     const renderGroup = (group: ToolGroupMember[]) => {
       const calls = group.filter(isToolPart).map(readToolPart);
-      const steps = calls.map(call => ({
-        toolName: call.toolName,
-        args: call.input,
-        status: badgeStatus(call, dataParts, isRunning),
-        hasResult: isSettledState(call.state),
-      }));
+      const steps = calls.map(call => {
+        const status = badgeStatus(call, dataParts, isRunning);
+        const unfinished = !isSettledState(call.state) && call.state !== 'output-error';
+        return {
+          toolName: call.toolName,
+          args: call.input,
+          status: status === 'idle' && unfinished ? 'running' : ACTIVITY_CALL_STATUS[status],
+        };
+      });
       // Live while the run is still on these calls: nothing the reader sees, such as the answer, has come after them.
       const lastMember = group.at(-1);
       const lastIndex = shownParts.findIndex(part => part === lastMember);
@@ -246,20 +240,9 @@ export const MessageRowView = memo(function MessageRowView({
       return (
         <>
           {renderToolEffects && calls.map(call => <Fragment key={call.toolCallId}>{renderToolEffects(call)}</Fragment>)}
-          {summary === 'words' ? (
-            <ToolRunLine
-              calls={steps.map(step => ({ ...step, status: ACTIVITY_CALL_STATUS[step.status] }))}
-              live={live}
-              source={toolSource}
-              appearance={activityAppearance}
-            >
-              {rows}
-            </ToolRunLine>
-          ) : (
-            <Arriving>
-              <ToolCallGroup steps={steps}>{rows}</ToolCallGroup>
-            </Arriving>
-          )}
+          <ToolRunLine calls={steps} live={live} source={toolSource}>
+            {rows}
+          </ToolRunLine>
         </>
       );
     };
@@ -321,9 +304,7 @@ export const MessageRowView = memo(function MessageRowView({
     isRunning,
     renderToolCard,
     renderToolEffects,
-    summary,
     toolSource,
-    activityAppearance,
     toolContext,
     shownParts,
     message.id,

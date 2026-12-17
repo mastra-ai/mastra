@@ -7,6 +7,8 @@ export type {
   ActivityCallState,
   ActivityCallStatus,
   ActivityMember,
+  ActivitySignal,
   ActivityThought,
 } from './model/activity-members';
 export { liveWords } from './model/activity-words';
+export type { ToolSource } from './model/activity-words';

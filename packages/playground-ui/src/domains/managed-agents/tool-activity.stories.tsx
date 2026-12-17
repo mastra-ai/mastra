@@ -12,7 +12,6 @@ import { ChatRunningContext } from '@/domains/chat/context/chat-context';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import type { ToolApprovalOptions } from '@/domains/chat/context/tool-call-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
-import { ActivityAppearanceProvider } from '@/ds/components/ai/activity';
 import { Message } from '@/ds/components/Message';
 import { Txt } from '@/ds/components/Txt';
 
@@ -156,18 +155,8 @@ const START_AT = {
 } as const;
 
 interface ToolActivityReplayProps {
-  /** Where context signals such as knowledge scopes draw. */
-  contextSignals: NonNullable<AgentChatFeatures['contextSignals']>;
-  /** Folds runs of calls into one line. */
-  collapses: boolean;
   /** How many calls in a row fold. */
-  collapseFrom: number;
-  /** What the folded line says. */
-  summary: NonNullable<ToolActivityOptions['summary']>;
-  /** Names Slack and Linear from their tool names, as Platform does from its integration catalog. */
-  namesIntegrations: boolean;
-  /** How the activity lines read: on a hover surface, or as text beside the reply. */
-  appearance: NonNullable<AgentChatFeatures['activityAppearance']>;
+  collapseFrom: NonNullable<ToolActivityOptions['collapseFrom']>;
   /** Plays the run on its own, holding on the approval until it is answered. */
   autoplay: boolean;
   /** The frame the run opens on. */
@@ -178,16 +167,7 @@ interface ToolActivityReplayProps {
  * Replays a scripted run of one reply: knowledge scopes, seven calls (Linear waits on approval, then fails), then the
  * answer streaming in. ← → step, Space plays or pauses, T switches the theme.
  */
-function ToolActivityReplay({
-  contextSignals,
-  collapses,
-  collapseFrom,
-  summary,
-  namesIntegrations,
-  appearance,
-  autoplay,
-  startAt,
-}: ToolActivityReplayProps) {
+function ToolActivityReplay({ collapseFrom, autoplay, startAt }: ToolActivityReplayProps) {
   const [index, setIndex] = useState<number>(START_AT[startAt]);
   const [playing, setPlaying] = useState(autoplay);
   const frame = FRAMES[index];
@@ -229,9 +209,7 @@ function ToolActivityReplay({
 
   if (!frame) return null;
   const features: AgentChatFeatures = {
-    contextSignals,
-    activityAppearance: appearance,
-    toolActivity: { collapses, collapseFrom, summary, toolSource: namesIntegrations ? toolSource : undefined },
+    toolActivity: { collapseFrom, toolSource },
   };
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
@@ -242,26 +220,24 @@ function ToolActivityReplay({
       </Txt>
       <Message from="user">Check our refund window, tell #billing and file a Linear issue to document it.</Message>
       <AgentChatFeaturesProvider value={features}>
-        <ActivityAppearanceProvider value={appearance}>
-          <ToolCallProvider
-            approveToolcall={answer}
-            declineToolcall={answer}
-            approveToolcallGenerate={noop}
-            declineToolcallGenerate={noop}
-            approveNetworkToolcall={noop}
-            declineNetworkToolcall={noop}
-            isRunning={false}
-            toolCallApprovals={{}}
-            networkToolCallApprovals={{}}
-            approvalOptions={APPROVAL}
+        <ToolCallProvider
+          approveToolcall={answer}
+          declineToolcall={answer}
+          approveToolcallGenerate={noop}
+          declineToolcallGenerate={noop}
+          approveNetworkToolcall={noop}
+          declineNetworkToolcall={noop}
+          isRunning={false}
+          toolCallApprovals={{}}
+          networkToolCallApprovals={{}}
+          approvalOptions={APPROVAL}
+        >
+          <ChatRunningContext.Provider
+            value={{ isRunning: frame.running, activeRunId: 'run-1', cancelRun: noop, canSendWhileStreaming: false }}
           >
-            <ChatRunningContext.Provider
-              value={{ isRunning: frame.running, activeRunId: 'run-1', cancelRun: noop, canSendWhileStreaming: false }}
-            >
-              <MessageRow message={reply(frame.parts, frame.awaiting)} />
-            </ChatRunningContext.Provider>
-          </ToolCallProvider>
-        </ActivityAppearanceProvider>
+            <MessageRow message={reply(frame.parts, frame.awaiting)} />
+          </ChatRunningContext.Provider>
+        </ToolCallProvider>
       </AgentChatFeaturesProvider>
     </div>
   );
@@ -277,27 +253,17 @@ const meta = {
       story: { inline: false, height: '420px' },
       description: {
         component:
-          "How a reply draws its tool calls and context signals, set per chat through `AgentChatFeatures`. Every option is independent and defaults to what Studio and Factory draw today: signals on their own rows, runs of 3 or more calls folding into \"3 steps\". The managed-agents chat sets `contextSignals: 'with-tools'` and `toolActivity: { collapseFrom: 2, summary: 'words', toolSource }`, so knowledge scopes fold in with the calls and the line says what the running call is doing, then what they all did. Approval prompts and questions never fold: they end the run before them.",
+          'How a reply draws its tool calls and context signals. Knowledge scopes and other context signals fold in with the calls, and the line says what the running call is doing, then what they all did. `toolActivity` sets how many calls fold and names integrations from their tool names; approval prompts and questions never fold because they end the run before them.',
       },
     },
   },
   args: {
-    contextSignals: 'with-tools',
-    collapses: true,
     collapseFrom: 2,
-    summary: 'words',
-    namesIntegrations: true,
-    appearance: 'inline',
     autoplay: false,
     startAt: 'start',
   },
   argTypes: {
-    contextSignals: { control: 'inline-radio', options: ['own-row', 'with-tools'] },
-    collapses: { control: 'boolean' },
     collapseFrom: { control: { type: 'number', min: 2, max: 8, step: 1 } },
-    summary: { control: 'inline-radio', options: ['count', 'words'] },
-    namesIntegrations: { control: 'boolean' },
-    appearance: { control: 'inline-radio', options: ['row', 'inline'] },
     autoplay: { control: 'boolean' },
     startAt: { control: 'inline-radio', options: Object.keys(START_AT) },
   },
@@ -378,43 +344,6 @@ export const RollingLine: Story = {
   },
 };
 
-/** What Studio and Factory draw: every option left at its default. */
-export const StudioDefaults: Story = {
-  args: {
-    contextSignals: 'own-row',
-    collapseFrom: 3,
-    summary: 'count',
-    namesIntegrations: false,
-    appearance: 'row',
-    startAt: 'done',
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByRole('group', { name: 'Tool group: 7 steps' })).toBeVisible();
-    await expect(canvas.getByText('knowledge-scopes')).toBeVisible();
-  },
-};
-
-/** `collapses: false`: every call keeps its own row. */
-export const NoCollapse: Story = {
-  args: { collapses: false, startAt: 'done' },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await canvas.findByText(/^The refund window is 30 days/);
-    await expect(canvas.queryByRole('group', { name: /^Tool group:/ })).toBeNull();
-    await expect(canvas.getAllByTestId('tool-badge')).toHaveLength(7);
-  },
-};
-
-/** `summary: 'count'`: the folded line counts its calls, from two; knowledge scopes fold in without counting. */
-export const CountSummary: Story = {
-  args: { summary: 'count', startAt: 'done' },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByRole('group', { name: 'Tool group: 7 steps' })).toBeVisible();
-  },
-};
-
 /** The run waits on the Linear approval; answering it moves the run on. */
 export const WaitingOnApproval: Story = {
   args: { startAt: 'approval' },
@@ -435,7 +364,7 @@ export const Done: Story = {
     const line = await canvas.findByRole('group', { name: 'Read files, searched code, ran a command, and 3 more' });
     await expect(within(line).getByText('1 failed')).toBeVisible();
     await userEvent.click(within(line).getAllByRole('button')[0] ?? line);
-    await expect(within(line).getByRole('group', { name: 'Signal: knowledge-scopes' })).toBeVisible();
+    await expect(within(line).getByRole('group', { name: 'Signal: Knowledge scopes' })).toBeVisible();
     await expect(canvas.getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
   },
 };

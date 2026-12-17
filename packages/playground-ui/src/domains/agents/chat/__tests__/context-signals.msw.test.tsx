@@ -28,10 +28,8 @@ const BASE_URL = 'http://localhost:4111';
 const TURN = { timeout: 10_000 };
 const MANAGED: AgentChatFeatures = {
   hideMemoryActivity: true,
-  contextSignals: 'with-tools',
   toolActivity: {
     collapseFrom: 2,
-    summary: 'words',
     toolSource: toolName => (toolName.startsWith('slack_') ? 'Slack' : undefined),
   },
 };
@@ -135,7 +133,7 @@ const rowOf = (element: HTMLElement): HTMLElement => {
   return row;
 };
 const scopesRow = (index = 0): HTMLElement => {
-  const row = screen.getAllByRole('group', { name: 'Signal: knowledge-scopes' })[index];
+  const row = screen.getAllByRole('group', { name: 'Signal: Knowledge scopes' })[index];
   if (!row) throw new Error(`No knowledge-scopes row ${index}`);
   return row;
 };
@@ -157,7 +155,7 @@ describe('context signals in a managed-agents reply', () => {
     expect(within(group).getByRole('group', { name: 'slack_send_message' })).toBeTruthy();
     expect(within(group).getByRole('group', { name: 'execute_typescript' })).toBeTruthy();
     expect(group.contains(scopesRow())).toBe(true);
-    expect(screen.queryByText('current-time')).toBeNull();
+    expect(screen.queryByText('Current time')).toBeNull();
   });
 
   it('copies a signal’s text from inside its opened row', async () => {
@@ -165,7 +163,7 @@ describe('context signals in a managed-agents reply', () => {
     await openToolGroup();
     const scopes = scopesRow();
 
-    fireEvent.click(within(scopes).getByRole('button', { name: /knowledge-scopes/ }));
+    fireEvent.click(within(scopes).getByRole('button', { name: /Knowledge scopes/ }));
     fireEvent.click(await within(scopes).findByRole('button', { name: 'Copy to clipboard' }));
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(SCOPES_TEXT.trim()));
@@ -177,16 +175,6 @@ describe('context signals in a managed-agents reply', () => {
     const waiting = rowOf(scopesRow(1));
 
     expect(waiting.dataset.messageId).toBe('s3');
-  });
-
-  it('keeps each signal a message of its own, and no "Used" group, where the host does not group them', async () => {
-    renderThread({});
-    const slack = await screen.findByText('Slack send message');
-    const scopes = rowOf(scopesRow());
-
-    expect(scopes.dataset.messageId).toBe('s1');
-    expect(scopes).not.toBe(rowOf(slack));
-    expect(screen.queryByRole('group', { name: /^Tool group:/ })).toBeNull();
   });
 });
 
@@ -349,10 +337,10 @@ describe('a context signal the reply then takes in', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
 
     const thread = screen.getByTestId('thread-message-column');
-    const scopes = await within(thread).findByRole('group', { name: 'Signal: knowledge-scopes' }, TURN);
+    const scopes = await within(thread).findByRole('group', { name: 'Signal: Knowledge scopes' }, TURN);
 
     replyStarts();
     await within(thread).findByText('Posted.', undefined, TURN);
-    expect(within(thread).getByRole('group', { name: 'Signal: knowledge-scopes' })).toBe(scopes);
+    expect(within(thread).getByRole('group', { name: 'Signal: Knowledge scopes' })).toBe(scopes);
   });
 });

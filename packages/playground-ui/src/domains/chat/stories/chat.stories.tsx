@@ -63,7 +63,8 @@ export const ReviewAndApprove: Story = {
   args: { scenario: 'question' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(within(canvas.getByRole('group', { name: 'Tool group: 3 steps' })).getByRole('button'));
+    const groupName = 'Read files, searched code, ran a command';
+    await userEvent.click(within(canvas.getByRole('group', { name: groupName })).getByRole('button'));
     await userEvent.click(within(await canvas.findByRole('group', { name: 'Tool: read_file' })).getByRole('button'));
     await waitFor(() => expect(canvas.getByText('Enter currently adds a newline.')).toBeVisible());
     await userEvent.click(canvas.getByRole('radio', { name: /Keyboard access/ }));

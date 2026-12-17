@@ -8,7 +8,6 @@ import type { ThreadProps } from './thread';
 import type { AgentSettingsType } from './types';
 import type { ToolSource } from '@/domains/chat/activity/model/activity-words';
 import type { ToolApprovalOptions } from '@/domains/chat/context/tool-call-context';
-import type { ActivityAppearance } from '@/ds/components/ai/activity';
 
 export interface AgentChatDraft {
   text: string;
@@ -108,32 +107,14 @@ export interface AgentChatFeatures {
    * array (a module constant): a new one each render redraws the transcript.
    */
   hiddenSignals?: readonly string[];
-  /**
-   * Where context signals (state signals such as knowledge scopes) draw: `own-row` (the default) as messages of their
-   * own, or `with-tools` as the first rows of the reply they lead into, beside its tool calls and folding with them,
-   * their text and its copy inside the row.
-   */
-  contextSignals?: 'own-row' | 'with-tools';
-  /** How a reply's runs of tool calls fold. Leave it out for the default: runs of 3 or more fold into "3 steps". */
+  /** How a reply's runs of tool calls fold. Leave it out for the default: runs of 3 or more fold into one line. */
   toolActivity?: ToolActivityOptions;
-  /**
-   * How the transcript's tool calls, signals and other activity lines read: `row` (the default) on a hover surface,
-   * `inline` as text whose line lifts on hover.
-   */
-  activityAppearance?: ActivityAppearance;
 }
 
 export interface ToolActivityOptions {
-  /** Folds runs of calls into one line. `false` keeps every call its own row. Defaults to `true`. */
-  collapses?: boolean;
   /** How many calls in a row fold. Context signals join a run but never count toward it. Defaults to 3. */
   collapseFrom?: number;
-  /**
-   * What the folded line says: `count` (the default) the number of steps, "3 steps"; `words` what the running call is
-   * doing ("Using Slack"), then what they all did ("Used Slack, ran code"), only the part that changed rolling.
-   */
-  summary?: 'count' | 'words';
-  /** Names the integration a call comes from, so `words` read "Used Slack" rather than the tool's name. */
+  /** Names the integration a call comes from, so the line reads "Used Slack" rather than the tool's name. */
   toolSource?: ToolSource;
 }
 

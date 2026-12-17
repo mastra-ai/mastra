@@ -5,6 +5,7 @@ import { ReviewTool } from './tool';
 import { MessageText } from '@/domains/chat/messages/renderers/message-text';
 import { ReasoningPartRenderer } from '@/domains/chat/messages/renderers/reasoning-part-renderer';
 import { SignalBadge } from '@/domains/chat/messages/signal-badge';
+import { ToolRunLine } from '@/domains/chat/messages/tool-run-line';
 import { AskUser } from '@/ds/components/ai/ask-user';
 import { useRevealedParts } from '@/ds/components/ai/message-reveal';
 import {
@@ -20,7 +21,6 @@ import {
   PlanTitle,
 } from '@/ds/components/ai/plan';
 import { ToolApprovalActions, ToolApprovalStatus } from '@/ds/components/ai/tool-approval';
-import { ToolCallGroup } from '@/ds/components/ai/tool-call';
 import { Button } from '@/ds/components/Button';
 import { CopyButton } from '@/ds/components/CopyButton';
 
@@ -48,11 +48,11 @@ export function ConversationResponse({ turn, transitionTurn }: ConversationRespo
                 'I’ll compare the existing composer with the notes, check the keyboard behavior, and propose a small change.',
             }}
           />
-          <ToolCallGroup steps={reviewTools}>
+          <ToolRunLine calls={reviewTools} live={false}>
             {reviewTools.map(tool => (
-              <ReviewTool key={tool.toolName} {...tool} />
+              <ReviewTool key={tool.toolName} {...tool} status={tool.status === 'done' ? 'idle' : tool.status} />
             ))}
-          </ToolCallGroup>
+          </ToolRunLine>
           <Plan>
             <PlanHeader>
               <PlanLabel />

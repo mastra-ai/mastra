@@ -14,7 +14,7 @@ import { ChatRunningContext } from '@/domains/chat/context/chat-context';
 
 afterEach(cleanup);
 
-const WORDS: AgentChatFeatures = { toolActivity: { collapseFrom: 2, summary: 'words' } };
+const WORDS: AgentChatFeatures = { toolActivity: { collapseFrom: 2 } };
 
 const read = (toolCallId: string, path: string): MastraMessagePart => ({
   type: 'tool-invocation',
@@ -72,31 +72,19 @@ describe('toolActivity', () => {
   const three = [read('a', 'src/a.ts'), read('b', 'src/b.ts'), read('c', 'src/c.ts')];
   const rows = () => screen.queryAllByTestId('tool-badge');
 
-  it('folds runs of 3 or more into "3 steps" when the host sets nothing', () => {
+  it('folds runs of 3 or more into one line when the host sets nothing', () => {
     renderReply(three, false, {});
-    expect(screen.getByRole('group', { name: 'Tool group: 3 steps' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Read files' })).toBeTruthy();
   });
 
   it('keeps a run of 2 as rows when the host sets nothing', () => {
     renderReply(three.slice(0, 2), false, {});
-    expect(screen.queryByRole('group', { name: /^Tool group:/ })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Read files' })).toBeNull();
     expect(rows()).toHaveLength(2);
   });
 
-  it('keeps every call its own row when it does not collapse', () => {
-    renderReply(three, false, { toolActivity: { collapses: false, summary: 'words' } });
-    expect(screen.queryByRole('group', { name: /^Tool group:/ })).toBeNull();
-    expect(screen.queryByRole('group', { name: 'Read files' })).toBeNull();
-    expect(rows()).toHaveLength(3);
-  });
-
-  it('folds from the count it is given, still counting steps', () => {
+  it('folds from the count it is given', () => {
     renderReply(three.slice(0, 2), false, { toolActivity: { collapseFrom: 2 } });
-    expect(screen.getByRole('group', { name: 'Tool group: 2 steps' })).toBeTruthy();
-  });
-
-  it('says what the calls did with words, from the default count', () => {
-    renderReply(three, false, { toolActivity: { summary: 'words' } });
     expect(screen.getByRole('group', { name: 'Read files' })).toBeTruthy();
   });
 });
@@ -112,15 +100,6 @@ describe('the words line while a call runs', () => {
     renderReply([read('a', 'src/a.ts'), running('b', 'pnpm test'), stdout], true);
     expect(screen.getByRole('group', { name: 'Running pnpm test' })).toBeTruthy();
   });
-
-  it("draws in the chat's appearance: rows by default, inline when the chat asks", () => {
-    const { unmount } = renderReply([read('a', 'src/a.ts'), read('b', 'src/b.ts')], false);
-    expect(screen.getByRole('group', { name: 'Read files' }).getAttribute('data-appearance')).toBe('row');
-    unmount();
-
-    renderReply([read('a', 'src/a.ts'), read('b', 'src/b.ts')], false, { ...WORDS, activityAppearance: 'inline' });
-    expect(screen.getByRole('group', { name: 'Read files' }).getAttribute('data-appearance')).toBe('inline');
-  });
 });
 
 describe('a context signal beside the calls', () => {
@@ -131,17 +110,16 @@ describe('a context signal beside the calls', () => {
 
   it('joins a run without counting toward it, so the step count matches the calls', () => {
     renderReply([scopes, read('a', 'src/a.ts'), read('b', 'src/b.ts')], false, {
-      contextSignals: 'with-tools',
       toolActivity: { collapseFrom: 2 },
     });
-    expect(screen.getByRole('group', { name: 'Tool group: 2 steps' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Read files' })).toBeTruthy();
   });
 
   it('does not fold beside a single call', () => {
     renderReply([scopes, read('a', 'src/a.ts')], false, {
-      contextSignals: 'with-tools',
       toolActivity: { collapseFrom: 2 },
     });
-    expect(screen.queryByRole('group', { name: /^Tool group:/ })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Read src/a.ts' })).toBeNull();
+    expect(screen.getAllByTestId('tool-badge')).toHaveLength(1);
   });
 });

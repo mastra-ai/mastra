@@ -329,15 +329,14 @@ export function ChatProvider({
   );
 
   const { hideMemoryActivity, hiddenSignals } = features;
-  const contextWithTools = features.contextSignals === 'with-tools';
   const renderMessages = useMemo<MastraDBMessage[]>(() => {
     const kept = messages.filter(msg => msg.content?.metadata?.status !== 'error');
     const shown = [...withoutHiddenSignals(kept, hiddenSignals ?? []), ...streamErrors];
     const drawn = hideMemoryActivity
       ? withoutMemoryActivity(shown)
       : shown.map(msg => convertOmPartsInMastraMessage(msg, globalOmParts));
-    return contextWithTools ? withContextSignalsInReplies(drawn) : drawn;
-  }, [messages, streamErrors, globalOmParts, hideMemoryActivity, contextWithTools, hiddenSignals]);
+    return withContextSignalsInReplies(drawn);
+  }, [messages, streamErrors, globalOmParts, hideMemoryActivity, hiddenSignals]);
 
   const isRunning = isRunningStream || isAwaitingToolApproval;
   const usesSignalStreamTransport = !chatWithGenerate && !chatWithNetwork && !chatWithLegacyStream;

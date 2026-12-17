@@ -23,6 +23,7 @@ import { isRecord } from './transcript-shared';
 import { turnGaps } from './turn-gaps';
 import { TurnRevealScope } from './TurnReveal';
 import { ActivityDisclosureProvider } from '@/domains/chat/activity';
+import type { ToolSource } from '@/domains/chat/activity';
 import { ActivityWorkingDirectory } from '@/ds/components/ai/activity';
 import { TranscriptDivider } from '@/ds/components/ai/transcript-divider';
 import { ArrivalScope, useArriving } from '@/ds/components/Arrival';
@@ -59,6 +60,7 @@ export function TranscriptEntries({
   running = false,
   viewerId,
   owner,
+  toolSource,
   tail,
 }: {
   entries: TimelineEntry[];
@@ -72,6 +74,8 @@ export function TranscriptEntries({
   viewerId?: string;
   /** Whose personal credentials the thread runs on; names their replies for other viewers. */
   owner?: ThreadOwner;
+  /** Names each tool call by the integration that provides it, when the host knows one. */
+  toolSource?: ToolSource;
   /** Rendered inside the live turn (the activity line), so the reserved room stays under it. */
   tail?: TranscriptTail;
 }) {
@@ -144,6 +148,7 @@ export function TranscriptEntries({
                         suspensions={suspensions}
                         reply={entry === replyEnd ? reply : undefined}
                         activity={activityByEntry.get(entry.id)}
+                        toolSource={toolSource}
                         redundantSuspension={
                           entry.kind === 'suspension' &&
                           suspensionToAnswer(entry).toolName !== 'request_access' &&
@@ -180,6 +185,7 @@ interface TranscriptEntryContentProps {
   onApprove: (toolCallId: string, approved: boolean, promptId: string) => void;
   onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
   activity?: EntryActivity;
+  toolSource?: ToolSource;
 }
 
 /** The turn's plan is rebuilt every token: compare `activity` by what it draws, the rest by identity. */
@@ -215,6 +221,7 @@ const TranscriptEntryContent = memo(function TranscriptEntryContent({
   onApprove,
   onRespond,
   activity,
+  toolSource,
 }: TranscriptEntryContentProps) {
   const { Approval, Suspension, Subagent, Notification, NotificationSummary, SubmitPlan } = useTranscriptSlots();
   switch (entry.kind) {
@@ -229,6 +236,7 @@ const TranscriptEntryContent = memo(function TranscriptEntryContent({
           owner={owner}
           onRespond={onRespond}
           activity={activity}
+          toolSource={toolSource}
         />
       );
     case 'notice':
