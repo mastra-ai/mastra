@@ -17,6 +17,6 @@ new Observability({
 
 The POST observability query, aggregate, breakdown, timeseries, percentiles and trace query discovery routes now ignore query params, with or without a reader: send their input in the body. Before, a query param could fill a body field the caller left out, unvalidated.
 
-Reads scoped by the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`, since the reader's source covers the whole project and can't filter by your app's tenants. Without `server.auth`, the reader only answers Studio at `localhost` under `mastra dev`; a built app answers 403.
+Reads scoped by the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`, since the reader's source covers the whole project and can't filter by your app's tenants. Without `server.auth`, the reader only answers the Studio that `mastra dev` serves; a standalone `mastra studio` on another port, and a built app, get 403.
 
 The built-in MCP server lists its observability tools from the reader's capabilities, so its trace and span query tools are offered when the reader answers them.

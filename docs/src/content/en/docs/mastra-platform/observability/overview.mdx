@@ -140,13 +140,13 @@ This works under `mastra dev` and in a deployed app, on every server adapter. An
 
 The reader only answers reads. The server calls it after its own auth and permission checks, so callers need `observability:read`. It forwards only the params each route declares, and of the caller's headers only `accept`. Keep these in mind:
 
-- Your app handles the scores and feedback you add in Studio: it writes them to its observability store and the exporter sends them to the project, so they show up after the next batch, up to five seconds later. Callers need `observability:write`. Without `storage`, Mastra uses an in-memory store that handles this. If you configure `storage` without an observability domain, adding scores and feedback fails.
+- Your app handles the scores and feedback you add in Studio: it writes them to its observability store and the exporter sends them to the project, so they show up after the next batch, up to five seconds later. Callers need `observability:write`. Without `storage`, Mastra uses an in-memory store that handles this. If you configure `storage` without an observability domain, adding scores and feedback fails. With `contextMode: 'resolve'`, the app looks the trace up in its own observability store, so it answers 404 `TRACE_NOT_FOUND` for traces only the project has. The default `contextMode: 'provided'` works.
 - Deleting scores, feedback or traces, scoring traces, replacing feedback and updating its review status from Studio answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`: the app can't change the project's data. Studio still shows the feedback delete button.
 - Feedback read from the project has no `author`, so Studio shows it without the author's name or avatar.
 - The legacy `/api/scores` and `/api/logs` routes still read your app's storage.
 - Reads scoped to a tenant with the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`. The project holds every tenant's data and can't filter by your app's tenants.
 - Results default to the app's environment (`Mastra({ environment })`, `development` under `mastra dev`). Anyone who may read observability can still filter for any other environment in the project.
-- Without `server.auth`, the server only uses the reader under `mastra dev`, for Studio at `localhost`. A built app without `server.auth` answers 403. `mastra dev` trusts anyone who can reach its port, so set `server.auth` when it runs on a shared network.
+- Without `server.auth`, the server only uses the reader under `mastra dev`, for the Studio that `mastra dev` serves. A standalone `mastra studio` on another port gets 403, and so does a built app without `server.auth`. `mastra dev` trusts anyone who can reach its port, so set `server.auth` when it runs on a shared network.
 
 ## View observability data
 
