@@ -144,8 +144,8 @@ describe('getObservabilityReader', () => {
     expect(upstream.received[0]!.headers.cookie).toBeUndefined();
   });
 
-  // The reader only reads: deleting or scoring the app's copy would claim success while the
-  // project's data stays as it was, so the app refuses before anything reaches the Platform.
+  // The reader only reads: deleting or scoring the app's own copy would claim success while what
+  // the reader returns stays as it was, so the app refuses before anything reaches the Platform.
   it.each([
     ['/observability/traces/delete', { traceIds: ['trace_1'] }],
     ['/observability/traces/score', { scorerName: 'always-1', targets: [{ traceId: 'trace_1' }] }],
@@ -161,7 +161,7 @@ describe('getObservabilityReader', () => {
     expect(response.status).toBe(501);
     expect(await response.json()).toEqual({
       code: 'OBSERVABILITY_READER_UNSUPPORTED',
-      message: `POST ${path} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
+      message: `POST ${path} isn't supported with an observability reader: the reader only reads, and changing the app's own store wouldn't change what it returns.`,
     });
     expect(upstream.received).toHaveLength(0);
   });

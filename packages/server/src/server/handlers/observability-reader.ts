@@ -64,7 +64,7 @@ export function refuseWithObservabilityReader(mastra: Mastra, route: { method: s
   if (!mastra.observability?.getReader?.()) return;
   const body = {
     code: 'OBSERVABILITY_READER_UNSUPPORTED',
-    message: `${route.method} ${route.path} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
+    message: `${route.method} ${route.path} isn't supported with an observability reader: the reader only reads, and changing the app's own store wouldn't change what it returns.`,
   };
   throw new HTTPException(501, { message: body.message, res: Response.json(body, { status: 501 }) });
 }

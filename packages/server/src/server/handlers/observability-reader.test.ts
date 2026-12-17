@@ -465,7 +465,7 @@ describe('observability reader', () => {
         expect(result).toMatchObject({ ok: false, status: 501 });
         expect((result as { body: unknown }).body).toEqual({
           code: 'OBSERVABILITY_READER_UNSUPPORTED',
-          message: `${name} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
+          message: `${name} isn't supported with an observability reader: the reader only reads, and changing the app's own store wouldn't change what it returns.`,
         });
         expect(s.calls).toHaveLength(0);
         await unchanged(store);
@@ -806,7 +806,7 @@ describe('observability reader', () => {
       expect((result as { body: unknown }).body).toEqual({
         code: 'OBSERVABILITY_READER_UNSUPPORTED',
         message:
-          "DELETE /observability/scores isn't supported when observability is read through a reader: the app can't change the data the reader reads.",
+          "DELETE /observability/scores isn't supported with an observability reader: the reader only reads, and changing the app's own store wouldn't change what it returns.",
       });
       expect(s.calls).toHaveLength(0);
     });

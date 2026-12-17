@@ -13,7 +13,7 @@ new Observability({
 
 - **Reads** (trace, span, score, feedback, metric and log lists, queries, aggregates and discovery) are answered by the reader. It gets only the params the route declares, and of the caller's headers only `accept`, so no credential for your app reaches it. A `scorerId`, `feedbackType` or `level` filter is sent as repeated query params (`?scorerId=a&scorerId=b`), even with one value. If the reader answers with another error, the app passes its status and body on, without the reader's other headers such as `set-cookie`. A `.` or `..` path param answers 400, so it can't point the reader at a path outside the route's. If the reader's credentials are refused (401 or 403), the app answers 502, so Studio doesn't report an expired session.
 - **Writes** (adding scores and feedback) run the app's own route: they're written to the app's observability store as the signed-in user and handed to the exporters. The reader never sees them.
-- **Deletes, trace scoring, replacing feedback and updating its review status** answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED` while a reader is configured, so the app doesn't report a change it can't make in the reader's data.
+- **Deletes, trace scoring, replacing feedback and updating its review status** answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED` while a reader is configured, since the reader only reads and the app's own store isn't what it returns.
 
 The POST observability query, aggregate, breakdown, timeseries, percentiles and trace query discovery routes now ignore query params, with or without a reader: send their input in the body. Before, a query param could fill a body field the caller left out, unvalidated.
 
