@@ -311,14 +311,18 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     expect(calls[0]!.body).toBe('');
   });
 
-  it("passes the reader's error responses through unchanged", async () => {
+  it("passes the reader's error status and body through, without its cookies", async () => {
     const { url, respondWith } = await start();
     respondWith(() =>
-      Response.json({ error: 'Not on the Platform' }, { status: 404, headers: { 'x-upstream': 'platform' } }),
+      Response.json(
+        { error: 'Not on the Platform' },
+        { status: 404, headers: { 'set-cookie': 'platform=1; Path=/', 'x-upstream': 'platform' } },
+      ),
     );
     const response = await fetch(`${url}/api/observability/traces/missing`);
     expect(response.status).toBe(404);
-    expect(response.headers.get('x-upstream')).toBe('platform');
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(response.headers.get('x-upstream')).toBeNull();
     expect(await response.json()).toEqual({ error: 'Not on the Platform' });
   });
 

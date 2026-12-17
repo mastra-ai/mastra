@@ -106,7 +106,18 @@ function readHandler(route: ServerRoute<any, any, any>) {
         message: `The observability reader was refused (${response.status}) for ${path}: check its credentials`,
       });
     }
-    if (!response.ok) throw new HTTPException(response.status as never, { res: response });
+    if (!response.ok) {
+      // Status, body and the headers that describe them only: the reader's other headers (e.g. a
+      // `set-cookie` from its source) aren't for this app's domain.
+      const headers = new Headers();
+      for (const name of ['content-type', 'retry-after']) {
+        const value = response.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      throw new HTTPException(response.status as never, {
+        res: new Response(await response.arrayBuffer(), { status: response.status, headers }),
+      });
+    }
 
     const contentType = response.headers.get('content-type');
     if (!contentType?.includes('application/json')) {

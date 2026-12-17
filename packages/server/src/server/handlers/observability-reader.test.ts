@@ -823,16 +823,23 @@ describe('observability reader', () => {
       });
     });
 
-    it('passes an error response through unchanged', async () => {
+    it("passes an error response's status and body through, without the reader's other headers", async () => {
       const s = setup({
-        respond: () => Response.json({ error: 'Not on the Platform' }, { status: 404, headers: { 'x-upstream': '1' } }),
+        respond: () =>
+          Response.json(
+            { error: 'Slow down' },
+            { status: 429, headers: { 'retry-after': '30', 'set-cookie': 'platform=1', 'x-upstream': '1' } },
+          ),
       });
 
       const error = await refusal(callHandler(LIST_SCORES, s));
 
-      expect(error.status).toBe(404);
-      expect(error.getResponse().headers.get('x-upstream')).toBe('1');
-      expect(await error.getResponse().json()).toEqual({ error: 'Not on the Platform' });
+      expect(error.status).toBe(429);
+      expect(Object.fromEntries(error.getResponse().headers)).toEqual({
+        'content-type': 'application/json',
+        'retry-after': '30',
+      });
+      expect(await error.getResponse().json()).toEqual({ error: 'Slow down' });
     });
   });
 
