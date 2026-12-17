@@ -15,9 +15,9 @@ export function intakeRunGuard(authenticatedHost: boolean): MiddlewareHandler {
     const owned = /\/(?:workflows\/factory-intake-|schedules\/schedule_factory-intake-)/.test(path);
     if (owned && (authenticatedHost || !read)) return c.json({ error: 'Not found' }, 404);
     if (!read && /\/(?:schedules|workflows\/events)\/?$/.test(path)) {
-      const reference = z.object({ workflowId: z.string().optional() });
+      const reference = z.object({ workflowId: z.unknown().optional() });
       const body = reference
-        .extend({ id: z.string().optional(), event: z.object({ data: reference }).optional() })
+        .extend({ id: z.unknown().optional(), event: z.object({ data: reference }).optional().catch(undefined) })
         .safeParse(
           await c.req.raw
             .clone()

@@ -86,6 +86,13 @@ it('keeps global details local and blocks manual execution including indirect sc
         })
       ).status,
     ).toBe(404);
+    for (const [route, payload] of [
+      ['schedules', { workflowId: 'factory-intake-test', event: {} }],
+      ['workflows/events', { id: null, event: { data: { workflowId: 'factory-intake-test' } } }],
+    ] as const) {
+      const response = await app.request(`/api/${route}`, { method: 'POST', body: JSON.stringify(payload) });
+      expect(response.status).toBe(404);
+    }
     expect((await app.request('/api/workflows/other/start', { method: 'POST' })).status).toBe(200);
   }
 });
