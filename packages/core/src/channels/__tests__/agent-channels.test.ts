@@ -1083,6 +1083,17 @@ describe('AgentChannels', () => {
         });
       });
 
+      it('sends a requester-only message to the person who asked, not another clicker', async () => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;
+        const { channels, click, postEphemeral } = await setup(toolDisplay);
+        (channels as any).pendingApprovalCards.get('tool-call-1').requesterId = 'alice';
+
+        await click('tool_approve:tool-call-1');
+
+        expect(postEphemeral).toHaveBeenCalledWith('channel-1:thread-1', 'alice', 'PRIVATE', { fallbackToDM: false });
+      });
+
       it('edits a requester-only message onto a card that was already private', async () => {
         const toolDisplay = (event: any) =>
           event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;

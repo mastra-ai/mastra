@@ -1071,19 +1071,19 @@ export class AgentChannels {
                 }
               };
               // A requester-only resolved message never lands on a card everyone can see: that card
-              // gets the default text, and the message goes to the clicker alone.
+              // gets the default text, and the message goes to the person who asked alone.
               const settleCard = async (
                 resolved: ReturnType<typeof renderResolved>,
                 fallback: PostableMessage,
               ): Promise<void> => {
-                const onlyToClicker = resolved?.toRequester === true && !stashed?.private && !chatThread.isDM;
+                const onlyToRequester = resolved?.toRequester === true && !stashed?.private && !chatThread.isDM;
                 await adapter.editMessage(
                   chatThread.id,
                   messageId,
-                  !resolved || onlyToClicker ? fallback : resolved.message,
+                  !resolved || onlyToRequester ? fallback : resolved.message,
                 );
-                if (onlyToClicker && actorId) {
-                  await chatThread.postEphemeral(actorId, resolved.message, { fallbackToDM: false });
+                if (onlyToRequester && resumedFor) {
+                  await chatThread.postEphemeral(resumedFor, resolved.message, { fallbackToDM: false });
                 }
               };
 
