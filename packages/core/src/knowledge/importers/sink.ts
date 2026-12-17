@@ -1392,10 +1392,15 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
                 provenance,
               });
               // The stub body is the sink's own write, so it is the new baseline an edit is told against.
+              // It has no links section or link markers, so the item's template and links go with them.
               await importers.saveNode({
                 ...node,
                 stub: true,
                 fingerprint: null,
+                template: null,
+                linkSection: null,
+                links: [],
+                unresolvedLinks: [],
                 bodyHash: knowledgeImportBodyHash(page.body ?? ''),
               });
               await links(page);

@@ -280,17 +280,52 @@ function registerReadbackTests(createFixture: () => Promise<KnowledgeImporterHos
       expect(read!.child).toMatchObject({ state: 'live', parent: 'parent' });
     });
 
-    it('does not report a stub the sink wrote as edited once a declare brings it back', async () => {
-      const { run } = setup();
-      await run([upsert({ sourceId: 'parent' }), upsert({ sourceId: 'child', parent: 'parent' })]);
-      await run([{ op: 'remove', sourceId: 'parent' }]);
-      await run([{ op: 'declare', item: { sourceId: 'parent', title: 'PARENT' } }]);
-      let read: Record<string, KnowledgeImporterItemView> | undefined;
-      await run([], async ctx => {
-        read = await ctx.items.lookup!(['parent']);
+    const stubCases: [string, Partial<KnowledgeImportItem>][] = [
+      ['without links', {}],
+      ['with a links section', { links: [{ sourceId: 't' }] }],
+      ['with link markers', { body: `see${knowledgeImportLinkMarker('t')} here`, links: [{ sourceId: 't' }] }],
+    ];
+    for (const [label, parent] of stubCases) {
+      it(`does not report a stub the sink wrote as edited, ${label}, once a declare brings it back`, async () => {
+        const { run } = setup();
+        await run([
+          upsert({ sourceId: 't' }),
+          upsert({ sourceId: 'parent', ...parent }),
+          upsert({ sourceId: 'child', parent: 'parent' }),
+        ]);
+        await run([{ op: 'remove', sourceId: 'parent' }]);
+        let read: Record<string, KnowledgeImporterItemView> | undefined;
+        await run([], async ctx => {
+          read = await ctx.items.lookup!(['parent']);
+        });
+        expect(read!.parent).toMatchObject({ state: 'stub', edited: false });
+        await run([{ op: 'declare', item: { sourceId: 'parent', title: 'PARENT' } }]);
+        await run([], async ctx => {
+          read = await ctx.items.lookup!(['parent']);
+        });
+        expect(read!.parent).toMatchObject({ state: 'live', edited: false });
       });
-      expect(read!.parent).toMatchObject({ state: 'live', edited: false });
-    });
+
+      it(`keeps telling an edit made to a stub, ${label}, after a declare brings it back`, async () => {
+        const { run, page, storage } = setup();
+        await run([
+          upsert({ sourceId: 't' }),
+          upsert({ sourceId: 'parent', ...parent }),
+          upsert({ sourceId: 'child', parent: 'parent' }),
+        ]);
+        await run([{ op: 'remove', sourceId: 'parent' }]);
+        const current = (await page('crm/parent'))!;
+        await (
+          await storage()
+        ).updatePage({ id: current.id, expectedVersion: current.version, body: 'my note', provenance: who });
+        await run([{ op: 'declare', item: { sourceId: 'parent', title: 'PARENT' } }]);
+        let read: Record<string, KnowledgeImporterItemView> | undefined;
+        await run([], async ctx => {
+          read = await ctx.items.lookup!(['parent']);
+        });
+        expect(read!.parent).toMatchObject({ state: 'live', edited: true, body: 'my note' });
+      });
+    }
 
     it("never reads another binding's items", async () => {
       const { run } = setup([
