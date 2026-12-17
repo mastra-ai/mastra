@@ -1,5 +1,5 @@
 import type { IntegrationContext } from '../base.js';
-import { checkSweep, sweepOperation, sweepProjects, sweepSourceIds } from '../intake-scope.js';
+import { checkSweep, sweepDiscoveryKey, sweepOperation, sweepProjects, sweepSourceIds } from '../intake-scope.js';
 import type { IssueReconciler, IssueReconcileSummary } from '../issue-reconciler.js';
 import type { GitLabIntegrationBase } from './integration.js';
 import {
@@ -40,7 +40,7 @@ export function attachGitLabDiscovery(
   const ingest = attachGitLabRules(gitlab, context);
   if (!ingest) return undefined;
   const { projects, sourceControl, intake } = context.storage;
-  let settled = new Set<string>();
+  const settlements = new Map<string, Set<string>>();
 
   return async () => {
     const listed = new Set<string>();
@@ -54,6 +54,8 @@ export function attachGitLabDiscovery(
       errors: [],
     };
     if (!sweepOperation('discover') && !sweepOperation('merge-requests')) return summary;
+    const scopeKey = sweepDiscoveryKey();
+    const settled = settlements.get(scopeKey);
     for (const project of await sweepProjects(() => projects.listAll())) {
       summary.projects += 1;
       const scope = { orgId: project.orgId, factoryProjectId: project.id };
@@ -64,7 +66,7 @@ export function attachGitLabDiscovery(
       const key = (event: ParsedGitLabWebhook) => `${project.id}\u0000${event.deliveryId}`;
       const unsettled = (events: Array<ParsedGitLabWebhook | null>) =>
         events.filter((event): event is ParsedGitLabWebhook => {
-          if (!event || !settled.has(key(event))) return event !== null;
+          if (!event || !settled?.has(key(event))) return event !== null;
           listed.add(key(event));
           return false;
         });
@@ -128,7 +130,13 @@ export function attachGitLabDiscovery(
         },
       );
     }
-    if (sweepOperation('cards')) settled = listed;
+    // Refresh only this target. Bound stale entries when a link or binding disappears.
+    settlements.delete(scopeKey);
+    if (listed.size) settlements.set(scopeKey, listed);
+    if (settlements.size > 1024) {
+      const oldest = settlements.keys().next();
+      if (!oldest.done) settlements.delete(oldest.value);
+    }
     return summary;
   };
 }

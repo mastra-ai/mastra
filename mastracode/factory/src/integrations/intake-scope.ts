@@ -22,6 +22,12 @@ export function sweepSourceIds(ids: string[]) {
   return ids.filter(id => id === scope.sourceId);
 }
 
+export function sweepDiscoveryKey() {
+  const scope = current.getStore();
+  const project = scope?.projects?.[0];
+  return project ? JSON.stringify([project.orgId, project.id, scope.operation, scope.sourceId]) : 'standalone';
+}
+
 export function sweepOperation(operation: string) {
   return !current.getStore() || current.getStore()?.operation === operation;
 }
