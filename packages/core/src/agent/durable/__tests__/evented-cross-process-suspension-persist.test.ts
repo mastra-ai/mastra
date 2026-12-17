@@ -579,6 +579,102 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
       await reading;
     }
   }, 15_000);
+  it('records a background suspension once the saved message can be read again after a failed start', async () => {
+    const crossProcess = new CrossProcessToolStepPubSub('starting-process-tools');
+    pubsub = crossProcess;
+    const storage = new InMemoryStore();
+    const memory = new MockMemory({ storage });
+    let release!: () => void;
+    let releasedFlag = false;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let failedReads = 0;
+    // Storage is unreadable only while call-2's background task starts in the starting process.
+    const recall = await failMemoryReads(
+      memory,
+      storage,
+      () => crossProcess.toolSteps === 3 && !releasedFlag,
+      () => failedReads++,
+    );
+    const askColour = createTool({
+      id: 'askColour',
+      description: 'Asks the user for a colour',
+      inputSchema: z.object({ question: z.string() }),
+      suspendSchema: z.object({ question: z.string() }),
+      resumeSchema: z.object({ colour: z.string() }),
+      execute: async (input, context: any) => {
+        if (context?.agent?.resumeData) return { colour: context.agent.resumeData.colour };
+        return await context.agent.suspend({ question: input.question });
+      },
+    });
+    const askLater = createTool({
+      id: 'askLater',
+      description: 'Asks again in the background',
+      inputSchema: z.object({ question: z.string() }),
+      background: { enabled: true },
+      execute: async (input, context: any) => {
+        await released;
+        await context.agent.suspend({ question: input.question });
+        return { colour: '' };
+      },
+    });
+    const agent = new Agent({
+      id: 'colour-agent',
+      name: 'colour-agent',
+      instructions: 'Ask for a colour.',
+      model: makeModel(['call-1', 'call-2'], id => (id === 'call-1' ? 'askColour' : 'askLater')) as any,
+      tools: { askColour, askLater },
+      backgroundTasks: { tools: { askLater: true } },
+      memory,
+    });
+    const evented = createEventedAgent({ agent });
+    mastra = new Mastra({
+      logger: false,
+      storage,
+      pubsub,
+      backgroundTasks: { enabled: true },
+      agents: { [evented.id]: evented },
+    });
+    await mastra.startWorkers();
+    const durable = mastra.getAgentById(evented.id) as any;
+    const threadMemory = { thread: 'thread-1', resource: 'user-1' };
+
+    const first = await durable.stream('Ask me, then ask again later', { memory: threadMemory });
+    for await (const chunk of first.output.fullStream) if (chunk.type === 'tool-call-suspended') break;
+    first.cleanup();
+    resumedRuns.push(first.runId);
+    await new Promise(r => setTimeout(r, 200));
+
+    const resumed = await durable.resumeStream(
+      { colour: 'blue' },
+      { runId: first.runId, toolCallId: 'call-1', memory: threadMemory },
+    );
+    const reading = (async () => {
+      for await (const _chunk of resumed) {
+      }
+    })().catch(() => {});
+    const suspendedTools = async () => {
+      const { messages } = await recall({ threadId: 'thread-1', resourceId: 'user-1', perPage: false });
+      const assistant = messages.find(m => m.content.parts.some(part => part.type === 'tool-invocation'));
+      return (assistant?.content.metadata as any)?.suspendedTools ?? {};
+    };
+    try {
+      await vi.waitFor(() => expect(failedReads).toBeGreaterThan(0));
+      await new Promise(r => setTimeout(r, 300));
+    } finally {
+      releasedFlag = true;
+      release();
+    }
+    try {
+      // The pause is saved on the message, and the answered call-1 stays answered.
+      await vi.waitFor(async () => expect(Object.keys(await suspendedTools())).toEqual(['call-2']), {
+        timeout: 5_000,
+        interval: 50,
+      });
+    } finally {
+      await Promise.race([reading, new Promise(r => setTimeout(r, 500))]);
+    }
+  }, 20_000);
+
   it('keeps an answered sibling cleared through the run finish when the background start cannot read the saved message', async () => {
     const crossProcess = new CrossProcessToolStepPubSub('starting-process-tools');
     pubsub = crossProcess;

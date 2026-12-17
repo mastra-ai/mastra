@@ -1377,6 +1377,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // Recovery could not read storage, so the copy of the tool call message at hand may still carry a
       // sibling's answered suspension. Nothing in this step changes that copy, and every memory write
       // from the step passes its save through skipUnverified; the suspension lives in workflow state.
+      // Cleared only when a background suspension's refresh replaces the copy with the saved one.
       let invocationUnverified = false;
       // Runs inside the save queue, just before the drain, so a recovery that fails while the save waits still counts.
       const skipUnverified = (list: MessageList, guard: () => Promise<void>) => async () => {
@@ -3144,9 +3145,13 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           },
 
           onExecution: async (params: any) => {
-            // Like onResult: an unverified copy of the tool call message is not changed or saved.
+            // Like onResult: an unverified copy of the tool call message is not changed or saved. A
+            // suspension checks the saved copy again instead, and is recorded once that check succeeds.
             // Called with `suspendedAt` once the task is stored as suspended.
-            if (!messageList || invocationUnverified) {
+            const verifying = invocationUnverified && !!params.suspendedAt;
+            const threadId = state?.threadId;
+            const saves = !!saveQueueManager && !!threadId && !state?.memoryConfig?.readOnly;
+            if (!messageList || (invocationUnverified && !(verifying && saves))) {
               if (params.suspendedAt) await publishBackgroundSuspension(params.suspendRequest);
               return;
             }
@@ -3173,11 +3178,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             // rethrown: that would fail the task instead of stopping the step.
             // Applied now as well as before the save: copies of this list taken before the save
             // runs (the run's finish save included) must already hold the update. Applying makes
-            // the message a response, so staleness is judged first.
-            const threadId = state?.threadId;
-            const saves = !!saveQueueManager && !!threadId && !state?.memoryConfig?.readOnly;
-            const stale = saves && mayBeStale(list);
-            await apply();
+            // the message a response, so staleness is judged first. A suspension being verified
+            // changes the copy only once the saved copy has replaced it.
+            const stale = saves && (verifying || mayBeStale(list));
+            if (!verifying) await apply();
             if (!saves) {
               if (params.suspendedAt) await publishBackgroundSuspension(params.suspendRequest);
               return;
@@ -3189,7 +3193,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   // thread's earlier saves (another background task's included) have landed first.
                   beforePersist: skipUnverified(list, async () => {
                     await assertNotSuperseded();
-                    if (stale) await refreshRetainedInvocation(list);
+                    const refreshed = stale && (await refreshRetainedInvocation(list));
+                    // The saved copy replaced the one at hand, so this step's copy is checked again. Not
+                    // when this step saves through another list, whose copy the refresh left as it was.
+                    if (verifying && refreshed && persistMessageList === list) invocationUnverified = false;
                     if (invocationUnverified) throw new UnverifiedToolCallMessageError();
                     // Applied again whether or not this task refreshed: another task's refresh, run since this
                     // update was first applied, may have replaced the copy. The update is idempotent.
