@@ -59,6 +59,14 @@ export type MySQLStoreConfig = (
       database?: string;
       max?: number;
       ssl?: boolean | Record<string, unknown>;
+      /**
+       * Lets mysql2 fetch the server's RSA public key over a connection without TLS,
+       * which `caching_sha2_password` and `sha256_password` need on a cold auth cache.
+       * Prefer `ssl` or `serverPublicKey`: without TLS the key can be swapped in transit.
+       */
+      allowPublicKeyRetrieval?: boolean;
+      /** Trusted PEM-encoded server RSA public key, used instead of fetching it from the server. */
+      serverPublicKey?: string;
     }
   | {
       host: string;
@@ -67,6 +75,14 @@ export type MySQLStoreConfig = (
       password?: string;
       database: string;
       ssl?: boolean | Record<string, unknown>;
+      /**
+       * Lets mysql2 fetch the server's RSA public key over a connection without TLS,
+       * which `caching_sha2_password` and `sha256_password` need on a cold auth cache.
+       * Prefer `ssl` or `serverPublicKey`: without TLS the key can be swapped in transit.
+       */
+      allowPublicKeyRetrieval?: boolean;
+      /** Trusted PEM-encoded server RSA public key, used instead of fetching it from the server. */
+      serverPublicKey?: string;
       max?: number;
       waitForConnections?: boolean;
       queueLimit?: number;
@@ -123,6 +139,13 @@ function createMySQLPool(config: MySQLStoreConfig): { pool: Pool; database?: str
 
   if ('ssl' in config && config.ssl) {
     options.ssl = typeof config.ssl === 'boolean' ? {} : (config.ssl as PoolOptions['ssl']);
+  }
+
+  if (config.allowPublicKeyRetrieval) {
+    options.allowPublicKeyRetrieval = true;
+  }
+  if (config.serverPublicKey) {
+    options.serverPublicKey = config.serverPublicKey;
   }
 
   return { pool: createPool(options), database: options.database };
@@ -188,6 +211,13 @@ function parseConnectionString(
   }
   if (sslParam && typeof sslParam === 'object') {
     base.ssl = sslParam as PoolOptions['ssl'];
+  }
+
+  if (overrides.allowPublicKeyRetrieval ?? url.searchParams.get('allowPublicKeyRetrieval') === 'true') {
+    base.allowPublicKeyRetrieval = true;
+  }
+  if (overrides.serverPublicKey) {
+    base.serverPublicKey = overrides.serverPublicKey;
   }
 
   return { options: base };
