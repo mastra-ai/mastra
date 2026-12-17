@@ -10,8 +10,20 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 // with no project under those names (Vitest falls back to the package name) is filtered out, so its files
 // are selected as affected tests but never run. Extra projects under other names (typecheck:, models:) are
 // run by their own jobs or by hand.
-const CI_PROJECT = /^(unit|e2e):/;
-const selectedByCi = (name: unknown) => typeof name === 'string' && CI_PROJECT.test(name);
+const CI_SELECTORS = ['unit:*', 'e2e:packages/*'];
+
+// Same matching as Vitest's --project filter: `*` matches anything, case-insensitive.
+const CI_PROJECTS = CI_SELECTORS.map(
+  selector =>
+    new RegExp(
+      `^${selector
+        .split('*')
+        .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('.*')}$`,
+      'i',
+    ),
+);
+const selectedByCi = (name: unknown) => typeof name === 'string' && CI_PROJECTS.some(pattern => pattern.test(name));
 
 type ProjectConfig = { test?: { name?: unknown; projects?: unknown[] } };
 
@@ -47,7 +59,7 @@ describe('package Vitest projects', () => {
     const names = projectNames((loaded?.config ?? {}) as ProjectConfig);
     expect(
       names.some(selectedByCi),
-      `no unit: or e2e: project among ${JSON.stringify(names)}`,
+      `no project matching ${CI_SELECTORS.join(' or ')} among ${JSON.stringify(names)}`,
     ).toBe(true);
   });
 });
