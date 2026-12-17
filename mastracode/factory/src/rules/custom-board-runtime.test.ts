@@ -384,7 +384,7 @@ describe('custom board public runtime', () => {
         const cursor = await workItems.getToolResultCursor('release-org', project.id, publisher.id);
         expect(cursor).toMatchObject({ bindingId: publisher.id, lastMessageCreatedAt: expect.any(Date) });
         const decisions = await workItems.listDeferredDecisions('release-org', project.id);
-        expect(decisions.map(record => record.decision.type).sort()).toEqual([
+        expect(decisions.map(record => record.decision.type).sort(), JSON.stringify(decisions)).toEqual([
           'invokeSkill',
           'invokeSkill',
           'transition',

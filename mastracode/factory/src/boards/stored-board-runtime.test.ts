@@ -1340,7 +1340,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         );
 
         for (const stage of ['execute', 'done']) {
-          const result = await move((await replica.workItems.get({ orgId, id: card.id }))!, stage);
+          // The phase's run may change the card between reading and moving it: a person retries.
+          let result = await move((await replica.workItems.get({ orgId, id: card.id }))!, stage);
+          for (let retries = 0; result.json.result?.code === 'stale' && retries < 5; retries++) {
+            result = await move((await replica.workItems.get({ orgId, id: card.id }))!, stage);
+          }
           expect(result.json.result, `${stage}: ${JSON.stringify(result.json)}`).toMatchObject({
             status: 'accepted',
             stage,
