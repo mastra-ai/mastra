@@ -277,6 +277,21 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     });
   });
 
+  it.each([
+    ['search=from-query', 'a query param'],
+    ['search%5Ba%5D=b', 'a bracket-notation query param'],
+  ])("doesn't fill an omitted body field from %s (%s)", async query => {
+    const { url, calls } = await start();
+    const response = await fetch(`${url}/api/observability/traces/query/fields?${query}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ timeRange, predicateScope: 'trace' }),
+    });
+    expect(response.status).toBe(200);
+    expect(new URL(calls[0]!.url).search).toBe('');
+    expect(JSON.parse(calls[0]!.body)).toEqual({ timeRange, predicateScope: 'trace', limit: 25 });
+  });
+
   // The Platform applies the same pagination defaults.
   it("sends a GET's validated query, defaults included, and no body", async () => {
     const { url, calls } = await start();

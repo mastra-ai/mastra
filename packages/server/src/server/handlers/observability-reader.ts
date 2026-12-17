@@ -153,7 +153,14 @@ function declaredBody(route: ServerRoute<any, any, any>): DeclaredBody | undefin
 
 function declaredKeys(route: ServerRoute<any, any, any>): ReadonlySet<string> | undefined {
   const schema = route.queryParamSchema as { shape?: Record<string, unknown> } | undefined;
-  if (!schema) return undefined;
+  if (!schema) {
+    // Without one, the handler's params hold the caller's raw query next to the body fields, and a
+    // raw value could fill a body field the caller left out.
+    if (route.method !== 'GET') {
+      throw new Error(`${route.method} ${route.path}: the reader needs a query schema on a ${route.method} route`);
+    }
+    return undefined;
+  }
   if (!schema.shape) throw new Error(`${route.method} ${route.path}: the reader needs an object query schema`);
   return new Set(Object.keys(schema.shape));
 }
@@ -199,7 +206,8 @@ function fillPath(path: string, params: Record<string, unknown>): string {
  * MCP) calls. Handlers get path params, query params and body fields spread together: the path is filled
  * from the path params, the query string carries the fields the route's query schema declares, and the
  * body (not on GET) the fields its body schema declares, plus any other non-context fields when that
- * schema is a passthrough object. Of the caller's headers only `accept` is sent.
+ * schema is a passthrough object. A read route with a body must declare a query schema, so the params
+ * never hold the caller's raw query. Of the caller's headers only `accept` is sent.
  */
 function toReaderRequest(
   route: ServerRoute<any, any, any>,
@@ -208,10 +216,9 @@ function toReaderRequest(
   queryKeys: ReadonlySet<string> | undefined,
   declaredBody: DeclaredBody | undefined,
 ): Request {
-  const original = params.request ? new URL(params.request.url) : undefined;
   const url = new URL(
     `${(params.routePrefix ?? '').replace(/\/+$/, '')}${OBSERVABILITY_PREFIX}${path}`,
-    original?.origin ?? 'http://localhost',
+    params.request ? new URL(params.request.url).origin : 'http://localhost',
   );
   const pathParamNames = new Set([...route.path.matchAll(ROUTE_PATH_PARAM)].map(([, name]) => name));
   const fields = Object.entries(params).filter(
@@ -221,10 +228,9 @@ function toReaderRequest(
   const bodyFields: [string, unknown][] = [];
   for (const [key, value] of fields) {
     if (queryKeys?.has(key)) url.searchParams.append(key, toQueryValue(value));
-    else if (declaredBody?.keys.has(key)) bodyFields.push([key, value]);
-    // A passthrough body's extra keys are in the params too. Without a query schema, the caller's raw
-    // query is there as well, unvalidated, so keys from the query string are left out.
-    else if (declaredBody?.open && (queryKeys || !original?.searchParams.has(key))) bodyFields.push([key, value]);
+    // Every read route with a body has a query schema, so the params hold no raw query: a key that isn't
+    // a declared query param is a validated body field (a passthrough body's extras included).
+    else if (declaredBody?.keys.has(key) || declaredBody?.open) bodyFields.push([key, value]);
   }
 
   // Only headers chosen here: the caller's are for this app, and any of them (`x-api-key`, a custom

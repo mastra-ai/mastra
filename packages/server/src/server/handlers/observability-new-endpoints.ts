@@ -143,6 +143,10 @@ import {
 import type { RouteDetails } from './observability-shared';
 import { resolveSignalContext } from './observability-signal-context';
 
+// For the POST routes that take their input in the body. Without a query schema, the caller's raw query
+// would reach the handler next to the body fields, unvalidated.
+const noQueryParams = z.object({});
+
 function createNewRoute<
   TPathSchema extends z.ZodTypeAny | undefined = undefined,
   TQuerySchema extends z.ZodTypeAny | undefined = undefined,
@@ -330,6 +334,7 @@ function resolveTraceQueryScope(
 
 export const QUERY_TRACES = createNewRoute(NEW_ROUTE_DEFS.QUERY_TRACES, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'query_traces',
@@ -525,6 +530,7 @@ const traceAggregateValidationError: ValidationErrorHook = error => ({
 
 export const AGGREGATE_TRACES = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_TRACES, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'aggregate_traces',
@@ -675,6 +681,7 @@ const spanAggregateValidationError: ValidationErrorHook = error => ({
 
 export const AGGREGATE_SPANS = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_SPANS, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'aggregate_spans',
@@ -816,6 +823,7 @@ const spanQueryValidationError: ValidationErrorHook = error => ({
 
 export const QUERY_SPANS = createNewRoute(NEW_ROUTE_DEFS.QUERY_SPANS, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'query_spans',
@@ -947,6 +955,7 @@ if (QUERY_SPANS.openapi) {
 
 export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_FIELDS, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_fields',
@@ -1045,6 +1054,7 @@ export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QU
 
 export const GET_TRACE_QUERY_VALUES = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_VALUES, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_values',
@@ -1120,6 +1130,7 @@ for (const route of [GET_TRACE_QUERY_FIELDS, GET_TRACE_QUERY_VALUES]) {
 
 export const QUERY_THREADS = createNewRoute(NEW_ROUTE_DEFS.QUERY_THREADS, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'query_threads',
@@ -1385,6 +1396,7 @@ export const GET_SCORE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE, {
 
 export const GET_SCORE_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_AGGREGATE, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1402,6 +1414,7 @@ export const GET_SCORE_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_AGGRE
 
 export const GET_SCORE_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_BREAKDOWN, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1419,6 +1432,7 @@ export const GET_SCORE_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_BREAK
 
 export const GET_SCORE_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_TIME_SERIES, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1436,6 +1450,7 @@ export const GET_SCORE_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_TIM
 
 export const GET_SCORE_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_PERCENTILES, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1709,6 +1724,7 @@ export const UPDATE_FEEDBACK_REVIEW_STATUS = createNewRoute(NEW_ROUTE_DEFS.UPDAT
 
 export const GET_FEEDBACK_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_AGGREGATE, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1726,6 +1742,7 @@ export const GET_FEEDBACK_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK
 
 export const GET_FEEDBACK_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_BREAKDOWN, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1743,6 +1760,7 @@ export const GET_FEEDBACK_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK
 
 export const GET_FEEDBACK_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_TIME_SERIES, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1760,6 +1778,7 @@ export const GET_FEEDBACK_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBA
 
 export const GET_FEEDBACK_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_PERCENTILES, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1807,6 +1826,7 @@ export const LIST_METRICS = createNewRoute(NEW_ROUTE_DEFS.LIST_METRICS, {
 
 export const GET_METRIC_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_AGGREGATE, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1825,6 +1845,7 @@ export const GET_METRIC_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_AGG
 
 export const GET_METRIC_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_BREAKDOWN, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1843,6 +1864,7 @@ export const GET_METRIC_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_BRE
 
 export const GET_METRIC_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_TIME_SERIES, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1861,6 +1883,7 @@ export const GET_METRIC_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_T
 
 export const GET_METRIC_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_PERCENTILES, {
   reader: 'read',
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',

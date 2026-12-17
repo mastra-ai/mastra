@@ -15,4 +15,6 @@ new Observability({
 - **Writes** (adding scores and feedback) run the app's own route: they're written to the app's observability store as the signed-in user and handed to the exporters. The reader never sees them.
 - **Deletes, trace scoring, replacing feedback and updating its review status** answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED` while a reader is configured, so the app doesn't report a change it can't make in the reader's data.
 
+The POST observability query, aggregate, breakdown, timeseries, percentiles and trace query discovery routes now ignore query params, with or without a reader: send their input in the body. Before, a query param could fill a body field the caller left out, unvalidated.
+
 Reads scoped by the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`, since the reader's source covers the whole project and can't filter by your app's tenants. Without `server.auth`, the reader only answers Studio at `localhost` under `mastra dev`; a built app answers 403.

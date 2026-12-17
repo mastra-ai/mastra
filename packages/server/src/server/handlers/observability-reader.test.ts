@@ -270,6 +270,16 @@ const feedbackInput = { traceId: 't1', feedbackType: 'thumbs', value: 1 };
 
 describe('observability reader', () => {
   describe('route classification', () => {
+    // Without a query schema, the caller's raw query reaches the handler next to the body fields, and
+    // could fill an omitted one.
+    it.each(routesIn('read').filter(([, route]) => route.method !== 'GET'))(
+      '%s ignores query params',
+      async (_name, route) => {
+        expect(route.queryParamSchema).toBeDefined();
+        expect(await route.queryParamSchema!.parseAsync({ search: 'x', 'search[a]': 'b', apiKey: 'k' })).toEqual({});
+      },
+    );
+
     // A route without `reader` skips the reader. A new route has to be added to the table, so a read
     // route that forgets `reader` (it would answer from the app's own storage) or a delete that forgets
     // it (it would delete only the app's copy) fails here.
@@ -481,14 +491,17 @@ describe('observability reader', () => {
     });
 
     // A route with every kind of param, read through the reader.
-    const mixedRoute = (bodySchema: z.ZodType, withQuery = true) =>
+    const mixedRoute = (
+      bodySchema: z.ZodType,
+      queryParamSchema: z.ZodObject<any> | null = z.object({ q: z.string().optional() }),
+    ) =>
       withObservabilityReader(
         createRoute({
           method: 'POST',
           path: '/observability/mixed/:id',
           responseType: 'json',
           pathParamSchema: z.object({ id: z.string() }),
-          ...(withQuery ? { queryParamSchema: z.object({ q: z.string().optional() }) } : {}),
+          ...(queryParamSchema ? { queryParamSchema } : {}),
           bodySchema,
           summary: 'mixed',
           description: 'mixed',
@@ -538,15 +551,45 @@ describe('observability reader', () => {
       expect(JSON.parse(s.calls[0]!.body)).not.toHaveProperty('apiKey');
     });
 
-    it("sends a passthrough body's extra fields, but not the raw query of a route without a query schema", async () => {
+    it("sends a passthrough body's extra fields, but not query params the route doesn't declare", async () => {
       const s = setup();
-      await send(s, mixedRoute(z.object({ b: z.string() }).passthrough(), false), {
+      await send(s, mixedRoute(z.object({ b: z.string() }).passthrough(), z.object({})), {
         query: { apiKey: 'secret' },
         body: { b: 'z', extra: 1 },
       });
 
       expect(s.calls[0]!.url.search).toBe('');
       expect(JSON.parse(s.calls[0]!.body)).toEqual({ b: 'z', extra: 1 });
+    });
+
+    it("doesn't fill an omitted body field from the query string", async () => {
+      const s = setup();
+      const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+      await send(s, GET_TRACE_QUERY_FIELDS, {
+        query: { search: 'from-query' },
+        body: { timeRange, predicateScope: 'trace' },
+      });
+
+      expect(s.calls[0]!.url.search).toBe('');
+      expect(JSON.parse(s.calls[0]!.body)).toEqual({ timeRange, predicateScope: 'trace', limit: 25 });
+    });
+
+    it('fills nothing from a bracket-notation query string', async () => {
+      const s = setup();
+      const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+      // What the adapters' `normalizeQueryParams` makes of `?search[a]=b`.
+      await send(s, GET_TRACE_QUERY_FIELDS, {
+        query: { search: JSON.stringify({ a: 'b' }) },
+        body: { timeRange, predicateScope: 'trace' },
+      });
+
+      expect(JSON.parse(s.calls[0]!.body)).toEqual({ timeRange, predicateScope: 'trace', limit: 25 });
+    });
+
+    it('refuses to build a read route with a body but no query schema', () => {
+      expect(() => mixedRoute(z.object({ b: z.string() }), null)).toThrow(
+        'POST /observability/mixed/:id: the reader needs a query schema on a POST route',
+      );
     });
 
     it('refuses to build a read route whose body schema has no object shape', () => {
@@ -800,6 +843,24 @@ describe('observability reader', () => {
     expect(keys.filter(key => !['id', 'q', 'b'].includes(key) && !SERVER_CONTEXT_KEYS.has(key))).toEqual([]);
   });
 
+  it("doesn't hand a POST read route's handler the query string, without a reader", async () => {
+    const s = setup({ reader: false });
+    const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+    let received: Record<string, unknown> | undefined;
+    const route = {
+      ...GET_TRACE_QUERY_FIELDS,
+      handler: async (params: Record<string, unknown>) => {
+        received = params;
+        return {};
+      },
+    } as ServerRoute<any, any, any>;
+
+    await send(s, route, { query: { search: 'from-query' }, body: { timeRange, predicateScope: 'trace' } });
+
+    expect(received).toMatchObject({ timeRange, predicateScope: 'trace', limit: 25 });
+    expect(received).not.toHaveProperty('search');
+  });
+
   // The built-in MCP server runs these routes in-process, passing its own `/mcp` request.
   describe('called in-process by an MCP tool', () => {
     const mcpRequest = () =>
@@ -862,6 +923,29 @@ describe('observability reader', () => {
         true,
       );
       expect(JSON.parse(call!.body)).toMatchObject({ timeRange, predicateScope: 'trace' });
+    });
+
+    it.each([
+      ['with the MCP request', true],
+      ['without a request', false],
+    ])("doesn't fill an omitted body field from an in-process query, %s", async (_name, withRequest) => {
+      const { calls, mastra, requestContext } = setup();
+      const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+
+      await dispatchRoute(
+        GET_TRACE_QUERY_FIELDS,
+        { query: { search: 'from-query' }, body: { timeRange, predicateScope: 'trace' } },
+        {
+          mastra,
+          requestContext,
+          abortSignal: new AbortController().signal,
+          routePrefix: '/api',
+          ...(withRequest ? { request: mcpRequest() } : {}),
+        },
+      );
+
+      expect(calls[0]!.url.search).toBe('');
+      expect(JSON.parse(calls[0]!.body)).toEqual({ timeRange, predicateScope: 'trace', limit: 25 });
     });
 
     it("sends a POST tool's params as the body, without the MCP query", async () => {
