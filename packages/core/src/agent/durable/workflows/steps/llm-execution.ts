@@ -71,7 +71,11 @@ import type { StructuredOutputFinalization } from '../../../../stream/base/outpu
 import type { ChunkType, MastraFinishReason, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
-import { findProviderToolByName, inferProviderExecuted } from '../../../../tools/provider-tool-utils';
+import {
+  findProviderToolByName,
+  inferProviderExecuted,
+  withInferredProviderExecuted,
+} from '../../../../tools/provider-tool-utils';
 import type { ToolToConvert } from '../../../../tools/tool-builder/builder';
 import { isMastraTool } from '../../../../tools/toolchecks';
 import type { CoreTool } from '../../../../tools/types';
@@ -1192,20 +1196,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             });
             const recordProcessedChunk = (chunk: ChunkType) => {
               try {
-                // Providers flag a provider-executed call, not always its result, and a deferred
-                // result arrives in a later step invocation than its call.
-                const providerResult =
-                  chunk.type === 'tool-result' &&
-                  inferProviderExecuted(chunk.payload.providerExecuted, resolveToolDef(chunk.payload.toolName));
-                modelSpanTracker?.recordChunk?.(
-                  providerResult ? { ...chunk, payload: { ...chunk.payload, providerExecuted: true } } : chunk,
-                );
+                // A provider tool's stream can leave the flag off its call or its result, and a
+                // deferred result arrives in a later step invocation than its call.
+                modelSpanTracker?.recordChunk?.(withInferredProviderExecuted(chunk, resolveToolDef));
               } catch {
                 // Optional tracing must not prevent accepted output from reaching the caller.
               }
             };
-            // processOutputStep can still reject the response, so its step-finish is recorded
-            // after that decision, or when the attempt ends first.
+            // A processor can still reject the response, so its step-finish is recorded after
+            // that decision. A response that a processor rejects or fails on records no content.
             let heldStepFinish: Extract<ChunkType, { type: 'step-finish' }> | undefined;
             const recordStepFinish = (reason?: 'tripwire' | 'retry') => {
               const chunk = heldStepFinish;
@@ -1221,7 +1220,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               );
             };
             failInference = error => {
-              recordStepFinish();
+              heldStepFinish = undefined;
               modelSpanTracker?.failInference?.(error);
             };
             // Older observability releases expose only the step snapshot API.
@@ -1266,6 +1265,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     : cause,
               });
               recordTermination(termination);
+              heldStepFinish = undefined;
               endAttempt(termination);
             };
 
@@ -2805,7 +2805,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 if (rawChunk.type === 'tool-call') objectAccumulator?.observe(rawChunk);
                 if (rawChunk.type === 'step-finish') {
                   heldStepFinish = rawChunk;
-                  if (effectiveOutputProcessors.length === 0) recordStepFinish();
+                  if (effectiveOutputProcessors.length === 0 && !requestStepRunner) recordStepFinish();
                   registryEntry?.runScope?.set(LOCAL_MODEL_REQUEST_KEY, request);
                 }
                 if (pubsub && rawChunk.type !== 'error' && rawChunk.type !== 'response-metadata') {
