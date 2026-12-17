@@ -303,6 +303,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if ('runEndedWithoutOutcome' in pending) {
       const run = pending.runEndedWithoutOutcome;
       if (run.workItemId !== workItemId) return undefined;
+      // The record already holds the verdict on this end: an edit of the card since doesn't change it.
+      if (run.runEnd !== undefined && state.countedRunEnds?.includes(run.runEnd)) {
+        pending.answer = { verdict: verdictOf(state) };
+        return undefined;
+      }
       try {
         const unfinished = await leftPhaseUnfinished(context, state.runStart, run);
         const next = unfinished

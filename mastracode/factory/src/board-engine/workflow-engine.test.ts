@@ -1803,14 +1803,16 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
   });
 
   it('counts a run end once, however many times it is told', async () => {
-    const { engine, item, binding } = await setup();
+    const { storage, engine, item, binding } = await setup();
 
     // The dispatcher watching the run and the session itself both tell of the one end.
     const told = await Promise.all([
       runWithoutOutcome(engine, binding, 'run-1'),
       engine.runEnded({ ...binding, runEnd: 'run-1' }, engine),
     ]);
-    // Told again, as when the process died before it noted the answer: the answer stays the same.
+    // Told again, as when the process died before it noted the answer: the answer stays the same,
+    // even when a person edited the card in between.
+    await storage.update({ orgId: ORG, id: item.id, userId: 'user-1', patch: { metadata: { note: 'Edited' } } });
     const toldAgain = await engine.runEndedWithoutOutcome({
       ...binding,
       runKey: 'phase-run',

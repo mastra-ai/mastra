@@ -15,7 +15,7 @@ import type { AuditActorProfileInput } from '../storage/domains/audit/base.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryCardRunState } from './board-workflow.js';
-import { leftPhaseUnfinished, phaseRunsAgain, phaseRunStart } from './phase-run.js';
+import { isStartOf, leftPhaseUnfinished, phaseRunsAgain, phaseRunStart } from './phase-run.js';
 import type { PhaseRunStart } from './phase-run.js';
 
 /**
@@ -132,7 +132,8 @@ export interface FactoryBoardEngine {
   /**
    * Asks what follows a run told of by `runStarted` that ended `complete` with no outcome to move
    * its card by. The dispatcher starts the phase again only on `run_again`, so an engine without
-   * this never has a phase run again. Asked again for one run end, it answers the same.
+   * this never has a phase run again. A phase to run again, or given up, stays so when the same run
+   * end is told again, whatever changed on the card since.
    */
   runEndedWithoutOutcome?(run: FactoryEndedPhaseRun): Promise<FactoryPhaseRunVerdict>;
   /**
@@ -248,6 +249,9 @@ export interface FactoryCardRuns {
 
 export type FactoryBoardEngineFactory = (context: FactoryBoardEngineContext) => FactoryBoardEngine;
 
+/** Far more than one process has runs going or waiting on a person: past it, the oldest start is forgotten. */
+const MAX_RUN_STARTS = 1_000;
+
 /**
  * Today's engine: a move request commits synchronously through the transition service, and the
  * follow-up work it queues is run by the decision dispatcher. A run's end moves the card by the
@@ -258,7 +262,7 @@ export class DispatcherBoardEngine implements FactoryBoardEngine {
   readonly #workItems: FactoryBoardEngineContext['workItems'];
   readonly #boards: BoardRegistry | ProjectBoardSource;
   /** The latest run started in each seat, in this process only: a run that ends in another one is never run again. */
-  readonly #runStarts = new Map<string, PhaseRunStart>();
+  readonly #startedRuns = new Map<string, { start: PhaseRunStart; verdict?: FactoryPhaseRunVerdict }>();
 
   constructor(context: FactoryBoardEngineContext) {
     this.#transitionService = context.transitionService;
@@ -281,11 +285,22 @@ export class DispatcherBoardEngine implements FactoryBoardEngine {
 
   async runStarted(run: FactoryPhaseRun): Promise<void> {
     const start = await phaseRunStart({ workItems: this.#workItems, boards: this.#boards }, run);
-    if (start) this.#runStarts.set(seatKey(run), start);
+    if (!start) return;
+    // Set anew rather than in place, so the map's first entry is always the oldest start.
+    this.#startedRuns.delete(seatKey(run));
+    this.#startedRuns.set(seatKey(run), { start });
+    const [oldest] = this.#startedRuns.keys();
+    if (oldest !== undefined && this.#startedRuns.size > MAX_RUN_STARTS) this.#startedRuns.delete(oldest);
   }
 
   async runEndedWithoutOutcome(run: FactoryPhaseRun): Promise<FactoryPhaseRunVerdict> {
-    const start = this.#runStarts.get(seatKey(run));
+    const started = this.#startedRuns.get(seatKey(run));
+    if (!started || !isStartOf(started.start, run)) return 'finished';
+    const verdict = started.verdict ?? (await this.#verdictOn(run, started.start));
+    return (started.verdict ??= verdict);
+  }
+
+  async #verdictOn(run: FactoryPhaseRun, start: PhaseRunStart): Promise<FactoryPhaseRunVerdict> {
     const unfinished = await leftPhaseUnfinished({ workItems: this.#workItems, boards: this.#boards }, start, run);
     if (!unfinished) return 'finished';
     return phaseRunsAgain(run) ? 'run_again' : 'give_up';
