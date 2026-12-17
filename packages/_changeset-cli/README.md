@@ -9,6 +9,6 @@ pnpm changeset add --minor @mastra/core --patch @mastra/memory -m 'Describe the 
 pnpm changeset status --since origin/main
 ```
 
-The legacy `pnpm changeset -s --minor @mastra/core -m '…'` still includes other changed public packages as patches. Both creation paths update peer dependency ranges when a major bump affects the core fixed group.
+Use `add` for new scripts. The legacy `pnpm changeset -s --minor @mastra/core -m '…'` also includes other changed public packages as patches. Migrate remaining callers to explicit `add` commands before retiring `-s`. Both creation paths update peer dependency ranges when a major bump affects the core fixed group.
 
 Release commands such as `pnpm changeset version`, `pnpm changeset pre exit` and `pnpm changeset git-tag` go directly to Changesets v3. Backport automation runs separately.

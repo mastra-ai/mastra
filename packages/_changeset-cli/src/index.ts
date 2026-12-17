@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readChangesets } from '@changesets/read';
+import { parseChangesetFile } from '@changesets/parse';
 import { parseArguments } from './args.js';
 import { promptForVersionBumps } from './changeset/getVersionBumps.js';
 import { rootDir } from './config.js';
@@ -17,8 +19,7 @@ function run(args: string[]) {
 }
 
 // Bare `pnpm changeset` retains Mastra's preselected public packages and patch defaults.
-async function creationArgs(args: string[]) {
-  const { major, minor, patch, message, skipPrompt } = parseArguments(args);
+async function creationArgs({ major, minor, patch, message, skipPrompt }: ReturnType<typeof parseArguments>) {
   if (skipPrompt && (!message.trim() || !(major.length || minor.length || patch.length))) {
     throw new Error('Provide a message and at least one of --major, --minor or --patch with --skipPrompt.');
   }
@@ -41,14 +42,28 @@ async function creationArgs(args: string[]) {
 
 async function main(args: string[]) {
   const [command] = args;
+  if (args.some(arg => ['--help', '-h', '--version', '-v'].includes(arg))) return run(args);
   if (command && !command.startsWith('-') && command !== 'add') return run(args);
+
   const legacy = !command || /^(-[ms]|--(message|skipPrompt|major|minor|patch))(=|$)/.test(command);
-  const flags = legacy ? await creationArgs(args) : args;
-  const existing = new Set((await readChangesets(rootDir)).map(change => change.id));
+  const parsed = parseArguments(args);
+  const flags = legacy ? await creationArgs(parsed) : args;
+  const dir = join(rootDir, '.changeset');
+  const existing = new Set(await readdir(dir));
   run(flags);
-  // Interactive add may choose a major for any member of the core fixed group.
-  for (const change of await readChangesets(rootDir)) {
-    if (existing.has(change.id) || !change.releases.some(release => release.type === 'major')) continue;
+
+  // Only inspect new files, not pending or archived releases.
+  for (const file of await readdir(dir)) {
+    if (existing.has(file) || !file.endsWith('.md')) continue;
+    const path = join(dir, file);
+    const contents = await readFile(path, 'utf8');
+    const change = parseChangesetFile(contents);
+    // The upstream argument parser coerces numeric messages like "00123" to 123.
+    const message = parsed.message.trim();
+    if (message && message !== change.summary && String(Number(message)) === change.summary) {
+      await writeFile(path, contents.slice(0, contents.lastIndexOf(change.summary)) + message + '\n');
+    }
+    if (!change.releases.some(release => release.type === 'major')) continue;
     const bumps: VersionBumps = {};
     for (const { name, type } of change.releases) {
       if (type !== 'none') bumps[name] = type;

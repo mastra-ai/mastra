@@ -7,7 +7,7 @@ import { corePackage } from '../config.js';
 import { getPackageJson } from '../pkg/getPackageJson.js';
 import { getPublicPackages } from '../pkg/getPublicPackages.js';
 import { updatePackageJson } from '../pkg/updatePackageJson.js';
-import type { VersionBumps, UpdatedPeerDependencies, PackageJson, BumpType } from '../types.js';
+import type { VersionBumps, UpdatedPeerDependencies, PackageJson } from '../types.js';
 import { getReleasePlan } from './getReleasePlan.js';
 
 interface UpdateContext {
@@ -46,7 +46,7 @@ async function validateAndPrepareContext(versionBumps: VersionBumps, spinner: an
     summary: 'Update peer dependencies to match core package version bump',
   };
   const releasePlan = await getReleasePlan([temporaryChangeset]);
-  const core = releasePlan?.releases.find(release => release.name === corePackage);
+  const core = releasePlan.releases.find(release => release.name === corePackage);
   if (core?.type !== 'major') {
     spinner.stop(color.dim('Core package not bumped to major, skipping peer dependency updates.'));
     return null;

@@ -20,7 +20,7 @@
     "@changesets/cli": "^3.2.0",
     "@changesets/config": "^4.1.0",
     "@changesets/git": "^4.0.2",
-    "@changesets/read": "^1.1.0",
+    "@changesets/parse": "^1.1.0",
     "@changesets/types": "^7.1.0",
     "@changesets/write": "^1.1.1",
     "@clack/prompts": "^1.8.1",

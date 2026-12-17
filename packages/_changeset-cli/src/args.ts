@@ -55,8 +55,11 @@ export function parseArguments(args: string[]): CliArgs {
     }
   }
 
+  const message = stringValues('message', values.message).at(-1);
+  if (message !== undefined && !message.trim()) throw new Error('Changeset message cannot be empty');
+
   return {
-    message: stringValues('message', values.message).at(-1) ?? '',
+    message: message ?? '',
     skipPrompt: booleanValue('skipPrompt', values.skipPrompt),
     major: stringValues('major', values.major),
     minor: stringValues('minor', values.minor),

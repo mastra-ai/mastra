@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  readdirSync,
+  symlinkSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -24,10 +34,15 @@ function workspace(t) {
   };
   run('git', 'init', '-q', '-b', 'main');
   write('.gitignore', 'node_modules/\n');
+  // The wrapper resolves its workspace from its own location.
+  const cli = path.resolve(scripts, '../../packages/_changeset-cli');
+  cpSync(path.join(cli, 'src'), path.join(cwd, 'tools/cli/src'), { recursive: true });
+  symlinkSync(path.join(cli, 'node_modules'), path.join(cwd, 'tools/cli/node_modules'), 'junction');
   write('package.json', {
+    type: 'module',
     name: 'fixture',
     private: true,
-    scripts: { changeset: `node "${fileURLToPath(import.meta.resolve('@changesets/cli/bin.js'))}"` },
+    scripts: { changeset: `node --import "${import.meta.resolve('tsx')}" tools/cli/src/index.ts` },
   });
   write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
   write('.changeset/config.json', {
@@ -47,6 +62,7 @@ function workspace(t) {
   return {
     run,
     read,
+    write,
     manifest,
     commit,
     change,
@@ -103,4 +119,40 @@ test('full snapshot pins the docs server to the core snapshot', t => {
   assert.match(manifest('core').version, /^0\.0\.0-test-\d+$/);
   assert.equal(manifest('mcp-docs-server').version, manifest('core').version);
   assert.equal(manifest('mcp-docs-server').dependencies['@mastra/core'], 'workspace:*');
+});
+
+test('add scopes packages, legacy flags include changed packages, and summaries stay literal', t => {
+  const { run, read, write, commit, cwd } = workspace(t);
+  commit();
+  run('git', 'switch', '-qc', 'feature');
+  write('packages/other/index.js', 'export const value = 1;');
+  commit();
+  const changes = () =>
+    readdirSync(path.join(cwd, '.changeset'))
+      .filter(file => file.endsWith('.md'))
+      .map(file => read(`.changeset/${file}`));
+  assert.throws(() => run('pnpm', 'changeset', 'add', '--patch', '@mastra/core', '-m', '   '), /cannot be empty/);
+  assert.deepEqual(changes(), []);
+  run('pnpm', 'changeset', 'add', '--patch', '@mastra/core', '-m', '00123');
+  assert.equal(changes().length, 1);
+  assert.match(changes()[0], /@mastra\/core/);
+  assert.doesNotMatch(changes()[0], /@mastra\/other/);
+  assert.ok(changes()[0].trim().endsWith('00123'));
+  run('pnpm', 'changeset', '-s', '--minor', '@mastra/core', '-m', '1.20');
+  const legacy = changes().find(text => text.trim().endsWith('1.20'));
+  assert.match(legacy, /"@mastra\/other": patch/);
+  assert.match(legacy, /"@mastra\/core": minor/);
+  write('.changeset/broken.md', 'missing frontmatter');
+  assert.match(run('pnpm', 'changeset', '--help'), /Usage/i);
+});
+
+test('a fixed-group major updates peer ranges through the wrapper', t => {
+  const { run, write, manifest, commit } = workspace(t);
+  write('packages/other/package.json', {
+    ...manifest('other'),
+    peerDependencies: { '@mastra/core': '>=1.0.0-0 <2.0.0-0' },
+  });
+  commit();
+  run('pnpm', 'changeset', 'add', '--major', '@mastra/server', '-m', 'Breaking change');
+  assert.equal(manifest('other').peerDependencies['@mastra/core'], '>=1.0.0-0 <3.0.0-0');
 });
