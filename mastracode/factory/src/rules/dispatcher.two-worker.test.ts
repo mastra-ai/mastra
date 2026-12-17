@@ -202,7 +202,7 @@ describe('two Factory workers sharing storage', () => {
       expect(workerB.sent).toEqual([
         expect.objectContaining({
           id: expect.stringMatching(new RegExp(`^${claimed!.id}:resume:\\d+$`)),
-          contents: expect.stringContaining('Your previous run was interrupted'),
+          contents: expect.stringContaining('Your previous run ended before'),
         }),
       ]);
       expect((await seed.workItems.listDeferredDecisions('org-1', TWO_WORKER_PROJECT_ID))[0]).toMatchObject({

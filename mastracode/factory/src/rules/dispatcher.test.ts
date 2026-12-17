@@ -4100,7 +4100,7 @@ describe('FactoryDecisionDispatcher', () => {
         id: `${lost.id}:resume:2`,
         type: 'reactive',
         tagName: 'system-reminder',
-        contents: expect.stringContaining('Your previous run was interrupted'),
+        contents: expect.stringContaining('Your previous run ended before'),
       });
       expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
         status: 'succeeded',
@@ -4187,7 +4187,7 @@ describe('FactoryDecisionDispatcher', () => {
       for (const [signal] of session.sendSignal.mock.calls) {
         expect(signal).toMatchObject({
           id: expect.stringMatching(new RegExp(`^${lost.id}:.*resume:\\d+$`)),
-          contents: expect.stringContaining('Your previous run was interrupted'),
+          contents: expect.stringContaining('Your previous run ended before'),
         });
       }
     });
@@ -4210,7 +4210,7 @@ describe('FactoryDecisionDispatcher', () => {
       expect(session.sendSignal).toHaveBeenCalledTimes(2);
       expect(session.sendSignal.mock.calls[1]![0]).toMatchObject({
         id: expect.stringMatching(new RegExp(`^${lost.id}:retry:\\d+:resume:\\d+$`)),
-        contents: expect.stringContaining('Your previous run was interrupted'),
+        contents: expect.stringContaining('Your previous run ended before'),
       });
       expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
     });
@@ -4228,7 +4228,7 @@ describe('FactoryDecisionDispatcher', () => {
       expect(session.sendSignal).toHaveBeenCalledTimes(1);
       expect(session.sendSignal.mock.calls[0]![0]).toMatchObject({
         id: expect.stringMatching(new RegExp(`^${lost.id}(:retry:\\d+)?:resume:\\d+$`)),
-        contents: expect.stringContaining('Your previous run was interrupted'),
+        contents: expect.stringContaining('Your previous run ended before'),
       });
     });
 
@@ -13109,6 +13109,133 @@ describe('a run queued for an agent Factory does not run', () => {
 
     // Factory took it: a card nobody started waits for a person, as any code-agent run does.
     expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([{ status: 'proposed' }]);
+  });
+});
+
+describe('a phase run a host started that ends without an outcome', () => {
+  async function hostedBuilding(boards = createLifecycleTestRegistry()) {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { id } = await createItem(storage);
+    await commitDecisions(storage, {
+      factoryProjectId: PROJECT_ID,
+      workItemId: id,
+      stage: 'execute',
+      decisions: [],
+      ingress: 'move-1',
+    });
+    await storage.prepareRunStart({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: PROJECT_ID,
+      workItem: { id, input: { title: 'Fix issue' } },
+      role: 'work',
+      session: { sessionId: 'managed-agent', branch: 'factory/issue-1', threadId: 'thread-1' },
+      resourceId: PROJECT_ID,
+      kickoffKey: 'building-run',
+      kickoffMessage: 'Build the approved plan.',
+    });
+    const runEnded = vi.fn<FactoryBoardEngine['runEnded']>(async () => false);
+    const executePhaseKickoff = vi.fn<
+      NonNullable<ConstructorParameters<typeof FactoryDecisionDispatcher>[0]['executePhaseKickoff']>
+    >(async () => ({ runId: 'hosted-run' }));
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) },
+      boards: autoStartingBoards(boards),
+      transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+      boardEngine: { requestMove: vi.fn(), requestPlacement: vi.fn(), runEnded },
+      storage,
+      executePhaseKickoff,
+    });
+    /** Hands the due kickoff to the host, whose run does `work` and then completes. */
+    const runHosted = async (at: string, work?: () => Promise<unknown>) => {
+      await dispatcher.runOnce(new Date(at));
+      const { record, item } = executePhaseKickoff.mock.lastCall![0];
+      await work?.();
+      return dispatcher.hostedRunEnded({
+        orgId: 'org-1',
+        factoryProjectId: PROJECT_ID,
+        bindingId: record.bindingId,
+        attempt: record.attempts,
+        result: 'completed',
+        cardRevision: item.revision,
+      });
+    };
+    const kickoff = async () => (await storage.listPendingStarts('org-1', PROJECT_ID))[0];
+    const toldRunsAgain = () => runEnded.mock.calls.map(([ended]) => ended.runsAgain);
+    return { storage, id, dispatcher, executePhaseKickoff, runHosted, kickoff, toldRunsAgain };
+  }
+
+  it('is run once more, then given up, and the board hears which', async () => {
+    const { dispatcher, executePhaseKickoff, runHosted, kickoff, toldRunsAgain } = await hostedBuilding();
+
+    expect(await runHosted('2030-01-01T00:00:00Z')).toEqual({ attempt: 1, terminal: false });
+    expect(toldRunsAgain()).toEqual([true]);
+    expect(await kickoff()).toMatchObject({ status: 'retry' });
+
+    expect(await runHosted('2030-01-01T00:10:00Z')).toEqual({ attempt: 2, terminal: true });
+    expect(executePhaseKickoff.mock.lastCall![0]).toMatchObject({ resume: true, record: { attempts: 2 } });
+    expect(toldRunsAgain()).toEqual([true, false]);
+    expect(await kickoff()).toMatchObject({ status: 'failed' });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:20:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledTimes(2);
+  });
+
+  it('is heard once when the host reports its end twice', async () => {
+    const { runHosted, dispatcher, kickoff, toldRunsAgain, storage, id } = await hostedBuilding();
+    await runHosted('2030-01-01T00:00:00Z');
+
+    const { bindingId } = (await kickoff())!;
+    const { revision } = (await storage.get({ orgId: 'org-1', id }))!;
+    const repeated = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId, attempt: 1 };
+    expect(await dispatcher.hostedRunEnded({ ...repeated, result: 'completed', cardRevision: revision })).toBeNull();
+
+    expect(toldRunsAgain()).toEqual([true]);
+  });
+
+  it('is not run again when it changed its card', async () => {
+    const { storage, id, runHosted, kickoff, toldRunsAgain } = await hostedBuilding();
+
+    await runHosted('2030-01-01T00:00:00Z', () =>
+      storage.update({ orgId: 'org-1', id, userId: 'agent', patch: { metadata: { changeRequest: 'opened' } } }),
+    );
+
+    expect(await kickoff()).toMatchObject({ status: 'sent' });
+    expect(toldRunsAgain()).toEqual([]);
+  });
+
+  it('is not run again when its change request is reviewed on its own card', async () => {
+    const { storage, id, runHosted, kickoff, toldRunsAgain } = await hostedBuilding();
+
+    await runHosted('2030-01-01T00:00:00Z', () =>
+      storage.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        input: {
+          externalSource: { integrationId: 'github', type: 'pull-request', externalId: 'github-pr:42' },
+          parentWorkItemId: id,
+          title: 'PR on its own card',
+          stages: ['pr-review'],
+          sessions: {},
+          metadata: {},
+        },
+      }),
+    );
+
+    expect(await kickoff()).toMatchObject({ status: 'sent' });
+    expect(toldRunsAgain()).toEqual([]);
+  });
+
+  it("is not run again when the phase doesn't name how it ends", async () => {
+    const { runHosted, kickoff, toldRunsAgain } = await hostedBuilding(
+      createLifecycleTestRegistry({ execute: { runner: { skill: 'factory-build', context: 'work' } } }),
+    );
+
+    await runHosted('2030-01-01T00:00:00Z');
+
+    expect(await kickoff()).toMatchObject({ status: 'sent' });
+    expect(toldRunsAgain()).toEqual([]);
   });
 });
 

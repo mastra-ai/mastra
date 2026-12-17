@@ -26,7 +26,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import type { GoalObjectiveRecord } from '@mastra/core/storage';
 import type { SubmitPlanResumeData } from '@mastra/core/tools';
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
-import type { FactoryBoardEngine } from '../board-engine/engine.js';
+import type { FactoryBoardEngine, FactoryRunEndedBinding } from '../board-engine/engine.js';
 import { cardRuleFacts } from '../boards/card-facts.js';
 import {
   boardForWorkItem,
@@ -48,7 +48,7 @@ import {
   UNTRUSTED_PULL_REQUESTS_KEY,
   workItemPhaseSemantics,
 } from '../boards/index.js';
-import type { BoardRegistry } from '../boards/index.js';
+import type { BoardPhase, BoardRegistry } from '../boards/index.js';
 import {
   arrivalRuleFacts,
   closedIssueRuleFacts,
@@ -149,9 +149,9 @@ const KICKOFF_HANDOVER_CHECK_MS = 60_000;
 // A run the registry still shows past this is a hang, not a slow run: failed
 // terminally so the lease and the in-flight slot come back.
 const SKILL_COMPLETION_OBSERVATION_TIMEOUT_MS = 6 * 60 * 60_000;
-/** Sent to a session whose run died with its worker, so the phase continues on this one. */
+/** Sent to a session whose phase is run again after a run that didn't finish it, so this one continues the work. */
 export const RESUME_INTERRUPTED_RUN =
-  'Your previous run was interrupted because the worker running it stopped. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step.';
+  'Your previous run ended before this phase was finished. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step. If nothing is left to do, end the phase the way its instructions ask.';
 // Dispatches can legitimately run for minutes. Woken skill invocations hold
 // capacity until their agent run reaches a terminal state; binding preparation
 // also runs detached from the poll loop under this concurrency cap.
@@ -652,9 +652,9 @@ export interface FactoryDecisionDispatcherOptions {
    * attempt the dispatcher clears the binding's stop request. On a later attempt it keeps a stop,
    * since an earlier call may have started the run it is about, and settles the kickoff as stopped
    * without calling this. It skips credential priming, recording the run start (audit and open runs)
-   * and reporting the run end (phase-outcome application or the run-incomplete check), so the host
-   * owns those. Must be idempotent per `record.kickoffKey`: the dispatcher may call it again after a
-   * lease loss and does not store the receipt.
+   * and applying the outcome the run reported, so the host owns those. Must be idempotent per
+   * `record.kickoffKey`: the dispatcher may call it again after a lease loss and does not store the
+   * receipt.
    *
    * The kickoff stays open as `running` until the host reports its run's end with `hostedRunEnded`.
    * `resume` is set on every attempt after the first: an earlier attempt may have done part of the
@@ -913,6 +913,14 @@ function didPhaseWork(before: Card, after: Card): boolean {
   return comparable(after) !== comparable(before);
 }
 
+/** Whether the card's phase, worked by `role`, names how it ends: a goal or an exit tool. */
+function namesItsEnd(
+  phase: BoardPhase<string> | undefined,
+  role: string,
+): phase is Extract<BoardPhase<string>, { kind: 'working' }> {
+  return phase?.kind === 'working' && Boolean(phase.runner.goal || phase.exitTool) && phase.runner.context === role;
+}
+
 export class FactoryDecisionDispatcher {
   readonly #audit?: AuditRecorder;
   readonly #openRuns?: OpenRunLedger;
@@ -1079,6 +1087,11 @@ export class FactoryDecisionDispatcher {
    * returns. Returns the attempt and whether it was the last, for a failed run's `runFailed`, or
    * `null` when there is nothing to report: this attempt was already reported or superseded, or its
    * binding was revoked because the card moved on.
+   *
+   * Report a completed run after applying the outcome it reported, with `cardRevision`: the
+   * `item.revision` its `executePhaseKickoff` was given. A run that ended without finishing a phase
+   * that names how it ends is then started once more, as a run in Factory's own sessions is, and the
+   * board engine is told either way. Without `cardRevision` a completed run always settles.
    */
   async hostedRunEnded(input: {
     orgId: string;
@@ -1086,19 +1099,85 @@ export class FactoryDecisionDispatcher {
     bindingId: string;
     attempt: number;
     result: 'completed' | 'stopped' | 'failed';
+    cardRevision?: number;
   }): Promise<{ attempt: number; terminal: boolean } | null> {
-    const { result, ...identity } = input;
+    const { result, cardRevision, ...identity } = input;
     const now = new Date();
-    const terminal = result !== 'failed' || isTerminalFailure(input.attempt, 'run_failed');
+    const failure = await this.#hostedRunFailure(input);
+    const terminal = !failure || isTerminalFailure(input.attempt, failure);
     const ended = await this.#storage.endHostedPendingStart({
       ...identity,
-      status: result !== 'failed' ? 'sent' : terminal ? 'failed' : 'retry',
+      status: !failure ? 'sent' : terminal ? 'failed' : 'retry',
       availableAt: terminal ? now : retryAt(now, input.attempt),
       now,
     });
     if (!ended || ended.revoked) return null;
     if (ended.start.status === 'retry') this.wake();
     return { attempt: input.attempt, terminal: ended.start.status !== 'retry' };
+  }
+
+  /** Why a hosted run has to be started again, or given up on; undefined for one that is over. */
+  async #hostedRunFailure(
+    input: Parameters<FactoryDecisionDispatcher['hostedRunEnded']>[0],
+  ): Promise<'run_failed' | 'run_incomplete' | undefined> {
+    if (input.result === 'failed') return 'run_failed';
+    if (input.result === 'stopped' || input.cardRevision === undefined) return undefined;
+    const { orgId, factoryProjectId, bindingId, attempt } = input;
+    const open = await this.#storage.listPendingStarts(orgId, factoryProjectId, { statuses: ['leased', 'running'] });
+    const start = open.find(candidate => candidate.bindingId === bindingId && candidate.attempts === attempt);
+    const binding = await this.#storage.findRunBindingById({ orgId, factoryProjectId, id: bindingId });
+    if (!start || binding?.status !== 'active') return undefined;
+    const item = await this.#storage.get({ orgId, id: binding.workItemId });
+    if (item?.revision !== input.cardRevision || item.stages.length !== 1) return undefined;
+    const boards = await this.#boards.load(input);
+    const phase = boards.get(boardForWorkItem(item))?.phases[item.stages[0]!];
+    if (!namesItsEnd(phase, binding.role)) return undefined;
+    const incomplete = await this.#endedIncomplete({
+      item,
+      boards,
+      ended: { ...binding, runEnd: `${start.kickoffKey}:${attempt}` },
+      attempt,
+      linkedBefore: card => card.createdAt < start.createdAt,
+    });
+    return incomplete ? 'run_incomplete' : undefined;
+  }
+
+  /**
+   * Whether a run that left its card unchanged also left its phase unfinished. It did not when its
+   * change request is reviewed on a card of its own. Otherwise the phase is run again, or given up
+   * on after its last attempt, and the board engine hears which: an outcome it still finds then ends
+   * the phase after all.
+   */
+  async #endedIncomplete({
+    item,
+    boards,
+    ended,
+    attempt,
+    linkedBefore,
+  }: {
+    item: Card;
+    boards: BoardRegistry | null;
+    ended: FactoryRunEndedBinding;
+    attempt: number;
+    /** Whether a card was already linked to this one when the run started. */
+    linkedBefore: (card: Card) => boolean;
+  }): Promise<boolean> {
+    const linked = await this.#storage.listLinked({ item, limit: 100 });
+    const ownCardHandOff = linked.some(card => {
+      if (
+        card.parentWorkItemId !== item.id ||
+        linkedBefore(card) ||
+        card.externalSource?.integrationId !== 'github' ||
+        card.externalSource.type !== 'pull-request' ||
+        card.stages.length !== 1
+      )
+        return false;
+      const review = boards?.get(boardForWorkItem(card))?.phases[card.stages[0]!];
+      return review?.kind === 'working' && review.runner.context === 'review';
+    });
+    if (ownCardHandOff) return false;
+    const runsAgain = !isTerminalFailure(attempt, 'run_incomplete');
+    return !(await this.#boardEngine.runEnded({ ...ended, runsAgain }, this.#boardEngine));
   }
 
   /**
@@ -2129,12 +2208,7 @@ export class FactoryDecisionDispatcher {
           const stage = runItem?.stages.length === 1 ? runItem.stages[0] : undefined;
           const phase = stage && runItem ? boards?.get(boardForWorkItem(runItem))?.phases[stage] : undefined;
           const workingRevision =
-            phase?.kind === 'working' &&
-            (phase.runner.goal || phase.exitTool) &&
-            phase.runner.context === decision.role &&
-            phase.runner.skill === decision.skillName
-              ? runItem!.revision
-              : null;
+            namesItsEnd(phase, decision.role) && phase.runner.skill === decision.skillName ? runItem!.revision : null;
           const existingLinkedReviewIds = new Set(
             workingRevision === null || !runItem
               ? []
@@ -2268,30 +2342,19 @@ export class FactoryDecisionDispatcher {
                   if (await this.#boardEngine.runEnded(ended, this.#boardEngine)) return;
                   if (workingRevision === null) return;
                   const after = await this.#storage.get({ orgId: record.orgId, id: record.workItemId! });
-                  if (after && !didPhaseWork(runItem!, after) && !(await kickoffStale())) {
-                    const linked = await this.#storage.listLinked({ item: after, limit: 100 });
-                    const ownCardHandOff = linked.some(card => {
-                      if (
-                        card.parentWorkItemId !== after.id ||
-                        existingLinkedReviewIds.has(card.id) ||
-                        card.externalSource?.integrationId !== 'github' ||
-                        card.externalSource.type !== 'pull-request' ||
-                        card.stages.length !== 1
-                      )
-                        return false;
-                      const review = boards?.get(boardForWorkItem(card))?.phases[card.stages[0]!];
-                      return review?.kind === 'working' && review.runner.context === 'review';
-                    });
-                    if (ownCardHandOff) return;
-                    // Only here is the phase run again, or given up on after its last attempt: the
-                    // engine hears of this end once more, with which of the two it is.
-                    const runsAgain = !isTerminalFailure(record.attempts, 'run_incomplete');
-                    if (await this.#boardEngine.runEnded({ ...ended, runsAgain }, this.#boardEngine)) return;
-                    throw new FactoryDispatchError(
-                      'run_incomplete',
-                      'Factory skill run ended before completing the working phase.',
-                    );
-                  }
+                  if (!after || didPhaseWork(runItem!, after) || (await kickoffStale())) return;
+                  const incomplete = await this.#endedIncomplete({
+                    item: after,
+                    boards,
+                    ended,
+                    attempt: record.attempts,
+                    linkedBefore: card => existingLinkedReviewIds.has(card.id),
+                  });
+                  if (!incomplete) return;
+                  throw new FactoryDispatchError(
+                    'run_incomplete',
+                    'Factory skill run ended before completing the working phase.',
+                  );
                 },
               );
               // Handed on before the turn ended: the run's clean end is the successor's, not
