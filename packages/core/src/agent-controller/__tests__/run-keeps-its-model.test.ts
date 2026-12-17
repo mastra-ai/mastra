@@ -451,12 +451,12 @@ it("a run on a thread with no saved model uses the host's default model on every
       workspace: createMockWorkspace(),
       modes: [{ id: 'build', name: 'Build', default: true, agent, defaultModelId: 'mode-model' }],
     });
-    // The host gives every session it builds its own default, as Factory does with the user's pack.
+    // As Factory does with the user's default: create only, so a session rebuilt on the worker has no host default.
     controller.onSessionCreated(
       async session => {
         session.model.setDefault({ modelId: 'host-model' });
       },
-      { workerRestore: true },
+      { blocking: true },
     );
     const mastra = new Mastra({
       agents: { agent },
