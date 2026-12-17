@@ -4366,7 +4366,7 @@ importers:
         version: 4.0.169(zod@4.6.7)
       '@ai-sdk/provider':
         specifier: ^4.0.40
-        version: 4.0.40
+        version: 4.0.41
       '@ai-sdk/provider-utils':
         specifier: ^5.0.92
         version: 5.0.93(zod@4.6.7)
