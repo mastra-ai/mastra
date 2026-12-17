@@ -91,21 +91,23 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "Pro/deepseek-ai/DeepSeek-V3.2": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Pro/deepseek-ai/DeepSeek-V3.1-Terminus": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Pro/deepseek-ai/DeepSeek-R1": [
+    "meituan-longcat/LongCat-2.0": [
       {
         "type": "budget_tokens",
         "min": 128,
         "max": 32768
+      }
+    ],
+    "deepseek-ai/DeepSeek-R1": [
+      {
+        "type": "budget_tokens",
+        "min": 128,
+        "max": 32768
+      }
+    ],
+    "deepseek-ai/DeepSeek-V3.1-Terminus": [
+      {
+        "type": "toggle"
       }
     ],
     "deepseek-ai/DeepSeek-V4-Flash": [
@@ -114,18 +116,7 @@
         "values": ["high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4-Pro": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
     "deepseek-ai/DeepSeek-V3.2": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "deepseek-ai/DeepSeek-V3.1-Terminus": [
       {
         "type": "toggle"
       }
@@ -139,18 +130,33 @@
         "values": ["high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-R1": [
+    "deepseek-ai/DeepSeek-V4-Pro": [
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "Pro/deepseek-ai/DeepSeek-R1": [
       {
         "type": "budget_tokens",
         "min": 128,
         "max": 32768
       }
     ],
-    "moonshotai/Kimi-K2.7-Code": [
+    "Pro/deepseek-ai/DeepSeek-V3.1-Terminus": [
       {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
+        "type": "toggle"
+      }
+    ],
+    "Pro/deepseek-ai/DeepSeek-V3.2": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-5.2": [
+      {
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ],
     "zai-org/GLM-5.3-Flash": [
@@ -165,32 +171,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "zai-org/GLM-5.2": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
-    "Qwen/Qwen3-32B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
-      }
-    ],
-    "Qwen/Qwen3.6-27B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
-      }
-    ],
     "Qwen/Qwen3.5-27B": [
       {
         "type": "toggle"
@@ -201,17 +181,7 @@
         "max": 32768
       }
     ],
-    "Qwen/Qwen3.5-35B-A3B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
-      }
-    ],
-    "Qwen/Qwen3-14B": [
+    "Qwen/Qwen3-8B": [
       {
         "type": "toggle"
       },
@@ -231,6 +201,43 @@
         "max": 32768
       }
     ],
+    "Qwen/Qwen3.6-27B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 128,
+        "max": 32768
+      }
+    ],
+    "Qwen/Qwen3.5-35B-A3B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 128,
+        "max": 32768
+      }
+    ],
+    "Qwen/Qwen3-VL-32B-Thinking": [
+      {
+        "type": "budget_tokens",
+        "min": 128,
+        "max": 32768
+      }
+    ],
+    "Qwen/Qwen3-14B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 128,
+        "max": 32768
+      }
+    ],
     "Qwen/Qwen3.5-4B": [
       {
         "type": "toggle"
@@ -241,7 +248,7 @@
         "max": 32768
       }
     ],
-    "Qwen/Qwen3-8B": [
+    "Qwen/Qwen3-32B": [
       {
         "type": "toggle"
       },
@@ -265,14 +272,7 @@
         "max": 32768
       }
     ],
-    "Qwen/Qwen3-VL-32B-Thinking": [
-      {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
-      }
-    ],
-    "meituan-longcat/LongCat-2.0": [
+    "moonshotai/Kimi-K2.7-Code": [
       {
         "type": "budget_tokens",
         "min": 128,
