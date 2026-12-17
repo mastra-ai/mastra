@@ -253,7 +253,24 @@ export class KnowledgeSemanticIndex {
     const perCall = 'maxEmbeddingsPerCall' in this.embedder ? await this.embedder.maxEmbeddingsPerCall : undefined;
     const size = perCall && Number.isFinite(perCall) ? perCall : live.length || 1;
     const batches: (typeof live)[] = [];
-    for (let at = 0; at < live.length; at += size) batches.push(live.slice(at, at + size));
+    // SDK v6/v7 discard earlier split results if a later call fails. Split here
+    // so the cursor can advance over every paid prefix before a 402.
+    const byteLimit = this.pauseOnPaymentRequired
+      ? await Reflect.get(this.embedder, Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall'))
+      : undefined;
+    const encoder = Number.isFinite(byteLimit) ? new TextEncoder() : undefined;
+    let bytes = 0;
+    for (const entry of live) {
+      const length = encoder?.encode(entry.text).length ?? 0;
+      let batch = batches.at(-1);
+      if (!batch || batch.length >= size || (encoder && bytes + length > byteLimit)) {
+        batch = [];
+        batches.push(batch);
+        bytes = 0;
+      }
+      batch.push(entry);
+      bytes += length;
+    }
     const pMap = (await import('p-map')).default;
     const parallel = 'supportsParallelCalls' in this.embedder ? await this.embedder.supportsParallelCalls : true;
     // The earliest batch whose embed failed; batches not yet started after a failure are skipped.
@@ -383,28 +400,29 @@ export class KnowledgeSemanticIndex {
 
   // Intercept doEmbed before the SDK can retry a retryable 402. Keep the
   // original receiver for providers that use private fields.
-  #sdkModel() {
+  #sdkModel(): MastraEmbeddingModel<string> {
     const model = this.embedder;
     if (!this.pauseOnPaymentRequired) return model;
-    return {
-      specificationVersion: model.specificationVersion,
-      provider: model.provider,
-      modelId: model.modelId,
-      maxEmbeddingsPerCall: model.maxEmbeddingsPerCall,
-      supportsParallelCalls: model.supportsParallelCalls,
-      doEmbed: new Proxy(model.doEmbed, {
-        async apply(target, _receiver, args) {
-          try {
-            return await Reflect.apply(target, model, args);
-          } catch (error) {
-            const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
-            if (e?.statusCode === 402 || e?.lastError?.statusCode === 402)
-              throw new EmbeddingPaymentRequired('Payment required', { cause: error });
-            throw error;
-          }
-        },
-      }),
-    };
+    const doEmbed = new Proxy(model.doEmbed, {
+      async apply(target, _receiver, args) {
+        try {
+          return await Reflect.apply(target, model, args);
+        } catch (error) {
+          const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
+          if (e?.statusCode === 402 || e?.lastError?.statusCode === 402)
+            throw new EmbeddingPaymentRequired('Payment required', { cause: error });
+          throw error;
+        }
+      },
+    });
+    // Forward SDK symbol capabilities and provider getters, including on frozen models.
+    return new Proxy(Object.create(model), {
+      get(_target, key) {
+        if (key === 'doEmbed') return doEmbed;
+        if (key === 'supportsParallelCalls') return false;
+        return Reflect.get(model, key, model);
+      },
+    });
   }
 
   async #retryEmbedding<T>(work: () => Promise<T>): Promise<T> {
