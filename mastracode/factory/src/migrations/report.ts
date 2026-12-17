@@ -28,7 +28,8 @@ export interface MigrationEntryReport {
   note?: string;
   /**
    * Dry-run only: what each unfinished scope still needs, from the entry's residual check. `rows` is
-   * the sum of those checks, so for project migrations it counts projects still due, not rows.
+   * the sum of those checks: a row count, or projects still due for migrations whose residual returns
+   * 0 or 1 per project, like the built-in board migrations.
    */
   estimate?: { rows: number; byScope: Record<string, number> };
   /** Dry-run only: collections the entry needs that the store cannot provide yet. */
