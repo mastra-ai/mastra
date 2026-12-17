@@ -3139,9 +3139,30 @@ describe('ChatChannelOutputProcessor fallback render context', () => {
     });
 
     // The husk was rejected and the run rebuilt a working context from its thread.
-    expect(rebuild).toHaveBeenCalledWith(FALLBACK_THREAD_ID);
+    expect(rebuild).toHaveBeenCalledWith(FALLBACK_THREAD_ID, { requesterId: undefined });
     const posts = calls.filter(c => c.kind === 'post');
     expect(posts).toEqual([{ kind: 'post', arg: { markdown: 'resumed on replica' } }]);
+  });
+
+  it('keeps requester-only cards private on a replica that restored a serialized husk', async () => {
+    const { channels, calls, chatThread } = await makeFallbackChannels();
+    (channels as any).adapterConfigs.test.toolDisplay = (event: any) =>
+      event.kind === 'approval' ? { kind: 'post', message: 'PRIVATE approval', visibility: 'requester' } : undefined;
+    const husk = JSON.parse(
+      JSON.stringify((channels as any)._buildRenderContext(chatThread, 'test', { requesterId: 'U1' })),
+    );
+    const requestContext = new Map<string, unknown>([[CHAT_CHANNEL_RENDER_CONTEXT_KEY, husk]]);
+
+    await driveFallback(
+      channels,
+      [{ type: 'tool-call-approval', payload: { toolCallId: 't1', toolName: 'refund', args: {} } }],
+      { threadId: FALLBACK_THREAD_ID, requestContext },
+    );
+
+    expect(calls.filter(c => c.kind === 'post')).toEqual([]);
+    expect(calls.filter(c => c.kind === 'postEphemeral').map(c => [(c as any).user, c.arg])).toEqual([
+      ['U1', 'PRIVATE approval'],
+    ]);
   });
 
   it('falls through to the non-channel path when a serialized husk has no thread to rebuild from (#31310)', async () => {

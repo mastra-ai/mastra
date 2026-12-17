@@ -347,9 +347,10 @@ export type ToolDisplayResult =
       message: PostableMessage;
       /**
        * Who sees the message. `'requester'` shows it only to the person whose
-       * message started the run, as an ephemeral message (a DM where the
-       * platform has none), so only they can press its buttons. It posts to
-       * everyone in a DM, and when the run has no requester (schedules, Studio).
+       * message started the run, as an ephemeral message, so only they can press
+       * its buttons. It posts to everyone in a DM, when the run has no requester
+       * (schedules, Studio), and on platforms without ephemeral messages, where a
+       * card sent anywhere else could never resume the run.
        * Ephemeral messages are new posts: they can't replace a card posted to
        * everyone, and only a button click can edit them afterwards.
        *

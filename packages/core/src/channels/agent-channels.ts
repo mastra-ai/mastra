@@ -1041,7 +1041,7 @@ export class AgentChannels {
               // throwing renderer) falls back to the default formatter.
               const renderResolved = (
                 decision: { kind: 'approved'; byUser?: string } | { kind: 'denied'; byUser?: string },
-              ): PostableMessage | undefined => {
+              ): { message: PostableMessage; toRequester: boolean } | undefined => {
                 if (!toolDisplayFn) return undefined;
                 try {
                   const result = toolDisplayFn(
@@ -1061,13 +1061,29 @@ export class AgentChannels {
                     typeof message === 'string'
                       ? message.trim().length === 0
                       : 'markdown' in message && message.markdown.trim().length === 0;
-                  return blank ? undefined : message;
+                  return blank ? undefined : { message, toRequester: result.visibility === 'requester' };
                 } catch (err) {
                   this.log('debug', `toolDisplay threw for ${decision.kind} event`, {
                     ...actionEventContext,
                     error: err,
                   });
                   return undefined;
+                }
+              };
+              // A requester-only resolved message never lands on a card everyone can see: that card
+              // gets the default text, and the message goes to the clicker alone.
+              const settleCard = async (
+                resolved: ReturnType<typeof renderResolved>,
+                fallback: PostableMessage,
+              ): Promise<void> => {
+                const onlyToClicker = resolved?.toRequester === true && !stashed?.private && !chatThread.isDM;
+                await adapter.editMessage(
+                  chatThread.id,
+                  messageId,
+                  !resolved || onlyToClicker ? fallback : resolved.message,
+                );
+                if (onlyToClicker && actorId) {
+                  await chatThread.postEphemeral(actorId, resolved.message, { fallbackToDM: false });
                 }
               };
 
@@ -1106,11 +1122,9 @@ export class AgentChannels {
                 }
                 // Edited once core takes the answer, so a refused click leaves the card as it was.
                 try {
-                  await adapter.editMessage(
-                    chatThread.id,
-                    messageId,
-                    renderResolved({ kind: 'denied', byUser }) ??
-                      formatToolDenied(displayName, argsSummary, byUser, useCards),
+                  await settleCard(
+                    renderResolved({ kind: 'denied', byUser }),
+                    formatToolDenied(displayName, argsSummary, byUser, useCards),
                   );
                 } catch (err) {
                   this.log('debug', 'Failed to edit denied card', { ...actionEventContext, error: err });
@@ -1155,11 +1169,9 @@ export class AgentChannels {
               // refused click leaves the card as it was. The resumed run edits it again
               // with the result.
               try {
-                await adapter.editMessage(
-                  chatThread.id,
-                  messageId,
-                  renderResolved({ kind: 'approved', byUser }) ??
-                    formatToolApproved(displayName, argsSummary, useCards, byUser),
+                await settleCard(
+                  renderResolved({ kind: 'approved', byUser }),
+                  formatToolApproved(displayName, argsSummary, useCards, byUser),
                 );
               } catch (err) {
                 this.log('debug', 'Failed to edit approved card', { ...actionEventContext, error: err });
@@ -2547,8 +2559,11 @@ export class AgentChannels {
    * `Thread` handle, which the Chat SDK materializes from the stored external id
    * via `chat.thread(externalThreadId)`.
    */
-  async buildRenderContextForThread(threadId: string): Promise<ChatChannelRenderContext | null> {
-    return (await this.loadChannelThread(threadId))?.render ?? null;
+  async buildRenderContextForThread(
+    threadId: string,
+    { requesterId }: { requesterId?: string } = {},
+  ): Promise<ChatChannelRenderContext | null> {
+    return (await this.loadChannelThread(threadId, requesterId))?.render ?? null;
   }
 
   /**
@@ -2576,6 +2591,7 @@ export class AgentChannels {
 
   private async loadChannelThread(
     threadId: string,
+    requesterId?: string,
   ): Promise<{ render: ChatChannelRenderContext; sender: LastSender | undefined } | null> {
     const mastra = this.getMastra();
     const storage = mastra?.getStorage();
@@ -2603,7 +2619,9 @@ export class AgentChannels {
     const sender = parseLastSender(thread.metadata?.[LAST_SENDER_KEY]);
     const storedIsDM = thread.metadata?.[IS_DM_KEY];
     const isDM = typeof storedIsDM === 'boolean' ? storedIsDM : chatThread.isDM;
-    if (!sender && isDM === chatThread.isDM) return { render: this._buildRenderContext(chatThread, platform), sender };
+    if (!sender && isDM === chatThread.isDM) {
+      return { render: this._buildRenderContext(chatThread, platform, { requesterId }), sender };
+    }
 
     // Rebuild the thread the way an inbound message would: around the last
     // person who wrote in it, and with the DM flag the platform event carried
@@ -2632,7 +2650,7 @@ export class AgentChannels {
       isDM,
       stateAdapter: this.stateAdapter,
     });
-    return { render: this._buildRenderContext(rebuilt, platform), sender };
+    return { render: this._buildRenderContext(rebuilt, platform, { requesterId }), sender };
   }
 
   /**

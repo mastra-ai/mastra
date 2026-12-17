@@ -1053,13 +1053,47 @@ describe('AgentChannels', () => {
         const dispatchDecline = vi.fn().mockResolvedValue(undefined);
         (channels as any).dispatchApproval = dispatchApproval;
         (channels as any).dispatchDecline = dispatchDecline;
+        const postEphemeral = vi.fn().mockResolvedValue({ id: 'e1', threadId: 'channel-1:thread-1', raw: {} });
+        (adapter as any).postEphemeral = postEphemeral;
         const click = (actionId: string) =>
           (channels.sdk as any).processAction({
             ...makeActionEvent(adapter, actionId),
             thread: { id: 'channel-1:thread-1', channelId: 'channel-1', isDM: false },
           });
-        return { adapter, click, dispatchApproval, dispatchDecline };
+        return { adapter, channels, click, dispatchApproval, dispatchDecline, postEphemeral };
       }
+
+      it.each([
+        ['tool_approve:tool-call-1', 'Approved'],
+        ['tool_deny:tool-call-1', 'Denied'],
+      ])('never edits a requester-only %s message onto a card everyone sees', async (action, defaultText) => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' || event.kind === 'denied'
+            ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' }
+            : undefined;
+        const { adapter, click, postEphemeral } = await setup(toolDisplay);
+
+        await click(action);
+
+        const edited = adapter.editMessage.mock.calls[0]![2];
+        expect(JSON.stringify(edited)).toContain(defaultText);
+        expect(JSON.stringify(edited)).not.toContain('PRIVATE');
+        expect(postEphemeral).toHaveBeenCalledWith('channel-1:thread-1', 'clicker-1', 'PRIVATE', {
+          fallbackToDM: false,
+        });
+      });
+
+      it('edits a requester-only message onto a card that was already private', async () => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;
+        const { adapter, channels, click, postEphemeral } = await setup(toolDisplay);
+        (channels as any).pendingApprovalCards.get('tool-call-1').private = true;
+
+        await click('tool_approve:tool-call-1');
+
+        expect(adapter.editMessage).toHaveBeenCalledWith('channel-1:thread-1', 'card-1', 'PRIVATE');
+        expect(postEphemeral).not.toHaveBeenCalled();
+      });
 
       it('edits the card with the renderer output on approve', async () => {
         const toolDisplay = vi.fn((event: any) =>

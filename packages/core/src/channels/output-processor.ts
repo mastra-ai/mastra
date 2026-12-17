@@ -266,7 +266,10 @@ export class ChatChannelOutputProcessor {
 
     const threadId = parseMemoryRequestContext(requestContext)?.thread?.id;
     if (this.#agentChannels && threadId) {
-      const rebuilt = await this.#agentChannels.buildRenderContextForThread(threadId);
+      // The husk keeps its data, so requester-only cards still go to the person who asked.
+      const husk: { requesterId?: unknown } | undefined = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY);
+      const requesterId = typeof husk?.requesterId === 'string' ? husk.requesterId : undefined;
+      const rebuilt = await this.#agentChannels.buildRenderContextForThread(threadId, { requesterId });
       // Cache `null` too, so a non-channel thread isn't re-resolved per chunk.
       state.render = rebuilt ?? null;
       return rebuilt ?? undefined;
