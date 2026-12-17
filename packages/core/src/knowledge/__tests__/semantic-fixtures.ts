@@ -36,14 +36,33 @@ export class MemoryVector extends MastraVector {
   /** Upserts left to fail, like a cold scale-to-zero database timing out the connection; -1 fails them all. */
   failUpserts = 0;
   upserts = 0;
-  async upsert({ indexName, ids, vectors }: UpsertVectorParams): Promise<string[]> {
+  private labels = new Map<string, string>();
+  label(id: string) {
+    return this.labels.get(id) ?? id;
+  }
+  sources() {
+    return this.ids()
+      .map(id => this.label(id))
+      .sort();
+  }
+  async upsert({ indexName, ids, vectors, metadata }: UpsertVectorParams): Promise<string[]> {
     this.upserts++;
     if (this.failUpserts !== 0) {
       if (this.failUpserts > 0) this.failUpserts--;
       throw new Error('Connection terminated due to connection timeout');
     }
     const index = this.indexes.get(indexName)!;
-    ids!.forEach((id, i) => index.rows.set(id, vectors[i]!));
+    ids!.forEach((id, i) => {
+      const source = metadata?.[i];
+      if (source)
+        this.labels.set(
+          id,
+          source.kind === 'item'
+            ? `item:${source.sequenceId}/${source.id}`
+            : `${source.kind}:${source.id}${source.chunk ? '#' + source.chunk : ''}`,
+        );
+      index.rows.set(id, vectors[i]!);
+    });
     return ids!;
   }
   async createIndex({ indexName, dimension }: CreateIndexParams): Promise<void> {

@@ -7,7 +7,7 @@ description: "Browse Databricks model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/databricks.svg" alt="Databricks logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Databricks
 
-Access 62 Databricks models through Mastra's model router. Authentication is handled automatically using the `DATABRICKS_TOKEN` environment variable. Configure `DATABRICKS_HOST` as well.
+Access 64 Databricks models through Mastra's model router. Authentication is handled automatically using the `DATABRICKS_TOKEN` environment variable. Configure `DATABRICKS_HOST` as well.
 
 Learn more in the [Databricks documentation](https://docs.databricks.com/aws/en/machine-learning/foundation-models/).
 
@@ -681,6 +681,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 8192,
     "inputCost": 0.5,
     "outputCost": 1.5
+  },
+  {
+    "model": "databricks/databricks-qwen3-next-80b-a3b-instruct",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 262144,
+    "maxOutput": 10000,
+    "inputCost": 0.15,
+    "outputCost": 1.2
+  },
+  {
+    "model": "databricks/databricks-qwen35-122b-a10b",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 25000,
+    "inputCost": 0.22,
+    "outputCost": 2.2
   },
   {
     "model": "databricks/system.ai.claude-fable-5-2",

@@ -21818,6 +21818,8 @@ export interface GetDatasetsDatasetIdItemsItemId_RouteContract {
 export type PatchDatasetsDatasetIdItemsItemId_PathParams = GetDatasetsDatasetIdItemsItemId_PathParams;
 
 export type PatchDatasetsDatasetIdItemsItemId_Body = {
+  /** Only update if the current item has this datasetVersion */
+  expectedItemVersion?: number | undefined;
   /** Input data for the dataset item */
   input?: unknown | undefined;
   /** Expected output for comparison */

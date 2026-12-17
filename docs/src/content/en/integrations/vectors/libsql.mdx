@@ -502,7 +502,7 @@ try {
   })
 } catch (error) {
   // Handle specific error cases
-  if (error.message.includes('Invalid index name format')) {
+  if (error.message.includes('Invalid index name')) {
     console.error(
       'Index name must start with a letter/underscore and contain only alphanumeric characters',
     )

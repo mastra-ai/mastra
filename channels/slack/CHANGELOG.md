@@ -1,5 +1,49 @@
 # @mastra/slack
 
+## 1.13.0-alpha.4
+
+### Patch Changes
+
+- The default Slack app manifest no longer requests `conversations.connect:write`. Slack requires a workspace admin with shared-channel permission to approve any app that requests it, which blocked installs for everyone else. Existing apps keep the scopes they were granted until their manifest changes or they are reinstalled. ([#33700](https://github.com/mastra-ai/mastra/pull/33700))
+
+- Updated dependencies [[`cd2103f`](https://github.com/mastra-ai/mastra/commit/cd2103ffa901daaff27a278872a17e694f82ceae), [`64845ee`](https://github.com/mastra-ai/mastra/commit/64845eec2c7030f555f538a255acdf33d1249351), [`622792b`](https://github.com/mastra-ai/mastra/commit/622792bb815cd5a1cae17e5138f6713f3e61802d), [`867df8d`](https://github.com/mastra-ai/mastra/commit/867df8d5994db1d10e65acfcc848d5de0ac9f448), [`0fe13cb`](https://github.com/mastra-ai/mastra/commit/0fe13cb47c615878923a0473bfdbb13a93912f43), [`ce056b1`](https://github.com/mastra-ai/mastra/commit/ce056b15dedff15be6e738b739b4f27634e0e02c), [`4d7adbb`](https://github.com/mastra-ai/mastra/commit/4d7adbbddb62efd64ac6101a9006cd6b4b11b735), [`dba543b`](https://github.com/mastra-ai/mastra/commit/dba543b20a9bf8cab4595d7b3a1edbc35d7cdb00), [`1975c0d`](https://github.com/mastra-ai/mastra/commit/1975c0d721512432a111f285ebbac853ba6faab6), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`258b605`](https://github.com/mastra-ai/mastra/commit/258b60500f72e7b2b85ccf075627ae61d04185ff), [`010b8c3`](https://github.com/mastra-ai/mastra/commit/010b8c33b30b1f47821a3d5a9255b0cf2a097110)]:
+  - @mastra/core@1.90.0-alpha.14
+
+## 1.13.0-alpha.3
+
+### Minor Changes
+
+- Slack cards now post as Slack's native card block when they fit, and agents can post Block Kit and change their approval cards. ([#33499](https://github.com/mastra-ai/mastra/pull/33499))
+
+  - **Native cards by default.** A short card with text and up to three buttons, like a tool approval card or a card from `render_card`, posts as Slack's bordered card block. Other cards post as header and section blocks, as before, and so does a native card Slack refuses. Button action IDs and the notification text stay the same. Set `nativeCards: false` to keep the previous look.
+  - **Block Kit tools.** A new `createSlackBlockKitTools()` gives the agent two tools that post to Slack. `createSlackTools()` stays read-only, so existing agents don't gain them on upgrade.
+  - **`postBlocks` tool.** Posts any Block Kit blocks, such as a container with a code block. Slack's errors come back to the agent so it can fix the blocks and try again.
+  - **`setApprovalCard` tool.** When someone asks the agent to change how approval cards look, it saves Block Kit blocks with `{{tool}}`, `{{args}}`, and `approve` and `deny` buttons. It posts a preview first and saves the card only if Slack accepts it. Every approval the Slack app posts after that uses it, in every channel and for every user, and anyone the agent talks to can ask for a change. The buttons keep the Approve and Deny labels, and Mastra adds a line with the tool and its arguments below the card.
+
+  ```ts
+  const agent = new Agent({
+    id: 'support-agent',
+    name: 'Support Agent',
+    instructions: 'You help the support team.',
+    model: 'openai/gpt-6.2-sol',
+    tools: { ...createSlackTools(), ...createSlackBlockKitTools() },
+  });
+
+  const slack = new SlackProvider({
+    // Optional: keep header and section blocks for every card
+    nativeCards: false,
+  });
+  ```
+
+- Expanded the default Slack app manifest scopes so Mastra-minted agent apps can run the full `slackChannelTools()` toolset from `@mastra/connect`, and added `SlackProvider.getAgentBotToken(agentId)` to read the decrypted bot token of an agent's active installation. ([#33485](https://github.com/mastra-ai/mastra/pull/33485))
+
+  New default bot scopes: `channels:manage`, `channels:join`, `groups:write`, `mpim:write`, `reactions:read`, `pins:read`, `pins:write`, `users:read.email`, `users:write`, `team:read`, `usergroups:read`, `emoji:read`, `dnd:read`, and `conversations.connect:write`. Newly created agent apps request them automatically. Existing apps receive the updated manifest on the next config check, but Slack only grants new scopes after a workspace admin reinstalls the app — until then, tools that need a missing scope fail with `missing_scope`.
+
+### Patch Changes
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+
 ## 1.13.0-alpha.2
 
 ### Minor Changes

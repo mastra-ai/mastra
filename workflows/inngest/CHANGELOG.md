@@ -1,5 +1,29 @@
 # @mastra/inngest
 
+## 1.11.8-alpha.1
+
+### Patch Changes
+
+- Fixed answering a suspended tool call from an AgentController session backed by an Inngest durable agent. The resume now continues the original Inngest run instead of failing, including when the answer arrives before the suspended run is saved. See [#29038](https://github.com/mastra-ai/mastra/issues/29038). ([#31959](https://github.com/mastra-ai/mastra/pull/31959))
+
+  `@mastra/inngest` now requires `@mastra/core >=1.87.0-alpha.13 <2.0.0-0`. Half of this fix lives in core, and `@mastra/inngest`'s types import `SuspendedRunVisibilityWaiter` from `@mastra/core/agent`, which this release adds. Upgrade `@mastra/core` together with `@mastra/inngest`.
+
+- Updated dependencies [[`cd2103f`](https://github.com/mastra-ai/mastra/commit/cd2103ffa901daaff27a278872a17e694f82ceae), [`64845ee`](https://github.com/mastra-ai/mastra/commit/64845eec2c7030f555f538a255acdf33d1249351), [`622792b`](https://github.com/mastra-ai/mastra/commit/622792bb815cd5a1cae17e5138f6713f3e61802d), [`867df8d`](https://github.com/mastra-ai/mastra/commit/867df8d5994db1d10e65acfcc848d5de0ac9f448), [`0fe13cb`](https://github.com/mastra-ai/mastra/commit/0fe13cb47c615878923a0473bfdbb13a93912f43), [`ce056b1`](https://github.com/mastra-ai/mastra/commit/ce056b15dedff15be6e738b739b4f27634e0e02c), [`4d7adbb`](https://github.com/mastra-ai/mastra/commit/4d7adbbddb62efd64ac6101a9006cd6b4b11b735), [`dba543b`](https://github.com/mastra-ai/mastra/commit/dba543b20a9bf8cab4595d7b3a1edbc35d7cdb00), [`1975c0d`](https://github.com/mastra-ai/mastra/commit/1975c0d721512432a111f285ebbac853ba6faab6), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`258b605`](https://github.com/mastra-ai/mastra/commit/258b60500f72e7b2b85ccf075627ae61d04185ff), [`010b8c3`](https://github.com/mastra-ai/mastra/commit/010b8c33b30b1f47821a3d5a9255b0cf2a097110)]:
+  - @mastra/core@1.90.0-alpha.14
+
+## 1.11.8-alpha.0
+
+### Patch Changes
+
+- Fixed Inngest workflow resume erasing the saved result of a finished run. `resume()` and `resumeAsync()` now reject runs that are not suspended with `WORKFLOW_RUN_NOT_SUSPENDED`, matching core workflows. Previously they reset the run to running and started it again. A resume of a run that is still running waits briefly for it to suspend, as core does, and rejects only if it has not suspended by then. ([#33357](https://github.com/mastra-ai/mastra/pull/33357))
+
+  Concurrent resumes of one suspended run are protected only on storage adapters that support guarded snapshot writes. On those adapters, only one resume continues the run. A resume whose guarded write loses rejects with `WORKFLOW_RESUME_ALREADY_CLAIMED`. A caller that loads an already claimed run, and still finds it running after the wait, rejects with `WORKFLOW_RUN_NOT_SUSPENDED`. Fixes [#31595](https://github.com/mastra-ai/mastra/issues/31595).
+
+- Fixed Inngest agents losing a resumed run's state when `cleanup()` was called on the original `stream()` result while the resumed run was still going. The resumed run now keeps working and finishes normally. ([#33505](https://github.com/mastra-ai/mastra/pull/33505))
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+
 ## 1.11.7
 
 ### Patch Changes

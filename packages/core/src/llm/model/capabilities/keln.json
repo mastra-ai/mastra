@@ -1,40 +1,41 @@
 {
   "attachment": [
-    "deepseek-ai/deepseek-v4.1-flash",
     "deepseek-ai/deepseek-v4.1-flash-1017",
+    "deepseek-ai/deepseek-v4.1-flash-1214",
     "google/gemma-4-31b-it",
     "moonshotai/kimi-k3.1-pro",
-    "qwen/qwen3.8-27b",
     "qwen/qwen4-35b-a3b",
     "zai-org/glm-5.3-flash",
     "zai-org/glm-5.4"
   ],
   "temperature": [
     "deepseek-ai/deepseek-v4-pro-0813",
-    "deepseek-ai/deepseek-v4.1-flash",
     "deepseek-ai/deepseek-v4.1-flash-1017",
+    "deepseek-ai/deepseek-v4.1-flash-1214",
     "google/gemma-4-31b-it",
     "minimaxai/minimax-m3.1-flash",
     "nvidia/nemotron-3-ultra-550b-a55b",
     "openai/gpt-oss-120b",
-    "qwen/qwen3.8-27b",
     "qwen/qwen4-35b-a3b",
-    "zai-org/glm-5.2",
-    "zai-org/glm-5.3",
     "zai-org/glm-5.3-flash",
     "zai-org/glm-5.4"
   ],
   "reasoning": {
-    "qwen/qwen4-35b-a3b": [
+    "nvidia/nemotron-3-ultra-550b-a55b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
+        "values": ["none", "medium", "high"]
       }
     ],
-    "qwen/qwen3.8-27b": [
+    "google/gemma-4-31b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "openai/gpt-oss-120b": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "minimaxai/minimax-m3.1-flash": [
@@ -43,10 +44,10 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "openai/gpt-oss-120b": [
+    "deepseek-ai/deepseek-v4.1-flash-1214": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "deepseek-ai/deepseek-v4-pro-0813": [
@@ -61,48 +62,25 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-ai/deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "google/gemma-4-31b-it": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/nemotron-3-ultra-550b-a55b": [
-      {
-        "type": "effort",
-        "values": ["none", "medium", "high"]
-      }
-    ],
     "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "zai-org/glm-5.2": [
+    "qwen/qwen4-35b-a3b": [
       {
         "type": "effort",
-        "values": ["none", "high", "max"]
+        "values": ["none", "low", "high", "xhigh"]
       }
     ],
-    "zai-org/glm-5.3": [
+    "zai-org/glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
     "zai-org/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

@@ -65,7 +65,7 @@ import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
-import { reembedKnowledge } from './reembed';
+import { isRateLimit, reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
@@ -194,7 +194,12 @@ export class Knowledge extends MastraBase {
       throw new Error('Knowledge semantic search needs both `vector` and `embedder`; pass both or neither.');
     }
     if (config.vector && config.embedder) {
-      this.#semantic = new KnowledgeSemanticIndex(config.vector, config.embedder, config.embedderOptions);
+      this.#semantic = new KnowledgeSemanticIndex(
+        config.vector,
+        config.embedder,
+        () => this.getStorage(),
+        config.embedderOptions,
+      );
     }
     this.#schemas = new KnowledgeSchemaRuntime(
       config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
@@ -554,14 +559,65 @@ export class Knowledge extends MastraBase {
    * resume. Failures are listed, not thrown; if the embedder keeps rate limiting, the call stops
    * early with `rateLimited: true` and a cursor that resumes where it stopped, mid-page if need be; wait before resuming. The
    * cursor is not a snapshot: pages added or removed during a run can be missed or handled twice, and
-   * a page read before a concurrent edit can overwrite the vectors that edit wrote, so rerun after
-   * concurrent writes finish. Throws without `vector` and `embedder`.
+   * only a full run without failures activates a replacement index. Throws without `vector` and `embedder`.
    *
    * @experimental
    */
   async reembed(options?: KnowledgeReembedOptions): Promise<KnowledgeReembedResult> {
     if (!this.#semantic) throw new Error('Knowledge has no `vector` and `embedder` to embed into.');
-    return reembedKnowledge(await this.getStorage(), this.#semantic, options);
+    let cursor = options?.cursor;
+    const full = options?.scope === undefined;
+    const index = full ? this.#semantic.forBackfill() : this.#semantic;
+    const manifest = await index.manifest();
+    const current = await manifest.state();
+    let failed = false;
+    // A throttled probe has no page position yet. Bind its retry to this generation
+    // and start from the probe again, before rebuilding or sending any page text.
+    const probeCursor = `${current?.state.generation ?? 'empty'}.probe`;
+    if (full && (!cursor || cursor === probeCursor)) {
+      cursor = undefined;
+      try {
+        await this.#semantic.preflight(manifest);
+      } catch (error) {
+        if (!isRateLimit(error)) throw error;
+        return {
+          embedded: { pages: 0, notes: 0, items: 0 },
+          failed: [],
+          overChunkCap: [],
+          rateLimited: true,
+          nextCursor: probeCursor,
+        };
+      }
+    }
+    let first = !cursor;
+    if (full && cursor) {
+      const [generation, status, position, ...rest] = cursor.split('.');
+      if (
+        !position ||
+        rest.length ||
+        generation !== (current?.state.generation ?? 'empty') ||
+        !['first', 'ok', 'failed', 'failed-first'].includes(status!)
+      )
+        throw new Error('Invalid Knowledge reembed cursor. Restart knowledge.reembed().');
+      cursor = position;
+      failed = status === 'failed' || status === 'failed-first';
+      first = status === 'first' || status === 'failed-first';
+    }
+    if (full) manifest.beginScan(current?.state.generation, first);
+    if (full && !cursor && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
+      await manifest.open(current.state.dimension, true);
+    }
+    const result = await reembedKnowledge(await this.getStorage(), index, { ...options, cursor });
+    if (!full) return result;
+    const state = (await manifest.state())?.state;
+    manifest.checkScan(state);
+    failed ||= result.failed.length > 0;
+    if (result.nextCursor) {
+      // A failed scan cannot activate, but it can still select its first dimension.
+      const status = manifest.awaitingFirstPublication ? (failed ? 'failed-first' : 'first') : failed ? 'failed' : 'ok';
+      result.nextCursor = `${state?.generation ?? 'empty'}.${status}.${result.nextCursor}`;
+    } else if (state && !failed) await manifest.activate(state.indexName);
+    return result;
   }
 
   /** The usage block that goes with `createTools(options)`. */
@@ -726,6 +782,7 @@ export class Knowledge extends MastraBase {
     if (!storage) {
       throw new Error('The configured storage provider does not provide a Knowledge storage domain.');
     }
+    await this.#semantic?.prepare(storage);
     return emitKnowledgeChanges(
       storage,
       change => this.#emit(change),

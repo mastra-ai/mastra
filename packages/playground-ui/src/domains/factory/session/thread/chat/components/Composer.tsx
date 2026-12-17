@@ -311,7 +311,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
         placeholder,
         disabled: textareaDisabled,
         readOnly: preview !== undefined || startingDraft,
-        style: preview ? { height: preview.height } : undefined,
+        style: preview ? { minHeight: preview.height } : undefined,
         variant,
       }}
       actions={
