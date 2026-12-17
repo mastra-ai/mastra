@@ -51,7 +51,7 @@ export function getObservabilityReaderAccess(route: object): ObservabilityReader
 /**
  * Applies `access` to the route when the app has an observability reader (`new Observability({ reader })`).
  * Runs inside the route handler, so only after the server's auth, RBAC and FGA checks have passed. Without
- * a reader, or when the reader returns `undefined`, the route's own handler answers.
+ * a reader, the route's own handler answers.
  */
 export function withObservabilityReader<TRoute extends ServerRoute<any, any, any>>(
   route: TRoute,
@@ -98,7 +98,6 @@ function readHandler(route: ServerRoute<any, any, any>) {
       path,
       environment: params.mastra.getEnvironment?.(),
     });
-    if (!response) return handler(params as never);
     // Studio reads a 401 as the caller's expired session and a 403 as their missing permission, but these
     // are about the reader's own credentials.
     if (response.status === 401 || response.status === 403) {

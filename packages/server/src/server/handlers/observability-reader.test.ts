@@ -126,7 +126,7 @@ function setup({
   auth,
 }: {
   reader?: boolean;
-  respond?: (request: Request) => Response | undefined;
+  respond?: (request: Request) => Response;
   auth?: unknown;
 } = {}) {
   const calls: ReaderCall[] = [];
@@ -833,16 +833,6 @@ describe('observability reader', () => {
       expect(error.status).toBe(404);
       expect(error.getResponse().headers.get('x-upstream')).toBe('1');
       expect(await error.getResponse().json()).toEqual({ error: 'Not on the Platform' });
-    });
-
-    it('lets the app answer when the reader returns nothing', async () => {
-      const s = setup({ respond: () => undefined });
-      await seed(s);
-
-      const result = await send(s, GET_FEEDBACK, { path: { feedbackId: 'feedback-1' } });
-
-      expect(result).toMatchObject({ ok: true, result: { feedback: { feedbackId: 'feedback-1' } } });
-      expect(s.calls).toHaveLength(1);
     });
   });
 

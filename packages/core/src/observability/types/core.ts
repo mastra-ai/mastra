@@ -338,7 +338,7 @@ export interface ObservabilityInstance {
  */
 export interface ObservabilityReader {
   /**
-   * Answer one observability read, or return `undefined` to let the app's own storage answer it.
+   * Answer one observability read.
    *
    * @param request Rebuilt by the server from the route's validated params only: the route's method and path; the
    *   query params the route declares; on other methods than GET, the validated fields its body schema declares, as
@@ -350,7 +350,7 @@ export interface ObservabilityReader {
    * @param context.path The path below the app's `/observability` route prefix, e.g. `/traces/abc`.
    * @param context.environment The app's environment (`mastra.getEnvironment()`).
    */
-  handle(request: Request, context: { path: string; environment?: string }): Promise<Response | undefined>;
+  handle(request: Request, context: { path: string; environment?: string }): Promise<Response>;
 }
 
 // ============================================================================

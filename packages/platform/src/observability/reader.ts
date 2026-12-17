@@ -10,7 +10,7 @@ export const DEFAULT_OBSERVABILITY_URL = 'https://observability.mastra.ai';
  * answer 501.
  */
 export interface PlatformObservabilityReader {
-  handle(request: Request, context: { path: string; environment?: string }): Promise<Response | undefined>;
+  handle(request: Request, context: { path: string; environment?: string }): Promise<Response>;
 }
 
 export interface ObservabilityReaderOptions {

@@ -23,12 +23,11 @@ interface ReaderCall {
 
 /**
  * A reader that answers from "the Platform": it records what the server handed it and answers
- * with `{ from: 'reader', path }`, or with `respond()` when a test sets it. `undefined` from
- * `respond()` leaves the request to the app's own storage.
+ * with `{ from: 'reader', path }`, or with `respond()` when a test sets it.
  */
 function recordingReader() {
   const calls: ReaderCall[] = [];
-  let respond: (call: ReaderCall) => Response | undefined = call => Response.json({ from: 'reader', path: call.path });
+  let respond: (call: ReaderCall) => Response = call => Response.json({ from: 'reader', path: call.path });
   const reader: ObservabilityReader = {
     async handle(request, { path, environment }) {
       const call = {
@@ -310,15 +309,6 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     expect(new URL(calls[0]!.url).pathname).toBe('/api/observability/feedback/f%2F1');
     expect(new URL(calls[0]!.url).search).toBe('');
     expect(calls[0]!.body).toBe('');
-  });
-
-  it("answers from the app's own storage when the reader passes", async () => {
-    const { url, calls, respondWith } = await start();
-    respondWith(() => undefined);
-    const response = await fetch(`${url}/api/observability/scores`);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ scores: [] });
-    expect(calls).toHaveLength(1);
   });
 
   it("passes the reader's error responses through unchanged", async () => {
