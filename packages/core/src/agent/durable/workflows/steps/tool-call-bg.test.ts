@@ -1322,6 +1322,96 @@ describe('durable tool-call background task dispatch', () => {
     expect(messageList.updateToolInvocation).not.toHaveBeenCalled();
   });
 
+  it('keeps both start records when one background start refreshes the shared message while the other records its start', async () => {
+    const { MessageList } = await import('../../../message-list');
+    const pubsub = mockPubsub();
+    const assistant = {
+      id: 'assistant-1',
+      role: 'assistant' as const,
+      createdAt: new Date(),
+      threadId: 'thread-1',
+      resourceId: 'user-1',
+      content: {
+        format: 2 as const,
+        parts: ['call-1', 'call-2'].map(toolCallId => ({
+          type: 'tool-invocation' as const,
+          toolInvocation: { state: 'call' as const, toolCallId, toolName: TOOL_NAME, args: {} },
+        })),
+      },
+    };
+    // The shared message as storage holds it: no start recorded yet. Loaded from memory, so a start refreshes it.
+    let stored = JSON.parse(JSON.stringify(assistant));
+    const messageList = new MessageList({ threadId: 'thread-1', resourceId: 'user-1' }).add(assistant, 'memory');
+    const memory = { recall: vi.fn(async () => ({ messages: [JSON.parse(JSON.stringify(stored))] })) };
+    // A save queue: each flush runs its beforePersist, then saves, one at a time. The first waits on a gate.
+    let openGate!: () => void;
+    const gate = new Promise<void>(resolve => (openGate = resolve));
+    let queue: Promise<void> = gate;
+    const saveQueueManager = {
+      flushMessages: vi.fn((list: any, _threadId: string, _config: unknown, opts: any) => {
+        queue = queue.then(async () => {
+          await opts?.beforePersist?.();
+          const message = list.get.all.db().find((m: any) => m.id === 'assistant-1');
+          stored = JSON.parse(JSON.stringify(message));
+        });
+        return queue;
+      }),
+    };
+    vi.mocked(resolveBackgroundConfig).mockReturnValue({
+      runInBackground: true,
+      timeoutMs: 30_000,
+      maxRetries: 0,
+    } as any);
+    const onExecution: Record<string, any> = {};
+    let dispatching = '';
+    vi.mocked(createBackgroundTask).mockImplementation((_mgr: any, opts: any) => {
+      const taskId = `task-${dispatching}`;
+      onExecution[dispatching] = opts.context.onExecution;
+      return {
+        dispatch: vi.fn().mockResolvedValue({ task: { id: taskId }, fallbackToSync: false }),
+        checkIfRunning: vi.fn().mockResolvedValue(false),
+        restart: vi.fn(),
+        task: { id: taskId },
+        cancel: vi.fn(),
+        waitForCompletion: vi.fn(),
+      } as any;
+    });
+    const initData = makeInitData({ state: { threadId: 'thread-1', resourceId: 'user-1', threadExists: true } });
+    for (const toolCallId of ['call-1', 'call-2']) {
+      dispatching = toolCallId;
+      // Each step takes the run's tools from a fresh registry entry around the same list.
+      setupRegistry({ messageList, saveQueueManager, memory });
+      await (createDurableToolCallStep() as any).execute({
+        inputData: { ...baseInput(), toolCallId },
+        mastra: { getLogger: () => undefined, getServer: () => undefined },
+        suspend: vi.fn(),
+        requestContext: new Map(),
+        getInitData: () => initData,
+        getState: async () => ({}),
+        [PUBSUB_SYMBOL]: pubsub,
+      });
+    }
+    const start = (toolCallId: string) =>
+      onExecution[toolCallId]({
+        runId: RUN_ID,
+        taskId: `task-${toolCallId}`,
+        toolCallId,
+        toolName: TOOL_NAME,
+        agentId: AGENT_ID,
+        startedAt: new Date(),
+      });
+
+    // call-1 refreshes from storage inside the queue; call-2 records its start while call-1's save waits.
+    const first = start('call-1');
+    await vi.waitFor(() => expect(saveQueueManager.flushMessages).toHaveBeenCalledTimes(1));
+    const second = start('call-2');
+    await vi.waitFor(() => expect(saveQueueManager.flushMessages).toHaveBeenCalledTimes(2));
+    openGate();
+    await Promise.all([first, second]);
+
+    expect(Object.keys(stored.content.metadata?.backgroundTasks ?? {}).sort()).toEqual(['call-1', 'call-2']);
+  });
+
   it('onChunk emits tool-call + tool-result chunks via PubSub on completion', async () => {
     const pubsub = mockPubsub();
     setupRegistry();

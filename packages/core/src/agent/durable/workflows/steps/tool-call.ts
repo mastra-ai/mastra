@@ -3179,10 +3179,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   // thread's earlier saves (another background task's included) have landed first.
                   beforePersist: skipUnverified(list, async () => {
                     await assertNotSuperseded();
-                    const refreshed = stale && (await refreshRetainedInvocation(list));
+                    if (stale) await refreshRetainedInvocation(list);
                     if (invocationUnverified) throw new UnverifiedToolCallMessageError();
-                    // The update is idempotent, so it is applied again on top of the saved copy.
-                    if (refreshed) await apply();
+                    // Applied again whether or not this task refreshed: another task's refresh, run since this
+                    // update was first applied, may have replaced the copy. The update is idempotent.
+                    await apply();
                   }),
                 }),
               );
