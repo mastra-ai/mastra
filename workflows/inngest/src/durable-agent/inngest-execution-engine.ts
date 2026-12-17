@@ -59,6 +59,11 @@ export function inngestExecutionEngineClass(options: InngestExecutionEngineOptio
       return false;
     }
 
+    /** As in `createInngestAgent()`, a local-only abort detaches this process from the run without stopping it. */
+    override get keepsStreamOnLocalAbort(): boolean {
+      return true;
+    }
+
     /** The function that runs a step ends its span, even after the caller reported the run's error. */
     override endsStepOnRunError(): boolean {
       return false;

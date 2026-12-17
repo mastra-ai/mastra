@@ -10624,7 +10624,7 @@ export class Agent<
   #abortThreadStreamLocally(options: AgentAbortThreadOptions): boolean {
     const scopeKey = `${options.threadId ?? ''}|${options.resourceId ?? ''}`;
     const wrapperClose = getScopeStreamSlot(this.activeStreamUntilIdle, scopeKey, options.expectedRunId);
-    if (wrapperClose) {
+    if (wrapperClose && !(options.localOnly && this.#engine().keepsStreamOnLocalAbort)) {
       wrapperClose();
       return true;
     }
