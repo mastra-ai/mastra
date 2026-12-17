@@ -3075,7 +3075,9 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
           limit: 10,
         })
       ).find(start => start.bindingId === binding.id);
-      await storage.handOffPendingStart({ ...claimed!, ownerId: 'worker' }, now);
+      // A host's kickoff from before hosts reported their runs to the board: handed off as `running`.
+      await storage.completePendingStart({ ...claimed!, ownerId: 'worker' }, now);
+      await storage.ops.updateMany('factory_pending_starts', { id: claimed!.id }, { status: 'running' });
       expect(
         (await storage.listPendingStarts(ORG, PROJECT_ID, { statuses: ['running'] })).map(s => s.bindingId),
       ).toEqual([binding.id]);
