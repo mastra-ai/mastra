@@ -574,7 +574,7 @@ export async function runDurableFinishSideEffects({
       return undefined;
     });
 
-    if (registryEntry?.streamThreadTitle ?? initData.options?.streamThreadTitle) titleForStream = savedTitle;
+    if (registryEntry?.streamThreadTitle) titleForStream = savedTitle;
 
     // Run hooks and the user callback run after the title is saved but never hold FINISH.
     const { threadId, resourceId } = durableState;

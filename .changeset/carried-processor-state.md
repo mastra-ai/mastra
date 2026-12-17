@@ -17,5 +17,3 @@ class WordCounter implements Processor {
   }
 }
 ```
-
-`TokenLimiterProcessor` uses it, so a durable run's output limit counts every step's text even when the steps ran in different processes. Before, a step in another process started counting from zero and could stream text past the limit.
