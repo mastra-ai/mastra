@@ -1,0 +1,189 @@
+---
+title: 'Reference: ToolResultTruncationProcessor | Processors'
+description: 'The ToolResultTruncationProcessor replaces large tool results in the prompt with a numbered preview and gives the model a readToolResult tool to page through or search the rest.'
+packages:
+  - '@mastra/core'
+---
+
+# ToolResultTruncationProcessor
+
+The `ToolResultTruncationProcessor` is an **input processor** that keeps large tool results out of the prompt. When a tool result is over the token budget, the model receives a numbered preview of its first lines instead. The processor also adds a `readToolResult` tool so the model can read the rest by line offset or find lines that contain a search term.
+
+Only the outgoing prompt changes. Your application, the stream, and stored history keep the full original result.
+
+## Usage example
+
+```typescript title="src/mastra/agents/data-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ToolResultTruncationProcessor } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'data-agent',
+  name: 'Data Agent',
+  instructions: 'You answer questions about sales data.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  tools: { queryDatabase },
+  inputProcessors: [
+    new ToolResultTruncationProcessor({
+      maxTokens: 300,
+      previewLines: 3,
+      enableSearch: true,
+    }),
+  ],
+})
+```
+
+## Constructor parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'options',
+    type: 'ToolResultTruncationProcessorOptions',
+    description: 'Configuration options for the processor',
+    isOptional: true,
+    properties: [
+      {
+        type: 'ToolResultTruncationProcessorOptions',
+        parameters: [
+          {
+            name: 'maxTokens',
+            type: 'number',
+            description:
+              'Token budget for one tool result in the prompt. A result over this budget is replaced with a preview. Each `readToolResult` page stays within the same budget.',
+            isOptional: true,
+            defaultValue: '2000',
+          },
+          {
+            name: 'previewLines',
+            type: 'number',
+            description: 'Number of lines shown in the preview, subject to `maxTokens`.',
+            isOptional: true,
+            defaultValue: '20',
+          },
+          {
+            name: 'enableSearch',
+            type: 'boolean',
+            description:
+              'Lets `readToolResult` return only the lines that contain a `pattern`. The search is a case-insensitive literal match, not a regular expression.',
+            isOptional: true,
+            defaultValue: 'true',
+          },
+        ],
+      },
+    ],
+  },
+]}
+/>
+
+## Returns
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description: "Processor identifier set to 'tool-result-truncation'",
+    isOptional: false,
+  },
+  {
+    name: 'name',
+    type: 'string',
+    description: "Processor display name set to 'ToolResultTruncationProcessor'",
+    isOptional: false,
+  },
+  {
+    name: 'processInputStep',
+    type: '(args: ProcessInputStepArgs) => ProcessInputStepResult | undefined',
+    description:
+      'Adds the `readToolResult` tool for the step when a stored tool result is likely over budget. Returns undefined when no tool result is large.',
+    isOptional: false,
+  },
+  {
+    name: 'processLLMRequest',
+    type: '(args: ProcessLLMRequestArgs) => ProcessLLMRequestResult | undefined',
+    description:
+      'Replaces each over-budget tool result in the outgoing prompt with a preview. Changes are transient and are not persisted to the message list or memory.',
+    isOptional: false,
+  },
+]}
+/>
+
+## How it works
+
+On each step, the processor checks the tool results in the conversation. If one is over `maxTokens`, it adds a `readToolResult` tool to the step. Before the request is sent to the model, it replaces each over-budget tool result with a preview:
+
+```text
+Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 482
+1   [
+2   {"total":200,"vendor":"Vendor 0"},
+3   {"total":200,"vendor":"Vendor 1"},
+Next offset=4
+```
+
+The processor measures and splits the value the model would have seen, after redaction and [`toModelOutput`](/docs/agents/tools#shape-output-for-the-model). The model can't use `readToolResult` to read data that `toModelOutput` hides.
+
+Text results are split on line breaks. JSON results are laid out one entry per line, so an array of records reads as one record per line. A line longer than the line width is soft-wrapped across numbered lines, and a `+` after a line number marks the continuation of the line before it.
+
+Results the model receives as images or other media aren't truncated.
+
+## `readToolResult` input
+
+<PropertiesTable
+  content={[
+  {
+    name: 'toolCallId',
+    type: 'string',
+    description: 'The tool call ID shown in the preview.',
+    isOptional: false,
+  },
+  {
+    name: 'offset',
+    type: 'number',
+    description: '1-based line to start at.',
+    isOptional: true,
+    defaultValue: '1',
+  },
+  {
+    name: 'limit',
+    type: 'number',
+    description: 'Maximum lines to return, from 1 to 200. A page also stops at `maxTokens`.',
+    isOptional: true,
+    defaultValue: '200',
+  },
+  {
+    name: 'pattern',
+    type: 'string',
+    description:
+      'Returns only the lines that contain this text, case-insensitive. Available when `enableSearch` is `true`.',
+    isOptional: true,
+  },
+]}
+/>
+
+A page ends with `Next offset=N` when more lines remain, or `End of result.` at the end. A search ends with `Next offset=N` when more matches remain, or `End of matches.` To continue, call `readToolResult` again with `offset` set to the last returned line + 1:
+
+```typescript
+readToolResult({ toolCallId: 'call_1', offset: 4, limit: 10 })
+readToolResult({ toolCallId: 'call_1', pattern: 'Northfield' })
+// 305   {"total":1300,"vendor":"Northfield"},
+// End of matches.
+```
+
+A tool call ID that wasn't truncated in the current step returns `RESULT_UNAVAILABLE`.
+
+## When the processor leaves results untouched
+
+The processor sends the full result when the model can't call `readToolResult` on that step:
+
+- The agent already has a tool named `readToolResult`. The processor never replaces your tool.
+- `toolChoice` is `'none'` or forces a specific tool.
+- A later processor or `prepareStep()` removes `readToolResult` from the step's tools or active tools.
+
+Truncated lines are kept in memory for the current step only. The processor needs no sandbox or external store.
+
+## Related
+
+- [Processors](/docs/agents/processors)
+- [ToolCallFilter](/reference/processors/tool-call-filter)
+- [TokenLimiterProcessor](/reference/processors/token-limiter-processor)
