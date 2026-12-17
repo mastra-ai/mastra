@@ -7,7 +7,7 @@ import type { RunHooks } from '../../../../agent';
 import { noopLogger } from '../../../../logger';
 import { ConsoleLogger } from '../../../../logger/default-logger';
 import { MockMemory } from '../../../../memory/mock';
-import type { ProcessInputStepArgs, ProcessOutputStreamArgs } from '../../../../processors';
+import type { ProcessInputStepArgs, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../../../../processors';
 import { RequestContext } from '../../../../request-context';
 import { createTool } from '../../../../tools';
 import {
@@ -835,6 +835,73 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     ]);
   });
 
+  function awaitedBackgroundLookup(outputProcessors: any[], log: Logged[]) {
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look up a status.',
+      inputSchema: z.object({ query: z.string() }),
+      background: { enabled: true, timeoutMs: 5000 },
+      execute: async ({ query }) => ({ status: `ok:${query}` }),
+    });
+    return runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup },
+      agentBackgroundTasks: { tools: { lookup: true } },
+      backgroundTasks: { enabled: true },
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: outputProcessors,
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ ...lookupCall, arguments: { query: 'alpha', _background: { disposition: 'awaited' } } }] },
+        );
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+  }
+
+  it("leave out an awaited background task's result an output processor may rewrite on the stream", async () => {
+    const log: Logged[] = [];
+    const { output, chunks } = await awaitedBackgroundLookup(
+      [
+        {
+          id: 'redact-lookup',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+            part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: '[redacted]' } } : part,
+        },
+      ],
+      log,
+    );
+
+    expect(await output.text).toBe(ANSWER);
+    expect(chunks!.filter(chunk => chunk.type === 'tool-result').map(chunk => chunk.payload.result)).toEqual([
+      '[redacted]',
+    ]);
+    // A durable step returns the task's stored result, while its chunk is processed on its own.
+    expect(log[0]!.event.toolResults).toEqual(
+      isDurableEngineVariant(engine) ? [] : [{ toolCallId: 'call_lookup', toolName: 'lookup', result: '[redacted]' }],
+    );
+    const finish = chunks!.find(chunk => chunk.type === 'finish');
+    expect(JSON.stringify([await output.steps, finish])).not.toContain('hiddenFromRunHooks');
+  });
+
+  it("report an awaited background task's result when no output processor rewrites streamed chunks", async () => {
+    const log: Logged[] = [];
+    const { output } = await awaitedBackgroundLookup(
+      [{ id: 'result-only', processOutputResult: async ({ messages }: ProcessOutputResultArgs) => messages }],
+      log,
+    );
+
+    expect(await output.text).toBe(ANSWER);
+    expect(log[0]!.event.toolResults).toEqual([
+      { toolCallId: 'call_lookup', toolName: 'lookup', result: { status: 'ok:alpha' } },
+    ]);
+  });
+
   it('report a tool result an output processor emptied as the stream emitted it', async () => {
     const log: Logged[] = [];
 
@@ -862,6 +929,49 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(log[0]!.event.toolResults).toHaveLength(1);
     expect(log[0]!.event.toolResults![0]).toMatchObject({ toolCallId: 'call_lookup', toolName: 'lookup' });
     expect(log[0]!.event.toolResults![0]!.result).toBeUndefined();
+  });
+
+  it('keep what the run hooks read off the steps the stream and processors get', async () => {
+    const stepsSeen: unknown[] = [];
+
+    const { output, chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      inputProcessors: [
+        {
+          id: 'step-reader',
+          processInputStep: async ({ steps, stepNumber }: ProcessInputStepArgs) => {
+            if (stepNumber === 1) stepsSeen.push(steps);
+            return {};
+          },
+        },
+      ],
+      agentOutputProcessors: [
+        {
+          id: 'redact-lookup',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+            part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: '[redacted]' } } : part,
+          processOutputResult: async ({ messages, result }: ProcessOutputResultArgs) => {
+            stepsSeen.push(result.steps);
+            return messages;
+          },
+        },
+      ],
+      fixtures: toolThenAnswer,
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    stepsSeen.push(
+      await output.steps,
+      chunks!.find(chunk => chunk.type === 'finish'),
+    );
+    expect(stepsSeen).toHaveLength(4);
+    expect(stepsSeen.every(Boolean)).toBe(true);
+    expect(JSON.stringify(stepsSeen)).not.toContain('emittedResult');
   });
 
   it('report the result of a call beforeApproval rejected as the stream emitted it', async () => {
@@ -899,6 +1009,44 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(log[0]!.event.toolResults).toEqual([
       { toolCallId: 'call_lookup', toolName: 'lookup', result: '[redacted]' },
     ]);
+  });
+
+  it('leave out the result of a call beforeApproval rejected when an output processor dropped it', async () => {
+    const log: Logged[] = [];
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look up a status.',
+      inputSchema: z.object({ query: z.string() }),
+      requireApproval: true,
+      beforeApproval: async () => ({ proceed: false, output: 'No such entry.' }),
+      execute: async () => ({ status: 'ok' }),
+    });
+
+    const { output, chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup },
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: [
+        {
+          id: 'drop-lookup',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) => (part.type === 'tool-result' ? null : part),
+        },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', hasToolResult: false }, { toolCalls: [lookupCall] });
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    expect(log[0]!.event).toMatchObject({ finishReason: 'tool-calls', toolResults: [] });
+    const finish = chunks!.find(chunk => chunk.type === 'finish');
+    expect(finish).toBeDefined();
+    expect(JSON.stringify([await output.steps, finish])).not.toContain('hiddenFromRunHooks');
   });
 
   it('leave out a tool call that failed, as the stream emitted no result for it', async () => {
