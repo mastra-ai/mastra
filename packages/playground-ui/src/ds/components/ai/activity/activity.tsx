@@ -177,7 +177,7 @@ export interface ActivityLabelProps extends Omit<ComponentProps<typeof Txt>, 'wr
   /** Breaks a long label over several lines instead of cutting it. */
   wrap?: boolean;
   /** Never shrinks nor ends in an ellipsis, for a line whose own box clips and fades the words it hides. By default
-   * the label is cut with an ellipsis. */
+   * the label is cut with an ellipsis, once a detail beside it has given up its room. */
   clip?: boolean;
 }
 
@@ -189,11 +189,7 @@ export const ActivityLabel = ({ wrap = false, clip = false, className, ...props 
       as="span"
       variant={prominent ? 'subheading' : 'caption'}
       tone="muted"
-      className={cn(
-        clip ? CLIPPED : wrap ? 'min-w-0 break-words' : 'shrink-0 truncate',
-        LIFTS_TO_FOREGROUND,
-        className,
-      )}
+      className={cn(clip ? CLIPPED : cn('min-w-0', wrap ? 'break-words' : 'truncate'), LIFTS_TO_FOREGROUND, className)}
       {...props}
     />
   );
@@ -212,6 +208,9 @@ export interface ActivityDetailProps extends Omit<ComponentProps<typeof Txt>, 'f
   clip?: boolean;
 }
 
+/** The detail takes the room the label leaves it, down to 6rem, before the label gives up any of its own. */
+const YIELDS = 'max-w-fit shrink-0 grow basis-24';
+
 export const ActivityDetail = ({ wrap = false, clip = false, className, children, ...props }: ActivityDetailProps) => {
   const arriving = useArriving();
   const prominent = useContext(ActivityContext)?.prominent ?? false;
@@ -223,7 +222,7 @@ export const ActivityDetail = ({ wrap = false, clip = false, className, children
       variant={prominent ? 'body' : 'caption'}
       tone="muted"
       className={cn(
-        clip ? CLIPPED : cn('min-w-0', wrap ? 'break-words' : 'truncate'),
+        clip ? CLIPPED : cn('min-w-0', YIELDS, wrap ? 'break-words' : 'truncate'),
         LIFTS_TO_FOREGROUND,
         arriving,
         className,
@@ -304,17 +303,17 @@ export const ActivityHeadline = ({
 }: ActivityHeadlineProps) => {
   const { status } = useActivity();
   const hasBadges = Boolean(badges);
-  const labelShrinks = Boolean(description) || !detail;
 
   return (
     <ActivityHeader {...props}>
       <ActivityLeading>{leading}</ActivityLeading>
       <ActivityIcon>{icon}</ActivityIcon>
       <span className={cn('contents', hasBadges && 'flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1')}>
-        <ActivityLabel className={cn(labelShrinks && 'min-w-0 shrink')}>{description || label}</ActivityLabel>
+        <ActivityLabel>{description || label}</ActivityLabel>
         {badges}
         {!description && detail && (
-          <ActivityDetail wrap={wrapDetail} className={cn(hasBadges && 'max-w-fit grow basis-40')}>
+          // Beside badges the detail moves under them rather than squeezing below 10rem.
+          <ActivityDetail wrap={wrapDetail} className={cn(hasBadges && 'shrink basis-40')}>
             {detail}
           </ActivityDetail>
         )}

@@ -425,7 +425,7 @@ export const Done: Story = {
     const line = await canvas.findByRole('group', { name: 'Read files, searched code, ran a command, and 3 more' });
     await expect(within(line).getByText('1 failed')).toBeVisible();
     await userEvent.click(within(line).getAllByRole('button')[0] ?? line);
-    await expect(within(line).getByRole('group', { name: 'Signal: knowledge-scopes' })).toBeVisible();
+    await expect(within(line).getByRole('group', { name: 'Signal: Knowledge scopes' })).toBeVisible();
     await expect(canvas.getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
   },
 };

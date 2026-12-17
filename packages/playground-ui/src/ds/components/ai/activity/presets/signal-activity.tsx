@@ -35,33 +35,41 @@ const signalIcons = {
 export function SignalActivity({ kind, label, message, detail, mode, defaultOpen, copyable }: SignalActivityProps) {
   const Icon = signalIcons[kind];
   const name = humanize(label);
+  const hasMessage = message.trim() !== '';
   const lineHoldsMessage = detail === undefined && messagePreviewShowsAll(message);
+  // Only a message the line can't hold opens: a signal with nothing more to say stays a plain line.
+  const folds = hasMessage && !lineHoldsMessage;
 
   return (
-    <Activity
-      foldable={!lineHoldsMessage}
-      defaultOpen={defaultOpen}
-      data-signal-kind={kind}
-      aria-label={`Signal: ${name}`}
-    >
+    <Activity foldable={folds} defaultOpen={defaultOpen} data-signal-kind={kind} aria-label={`Signal: ${name}`}>
       <ActivityTrigger>
         <ActivityHeader>
           <ActivityIcon className="[&_svg]:size-icon-md">
             <Icon />
           </ActivityIcon>
           <ActivityLabel className="text-subheading">{name}</ActivityLabel>
-          {mode && <ActivityLabel className="text-body-sm">{mode}</ActivityLabel>}
-          {detail && <ActivityDetail className="text-body-sm">{detail}</ActivityDetail>}
-          {lineHoldsMessage && message && (
-            <ActivityLabel wrap className="text-body-sm">
+          {mode && <ActivityLabel className="shrink-0 text-body-sm">{mode}</ActivityLabel>}
+          {/* With nothing to open, the line is the only place the detail is read, so it wraps rather than cuts. */}
+          {detail && (
+            <ActivityDetail wrap={!folds} className="text-body-sm">
+              {detail}
+            </ActivityDetail>
+          )}
+          {lineHoldsMessage && hasMessage && (
+            <ActivityDetail wrap className="text-body-sm">
               {message}
-            </ActivityLabel>
+            </ActivityDetail>
           )}
           <ActivityDisclosure />
         </ActivityHeader>
       </ActivityTrigger>
-      {!lineHoldsMessage && (
+      {folds && (
         <ActivityContent>
+          {detail && (
+            <Txt variant="meta" font="mono" tone="muted" className="break-all">
+              {detail}
+            </Txt>
+          )}
           {copyable ? (
             <ToolCallOutput text={message.trim()} />
           ) : (
