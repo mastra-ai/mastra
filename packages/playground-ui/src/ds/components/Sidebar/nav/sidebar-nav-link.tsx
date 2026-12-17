@@ -135,9 +135,7 @@ function navInteractiveRow({
   // "you are here", and a fill says nothing to a screen reader.
   const current = isActive ? ('page' as const) : undefined;
   const caret =
-    opensView && state !== 'collapsed' ? (
-      <IconChevronRightMedium aria-hidden="true" className="!size-icon-sm opacity-55" />
-    ) : null;
+    opensView && state !== 'collapsed' ? <IconChevronRightMedium aria-hidden="true" className="!size-icon-sm" /> : null;
 
   if (render || asChild) {
     const slotted = render ?? children;
