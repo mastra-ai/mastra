@@ -2186,7 +2186,7 @@ describe('ChatChannelOutputProcessor', () => {
 
         expect(calls.filter(c => c.kind === 'post' || c.kind === 'editMessage')).toEqual([]);
         expect(calls.filter(c => c.kind === 'postEphemeral')).toEqual([
-          { kind: 'postEphemeral', user: 'U1', arg: 'PRIVATE approval', options: { fallbackToDM: true } },
+          { kind: 'postEphemeral', user: 'U1', arg: 'PRIVATE approval', options: { fallbackToDM: false } },
         ]);
         expect((channels as any).pendingApprovalCards.get('t1')?.messageId).toMatch(/^e/);
       });
@@ -2220,6 +2220,35 @@ describe('ChatChannelOutputProcessor', () => {
 
           expect(calls.filter(c => c.kind === 'editMessage')).toEqual([]);
           expect(calls.filter(c => c.kind === 'postEphemeral').map(c => c.arg)).toEqual(['PRIVATE result']);
+        },
+      );
+
+      it.each([true, false])(
+        'keeps a result private when editing the private card fails (streaming: %s)',
+        async streaming => {
+          const toolDisplay = (event: any) =>
+            event.kind === 'result' ? { kind: 'post', message: 'RESULT' } : privately(event);
+          const { channels, calls, chatThread, adapter } = makeChannels({ streaming, toolDisplay });
+          adapter.editMessage.mockRejectedValueOnce(new Error('expired'));
+          (channels as any).pendingApprovalCards.set('t1', { messageId: 'ephemeral:1', private: true });
+          await drive(channels, [resultChunks[1]], chatThread, undefined, new Map(), 'U1');
+
+          expect(calls.filter(c => c.kind === 'post')).toEqual([]);
+          expect(calls.filter(c => c.kind === 'postEphemeral').map(c => [(c as any).user, c.arg])).toEqual([
+            ['U1', 'RESULT'],
+          ]);
+        },
+      );
+
+      it.each([true, false])(
+        'posts to everyone where the platform has no ephemeral messages (streaming: %s)',
+        async streaming => {
+          const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay: privately });
+          chatThread.postEphemeral = vi.fn(async () => null);
+          await drive(channels, approvalChunks, chatThread, undefined, new Map(), 'U1');
+
+          expect(calls.filter(c => c.kind === 'post').map(c => (c as any).arg)).toEqual(['PRIVATE approval']);
+          expect((channels as any).pendingApprovalCards.get('t1')?.private).toBeUndefined();
         },
       );
 

@@ -355,9 +355,7 @@ export async function runStreamingDriver({
   const postOutOfBand = async (message: PostableMessage, privateTo?: string): Promise<string | undefined> => {
     await closeSession();
     try {
-      const id = await postToolMessage(chatThread, message, privateTo);
-      if (privateTo && id) privateIds.add(id);
-      return id;
+      return await postToolMessage(chatThread, message, privateTo, privateIds);
     } catch (e) {
       logger?.debug?.('[CHANNEL] streaming out-of-band post failed', { error: e });
       return undefined;
@@ -416,9 +414,10 @@ export async function runStreamingDriver({
   ) => {
     await closeSession();
     if (knownPrivate && messageId) privateIds.add(messageId);
-    const target = privateEditTarget(messageId, privateTo, privateIds);
-    const id = await editOrPostMessage({ adapter, chatThread, messageId: target, message, privateTo, logger });
-    if (privateTo && id) privateIds.add(id);
+    // Whatever replaces a private card stays private, so a failed edit never posts it to the channel.
+    const to = privateTo ?? (messageId && privateIds.has(messageId) ? requesterId : undefined);
+    const target = privateEditTarget(messageId, to, privateIds);
+    await editOrPostMessage({ adapter, chatThread, messageId: target, message, privateTo: to, privateIds, logger });
   };
 
   for await (const chunk of stream) {
@@ -831,11 +830,10 @@ export async function runStreamingDriver({
         try {
           await adapter.editMessage(chatThread.id, messageId, approvalMessage);
         } catch {
-          messageId = await postToolMessage(chatThread, approvalMessage, privateTo);
+          messageId = await postToolMessage(chatThread, approvalMessage, privateTo, privateIds);
         }
       } else {
-        messageId = await postToolMessage(chatThread, approvalMessage, privateTo);
-        if (privateTo && messageId) privateIds.add(messageId);
+        messageId = await postToolMessage(chatThread, approvalMessage, privateTo, privateIds);
       }
       // Keep `toolMessageIds` in sync so the eventual `tool-result` edits the
       // same message (whether we edited the existing card or had to repost).
@@ -848,7 +846,7 @@ export async function runStreamingDriver({
         runId: (chunk as { runId?: string }).runId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
-        ...(privateTo && { private: true }),
+        ...(messageId && privateIds.has(messageId) && { private: true }),
       });
       continue;
     }

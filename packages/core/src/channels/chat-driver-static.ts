@@ -159,10 +159,18 @@ export async function runStaticDriver({
     knownPrivate = false,
   ) => {
     if (knownPrivate && messageId) privateIds.add(messageId);
-    const target = privateEditTarget(messageId, privateTo, privateIds);
-    const id = await editOrPostMessage({ adapter, chatThread, messageId: target, message: content, privateTo, logger });
-    if (privateTo && id) privateIds.add(id);
-    return id;
+    // Whatever replaces a private card stays private, so a failed edit never posts it to the channel.
+    const to = privateTo ?? (messageId && privateIds.has(messageId) ? requesterId : undefined);
+    const target = privateEditTarget(messageId, to, privateIds);
+    return editOrPostMessage({
+      adapter,
+      chatThread,
+      messageId: target,
+      message: content,
+      privateTo: to,
+      privateIds,
+      logger,
+    });
   };
 
   const resetRunState = () => {
@@ -376,7 +384,7 @@ export async function runStaticDriver({
         runId: chunk.runId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
-        ...(approvalMessage?.privateTo && { private: true }),
+        ...(finalMessageId && privateIds.has(finalMessageId) && { private: true }),
       });
       continue;
     }

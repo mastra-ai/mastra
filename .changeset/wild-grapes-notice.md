@@ -2,7 +2,7 @@
 '@mastra/core': minor
 ---
 
-Added `visibility: 'requester'` to channel `toolDisplay` post results. The message shows only to the person whose message started the run, so nobody else in a shared channel can press its Approve, Deny or connect buttons. On Slack it posts as an ephemeral message; DMs and runs nobody started still post to everyone.
+Added `visibility: 'requester'` to channel `toolDisplay` post results. The message shows only to the person whose message started the run, so nobody else in a shared channel can press its Approve, Deny or connect buttons. On Slack it posts as an ephemeral message. It posts to everyone in DMs, in runs nobody started, and on platforms without ephemeral messages. When a server that didn't post the approval card handles the click, the resumed run's private messages go to the person who answered it.
 
 ```ts
 toolDisplay: event =>

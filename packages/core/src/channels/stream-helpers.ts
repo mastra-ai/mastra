@@ -349,9 +349,11 @@ export async function editOrPostMessage(args: {
   message: PostableMessage;
   /** Posts only to this user (see {@link postToolMessage}). */
   privateTo?: string;
+  /** Collects the ids of messages that went out privately. */
+  privateIds?: Set<string>;
   logger?: IMastraLogger;
 }): Promise<string | undefined> {
-  const { adapter, chatThread, messageId, message, privateTo, logger } = args;
+  const { adapter, chatThread, messageId, message, privateTo, privateIds, logger } = args;
   if (messageId) {
     try {
       await adapter.editMessage(chatThread.id, messageId, message);
@@ -361,7 +363,7 @@ export async function editOrPostMessage(args: {
     }
   }
   try {
-    return await postToolMessage(chatThread, message, privateTo);
+    return await postToolMessage(chatThread, message, privateTo, privateIds);
   } catch (e) {
     logger?.debug?.('[CHANNEL] edit-fallback post failed', { error: e });
     return undefined;
@@ -393,16 +395,23 @@ export function privateEditTarget(
   return !privateTo || (messageId !== undefined && privateIds.has(messageId)) ? messageId : undefined;
 }
 
-/** Posts a tool message to everyone, or ephemerally to `privateTo` (a DM where the platform can't). */
+/**
+ * Posts a tool message ephemerally to `privateTo`, adding its id to `privateIds`, or to everyone.
+ * A platform without ephemeral messages posts to everyone: a card sent to a DM instead would
+ * answer from a thread no run is mapped to, so its buttons could never resume the run.
+ */
 export async function postToolMessage(
   chatThread: Pick<Thread, 'post' | 'postEphemeral'>,
   message: PostableMessage,
   privateTo: string | undefined,
+  privateIds?: Set<string>,
 ): Promise<string | undefined> {
-  const sent = privateTo
-    ? await chatThread.postEphemeral(privateTo, message, { fallbackToDM: true })
-    : await chatThread.post(message);
-  return sent?.id;
+  const ephemeral = privateTo ? await chatThread.postEphemeral(privateTo, message, { fallbackToDM: false }) : null;
+  if (ephemeral) {
+    privateIds?.add(ephemeral.id);
+    return ephemeral.id;
+  }
+  return (await chatThread.post(message))?.id;
 }
 
 /**
