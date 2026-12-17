@@ -151,7 +151,7 @@ if (workflows) {
 }
 ```
 
-Without `agentId`, runs of every agent are listed. Check a run's agent before you resume it.
+Without `agentId`, runs of every agent are listed, and a run doesn't name its agent. To resume a run, find it with the `agentId` of the agent you resume it on.
 
 Run snapshots are only persisted while a run is waiting on input and are deleted when it finishes, so suspended runs are the only runs discoverable from storage. Suspended runs only survive restarts when the Mastra instance has a persistent [storage provider](/docs/storage) configured. With the default in-memory store, snapshots are lost on restart.
 

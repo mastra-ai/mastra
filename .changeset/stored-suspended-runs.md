@@ -16,4 +16,4 @@ if (workflows) {
 }
 ```
 
-Without `agentId`, runs of every agent are listed. Check a run's agent before you resume it.
+Without `agentId`, runs of every agent are listed, and a run doesn't name its agent. To resume a run, find it with the `agentId` of the agent you resume it on.

@@ -180,7 +180,8 @@ export function getSnapshotReturnScorerData(
  *
  * With `agentId`, only runs whose snapshot names that agent are listed. Without it, every agent's
  * runs are, as a host that shows which threads wait on a person needs, whichever agent runs each
- * thread: such a host must not resume a run it did not check the agent of.
+ * thread. A listed run does not name its agent, so a host that resumes one finds it with that
+ * agent's id first.
  */
 export async function listStoredSuspendedRuns(
   workflowsStore: WorkflowsStorage,
