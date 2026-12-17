@@ -1418,7 +1418,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
         await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
         // By id: the recall of a whole thread grows with its length, and this runs on every recovery.
-        const recalled = await readForRecovery(async () => {
+        const recalled = await readForRecovery<{ messages: MastraDBMessage[] }>(async () => {
           const store = await threadMemory.storage.getStore('memory');
           if (!store) throw new Error('Memory storage has no message store');
           return store.listMessagesById({ messageIds: [messageId] });
