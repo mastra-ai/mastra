@@ -136,7 +136,7 @@ function navInteractiveRow({
   const current = isActive ? ('page' as const) : undefined;
   const caret =
     opensView && state !== 'collapsed' ? (
-      <IconChevronRightMedium aria-hidden="true" className="!size-icon-xs opacity-55" />
+      <IconChevronRightMedium aria-hidden="true" className="!size-icon-xs !text-hint-icon" />
     ) : null;
 
   if (render || asChild) {
