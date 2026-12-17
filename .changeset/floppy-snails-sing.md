@@ -22,4 +22,4 @@ const agent = new Agent({
 });
 ```
 
-The hooks are `onStepFinish`, `onFinish`, `onError`, `onSuspend`, and `onTitleGenerated`. Hooks set on `Mastra` run for every registered agent, sub-agents included, before the agent's own. A hook that fails is retried up to 3 times, then the run continues. Each event has a stable `eventId`, so hooks can ignore repeated deliveries.
+The hooks are `onStepFinish`, `onFinish`, `onError`, `onSuspend`, and `onTitleGenerated`. Hooks set on `Mastra` run for every registered agent, sub-agents included, before the agent's own. A hook that throws is tried up to 3 times, then the run continues. A hook that hasn't settled within 30 seconds isn't tried again: the run continues without waiting for it. Each event has a stable `eventId`, so hooks can ignore repeated deliveries.
