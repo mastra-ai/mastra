@@ -10,7 +10,7 @@ import { Combobox } from '../Combobox';
 import { CopyButton } from '../CopyButton';
 import { Header } from '../Header';
 import { Txt } from '../Txt';
-import { Breadcrumb, Crumb } from './Breadcrumb';
+import { Breadcrumb, Crumb, CrumbChevron } from './Breadcrumb';
 import { crumbSwitcherTriggerProps } from './crumb-switcher';
 import { IconCircleCheck } from '@/ds/icons/central/IconCircleCheck';
 import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
@@ -248,6 +248,16 @@ export const AllAppUsages: Story = {
         </Crumb>
         <Crumb as="span" isCurrent>
           A very long current label that should truncate at twenty rem and keep its ellipsis visible
+        </Crumb>
+      </Usage>
+
+      <Usage title="9. Name and chevron as one button — the whole crumb opens a menu (an organization switcher)">
+        <Crumb as="button">
+          Acme Organization
+          <CrumbChevron />
+        </Crumb>
+        <Crumb as="span" isCurrent>
+          Overview
         </Crumb>
       </Usage>
     </div>

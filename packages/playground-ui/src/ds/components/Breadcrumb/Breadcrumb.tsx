@@ -2,6 +2,7 @@ import React from 'react';
 
 import { Icon } from '../../icons/Icon';
 import { Skeleton } from '@/ds/components/Skeleton';
+import { IconChevronGrabberVertical } from '@/ds/icons/central/IconChevronGrabberVertical';
 import { PopupAnchorProvider } from '@/ds/primitives/popup-anchor';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
 import { quietTextHover, quietTextHoverInGroup } from '@/ds/primitives/typography';
@@ -57,6 +58,15 @@ export interface CrumbProps {
   'data-testid'?: string;
 }
 
+/**
+ * The up-down chevron for a crumb whose name and chevron are one button (it opens a menu on the whole crumb).
+ * The glyph draws about 5px inside its box, so the box hangs into the crumb's end padding: the chevron's ink
+ * then ends as far from the crumb's edge as the name starts from the other one.
+ */
+export const CrumbChevron = () => (
+  <IconChevronGrabberVertical aria-hidden="true" className="-mr-1.5 size-icon-sm shrink-0 text-muted-foreground" />
+);
+
 /** A thin slash with the same space on both sides: its ink sits in the middle of its 16px box. */
 const CrumbSeparatorIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="size-icon-sm text-border-strong">
@@ -92,7 +102,7 @@ export const Crumb = ({
           isCurrent ? 'shrink' : 'shrink-0',
           // The name and the chevron read as one button, with the same space at both ends.
           switcherCoversCrumb &&
-            'relative rounded-[8px] pr-0.5 has-[[data-slot=crumb-switcher]_[data-popup-open]]:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:hover:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:active:bg-fill',
+            'relative rounded-[8px] pr-px has-[[data-slot=crumb-switcher]_[data-popup-open]]:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:hover:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:active:bg-fill',
         )}
       >
         <Root
