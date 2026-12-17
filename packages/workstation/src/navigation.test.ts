@@ -127,7 +127,7 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('1 Agents');
     await press(app, keys.escape, '↑↓ move');
     // Down the rail to Databases.
-    for (let step = 0; step < 11; step++) app.stdin.write(keys.down);
+    for (let step = 0; step < 10; step++) app.stdin.write(keys.down);
     await press(app, '\r', /3 databases/);
     // The category arrows inside the section move the rail highlight with them.
     await press(app, keys.right, /2 environments/);

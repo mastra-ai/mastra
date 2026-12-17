@@ -22,6 +22,7 @@ import type { TerminalMouseEvent } from './mastracode/sgr.js';
 import { domains, railEntries, scopeLabel, scopeNote } from './navigation.js';
 import type { DomainId, InfrastructureCategory, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
 import { Agents } from './projects.js';
+import { AgentTabs } from './screens/agent-tabs.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
 import { EditorView } from './screens/editor.js';
@@ -54,13 +55,14 @@ const keyHelp = [
   ['↑↓', 'Move through sections in the rail'],
   ['Enter', 'Open the highlighted item; in a prompt, send it'],
   ['Shift+Enter', 'In a prompt, a new line (Alt+Enter and Ctrl+J too)'],
-  ['1–9', 'From the rail, open the nth section'],
+  ['←→', 'Switch tabs: the agent list and Fleet, infrastructure categories, trace payloads'],
+  ['1–8', 'From the rail, open the nth section'],
   ['?', 'From the rail, this help'],
   ['Mouse', 'Click to select and open; the wheel moves lists and scrolls details'],
   ['Ctrl+\\', 'In Mastra Code, hand the keys back to the Workstation; in Neovim, back to Mastra Code'],
   ['Ctrl+E', 'From the rail on Mastra Code, Neovim in the project’s sandbox; on an agent, its configuration'],
   ['Ctrl+D', 'From the rail on Mastra Code, diff what changed in Neovim’s directory'],
-  ['Ctrl+A', 'Open the managed agent list'],
+  ['Ctrl+A', 'Back to Agents, on the tab you left: the agent list or Fleet'],
   ['Ctrl+N', 'New thread with the open agent; in the agent list, a new agent'],
   ['Ctrl+T', 'The open agent’s schedules: recurring work on a cadence'],
   ['f', 'In Traces or Fleet, have Mastra Code diagnose the failed trace or agent'],
@@ -133,7 +135,7 @@ export class ProjectWorkspace extends Screen {
   #agentId?: string;
   #agents?: View;
   /** Kept between agents, so returning shows the list at once while it reloads. */
-  #agentList?: Agents;
+  #agentTabs?: AgentTabs;
   #traces?: Traces;
   #infrastructure?: Infrastructure;
   #development?: Development;
@@ -141,7 +143,6 @@ export class ProjectWorkspace extends Screen {
   #connections?: Connections;
   #memory?: Memory;
   #mastraCode: MastraCodeView;
-  #fleet?: FleetView;
   #sandbox?: EditorSandbox;
   #editor?: EditorView;
   /** The Mastra Code section shows the editor instead of Mastra Code. */
@@ -207,15 +208,19 @@ export class ProjectWorkspace extends Screen {
   #agentsView(options: { configure?: boolean; threadId?: string } = {}): View {
     const agentId = this.#agentId;
     if (!agentId) {
-      if (this.#agentList) this.#agentList.reload();
+      if (this.#agentTabs) this.#agentTabs.list.reload();
       else
-        this.#agentList = new Agents(
+        this.#agentTabs = new AgentTabs(
           this.env,
-          this.project,
-          (id, options) => this.#openAgent(id, options),
-          () => this.#newAgent(),
+          new Agents(
+            this.env,
+            this.project,
+            (id, options) => this.#openAgent(id, options),
+            () => this.#newAgent(),
+          ),
+          () => this.#fleetView(),
         );
-      return this.#agentList;
+      return this.#agentTabs;
     }
     return new Workspace(
       this.env,
@@ -232,14 +237,38 @@ export class ProjectWorkspace extends Screen {
     );
   }
 
+  /** Opens the Agents section on its Fleet tab. */
+  #showFleet() {
+    this.#openAgent(undefined);
+    this.#choose('agents');
+    this.#agentTabs?.show('fleet');
+    this.#syncVisible();
+  }
+
+  #fleetView(): FleetView {
+    return new FleetView(this.env, this.project, this.resourceId, {
+      onOpenAgent: agentId => this.#openAgent(agentId),
+      onOpenThread: (agentId, threadId) => this.#openAgent(agentId, { threadId }),
+      onDiagnose: agent =>
+        this.#diagnose(
+          `Diagnose agent ${agent.id}: why have its runs failed in the last 24 hours?`,
+          agent.uncounted
+            ? `${agent.name} has none of the project's ${FAILURE_SCAN} newest failed runs; Enter asks Mastra Code to read its own. Its diagnosis tools only read.`
+            : `Enter asks Mastra Code to diagnose ${agent.name}; its diagnosis tools only read.`,
+        ),
+      openDialog: options => this.handlers.openDialog(options),
+    });
+  }
+
   #openAgent(agentId: string | undefined, options: { configure?: boolean; threadId?: string } = {}) {
     if (agentId === this.#agentId) {
       if (options.threadId && this.#agents instanceof Workspace) this.#agents.openThread(options.threadId);
       return;
     }
-    if (this.#agents !== this.#agentList) this.#agents?.dispose();
+    if (this.#agents !== this.#agentTabs) this.#agents?.dispose();
     this.#agentId = agentId;
     this.#agents = this.#agentsView(options);
+    this.#syncVisible();
     this.changed();
   }
 
@@ -271,7 +300,7 @@ export class ProjectWorkspace extends Screen {
           close();
           this.#choose('agents');
           this.#openAgent(undefined);
-          this.#agentList?.reload();
+          this.#agentTabs?.list.reload();
           this.#localNotice = `${describeError(error)} It is in the list once the Platform serves it.`;
           this.changed();
           return;
@@ -357,7 +386,7 @@ export class ProjectWorkspace extends Screen {
     if (this.#knowledge) this.#knowledge.visible = shown('knowledge');
     if (this.#memory) this.#memory.visible = shown('memory');
     if (this.#connections) this.#connections.visible = shown('connections');
-    if (this.#fleet) this.#fleet.visible = shown('fleet');
+    if (this.#agentTabs) this.#agentTabs.visible = shown('agents') && this.#agents === this.#agentTabs;
   }
 
   /** The infrastructure category on screen, used to highlight the matching rail entry. */
@@ -390,25 +419,6 @@ export class ProjectWorkspace extends Screen {
     if (next === 'knowledge' && !this.#knowledge) this.#knowledge = new Knowledge(this.env, this.project);
     if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
     if (next === 'connections' && !this.#connections) this.#connections = new Connections(this.env, this.project);
-    if (next === 'fleet' && !this.#fleet)
-      this.#fleet = new FleetView(this.env, this.project, this.resourceId, {
-        onOpenAgent: agentId => {
-          this.#choose('agents');
-          this.#openAgent(agentId);
-        },
-        onOpenThread: (agentId, threadId) => {
-          this.#choose('agents');
-          this.#openAgent(agentId, { threadId });
-        },
-        onDiagnose: agent =>
-          this.#diagnose(
-            `Diagnose agent ${agent.id}: why have its runs failed in the last 24 hours?`,
-            agent.uncounted
-              ? `${agent.name} has none of the project's ${FAILURE_SCAN} newest failed runs; Enter asks Mastra Code to read its own. Its diagnosis tools only read.`
-              : `Enter asks Mastra Code to diagnose ${agent.name}; its diagnosis tools only read.`,
-          ),
-        openDialog: options => this.handlers.openDialog(options),
-      });
     if (category && this.#infrastructure) this.#infrastructure.show(category);
     this.#sectionCursor = Math.max(0, currentEntryIndex(next, this.#infraCategory()));
     this.#syncVisible();
@@ -437,6 +447,8 @@ export class ProjectWorkspace extends Screen {
             hint: group.toLowerCase(),
             run: () => this.#chooseEntry(index),
           });
+          if (item.domain === 'agents')
+            entries.push({ id: 'entry:fleet', label: 'Fleet', hint: 'agents · tab', run: () => this.#showFleet() });
         });
         return entries;
       })(),
@@ -458,7 +470,7 @@ export class ProjectWorkspace extends Screen {
           this.handlers.onSwitchOrganization();
         },
       },
-      ...(this.#agentList?.agents ?? []).map(agent => ({
+      ...(this.#agentTabs?.list.agents ?? []).map(agent => ({
         id: `agent:${agent.id}`,
         label: `Agent: ${agent.name}`,
         hint: agent.id === this.#agentId ? 'agents · open' : 'agents',
@@ -538,7 +550,6 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'knowledge') return this.#knowledge;
     if (this.#domain === 'memory') return this.#memory;
     if (this.#domain === 'connections') return this.#connections;
-    if (this.#domain === 'fleet') return this.#fleet;
     if (this.#domain === 'mastra-code') return this.#editing ? this.#editor : this.#mastraCode;
     return undefined;
   }
@@ -713,9 +724,9 @@ export class ProjectWorkspace extends Screen {
       return `Ctrl+A agents · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agentId)
       return `Tab threads · Ctrl+N new thread · Ctrl+T schedules · Ctrl+A agents · Esc navigation · ${GLOBAL_KEYS}`;
-    if (this.#domain === 'agents') return `Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
-    if (this.#domain === 'fleet')
-      return `Tab agents/activity · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
+    if (this.#domain === 'agents' && this.#agentTabs?.tab === 'fleet')
+      return `←→ tabs · Tab agents/activity · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
+    if (this.#domain === 'agents') return `←→ tabs · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
       return `Ctrl+R refresh · ${GLOBAL_KEYS}`;
     // Neovim and Mastra Code take Ctrl+K; only the way back and quit stay the Workstation's.
@@ -820,7 +831,15 @@ export class ProjectWorkspace extends Screen {
             message: `${domain.label} inspection is not part of this build yet. Nothing has been loaded, so this is not an empty result.`,
           }).slice(1);
       content = [
-        ...block(sectionTitle(theme, inner, domain.label, scopeNote(this.#domain, this.#scope)), 2),
+        ...block(
+          sectionTitle(
+            theme,
+            inner,
+            domain.label,
+            scopeNote(this.#domain, this.#scope, this.#agents === this.#agentTabs ? this.#agentTabs?.tab : undefined),
+          ),
+          2,
+        ),
         // A rule closes the page header, the way the Platform separates a page title from its content.
         rule(inner, theme.borderMuted),
         ...section,
@@ -855,8 +874,8 @@ export class ProjectWorkspace extends Screen {
   override dispose(): void {
     this.#editor?.dispose();
     this.#mastraCode.dispose();
-    if (this.#agents !== this.#agentList) this.#agents?.dispose();
-    this.#agentList?.dispose();
+    if (this.#agents !== this.#agentTabs) this.#agents?.dispose();
+    this.#agentTabs?.dispose();
     this.#traces?.dispose();
     this.#infrastructure?.dispose();
     this.#development?.dispose();

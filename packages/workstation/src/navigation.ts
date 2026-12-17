@@ -7,7 +7,6 @@ export const domains = [
   { id: 'connections', label: 'Connect' },
   { id: 'development', label: 'Datasets' },
   { id: 'mastra-code', label: 'Mastra Code' },
-  { id: 'fleet', label: 'Fleet' },
 ] as const;
 
 export type DomainId = (typeof domains)[number]['id'];
@@ -37,7 +36,6 @@ export interface RailEntry {
 export const railEntries: readonly RailEntry[] = [
   { domain: 'mastra-code', label: 'Mastra Code' },
   { domain: 'agents', label: 'Agents' },
-  { domain: 'fleet', label: 'Fleet' },
   { domain: 'traces', label: 'Traces', group: 'Observability' },
   { domain: 'development', label: 'Datasets', group: 'Evaluation' },
   { domain: 'infrastructure', label: 'Deploys', group: 'Infrastructure', category: 'deploys' },
@@ -61,10 +59,13 @@ export function scopeLabel(scope: WorkspaceScope): string {
 }
 
 /** How the selected environment applies to a section, so nothing implies a filter it doesn't have. */
-export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
+/** `tab` is the Agents section's open tab. */
+export function scopeNote(domain: DomainId, scope: WorkspaceScope, tab?: 'list' | 'fleet'): string {
   const environment = scope.environmentName ?? scope.environmentId;
   switch (domain) {
     case 'agents':
+      if (tab === 'fleet')
+        return 'Managed agents are project-wide; requests and activity come from your threads with them.';
       return environment
         ? `Managed agents are project-wide; ${environment} does not filter them.`
         : 'Managed agents are project-wide.';
@@ -86,8 +87,6 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
         : 'Memory instances are listed project-wide with their environment.';
     case 'connections':
       return 'Project, personal and agent-owned; environments do not filter them.';
-    case 'fleet':
-      return 'Managed agents are project-wide; requests and activity come from your threads with them.';
     case 'mastra-code':
       return 'Mastra Code on this machine, with this project’s Platform tools; inference goes through its Gateway.';
   }

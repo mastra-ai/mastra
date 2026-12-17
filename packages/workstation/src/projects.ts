@@ -38,6 +38,11 @@ export class Agents extends Screen {
     this.changed();
   }
 
+  /** True while something is typed in the list's filter. */
+  get filtering(): boolean {
+    return this.#picker.filtering;
+  }
+
   /** The agents from the last load that answered. */
   get agents(): readonly Choice[] {
     return this.#picker.items;

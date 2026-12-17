@@ -5,7 +5,16 @@ import { fixtureMastraCode, renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 import { CONCURRENCY, FAILURE_SCAN, FLEET_AGENTS, FLEET_THREAD_PAGES, FLEET_THREADS, POLL_MS } from './fleet.js';
 
-const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b', ctrlR: '\x12' };
+const keys = {
+  escape: '\x1b',
+  tab: '\t',
+  down: '\x1b[B',
+  left: '\x1b[D',
+  right: '\x1b[C',
+  ctrlA: '\x01',
+  ctrlK: '\x0b',
+  ctrlR: '\x12',
+};
 
 const apps: TestApp[] = [];
 let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
@@ -463,7 +472,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await press(app, keys.ctrlR, /Support\s+read failed/);
     await vi.waitFor(() => expect(frame(app)).not.toContain('Looking into the stuck refunds'));
     await press(app, '\r', 'The event you had selected is gone after a refresh; the cursor moved.');
-    expect(frame(app)).toContain('▸ Fleet');
+    expect(frame(app)).toContain('activity come from your threads with them');
     // The cursor now sits on a row that's there, and Enter acts on it.
     await press(app, '\r', '● Ready');
   });
@@ -642,6 +651,61 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await press(app, '\r', /Sent to Support in thread delegation-/);
     await press(app, keys.down, 'Requests and activity from your');
     expect(frame(app)).not.toContain('Sent to Support');
+  });
+});
+
+describe('Fleet as a tab of Agents', { timeout: 30_000 }, () => {
+  const FLEET_NOTE = 'activity come from your threads with them';
+
+  it('switches between the agent list and Fleet with ←→, unless a filter is being typed', async () => {
+    await seedFleet();
+    const app = renderApp({ platform: server!.platform, resourceId }, { columns: 140, rows: 40 });
+    apps.push(app);
+    await press(app, '', "doesn't say how to start Mastra Code");
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Agents', 'Agents');
+    await press(app, '\r', 'Managed agents · 2');
+    expect(frame(app)).toMatch(/│ {2}Agents {2}Fleet/);
+
+    await press(app, keys.right, FLEET_NOTE);
+    await press(app, '', 'owes 1');
+    expect(frame(app)).not.toContain('Managed agents · 2');
+    await press(app, keys.left, 'Managed agents · 2');
+    expect(frame(app)).not.toContain(FLEET_NOTE);
+
+    // With a filter typed, ←→ move in the filter and the tab stays.
+    await press(app, 'Pub', '1 of 2');
+    app.stdin.write(keys.right);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(frame(app)).toContain('1 of 2');
+    expect(frame(app)).not.toContain(FLEET_NOTE);
+
+    // A click on the tab opens it.
+    const rows = frame(app).split('\n');
+    const row = rows.findIndex(text => /│ {2}Agents {2}Fleet/.test(text));
+    const col = rows[row]!.lastIndexOf('Fleet') + 1;
+    app.stdin.write(`\x1b[<0;${col};${row + 1}M\x1b[<0;${col};${row + 1}m`);
+    await press(app, '', FLEET_NOTE);
+  });
+
+  it('stops reading while an agent it opened is shown, and Ctrl+A comes back to Fleet', async () => {
+    await seedFleet();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '\r', '● Ready');
+      const before = server!.threadListReads('publisher');
+      vi.advanceTimersByTime(POLL_MS * 3);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(server!.threadListReads('publisher')).toBe(before);
+
+      await press(app, keys.ctrlA, FLEET_NOTE);
+      await vi.waitFor(() => expect(server!.threadListReads('publisher')).toBeGreaterThan(before));
+      await press(app, '', /▸ Support\s+owes 1/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

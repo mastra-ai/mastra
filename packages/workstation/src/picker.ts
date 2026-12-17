@@ -69,6 +69,11 @@ export class Picker {
     return Math.min(this.#cursor, Math.max(0, this.#matches().length - 1));
   }
 
+  /** True while something is typed in the filter. */
+  get filtering(): boolean {
+    return this.#field.value !== '';
+  }
+
   handleKey(data: string): boolean {
     const matches = this.#matches();
     if (isKey(data, 'down')) return ((this.#cursor = Math.min(this.#selected() + 1, matches.length - 1)), true);
