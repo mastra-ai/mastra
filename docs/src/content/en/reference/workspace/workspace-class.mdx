@@ -249,6 +249,13 @@ Per-tool overrides accept the following options:
     isOptional: true,
   },
   {
+    name: 'description',
+    type: 'string | ((context: ToolDescriptionContext) => string | Promise<string>)',
+    description:
+      'Description exposed to the model. A string replaces the built-in text. Functions are evaluated when Mastra lists tools and receive `defaultDescription`, `requestContext`, and `workspace`. See Tool descriptions below.',
+    isOptional: true,
+  },
+  {
     name: 'requireReadBeforeWrite',
     type: 'boolean | ((context: ToolConfigWithArgsContext) => boolean | Promise<boolean>)',
     description:
