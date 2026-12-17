@@ -27,7 +27,7 @@ const stopAll = (servers: ManagedProcess[]) =>
 
 // A workflow step that kills its worker every time must not be run again by every
 // worker that starts afterwards. Each crash counts as a delivery attempt, so the
-// step runs three times and then the run fails. (COR-1611)
+// step runs once per delivery the transport allows (5 by default) and then the run fails. (COR-1611)
 describe('evented workflow step that crashes its worker', () => {
   let storage: Awaited<ReturnType<typeof makeStorageDir>>;
 
@@ -98,7 +98,7 @@ describe('evented workflow step that crashes its worker', () => {
       const after = startServer();
       await waitForLine(after, 'server-ready', SERVER_DEADLINE_MS);
       await sleep(3_000); // three reclaim idle windows
-      expect(attempts()).toBe(3);
+      expect(attempts()).toBe(5);
       expect(await runStatus()).toBe('failed');
     } finally {
       await stopAll(servers);

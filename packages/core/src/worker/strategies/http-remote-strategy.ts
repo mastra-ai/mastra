@@ -1,5 +1,13 @@
+import { markNonRedeliverable } from '../../workflows/evented/helpers';
 import type { StepResult } from '../../workflows/types';
 import type { StepExecutionParams, StepExecutionStrategy } from '../types';
+
+/**
+ * Statuses where the server rejected the request itself: sending the same
+ * request again gets the same answer, so the run fails without spending its
+ * remaining deliveries on it.
+ */
+const PERMANENT_STATUSES = new Set([400, 413, 422]);
 
 /**
  * Auth credential used by `HttpRemoteStrategy` when calling the server's
@@ -75,8 +83,8 @@ export class HttpRemoteStrategy implements StepExecutionStrategy {
     });
 
     if (!res.ok) {
-      const text = await res.text();
-      throw new StepExecutionError(res.status, text);
+      const error = new StepExecutionError(res.status, await res.text());
+      throw PERMANENT_STATUSES.has(res.status) ? markNonRedeliverable(error) : error;
     }
 
     return res.json() as Promise<StepResult<unknown, unknown, unknown, unknown>>;

@@ -209,16 +209,16 @@ describe('evented terminal publication ordering', () => {
     const failures = () => events.filter(({ topic, event }) => topic === 'workflows' && event.type === 'workflow.fail');
 
     // Starts past the budget: only failures this process saw count against it.
-    for (let deliveryAttempt = 5; deliveryAttempt < 7; deliveryAttempt++) {
+    for (let deliveryAttempt = 6; deliveryAttempt < 10; deliveryAttempt++) {
       expect(await consumer.handle({ ...event, deliveryAttempt })).toEqual({ ok: false, retry: true });
     }
     expect(failures()).toEqual([]);
 
-    expect(await consumer.handle({ ...event, deliveryAttempt: 7 })).toEqual({ ok: false, retry: false });
+    expect(await consumer.handle({ ...event, deliveryAttempt: 10 })).toEqual({ ok: false, retry: false });
     expect(failures()).toHaveLength(1);
     expect(failures()[0]!.event.data.prevResult.error.message).toContain('SQLITE_BUSY');
 
-    expect(await consumer.handle({ ...event, deliveryAttempt: 8 })).toEqual({ ok: false, retry: false });
+    expect(await consumer.handle({ ...event, deliveryAttempt: 11 })).toEqual({ ok: false, retry: false });
     expect(failures()).toHaveLength(1);
     expect(onWorkflowTerminal).not.toHaveBeenCalled();
   });
@@ -239,15 +239,15 @@ describe('evented terminal publication ordering', () => {
     const consumer = new TerminalProcessor({ mastra, onWorkflowTerminal });
     const failures = () => events.filter(({ topic, event }) => topic === 'workflows' && event.type === 'workflow.fail');
 
-    for (let deliveryAttempt = 1; deliveryAttempt <= 4; deliveryAttempt++) {
+    for (let deliveryAttempt = 1; deliveryAttempt <= 8; deliveryAttempt++) {
       busy = deliveryAttempt % 2 === 1;
       expect(await consumer.handle({ ...event, deliveryAttempt })).toEqual({ ok: false, retry: true });
     }
-    expect(onWorkflowTerminal).toHaveBeenCalledTimes(2);
+    expect(onWorkflowTerminal).toHaveBeenCalledTimes(4);
     expect(failures()).toEqual([]);
 
     busy = true;
-    expect(await consumer.handle({ ...event, deliveryAttempt: 5 })).toEqual({ ok: false, retry: false });
+    expect(await consumer.handle({ ...event, deliveryAttempt: 9 })).toEqual({ ok: false, retry: false });
     expect(failures()).toHaveLength(1);
   });
 
