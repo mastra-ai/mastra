@@ -84,8 +84,6 @@ overrides:
   cookie: '>=1.1.1 <2'
   tmp: '>=0.2.7'
   jsondiffpatch: '>=0.7.6'
-  '@firebase/database-compat': 2.1.7
-  '@firebase/database-types': 1.0.22
   ssri: '>=6.0.2'
   jws: ^4.0.1
   '@esbuild-kit/core-utils>esbuild': 0.25.12
@@ -652,8 +650,8 @@ importers:
   auth/firebase:
     dependencies:
       firebase-admin:
-        specifier: ^14.5.0
-        version: 14.5.0(supports-color@10.2.2)
+        specifier: ^14.7.0
+        version: 14.7.0(supports-color@10.2.2)
     devDependencies:
       '@internal/auth':
         specifier: workspace:*
@@ -26219,8 +26217,8 @@ packages:
     resolution: {integrity: sha512-YyZM99iHrqLKjmt4LJDj58KI+fYyufRLBSYcqycxf//KpBk9FoewoGX0450m9nB44qrZnovzC2oeP5hUibxc/g==}
     engines: {node: '>=18'}
 
-  firebase-admin@14.5.0:
-    resolution: {integrity: sha512-DElmgmaH9aPXu2dWXGQiDoan33UfTnbfAAKaue4fwEZxmpdaNrTk5DmuFn+vVDki2KZ6TiaC0IHRWcEzcDxB3Q==}
+  firebase-admin@14.7.0:
+    resolution: {integrity: sha512-DRBwkLPCNl+mTzRH+GDnifFbFCC55qK/zI3du+ysjRjxahGPFTokHUcsCk47yxwBct4H85WdF9DaNQMqYn75LQ==}
     engines: {node: '>=22'}
 
   firecrawl@4.60.0:
@@ -51537,7 +51535,7 @@ snapshots:
       path-exists: 5.0.0
       unicorn-magic: 0.1.0
 
-  firebase-admin@14.5.0(supports-color@10.2.2):
+  firebase-admin@14.7.0(supports-color@10.2.2):
     dependencies:
       '@fastify/busboy': 3.2.2
       '@firebase/database-compat': 2.1.7
