@@ -1511,36 +1511,19 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             // A background result that finishes from here on goes out unprocessed: no reader takes it.
             markRunEnded(state.runId, mastra as Mastra | undefined);
 
-            // After the messages are saved and before FINISH, so run hooks finish before the caller's
-            // onFinish, as on the regular loop. A failed run is reported by onError, where it failed.
+            // A failed run is reported by onError, where it failed. The run hooks' agent and context are
+            // read before FINISH, after which the process that started the run can drop its registry entry.
             const runFinishReason: string = finalOutput.stepResult?.reason ?? 'unknown';
-            if (runFinishReason !== 'error' && runFinishReason !== 'abort') {
-              await fireDurableRunHooks(
-                'onFinish',
-                {
-                  eventId: runHookEventId(state.runId, 'finish'),
-                  mastra: mastra as Mastra | undefined,
-                  agentId: state.agentId,
-                  runId: state.runId,
-                  threadId: initData.state?.threadId,
-                  resourceId: initData.state?.resourceId,
-                  requestContext: restoreRequestContext(
+            const finishEntry = getRunRegistryEntry(state.runId, mastra as Mastra | undefined);
+            const finishHookContext =
+              runFinishReason !== 'error' && runFinishReason !== 'abort'
+                ? restoreRequestContext(
                     state.requestContextEntries ?? initData.requestContextEntries,
                     requestContext,
-                    getLiveRunRequestContext(
-                      getRunRegistryEntry(state.runId, mastra as Mastra | undefined),
-                      state.runId,
-                      requestContext,
-                    ),
+                    getLiveRunRequestContext(finishEntry, state.runId, requestContext),
                     state.state?.scopeGrant,
-                  ),
-                  finishReason: runFinishReason,
-                  text: finalText ?? '',
-                  totalUsage: runHookUsage(state.accumulatedUsage),
-                },
-                { agentVersionId: state.agentVersionId ?? initData.agentVersionId, logger },
-              );
-            }
+                  )
+                : undefined;
 
             if (pubsub) {
               await emitFinishEvent(pubsub, state.runId, {
@@ -1550,6 +1533,27 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                 ...(textRewritten && { textRewritten }),
                 ...(stopCause && { stopCause }),
               });
+            }
+
+            // After FINISH, so a slow hook can't keep the caller waiting past the run's deadline and fail
+            // a run that finished.
+            if (finishHookContext) {
+              await fireDurableRunHooks(
+                'onFinish',
+                {
+                  eventId: runHookEventId(state.runId, 'finish'),
+                  mastra: mastra as Mastra | undefined,
+                  agentId: state.agentId,
+                  runId: state.runId,
+                  threadId: initData.state?.threadId,
+                  resourceId: initData.state?.resourceId,
+                  requestContext: finishHookContext,
+                  finishReason: runFinishReason,
+                  text: finalText ?? '',
+                  totalUsage: runHookUsage(state.accumulatedUsage),
+                },
+                { agent: finishEntry?.agent, agentVersionId: state.agentVersionId ?? initData.agentVersionId, logger },
+              );
             }
 
             // Keep title generation inside the workflow lifecycle so durable workers do not

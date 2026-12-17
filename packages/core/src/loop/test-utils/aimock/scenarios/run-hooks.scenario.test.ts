@@ -180,6 +180,8 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       });
 
       expect(await output.text).toBe(ANSWER);
+      // Durable engines send the run's end to the caller before they call the onFinish hooks.
+      await vi.waitFor(() => expect(log).toHaveLength(6));
       expect(sequence(log)).toEqual([
         'mastra:onStepFinish',
         'agent:onStepFinish',
@@ -191,7 +193,9 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       expect(callbacks).toEqual([
         'call:onStepFinish after 2 hook events',
         'call:onStepFinish after 4 hook events',
-        'call:onFinish after 6 hook events',
+        isDurableEngineVariant(engine)
+          ? expect.stringMatching(/^call:onFinish after [456] hook events$/)
+          : 'call:onFinish after 6 hook events',
       ]);
 
       const [toolStep, , answerStep, , finish] = log.map(entry => entry.event);
@@ -397,6 +401,37 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
     },
   );
+
+  itFailsOnInngest('finish a run whose onFinish hook outlasts the run deadline, and report no failure', async () => {
+    const log: Logged[] = [];
+    const onError = vi.fn();
+    const hooks = recordingHooks('agent', log);
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      runHooks: {
+        ...hooks,
+        onFinish: async event => {
+          await new Promise(resolve => setTimeout(resolve, 1_500));
+          hooks.onFinish!(event);
+        },
+      },
+      modelSettings: { timeout: { totalMs: 1_000 } },
+      onError,
+      fixtures: toolThenAnswer,
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'), { timeout: 3_000 });
+    // Long enough past the deadline for a failure reported at it to arrive.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
+    expect(onError).not.toHaveBeenCalled();
+  });
 
   itFailsOnInngest('keep the earlier total when the step that fails reported no usage', async () => {
     const log: Logged[] = [];
@@ -699,11 +734,14 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       });
 
       expect(await output.text).toBe(ANSWER);
+      // Durable engines call the run hooks once the stream has finished.
+      await vi.waitFor(() => {
+        const logged = errors.flatMap(spy => spy.mock.calls).map(([message]) => message);
+        expect(logged).toContain('Run hook onFinish failed 3 times; the run continues without it');
+      });
       expect(failingFinish).toHaveBeenCalledTimes(3);
       expect(sequence(log)).toEqual(['mastra:onStepFinish', 'mastra:onFinish']);
       expect(callFinish).toHaveBeenCalledTimes(1);
-      const logged = errors.flatMap(spy => spy.mock.calls).map(([message]) => message);
-      expect(logged).toContain('Run hook onFinish failed 3 times; the run continues without it');
     } finally {
       errors.forEach(spy => spy.mockRestore());
     }
