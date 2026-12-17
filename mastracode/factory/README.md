@@ -820,6 +820,8 @@ import { RedisStreamsPubSub } from '@mastra/redis-streams';
 new MastraFactory({ storage, pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL }) });
 ```
 
+Factory releases before this one ran the coding agent on the plain engine. A run of it that was waiting for a tool approval when you upgrade can't be resumed by the evented agent, so at boot Factory ends each such run and wakes its session with a message to continue. The agent makes the tool call again, and it waits for approval on the evented engine. When several processes boot at once, one of them ends and continues each run.
+
 ### Run cap and the run queue
 
 Each server process runs at most 10 automated runs at once. A run is a skill or prompt started on a card (`invokeSkill`), a message sent to a card's session (`sendMessage`), or pull request activity delivered to one (`signalActivity`). Runs past the cap wait, oldest first, until a slot frees. Raise or lower the cap with `dispatcher.maxInFlight`, or `MASTRACODE_DISPATCH_MAX_IN_FLIGHT` in the Mastra Code web server:

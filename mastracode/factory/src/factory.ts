@@ -91,6 +91,7 @@ import type { IntegrationBoardSetup } from './boards/integration-board-setup.js'
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
 import type { ProjectBoardSource } from './boards/project-boards.js';
 import { publishDispatchWake, subscribeDispatchWakes } from './dispatch-wake.js';
+import { continueRunsParkedOnPlainEngine, ENGINE_UPGRADE_CONTINUE } from './engine-upgrade.js';
 import { EnvironmentBuildRunner } from './environment/build-runner.js';
 import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
@@ -824,6 +825,8 @@ export class MastraFactory {
   #stopSweeps: (() => Promise<void>) | undefined;
   /** Puts the open cards no board run holds yet on one; set when the engine can adopt cards. */
   #adoptOpenCards: ((signal: AbortSignal) => Promise<AdoptOpenCardsResult>) | undefined;
+  /** Ends runs parked on an approval before Factory ran its agent on the evented engine, and continues them. */
+  #continuePlainParkedRuns: (() => Promise<number>) | undefined;
   #stopAdoption: (() => Promise<void>) | undefined;
   /** The background session resource migration; resolves `true` when it moved run bindings. */
   #sessionResourceMigration: Promise<boolean> | undefined;
@@ -1677,6 +1680,35 @@ export class MastraFactory {
             ...options,
           }),
       };
+    };
+    this.#continuePlainParkedRuns = async () => {
+      const messaging = await factoryMessaging();
+      if (!messaging) return 0;
+      return continueRunsParkedOnPlainEngine({
+        storage: messaging.controller.getMastra()?.getStorage(),
+        agent: messaging.agent,
+        continueRun: async run => {
+          const thread = await messaging.controller.queryThreadById({ threadId: run.threadId });
+          const stamp = thread?.metadata?.factorySessionId;
+          const result = await deliverFactorySessionNotification({
+            controller: messaging.controller,
+            sessions: sourceControlSessions,
+            runs: workItemsStorage,
+            target: { sessionId: typeof stamp === 'string' ? stamp : run.threadId, threadId: run.threadId },
+            notification: {
+              kind: 'engine-upgrade',
+              priority: 'high',
+              summary: ENGINE_UPGRADE_CONTINUE,
+              payload: { message: ENGINE_UPGRADE_CONTINUE },
+              sourceId: run.runId,
+              idempotencyKey: `factory-engine-upgrade:${run.runId}`,
+            },
+          });
+          if (result.delivered === 'skipped' && result.reason !== 'duplicate') {
+            throw new Error(`its session could not be woken (${result.reason})`);
+          }
+        },
+      });
     };
     const integrationsRunEnd = async (input: FactoryRunEndInput) => {
       await Promise.all(
@@ -3294,6 +3326,16 @@ export class MastraFactory {
     await timedPhase('finalize.controller', () => this.#prepared!.finalize());
     await this.#environmentBuilds?.probeSchedules();
     await this.#warnIfDeferredNotificationsCannotDispatch();
+    // In the background: waking sessions must not hold boot up.
+    void this.#continuePlainParkedRuns?.()
+      .then(continued => {
+        if (continued > 0) console.info(`[factory] continued ${continued} run(s) parked before the engine upgrade`);
+      })
+      .catch(error =>
+        console.warn(
+          `[factory] continuing runs parked before the engine upgrade failed: ${error instanceof Error ? error.message : error}`,
+        ),
+      );
     // Results written while no process was watching are caught up by the
     // dispatcher's first tick, in the background. Awaiting that walk here held
     // boot for one sequential pass over every active binding.
