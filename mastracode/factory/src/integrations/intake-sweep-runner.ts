@@ -4,7 +4,7 @@ import { MastraWorker } from '@mastra/core/worker';
 import { probeSchedulesAvailable } from '../environment/build-schedule.js';
 import type { ScheduleService } from '../environment/build-schedule.js';
 import type { IntegrationStorage } from '../storage/domains/integrations/base.js';
-import { IntakeSweep, intakeWorkflow } from './intake-sweep-workflow.js';
+import { IntakeLeaseLost, IntakeSweep, intakeWorkflow } from './intake-sweep-workflow.js';
 import type { IntakeExecutor, IntakeSource } from './intake-sweep-workflow.js';
 
 export function cadence(intervals: number[]) {
@@ -108,7 +108,8 @@ export class IntakeRunner extends MastraWorker {
     const key = this.leaseKey;
     const ttl = 60000;
     const leases = this.#leases;
-    if (!(await leases.acquireLease(key, token, ttl)).acquired) throw new Error('Legacy sweep active');
+    const lease = await leases.acquireLease(key, token, ttl).catch(() => undefined);
+    if (!lease?.acquired) throw new IntakeLeaseLost('Legacy sweep lease unavailable');
     let lost = false;
     const timer = setInterval(
       () =>
@@ -124,11 +125,15 @@ export class IntakeRunner extends MastraWorker {
     );
     const verify = async () => {
       await check();
-      if (lost || !this.#started) throw new Error('Intake worker stopped');
+      if (lost || !this.#started) throw new IntakeLeaseLost('Intake worker stopped');
     };
     try {
       await verify();
-      return await work(verify);
+      try {
+        return await work(verify);
+      } finally {
+        await verify();
+      }
     } finally {
       clearInterval(timer);
       await leases.releaseLease(key, token).catch(() => undefined);

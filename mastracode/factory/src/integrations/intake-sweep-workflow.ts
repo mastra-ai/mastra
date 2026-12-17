@@ -1,3 +1,4 @@
+import { MastraNonRetryableError } from '@mastra/core/error';
 import type { FactoryStorageOps } from '@mastra/core/storage';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
@@ -23,7 +24,8 @@ type Active = IntakeBatch & {
 };
 type State = { next: Record<string, number>; requested: boolean; backlog: string[]; active?: Active };
 const initial: State = { next: {}, requested: false, backlog: [] };
-const lost = () => new Error('Intake sweep ownership lost');
+export class IntakeLeaseLost extends MastraNonRetryableError {}
+const lost = () => new IntakeLeaseLost('Intake sweep ownership lost');
 
 export class IntakeSweep {
   constructor(
@@ -198,7 +200,8 @@ export function intakeWorkflow(sweep: IntakeSweep, enabled: () => boolean, settl
           try {
             const status = await sweep.source.execute(target, check);
             return { ...result, status: status ?? 'success' };
-          } catch {
+          } catch (error) {
+            if (error instanceof IntakeLeaseLost) throw error;
             await check();
             if (retryCount < 2) throw new Error('Intake target failed');
             return { ...result, status: 'failed' };

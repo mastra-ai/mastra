@@ -5,7 +5,7 @@ import { Mastra } from '@mastra/core/mastra';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { expect, it, onTestFinished } from 'vitest';
 import { IntegrationStorage } from '../storage/domains/integrations/base.js';
-import { IntakeSweep, intakeWorkflow } from './intake-sweep-workflow.js';
+import { IntakeLeaseLost, IntakeSweep, intakeWorkflow } from './intake-sweep-workflow.js';
 import type { IntakeSource } from './intake-sweep-workflow.js';
 
 async function pair(source: IntakeSource) {
@@ -155,4 +155,25 @@ it('fences expired writes and completion, resumes after a checkpoint and keeps l
   expect(calls).toEqual(['second']);
   await expect(a.sweep.finish('old')).rejects.toThrow('ownership');
   expect(await b.sweep.pending()).toBe(true);
+});
+
+it('defers a contested import without exhausting its attempts or repeating completed work', async () => {
+  const calls: string[] = [];
+  let blocked = true;
+  const { a, b, advance } = await pair({
+    intervals: {},
+    discover: async batch => batch.backlog.map(key => ({ key, operation: 'backlog-issues' })),
+    execute: async ({ key }) => {
+      calls.push(key);
+      if (key === 'second' && blocked) throw new IntakeLeaseLost('busy');
+    },
+  });
+  await a.sweep.request(['first', 'second']);
+  expect((await a.start()).result.status).toBe('failed');
+  expect(calls).toEqual(['first', 'second']);
+  blocked = false;
+  advance();
+  expect(await b.sweep.pending()).toBe(true);
+  expect((await b.start()).result.status).toBe('success');
+  expect(calls).toEqual(['first', 'second', 'second']);
 });
