@@ -16,12 +16,23 @@ const ROOT_CONFIG = {
 export async function useDisposableDatabase(prefix: string) {
   const database = `${prefix}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const admin = createPool({ ...ROOT_CONFIG, connectionLimit: 1 });
-  await admin.query(`CREATE DATABASE \`${database}\``);
+  try {
+    await admin.query(`CREATE DATABASE \`${database}\``);
+  } catch (error) {
+    await admin.end();
+    throw error;
+  }
   const pool = createPool({ ...ROOT_CONFIG, database, connectionLimit: 10 });
   afterAll(async () => {
-    await pool.end();
-    await admin.query(`DROP DATABASE IF EXISTS \`${database}\``);
-    await admin.end();
+    try {
+      await pool.end();
+    } finally {
+      try {
+        await admin.query(`DROP DATABASE IF EXISTS \`${database}\``);
+      } finally {
+        await admin.end();
+      }
+    }
   });
   return { database, pool };
 }
