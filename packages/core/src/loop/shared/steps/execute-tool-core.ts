@@ -1,6 +1,32 @@
 import type { IMastraLogger } from '../../../logger';
+import type { RequestContext } from '../../../request-context';
 import { ensureSerializable } from '../../../utils/safe-stringify';
 import { TOOL_ABORT_GRACE_MS } from '../tool-abort-grace';
+
+/** Tools running on each request context, and the memory context their run had when the first one started. */
+const runningToolsByRequestContext = new WeakMap<RequestContext, { tools: number; memoryContext: unknown }>();
+
+/**
+ * A tool that runs another agent on the calling run's request context leaves that agent's memory context in it.
+ * Put the run's own back once its last running tool settles, since its processors read it to find the run's
+ * thread. Not before: a sibling tool's agent may still be running on that context.
+ */
+function holdRunMemoryContext(requestContext: RequestContext | undefined): () => void {
+  if (!requestContext) return () => {};
+  let running = runningToolsByRequestContext.get(requestContext);
+  if (!running) {
+    running = { tools: 0, memoryContext: requestContext.get('MastraMemory') };
+    runningToolsByRequestContext.set(requestContext, running);
+  }
+  running.tools++;
+  const held = running;
+  return () => {
+    if (--held.tools > 0) return;
+    runningToolsByRequestContext.delete(requestContext);
+    if (held.memoryContext === undefined) requestContext.delete('MastraMemory');
+    else requestContext.set('MastraMemory', held.memoryContext);
+  };
+}
 
 export type ExecuteToolOutcome =
   /** Execution completed. `result` is the serializable value engines should
@@ -75,6 +101,8 @@ export async function executeToolCall(deps: {
    * execution settles here instead of when this function returns.
    */
   onToolSettled?: () => void;
+  /** The calling run's request context, the one the tool receives. */
+  requestContext?: RequestContext;
   logger?: IMastraLogger;
 }): Promise<ExecuteToolOutcome> {
   const { tool, toolCallId, toolName, abortSignal, logger } = deps;
@@ -94,6 +122,7 @@ export async function executeToolCall(deps: {
   async function runTool(): Promise<ExecuteToolOutcome> {
     try {
       const release = deps.acquireExecution?.();
+      const releaseMemoryContext = holdRunMemoryContext(deps.requestContext);
       const settleSignal = deps.settleSignal ?? abortSignal;
       let onAbort: (() => void) | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -121,6 +150,7 @@ export async function executeToolCall(deps: {
         if (onAbort) settleSignal?.removeEventListener('abort', onAbort);
         if (timer) clearTimeout(timer);
         release?.();
+        releaseMemoryContext();
       }
       deps.assertNotBailedOut?.();
       // Both engines' mapping steps read `result === undefined` as "not executed /

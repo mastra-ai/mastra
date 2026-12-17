@@ -160,8 +160,12 @@ export class PlainRunRuntime implements AgentRunRuntime {
       methodType: method,
       // Use agent's maxProcessorRetries as default, allow options to override
       maxProcessorRetries: options.maxProcessorRetries ?? agent.__getMaxProcessorRetries(),
+      runId,
       _threadStreamPubSub: threadStreamPubSub,
-    } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: typeof threadStreamPubSub };
+    } as unknown as InnerAgentExecutionOptions<OUTPUT> & {
+      runId: string;
+      _threadStreamPubSub?: typeof threadStreamPubSub;
+    };
 
     const result = await hooks.startPlainWorkflow(executeOptions);
 

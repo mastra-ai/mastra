@@ -1,8 +1,5 @@
-import deepEqual from 'fast-deep-equal';
 import { z } from 'zod/v4';
-import { MastraFGAPermissions } from '../../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../../auth/ee';
-import { MastraError, ErrorDomain, ErrorCategory } from '../../../error';
 import type { SystemMessage } from '../../../llm';
 import type { MastraMemory } from '../../../memory/memory';
 import { MemoryRunState } from '../../../memory/run-state';
@@ -14,8 +11,12 @@ import type { RequestContext } from '../../../request-context';
 import { createStep } from '../../../workflows/workflow';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
 import { addSystemMessage, getInitialSignalEchoes } from '../../helpers';
-import { assertThreadOwnedByResource } from '../../memory-thread-ownership';
-import { MessageList } from '../../message-list';
+import {
+  clearInheritedMemoryContext,
+  createRunMessageList,
+  saveRunThread,
+  throwMissingMemoryIds,
+} from '../../run-preparation';
 import type { AgentMethodType } from '../../types';
 import type { PrepareStreamRunScope } from './run-scope';
 import {
@@ -67,13 +68,12 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
     execute: async ({ tracing, tracingContext, loggerVNext, metrics }) => {
       const observabilityContext = resolveObservabilityContext({ tracing, tracingContext, loggerVNext, metrics });
       const thread = threadFromArgs;
-      const messageList = new MessageList({
+      const messageList = createRunMessageList({
+        mastra: capabilities.mastra,
         threadId: thread?.id,
         resourceId,
-        generateMessageId: capabilities.generateMessageId,
+        memoryConfig,
         logger: capabilities.logger,
-        filterIncompleteToolCalls: memoryConfig?.filterIncompleteToolCalls,
-        // @ts-expect-error Flag for agent network messages
         _agentNetworkAppend: capabilities._agentNetworkAppend,
       });
 
@@ -94,6 +94,7 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
       addSystemMessage(messageList, options.system, 'user-provided');
 
       if (!memory || (!thread?.id && !resourceId)) {
+        clearInheritedMemoryContext(requestContext, memory);
         messageList.add(options.messages, 'input');
         const initialSignalEchoes = getInitialSignalEchoes(messageList);
 
@@ -127,23 +128,16 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
       }
 
       if (!thread?.id || !resourceId) {
-        const mastraError = new MastraError({
-          id: 'AGENT_MEMORY_MISSING_RESOURCE_ID',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.USER,
-          details: {
-            agentName: capabilities.agentName,
-            threadId: thread?.id || '',
-            resourceId: resourceId || '',
-          },
-          text: `A resourceId and a threadId must be provided when using Memory. Saw threadId "${thread?.id}" and resourceId "${resourceId}"`,
+        throwMissingMemoryIds({
+          agentName: capabilities.agentName,
+          threadId: thread?.id,
+          resourceId,
+          logger: capabilities.logger,
         });
-        capabilities.logger.trackException(mastraError);
-        throw mastraError;
       }
 
       let threadObject: StorageThreadType | undefined = undefined;
-      let existingThread: StorageThreadType | null = null;
+      let createdThread = false;
       // Thread lookup and creation run before the input processors, so give them their own span.
       const threadSpan = observabilityContext.tracingContext?.currentSpan?.createChildSpan({
         type: SpanType.GENERIC,
@@ -151,49 +145,21 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
       });
       try {
         // Run inside the span so storage and authorization spans nest under it.
-        await executeWithContext({
+        const saved = await executeWithContext({
           span: threadSpan,
-          fn: async () => {
-            await authorizeMemory(MastraFGAPermissions.MEMORY_READ, thread.id);
-            existingThread = await memory.getThreadById({ threadId: thread.id });
-
-            if (existingThread) {
-              assertThreadOwnedByResource({
-                thread: existingThread,
-                resourceId,
-                agentName: capabilities.agentName,
-              });
-
-              if (
-                (!existingThread.metadata && thread.metadata) ||
-                (thread.metadata && !deepEqual(existingThread.metadata, thread.metadata))
-              ) {
-                await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE, thread.id);
-                threadObject = await memory.saveThread({
-                  thread: { ...existingThread, metadata: { ...(existingThread.metadata ?? {}), ...thread.metadata } },
-                  memoryConfig,
-                });
-              } else {
-                threadObject = existingThread;
-              }
-            } else {
-              // saveThread: true ensures the thread is persisted to the database immediately.
-              // This is required because output processors (like MessageHistory) may call
-              // saveMessages() before executeOnFinish(), and some storage backends (like PostgresStore)
-              // validate that the thread exists before saving messages.
-              await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE, thread.id);
-              threadObject = await memory.createThread({
-                threadId: thread?.id,
-                metadata: thread.metadata,
-                title: thread.title,
-                memoryConfig,
-                resourceId,
-                saveThread: true,
-              });
-            }
-          },
+          fn: () =>
+            saveRunThread({
+              memory,
+              thread,
+              resourceId,
+              memoryConfig,
+              agentName: capabilities.agentName,
+              authorizeMemory: permission => authorizeMemory(permission, thread.id),
+            }),
         });
-        threadSpan?.end({ output: { created: !existingThread } });
+        threadObject = saved.thread;
+        createdThread = saved.created;
+        threadSpan?.end({ output: { created: saved.created } });
       } catch (error) {
         threadSpan?.error({ error: error instanceof Error ? error : new Error(String(error)), endSpan: true });
         throw error;
@@ -241,7 +207,7 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
       return {
         thread: threadObject,
         tripwire,
-        threadExists: !!existingThread,
+        threadExists: !createdThread,
       };
     },
   });

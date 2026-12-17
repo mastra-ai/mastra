@@ -18,7 +18,8 @@ type StoredMessageListStateCarrier = { messageListState?: DehydratedMessageListS
 /** The run identity and services these helpers use. */
 type RunParams = {
   getInitData(): unknown;
-  mastra?: Mastra;
+  /** Run and message ids are only unique within one Mastra instance. */
+  mastra: Mastra | undefined;
   requestContext?: RequestContext<any>;
   abortSignal?: AbortSignal;
 };
@@ -206,10 +207,10 @@ export async function hydrateMessageListState(
  * this every checkpoint rewrites the conversation once per copy (#26600).
  * Never reads storage; anything not yet saved stays inline. Copy-on-write.
  */
-export function dehydrateSnapshotTranscripts(snapshot: WorkflowRunState): WorkflowRunState {
+export function dehydrateSnapshotTranscripts(snapshot: WorkflowRunState, mastra: Mastra | undefined): WorkflowRunState {
   const context = snapshot.context as Record<string, unknown> | undefined;
   const input = context?.input as { state?: SerializableDurableState } | undefined;
-  const refs = input?.state?.fixedMemory ? peekRunMessageRefs(snapshot.runId) : undefined;
+  const refs = input?.state?.fixedMemory ? peekRunMessageRefs(snapshot.runId, mastra) : undefined;
   if (!context || !refs) return snapshot;
   const withRefs = (carrier: unknown) => {
     const state = (carrier as MessageListStateCarrier | undefined)?.messageListState;
@@ -246,7 +247,7 @@ export function loadRunStoredMessages(params: RunParams): StoredMessageLoader {
 /** Frees this process's verified rows once the run has read its transcript for the last time. */
 export function releaseMessageListState(params: RunParams): void {
   const { runId } = (params.getInitData() ?? {}) as RunIdentity;
-  releaseRunMessageRefs(runId);
+  releaseRunMessageRefs(runId, params.mastra);
 }
 
 type RunIdentity = {
@@ -260,7 +261,7 @@ function runTranscriptRefs(params: RunParams) {
   // Both the outer loop's and the iteration workflow's init data carry the
   // run identity.
   const run = (params.getInitData() ?? {}) as RunIdentity;
-  const refs = getRunMessageRefs(run.runId);
+  const refs = getRunMessageRefs(run.runId, params.mastra);
   let memory: Promise<MastraMemory | undefined> | undefined;
   const load: StoredMessageLoader = async ids =>
     createStoredMessageLoader(await (memory ??= runMemory(params, run)))(ids);

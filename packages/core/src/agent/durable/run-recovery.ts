@@ -1030,7 +1030,7 @@ async function rehydrateRecoveryState(
     ? new SaveQueueManager({
         logger: host.getMastra()?.getLogger?.() as any,
         memory,
-        onSaved: recordRunSavedMessages(runId),
+        onSaved: recordRunSavedMessages(runId, host.getMastra()),
       })
     : undefined;
   const backgroundTasksConfig = agent.getBackgroundTasksConfig?.();

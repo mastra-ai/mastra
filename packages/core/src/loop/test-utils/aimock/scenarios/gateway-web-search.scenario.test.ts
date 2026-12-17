@@ -245,21 +245,14 @@ describeForAllEngines('AIMock loop scenario: web search through the Mastra gatew
     expect(sentToolTypes()).toEqual(['web_search_20250305']);
   });
 
-  // Durable preparation logs a tool conversion error and runs the turn without any tools, so on
-  // those engines the model answers as if web search were never configured.
-  const itFailsOnDurablePreparation = engine === 'normal' || engine === 'fs' ? it : it.fails;
-
-  itFailsOnDurablePreparation(
-    'an agent with webSearchTool on a model that is not on the gateway and has no native web search fails with a message naming the supported providers',
-    async () => {
-      await expect(
-        runWithTools(hostGatewayModel('mastracode/deepseek/deepseek-chat'), { web_search: webSearchTool }),
-      ).rejects.toThrow(
-        'The built-in webSearchTool supports OpenAI, Anthropic, Google, and xAI models. Could not infer a supported provider from "deepseek".',
-      );
-      expect(sentBodies).toHaveLength(0);
-    },
-  );
+  it('an agent with webSearchTool on a model that is not on the gateway and has no native web search fails with a message naming the supported providers', async () => {
+    await expect(
+      runWithTools(hostGatewayModel('mastracode/deepseek/deepseek-chat'), { web_search: webSearchTool }),
+    ).rejects.toThrow(
+      'The built-in webSearchTool supports OpenAI, Anthropic, Google, and xAI models. Could not infer a supported provider from "deepseek".',
+    );
+    expect(sentBodies).toHaveLength(0);
+  });
 
   it('the OAuth Anthropic route keeps the native Anthropic web search', async () => {
     // This route calls the Anthropic Messages API, which runs the native tool itself.
