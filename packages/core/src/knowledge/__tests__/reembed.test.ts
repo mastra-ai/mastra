@@ -709,6 +709,7 @@ describe('Knowledge reembed()', () => {
       await store.sequences!.upsertItems({
         sequenceId: page.id,
         items: Array.from({ length: count }, (_, i) => ({
+          writtenBy: 'test',
           externalId: `m${i}`,
           occurredAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
           body: text(i),
