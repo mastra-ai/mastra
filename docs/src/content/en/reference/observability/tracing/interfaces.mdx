@@ -298,6 +298,9 @@ interface ObservabilityExporter {
   /** Handle exporter pipeline droppedEvent */
   onDroppedEvent?(event: ObservabilityDropEvent): void | Promise<void>
 
+  /** Close a span whose start was exported and whose end was dropped */
+  onSpanFilteredEvent?(event: SpanFilteredEvent): void | Promise<void>
+
   /** Export tracing events */
   exportTracingEvent(event: TracingEvent): Promise<void>
 
@@ -533,6 +536,22 @@ interface ObservabilityDropEvent {
 ```
 
 Use `onDroppedEvent` on a custom exporter or bridge to forward these events to external metrics or alerting systems.
+
+### `SpanFilteredEvent`
+
+Mastra sends this event when a span ends and its end isn't exported, after its start was exported. This happens when `spanFilter` or a span output processor drops only the end. The event has no span data.
+
+```typescript
+interface SpanFilteredEvent {
+  type: 'span_filtered'
+  traceId: string
+  spanId: string
+  /** When the span ended */
+  endTime: Date
+}
+```
+
+Use `onSpanFilteredEvent` on a custom exporter that opens a span on its start event to close that span. An exporter that only writes a span when it ends doesn't need it. Mastra doesn't call it on bridges, which get `releaseSpan`.
 
 ### `SpanOutputProcessor`
 
