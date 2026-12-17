@@ -1,0 +1,134 @@
+---
+title: "Vault | Mastra platform"
+description: "Give managed agents and platform sandboxes access to GitHub, Google Cloud, Mastra platform, and other APIs without putting credentials in the sandbox."
+---
+
+# Vault
+
+Platform Vault stores credentials for managed agents and Mastra platform sandboxes, then attaches them to requests as they leave the sandbox. The agent can use tools such as `gh`, `gcloud`, and `mastra` with the granted access, but it never receives the underlying token or service-account key.
+
+Vault grants are scoped to one [managed agent](/docs/mastra-platform/overview), project, and organization. They work alongside the framework-level [Vault](/docs/auth/vault) broker and are separate from [agent identity](/docs/auth/agent-identity): agent identity proves who an agent is to an incoming service, while Platform Vault authorizes an agent's outbound requests with stored credentials.
+
+## Add credentials to a managed agent
+
+Add credentials from the agent's settings before the agent needs them. The first credential you add turns on Vault for the project's `production` environment, where managed agents run. Running sandboxes keep the Vault setting they started with, so restart an existing sandbox before expecting the new credentials to apply.
+
+- Open the project in [Studio](/docs/mastra-platform/deploy/studio).
+- Open the managed agent, then open its settings.
+- Open **Environment**, then find the **Vault** section.
+- Select **Add credential** and choose a service.
+- Fill in the credential details and save.
+
+You can add one grant for each built-in service and any number of **Any API** tokens.
+
+| Credential | What it grants | Details |
+| - | - | - |
+| **GitHub** | Clone, push, and open pull requests as the agent's own GitHub App. | The agent gets one GitHub App per agent. Select the GitHub organization to create it in, then finish the GitHub installation flow. |
+| **Google Cloud** | Read logs and metrics as a service account. | Enter a name and choose a service-account JSON key file. The key is stored encrypted. An agent can hold one Google Cloud service account at a time. Revoke it before adding another. |
+| **Mastra platform** | Create environments and deploy in the project with the `mastra` CLI. | Choose the permissions for a project-limited platform key. The key always reads the project and its environments and deploys. It changes only environments the agent creates, never production or project settings, and those environments don't inherit the project's environment variables or databases. |
+| **Any API** | Send a token in a chosen header to selected hosts. | Enter a name, up to 20 comma-separated hostnames, a header name, an optional prefix, and the token. `Authorization` and `Bearer ` are the defaults. The token is encrypted and can't be viewed again. A host and header pair can hold one token. Revoke the existing grant before replacing it. |
+
+The **Mastra platform** credential can also grant permissions such as managed-agent or integration write access. An agent with those permissions can run or rewrite other managed agents in the project, including itself, and act through their GitHub and Google Cloud credentials. Grant only the access the agent needs.
+
+### Revoke a credential
+
+Select **Revoke** next to a credential in the agent's **Vault** section. Revoking a non-platform credential takes effect within about five minutes. Revoking a **Mastra platform** key takes effect immediately: the key stops working, and environments the agent created are stopped and kept unless stopping one fails. You can stop a failed environment yourself.
+
+Revoking a Vault grant removes the agent's access to the credential. It doesn't revoke the token or key at the provider. Delete or rotate the original credential at the provider as well when it may have been exposed or is no longer needed.
+
+## How sandboxes receive access
+
+When an environment has Vault turned on, its sandboxes run with locked egress and placeholders instead of provider credentials. The platform injects a signed sandbox grant outside the sandbox and adds real credentials outside the sandbox: Vault attaches credentials on proxied requests, while provider-injected credentials and header grants are added at the Platform egress layer. Secrets stay out of files, environment variables, shell history, and model context.
+
+The platform configures each built-in credential outside the sandbox for its matching tools:
+
+- **GitHub** sets `gh` to use the Vault host and rewrites `https://github.com/` to the Vault Git route. Inherited GitHub token variables are removed. The real GitHub App token is attached on requests through the Vault proxy.
+- **Google Cloud** points `gcloud` logging at `logging.googleapis.com` with CLI credentials disabled. Platform egress injects a short-lived service-account bearer token for the allowed Google Cloud hosts instead of sending requests through the Vault proxy. The service-account key stays outside the sandbox.
+- **Mastra platform** points the `mastra` CLI at the Vault platform route and replaces its API token with a placeholder. If a signed-in user hasn't enabled Vault for their account, the platform returns a link to enable it. The route replaces the placeholder with that user's platform access. It doesn't expose `/v1/auth/*`.
+- **Any API** adds the configured header at the Platform egress layer to matching requests to the chosen hosts.
+
+Requests through the Vault proxy are checked against the sandbox grant and the environment's current Vault setting on every request. Destroying the sandbox, turning off Vault for its environment, or removing a proxied credential ends that sandbox's access on the next Vault request. Provider-injected credentials and **Any API** headers are resolved again at lease renewal, about every five minutes. Vault doesn't recheck organization membership for an existing sandbox, so destroy sandboxes created by a team member who leaves the organization.
+
+## Call APIs with `PlatformVault`
+
+Managed-agent code can call APIs through Vault even when it doesn't use one of the configured command-line tools. The `@mastra/platform` package exports `PlatformVault`, a fetch-only client for the Platform sandbox proxy. Pass it to Mastra with the `vault` option so tools receive it as their scoped Vault client.
+
+```bash npm2yarn
+npm install @mastra/platform
+```
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { githubPlatformVault, PlatformVault } from '@mastra/platform'
+import { githubUser } from './tools/github-user'
+
+export const mastra = new Mastra({
+  tools: { githubUser },
+  vault: new PlatformVault({
+    proxyUrl: process.env.MASTRA_VAULT_PROXY_URL!,
+    adapters: githubPlatformVault(),
+    egress: true,
+  }),
+})
+```
+
+`PlatformVault` rewrites requests to Proxy URLs under `proxyUrl` and leaves the grant header to the sandbox network. Use `egress: true` only inside a Platform Vault sandbox whose egress adds the signed grant to requests for the Vault host. In another environment, provide a `getGrant` callback instead. The client calls it for each request and sets the returned signed grant in `x-sandbox-grant`.
+
+```typescript
+import { githubPlatformVault, PlatformVault } from '@mastra/platform'
+
+const vault = new PlatformVault({
+  proxyUrl: 'https://vault.mastra.ai',
+  adapters: githubPlatformVault(),
+  getGrant: async () => getSignedSandboxGrant(),
+})
+```
+
+`PlatformVault` only maps the hosts in `adapters`, and it only sends HTTPS requests. A request to an unmapped or non-HTTPS origin throws before anything is sent. The client doesn't create grants, server rules, or network routes. Add credentials in Studio and configure any custom host route in your Platform deployment.
+
+### Configure adapters
+
+`githubPlatformVault()` returns the adapters for GitHub REST, GraphQL, and Git smart HTTP requests:
+
+| Request URL | Path sent to the Vault proxy |
+| - | - |
+| `https://api.github.com/user` | `/api/v3/user` |
+| `https://api.github.com/graphql` | `/api/graphql` |
+| `https://github.com/owner/repo.git/...` | `/v1/vault/git/owner/repo.git/...` |
+
+Add another HTTPS host with a `host` and a `prefix`. Optionally map exact request paths with `paths`, or set an `authorization` placeholder header for the proxy. The adapter matches the exact hostname without a scheme or port.
+
+```typescript
+const adapters = [...githubPlatformVault(), { host: 'code.example.org', prefix: '/internal/api' }]
+```
+
+The adapter `prefix` and each value in `paths` must start with `/` and contain only alphanumeric, underscore, and hyphen path segments. A duplicate host, invalid hostname, or invalid path throws when you construct `PlatformVault`.
+
+### `PlatformVault` options
+
+| Option | Type | Description |
+| - | - | - |
+| `proxyUrl` | `string` | Required. Origin of the Platform Vault proxy, with no path, query, or hash. HTTPS is required except for `http://localhost` and `http://127.0.0.1`, which are useful for local tests. |
+| `adapters` | `PlatformVaultAdapter[]` | Required. HTTPS origins the client may call and how each host maps to a proxy path. |
+| `egress` | `true` | Use the signed grant that Platform egress injects for the Vault host. Set this only in a Platform Vault sandbox. You can't combine it with `getGrant`. |
+| `getGrant` | `() => string \| Promise<string>` | Returns the signed sandbox grant for each request. Required unless `egress` is `true`. |
+
+Each adapter has a required `host` and `prefix`, plus optional `paths` and `authorization` fields:
+
+| Field | Type | Description |
+| - | - | - |
+| `host` | `string` | Exact HTTPS hostname to allow. Duplicate hosts are rejected. |
+| `prefix` | `string` | Proxy path prefix for matching requests. |
+| `paths` | `Record<string, string>` | Exact request pathname to proxy path mappings. A matching pathname takes precedence over `prefix`. |
+| `authorization` | `string` | Optional `Authorization` header value sent to the proxy. The client removes the caller's value first. `githubPlatformVault()` sets a placeholder token. |
+
+### Request behavior
+
+`PlatformVault.fetch()` preserves the request method, body, query string, and other headers, then removes caller-supplied `authorization`, `cookie`, `host`, `proxy-authorization`, `x-mastra-vault-token`, and `x-sandbox-grant` headers. It adds an adapter's `authorization` value when configured and adds `x-sandbox-grant` when `getGrant` is set. Requests don't follow redirects. A `3xx` response is returned to the caller.
+
+## Related
+
+- [Vault](/docs/auth/vault): Use Vault in a Mastra application with grants, sessions, credential sources, and bindings.
+- [Agent identity](/docs/auth/agent-identity): Give agents verifiable identities and verify inbound agent tokens.
+- [Vault reference](/reference/auth/vault/overview): Vault engine, session, authorization, proxy, and audit contracts.
+- [Workspaces](/docs/mastra-platform/workspaces): Platform buckets and on-demand sandboxes for agent environments.

@@ -1,0 +1,135 @@
+---
+title: "Vault overview | Reference"
+description: "Vault engine options, broker methods, fetch clients, proxy routes, authorization outcomes, and audit records."
+packages:
+  - "@mastra/core"
+---
+
+# Vault overview
+
+Import Vault APIs from `@mastra/core/vault/ee`. The package exports `Vault`, `HmacGrantSigner`, proxy routes, clients, GitHub helpers, and Vault contract types. For task workflows, see the [Vault guide](/docs/auth/vault).
+
+:::note
+
+Vault requires a Mastra Enterprise Edition (EE) license in production.
+
+:::
+
+## `Vault`
+
+`new Vault(options)` creates the credential broker. Pass the instance to `Mastra({ vault })`. Only trusted broker code should hold the instance. Tools receive a fetch-only `VaultClient`.
+
+### Options
+
+| Option | Type | Description |
+| - | - | - |
+| `storage` | `VaultStorage` | Required. Stores grants, sessions, and bindings. |
+| `encryptionKey` | `string` | Encrypts static grant secrets. Defaults to `MASTRA_VAULT_ENCRYPTION_KEY`. Must be at least 32 characters. Static grants fail without an encryption key. |
+| `signer` | `GrantSigner` | Signs grant, session, and binding authority. Defaults to an HMAC signer keyed by `MASTRA_VAULT_KEY`. The constructor throws when neither is set. |
+| `sources` | `CredentialSource[]` | Request-time credential sources referenced by source grants. IDs must be unique. |
+| `authorization` | `VaultAuthorizationResolver` | Live policy check evaluated before credential resolution, including credential cache hits. |
+| `serverId` | `string` | Identifies this broker or deployment when deriving authority. |
+| `toolScope` | `{ projectId: string; environmentId: string }` | Restricts automatic tool sessions to a trusted project and environment. |
+| `allowedHosts` | `string[]` | Additional deployment-level host allowlist. Supports exact hosts and wildcard hosts. |
+| `allowInsecureHttp` | `boolean` | Permits HTTP upstreams outside local development. Leave disabled in production. |
+| `maxBodyBytes` | `number` | Maximum request body size. Defaults to `1_048_576` (1 MiB). |
+| `tokenClaim` | `string` | Token payload field carrying the session ID. Defaults to `sid`. |
+| `onAudit` | `(record: VaultAuditRecord) => void \| Promise<void>` | Receives forwarding and result records. Vault awaits it. Required to use bindings. |
+
+### Session and grant methods
+
+```text
+startSession(session): Promise<string>
+endSession({ sessionId, reason? }): Promise<void>
+mintToken({ sessionId }): Promise<string>
+
+grants.create({ orgId, userId, label, hosts, credential }): Promise<VaultGrant>
+grants.list({ orgId, userId }): Promise<VaultGrant[]>
+grants.revoke({ orgId, userId, grantId }): Promise<boolean>
+```
+
+- `startSession` stores a session and returns its signed token. Tokens carry only the session ID. Authorization loads the current session from storage.
+- `endSession` marks the session inactive. Its token can no longer authorize requests.
+- `grants.create`, `grants.list`, and `grants.revoke` operate on a user's personal grants in an organization. A source grant must reference a registered source ID.
+
+### Request methods
+
+```text
+check({ token, request, forceRefresh? }): Promise<VaultDecision>
+fetch({ token, request }): Promise<Response>
+bind(options: VaultBindingOptions): Promise<VaultBinding>
+getBinding({ bindingId, ...options }): Promise<VaultBinding>
+```
+
+`check()` returns the resolved headers and grant when a request is allowed. Use it when you forward requests yourself. Set `forceRefresh: true` to skip a cached source credential and resolve it again from the credential source. `fetch()` performs the same authorization and forwards the request without returning the credential to the caller. For binding methods, see [Bindings](/reference/auth/vault/bindings).
+
+## Clients
+
+`VaultClient` exposes only `fetch()`:
+
+```typescript
+interface VaultClient {
+  fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>
+}
+```
+
+- Mastra tools receive a scoped client from the request context. It uses a caller-supplied Vault token when present. Otherwise, with a trusted user or agent identity, it requires a trusted `organizationId`, starts a session for the tool call, and ends that session when the tool closes.
+- `createVaultClient({ vault, getToken })` reads a token on each request and calls `vault.fetch()`.
+- `createRemoteVaultClient({ proxyUrl, getToken })` sends requests to a remote Vault proxy. It requires an HTTPS proxy URL, or HTTP only for loopback addresses, and an HTTPS upstream on its default port. It strips caller `authorization`, `cookie`, `proxy-authorization`, `host`, and `x-sandbox-grant` headers and disables redirects.
+
+## Proxy routes
+
+`vaultProxyRoutes(options)` returns API routes:
+
+```typescript
+interface VaultProxyRouteOptions {
+  vault?: Vault
+  githubCli?: boolean
+}
+```
+
+- `ALL /vault/proxy/:host/*` forwards to `https://:host/*`. `host` must be a bare hostname without a port, scheme, credentials, path, query, or fragment.
+- When `githubCli` is true, Vault also registers GitHub CLI routes for API, GraphQL, and Git smart HTTP discovery and pack requests. Git paths are allowlisted to repository discovery and upload or receive pack endpoints.
+- Routes skip Mastra authentication because the `x-mastra-vault-token` header is the credential.
+- The generic route reads `token` from `x-mastra-vault-token` and forwards only HTTPS upstreams. Request bodies over `maxBodyBytes` return `413`.
+
+Set `githubCli: true` only on a dedicated proxy whose egress injects the Vault token. Apply `githubVaultCliEnv({ proxyUrl })` to configure a placeholder GitHub token and Git URL rewriting. The helper requires an HTTPS proxy URL without embedded credentials.
+
+## Authorization outcomes
+
+`VaultDecision` succeeds with `{ ok: true, session, grant, headers }`. A denial has `{ ok: false, status, rejection }`, where `status` is `401`, `403`, or `502`.
+
+| `rejection` | Meaning |
+| - | - |
+| `missing_token` | No Vault session token was provided. |
+| `malformed` | The token isn't a valid signed session token. |
+| `bad_signature` | The token signature didn't verify. |
+| `not_found` | The session doesn't exist. |
+| `inactive` | The session expired, ended, was revoked by its binding, or its stored session authority didn't verify. |
+| `host_not_allowed` | The URL isn't an allowed HTTPS host on its default port, or contains URL credentials. |
+| `no_credential` | No active grant matched the owner, organization, scope, and host. |
+| `policy_denied` | A configured authorization resolver denied the request. |
+| `source_failed` | The credential source threw or failed to resolve credentials. |
+
+`fetch()` doesn't return source errors or resolved credentials to callers. Denials are audit records and generic JSON errors.
+
+## Audit records
+
+`VaultAuditRecord` includes:
+
+| Field | Description |
+| - | - |
+| `phase` | `forward` when authorization succeeds before forwarding. `result` after the upstream response. |
+| `at` | Time of the record. |
+| `method`, `host`, `path`, `status` | Request and outcome. `path` never includes a query string. |
+| `orgId`, `sessionId`, `grantId`, `bindingId`, `target` | Scope and binding identifiers when available. |
+| `rejection` | Denial reason when the request is rejected. |
+
+Configure `onAudit` to persist records before the returned promise resolves. Query strings, request bodies, headers, and credentials are never recorded. A `forward` status of `200` means authorization succeeded, not that the upstream request returned a successful response.
+
+## Environment variables
+
+| Variable | Purpose |
+| - | - |
+| `MASTRA_VAULT_KEY` | Signing secret for the default HMAC signer. Use at least 32 characters. The `Vault` constructor throws when neither this variable nor `signer` is set. |
+| `MASTRA_VAULT_ENCRYPTION_KEY` | Encryption key for static grant secrets. Use at least 32 characters. |

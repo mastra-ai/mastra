@@ -115,6 +115,17 @@ const sidebars = {
         { type: 'doc', id: 'auth/okta', label: 'Okta' },
         { type: 'doc', id: 'auth/supabase', label: 'Supabase' },
         { type: 'doc', id: 'auth/workos', label: 'WorkOS' },
+        {
+          type: 'category',
+          label: 'Vault',
+          collapsed: true,
+          items: [
+            { type: 'doc', id: 'auth/vault/overview', label: 'Overview' },
+            { type: 'doc', id: 'auth/vault/bindings', label: 'Bindings' },
+            { type: 'doc', id: 'auth/vault/credential-sources', label: 'Credential sources' },
+            { type: 'doc', id: 'auth/vault/storage', label: 'Storage' },
+          ],
+        },
       ],
     },
     {

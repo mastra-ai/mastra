@@ -1,0 +1,113 @@
+---
+title: "Vault storage | Reference"
+description: "Vault storage contracts, InMemoryVaultStorage, and persistent Vault adapters for PostgreSQL, LibSQL, and MongoDB."
+packages:
+  - "@mastra/core"
+  - "@mastra/pg"
+  - "@mastra/libsql"
+  - "@mastra/mongodb"
+---
+
+# Vault storage
+
+Vault stores sessions and grants, including encrypted static secrets and broker-signed integrity fields. Bindings are stored as opaque signed records with compare-and-set updates. For setup workflows, see the [Vault guide](/docs/auth/vault).
+
+## Requirements
+
+- `Vault` requires a `storage` adapter.
+- Configure `MASTRA_VAULT_ENCRYPTION_KEY` or pass `encryptionKey` before storing static secrets. The key must be at least 32 characters.
+- In production, use a persistent adapter shared by all Vault brokers and grant managers.
+- For multiple brokers, also share the same signing keys and encryption key.
+- LibSQL doesn't support embedded-replica clients for Vault storage. Use a primary or standalone LibSQL client.
+
+## Storage contracts
+
+`@mastra/core/storage` exports the `vault` storage domain. A storage adapter implements `VaultStorage` with these operations:
+
+### Sessions
+
+- `getSession({ sessionId })` loads a session.
+- `compareAndSetSession({ session, expectedMac })` creates or replaces an authenticated session only if its stored integrity value matches `expectedMac`. Use it for new sessions, renewals, revocation, and expiry updates.
+- The adapter must reject an update that renews a retired or expired session.
+
+### Grants
+
+- `insertGrant(grant)` stores a signed grant and rejects duplicate IDs, including revoked grant IDs.
+- `listActiveGrants({ orgId, ownerKind, ownerId, projectId?, environmentId? })` returns active grants for one owner. Omitted scope fields aren't wildcards.
+- `listActiveGrantsForOwners({ orgId, owners, projectId?, environmentId? })` returns active grants in the exact scope, grouped in the supplied owner priority order.
+- `revokeGrant({ orgId, ownerKind, ownerId, projectId?, environmentId?, id, revokedAt, expectedMac, keyId, mac })` atomically marks the grant revoked only when the owner, scope, ID, and `expectedMac` match. It returns `false` without writing otherwise.
+- Return `secretCiphertext` unchanged so Vault can decrypt a matching static credential. Vault encrypts static secrets before calling `insertGrant`. Storage never sees plaintext.
+- `dangerouslyClearAll()` removes all Vault records and is intended for tests.
+
+### Bindings
+
+- `getBinding({ id })` returns the stored binding record or nothing.
+- `compareAndSetBinding({ id, expected, value })` writes only when the current record matches `expected`. Use it for creation, rotation, grant refresh, taint, and cleanup.
+
+Storage implementations must preserve scoping and atomicity. Don't implement grant lookups with a broader owner or scope then filter only in application code, and don't use last-write-wins for session or binding updates.
+
+## `InMemoryVaultStorage`
+
+`InMemoryVaultStorage` from `@mastra/core/storage` keeps sessions, grants, and bindings in process memory. Create it with an `InMemoryDB`:
+
+```typescript
+import { HmacGrantSigner, Vault } from '@mastra/core/vault/ee'
+import { InMemoryDB, InMemoryVaultStorage } from '@mastra/core/storage'
+
+const vault = new Vault({
+  storage: new InMemoryVaultStorage({ db: new InMemoryDB() }),
+  signer: new HmacGrantSigner([{ id: 'v1', secret: process.env.MASTRA_VAULT_KEY! }]),
+})
+```
+
+It's useful in development and tests. Data is lost on restart, and separate processes don't share state.
+
+## Encryption
+
+Vault encrypts static grant secrets before storage using AES-256-GCM, with a key derived through HKDF from `encryptionKey` or `MASTRA_VAULT_ENCRYPTION_KEY`. Ciphertext is bound to the grant ID, so moving a ciphertext to another grant fails authentication. Source grants store only the source ID and params.
+
+If neither `encryptionKey` nor `MASTRA_VAULT_ENCRYPTION_KEY` is set, creating a static grant throws:
+
+```text
+Static Vault grants require an encryption key
+```
+
+## PostgreSQL
+
+Use `PostgresStore` from `@mastra/pg` and retrieve its Vault domain, or construct `VaultPG` from `@mastra/pg` directly.
+
+```typescript
+import { PostgresStore } from '@mastra/pg'
+
+const store = new PostgresStore({
+  connectionString: process.env.DATABASE_URL!,
+})
+
+await store.init()
+const vaultStorage = await store.getStore('vault')
+```
+
+Pass the storage domain to `new Vault({ storage, ... })`. `VaultPG` creates Vault session, grant, and binding records with unique constraints for binding, session, and grant IDs and indexes grants by organization and owner.
+
+## LibSQL
+
+Use `LibSQLStore` from `@mastra/libsql` and retrieve its Vault domain, or construct `VaultLibSQL` from `@mastra/libsql` directly. Configure LibSQL as a primary or standalone client. Embedded replicas aren't supported for Vault because compare-and-set updates require a single writable primary.
+
+The adapter enforces unique binding, session, and grant IDs and exact-scope grant queries in the same way as PostgreSQL.
+
+## MongoDB
+
+Use `VaultMongoDB` from `@mastra/mongodb`. It's a `VaultStorage` implementation with unique indexes for binding IDs, session IDs, and grant IDs plus indexes for owner and scope lookups. Configure it on a MongoDB store or pass its domain configuration directly to `new VaultMongoDB(...)`.
+
+## Signing keys
+
+`HmacGrantSigner` signs authority records with HMAC-SHA256.
+
+```typescript
+new HmacGrantSigner([{ id: '2026-12', secret: process.env.MASTRA_VAULT_KEY! }])
+```
+
+- New records are signed with the first configured key. Any configured key can verify existing records.
+- Key IDs must be unique and contain no dots. Secrets must be at least 32 characters.
+- Removing a key invalidates tokens and stored records signed by it. Re-sign active records before retiring a key from the list.
+- Changing the encryption key makes existing static secrets unreadable. Rotate by re-encrypting or replacing affected grants during a controlled migration.

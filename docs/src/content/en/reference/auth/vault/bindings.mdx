@@ -1,0 +1,156 @@
+---
+title: "Vault bindings | Reference"
+description: "Vault binding options, delivery modes, grant management, session renewal, rotation, taint, and cleanup."
+packages:
+  - "@mastra/core"
+---
+
+# Vault bindings
+
+A binding gives a server or sandbox a Vault session tied to its target. Bindings own their grants and allow processes outside the broker to use Vault without credential or grant-management access. For workflows, see the [Vault guide](/docs/auth/vault).
+
+## Methods
+
+```text
+vault.bind(options: VaultBindingOptions): Promise<VaultBinding>
+vault.getBinding({ bindingId, ...options }): Promise<VaultBinding>
+```
+
+Both methods require `onAudit` on the `Vault` instance. `getBinding` recovers an existing binding by ID. Supply the same target, organization, principal, proxy URL, and delivery settings. The current binding must still be active. Bindings use compare-and-set persistence so concurrent hosts can't silently replace each other.
+
+## Options
+
+A binding requires an organization, a user or agent principal, a target, and a proxy URL. Bindings are available only for server or sandbox targets. `target` uses `serverId` or `sandboxId`.
+
+```typescript
+interface VaultBindingOptions {
+  orgId: string
+  userId?: string
+  agentId?: string
+  projectId?: string
+  environmentId?: string
+  proxyUrl: string
+  target: { type: 'server'; serverId: string } | { type: 'sandbox'; sandboxId: string }
+  delivery?:
+    | { type: 'local' | 'remote' }
+    | { type: 'egressProxy'; address: string }
+    | { type: 'e2b' }
+    | {
+        type: 'daytona'
+        createSecret(input: {
+          token: string
+          host: string
+          sessionId: string
+        }): Promise<{ name: string; remove: () => Promise<void> }>
+        removeSecret(input: { sessionId: string; name: string }): Promise<void>
+      }
+  session?: { ttlMs: number }
+  passThroughHosts?: string[]
+  env?: Record<string, string>
+}
+```
+
+- `delivery` defaults to `{ type: 'remote' }` for server targets and is required for sandbox targets.
+- `proxyUrl` must be HTTPS for remote delivery and must not point at localhost. Local delivery is the only mode that may use a loopback host or loopback HTTP.
+- `session.ttlMs` sets the session lease. It must be positive and finite. The default is five minutes.
+- `passThroughHosts` adds hostnames to the egress allowlist for delivery modes that apply one, without adding Vault credential injection. Entries must be bare lowercase hostnames other than the Vault proxy host.
+- `env` customizes environment variables in the returned config. Keys must be valid environment variable names and can't start with `MASTRA_VAULT_`. Values replace `{{proxyUrl}}` and `{{proxyHost}}` with the proxy URL and host.
+
+## Delivery modes
+
+| Mode | Behavior |
+| - | - |
+| `local` | Returns a Vault session token in `config.env.MASTRA_VAULT_TOKEN` and configures `MASTRA_VAULT_PROXY_URL`. Direct requests bypass Vault. Allowed for sandbox targets and as a server delivery option. |
+| `remote` | Like `local`, for a reachable remote proxy. The target can read the short-lived token. |
+| `egressProxy` | Sandbox only. Returns `config.egressProxy` with the proxy address, username, session token as password, and `tls: true`. The token must fit the 255-byte SOCKS5 password limit. `address` must use the proxy host. |
+| `e2b` | Sandbox only. Returns `config.network` allow rules that inject the Vault token header for allowed hosts on egress. |
+| `daytona` | Sandbox only. Calls `createSecret`, returns `config.secrets` and `config.domainAllowList`, and stores the secret removal callback for cleanup. `removeSecret` is required for recovery. |
+
+For sandbox delivery, `binding.config` is a `VaultSandboxConfig`:
+
+```typescript
+interface VaultSandboxConfig {
+  env: Record<string, string>
+  network?: {
+    denyOut: string[]
+    allowOut: string[]
+    rules: Record<string, { transform: { headers: Record<string, string> } }[]>
+  }
+  egressProxy?: { address: string; username: string; password: string; tls: true }
+  secrets?: Record<string, string>
+  domainAllowList?: string
+  onDestroy: () => Promise<void>
+}
+```
+
+`binding.egress`, when present, exposes the egress allowlist and header injection map separately for hosts that apply network rules outside the config object.
+
+## Binding handle
+
+```typescript
+interface VaultBinding {
+  readonly id: string
+  readonly config: VaultSandboxConfig
+  readonly refreshAtMs: number
+  readonly egress?: {
+    allow: string[]
+    injectHeaders: Record<string, Record<string, string>>
+  }
+  grants: {
+    add(
+      input: Omit<NewVaultGrant, 'orgId' | 'owner' | 'projectId' | 'environmentId'>,
+    ): Promise<VaultGrant>
+    list(): Promise<VaultGrant[]>
+    revoke({ grantId }): Promise<boolean>
+    refresh({ grantId }): Promise<void>
+  }
+  taint({ reason }): Promise<void>
+  renew(): Promise<VaultSandboxConfig>
+  revoke(): Promise<void>
+}
+```
+
+- A new binding starts with no grants, even when the user has personal grants.
+- `grants.add()` creates a grant owned by the binding. It doesn't inherit user or organization grants.
+- `grants.refresh()` rotates a source grant's revision so the next matching request asks the credential source again. The provider may return the same token.
+- `refreshAtMs` is the time before which the host should renew: one minute before expiry, capped at half the lease for short leases. Renew recovered bindings before using their config.
+- `renew()` creates a new session, persists the replacement binding state, retires the previous session, and returns the new config. Apply it before resuming work.
+- `taint({ reason })` ends the session, prevents renewal, revokes the binding's grants, and cleans up delivered secrets. `revoke()` performs the cleanup without a taint reason.
+- Always preserve `config.onDestroy` or call `revoke()` during teardown, including when sandbox creation fails.
+- If the binding handle is lost, creating another binding for the same target ID starts with no grants. Use `getBinding` to recover the existing binding.
+
+## Grant input
+
+Binding grant helpers accept a grant template without organization, owner, project, or environment, which the binding supplies:
+
+```typescript
+await binding.grants.add({
+  label: 'Example API',
+  hosts: ['api.example.com'],
+  credential: {
+    type: 'source',
+    source: 'workos-pipes',
+    params: { provider: 'github' },
+  },
+})
+```
+
+Use `passThroughHosts` only for hosts that must be reachable without Vault credential injection. The binding adds these hosts to the egress allowlist for modes that apply one, and direct requests to them don't go through Vault, receive a Vault session or grant, or get a Vault host authorization check. The binding still rejects invalid hostnames and the Vault proxy host itself.
+
+## Errors
+
+| Error | Cause |
+| - | - |
+| `Vault bindings require onAudit` | The `Vault` instance has no `onAudit` handler. |
+| `Missing binding ID` | `getBinding` was called with an empty `bindingId`. |
+| `Vault requires a target, organization and user or agent` | `orgId`, a user or agent principal, or the target ID is missing. |
+| `Remote bindings require a reachable HTTPS Vault proxy URL, not localhost` | Remote delivery uses a malformed, credentialed, non-HTTPS, or loopback proxy URL. |
+| `Invalid Vault environment variable` | An `env` key isn't a valid environment variable name or starts with `MASTRA_VAULT_`. |
+| `Vault token exceeds SOCKS5 password limit` | The token has to fit in 255 bytes when the binding uses `egressProxy` delivery. |
+| `Vault binding unavailable` | The persisted binding is absent or was created for different target, scope, principal, or delivery settings. |
+| `Vault binding changed` | Another writer updated the persisted binding during rotation or grant refresh. Recover with `getBinding` and retry from trusted host code. |
+| `Vault binding revoked` | The binding was revoked or tainted during an operation. |
+| `Renew recovered binding before delivery` | Read `binding.config` from `getBinding` before calling `renew()`. |
+| `Expected an active binding source grant` | `grants.refresh()` received a missing grant ID or a static grant. |
+| `Daytona recovery requires removeSecret` | Recovering a Daytona binding without a `removeSecret` callback. |
+| `Vault binding requires...` | Organization, principal, target, proxy URL, or delivery options are missing or invalid. Returned before a session is created. |
