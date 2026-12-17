@@ -6,6 +6,8 @@ import {
   prepareJsonSchemaForOpenAIStrictMode,
 } from '@mastra/schema-compat';
 import type { JSONSchema7 } from 'json-schema';
+import { withToolInputIssue } from '../../../../tools/tool-input-issue';
+import type { ToolInputIssue } from '../../../../tools/tool-input-issue';
 import { hasFreeFormObject } from '../../free-form-object';
 import type { MastraLanguageModelV2 } from '../../shared.types';
 import { createStreamFromGenerateResult } from '../generate-to-stream';
@@ -154,31 +156,45 @@ function applyStrictForV2(
 /**
  * Turns a root-map tool's `{ entries: [{ key, value }] }` call back into the map. Tool arguments must be an object,
  * so the map is rebuilt here; nested maps in its values are read back when the arguments are validated. A key named
- * twice, or an entry that is not `{ key, value }`, leaves the call as sent so validation rejects it.
+ * twice, or an entry that is not `{ key, value }`, leaves the call as sent and marks it, so the tool reports an error
+ * before approval or execution: a map whose values can be anything would otherwise accept the `{ entries }` call.
  */
-function unwrapRootMapInput(input: string): string {
+function unwrapRootMapInput(input: string): { input: string } | { issue: ToolInputIssue } | undefined {
+  let parsed: any;
   try {
-    const parsed = JSON.parse(input);
-    if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length !== 1 || !Array.isArray(parsed.entries)) {
-      return input;
-    }
-    const map = new Map<string, unknown>();
-    for (const entry of parsed.entries) {
-      if (!entry || typeof entry !== 'object' || typeof entry.key !== 'string' || !('value' in entry)) return input;
-      if (map.has(entry.key)) return input;
-      map.set(entry.key, entry.value);
-    }
-    return JSON.stringify(Object.fromEntries(map));
+    parsed = JSON.parse(input);
   } catch {
     // Arguments that are not JSON reach validation unchanged.
-    return input;
+    return undefined;
   }
+  if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length !== 1 || !Array.isArray(parsed.entries)) {
+    return undefined;
+  }
+  const map = new Map<string, unknown>();
+  for (const entry of parsed.entries) {
+    if (!entry || typeof entry !== 'object' || typeof entry.key !== 'string' || !('value' in entry)) {
+      return { issue: { type: 'invalidMapEntry' } };
+    }
+    if (map.has(entry.key)) return { issue: { type: 'repeatedMapKey', key: entry.key } };
+    map.set(entry.key, entry.value);
+  }
+  return { input: JSON.stringify(Object.fromEntries(map)) };
 }
 
 function unwrapRootMapPart<T>(part: T, rootMapTools: Set<string>): T {
-  const call = part as { type?: string; toolName?: string; input?: unknown };
+  const call = part as {
+    type?: string;
+    toolName?: string;
+    input?: unknown;
+    providerMetadata?: Record<string, unknown>;
+  };
   if (call.type !== 'tool-call' || !rootMapTools.has(call.toolName!) || typeof call.input !== 'string') return part;
-  return { ...part, input: unwrapRootMapInput(call.input) };
+  const unwrapped = unwrapRootMapInput(call.input);
+  if (!unwrapped) return part;
+  if ('issue' in unwrapped) {
+    return { ...part, providerMetadata: withToolInputIssue(call.providerMetadata, unwrapped.issue) };
+  }
+  return { ...part, input: unwrapped.input };
 }
 
 /**

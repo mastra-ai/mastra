@@ -65,6 +65,7 @@ import {
 } from '../../../../tools/payload-transform';
 import { findProviderToolByName } from '../../../../tools/provider-tool-utils';
 import { ToolStream } from '../../../../tools/stream';
+import { TOOL_CALL_PROVIDER_METADATA } from '../../../../tools/tool-input-issue';
 import { getToolTitle } from '../../../../tools/tool-title';
 import {
   getModelFacingValidationError,
@@ -1670,7 +1671,14 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         const rejection = await runBeforeApprovalChecks({
           tool,
           input: args,
-          context: { toolCallId, toolName, requestContext: approvalRequestContext, workspace, actor },
+          context: {
+            toolCallId,
+            toolName,
+            providerMetadata: typedInput.providerMetadata,
+            requestContext: approvalRequestContext,
+            workspace,
+            actor,
+          },
           logger: logger as any,
         });
         if (rejection) {
@@ -2118,6 +2126,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
 
       const toolOptionsWithoutWriter = {
         toolCallId,
+        [TOOL_CALL_PROVIDER_METADATA]: typedInput.providerMetadata,
         // A tool resolved from the Mastra-wide registry skips the tool builder, so it reads its run here.
         runId,
         messages: isAgentTool ? (delegationMessages ?? []) : (contextMessageList?.get.input.aiV5.model() ?? []),

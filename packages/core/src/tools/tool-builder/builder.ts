@@ -49,6 +49,7 @@ import type { SuspendOptions } from '../../workflows';
 import { markBuilderValidatedInput } from '../builder-validation-context';
 import { createToolObserve } from '../observe';
 import { ToolStream } from '../stream';
+import { TOOL_CALL_PROVIDER_METADATA, toolInputIssueError } from '../tool-input-issue';
 import type {
   BeforeApprovalContext,
   BeforeApprovalFn,
@@ -1086,6 +1087,19 @@ export class CoreToolBuilder extends MastraBase {
 
         const parameters = inputValidationSchema ?? this.getParameters();
         let inputValidated = false;
+        const inputIssue = toolInputIssueError(
+          (execOptions as { [TOOL_CALL_PROVIDER_METADATA]?: unknown } | undefined)?.[TOOL_CALL_PROVIDER_METADATA],
+          options.name,
+        );
+        if (inputIssue) {
+          logger.warn('Tool input validation failed', logData);
+          toolSpan?.end({
+            output: inputIssue,
+            ...executionFailureTermination(inputIssue),
+            attributes: { success: false },
+          });
+          return inputIssue;
+        }
         if (!isResuming || this.injectedInputSchema) {
           const { data, error } = validateToolInput(
             parameters as StandardSchemaWithJSON | undefined,
@@ -1407,7 +1421,9 @@ export class CoreToolBuilder extends MastraBase {
       requireApproval,
       needsApprovalFn,
       beforeApproval,
-      validateInput: (input: unknown) => {
+      validateInput: (input: unknown, call?: { providerMetadata?: unknown }) => {
+        const inputIssue = toolInputIssueError(call?.providerMetadata, this.options.name);
+        if (inputIssue) return { error: inputIssue };
         const validation = validateToolInput(
           (inputValidationSchema ?? originalSchema) as StandardSchemaWithJSON | undefined,
           input,
