@@ -74,9 +74,11 @@ interface SessionTarget {
 
 type ReviewEvent = 'approve' | 'request-changes' | 'comment';
 
+const VERDICT_LINE = /^verdict: ?(approve|request changes|changes requested)\b/;
+
 /** Returns why a review's leading `Verdict:` line contradicts the submitted event, if it does. */
 export function verdictEventMismatch(event: ReviewEvent, body: string | undefined): string | undefined {
-  const match = /^verdict: ?(approve|request changes|changes requested)\b/.exec(normalizedVerdictLine(body) ?? '');
+  const match = VERDICT_LINE.exec(normalizedVerdictLine(body) ?? '');
   if (!match) return undefined;
   const verdict = match[1] === 'approve' ? 'approve' : 'request changes';
   // GitLab has no request-changes state, so a blocking verdict is published as a comment review.
@@ -124,10 +126,10 @@ export const OWN_CHANGE_REQUEST_WARNING =
  */
 function withOwnChangeRequestWarning(body: string | undefined, verdict: 'approve' | 'request-changes'): string {
   const lines = (body ?? '').split('\n');
-  if (!/^\s*(?:##\s*)?verdict:/i.test(lines[0] ?? '')) {
+  if (!VERDICT_LINE.test(normalizedVerdictLine(body) ?? '')) {
     lines.unshift(verdict === 'approve' ? '## Verdict: approve' : '## Verdict: request changes');
   }
-  let at = 1;
+  let at = lines.findIndex(line => line.trim().length > 0) + 1;
   if (/^\s*reviewed head:/i.test(lines[at] ?? '')) at++;
   lines.splice(at, 0, OWN_CHANGE_REQUEST_WARNING);
   return lines.join('\n');

@@ -1486,6 +1486,19 @@ describe('createSourceControlTools', () => {
       );
     });
 
+    it('names the verdict in the fallback comment when the body leads with one it does not recognize', async () => {
+      const { setup, run } = await review(
+        { changeRequestId: 17, event: 'request-changes', body: 'Verdict: needs work\nFix it.' },
+        setup => setup.createReview.mockRejectedValueOnce(ownPullRequest),
+      );
+      await expect(run).resolves.toMatchObject({ publishedAs: 'comment', outcome: 'author-changes' });
+      expect(setup.createReview).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          body: `## Verdict: request changes\n${OWN_CHANGE_REQUEST_WARNING}\nVerdict: needs work\nFix it.`,
+        }),
+      );
+    });
+
     it('does not re-post a verdict GitHub refuses for any other reason', async () => {
       const { setup, run } = await review(
         { changeRequestId: 17, event: 'approve', body: 'Verdict: approve\n' },
