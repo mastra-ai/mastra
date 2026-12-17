@@ -1268,6 +1268,8 @@ export function sessionBranchGit(sandbox: ExecutableSandbox, workdir: string, br
           throw new Error('The remote branch changed. Fetch and reconcile before requesting a new rewrite.');
         throw new Error('GitLab refused the rewrite. Check branch protection and write access.');
       }
+      const status = result.stdout.split('\n').find(line => line.split('\t')[1]?.endsWith(':' + ref));
+      return { upToDate: status?.startsWith('=\t') ?? false };
     },
   };
 }

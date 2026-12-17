@@ -211,8 +211,12 @@ export function createBranchRewriteTools(options: {
           return;
         }
         // Consume before the network write. A timeout, duplicate or resumed call cannot retry the push.
-        await git.push(access, expectedHead, commit, saved.targetHead, () => replace(prepared, grant?.bindingId));
+        const { upToDate } = await git.push(access, expectedHead, commit, saved.targetHead, () =>
+          replace(prepared, grant?.bindingId),
+        );
         await change(prepared.id, null);
+        const result = { branch: session.branch, repository: repository.slug, changeRequestId, commit };
+        if (upToDate) return { ...result, pushed: false, upToDate };
         await options.record(target, {
           branch: session.branch,
           commit,
@@ -222,7 +226,7 @@ export function createBranchRewriteTools(options: {
           authorization: grant ? 'phase' : 'approval',
           ...(grant ?? { approver }),
         });
-        return { pushed: true, branch: session.branch, repository: repository.slug, changeRequestId, commit };
+        return { ...result, pushed: true };
       },
     }),
   };
