@@ -1,3 +1,4 @@
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -63,13 +64,11 @@ export function ToolkitList({ providerId, selectedToolkit, onSelectToolkit, sele
             Selected
           </Txt>
           {selectedCount > 0 && (
-            <Txt
-              as="span"
-              variant="meta"
-              className="min-w-[1.25rem] rounded-full bg-card px-1.5 py-0.5 text-center tabular-nums"
-            >
-              {selectedCount}
-            </Txt>
+            <Badge size="sm">
+              <Txt as="span" variant="meta" numeric>
+                {selectedCount}
+              </Txt>
+            </Badge>
           )}
         </button>
 

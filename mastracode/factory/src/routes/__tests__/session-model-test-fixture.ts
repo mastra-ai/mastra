@@ -1,7 +1,8 @@
+import type { ModelPack } from '@internal/factory-contract';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 
-import type { ModelPack } from '../../model-packs.js';
+import type { BoardRegistry } from '../../boards/registry.js';
 import { createSourceControlSessionLookup } from '../../session/factory-session.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import { ConfigRoutes } from '../config.js';
@@ -57,6 +58,7 @@ export async function setupSessionModelRoutes(
   visibility: 'org' | 'private' = 'org',
   getSession?: ModelCatalog['getSession'],
   authEnabled = true,
+  boards?: BoardRegistry,
 ) {
   const seed = await createFactoryStorageForTests();
   const project = await seed.projects.create({
@@ -139,6 +141,7 @@ export async function setupSessionModelRoutes(
       factoryProjects: seed.projects,
       sourceControlSessions: createSourceControlSessionLookup([sourceControl]),
       workItems: seed.workItems,
+      boards,
     }).routes(),
   );
   const bind = () =>

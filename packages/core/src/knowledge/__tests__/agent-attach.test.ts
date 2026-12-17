@@ -2,9 +2,12 @@ import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../../agent';
 import { MockMemory } from '../../memory/mock';
+import { ProcessorStepSchema } from '../../processors/index';
 import { InMemoryStore } from '../../storage';
+import { createWorkflow } from '../../workflows/create';
+import { createStep } from '../../workflows/workflow';
 import { knowledgeMemoryScopes } from '../declarations';
-import { Knowledge } from '../index';
+import { Knowledge, knowledgePersonaScopes } from '../index';
 import { KNOWLEDGE_READ_INSTRUCTIONS, KNOWLEDGE_WRITE_INSTRUCTIONS } from '../instructions';
 
 type Call = { toolName: string; input: unknown } | { text: string };
@@ -71,6 +74,44 @@ const scopes = {
 
 describe('Knowledge attached to an Agent without Memory', () => {
   const runOptions = () => ({ memory: { thread: 'thread-1', resource: 'user-1' } });
+
+  it.each(['none', 'identity', 'persona'] as const)(
+    'keeps Knowledge tools working with rejecting metadata and %s mint declarations',
+    async mint => {
+      const metadata = vi.fn(async () => {
+        throw new Error('metadata unavailable');
+      });
+      const knowledge = new Knowledge({
+        storage: new InMemoryStore(),
+        scopes: {
+          ...scopes,
+          ...(mint === 'identity' ? { 'agent:$agentId': { mint: 'run-identity' as const, access: [] } } : {}),
+          ...(mint === 'persona' ? knowledgePersonaScopes() : {}),
+        },
+        tools: true,
+      });
+      const agent = new Agent({
+        id: 'writer',
+        name: 'writer',
+        instructions: 'Keep notes.',
+        model: scriptedModel(
+          [
+            { toolName: 'knowledge_page', input: { op: 'write', scope: 'org:acme', name: 'Still works' } },
+            { text: 'Done.' },
+          ],
+          [],
+        ),
+        knowledge,
+        metadata,
+        scopes: ['org:acme'],
+      });
+      const result = await agent.generate('Write a page.', { maxSteps: 2, ...runOptions() });
+      expect(toolErrors(result)).toEqual([]);
+      expect((toolResults(result)[0] as any).result.page.name).toBe('Still works');
+      if (mint === 'persona') expect(metadata).toHaveBeenCalled();
+      else expect(metadata).not.toHaveBeenCalled();
+    },
+  );
 
   it('gives the agent read and write tools and its usage instructions', async () => {
     const knowledge = new Knowledge({ storage: new InMemoryStore({ id: 'attach' }), scopes, tools: true });
@@ -165,7 +206,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
     expect(systemText(prompts[0]!)).not.toContain(KNOWLEDGE_READ_INSTRUCTIONS);
   });
 
-  it('gives no tools by default; { read: true } the four read tools; true all six; pinnedContext adds knowledge_pin', () => {
+  it('gives no tools by default; { read: true } the four read tools; true all seven; pinnedContext adds knowledge_pin', () => {
     const names = (config: Omit<ConstructorParameters<typeof Knowledge>[0], 'scopes'>) =>
       Object.keys(new Knowledge({ ...config, scopes }).createTools()).sort();
     expect(names({})).toEqual([]);
@@ -176,7 +217,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
       'knowledge_read',
       'knowledge_search',
     ]);
-    expect(names({ tools: { write: true } })).toEqual(['knowledge_note', 'knowledge_page']);
+    expect(names({ tools: { write: true } })).toEqual(['knowledge_note', 'knowledge_page', 'knowledge_sequence']);
     expect(names({ tools: true })).toEqual([
       'knowledge_activity',
       'knowledge_list',
@@ -184,6 +225,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
       'knowledge_page',
       'knowledge_read',
       'knowledge_search',
+      'knowledge_sequence',
     ]);
     expect(names({ tools: true, pinnedContext: true })).toEqual([
       'knowledge_activity',
@@ -193,6 +235,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
       'knowledge_pin',
       'knowledge_read',
       'knowledge_search',
+      'knowledge_sequence',
     ]);
   });
 
@@ -298,6 +341,114 @@ describe('Knowledge attached to an Agent without Memory', () => {
     await agent([]).generate('hello', { maxSteps: 1, memory: { thread: 'thread-2', resource: 'user-1' } });
     expect(JSON.stringify(prompts[0])).toContain('<pinned-knowledge count=');
     expect(JSON.stringify(prompts[0])).toContain('Answer in French.');
+  });
+
+  // r479: the agent learns which scopes it holds, and what it can do there, before it calls any tool.
+  it('tells an agent with Memory and Knowledge tools every scope it holds on its first turn', async () => {
+    const knowledge = new Knowledge({ storage: new InMemoryStore({ id: 'held' }), scopes, tools: true });
+    const prompts: unknown[][] = [];
+    const agent = new Agent({
+      id: 'held',
+      name: 'held',
+      instructions: 'x',
+      model: scriptedModel([], prompts),
+      knowledge,
+      memory: new MockMemory(),
+      scopes: ['org:acme'],
+    });
+    await agent.generate('hello', { maxSteps: 1, memory: { thread: 'thread-9', resource: 'user-1' } });
+    const prompt = JSON.stringify(prompts[0]);
+    expect(prompt).toContain('<knowledge-scopes>');
+    expect(prompt).toContain('Your session has access to:');
+    expect(prompt).toContain('- thread:thread-9 (owner)');
+    expect(prompt).toContain('- resource:user-1 (owner)');
+  });
+
+  // A scope type only the store declares loads when the runtime first resolves; a cold instance must
+  // still list it on the first turn, before any tool call or write has warmed the runtime.
+  async function storeDeclaredAgent(getScopeDeclarations: () => Promise<unknown>) {
+    const storage = new InMemoryStore({ id: 'held-store-declared' });
+    const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+    vi.spyOn((await storage.getStore('knowledge'))!, 'getScopeDeclarations').mockImplementation(
+      getScopeDeclarations as never,
+    );
+    const prompts: unknown[][] = [];
+    const agent = new Agent({
+      id: 'held-store-declared',
+      name: 'held-store-declared',
+      instructions: 'x',
+      model: scriptedModel([], prompts),
+      knowledge,
+      memory: new MockMemory(),
+      scopes: ['partner:acme'],
+    });
+    return { agent, prompts };
+  }
+
+  it('lists a scope only the store declares on a cold instance, from the first turn', async () => {
+    const { agent, prompts } = await storeDeclaredAgent(async () => ({
+      'partner:$orgId': { access: [{ principal: 'self', role: 'owner' }] },
+    }));
+    await agent.generate('hello', { maxSteps: 1, memory: { thread: 'thread-9', resource: 'user-1' } });
+    expect(JSON.stringify(prompts[0])).toContain('- partner:acme (owner)');
+  });
+
+  it('fails the turn when the store declarations cannot be read, rather than sending no list', async () => {
+    const { agent } = await storeDeclaredAgent(async () => {
+      throw new Error('store down');
+    });
+    await expect(
+      agent.generate('hello', { maxSteps: 1, memory: { thread: 'thread-9', resource: 'user-1' } }),
+    ).rejects.toThrow('store down');
+  });
+
+  it('sends no held-scopes list when the knowledge option turns on no tools', async () => {
+    const knowledge = new Knowledge({ storage: new InMemoryStore({ id: 'held-none' }), scopes, tools: false });
+    const prompts: unknown[][] = [];
+    const agent = new Agent({
+      id: 'held-none',
+      name: 'held-none',
+      instructions: 'x',
+      model: scriptedModel([], prompts),
+      knowledge,
+      memory: new MockMemory(),
+      scopes: ['org:acme'],
+      tools: { ...knowledge.createTools() },
+    });
+    await agent.generate('hello', { maxSteps: 1, memory: { thread: 'thread-9', resource: 'user-1' } });
+    expect(JSON.stringify(prompts[0])).not.toContain('<knowledge-scopes>');
+  });
+
+  it('lets a knowledge-scopes processor inside a processor workflow replace the built-in one', async () => {
+    const knowledge = new Knowledge({ storage: new InMemoryStore({ id: 'held-wf' }), scopes, tools: true });
+    const replacement = {
+      id: 'knowledge-scopes',
+      processInput: ({ messages }: { messages: unknown[] }) => messages,
+    };
+    const workflow = createWorkflow({
+      id: 'scopes-workflow',
+      inputSchema: ProcessorStepSchema,
+      outputSchema: ProcessorStepSchema,
+      type: 'processor',
+      options: { validateInputs: false },
+    })
+      .then(createStep(replacement as never))
+      .commit();
+    const prompts: unknown[][] = [];
+    const agent = new Agent({
+      id: 'held-wf',
+      name: 'held-wf',
+      instructions: 'x',
+      model: scriptedModel([], prompts),
+      knowledge,
+      memory: new MockMemory(),
+      scopes: ['org:acme'],
+      inputProcessors: [workflow],
+    });
+    await agent.generate('hello', { maxSteps: 1, memory: { thread: 'thread-9', resource: 'user-1' } });
+    const prompt = JSON.stringify(prompts[0]);
+    expect(prompt).not.toContain('<knowledge-scopes>');
+    expect(prompt).not.toContain('Your session has access to:');
   });
 
   it('warns and delivers no pins to an agent without Memory', async () => {

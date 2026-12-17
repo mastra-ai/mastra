@@ -22,7 +22,7 @@ export const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   memory: new Memory({
     options: {
       observationalMemory: true,
@@ -39,6 +39,8 @@ Observer input is multimodal-aware. OM keeps text placeholders like `[Image #1: 
 
 OM performs thresholding with fast local token estimation. Text uses `tokenx`, and image-like inputs use provider-aware heuristics plus deterministic fallbacks when metadata is incomplete.
 
+By default, live date hints follow the observation block rather than changing its absolute-date prefix. The complete hint suffix is limited to 8,000 characters and 64 date cues, including its tags, current-day explanation, and any omission notice. Set `observationalMemory: { liveDateHints: false }` to omit the suffix. Unchanged observations then produce the same OM context across days. Other context sections or messages can still change.
+
 <PropertiesTable
   content={[
   {
@@ -50,10 +52,18 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
     defaultValue: 'true',
   },
   {
+    name: 'liveDateHints',
+    type: 'boolean',
+    description:
+      'Append current-day and relative-date cues after the observations, using their recorded time zone. Set to `false` to keep date hints out of the Actor context. Absolute dates and static date gaps remain unchanged.',
+    isOptional: true,
+    defaultValue: 'true',
+  },
+  {
     name: 'model',
     type: "'auto' | string | LanguageModel | DynamicModel | ModelByInputTokens | ModelWithRetries[]",
     description:
-      'Model for both the Observer and Reflector agents. Cannot be used together with `observation.model` or `reflection.model`. When all model fields are omitted, each role defaults to `"auto"`. Automatic selection prefers `google/gemini-2.5-flash` when `GOOGLE_GENERATIVE_AI_API_KEY` is configured, then a low-cost model for the active provider, then the active main model. Use `"default"` for the legacy fixed default.',
+      'Model for both the Observer and Reflector agents. Cannot be used together with `observation.model` or `reflection.model`. When all model fields are omitted, each role defaults to `"auto"`. Automatic selection prefers `google/gemini-3.5-flash-lite` when `GOOGLE_GENERATIVE_AI_API_KEY` is configured, then a low-cost model for the active provider, then the active main model. Use `"default"` for the legacy fixed default.',
     isOptional: true,
     defaultValue: "'auto'",
   },
@@ -61,7 +71,7 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
     name: 'autoModels',
     type: 'Record<string, string>',
     description:
-      'Overrides the model automatic selection picks for a provider, keyed by provider ID. For example, `{ openai: "__GATEWAY_OPENAI_MODEL_LUNA__" }`. Providers not listed use the built-in pick.',
+      'Overrides the model automatic selection picks for a provider, keyed by provider ID. For example, `{ openai: "openai/gpt-6-luna" }`. Providers not listed use the built-in pick.',
     isOptional: true,
   },
   {
@@ -156,6 +166,13 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
             isOptional: true,
           },
           {
+            name: 'inputProcessors',
+            type: 'InputProcessorOrWorkflow[]',
+            description:
+              "Input processors that run on the Observer agent's model calls. None by default. For example, pass `[new AnthropicCacheProcessor({ scope: 'system' })]` to cache the Observer's system prompt.",
+            isOptional: true,
+          },
+          {
             name: 'continuationHints',
             type: 'boolean | { currentTask?: boolean; suggestedResponse?: boolean }',
             description:
@@ -193,6 +210,21 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
               "Controls which image/file attachments are forwarded to the Observer model alongside their placeholder text lines. The default allowlist is `['image/*', 'application/pdf']`. `true` forwards all attachments. `false` drops all attachments while keeping placeholders visible. `'auto'` uses the provider capabilities registry to decide: attachments are forwarded when the Observer model supports multimodal input, dropped otherwise, and forwarded when no capability data is available for the model. An array is a case-insensitive mimeType allowlist supporting exact matches (`'application/pdf'`), wildcard subtypes (`'image/*'`), and bare `'*'` for everything. Useful when the Observer model is text-only (e.g. some DeepSeek endpoints) while the main agent uses a multimodal model, or when you only want specific file types forwarded. Tool-result attachments are filtered using the same rule.",
             isOptional: true,
             defaultValue: "['image/*', 'application/pdf']",
+          },
+          {
+            name: 'tokenCounting',
+            type: '{ apiKeys?: { openai?: string; anthropic?: string; google?: string } }',
+            description:
+              "Counts image and PDF tokens for OpenAI, Anthropic and Google models with the provider's token-count endpoint when a key is available. The key comes from `apiKeys`, else the key the main model calls its provider with (models given as a Mastra model ID such as `'openai/gpt-5'`), else the provider's environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`). Set `apiKeys` only to count with a different key. Without a key, or if the call fails or times out, attachments are estimated locally. Models behind `mastra/` and `openrouter/`, and models with a custom `url` or `<PROVIDER>_BASE_URL`, always use the local estimate.",
+            isOptional: true,
+          },
+          {
+            name: 'observeReasoning',
+            type: 'boolean',
+            description:
+              "Whether assistant reasoning parts are sent to the Observer model. The Observer sees reasoning labeled `assistant private thought:` to distinguish it from user speech. On long tool-calling runs, reasoning can also be most of the Observer's input. Set to `false` to leave reasoning out of the Observer's input and out of the context other threads of the same resource show to the agent. In v2 this option will be removed and reasoning will always be left out of the Observer's input.",
+            isOptional: true,
+            defaultValue: 'true',
           },
           {
             name: 'maxRetries',
@@ -262,9 +294,9 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
             name: 'providerOptions',
             type: 'ProviderOptions',
             description:
-              'Provider-specific options passed to the Observer agent, such as Google thinking configuration.',
+              'Provider-specific options passed to the Observer agent, such as Google thinking configuration. The default sends `thinkingBudget: 215` instead when the Observer runs on a Gemini 2.x model.',
             isOptional: true,
-            defaultValue: '{ google: { thinkingConfig: { thinkingBudget: 215 } } }',
+            defaultValue: "{ google: { thinkingConfig: { thinkingLevel: 'low' } } }",
           },
           {
             name: 'bufferTokens',
@@ -372,6 +404,13 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
             isOptional: true,
           },
           {
+            name: 'inputProcessors',
+            type: 'InputProcessorOrWorkflow[]',
+            description:
+              "Input processors that run on the Reflector agent's model calls. None by default. For example, pass `[new AnthropicCacheProcessor({ scope: 'system' })]` to cache the Reflector's system prompt.",
+            isOptional: true,
+          },
+          {
             name: 'continuationHints',
             type: 'boolean | { currentTask?: boolean; suggestedResponse?: boolean }',
             description:
@@ -430,9 +469,9 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
             name: 'providerOptions',
             type: 'ProviderOptions',
             description:
-              'Provider-specific options passed to the Reflector agent, such as Google thinking configuration.',
+              'Provider-specific options passed to the Reflector agent, such as Google thinking configuration. The default sends `thinkingBudget: 1024` instead when the Reflector runs on a Gemini 2.x model.',
             isOptional: true,
-            defaultValue: '{ google: { thinkingConfig: { thinkingBudget: 1024 } } }',
+            defaultValue: "{ google: { thinkingConfig: { thinkingLevel: 'low' } } }",
           },
           {
             name: 'bufferActivation',
@@ -483,7 +522,7 @@ import { z } from 'zod'
 const memory = new Memory({
   options: {
     observationalMemory: {
-      model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      model: '__ROUTER_OPENAI_MODEL_LUNA__',
       observation: {
         extract: [
           new Extractor({
@@ -582,7 +621,7 @@ export const agent = new Agent({
   id: 'health-assistant',
   name: 'health-assistant',
   instructions: 'You are a health and wellness assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       observationalMemory: {
@@ -618,7 +657,7 @@ export const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       observationalMemory: {
@@ -627,7 +666,7 @@ export const agent = new Agent({
           model: 'auto',
         },
         reflection: {
-          model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+          model: '__ROUTER_OPENAI_MODEL_LUNA__',
         },
         // highlight-end
       },
@@ -648,7 +687,7 @@ export const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   memory: new Memory({
     options: {
       observationalMemory: {
@@ -862,6 +901,14 @@ const memory = new Memory({
 ```
 
 The marker is stored in memory and also emitted as a transient reminder event, so clients can render it as a timeline hint. The Observer sees the markers too, so observations can say when something happened, for example "User asked about deployment after a 2-day gap".
+
+To build the same reminder outside an agent, call `getTemporalGapReminder(previous, message, timeZone?)` from `@mastra/memory/processors`. It takes two `MastraDBMessage` objects and an optional IANA time zone such as `'America/Sao_Paulo'`. When the zone is omitted or not recognized, times use the process time zone. The result has these fields:
+
+- `contents`: the reminder text to show: the gap, such as `2 hours later`, and the time of `message`.
+- `attributes` and `metadata`: what Mastra attaches when it sends the reminder as a `system-reminder` signal.
+- `timestamp`: the time of `message`'s first timestamped part, or the message's `createdAt` when no part has one, in milliseconds.
+
+It returns `undefined` when less than 10 minutes passed between the two messages, or when either message's time isn't a valid date.
 
 ## Token estimates
 
@@ -1313,7 +1360,7 @@ Emitted when buffered observations or reflections are activated (moved into the 
   {
     name: 'previousModel',
     type: 'string',
-    description: 'Previous assistant model identifier that triggered activation (e.g. `openai/gpt-4o`).',
+    description: 'Previous assistant model identifier that triggered activation (e.g. `openai/gpt-6.2-sol`).',
     isOptional: true,
   },
   {
@@ -1373,7 +1420,7 @@ const memory = new Memory({ storage })
 const om = new ObservationalMemory({
   storage: storage.stores.memory!,
   memory,
-  model: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+  model: '__ROUTER_GOOGLE_MODEL_FLASH__',
   observation: {
     messageTokens: 20_000,
   },
@@ -1388,7 +1435,7 @@ export const agent = new Agent({
   id: 'my-agent',
   name: 'My Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   inputProcessors: [omProcessor],
   outputProcessors: [omProcessor],
 })
@@ -1436,9 +1483,32 @@ The standalone `ObservationalMemory` class accepts all the same options as the `
 ]}
 />
 
+## Hosted observational memory
+
+A memory implementation that runs Observational Memory itself, instead of through the `observational-memory` processor (for example a hosted backend), can extend `MastraMemory` and override these methods. Memory routes then report its settings and records. The base class returns `undefined` from each method, which means the memory doesn't provide them.
+
+<PropertiesTable
+  content={[
+  {
+    name: 'getObservationalMemoryConfig',
+    type: '(args: { requestContext?: RequestContext }) => Promise<ObservationalMemorySettings | undefined>',
+    description:
+      'Returns the Observational Memory settings: `enabled`, `scope` (`thread` or `resource`), and optionally `messageTokens` and `observationTokens` thresholds.',
+  },
+  {
+    name: 'getObservationalMemoryRecords',
+    type: '(args: GetObservationalMemoryRecordsInput) => Promise<ObservationalMemoryRecords | undefined>',
+    description:
+      'Returns the current record (`null` before the first observation) and past generations in `history`, newest first. Input accepts `threadId`, `resourceId`, `historyLimit`, `from`, `to`, `offset` and `requestContext`. Callers check thread access before calling it.',
+  },
+]}
+/>
+
 ## Recall tool
 
 When `retrieval` is truthy, Mastra registers a `recall` tool that pages through raw messages behind observation group ranges. With the default resource scope, the tool can list threads (`mode: "threads"`) and browse another thread through `threadId`. It also supports cross-thread search. Set `retrieval: { vector: true }` for semantic search (`mode: "search"`), or use `scope: 'thread'` to restrict the tool to the current thread. The tool is automatically added to the agent.
+
+Hosts that register tools themselves can create the same tool with `recallTool` from `@mastra/memory`. When executing it, pass the `Memory` instance as `memory`, and the thread as `agent.threadId` and `agent.resourceId`, in the execution context. Its options differ from an agent's defaults. `retrievalScope` defaults to `'thread'`: the tool reads the current thread only. `searchEnabled` defaults to `true`. Set `searchEnabled: false` when the memory has no vector store, and `retrievalScope: 'resource'` to browse other threads of the resource.
 
 When retrieval is enabled, OM also injects instructions telling the agent how to use recall: when to verify details, how to search and page, and when to read raw messages. They're included from the first turn, including read-only runs, and only describe the modes that are configured. Reflected groups are marked `_kind: reflection_` so the agent treats them as lossy summaries. Use `retrieval: { instructions: '...' }` to append your own guidance after the built-in instructions.
 
@@ -1744,9 +1814,9 @@ import { ModelByInputTokens } from '@mastra/memory'
 
 const selector = new ModelByInputTokens({
   upTo: {
-    10_000: 'google/gemini-2.5-flash', // Fast for small inputs
-    40_000: '__GATEWAY_OPENAI_MODEL_LUNA__', // Stronger for medium inputs
-    1_000_000: '__GATEWAY_OPENAI_MODEL__', // Most capable for large inputs
+    10_000: '__ROUTER_GOOGLE_MODEL_FLASH__', // Fast for small inputs
+    40_000: '__ROUTER_OPENAI_MODEL_LUNA__', // Stronger for medium inputs
+    1_000_000: '__ROUTER_OPENAI_MODEL__', // Most capable for large inputs
   },
 })
 ```
@@ -1787,7 +1857,7 @@ import { skillResultRedactor } from '@mastra/memory/hooks'
 const memory = new Memory({
   options: {
     observationalMemory: {
-      model: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+      model: '__ROUTER_GOOGLE_MODEL_FLASH__',
       hooks: {
         beforeObservation: skillResultRedactor(),
       },

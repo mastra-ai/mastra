@@ -26,7 +26,10 @@ import type {
   V5UIMessageStream,
   V6UIMessage,
   V6UIMessageStream,
+  V7CheckedMessages,
+  V7StreamMessage,
   V7UIMessage,
+  V7UIMessageInput,
   V7UIMessageStream,
 } from './public-types';
 
@@ -63,11 +66,14 @@ type NetworkStreamHandlerOptionsV6<UI_MESSAGE extends V6UIMessage = V6UIMessage,
   version: 'v6';
 };
 
-type NetworkStreamHandlerOptionsV7<UI_MESSAGE extends V7UIMessage = V7UIMessage, OUTPUT = undefined> = Omit<
-  NetworkStreamHandlerOptions<UI_MESSAGE, OUTPUT>,
-  'version'
+type NetworkStreamHandlerOptionsV7<UI_MESSAGE extends V7UIMessageInput, OUTPUT> = Omit<
+  NetworkStreamHandlerOptions<V7StreamMessage<UI_MESSAGE>, OUTPUT>,
+  'version' | 'params'
 > & {
   version: 'v7';
+  params: Omit<NetworkStreamHandlerParams<V7StreamMessage<UI_MESSAGE>, OUTPUT>, 'messages'> & {
+    messages: UI_MESSAGE[];
+  };
 };
 
 /**
@@ -101,6 +107,9 @@ export function handleNetworkStream<UI_MESSAGE extends V6UIMessage = V6UIMessage
 export function handleNetworkStream<UI_MESSAGE extends V7UIMessage = V7UIMessage, OUTPUT = undefined>(
   options: NetworkStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
 ): Promise<V7UIMessageStream<UI_MESSAGE>>;
+export function handleNetworkStream<UI_MESSAGE extends V7UIMessageInput = V7UIMessage, OUTPUT = undefined>(
+  options: NetworkStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT> & { params: { messages: V7CheckedMessages<UI_MESSAGE> } },
+): Promise<V7UIMessageStream<V7StreamMessage<UI_MESSAGE>>>;
 export async function handleNetworkStream<OUTPUT = undefined>({
   mastra,
   agentId,
@@ -108,7 +117,11 @@ export async function handleNetworkStream<OUTPUT = undefined>({
   params,
   defaultOptions,
   version = 'v5',
-}: NetworkStreamHandlerOptions<SupportedUIMessage, OUTPUT>): Promise<SupportedUIMessageStream> {
+}: Omit<NetworkStreamHandlerOptions<SupportedUIMessage, OUTPUT>, 'params'> & {
+  params: Omit<NetworkStreamHandlerParams<SupportedUIMessage, OUTPUT>, 'messages'> & {
+    messages: (SupportedUIMessage | V7UIMessageInput)[];
+  };
+}): Promise<SupportedUIMessageStream> {
   const { messages, ...rest } = params;
 
   const agentObj = agentVersion ? await mastra.getAgentById(agentId, agentVersion) : mastra.getAgentById(agentId);

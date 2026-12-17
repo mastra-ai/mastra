@@ -65,9 +65,22 @@ const dropBareBuiltinImports = {
  * Entries that browser apps import directly. Everything they load statically must not touch
  * `process` or `Buffer` (undefined in the browser), import Node built-ins or other packages besides
  * zod, or pull in agent/provider-registry chunks. `src/storage/dashboards-browser-entry.test.ts`
- * also loads the dashboards entry in a context without Node globals.
+ * also loads the dashboards entry in a context without Node globals, and
+ * `src/storage/trace-query-text-browser-entry.test.ts` and `src/storage/trace-aggregate-limits-browser-entry.test.ts`
+ * do the same for trace query text and trace aggregate limits through the package exports.
  */
-const browserSafeEntries = ['storage/dashboards.js', 'storage/dashboards.cjs'];
+const browserSafeEntries = [
+  'storage/dashboards.js',
+  'storage/dashboards.cjs',
+  'storage/trace-query-text.js',
+  'storage/trace-query-text.cjs',
+  'storage/trace-aggregate-limits.js',
+  'storage/trace-aggregate-limits.cjs',
+  'llm/reasoning/index.js',
+  'llm/reasoning/index.cjs',
+  'memory/om-events/index.js',
+  'memory/om-events/index.cjs',
+];
 
 function findBrowserUnsafeImports(distDir: string, entry: string): string[] {
   const problems: string[] = [];
@@ -104,12 +117,16 @@ export default defineConfig({
     'src/workflows/constants.ts',
     'src/storage/constants.ts',
     'src/storage/dashboards.ts',
+    'src/storage/trace-query-text.ts',
+    'src/storage/trace-aggregate-limits.ts',
     'src/workflows/builder/index.ts',
     'src/workflows/evented/index.ts',
     'src/loop/server.ts',
     'src/vector/filter/index.ts',
     'src/test-utils/llm-mock.ts',
     'src/a2a/client.ts',
+    'src/llm/reasoning/index.ts',
+    'src/memory/om-events/index.ts',
     'src/a2a/v1.ts',
     'src/processors/index.ts',
     'src/zod-to-json.ts',
@@ -118,9 +135,12 @@ export default defineConfig({
     'src/evals/scoreTraces/index.ts',
     'src/agent/message-list/index.ts',
     'src/agent/durable/index.ts',
+    'src/memory/internal.ts',
     'src/auth/ee/index.ts',
     'src/auth/ee/fga-check.ts',
     'src/agent-builder/ee/index.ts',
+    'src/identity/ee/index.ts',
+    'src/vault/ee/index.ts',
     'src/storage/domains/agents/index.ts',
     'src/storage/domains/mcp-clients/index.ts',
     'src/storage/domains/mcp-servers/index.ts',
@@ -187,6 +207,7 @@ export default defineConfig({
       {
         rollupTypes: {
           'tools/mcp-types.d.ts': ['@modelcontextprotocol/server', '@modelcontextprotocol/core'],
+          'server/openapi-types.d.ts': ['hono-openapi', '@standard-community/standard-openapi'],
         },
       },
     );

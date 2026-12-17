@@ -8,11 +8,17 @@ packages:
 
 # `MetricsContext`
 
-`MetricsContext` emits custom metrics from your code. Tools and workflow steps receive it as `metrics`, scoped to the span of the current tool call or step. Custom metrics are stored and exported alongside [automatic metrics](/reference/observability/metrics/automatic-metrics), and you query them by name with the [metric query APIs](/reference/observability/metrics/queries).
+`MetricsContext` emits custom metrics from your code. Tools, workflow steps, processors, and scorer steps receive it as `metrics`, scoped to the span of the current operation. For code outside a traced operation, `mastra.metrics` returns a `MetricsContext` that isn't tied to a span. Custom metrics are stored and exported alongside [automatic metrics](/reference/observability/metrics/automatic-metrics), and you query them by name with the [metric query APIs](/reference/observability/metrics/queries). Custom metrics are available to view in the Mastra platform, not Studio.
 
 For an introduction, see [Emit custom metrics](/docs/observability/metrics/overview#emit-custom-metrics).
 
 ## Usage example
+
+`metrics` is typed as optional on tool, step, processor, and scorer contexts, so use optional chaining. `mastra.metrics` is always defined. When observability isn't configured, `metrics` is a no-op context and `emit()` does nothing.
+
+### Tool
+
+In a tool, `metrics` is a property of the execution context:
 
 ```typescript title="src/mastra/tools/search-docs.ts"
 import { createTool } from '@mastra/core/tools'
@@ -34,6 +40,8 @@ export const searchDocs = createTool({
 })
 ```
 
+### Workflow step
+
 In a workflow step, `metrics` is a property of the `execute` parameters:
 
 ```typescript title="src/mastra/workflows/index-docs.ts"
@@ -52,7 +60,57 @@ const indexDocuments = createStep({
 })
 ```
 
-`metrics` is typed as optional on tool and step contexts, so use optional chaining. When observability isn't configured, `metrics` is a no-op context and `emit()` does nothing.
+### Processor
+
+In a processor, `metrics` is a property of the arguments of every processor method:
+
+```typescript title="src/mastra/processors/output-size.ts"
+import type { Processor, ProcessOutputResultArgs } from '@mastra/core/processors'
+
+export class OutputSizeProcessor implements Processor {
+  id = 'output-size'
+
+  processOutputResult({ messages, metrics }: ProcessOutputResultArgs) {
+    metrics?.emit('agent_output_messages', messages.length, { processor: 'output-size' })
+
+    return messages
+  }
+}
+```
+
+### Scorer
+
+In a scorer, `metrics` is a property of the context passed to the `preprocess`, `analyze`, `generateScore`, and `generateReason` step functions:
+
+```typescript title="src/mastra/scorers/tool-usage.ts"
+import { createScorer } from '@mastra/core/evals'
+
+export const toolUsageScorer = createScorer({
+  id: 'tool-usage',
+  description: 'Scores 1 when the agent called at least one tool',
+  type: 'agent',
+}).generateScore(({ run, metrics }) => {
+  const toolCalls = run.output
+    .flatMap(message => message.content.parts)
+    .filter(part => part.type === 'tool-invocation').length
+
+  metrics?.emit('scored_tool_calls', toolCalls, { scorer: 'tool-usage' })
+
+  return toolCalls > 0 ? 1 : 0
+})
+```
+
+### Outside a traced operation
+
+Outside a tool, step, processor, or scorer, use the `metrics` property of your `Mastra` instance. These metrics aren't correlated with a trace, as described in [Trace correlation](#trace-correlation):
+
+```typescript title="src/jobs/sync-catalog.ts"
+import { mastra } from '../mastra'
+
+const synced = await syncCatalog()
+
+mastra.metrics.emit('catalog_items_synced', synced.length, { source: 'erp' })
+```
 
 ## Methods
 
@@ -117,7 +175,9 @@ Records one observation of a metric. Each call stores a separate row, and aggreg
 
 ## Trace correlation
 
-Every observation records the trace and span ID of the tool call or step that emitted it, plus the same correlation context as automatic metrics, such as the entity, environment, and service name. Use these fields to go from a metric to the trace that produced it. They're stored separately from labels, so cardinality filtering doesn't remove them.
+Observations emitted through the `metrics` context of a tool, workflow step, processor, or scorer step record the trace and span ID of that operation, plus the same correlation context as automatic metrics, such as the entity, environment, and service name. Use these fields to go from a metric to the trace that produced it. They're stored separately from labels, so cardinality filtering doesn't remove them.
+
+Observations emitted through `mastra.metrics` have no span. They don't record a trace or span ID, and they don't inherit correlation or cost context from a span. Mastra stores only the environment and the service name of the default observability instance with them. To attribute cost, pass `costContext` in the `options` argument of `emit()`.
 
 ## Cardinality protection
 

@@ -70,7 +70,7 @@ function PlaygroundDialog({ size, paragraphCount, withDescription, withFooter }:
 }
 
 const meta = {
-  title: 'Feedback/Dialog',
+  title: 'Design System/Feedback/Dialog',
   component: PlaygroundDialog,
   parameters: {
     layout: 'centered',
@@ -234,8 +234,8 @@ export const FlushBody: Story = {
         </DialogHeader>
         <DialogBody flush>
           <div className="grid divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0">
-            <div className="flex flex-col gap-3 p-5">{paragraphs(4)}</div>
-            <div className="flex flex-col gap-3 p-5">{paragraphs(4)}</div>
+            <div className="flex flex-col gap-3 p-4">{paragraphs(4)}</div>
+            <div className="flex flex-col gap-3 p-4">{paragraphs(4)}</div>
           </div>
         </DialogBody>
         <DialogFooter>
@@ -311,7 +311,7 @@ export const FullScreen: Story = {
         </DialogHeader>
         <DialogBody layout="fill" flush>
           <ScrollArea className="min-h-0 flex-1" orientation="both">
-            <pre className="px-5 py-2 text-caption text-foreground">
+            <pre className="px-4 py-2 text-caption text-foreground">
               {Array.from(
                 { length: 120 },
                 (_, index) =>
@@ -336,6 +336,34 @@ export const WithoutFooter: Story = {
   },
 };
 
+export const Centered: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          '`align="center"` on `DialogHeader` and `DialogBody` centers a dialog built around one thing, such as a device code. The header keeps equal room on both sides of the Close button.',
+      },
+    },
+  },
+  render: () => (
+    <Dialog>
+      <DialogTrigger render={<Button>Open dialog</Button>} />
+      <DialogContent size="sm">
+        <DialogHeader align="center">
+          <DialogTitle>Sign in to GitHub</DialogTitle>
+          <DialogDescription>Enter the device code on the provider authorization page.</DialogDescription>
+        </DialogHeader>
+        <DialogBody align="center">
+          <Txt variant="title" font="mono" tone="ink">
+            WDJB-MJHT
+          </Txt>
+          <p>Waiting for you to approve access…</p>
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
+  ),
+};
+
 function PlanColumn({
   name,
   price,
@@ -356,10 +384,10 @@ function PlanColumn({
   return (
     <section
       aria-label={name}
-      className="flex min-w-0 flex-col gap-5 p-4 data-[current=true]:rounded-xl data-[current=true]:bg-fill-subtle"
+      className="flex min-w-0 flex-col gap-4 p-4 data-[current=true]:rounded-xl data-[current=true]:bg-fill-subtle"
       data-current={current}
     >
-      <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
           <Txt as="h3" variant="subheading" tone="ink">
             {name}
@@ -565,7 +593,7 @@ function AddCreditsDialog() {
         <DialogFooter>
           <Txt as="p" variant="body-sm" tone="muted" className="mr-auto" aria-live="polite">
             Balance after{' '}
-            <Txt as="span" variant="label" tone="ink" className="tabular-nums">
+            <Txt as="span" variant="label" tone="ink" numeric>
               {formatCost(balanceAfter)}
             </Txt>
           </Txt>

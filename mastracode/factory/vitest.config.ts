@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { defineConfig } from '@internal/lint/vitest';
 
 export default defineConfig({
   test: {
@@ -13,6 +13,13 @@ export default defineConfig({
           // Timing instrumentation patches sandbox methods in place, which
           // would replace vi.fn mocks if a developer's shell sets the flag.
           env: { FACTORY_TIMING: '' },
+        },
+      },
+      {
+        test: {
+          name: 'typecheck:mastra-factory',
+          include: [],
+          typecheck: { enabled: true, include: ['src/**/*.test-d.ts'] },
         },
       },
     ],

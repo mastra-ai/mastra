@@ -29,7 +29,8 @@ const RECONNECT_MS = 5_000;
 /** A burst of writes (a page and its notes) refetches once. */
 const REFRESH_DEBOUNCE_MS = 150;
 
-const pollUnless = (live: boolean) => (live ? LIVE_POLL_MS : POLL_MS);
+/** How often an open Knowledge query polls: slowly while the change stream is connected, faster without it. */
+export const knowledgePollInterval = (live: boolean) => (live ? LIVE_POLL_MS : POLL_MS);
 
 /** A server without the stream (501), or a caller it refuses, gives the same answer on every retry. */
 const isFinal = (error: unknown) =>
@@ -120,7 +121,7 @@ export function useKnowledgePageGraph(knowledgeKey: string | undefined, live: bo
     queryFn: knowledgeKey
       ? async (): Promise<KnowledgeGraphResponse> => client.getKnowledge(knowledgeKey).graph()
       : skipToken,
-    refetchInterval: pollUnless(live),
+    refetchInterval: knowledgePollInterval(live),
   });
 }
 
@@ -138,7 +139,7 @@ export function useKnowledgePage(
         ? async (): Promise<KnowledgePageResponse> => client.getKnowledge(knowledgeKey).page(pageId, { noteCursor })
         : skipToken,
     // Only the first notes chunk polls; later chunks are fetched once as the user loads them.
-    refetchInterval: noteCursor ? false : pollUnless(live),
+    refetchInterval: noteCursor ? false : knowledgePollInterval(live),
   });
 }
 
@@ -172,7 +173,7 @@ export function useKnowledgeTreeLevels(
             client.getKnowledge(knowledgeKey).tree({ parentId: request.parentId ?? undefined, cursor: request.cursor })
         : skipToken,
       // A level's first chunk polls, so new children appear in the tree and the page's child list.
-      refetchInterval: request.cursor ? false : pollUnless(live),
+      refetchInterval: request.cursor ? false : knowledgePollInterval(live),
     })),
   });
 }
@@ -201,7 +202,7 @@ export function useKnowledgeLinkCounts(knowledgeKey: string | undefined, live: b
     // The graph loads more pages as the person explores; keep the counts already known meanwhile.
     placeholderData: keepPreviousData,
     retry: retryUnlessFinal,
-    refetchInterval: pollUnless(live),
+    refetchInterval: knowledgePollInterval(live),
   });
 }
 
@@ -226,7 +227,7 @@ export function useKnowledgeActivity(knowledgeKey: string | undefined, live: boo
     queryFn: knowledgeKey
       ? async (): Promise<KnowledgeActivityResponse> => client.getKnowledge(knowledgeKey).activity({ pageId })
       : skipToken,
-    refetchInterval: pollUnless(live),
+    refetchInterval: knowledgePollInterval(live),
   });
 }
 

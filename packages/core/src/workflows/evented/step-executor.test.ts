@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { AGENT_STREAM_TOPIC } from '../../agent/durable/constants';
 import {
@@ -18,7 +18,6 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { PubSub } from '../../events/pubsub';
 import type { Event } from '../../events/types';
 import { UnixSocketPubSub } from '../../events/unix-socket-pubsub';
-import { noopLogger } from '../../logger';
 import { Mastra } from '../../mastra';
 import { RequestContext } from '../../request-context';
 import { PUBSUB_SYMBOL } from '../constants';
@@ -781,13 +780,10 @@ describe('StepExecutor', () => {
       ]);
     });
 
-    it('publishes step frames unnumbered and warns the configured logger when the run started in another process', async () => {
+    // Mastra warns about this setup when the evented agent is registered (setup-warning.test.ts).
+    it('publishes step frames unnumbered when the run started in another process', async () => {
       const cache = new InMemoryServerCache();
-      const warn = vi.spyOn(noopLogger, 'warn');
-      onTestFinished(() => warn.mockRestore());
-      // Workflow event processors build executors with `new StepExecutor({ mastra })` and never
-      // register them, so the warning must reach the Mastra logger without `__registerMastra`.
-      const target = new Mastra({ pubsub: new RemoteTransport(), cache, logger: noopLogger });
+      const target = new Mastra({ pubsub: new RemoteTransport(), cache, logger: false });
       const context = await captureStepPubsub(target);
       const stepPubsub = context[PUBSUB_SYMBOL] as PubSub;
       const topic = AGENT_STREAM_TOPIC('run-elsewhere');
@@ -805,8 +801,6 @@ describe('StepExecutor', () => {
       expect(live).toHaveLength(2);
       expect(live.map(event => event.index)).toEqual([undefined, undefined]);
       expect(await cache.listLength(`pubsub:${topic}`)).toBe(0);
-      const warnings = warn.mock.calls.filter(([message]) => String(message).includes('RedisServerCache'));
-      expect(warnings).toHaveLength(1);
     });
 
     it('does not cache run-local step events even when the cache is atomic', async () => {

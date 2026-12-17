@@ -7,6 +7,8 @@ import {
   TRACE_AGGREGATE_MAX_ROWS,
 } from '@mastra/core/storage';
 import type { TraceAggregateInterval } from '@mastra/core/storage';
+import { dashboardQuerySchema } from '@mastra/core/storage/dashboards';
+import { sendRequest } from '@mastra/react/hooks/dashboards';
 import { describe, expect, it } from 'vitest';
 import { kpisIssues } from '../kinds/kpis/options';
 import type { KpisOptions } from '../kinds/kpis/options';
@@ -14,12 +16,13 @@ import { scoresIssues } from '../kinds/scores/options';
 import type { ResolvedView } from '../widget-kind';
 import { dashboardDefaults, inScope, targetScope, viewDrilldown } from './definition';
 import { intersectFilters } from './filters';
-import { buildPreviousRequest, buildRequest, pageQuery, sendRequest } from './requests';
+import { buildPreviousRequest, buildRequest, pageQuery } from './requests';
 import type { DashboardAnswer, DashboardPageContext, DashboardRequest, DashboardRequestOptions } from './requests';
 import {
   buildTableRows,
   countRows,
   formatChange,
+  formatValue,
   listedRows,
   openingView,
   parseColumns,
@@ -195,13 +198,15 @@ describe('buildRequest', () => {
     expect(previous?.args).toMatchObject({ timeRange: { to: window.start.toISOString() } });
   });
 
-  describe('a bucketed trace or span series without a limit of its own', () => {
+  describe('a bucketed trace or span series', () => {
     const week = { start: new Date('2026-10-21T12:00:00Z'), end: window.end };
     const weekPage: DashboardPageContext = { ...page, window: week, filters: { timestamp: week } };
-    const rowsOf = (request: DashboardRequest) => {
+    const twoWeeks = { start: new Date('2026-10-14T12:00:00Z'), end: window.end };
+    const twoWeeksPage: DashboardPageContext = { ...page, window: twoWeeks, filters: { timestamp: twoWeeks } };
+    const rowsOf = (request: DashboardRequest, over: { start: Date; end: Date }) => {
       const { limit, interval } = request.args as { limit?: number; interval?: TraceAggregateInterval };
       if (limit === undefined || interval === undefined) throw new Error('no limit or interval');
-      return limit * countTraceAggregateBuckets(week.start.getTime(), week.end.getTime(), interval);
+      return limit * countTraceAggregateBuckets(over.start.getTime(), over.end.getTime(), interval);
     };
 
     it.each(['traceAggregate', 'spanAggregate'] as const)(
@@ -209,7 +214,25 @@ describe('buildRequest', () => {
       source => {
         const request = buildRequest({ source, measures: ['count'] }, weekPage, { interval: '1h' });
         if (!request) throw new Error('no request');
-        expect(rowsOf(request)).toBeLessThanOrEqual(TRACE_AGGREGATE_MAX_ROWS);
+        expect(rowsOf(request, week)).toBeLessThanOrEqual(TRACE_AGGREGATE_MAX_ROWS);
+      },
+    );
+
+    it.each(['traceAggregate', 'spanAggregate'] as const)(
+      '%s: caps a query whose limit parsing filled in, as MCP tools write them',
+      source => {
+        const parsed = dashboardQuerySchema.parse({ source, groupBy: ['entityName'], measures: ['cost.sum'] });
+        expect(parsed).toMatchObject({ limit: TRACE_AGGREGATE_DEFAULT_LIMIT });
+        for (const [over, at] of [
+          [week, weekPage],
+          [twoWeeks, twoWeeksPage],
+        ] as const) {
+          const request = buildRequest(parsed, at, { interval: '1h' });
+          if (!request) throw new Error('no request');
+          expect(rowsOf(request, over)).toBeLessThanOrEqual(TRACE_AGGREGATE_MAX_ROWS);
+        }
+        expect(buildRequest(parsed, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 59 });
+        expect(buildRequest(parsed, twoWeeksPage, { interval: '1h' })?.args).toMatchObject({ limit: 29 });
       },
     );
 
@@ -219,13 +242,17 @@ describe('buildRequest', () => {
       expect(built(query, { interval: '1h' }).args).toMatchObject({ limit: TRACE_AGGREGATE_DEFAULT_LIMIT });
     });
 
-    it('caps its own stored interval too, and leaves a set limit or an unbucketed query alone', () => {
+    it('lowers a set limit over the cap, never raises one, and leaves an unbucketed query alone', () => {
       const own: DashboardQuery = { source: 'traceAggregate', measures: ['count'], interval: '1h' };
       expect(buildRequest(own, weekPage, {})?.args).toMatchObject({ limit: 59 });
-      const set: DashboardQuery = { source: 'traceAggregate', measures: ['count'], limit: 500 };
-      expect(buildRequest(set, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 500 });
+      const over: DashboardQuery = { source: 'traceAggregate', measures: ['count'], limit: 500 };
+      expect(buildRequest(over, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 59 });
+      expect(built({ ...over, limit: 100 }, { interval: '1h' }).args).toMatchObject({ limit: 100 });
+      const small: DashboardQuery = { source: 'traceAggregate', measures: ['count'], limit: 10 };
+      expect(buildRequest(small, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 10 });
       const total: DashboardQuery = { source: 'traceAggregate', measures: ['count'] };
       expect(buildRequest(total, weekPage, {})?.args).not.toHaveProperty('limit');
+      expect(buildRequest(over, weekPage, {})?.args).toMatchObject({ limit: 500 });
     });
   });
 });
@@ -594,6 +621,14 @@ describe('table rows', () => {
     expect(formatChange(valueChange(errors, 0.1, 0.1), errors)).toBe('0 pt');
   });
 
+  it('shows a score column with two decimals', () => {
+    const count = valueColumn('count');
+    const score: ValueColumn = { ...count, options: { ...count.options, format: 'score' } };
+    expect(parseColumns([score])).toEqual({ columns: [score], issues: [] });
+    expect(formatValue(score, 0.853, undefined)).toBe('0.85');
+    expect(formatValue(score, 1, undefined)).toBe('1.00');
+  });
+
   it('drills into a row by its dimensions, an entity as a span filter', () => {
     const row = firstRow(aggregate);
     const fields = { projectId: 'projectId', entityName: 'entityName' } as const;
@@ -652,20 +687,13 @@ describe('openingView', () => {
     expect(openingView([view(), view()], 5)).toBe(0);
   });
 
-  it('opens on the openWhen view while its rows load', () => {
-    expect(openingView(views, 'loading')).toBe(0);
-  });
-
-  it('opens on the openWhen view once it has minRows rows', () => {
-    expect(openingView(views, 2)).toBe(0);
-  });
-
-  it('passes over the openWhen view with fewer than minRows rows', () => {
-    expect(openingView(views, 1)).toBe(1);
-  });
-
-  it("passes over the openWhen view when it can't count its rows", () => {
-    expect(openingView(views, 'uncountable')).toBe(1);
+  it.each([
+    ['opens on the openWhen view while its rows load', 'loading', 0],
+    ['opens on the openWhen view once it has minRows rows', 2, 0],
+    ['passes over the openWhen view with fewer than minRows rows', 1, 1],
+    ["passes over the openWhen view when it can't count its rows", 'uncountable', 1],
+  ] as const)('%s', (_title, input, expected) => {
+    expect(openingView(views, input)).toBe(expected);
   });
 
   it('opens on the first view when a passed-over openWhen view is last', () => {

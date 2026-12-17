@@ -43,7 +43,7 @@ export type WorkflowRunStartOptions = {
   perStep?: boolean;
 } & Partial<ObservabilityContext>;
 
-export type { ChunkType, WorkflowStreamEvent } from '../stream/types';
+export type { ChunkType, WorkflowStreamEvent, WorkflowRunOutputChunk } from '../stream/types';
 export type { MastraWorkflowStream } from '../stream/MastraWorkflowStream';
 
 export type WorkflowEngineType = string;
@@ -462,6 +462,35 @@ export interface WorkflowRunState {
    * runs; the workflow's `shouldPersistSnapshot` declined it.
    */
   guardedOnlySnapshot?: boolean;
+  /**
+   * @internal Random id the execution that stored a guarded-only snapshot picked for it. A declined
+   * suspend deletes the record only while it still carries this id, so a newer record stored under
+   * the same run id is kept.
+   */
+  guardedOnlySnapshotId?: string;
+  /**
+   * @internal Every resume or time travel event the evented start handler applied to this run, in
+   * order, so a repeated delivery of any of them does not rewrite the run again.
+   */
+  appliedTriggerEventIds?: string[];
+  /**
+   * @internal The occurrence the latest applied event expected on the step it targets. A resume event
+   * on storage v2 carries no step results, so a repeated delivery compares the stored step against this.
+   */
+  appliedTriggerTargetStartedBy?: string;
+  /**
+   * @internal The `workflow.start` event that took this run from `pending` to `running`. A start is
+   * written `pending` and dispatched; the evented start handler moves it with a compare-and-set, so a
+   * caller whose dispatch publish was rejected can still settle the run as failed only while no
+   * worker took it. A repeated delivery of this event finds it here.
+   */
+  startEventId?: string;
+  /**
+   * @internal Set by the evented `start()` and `startAsync()` on the `pending` run they write before the dispatch, so
+   * recovery can tell a started run no worker took yet from a run that was only created. The input can't tell: a
+   * start without input stores none.
+   */
+  startRequested?: true;
   /** Tripwire data when status is 'tripwire' */
   tripwire?: StepTripwireInfo;
   stepExecutionPath?: string[];
@@ -690,6 +719,37 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * @internal Set by durable agent workflows.
    */
   watchExecutionLoss?: (requestContext: RequestContext, runId: string, onLost: (error: Error) => void) => () => void;
+
+  /**
+   * Whether a run of this workflow that is nested in another run publishes its
+   * end, suspend and failure to the `workflows-finish` topic. Defaults to `true`:
+   * a caller can resume a nested run by its own run id and wait for its result
+   * there. Set to `false` when nothing ever waits on the nested run itself. The
+   * parent still receives the outcome, which travels on the `workflows` topic.
+   * Evented engine only.
+   *
+   * @internal Set by durable agent workflows, whose finish events carry the
+   * whole conversation once per model step.
+   */
+  publishNestedFinish?: boolean;
+
+  /**
+   * Called once a top-level run of this workflow has saved its suspension, so a caller can resume
+   * it, and before the suspension is announced on `workflows-finish`. (When `shouldPersistSnapshot`
+   * skips the save, at the point it would have been saved.) It runs in the worker that saved it;
+   * `pubsub` is the one steps receive and `result` the run's suspended result. A throw is logged
+   * and does not fail the suspension, which is already saved. Evented engine only.
+   *
+   * @internal Set by durable agent workflows, which publish the prompts their worker steps captured
+   * only once the suspension can be answered.
+   */
+  onSuspendPersisted?: (args: {
+    runId: string;
+    pubsub: PubSub;
+    requestContext: RequestContext;
+    result: unknown;
+    mastra?: Mastra;
+  }) => Promise<void>;
 
   /**
    * Transforms the run snapshot immediately before it is persisted.

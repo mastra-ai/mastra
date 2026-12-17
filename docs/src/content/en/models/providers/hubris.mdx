@@ -9,7 +9,7 @@ description: "Browse Hubris model IDs, capabilities, context windows, and pricin
 
 Access 16 Hubris models through Mastra's model router. Authentication is handled automatically using the `HUBRIS_API_KEY` environment variable.
 
-Learn more in the [Hubris documentation](https://hubris.pw/models).
+Learn more in the [Hubris documentation](https://hubris.pro/models).
 
 ```bash title=".env"
 HUBRIS_API_KEY=your-api-key
@@ -30,14 +30,14 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
 
 :::note
 
-Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Hubris documentation](https://hubris.pw/models) for details.
+Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Hubris documentation](https://hubris.pro/models) for details.
 
 :::
 
@@ -252,6 +252,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.hubris.pw/v1",
     id: "hubris/anthropic/claude-fable-5",
@@ -271,8 +272,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "hubris/anthropic/claude-sonnet-5.5"
       : "hubris/anthropic/claude-fable-5";

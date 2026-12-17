@@ -58,3 +58,5 @@ export function ChatRoom({ roomId, theme }: ChatRoomProps) {
 ```
 
 Use plain functions for user events. Use `useCallback` when stable identity is necessary, and use `useEffectEvent` only for non-reactive logic invoked from an Effect.
+
+A user action, such as a create mutation or a POST, does not belong in an Effect at all, Effect Event or not. Fire it from the handler that caused it (`rerender-no-actions-in-effects`).

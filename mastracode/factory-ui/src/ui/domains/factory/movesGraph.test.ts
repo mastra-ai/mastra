@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { workBoardInfo } from '../../../../e2e/ui/board-catalog';
-import { movesGraph } from './movesGraph';
+import { cardMovesGraph } from '@mastra/playground-ui/domains/factory';
 
 const minute = 60_000;
 const now = Date.parse('2026-07-10T12:00:00.000Z');
@@ -21,8 +21,8 @@ function history(stays: Array<[stage: string, minutes: number]>) {
 }
 
 describe('movesGraph', () => {
-  it('draws every stay as long as it lasted, so days in Intake dwarf a short review', () => {
-    const { stays } = movesGraph(
+  it('shortens days parked in Intake so a short review stays readable, keeping the rest to scale', () => {
+    const { stays } = cardMovesGraph(
       history([
         ['intake', 4 * 24 * 60],
         ['pr-review', 20],
@@ -32,19 +32,15 @@ describe('movesGraph', () => {
       now,
     );
 
-    const total = 4 * 24 * 60 + 20 + 60;
-    expect(stays.map(stay => stay.width)).toEqual([
-      expect.closeTo((4 * 24 * 60) / total),
-      expect.closeTo(20 / total),
-      expect.closeTo(60 / total),
-    ]);
+    expect(stays.map(stay => stay.width)).toEqual([expect.closeTo(0.2), expect.closeTo(0.2), expect.closeTo(0.6)]);
+    expect(stays.map(stay => stay.folded)).toEqual([true, false, false]);
     expect(stays.map(stay => stay.working)).toEqual([false, true, false]);
   });
 
   it('lets stays that ran at the same time share the axis', () => {
     const start = now - 120 * minute;
     const time = (minutes: number) => new Date(start + minutes * minute).toISOString();
-    const { lanes, stays } = movesGraph(
+    const { lanes, stays } = cardMovesGraph(
       [
         { stage: 'planning', enteredAt: time(0), exitedAt: time(60), by: 'user-1' },
         { stage: 'execute', enteredAt: time(30), exitedAt: time(90), by: 'user-1' },
@@ -63,7 +59,7 @@ describe('movesGraph', () => {
   });
 
   it('stacks the phases in board order, whatever order the card met them in, with retired ones last', () => {
-    const { lanes, stays } = movesGraph(
+    const { lanes, stays } = cardMovesGraph(
       history([
         ['execute', 30],
         ['review', 10],

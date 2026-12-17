@@ -132,6 +132,16 @@ describe('TextualDifferenceMetric', () => {
     expect(heapGrowthMB).toBeLessThan(100);
   });
 
+  it('should count repeated text once when the same start and end overlap', async () => {
+    const inputMessages = [createTestMessage({ content: 'yes yes yes', role: 'user', id: 'test-input' })];
+    const output = [createTestMessage({ content: 'yes yes', role: 'assistant', id: 'test-output' })];
+
+    const result = await scorer.run(createAgentTestRun({ inputMessages, output }));
+    // 'yes yes' (7 of the 11 + 7 characters) is common
+    expect(result.score).toBeCloseTo(14 / 18, 5);
+    expect(result.preprocessStepResult?.changes).toBe(1);
+  });
+
   it('should count changes when only the word order differs', async () => {
     const inputMessages = [createTestMessage({ content: 'dog bites man', role: 'user', id: 'test-input' })];
     const output = [createTestMessage({ content: 'man bites dog', role: 'assistant', id: 'test-output' })];
@@ -148,17 +158,5 @@ describe('TextualDifferenceMetric', () => {
 
     const result = await scorer.run(createAgentTestRun({ inputMessages, output }));
     expect(result.preprocessStepResult?.changes).toBe(65536);
-  });
-
-  it('should include difference details in result', async () => {
-    const inputMessages = [createTestMessage({ content: 'The quick brown fox', role: 'user', id: 'test-input' })];
-    const output = [createTestMessage({ content: 'The quick brown fox', role: 'assistant', id: 'test-output' })];
-
-    const result = await scorer.run(createAgentTestRun({ inputMessages, output }));
-    expect(result.preprocessStepResult).toMatchObject({
-      confidence: 1,
-      changes: 0,
-      lengthDiff: 0,
-    });
   });
 });

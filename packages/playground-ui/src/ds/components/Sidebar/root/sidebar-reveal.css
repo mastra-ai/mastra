@@ -1,4 +1,4 @@
-/* Written per touchmove on the three layers only: non-inherited, so the page's subtree never restyles mid-drag. */
+/* Written per touchmove on the reveal layers only: non-inherited, so the page's subtree never restyles mid-drag. */
 @property --sidebar-reveal-drag {
   syntax: '*';
   inherits: false;
@@ -60,12 +60,23 @@
     opacity var(--sidebar-reveal-motion);
 }
 
+/* Banners above the frame stay in view but can't be reached while the sidebar is open,
+   so they dim with it, following the finger during a swipe. */
+[data-sidebar-reveal-layer='banner'] {
+  opacity: calc(1 - 0.5 * var(--sidebar-reveal-progress));
+  transition: opacity var(--sidebar-reveal-motion);
+}
+
 [data-sidebar-reveal][data-sidebar-mobile-present='true'] [data-sidebar-reveal-layer='panel'] {
   will-change: scale, opacity;
 }
 
 [data-sidebar-reveal][data-sidebar-mobile-present='true'] [data-sidebar-reveal-layer='scrim'] {
   will-change: translate, opacity;
+}
+
+[data-sidebar-reveal][data-sidebar-mobile-present='true'] [data-sidebar-reveal-layer='banner'] {
+  will-change: opacity;
 }
 
 [data-sidebar-reveal][data-sidebar-mobile-present='true'] [data-sidebar-reveal-layer='page'] {

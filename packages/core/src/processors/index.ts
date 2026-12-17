@@ -375,6 +375,15 @@ export interface ProcessLLMRequestArgs<TTripwireMetadata = unknown> extends Proc
   messageList?: MessageList;
   /** The workspace of this step, the one the agent's tools use. Undefined when the agent has none. */
   workspace?: AnyWorkspace;
+  /**
+   * The tools of this call, after every `processInputStep` and `prepareStep` change. Empty when native structured
+   * output drops the tools under `toolChoice: 'none'`.
+   */
+  tools?: Record<string, unknown>;
+  /** The names of the tools this call sends, after every `processInputStep` and `prepareStep` change. Undefined means all of `tools`. */
+  activeTools?: string[];
+  /** The provider options of this call, after every `processInputStep` and `prepareStep` change. */
+  providerOptions?: SharedProviderOptions;
   /** The current step number (0-indexed) within the agentic loop. */
   stepNumber: number;
   /** All completed steps so far. */
@@ -977,6 +986,12 @@ export type ProcessorStepExecutor<TInput = ProcessorStepOutput> = (args: {
 export type ProcessorWorkflow = Workflow<any, any, string, any, ProcessorStepOutput, ProcessorStepOutput, any> & {
   /** @internal Processors in a combined workflow that compute state signals after input-step execution. */
   __stateSignalProcessors?: Processor[];
+  /**
+   * @internal Whether any wrapped processor implements `processInput`. Lets the initial
+   * input phase skip a generated chain whose processors only run per step. Unknown
+   * workflows leave it undefined and always execute.
+   */
+  __processInput?: boolean;
   /** @internal Whether a framework-generated workflow needs per-chunk execution. Unknown workflows always execute. */
   __processOutputStream?: boolean;
   /**

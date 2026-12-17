@@ -4,7 +4,7 @@ import { ProcessStepListItem } from './process-step-list-item';
 import type { ProcessStep } from './shared';
 
 const meta: Meta<typeof ProcessStepList> = {
-  title: 'Navigation/Steps',
+  title: 'Design System/Navigation/Steps',
   component: ProcessStepList,
   parameters: {
     layout: 'centered',

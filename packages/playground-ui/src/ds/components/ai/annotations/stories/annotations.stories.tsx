@@ -8,7 +8,14 @@ import { formatAnnotatedMessage } from '../format-annotated-message';
 import { TranscriptAnnotations } from '../transcript-annotations';
 import { Button } from '@/ds/components/Button';
 import { ChatShell } from '@/ds/components/ChatShell';
-import { Composer, ComposerActions, ComposerBox, ComposerInput, ComposerRing } from '@/ds/components/Composer';
+import {
+  Composer,
+  ComposerActions,
+  ComposerActionsEnd,
+  ComposerBox,
+  ComposerInput,
+  ComposerRing,
+} from '@/ds/components/Composer';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { Message } from '@/ds/components/Message';
 import { Txt } from '@/ds/components/Txt';
@@ -37,20 +44,22 @@ function AnnotatingChat() {
         <ChatShell.Stage>
           <ChatShell.Viewport>
             <ChatShell.Content>
-              <ChatShell.Transcript className="flex-1 gap-4 py-4">
+              <ChatShell.Transcript className="flex-1">
                 <TranscriptAnnotations />
-                <Message from="user">Can we make the tables look more like a DataList without its container?</Message>
-                <Message from="assistant">
-                  <MarkdownRenderer>{REPLY}</MarkdownRenderer>
-                </Message>
-                <Message from="user">Ok perfect, let's open up a PR for it please</Message>
-                <Message from="assistant">
-                  <MarkdownRenderer>{FOLLOW_UP}</MarkdownRenderer>
-                </Message>
-                <Message from="user">Can you also check the dark theme?</Message>
-                <Message from="assistant">
-                  <MarkdownRenderer>{REPLY}</MarkdownRenderer>
-                </Message>
+                <div className="flex flex-col gap-4 py-4">
+                  <Message from="user">Can we make the tables look more like a DataList without its container?</Message>
+                  <Message from="assistant">
+                    <MarkdownRenderer>{REPLY}</MarkdownRenderer>
+                  </Message>
+                  <Message from="user">Ok perfect, let's open up a PR for it please</Message>
+                  <Message from="assistant">
+                    <MarkdownRenderer>{FOLLOW_UP}</MarkdownRenderer>
+                  </Message>
+                  <Message from="user">Can you also check the dark theme?</Message>
+                  <Message from="assistant">
+                    <MarkdownRenderer>{REPLY}</MarkdownRenderer>
+                  </Message>
+                </div>
               </ChatShell.Transcript>
             </ChatShell.Content>
             <ChatShell.Dock>
@@ -73,10 +82,12 @@ function AnnotatingChat() {
                         value={draft}
                         onChange={event => setDraft(event.target.value)}
                       />
-                      <ComposerActions className="justify-end">
-                        <Button type="submit" size="icon-md" tooltip="Send" disabled={empty}>
-                          <IconArrowUp />
-                        </Button>
+                      <ComposerActions>
+                        <ComposerActionsEnd>
+                          <Button type="submit" size="icon-md" tooltip="Send" disabled={empty}>
+                            <IconArrowUp />
+                          </Button>
+                        </ComposerActionsEnd>
                       </ComposerActions>
                     </ComposerBox>
                   </ComposerRing>

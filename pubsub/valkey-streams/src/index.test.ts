@@ -13,4 +13,12 @@ describe('ValkeyStreamsPubSub', () => {
       'streamIdleTtlMs must be a non-negative integer',
     );
   });
+
+  it('reports its maxDeliveryAttempts: 5 by default, the configured value, or Infinity when disabled', () => {
+    expect(new ValkeyStreamsPubSub().maxDeliveryAttempts).toBe(5);
+    expect(new ValkeyStreamsPubSub({ maxDeliveryAttempts: 8 }).maxDeliveryAttempts).toBe(8);
+    expect(new ValkeyStreamsPubSub({ maxDeliveryAttempts: Infinity }).maxDeliveryAttempts).toBe(Infinity);
+    const quiet = { debug: () => {}, warn: () => {} };
+    expect(new ValkeyStreamsPubSub({ maxDeliveryAttempts: 0, logger: quiet }).maxDeliveryAttempts).toBe(Infinity);
+  });
 });

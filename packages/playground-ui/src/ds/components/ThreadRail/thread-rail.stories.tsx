@@ -40,7 +40,7 @@ const turns: ThreadRailTurn[] = [
 ];
 
 const meta: Meta<typeof ThreadRail> = {
-  title: 'Navigation/ThreadRail',
+  title: 'Design System/Navigation/ThreadRail',
   component: ThreadRail,
   parameters: { layout: 'centered' },
   args: {
@@ -56,9 +56,9 @@ type Story = StoryObj<typeof ThreadRail>;
 
 export const ConversationTimeline: Story = {
   render: args => (
-    <div className="flex h-80 w-112 items-center rounded-xl border border-border bg-background px-10">
+    <div className="flex h-80 w-112 items-center rounded-xl border border-border bg-background px-8">
       <ThreadRail {...args} maxHeight="16rem" />
-      <p className="ml-10 text-caption text-muted-foreground">Hover or focus a rail stop to preview that turn.</p>
+      <p className="ml-8 text-caption text-muted-foreground">Hover or focus a rail stop to preview that turn.</p>
     </div>
   ),
 };

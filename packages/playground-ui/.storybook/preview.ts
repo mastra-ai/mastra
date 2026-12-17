@@ -69,7 +69,9 @@ const preview: Preview = {
     },
     backgrounds: { options: surfaces },
     options: {
-      storySort: { order: ['*', 'Hooks', 'Helpers'] },
+      storySort: {
+        order: ['Design System', ['Foundations', 'Icons', 'Motion', 'Elements', '*'], '*', 'Hooks', 'Helpers'],
+      },
     },
   },
   initialGlobals: {

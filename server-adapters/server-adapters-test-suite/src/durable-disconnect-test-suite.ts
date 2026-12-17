@@ -1060,7 +1060,9 @@ export function createDurableDisconnectTestSuite(config: DurableDisconnectTestCo
               expect(replay).toContain('finish');
               const lateAbort = await fetch(`${base}/runs/${runId}/abort`, { method: 'POST' });
               expect(lateAbort.status).toBe(200);
-              expect(await lateAbort.json()).toEqual({ aborted: false });
+              // The run already finished, so the server reports it as terminal
+              // rather than making the caller retry a cancellation that cannot happen.
+              expect(await lateAbort.json()).toEqual({ aborted: false, reason: 'finished' });
               expect(fixture.getRequestCount()).toBe(offset + 4);
             }
           } finally {

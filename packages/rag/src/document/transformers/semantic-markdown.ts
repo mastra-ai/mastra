@@ -96,7 +96,10 @@ export class SemanticMarkdownTransformer extends TextTransformer {
     }
 
     // Add the last section
-    if (currentContent.trim() !== '') {
+    // Mirror the new-heading flush condition so a document that ends on a
+    // heading with no body still emits the heading-only section, while empty
+    // input (no title, depth 0) still emits nothing.
+    if (currentContent.trim() !== '' || (currentTitle && currentDepth > 0)) {
       sections.push({
         title: currentTitle,
         content: currentContent.trim(),

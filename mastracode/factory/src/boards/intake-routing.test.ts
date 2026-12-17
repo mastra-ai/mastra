@@ -1,20 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import type { RuleGroup } from '@internal/factory-contract';
 
-import type { RuleGroup } from '../rules/rule-group.js';
-import type { Card } from '../storage/domains/work-items/base.js';
+import { describe, expect, it } from 'vitest';
 import { cardRuleFacts } from './card-facts.js';
 import { defineBoard } from './define-board.js';
-import {
-  compareIntakeOrder,
-  INTAKE_ORDER_SAMPLE,
-  intakeEvaluatorFrom,
-  intakeTargetProblem,
-  planEventMove,
-  resolveIntake,
-  resolveIntakePlacement,
-} from './intake-routing.js';
+import { intakeTargetProblem, planEventMove, resolveIntake } from './intake-routing.js';
+import type { IntakeQuery } from './intake-routing.js';
+import type { BoardRegistry } from './registry.js';
 import { boardRegistryOf, createBoardRegistry } from './registry.js';
 import { createTestBoard, createTriageWorkRegistry } from './test-utils.js';
+
+type IntakeRoute = IntakeQuery['routes'][number];
 
 // Work with Triage, as projects stored before new projects' Work dropped it: routes here target Triage.
 const registry = createTriageWorkRegistry(createTestBoard());
@@ -24,7 +19,7 @@ const DOCS: RuleGroup = {
   conditions: [{ field: 'item.labels', operator: 'contains', value: 'docs' }],
 };
 
-function route(overrides: Partial<Parameters<typeof resolveIntakePlacement>[0][number]> = {}) {
+function route(overrides: Partial<IntakeRoute> = {}) {
   return {
     id: 'route',
     enabled: true,
@@ -33,7 +28,7 @@ function route(overrides: Partial<Parameters<typeof resolveIntakePlacement>[0][n
     // Files issues and pull requests alike, as stored routes always have.
     on: ['work_item.created'],
     ...overrides,
-  } as Parameters<typeof resolveIntakePlacement>[0][number];
+  } as IntakeRoute;
 }
 
 const placing = (target: { boardKey: string; phaseKey: string }) => ({ target, on: ['work_item.opened'] });
@@ -86,15 +81,10 @@ describe('resolveIntake', () => {
       when: { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: label }] },
     });
   const everything = (id: string, boardKey: string) => route({ id, target: { boardKey, phaseKey: null } });
-  const both = (routes: ReturnType<typeof route>[], order: string[], facts: ReturnType<typeof issue>) =>
-    (['route-list', 'intake-order'] as const).map(evaluator =>
-      resolveIntake({ evaluator, routes, order, facts, registry: twoBoards }),
-    );
 
   it('names no fallback board: without a `work` board, nothing matching is still Not routed', () => {
     const renamed = boardRegistryOf([simpleBoard('platform', 'Work'), simpleBoard('ship')]);
     const resolution = resolveIntake({
-      evaluator: 'intake-order',
       routes: [labelled('ship', 'ship', 'ship')],
       order: ['platform', 'ship'],
       facts: issue(['docs']),
@@ -103,15 +93,13 @@ describe('resolveIntake', () => {
     expect(resolution).toMatchObject({ outcome: 'not_routed' });
   });
 
-  it('places only with a board’s own rules, skips join and disabled rules, and boards not installed', () => {
+  it('places only with a board’s own rules, skips disabled rules and boards not installed', () => {
     const routes = [
-      route({ id: 'join', target: { boardKey: 'ship', phaseKey: null, joinClosedIssue: true } }),
       { ...everything('off', 'ship'), enabled: false },
       everything('gone', 'docs'),
       everything('all', 'work'),
     ];
     const resolution = resolveIntake({
-      evaluator: 'intake-order',
       routes,
       order: ['docs', 'ship', 'work'],
       facts: pullRequest,
@@ -119,61 +107,17 @@ describe('resolveIntake', () => {
     });
     expect(resolution).toMatchObject({ outcome: 'placed', board: 'work', routeId: 'all' });
   });
-
-  it('forces the evaluator from a valid FACTORY_INTAKE_EVALUATOR, else none', () => {
-    // Nothing forced: each project uses its own setting.
-    expect(intakeEvaluatorFrom({})).toBeUndefined();
-    expect(intakeEvaluatorFrom({ FACTORY_INTAKE_EVALUATOR: 'nonsense' })).toBeUndefined();
-    expect(intakeEvaluatorFrom({ FACTORY_INTAKE_EVALUATOR: 'intake-order' })).toBe('intake-order');
-    expect(intakeEvaluatorFrom({ FACTORY_INTAKE_EVALUATOR: 'route-list' })).toBe('route-list');
-  });
 });
 
-describe('compareIntakeOrder', () => {
-  const twoBoards = boardRegistryOf([simpleBoard('work'), simpleBoard('ship')]);
-  const labelled = (id: string, boardKey: string, label: string) =>
-    route({
-      id,
-      target: { boardKey, phaseKey: null },
-      when: { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: label }] },
-    });
-  const everything = (id: string, boardKey: string) => route({ id, target: { boardKey, phaseKey: null } });
-  /** The facts intake reads of a card: its title, labels and source. */
-  const card = (labels: string[]) =>
-    ({
-      title: 'Card',
-      metadata: { labels },
-      externalSource: { integrationId: 'github', type: 'issue', externalId: '1' },
-    }) as unknown as Card;
-  const compare = (routes: ReturnType<typeof route>[], order: string[], cards: Card[]) =>
-    compareIntakeOrder({ routes, order, registry: twoBoards, cards });
+/** Where intake files a new item with the board order derived from the rules, or undefined when it is Not routed. */
+function resolveIntakePlacement(routes: IntakeRoute[], facts: ReturnType<typeof issue>, boards: BoardRegistry) {
+  const resolution = resolveIntake({ routes, order: [], facts, registry: boards });
+  return resolution.outcome === 'placed'
+    ? { board: resolution.board, phase: resolution.phase, routeId: resolution.routeId }
+    : undefined;
+}
 
-  it('counts the cards the order would place elsewhere, and those no board takes', () => {
-    // Work is asked first, and its catch-all takes the `ship` cards the old list sent to Ship.
-    const interleaved = [labelled('bug', 'work', 'bug'), labelled('ship', 'ship', 'ship'), everything('all', 'work')];
-    const cards = [card(['ship']), card(['ship', 'x']), card(['bug']), card([])];
-    expect(compare(interleaved, ['work', 'ship'], cards)).toEqual({ compared: 4, differing: 2, notRouted: 0 });
-    // The same rules with Ship asked first route as before.
-    expect(compare(interleaved, ['ship', 'work'], cards)).toMatchObject({ differing: 0 });
-    // The old list filed unmatched cards on Work; now no board takes them.
-    expect(
-      compare([labelled('ship', 'ship', 'ship')], ['ship', 'work'], [card(['ship']), card(['docs']), card([])]),
-    ).toEqual({
-      compared: 3,
-      differing: 2,
-      notRouted: 2,
-    });
-  });
-
-  it('compares only the newest cards', () => {
-    const cards = Array.from({ length: INTAKE_ORDER_SAMPLE + 50 }, () => card([]));
-    expect(compare([everything('all', 'work')], ['work', 'ship'], cards)).toMatchObject({
-      compared: INTAKE_ORDER_SAMPLE,
-    });
-  });
-});
-
-describe('resolveIntakePlacement', () => {
+describe('resolveIntake with a derived order', () => {
   it("lands a card in the route's phase even when the first phase can't move to it", () => {
     const target = (phaseKey: string) => [route({ target: { boardKey: 'stepwise', phaseKey } })];
     expect(resolveIntakePlacement(target('triaged'), issue(), stepwise)).toEqual({
@@ -200,7 +144,7 @@ describe('resolveIntakePlacement', () => {
     expect(resolveIntakePlacement([], issue(), registry)).toBeUndefined();
   });
 
-  it('takes the first enabled route that matches and whose board is installed', () => {
+  it('asks boards in the order their first rules come, each with its own rules, skipping disabled ones and boards not installed', () => {
     const routes = [
       route({ id: 'disabled', enabled: false, target: { boardKey: 'release', phaseKey: 'shipping' } }),
       route({ id: 'docs', when: DOCS, target: { boardKey: 'work', phaseKey: 'planning' } }),
@@ -213,7 +157,13 @@ describe('resolveIntakePlacement', () => {
       phase: 'planning',
       routeId: 'docs',
     });
+    // Work's rules come first, so Work is asked first, and its catch-all takes what Docs doesn't.
     expect(resolveIntakePlacement(routes, issue(), registry)).toEqual({
+      board: 'work',
+      phase: 'triage',
+      routeId: 'last',
+    });
+    expect(resolveIntakePlacement(routes.slice(2), issue(), registry)).toEqual({
       board: 'release',
       phase: 'queued',
       routeId: 'release',
@@ -256,6 +206,46 @@ describe('resolveIntakePlacement', () => {
     // A route a user pointed at the retired Review board no longer matches anything.
     expect(resolveIntakePlacement(to('review', 'review'), issue(), registry)).toBeUndefined();
     expect(resolveIntakePlacement(to('review', 'review'), pullRequest, registry)).toBeUndefined();
+  });
+
+  it("keeps a custom board's pull request review to pull requests, read from its outcomes, and a board that only reviews to them", () => {
+    const review = (key: string) => ({
+      name: 'QA',
+      kind: 'working' as const,
+      runner: { context: 'review' },
+      outcomes: [{ key: 'ok', label: 'Looks good', to: key }],
+      nextPhases: ['shipped'],
+    });
+    const boards = boardRegistryOf([
+      defineBoard({
+        id: 'delivery',
+        name: 'Delivery',
+        initialPhase: 'todo',
+        phases: {
+          todo: { name: 'To do', kind: 'resting', nextPhases: ['make', 'qa'] },
+          make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['qa'] },
+          qa: review('qa'),
+          shipped: { name: 'Shipped', kind: 'terminal' },
+        },
+      }),
+      defineBoard({
+        id: 'audit',
+        name: 'Audit',
+        initialPhase: 'inbox',
+        phases: {
+          inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['check'] },
+          check: review('check'),
+          shipped: { name: 'Shipped', kind: 'terminal' },
+        },
+      }),
+    ]);
+    const to = (boardKey: string, phaseKey: string) => [route({ target: { boardKey, phaseKey } })];
+    expect(resolveIntakePlacement(to('delivery', 'qa'), pullRequest, boards)).toMatchObject({ phase: 'qa' });
+    expect(resolveIntakePlacement(to('delivery', 'make'), pullRequest, boards)).toBeUndefined();
+    expect(resolveIntakePlacement(to('delivery', 'make'), issue(), boards)).toMatchObject({ phase: 'make' });
+    expect(resolveIntakePlacement(to('delivery', 'qa'), issue(), boards)).toBeUndefined();
+    expect(resolveIntakePlacement(to('audit', 'inbox'), issue(), boards)).toBeUndefined();
+    expect(resolveIntakePlacement(to('audit', 'check'), pullRequest, boards)).toMatchObject({ phase: 'check' });
   });
 
   it('places new cards only by routes that handle an arrival event', () => {
@@ -336,5 +326,22 @@ describe('card-move traces', () => {
       reason: 'board "platform" is not installed',
     });
     expect(seen).toEqual(logged);
+  });
+
+  // The tester answers what the dispatcher does: with no route and no queued move of the
+  // integration's own, nothing moves the card.
+  it.each([
+    { fallback: undefined, plan: { outcome: 'stays' } },
+    { fallback: { stage: 'done' }, plan: { outcome: 'rule_default', phase: 'done' } },
+  ])('leaves a closed card put when no route takes the close: queued move $fallback', ({ fallback, plan }) => {
+    expect(
+      planEventMove({
+        routes: [toShip],
+        event: { type: 'work_item.closed', reason: 'completed' },
+        item: card,
+        registry: twoBoards,
+        ...(fallback && { fallback }),
+      }),
+    ).toEqual({ ...plan, rules: [] });
   });
 });

@@ -16,6 +16,14 @@ import { resolvePermissionsFromMapping, matchesPermission } from '@internal/auth
 import { MastraAuthProvider } from '@internal/auth/provider';
 import type { MastraAuthProviderOptions } from '@internal/auth/provider';
 
+export interface StudioApiKey {
+  id: string;
+  scope: {
+    projects?: '*' | string[];
+    permissions: string[];
+  } | null;
+}
+
 export interface StudioUser extends EEUser {
   id: string;
   email?: string;
@@ -24,6 +32,7 @@ export interface StudioUser extends EEUser {
   organizationId?: string;
   role?: string;
   permissions?: string[];
+  apiKey?: StudioApiKey;
   /** All organization IDs the user is a member of (for cross-org access checks) */
   memberOrgIds?: string[];
 }
@@ -40,6 +49,12 @@ export interface MastraAuthStudioOptions extends MastraAuthProviderOptions<Studi
    * directory (written by the CLI when the project is linked to an org).
    */
   organizationId?: string;
+  /**
+   * This deployment's project, never a caller-supplied header. Project-scoped
+   * keys require a matching ID. Resolved from this option, `MASTRA_PROJECT_ID`,
+   * then `projectId` in `.mastra-project.json` in the current directory.
+   */
+  projectId?: string;
   /**
    * Explicit cookie domain for the session cookie (e.g. '.example.com').
    *
@@ -81,6 +96,37 @@ export interface MastraAuthStudioOptions extends MastraAuthProviderOptions<Studi
 
 const DEFAULT_SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
 
+/** How often the cached member list is checked for updates (renames, new avatars). */
+const MEMBER_DIRECTORY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/**
+ * Minimum gap between member list fetches. A user ID the list doesn't know
+ * (a former member, an API key) triggers a refresh; this keeps repeated
+ * lookups of such IDs from fetching the list on every request.
+ */
+const MEMBER_DIRECTORY_MIN_REFRESH_INTERVAL_MS = 60_000;
+/** After a failed fetch, access lookups fail without asking the shared API again for this long. */
+const MEMBER_DIRECTORY_FAILURE_BACKOFF_MS = 10_000;
+const MEMBER_DIRECTORY_PAGE_LIMIT = 100;
+/** Guards against a shared API that keeps returning a cursor. */
+const MEMBER_DIRECTORY_MAX_PAGES = 100;
+
+interface MemberDirectory {
+  users: Map<string, StudioUser>;
+  fetchedAt: number;
+}
+
+interface MemberListPage {
+  members: Array<{
+    userId: string;
+    email: string;
+    firstName: string | null;
+    lastName: string | null;
+    profilePictureUrl: string | null;
+    role: string | null;
+  }>;
+  nextCursor?: string | null;
+}
+
 /**
  * Name of the sealed session cookie on the shared API. Used for server-to-server
  * calls to the shared API, and as the unprefixed (legacy / insecure-dev /
@@ -117,12 +163,12 @@ const PROJECT_CONFIG_FILE = '.mastra-project.json';
  * export the env var. Failures (missing file, malformed JSON, unexpected shape)
  * are swallowed silently: this is a best-effort fallback, not a hard dependency.
  */
-function readOrganizationIdFromProjectConfig(): string | undefined {
+function readProjectConfigId(field: 'organizationId' | 'projectId'): string | undefined {
   try {
     const raw = readFileSync(join(process.cwd(), PROJECT_CONFIG_FILE), 'utf-8');
     const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && 'organizationId' in parsed) {
-      const value = (parsed as { organizationId?: unknown }).organizationId;
+    if (parsed && typeof parsed === 'object' && field in parsed) {
+      const value = (parsed as Record<string, unknown>)[field];
       if (typeof value === 'string' && value.length > 0) {
         return value;
       }
@@ -146,6 +192,29 @@ const VERIFY_FETCH_TIMEOUT_MS = 15_000;
  * revoked session can be honored for at most this long.
  */
 const VERIFY_CACHE_TTL_MS = 30_000;
+const KEY_FAILURE_CACHE_TTL_MS = 5_000;
+
+function isStudioApiKey(value: unknown): value is StudioApiKey {
+  if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !('scope' in value)) {
+    return false;
+  }
+  const scope = value.scope;
+  if (scope === null) return true;
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) return false;
+  if (
+    'projects' in scope &&
+    scope.projects !== '*' &&
+    (!Array.isArray(scope.projects) || !scope.projects.every(project => typeof project === 'string'))
+  )
+    return false;
+  if (
+    !('permissions' in scope) ||
+    !Array.isArray(scope.permissions) ||
+    !scope.permissions.every(permission => typeof permission === 'string')
+  )
+    return false;
+  return true;
+}
 
 interface SessionVerification {
   user: StudioUser | null;
@@ -171,6 +240,7 @@ export class MastraAuthStudio
 
   private sharedApiUrl: string;
   private organizationId: string | undefined;
+  private projectId: string | undefined;
   private useProductionCookies: boolean;
 
   /** The organization this deployment is pinned to: only its members can sign in. */
@@ -194,13 +264,11 @@ export class MastraAuthStudio
   private readonly maxCachedSessions = 1000;
 
   /**
-   * Short-TTL cache of SUCCESSFUL credential verifications, keyed by a
-   * sha256 of the credential (never the raw cookie/token). Every protected
-   * request re-verifies against the shared API otherwise — one network
-   * round trip per request. Failures are never cached, so a rejected
-   * credential is always re-checked. Bounded + insert-order evicted.
+   * Short-TTL credential cache, keyed by a sha256 digest, never raw secrets.
+   * Successful verifications last 30s; only sk_ failures are cached (5s).
+   * Session-cookie behavior is unchanged. Bounded and insert-order evicted.
    */
-  private verifiedCredentials = new Map<string, { user: StudioUser; expiresAt: number }>();
+  private verifiedCredentials = new Map<string, { user: StudioUser | null; expiresAt: number }>();
   private readonly maxCachedVerifications = 1000;
 
   /**
@@ -231,6 +299,13 @@ export class MastraAuthStudio
   /** The request's current sealed cookie once a shared API call renewed it: the inbound one's refresh token is spent. */
   private renewedSessionCookies = new WeakMap<Request, string>();
 
+  private platformCredentials: string[];
+  private memberDirectory: MemberDirectory | null = null;
+  private memberDirectoryRefresh: Promise<MemberDirectory | null> | null = null;
+  private memberDirectoryFetchStartedAt: number | undefined;
+  private memberDirectoryFailureReported = false;
+  private memberDirectoryFailedAt: number | undefined;
+
   constructor(options?: MastraAuthStudioOptions) {
     super({ name: 'mastra-studio', ...options });
     const explicitSharedApiUrl = options?.sharedApiUrl || process.env.MASTRA_SHARED_API_URL;
@@ -239,7 +314,17 @@ export class MastraAuthStudio
     // project-config fallback covers local dev (`pnpm mastra dev`) where the
     // env var typically isn't exported but the project is linked to an org.
     this.organizationId =
-      options?.organizationId || process.env.MASTRA_ORGANIZATION_ID || readOrganizationIdFromProjectConfig();
+      options?.organizationId || process.env.MASTRA_ORGANIZATION_ID || readProjectConfigId('organizationId');
+    this.projectId = options?.projectId || process.env.MASTRA_PROJECT_ID || readProjectConfigId('projectId');
+    // getUser/getUsers get no request to forward, so listing members uses the
+    // deployment's own platform credentials. A refused one is skipped for the next.
+    this.platformCredentials = [
+      ...new Set(
+        [process.env.MASTRA_PLATFORM_ACCESS_TOKEN, process.env.MASTRA_PLATFORM_SECRET_KEY]
+          .map(credential => credential?.trim())
+          .filter((credential): credential is string => !!credential),
+      ),
+    ];
 
     // Strip trailing slash
     if (this.sharedApiUrl.endsWith('/')) {
@@ -628,9 +713,146 @@ export class MastraAuthStudio
     return null;
   }
 
-  async getUser(_userId: string): Promise<StudioUser | null> {
-    // Cannot look up users by ID — only validate sessions
+  async getUser(userId: string): Promise<StudioUser | null> {
+    const [user] = await this.getUsers([userId]);
+    return user ?? null;
+  }
+
+  /**
+   * Resolve user IDs against the organization's member list. The cached list
+   * is never dropped: it's checked for updates in the background once a day,
+   * and fetched right away when it doesn't know a requested ID (at most once a
+   * minute). A failed fetch keeps serving the last list.
+   */
+  async getUsers(userIds: string[]): Promise<Array<StudioUser | null>> {
+    let directory = this.memberDirectory;
+    const now = Date.now();
+    const missing = !directory || userIds.some(id => !directory?.users.has(id));
+    const canFetch =
+      this.memberDirectoryFetchStartedAt === undefined ||
+      now - this.memberDirectoryFetchStartedAt >= MEMBER_DIRECTORY_MIN_REFRESH_INTERVAL_MS;
+    if (missing && (canFetch || this.memberDirectoryRefresh)) {
+      directory = (await this.refreshMemberDirectory()) ?? directory;
+    } else if (directory && now - directory.fetchedAt >= MEMBER_DIRECTORY_MAX_AGE_MS && canFetch) {
+      void this.refreshMemberDirectory();
+    }
+    return userIds.map(id => directory?.users.get(id) ?? null);
+  }
+
+  /** Whether the deployment has a platform credential to list the organization's members with. */
+  get canListMembers(): boolean {
+    return this.platformCredentials.length > 0;
+  }
+
+  /**
+   * Look up someone in the organization's member list as it was at most
+   * `maxAgeMs` ago (default one minute), fetching it again when older. For
+   * access decisions: a role change or removal counts within that window.
+   * `null` means the fresh list doesn't name them; throws when the list
+   * can't be fetched, so an outage isn't mistaken for a non-member. After a
+   * failed fetch, lookups throw for ten seconds without asking again.
+   */
+  async getCurrentMember(
+    userId: string,
+    { maxAgeMs = MEMBER_DIRECTORY_MIN_REFRESH_INTERVAL_MS }: { maxAgeMs?: number } = {},
+  ): Promise<StudioUser | null> {
+    let directory = this.memberDirectory;
+    if (!directory || Date.now() - directory.fetchedAt >= maxAgeMs) {
+      const failedAt = this.memberDirectoryFailedAt;
+      if (failedAt !== undefined && Date.now() - failedAt < MEMBER_DIRECTORY_FAILURE_BACKOFF_MS) {
+        throw new Error('Could not fetch the organization member list');
+      }
+      directory = await this.refreshMemberDirectory();
+      if (!directory) throw new Error('Could not fetch the organization member list');
+    }
+    return directory.users.get(userId) ?? null;
+  }
+
+  private refreshMemberDirectory(): Promise<MemberDirectory | null> {
+    if (this.platformCredentials.length === 0) return Promise.resolve(null);
+    if (!this.memberDirectoryRefresh) {
+      this.memberDirectoryFetchStartedAt = Date.now();
+      this.memberDirectoryRefresh = this.fetchMemberDirectoryWithAnyCredential()
+        .then(directory => {
+          this.memberDirectoryFailedAt = directory ? undefined : Date.now();
+          return directory;
+        })
+        .finally(() => {
+          this.memberDirectoryRefresh = null;
+        });
+    }
+    return this.memberDirectoryRefresh;
+  }
+
+  /** Try each credential in order, moving on only when the shared API refuses one (401/403). */
+  private async fetchMemberDirectoryWithAnyCredential(): Promise<MemberDirectory | null> {
+    for (const token of this.platformCredentials) {
+      const result = await this.fetchMemberDirectory(token);
+      if (result !== 'refused') return result;
+    }
+    // Only now: refusals are expected while a later credential (e.g. the org key) can still succeed.
+    this.reportMemberDirectoryFailure('shared API refused every platform credential', {
+      credentials: this.platformCredentials.length,
+    });
     return null;
+  }
+
+  private async fetchMemberDirectory(token: string): Promise<MemberDirectory | 'refused' | null> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    if (this.organizationId) headers['x-organization-id'] = this.organizationId;
+    const users = new Map<string, StudioUser>();
+    let after: string | undefined;
+    try {
+      for (let page = 0; page < MEMBER_DIRECTORY_MAX_PAGES; page++) {
+        const query = new URLSearchParams({ limit: String(MEMBER_DIRECTORY_PAGE_LIMIT) });
+        if (after) query.set('after', after);
+        const res = await fetch(`${this.sharedApiUrl}/org/members?${query}`, {
+          headers,
+          signal: AbortSignal.timeout(VERIFY_FETCH_TIMEOUT_MS),
+        });
+        if (res.status === 401 || res.status === 403) return 'refused';
+        if (!res.ok) {
+          this.reportMemberDirectoryFailure('shared API refused the member list', { status: res.status });
+          return null;
+        }
+        const data = (await res.json()) as MemberListPage;
+        for (const member of data.members) {
+          users.set(member.userId, {
+            id: member.userId,
+            email: member.email,
+            name: [member.firstName, member.lastName].filter(Boolean).join(' ') || undefined,
+            avatarUrl: member.profilePictureUrl ?? undefined,
+            organizationId: this.organizationId,
+            role: member.role ?? undefined,
+          });
+        }
+        if (!data.nextCursor) {
+          this.memberDirectory = { users, fetchedAt: Date.now() };
+          return this.memberDirectory;
+        }
+        after = data.nextCursor;
+      }
+    } catch (error) {
+      this.reportMemberDirectoryFailure('member list fetch failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+    // A list cut off at the page cap would drop members, so keep the previous one.
+    this.reportMemberDirectoryFailure('member list exceeded the page limit', {
+      pages: MEMBER_DIRECTORY_MAX_PAGES,
+    });
+    return null;
+  }
+
+  /** Warn on the first failure only: every lookup retries, so later ones would repeat it each minute. */
+  private reportMemberDirectoryFailure(message: string, details: Record<string, unknown>): void {
+    if (this.memberDirectoryFailureReported) {
+      this.logger.debug(`getUsers: ${message}`, details);
+      return;
+    }
+    this.logger.warn(`getUsers: ${message}`, details);
+    this.memberDirectoryFailureReported = true;
   }
 
   // ---------------------------------------------------------------------------
@@ -789,19 +1011,19 @@ export class MastraAuthStudio
     return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
   }
 
-  private getCachedVerification(key: string): StudioUser | null {
+  private getCachedVerification(key: string): StudioUser | null | undefined {
     const entry = this.verifiedCredentials.get(key);
-    if (!entry) return null;
+    if (!entry) return undefined;
     if (entry.expiresAt <= Date.now()) {
       this.verifiedCredentials.delete(key);
-      return null;
+      return undefined;
     }
     return entry.user;
   }
 
-  private cacheVerification(key: string, user: StudioUser): void {
+  private cacheVerification(key: string, user: StudioUser | null, expiresAt = Date.now() + VERIFY_CACHE_TTL_MS): void {
     this.verifiedCredentials.delete(key);
-    this.verifiedCredentials.set(key, { user, expiresAt: Date.now() + VERIFY_CACHE_TTL_MS });
+    this.verifiedCredentials.set(key, { user, expiresAt });
     if (this.verifiedCredentials.size > this.maxCachedVerifications) {
       const oldest = this.verifiedCredentials.keys().next().value;
       if (oldest !== undefined) this.verifiedCredentials.delete(oldest);
@@ -1025,12 +1247,21 @@ export class MastraAuthStudio
    * to validate it and get user info (used for CLI tokens).
    */
   private async verifyBearerToken(token: string): Promise<StudioUser | null> {
-    const cacheKey = await this.verificationKey('bearer', token);
+    const isApiKey = token.startsWith('sk_');
+    const cacheKey = await this.verificationKey('bearer', JSON.stringify([token, this.projectId ?? null]));
     const cached = this.getCachedVerification(cacheKey);
-    if (cached) return cached;
+    if (cached !== undefined) return cached;
+    const startedAt = Date.now();
+    const reject = () => {
+      if (isApiKey) this.cacheVerification(cacheKey, null, Date.now() + KEY_FAILURE_CACHE_TTL_MS);
+      return null;
+    };
 
     try {
-      const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+        'x-mastra-auth-capabilities': 'scoped-api-keys-v1',
+      };
       if (this.organizationId) headers['x-organization-id'] = this.organizationId;
       const res = await fetch(`${this.sharedApiUrl}/auth/verify`, {
         headers,
@@ -1042,7 +1273,7 @@ export class MastraAuthStudio
           status: res.status,
           url: `${this.sharedApiUrl}/auth/verify`,
         });
-        return null;
+        return reject();
       }
 
       const data = (await res.json()) as {
@@ -1055,7 +1286,21 @@ export class MastraAuthStudio
         organizationId: string;
         role?: string;
         memberOrgIds?: string[];
+        apiKey?: unknown;
+        permissionsScoped?: boolean;
       };
+      // Absent metadata is the legacy protocol; present-but-invalid metadata
+      // must never turn an explicitly scoped key into a role-based principal.
+      if (data.apiKey !== undefined && !isStudioApiKey(data.apiKey)) return reject();
+      if (data.permissionsScoped && data.apiKey === undefined) return reject();
+      const apiKey = data.apiKey;
+      if (apiKey !== undefined) {
+        // A verifier that says the key is permission-scoped must send that scope:
+        // role grants never stand in for it.
+        if (data.permissionsScoped && apiKey.scope === null) return reject();
+        const projects = apiKey.scope?.projects;
+        if (Array.isArray(projects) && (!this.projectId || !projects.includes(this.projectId))) return reject();
+      }
 
       const user: StudioUser = {
         id: data.user.id,
@@ -1064,17 +1309,20 @@ export class MastraAuthStudio
         organizationId: data.organizationId,
         role: data.role,
         memberOrgIds: data.memberOrgIds,
+        ...(apiKey === undefined ? {} : { apiKey }),
       };
       // Same no-org guard as verifySessionCookie: cache only after the user's
-      // organization bootstrap has completed.
-      if (user.organizationId) this.cacheVerification(cacheKey, user);
+      // organization bootstrap has completed. Key hits never extend the TTL.
+      if (user.organizationId) {
+        this.cacheVerification(cacheKey, user, (isApiKey ? startedAt : Date.now()) + VERIFY_CACHE_TTL_MS);
+      }
       return user;
     } catch (error) {
       this.logger.error('verifyBearerToken: fetch to shared API failed', {
         url: `${this.sharedApiUrl}/auth/verify`,
         error: error instanceof Error ? { message: error.message, stack: error.stack } : String(error),
       });
-      return null;
+      return reject();
     }
   }
 }
@@ -1168,6 +1416,8 @@ export class MastraRBACStudio implements IRBACProvider<StudioUser> {
   }
 
   async getPermissions(user: StudioUser): Promise<string[]> {
+    const scopedPermissions = user.apiKey?.scope?.permissions;
+    if (scopedPermissions !== undefined) return scopedPermissions;
     const roles = await this.getRoles(user);
     if (roles.length === 0) {
       return this.options.roleMapping['_default'] ?? [];

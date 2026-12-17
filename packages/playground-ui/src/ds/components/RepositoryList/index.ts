@@ -6,8 +6,9 @@ export {
   type RepositoryListProps,
   type RepositoryProvider,
 } from './repository-list';
+export { AddRepositoryDialog, type AddRepositoryDialogProps, type AddRepositoryOption } from './add-repository-dialog';
 export {
-  AddRepositoryDrawerContent,
-  type AddRepositoryDrawerContentProps,
-  type AddRepositoryOption,
-} from './add-repository-drawer';
+  RepositoryAccountMenu,
+  type RepositoryAccount,
+  type RepositoryAccountMenuProps,
+} from './repository-account-menu';

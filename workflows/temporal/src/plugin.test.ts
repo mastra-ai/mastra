@@ -60,6 +60,7 @@ async function writeTemporalWorkflowShim(projectRoot: string): Promise<void> {
       export const proxyActivities = (...args) => getMock().proxyActivities(...args);
       export const setHandler = (...args) => getMock().setHandler(...args);
       export const sleep = (...args) => getMock().sleep(...args);
+      export const patched = (...args) => getMock().patched(...args);
       export const log = { info: (...args) => getMock().log.info(...args) };
     `,
   );
@@ -253,6 +254,7 @@ describe('Temporal prebuild integration', () => {
       defineQuery: vi.fn((name: string) => name),
       defineSignal: vi.fn((name: string) => name),
       executeChild,
+      patched: vi.fn(() => true),
       proxyActivities,
       setHandler: vi.fn(),
       sleep,
@@ -279,6 +281,11 @@ describe('Temporal prebuild integration', () => {
         'inner-workflow': expect.objectContaining({ status: 'success', output: { value: 'test-step1-inner' } }),
         step2: expect.objectContaining({ status: 'success', output: { step2: 'test-step1-inner-step2' } }),
         step3: expect.objectContaining({ status: 'success', output: { step3: 'test-step1-inner-step3' } }),
+        // The `.sleep(1000)` between the parallel and step4 passes the parallel output through.
+        sleep_0: expect.objectContaining({
+          status: 'success',
+          output: { step2: { step2: 'test-step1-inner-step2' }, step3: { step3: 'test-step1-inner-step3' } },
+        }),
         step4: expect.objectContaining({
           status: 'success',
           output: { result: 'test-step1-inner-step2|test-step1-inner-step3|final' },
@@ -370,6 +377,7 @@ describe('Temporal prebuild integration', () => {
         defineQuery: (name: string) => name,
         defineSignal: (name: string) => name,
         proxyActivities: () => activities,
+        patched: () => true,
         executeChild: (workflowType: string, { args }: { args: [never] }) => workflows[workflowType]!(...args),
         setHandler: () => {},
         sleep: async () => {},

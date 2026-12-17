@@ -15,12 +15,19 @@ export type StepExecutionResult = {
   resumeData?: unknown;
 };
 
+/** A `.sleep()` / `.sleepUntil()` step whose Timer is still running. */
+export type StepWaitingResult = {
+  status: 'waiting';
+  payload: unknown;
+  startedAt: number;
+};
+
 export interface WorkflowExecutionResult {
   status: 'success' | 'running' | 'suspended';
   input: unknown;
   result?: unknown;
   state: unknown;
-  steps: Record<string, StepExecutionResult | unknown>;
+  steps: Record<string, StepExecutionResult | StepWaitingResult | unknown>;
   suspended?: string[][];
   suspendPayload?: Record<string, unknown>;
 }
@@ -45,6 +52,9 @@ export interface WorkflowFailureDetails extends StepFailureDetails {
   steps: Record<string, StepExecutionResult | StepFailureResult | unknown>;
 }
 
+/** Options of `.sleep()` / `.sleepUntil()`; a nonempty `id` replaces the generated step id. */
+export type TimerOptions = { id?: string };
+
 export type StepEntry = {
   type: 'step';
   step: { id: string };
@@ -68,8 +78,8 @@ export type WorkflowRuntime = ((startArgs?: {
   then(stepId: string): WorkflowRuntime;
   thenWorkflow(workflowType: string, id: string): WorkflowRuntime;
   map(mappingId: string, options?: unknown): WorkflowRuntime;
-  sleep(durationOrFnId: number | string): WorkflowRuntime;
-  sleepUntil(dateOrFnId: Date | number | string): WorkflowRuntime;
+  sleep(durationOrFnId: number | string, options?: TimerOptions): WorkflowRuntime;
+  sleepUntil(dateOrFnId: Date | number | string | { fn: string }, options?: TimerOptions): WorkflowRuntime;
   parallel(entries: ParallelEntry[]): WorkflowRuntime;
   branch(pairs: [string, string][]): WorkflowRuntime;
   dowhile(stepId: string, condId: string): WorkflowRuntime;

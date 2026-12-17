@@ -21,7 +21,7 @@ Score a summary against the document it condenses.
 import { createSummarizationScorer } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createSummarizationScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const result = await scorer.run({
@@ -71,7 +71,7 @@ Use this scorer when an agent condenses text:
             name: 'sourceExtractor',
             type: '(input, output) => string',
             description:
-              'Function to derive the source text from the run input and output. Takes precedence over source',
+              'Function to derive the source text from the run input and output. Used only when the run input and output are agent-shaped, and then takes precedence over source',
             isOptional: true,
           },
           {
@@ -208,7 +208,7 @@ Each evaluation makes three model calls. `maxQuestions` bounds the coverage half
 
 ```typescript
 const scorer = createSummarizationScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -218,7 +218,7 @@ const scorer = createSummarizationScorer({
 import { extractToolResults } from '@mastra/evals/scorers/utils'
 
 const scorer = createSummarizationScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     sourceExtractor: (input, output) => {
       return extractToolResults(output)
@@ -241,7 +241,7 @@ import { createSummarizationScorer } from '@mastra/evals/scorers/prebuilt'
 import { summarizerAgent } from './agent'
 
 const scorer = createSummarizationScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { maxQuestions: 10 },
 })
 

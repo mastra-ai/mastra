@@ -1,0 +1,35 @@
+.onboarding-sketch {
+  --sketch-surface: var(--color-card, var(--color-background));
+  /* The opaque twin of the border color: where two translucent lines meet, they add up to a brighter spot. */
+  --sketch-line: color-mix(in srgb, oklch(var(--fill-tint) 0 0) var(--border-alpha), var(--sketch-surface));
+  fill: none;
+  stroke: var(--sketch-line);
+  stroke-width: 1px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.onboarding-sketch * {
+  vector-effect: non-scaling-stroke;
+}
+.onboarding-sketch-surface {
+  fill: var(--sketch-surface);
+}
+.onboarding-sketch-link {
+  stroke: var(--sketch-line);
+}
+.onboarding-illustration:not([data-ready]) {
+  visibility: hidden;
+}
+.onboarding-illustration[data-scene='factory'],
+.onboarding-illustration[data-scene='codebase'] {
+  stroke: color-mix(in oklab, var(--color-muted-foreground) 45%, var(--color-background));
+}
+.onboarding-sketch-detail {
+  stroke: var(--sketch-line);
+}
+.onboarding-recess {
+  stroke: none;
+}
+.onboarding-landing {
+  stroke-dasharray: 3 4;
+}

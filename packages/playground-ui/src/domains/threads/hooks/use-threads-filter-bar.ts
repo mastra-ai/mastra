@@ -1,5 +1,3 @@
-import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
-import { useEntityNames, useEnvironments } from '@mastra/react/hooks/traces';
 import { useCallback, useMemo } from 'react';
 import {
   filterBarExpressionToTraceFilters,
@@ -8,11 +6,9 @@ import {
 } from '../../traces/trace-filters';
 import type { TraceFilterGroup, TraceFilterToken } from '../../traces/trace-query-filters';
 import type { TraceDatePreset } from '../../traces/types';
-import { createThreadFilterBarFields } from '../thread-filters';
 import { isFilterBarGroup } from '@/ds/components/FilterBar';
-import type { FilterBarExpression, FilterBarField, FilterBarItem } from '@/ds/components/FilterBar';
+import type { FilterBarExpression, FilterBarItem } from '@/ds/components/FilterBar';
 import {
-  FILTER_BAR_TIME_RANGE_FIELD,
   FILTER_BAR_TIME_RANGE_FIELD_ID,
   FILTER_BAR_TIME_RANGE_ITEM,
 } from '@/ds/components/FilterBar/filter-bar-time-range';
@@ -26,27 +22,6 @@ export const THREAD_TIME_RANGE_PRESETS: readonly TraceDatePreset[] = [
   'last-30d',
   'custom',
 ];
-
-const NO_SUGGESTIONS: string[] = [];
-
-/** The fields the threads filter bar offers: the time range plus the fields `queryTraceThreads()` accepts. */
-export function useThreadsFilterBarFields(): FilterBarField[] {
-  const { data: capabilities } = useObservabilityCapabilities();
-  const withTimeToFirstChunk = capabilities?.capabilities.traceQueryTimeToFirstChunk ?? false;
-  const withTimeToFirstToken = capabilities?.capabilities.traceQueryTimeToFirstToken ?? false;
-  const { data: entityNames = NO_SUGGESTIONS } = useEntityNames();
-  const { data: environments = NO_SUGGESTIONS } = useEnvironments();
-
-  // Memoized for correctness: static suggestion lists become the value editor's Combobox
-  // `items`, which loops if handed a new array on every render.
-  return useMemo(
-    () => [
-      FILTER_BAR_TIME_RANGE_FIELD,
-      ...createThreadFilterBarFields({ withTimeToFirstChunk, withTimeToFirstToken, entityNames, environments }),
-    ],
-    [withTimeToFirstChunk, withTimeToFirstToken, entityNames, environments],
-  );
-}
 
 export type UseThreadsFilterBarOptions = {
   tokens: TraceFilterToken[];

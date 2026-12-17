@@ -104,6 +104,18 @@ A paused run keeps ownership of the thread. Signals that try to start a new run 
 
 Use `reconnect: true` for long-lived subscriptions. `processDataStream()` then resubscribes when the transport closes or a reconnect request fails, retrying indefinitely with a one-second delay by default. A 4xx other than `408` or `429`, or a `501`, stops reconnecting and rejects. See the [`subscribeToThread()` reference](/reference/client-js/agents#subscribetothread) for retry options.
 
+A connection can also stop without closing, for example when a phone switches networks. Pass `idleTimeoutMs` to treat a stream that sends nothing, heartbeats included, for that long as closed. With `reconnect`, `processDataStream()` then resubscribes:
+
+```typescript
+await subscription.processDataStream({
+  onChunk: chunk => console.log(chunk),
+  reconnect: true,
+  idleTimeoutMs: 60_000,
+})
+```
+
+`useChat` sets `idleTimeoutMs` to one minute for its thread subscription. While it reconnects, a reply in progress keeps showing as running until the reopened stream says whether it's still running.
+
 A reconnect can resume output that the shared [PubSub backend](/docs/server/pubsub) still retains. It can't recover events held only in another process's in-memory cache. Use `withInitialHistory` to reload the newest page of stored messages when you need conversation history.
 
 Stored messages aren't a recording of every streamed text fragment. Reconnecting doesn't replay completed stored output or reconstruct fragments that weren't retained.

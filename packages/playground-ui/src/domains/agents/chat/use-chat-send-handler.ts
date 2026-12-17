@@ -9,6 +9,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useInsertionEffect, useRef } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
+import { browserTimeZoneAttributes } from './browser-time-zone';
 import {
   buildMaxStepsStreamErrorMessage,
   buildStreamErrorMessage,
@@ -283,6 +284,7 @@ export const useChatSendHandler = ({
         ]
       : [];
     const coreUserMessages = [...attachments, ...appContext];
+    const zone = browserTimeZoneAttributes();
     // An error can still be thrown once the server has the message, by a chunk handler or a refresh.
     // Those must not put the message back in the composer.
     let delivered = false;
@@ -292,6 +294,7 @@ export const useChatSendHandler = ({
         await sendMessage({
           message,
           mode: 'network',
+          ...zone,
           coreUserMessages,
           requestContext: requestContextInstance,
           threadId: deps.threadId,
@@ -314,6 +317,7 @@ export const useChatSendHandler = ({
         await sendMessage({
           message,
           mode: 'generate',
+          ...zone,
           coreUserMessages,
           requestContext: requestContextInstance,
           threadId: deps.threadId,
@@ -330,6 +334,7 @@ export const useChatSendHandler = ({
         await sendMessage({
           message,
           mode: 'stream',
+          ...zone,
           coreUserMessages,
           requestContext: requestContextInstance,
           threadId: deps.threadId,

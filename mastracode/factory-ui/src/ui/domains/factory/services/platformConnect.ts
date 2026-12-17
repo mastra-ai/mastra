@@ -13,61 +13,21 @@
 import Nango, { AuthError } from '@nangohq/frontend';
 import type { AuthOptions } from '@nangohq/frontend';
 
-export type PlatformConnectProviderId = 'jira' | 'incident-io' | 'gitlab' | 'gitlab-self-hosted' | 'vanta';
+import type { PlatformConnectProviderId, PlatformProviderConnection } from '@mastra/playground-ui/domains/factory';
+import { MASTRA_PLATFORM_URL } from '@mastra/playground-ui/domains/factory';
 
-export const MASTRA_PLATFORM_URL = 'https://projects.mastra.ai';
-
-/** How the provider authorizes: OAuth consent popup or an API-key form. */
-export type PlatformConnectAuthKind = 'oauth' | 'apiKey';
-
-/** A connection setting an API-key provider needs besides the key, such as a self-hosted instance's hostname. */
-export interface PlatformConnectParam {
-  key: string;
-  label: string;
-  placeholder: string;
-}
-
-export interface PlatformConnectProviderMeta {
-  id: PlatformConnectProviderId;
-  displayName: string;
-  authKind: PlatformConnectAuthKind;
-  /** What an API-key provider calls its key. Defaults to "API key". */
-  credentialName?: string;
-  params?: readonly PlatformConnectParam[];
-}
-
-export const PLATFORM_CONNECT_PROVIDERS: Record<PlatformConnectProviderId, PlatformConnectProviderMeta> = {
-  jira: { id: 'jira', displayName: 'Jira', authKind: 'oauth' },
-  'incident-io': { id: 'incident-io', displayName: 'incident.io', authKind: 'apiKey' },
-  gitlab: { id: 'gitlab', displayName: 'GitLab', authKind: 'oauth' },
-  'gitlab-self-hosted': {
-    id: 'gitlab-self-hosted',
-    displayName: 'self-hosted GitLab',
-    authKind: 'apiKey',
-    credentialName: 'access token',
-    params: [{ key: 'hostname', label: 'Instance hostname', placeholder: 'gitlab.example.com' }],
-  },
-  vanta: { id: 'vanta', displayName: 'Vanta', authKind: 'oauth' },
-};
-
-/**
- * The provider whose flow reconnects `connection`. A self-hosted GitLab
- * connection is listed under GitLab but reconnects with its token form.
- */
-export function reconnectProvider(
-  provider: PlatformConnectProviderId,
-  connection: { integrationId: string },
-): PlatformConnectProviderId {
-  return connection.integrationId === 'gitlab-self-hosted' ? 'gitlab-self-hosted' : provider;
-}
-
-export interface PlatformProviderConnection {
-  id: string;
-  integrationId: string;
-  status: 'active' | 'needs_reauth';
-  accountLabel: string | null;
-  displayName?: string | null;
-}
+export {
+  MASTRA_PLATFORM_URL,
+  PLATFORM_CONNECT_PROVIDERS,
+  reconnectProvider,
+} from '@mastra/playground-ui/domains/factory';
+export type {
+  PlatformConnectAuthKind,
+  PlatformConnectParam,
+  PlatformConnectProviderId,
+  PlatformConnectProviderMeta,
+  PlatformProviderConnection,
+} from '@mastra/playground-ui/domains/factory';
 
 export interface PlatformConnectSession {
   connectionId: string;
@@ -206,32 +166,6 @@ export async function listConnectToolList(baseUrl: string): Promise<ConnectToolL
   return requestJson<ConnectToolList>(baseUrl, '/web/integrations/platform/connect-tools/tools');
 }
 
-export interface ConnectToolGroups {
-  /** Tools by the integration id their name starts with (`posthog_get_insight` → `posthog`). */
-  byIntegration: Map<string, ConnectToolInfo[]>;
-  /** Tools from no listed connection, such as MCP or custom tools a `tools` option adds. */
-  other: ConnectToolInfo[];
-}
-
-/** Connect names each tool `<integrationId>_<tool>`, so a tool belongs to the connection its name starts with. */
-export function groupConnectTools(tools: ConnectToolInfo[], integrationIds: string[]): ConnectToolGroups {
-  // Longest id first, so an id that starts another id can't take its tools.
-  const ids = [...new Set(integrationIds)].sort((a, b) => b.length - a.length);
-  const byIntegration = new Map<string, ConnectToolInfo[]>();
-  const other: ConnectToolInfo[] = [];
-  for (const tool of tools) {
-    const id = ids.find(candidate => tool.name.startsWith(`${candidate}_`));
-    if (!id) {
-      other.push(tool);
-      continue;
-    }
-    const group = byIntegration.get(id) ?? [];
-    group.push(tool);
-    byIntegration.set(id, group);
-  }
-  return { byIntegration, other };
-}
-
 /**
  * The Connect settings page of the Platform project. Without the organization id, Platform's `/org/*` route fills in
  * the user's current organization.
@@ -241,13 +175,24 @@ export function platformProjectConnectUrl(projectId: string, organizationId?: st
   return `${MASTRA_PLATFORM_URL}/${org}/projects/${encodeURIComponent(projectId)}/settings/connect`;
 }
 
-/** Mint a Nango connect session for a new provider connection. */
+/**
+ * Mint a Nango connect session for a new provider connection. `params` are the
+ * connection settings the form collected (a self-hosted GitLab `hostname`):
+ * the platform needs them to mint the session, not just to finish auth.
+ */
 export async function createPlatformConnectSession(
   baseUrl: string,
   provider: PlatformConnectProviderId,
+  params?: Record<string, string>,
 ): Promise<PlatformConnectSession> {
   return requestJson<PlatformConnectSession>(baseUrl, `/web/integrations/platform/${provider}/connect-session`, {
     method: 'POST',
+    ...(params
+      ? {
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ params }),
+        }
+      : {}),
   });
 }
 

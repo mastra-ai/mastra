@@ -13,7 +13,7 @@ import { Mastra } from '../../mastra';
 import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '../../request-context';
 import { MockStore } from '../../storage/mock';
 import { restoreLiveRequestContext } from './helpers';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 const looseObject = z.looseObject({});
 const TOKEN = 'live-bearer-token-of-alice';

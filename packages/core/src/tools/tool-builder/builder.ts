@@ -1,4 +1,5 @@
-import type { Schema } from '@internal/ai-v6';
+import { jsonSchema } from '@internal/ai-sdk-v4';
+import type { Schema } from '@internal/ai-sdk-v4';
 import type { ProviderDefinedTool, ToolExecutionOptions } from '@internal/external-types';
 import {
   OpenAIReasoningSchemaCompatLayer,
@@ -10,17 +11,18 @@ import {
   applyCompatLayer,
   convertZodSchemaToAISDKSchema,
   isZodType,
-  jsonSchema,
 } from '@mastra/schema-compat';
 import type { SchemaCompatLayer } from '@mastra/schema-compat';
 import type { JSONSchema7Definition } from 'json-schema';
 import { z } from 'zod/v4';
 import { verifyRunLease } from '../../agent/run-lease-fence';
+import { CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT } from '../../agent/scopes';
 import { MastraFGAPermissions } from '../../auth/ee';
 import type { ActorSignal } from '../../auth/ee';
 import {
   backgroundOverrideJsonSchema,
   backgroundOverrideZodSchema,
+  isModelBackgroundOverrideAllowed,
   isToolBackgroundEligible,
 } from '../../background-tasks';
 import { MastraBase } from '../../base';
@@ -292,6 +294,10 @@ function trackableToolError(mastraError: MastraError, err: unknown, model: strin
   });
 }
 
+function isErrorToolResult(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as { isError?: unknown }).isError === true;
+}
+
 export class CoreToolBuilder extends MastraBase {
   private originalTool: ToolToConvert;
   private options: ToolOptions;
@@ -328,14 +334,19 @@ export class CoreToolBuilder extends MastraBase {
     // every user tool's schema would advertise `_background` even though the
     // runtime would never honor it (issue #22724), and mutating every schema
     // with a v4 Zod field breaks v3-authored tools (keyValidator._parse
-    // crashes in schema-compat validation).
-    const isBackgroundEligible =
+    // crashes in schema-compat validation). Eligible tools that set
+    // `modelOverrides: false` also skip it: each injected `_background` adds
+    // five optional parameters, which can push strict tools past provider
+    // limits (issue #28638).
+    const backgroundConfigInput = {
+      toolName: this.options.name,
+      toolConfig: this.options.backgroundConfig,
+      agentConfig: this.options.agentBackgroundConfig,
+    };
+    const injectBackgroundOverride =
       !!input.backgroundTaskEnabled &&
-      isToolBackgroundEligible({
-        toolName: this.options.name,
-        toolConfig: this.options.backgroundConfig,
-        agentConfig: this.options.agentBackgroundConfig,
-      });
+      isToolBackgroundEligible(backgroundConfigInput) &&
+      isModelBackgroundOverrideAllowed(backgroundConfigInput);
     this.isResumableTool = Boolean(
       input.autoResumeSuspendedTools ||
       (this.originalTool as unknown as ToolAction<any, any>).id?.startsWith('agent-') ||
@@ -343,7 +354,7 @@ export class CoreToolBuilder extends MastraBase {
     );
 
     if (!isVercelTool(this.originalTool) && !isProviderDefinedTool(this.originalTool)) {
-      if (isBackgroundEligible || this.isResumableTool) {
+      if (injectBackgroundOverride || this.isResumableTool) {
         let schema = this.originalTool.inputSchema;
         if (typeof schema === 'function' && !isStandardSchemaWithJSON(schema)) {
           schema = schema();
@@ -365,7 +376,7 @@ export class CoreToolBuilder extends MastraBase {
         //   `TypeError: keyValidator._parse is not a function`.
         if (isZodObject(schema) && isZodV4Schema(schema)) {
           let nextSchema: z.ZodObject<any> = schema as z.ZodObject<any>;
-          if (isBackgroundEligible) {
+          if (injectBackgroundOverride) {
             nextSchema = safeExtendZodObject(nextSchema, {
               _background: backgroundOverrideZodSchema,
             });
@@ -383,7 +394,7 @@ export class CoreToolBuilder extends MastraBase {
             const properties: Record<string, JSONSchema7Definition> = { ...(jsonSchema.properties ?? {}) };
             const injectedKeys: string[] = [];
 
-            if (isBackgroundEligible) {
+            if (injectBackgroundOverride) {
               properties._background = backgroundOverrideJsonSchema;
               injectedKeys.push('_background');
             }
@@ -764,6 +775,12 @@ export class CoreToolBuilder extends MastraBase {
               : cleanedArgs;
           }
 
+          const requestContext = mergeRequestContexts(options.requestContext, execOptions.requestContext);
+          (
+            execOptions as MastraToolInvocationOptions & {
+              [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?: (context: RequestContext) => void;
+            }
+          )[CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?.(requestContext);
           // Pass sanitized args as first parameter, context as second
           // Properly structure context based on execution source
           const baseContext = {
@@ -772,7 +789,7 @@ export class CoreToolBuilder extends MastraBase {
             mastra: wrappedMastra,
             memory: options.memory,
             runId: options.runId,
-            requestContext: mergeRequestContexts(options.requestContext, execOptions.requestContext),
+            requestContext,
             actor: execOptions.actor,
             // Workspace for file operations and command execution
             // Execution-time workspace (from prepareStep/processInputStep) takes precedence over build-time workspace
@@ -847,6 +864,7 @@ export class CoreToolBuilder extends MastraBase {
                 suspendPayload,
                 threadId,
                 resourceId,
+                runId: options.runId,
                 outputWriter: execOptions.outputWriter || options.outputWriter,
                 flushMessages: execOptions.flushMessages,
                 ...(execOptions.isBackgroundTask ? { isBackgroundTask: true } : {}),
@@ -972,6 +990,21 @@ export class CoreToolBuilder extends MastraBase {
           return result;
         }
 
+        // Tools (notably MCP tools) report failures as `{ isError: true }` results instead of throwing.
+        // The model still receives the result unchanged; only the span records the failure.
+        if (!suspensionRequested && isErrorToolResult(result)) {
+          // Generic message: the result content can echo arguments and already lives in the span output.
+          const failure = new MastraError({
+            id: 'TOOL_RESULT_ERROR',
+            domain: ErrorDomain.TOOL,
+            category: ErrorCategory.UNKNOWN,
+            text: `Tool '${options.name}' returned an error result`,
+          });
+          toolSpan?.update({ output: result });
+          toolSpan?.error({ error: failure, ...executionFailureTermination(failure), attributes: { success: false } });
+          return result;
+        }
+
         // Return result (validated for Vercel tools, already validated for Mastra tools)
         toolSpan?.end({
           output: result,
@@ -1092,7 +1125,8 @@ export class CoreToolBuilder extends MastraBase {
           {
             id: 'TOOL_EXECUTION_FAILED',
             domain: ErrorDomain.TOOL,
-            category: ErrorCategory.USER,
+            // A tool that throws has not said whose fault it was, unless it threw a MastraError that does.
+            category: err instanceof MastraError ? err.category : ErrorCategory.UNKNOWN,
             // Raw args are intentionally omitted: they can carry credentials or PII and
             // are already recorded on the tool span, where observability redaction applies.
             details: {
@@ -1169,7 +1203,7 @@ export class CoreToolBuilder extends MastraBase {
     // (e.g. working memory merge updates) need the original optionality preserved.
     const optsOutOfStrictSchemas = 'strict' in this.originalTool && this.originalTool.strict === false;
 
-    if (model && !optsOutOfStrictSchemas) {
+    if (model && !optsOutOfStrictSchemas && this.options.toolSchemaCompat !== false) {
       // Respect the model's own capability flag; do not disable it based solely on specificationVersion.
       const supportsStructuredOutputs =
         'supportsStructuredOutputs' in model ? (model.supportsStructuredOutputs ?? false) : false;
@@ -1217,7 +1251,8 @@ export class CoreToolBuilder extends MastraBase {
             io: 'input',
           }),
           {
-            validate: (value: unknown) => {
+            // The agent loop awaits async results; the AI SDK v4 helper only types synchronous ones.
+            validate: ((value: unknown) => {
               const result = schemaToUse['~standard'].validate(value);
               // standard-schema validate may return a Promise
               if (result instanceof Promise) {
@@ -1240,15 +1275,18 @@ export class CoreToolBuilder extends MastraBase {
                 };
               }
               return { success: true as const, value: (result as { value: unknown }).value };
-            },
+            }) as NonNullable<NonNullable<Parameters<typeof jsonSchema>[1]>['validate']>,
           },
         );
       } else {
-        processedInputSchema = applyCompatLayer({
+        const compatSchema = applyCompatLayer({
           schema: originalSchema,
           compatLayers: schemaCompatLayers,
           mode: 'aiSdkSchema',
         });
+        // schema-compat ships its own copy of the AI SDK v4 declarations, whose unique `Schema`
+        // symbol differs from core's, so rebuild it with core's helper.
+        processedInputSchema = jsonSchema(compatSchema.jsonSchema, { validate: compatSchema.validate });
       }
     }
 
@@ -1354,6 +1392,7 @@ export class CoreToolBuilder extends MastraBase {
         return validation;
       },
       hasSuspendSchema: !!this.getSuspendSchema(),
+      resumeSchema: this.getResumeSchema() ?? undefined,
       execute: this.originalTool.execute
         ? this.createExecute(
             this.originalTool,

@@ -3,29 +3,22 @@
     "claude-fable-5",
     "claude-haiku-4.5",
     "claude-opus-5",
-    "claude-sonnet-4.5",
     "claude-sonnet-4.6",
     "claude-sonnet-5",
     "deepseek-v4.1-flash",
     "kimi-k3"
   ],
-  "temperature": ["claude-haiku-4.5", "claude-sonnet-4.5", "claude-sonnet-4.6", "deepseek-v4.1-flash"],
+  "temperature": ["claude-haiku-4.5", "claude-sonnet-4.6", "deepseek-v4.1-flash"],
   "structuredOutput": [
     "claude-fable-5",
     "claude-haiku-4.5",
     "claude-opus-5",
-    "claude-sonnet-4.5",
     "claude-sonnet-4.6",
     "claude-sonnet-5",
     "deepseek-v4.1-flash",
     "kimi-k3"
   ],
   "reasoning": {
-    "claude-sonnet-4.5": [
-      {
-        "type": "toggle"
-      }
-    ],
     "claude-sonnet-5": [
       {
         "type": "toggle"
@@ -35,10 +28,10 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "claude-opus-5": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "kimi-k3": [
@@ -52,10 +45,10 @@
         "type": "toggle"
       }
     ],
-    "claude-opus-5": [
+    "deepseek-v4.1-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

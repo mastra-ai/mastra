@@ -1,27 +1,36 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as p from '@clack/prompts';
-import editor from '@inquirer/editor';
 import color from 'picocolors';
 import type { VersionBumps } from '../types.js';
 
-async function openEditor(template: string): Promise<string> {
+function openEditor(template: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'changeset-'));
+  const file = join(dir, 'message.md');
+  // Same lookup order as git: VISUAL, then EDITOR, then the platform default.
+  const command = process.env.VISUAL || process.env.EDITOR || (process.platform === 'win32' ? 'notepad' : 'vi');
+
   try {
-    const response = await editor({
-      message: '',
-      default: template,
-      postfix: '.md',
-      waitForUserInput: false,
-    });
+    writeFileSync(file, template);
+    const result = spawnSync(`${command} "${file}"`, { stdio: 'inherit', shell: true });
+    if (result.error || result.status !== 0) {
+      throw result.error ?? new Error(`${command} exited with code ${result.status}`);
+    }
 
     // Remove comment lines and trim
-    const cleanedMessage = response
+    // Some editors save a UTF-8 BOM, which would hide the '#' of the first comment line.
+    return readFileSync(file, 'utf8')
+      .replace(/^\uFEFF/, '')
       .split('\n')
       .filter(line => !line.startsWith('#'))
       .join('\n')
       .trim();
-
-    return cleanedMessage;
   } catch (error) {
     throw new Error('Failed to open editor', { cause: error });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -57,7 +66,7 @@ export async function getChangesetMessage(
   }
 
   try {
-    const message = await openEditor(template);
+    const message = openEditor(template);
 
     if (!message) {
       return onCancel('⚠️  No changeset message provided. Aborting...');

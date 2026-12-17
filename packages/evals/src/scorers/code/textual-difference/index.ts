@@ -1,5 +1,6 @@
 import { createScorer } from '@mastra/core/evals';
 import { getTextContentFromMastraDBMessage } from '../../utils';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 /**
  * Calculates similarity ratio similar to SequenceMatcher.ratio()
@@ -26,16 +27,33 @@ function calculateRatio(input: string, output: string): number {
  * Only the previous row of the DP table is needed, so memory stays linear
  */
 function longestCommonSubsequence(first: string[], second: string[]): number {
+  // Equal items at the start and end are always part of an LCS, so only the middle needs the table
+  let start = 0;
+  while (start < first.length && start < second.length && first[start] === second[start]) {
+    start++;
+  }
+  let end = 0;
+  while (
+    end < first.length - start &&
+    end < second.length - start &&
+    first[first.length - 1 - end] === second[second.length - 1 - end]
+  ) {
+    end++;
+  }
+
   // Each distinct item gets a number, because numbers compare faster than strings
   const codes = new Map<string, number>();
-  const encode = (items: string[]) =>
-    new Uint32Array(
-      items.map(item => {
-        const code = codes.get(item) ?? codes.size;
-        codes.set(item, code);
-        return code;
-      }),
-    );
+  // Reads only the middle in place, so no copy of the input is made
+  const encode = (items: string[]) => {
+    const encoded = new Uint32Array(items.length - start - end);
+    for (let k = 0; k < encoded.length; k++) {
+      const item = items[start + k]!;
+      const code = codes.get(item) ?? codes.size;
+      codes.set(item, code);
+      encoded[k] = code;
+    }
+    return encoded;
+  };
   const firstCodes = encode(first);
   const secondCodes = encode(second);
 
@@ -50,7 +68,7 @@ function longestCommonSubsequence(first: string[], second: string[]): number {
     [previous, current] = [current, previous];
   }
 
-  return previous[secondCodes.length]!;
+  return start + end + previous[secondCodes.length]!;
 }
 
 /**
@@ -105,8 +123,11 @@ export function createTextualDifferenceScorer() {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      const input = run.input?.inputMessages?.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
-      const output = run.output?.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
+      const agentRun = isAgentRun(run);
+      const input = getInputText(run.input);
+      const output = agentRun
+        ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : getStepOutputText(run.output);
 
       // Calculate similarity ratio using LCS approach (similar to SequenceMatcher.ratio())
       const ratio = calculateRatio(input, output);

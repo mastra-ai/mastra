@@ -22,10 +22,18 @@ function statusOf(error: unknown): number | undefined {
   return undefined;
 }
 
+/** A request the server never answered: the browser's own error, or a Factory error (status 0) wrapping it. */
+function neverReached(error: unknown): boolean {
+  const status = statusOf(error);
+  if (status !== undefined && status !== 0) return false;
+  const failure = status === 0 && error instanceof Error ? error.cause : error;
+  return failure instanceof Error && UNREACHABLE.test(failure.message);
+}
+
 /** Why a read inside a factory failed: the art for it and a sentence saying what to do next. */
 export function describeLoadFailure(error: unknown): LoadFailure {
   const status = statusOf(error);
-  if (status === undefined && error instanceof Error && UNREACHABLE.test(error.message)) {
+  if (neverReached(error)) {
     return {
       art: 'disconnected',
       description: 'The server could not be reached. Check your connection and try again.',

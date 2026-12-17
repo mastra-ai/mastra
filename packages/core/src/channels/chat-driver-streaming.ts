@@ -8,11 +8,13 @@ import { asOmChunk, formatTokens, renderOmTaskUpdate } from './om';
 import type { PendingApprovalRecord } from './stream-helpers';
 import {
   ToolTracker,
+  cleanBufferedText,
   editOrPostMessage,
   postFileAttachment,
   postStreamError,
   postTripwire,
   renderBuiltInToolEvent,
+  settledApprovalCard,
 } from './stream-helpers';
 import type { PostableMessage, ToolDisplayEvent, ToolDisplayFn, ToolDisplayResult } from './types';
 
@@ -212,7 +214,7 @@ export async function runStreamingDriver({
           if (closed) break;
           await waitForNext();
         }
-        const cleaned = fallback.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+        const cleaned = cleanBufferedText(fallback);
         if (cleaned) {
           try {
             await chatThread.post(textFormat === 'plain' ? cleaned : { markdown: cleaned });
@@ -600,7 +602,11 @@ export async function runStreamingDriver({
         isError: chunk.payload.isError,
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
-      if (toolDisplay === 'hidden') continue;
+      if (toolDisplay === 'hidden') {
+        const settled = settledApprovalCard(approvalStash, { ...enr, completed: !chunk.payload.isError });
+        if (settled) await editOrPost(settled.messageId, settled.message);
+        continue;
+      }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
         const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
@@ -673,7 +679,11 @@ export async function runStreamingDriver({
         error: chunk.payload.error,
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
-      if (toolDisplay === 'hidden') continue;
+      if (toolDisplay === 'hidden') {
+        const settled = settledApprovalCard(approvalStash, { ...enr, completed: false });
+        if (settled) await editOrPost(settled.messageId, settled.message);
+        continue;
+      }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
         const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;

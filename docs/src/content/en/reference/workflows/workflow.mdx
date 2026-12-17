@@ -496,7 +496,7 @@ The `initialState` object should match the structure defined in the workflow's `
 
 ## Workflow status
 
-A workflow's `status` indicates its current execution state. The possible values are:
+A workflow's `status` indicates its current execution state. A run can also be `pending`, `running`, `waiting`, `paused`, or `canceled`. See [Run status](/reference/workflows/run#run-status) for every `WorkflowRunStatus` value. The most common statuses on a run result are:
 
 <PropertiesTable
   content={[

@@ -1,12 +1,14 @@
 {
   "attachment": [
     "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash-economy",
     "doubao-seed-2.0-mini",
     "doubao-seed-2.1-lite",
     "doubao-seed-2.1-pro",
     "doubao-seed-evolving",
     "glm-5.3-flash",
+    "glm-5.4",
     "kimi-k2.8-preview",
     "kimi-k3",
     "kimi-k3.1-pro"
@@ -15,18 +17,7 @@
     "deepseek-v4-flash",
     "deepseek-v4-pro",
     "deepseek-v4.1-flash",
-    "deepseek-v4.1-flash-economy",
-    "doubao-seed-2.0-mini",
-    "doubao-seed-2.1-lite",
-    "doubao-seed-2.1-pro",
-    "doubao-seed-evolving",
-    "glm-5.3",
-    "glm-5.3-flash"
-  ],
-  "structuredOutput": [
-    "deepseek-v4-flash",
-    "deepseek-v4-pro",
-    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash-economy",
     "doubao-seed-2.0-mini",
     "doubao-seed-2.1-lite",
@@ -34,34 +25,26 @@
     "doubao-seed-evolving",
     "glm-5.3",
     "glm-5.3-flash",
+    "glm-5.4"
+  ],
+  "structuredOutput": [
+    "deepseek-v4-flash",
+    "deepseek-v4-pro",
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-economy",
+    "doubao-seed-2.0-mini",
+    "doubao-seed-2.1-lite",
+    "doubao-seed-2.1-pro",
+    "doubao-seed-evolving",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.4",
     "kimi-k2.8-preview",
     "kimi-k3",
     "kimi-k3.1-pro"
   ],
   "reasoning": {
-    "kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "doubao-seed-2.1-lite": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
-    "deepseek-v4-pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "doubao-seed-2.1-pro": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
     "deepseek-v4.1-flash-economy": [
       {
         "type": "toggle"
@@ -71,7 +54,50 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.3": [
+    "doubao-seed-2.1-pro": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-pro": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5.4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "doubao-seed-2.0-mini": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
+      }
+    ],
+    "deepseek-v4.1-flash-1214": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -83,9 +109,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash": [
+    "glm-5.3": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4.1-flash": [
@@ -100,25 +127,19 @@
     "doubao-seed-evolving": [
       {
         "type": "effort",
-        "values": ["none", "low", "high"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "doubao-seed-2.0-mini": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
-    "glm-5.3-flash": [
+    "kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "kimi-k3": [
+    "doubao-seed-2.1-lite": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high"]
       }
     ]
   }

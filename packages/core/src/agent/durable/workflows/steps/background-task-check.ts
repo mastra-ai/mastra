@@ -6,8 +6,11 @@ import { createStep } from '../../../../workflows/workflow';
 import { DurableStepIds } from '../../constants';
 import { getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
+import type { SerializableDurableOptions } from '../../types';
+import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { createRunMessageList } from '../../utils/run-message-list';
 import {
+  awaitCompletionPublishes,
   foldBackgroundResults,
   hasAppliedBackgroundResults,
   settleFinishedBackgroundResults,
@@ -55,7 +58,7 @@ export function createDurableBackgroundTaskCheckStep() {
       const initData = getInitData<{
         runId: string;
         agentId: string;
-        options?: { skipBgTaskWait?: boolean };
+        options?: Pick<SerializableDurableOptions, 'skipBgTaskWait' | 'callOutputProcessors'>;
         state?: { threadId?: string; resourceId?: string };
       }>();
       const { runId, agentId } = initData;
@@ -73,9 +76,12 @@ export function createDurableBackgroundTaskCheckStep() {
         skipWait: initData.options?.skipBgTaskWait,
         retryCount,
         resolveWaitMs: rc => (rc === 0 && waitTimeoutMs ? undefined : (waitTimeoutMs ?? 1000)),
+        // Marked processed: plain enqueues the background check's chunks past the output processors. A
+        // process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
         emitChunk: chunk => {
           if (!pubsub) return;
-          return emitChunkEvent(pubsub, runId, chunk as any);
+          const leaves = leavesOutputProcessorsToCaller(initData.options, registryEntry, params.requestContext, runId);
+          return emitChunkEvent(pubsub, runId, chunk as any, leaves ? undefined : true);
         },
       });
 
@@ -91,6 +97,16 @@ export function createDurableBackgroundTaskCheckStep() {
           },
           waitTimeoutMs ?? 1000,
         );
+        // Their chunks go out before this check's step-finish, as plain enqueues them before it. The
+        // task's hooks do not wait for the output processors, so the run does, here. At the limit the
+        // step goes on and nothing is given up: the stream is still open, so the chunks reach readers
+        // whenever the processors finish, and the wait before FINISH gives up what is still pending
+        // then. Only publishes in this process are seen.
+        if (!(await awaitCompletionPublishes(registryEntry))) {
+          params.mastra?.getLogger?.()?.warn?.('[DurableAgent] Background task results are still being processed', {
+            runId,
+          });
+        }
       }
       // onResult wrote finished results into the tool-call step's message list, not into the
       // transcript in workflow state that the next model call reads.

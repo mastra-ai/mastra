@@ -7,7 +7,7 @@ description: "Browse Opper model IDs, capabilities, context windows, and pricing
 
 # <img src="https://models.dev/logos/opper.svg" alt="Opper logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Opper
 
-Access 56 Opper models through Mastra's model router. Authentication is handled automatically using the `OPPER_API_KEY` environment variable.
+Access 54 Opper models through Mastra's model router. Authentication is handled automatically using the `OPPER_API_KEY` environment variable.
 
 Learn more in the [Opper documentation](https://opper.ai/models).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -140,18 +140,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 5.5,
     "outputCost": 27.5
-  },
-  {
-    "model": "opper/claude-sonnet-4-5",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 64000,
-    "inputCost": 3.3,
-    "outputCost": 16.5
   },
   {
     "model": "opper/claude-sonnet-4-6",
@@ -641,7 +629,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 32768,
+    "maxOutput": 131072,
     "inputCost": 0.5811,
     "outputCost": 3
   },
@@ -708,6 +696,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.opper.ai/v3/compat",
     id: "opper/claude-fable-5",
@@ -727,8 +716,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "opper/sonar-reasoning-pro"
       : "opper/claude-fable-5";

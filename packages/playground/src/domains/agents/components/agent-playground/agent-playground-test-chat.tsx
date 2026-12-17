@@ -4,7 +4,6 @@ import { Notice } from '@mastra/playground-ui/components/Notice';
 import { ThreadInputProvider } from '@mastra/playground-ui/domains/agents/chat/drafts/ThreadInputContext';
 import { ActivatedSkillsProvider } from '@mastra/playground-ui/domains/agents/context/activated-skills-context';
 import { BrowserToolCallsProvider } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
-import { DatasetSaveProvider } from '@mastra/playground-ui/domains/chat';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
 import { IconFloppyDisk1 } from '@mastra/playground-ui/icons/central/IconFloppyDisk1';
 import { useAgent } from '@mastra/react/hooks/agents';
@@ -17,6 +16,7 @@ import { BrowserSessionProvider } from '../../context/browser-session-provider';
 import { buildAgentDefaultSettings } from '../../utils/agent-default-settings';
 import { AgentChat } from '../agent-chat';
 import { BrowserViewPanel } from '../browser-view/browser-view-panel';
+import { StudioDatasetSaveProvider } from '@/domains/datasets/components/chat-save/studio-dataset-save-provider';
 import { AgentRunActions } from '@/domains/run-options/components/agent-run-actions';
 
 interface AgentPlaygroundTestChatProps {
@@ -97,8 +97,7 @@ export function AgentPlaygroundTestChat({
         >
           <ThreadInputProvider>
             <ActivatedSkillsProvider key={testThreadId}>
-              <DatasetSaveProvider
-                enabled
+              <StudioDatasetSaveProvider
                 threadId={testThreadId}
                 agentId={agentId}
                 requestContext={hasRequestContext ? mergedRequestContext : undefined}
@@ -121,7 +120,7 @@ export function AgentPlaygroundTestChat({
                     />
                   </div>
                 </div>
-              </DatasetSaveProvider>
+              </StudioDatasetSaveProvider>
             </ActivatedSkillsProvider>
           </ThreadInputProvider>
           <BrowserViewPanel />

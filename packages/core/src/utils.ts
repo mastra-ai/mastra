@@ -292,6 +292,11 @@ export interface ToolOptions extends Partial<ObservabilityContext> {
   agentId?: string;
   model?: MastraLanguageModel | MastraLegacyLanguageModel;
   /**
+   * Set to `false` to send the tool's input schema as written, without provider schema compat
+   * rewrites. Set from the agent's `toolSchemaCompat` option.
+   */
+  toolSchemaCompat?: boolean;
+  /**
    * Optional async writer used to stream tool output chunks back to the caller. Tools should treat this as fire-and-forget I/O.
    */
   outputWriter?: OutputWriter;
@@ -494,6 +499,28 @@ export function rebindProcessorTools<T extends Record<string, unknown>>(tools: T
     if (rebind) rebound[name] = rebind(requestContext);
   }
   return rebound as T;
+}
+
+/**
+ * Rebuilds a suspended step's tools for the caller resuming it, so nothing built for an earlier
+ * caller runs for this one. Tools a processor added are rebuilt for `requestContext` (#27544).
+ * Every other tool is replaced by the caller's own, or dropped when the caller's build lacks it.
+ * Tools the step did not offer stay out: the model already chose its call.
+ */
+export function refreshStepToolsForCaller<T extends Record<string, unknown>>(
+  stepTools: T,
+  callerTools: Record<string, unknown>,
+  requestContext: RequestContext,
+): T {
+  const next: Record<string, unknown> = {};
+  for (const [name, tool] of Object.entries(stepTools)) {
+    const rebind = (tool as { [rebindToRequestContext]?: (rc: RequestContext) => unknown } | undefined)?.[
+      rebindToRequestContext
+    ];
+    if (rebind) next[name] = rebind(requestContext);
+    else if (name in callerTools) next[name] = callerTools[name];
+  }
+  return next as T;
 }
 
 export function makeCoreToolV5(

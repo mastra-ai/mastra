@@ -8,13 +8,14 @@ import { queryKeys } from '../../../../../api/keys';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { createUserSession } from '../../../workspaces/services/user-sessions';
-import type { FactoryUserSession } from '../../../workspaces/services/user-sessions';
+import type { FactoryUserSession } from '@internal/factory-contract';
 import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
 
 const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
 const SESSION_ID = 'session-public-1';
 const SESSION_URL = `${TEST_BASE_URL}/web/user-sessions/${SESSION_ID}`;
 const RECREATE_URL = `${SESSION_URL}/sandbox/recreate`;
+const RESTART_URL = `${SESSION_URL}/sandbox/restart`;
 const FACTORY_ID = 'factory-1';
 const WORKSPACE = 'session-1';
 
@@ -55,12 +56,14 @@ function installHandlers({
   capabilities,
   changes = () => HttpResponse.json(twoChanges),
   recreate = () => HttpResponse.json({ recreated: true, aborted: false }),
+  restart = () => HttpResponse.json({ restarted: true, recreated: false, aborted: false }),
 }: {
   capabilities?: FactoryUserSession['capabilities'];
   changes?: () => Response;
   recreate?: () => Response;
+  restart?: () => Response;
 } = {}) {
-  const counts = { changes: 0, session: 0, recreate: 0 };
+  const counts = { changes: 0, session: 0, recreate: 0, restart: 0 };
   server.use(
     http.get(CHANGES_URL, () => {
       counts.changes += 1;
@@ -73,6 +76,10 @@ function installHandlers({
     http.post(RECREATE_URL, () => {
       counts.recreate += 1;
       return recreate();
+    }),
+    http.post(RESTART_URL, () => {
+      counts.restart += 1;
+      return restart();
     }),
   );
   return counts;
@@ -92,11 +99,13 @@ function renderPanel(sessionId: string | null = SESSION_ID, client?: Parameters<
   );
 }
 
-async function openDialog() {
+async function openDialog(name = /Recreate sandbox/) {
   const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: /Recreate sandbox/ }));
+  await user.click(await screen.findByRole('button', { name }));
   return { user, dialog: await screen.findByRole('alertdialog') };
 }
+
+const canRestart = { recreateSandbox: true, restartSandbox: true, takeOwnership: false };
 
 describe('Recreate sandbox in the workspace panel', () => {
   it.each([
@@ -138,7 +147,15 @@ describe('Recreate sandbox in the workspace panel', () => {
     ['fails', () => HttpResponse.json({ error: 'sandbox unreachable' }, { status: 500 })],
     [
       'reports no sandbox',
-      () => HttpResponse.json({ workspacePath: WORKSPACE, available: false, additions: 0, deletions: 0, changes: [] }),
+      () =>
+        HttpResponse.json({
+          workspacePath: WORKSPACE,
+          available: false,
+          reason: 'not-started',
+          additions: 0,
+          deletions: 0,
+          changes: [],
+        }),
     ],
   ])('warns that changes could not be checked when the changes query %s', async (_label, changes) => {
     installHandlers({ capabilities: { recreateSandbox: true, takeOwnership: false }, changes });
@@ -212,5 +229,59 @@ describe('Recreate sandbox in the workspace panel', () => {
 
     expect(await screen.findByRole('button', { name: /Recreate sandbox/ })).toBeInTheDocument();
     expect(sessionFetches).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('Restart sandbox in the workspace panel', () => {
+  it('restarts by default, keeping files, and only warns about losing changes once recreate is checked', async () => {
+    const counts = installHandlers({ capabilities: canRestart });
+    const { client } = renderPanel();
+    await screen.findByText('+5');
+    await waitForMutationsIdle(client);
+
+    const { user, dialog } = await openDialog(/Restart sandbox/);
+
+    expect(within(dialog).getByRole('heading', { name: 'Restart sandbox?' })).toBeInTheDocument();
+    expect(within(dialog).queryByText('2 uncommitted changes will be lost.')).toBeNull();
+    await user.click(within(dialog).getByRole('checkbox'));
+    expect(within(dialog).getByText('2 uncommitted changes will be lost.')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Recreate' })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('checkbox'));
+
+    await user.click(within(dialog).getByRole('button', { name: 'Restart' }));
+    await waitForMutationsIdle(client);
+
+    expect(counts.restart).toBe(1);
+    expect(counts.recreate).toBe(0);
+    expect(await screen.findByText(/Sandbox restarted\. Your files are kept/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
+  it('recreates instead when the box is checked', async () => {
+    const counts = installHandlers({ capabilities: canRestart });
+    const { client } = renderPanel();
+
+    const { user, dialog } = await openDialog(/Restart sandbox/);
+    await user.click(within(dialog).getByRole('checkbox'));
+    await user.click(within(dialog).getByRole('button', { name: 'Recreate' }));
+    await waitForMutationsIdle(client);
+
+    expect(counts.recreate).toBe(1);
+    expect(counts.restart).toBe(0);
+    expect(await screen.findByText('Sandbox recreated. Send a message to continue.')).toBeInTheDocument();
+  });
+
+  it('says the sandbox was recreated when a restart found it already gone', async () => {
+    installHandlers({
+      capabilities: canRestart,
+      restart: () => HttpResponse.json({ restarted: false, recreated: true, aborted: false }),
+    });
+    const { client } = renderPanel();
+
+    const { user, dialog } = await openDialog(/Restart sandbox/);
+    await user.click(within(dialog).getByRole('button', { name: 'Restart' }));
+    await waitForMutationsIdle(client);
+
+    expect(await screen.findByText('Sandbox recreated. Send a message to continue.')).toBeInTheDocument();
   });
 });

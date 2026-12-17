@@ -1,4 +1,6 @@
 export { tools } from './tools.js';
+export { slackChannelTools, SLACK_CHANNEL_TOOLS_EXCLUDED } from './slack-channel-tools.js';
+export type { SlackChannelToolsOptions } from './slack-channel-tools.js';
 export type {
   ToolsOptions,
   ToolsOptionsInput,
@@ -32,7 +34,62 @@ export type {
   ListConnectionsInput,
 } from './connect-client.js';
 export { ConnectEvents } from './events.js';
-export type { ConnectEvent, ConnectEventsOptions, EventCursor, EventCursorStore, EventStreamGap } from './events.js';
+export { ConnectEventSignals } from './event-signals.js';
+export type { ConnectEventRateLimit, ConnectEventSignalsOptions } from './event-signals.js';
+export { ConnectEventWorker } from './event-worker.js';
+export type {
+  ConnectEventHandler,
+  ConnectEventHandlerContext,
+  ConnectEventHandlers,
+  ConnectEventProviderHandlers,
+  ConnectEventWorkerOptions,
+} from './event-worker.js';
+export type { ConnectEventFilter, ConnectEventFilterOptions, FilteredConnectEvent } from './event-filter.js';
+export {
+  eventFieldOptions,
+  eventFields,
+  eventTypes,
+  matchesConnectEventFields,
+  unknownConnectEventFields,
+} from './event-fields.js';
+export type { ConnectEventFieldFilters, ConnectEventFieldValue } from './event-fields.js';
+export type {
+  ConnectEvent,
+  ConnectEventEnvelope,
+  ConnectEventProvider,
+  ConnectEventOf,
+  ConnectEventsOptions,
+  ConnectEventType,
+  EventCursor,
+  EventCursorStore,
+  EventStreamGap,
+  KnownConnectEvent,
+  TypedConnectEvent,
+  UntypedConnectEvent,
+} from './events.js';
+export type {
+  ClerkWebhookPayloads,
+  ConnectEventPayloads,
+  ElevenLabsWebhookPayloads,
+  FirefliesWebhookPayloads,
+  GithubWebhookPayloads,
+  GitlabWebhookPayloads,
+  HubspotWebhookPayloads,
+  IncidentIoWebhookPayloads,
+  JiraWebhookPayloads,
+  LinearWebhookPayloads,
+  NotionWebhookPayloads,
+  OpenAiWebhookPayloads,
+  OutlookWebhookPayloads,
+  ResendWebhookPayloads,
+  SendgridWebhookPayloads,
+  SlackEventCallback,
+  SlackWebhookPayloads,
+  SupabaseWebhookPayloads,
+  TelegramWebhookPayloads,
+  WorkosWebhookPayloads,
+  ZendeskWebhookPayloads,
+} from './event-payloads/index.js';
 export type {
   ConnectClientOptions,
   ConnectionContext,

@@ -38,6 +38,8 @@ interface Probe {
   authInfos: unknown[];
   contexts: Array<{ authInfo: unknown; hasMcp: boolean }>;
   started: string[];
+  /** The `gated` tool finishes once this settles; tests set it to decide when. */
+  gate?: Promise<void>;
 }
 
 function makeTools(probe: Probe) {
@@ -97,6 +99,15 @@ function makeTools(probe: Probe) {
         return 'stopped';
       },
     });
+  const gated = createTool({
+    id: 'gated',
+    description: 'Answers when the test opens its gate',
+    inputSchema: z.object({}),
+    execute: async () => {
+      await probe.gate;
+      return 'gated done';
+    },
+  });
   const plain = createTool({
     id: 'plain',
     description: 'Never a task',
@@ -139,6 +150,7 @@ function makeTools(probe: Probe) {
     expiring: hang('expiring'),
     slowHang: hang('slowHang'),
     slowApprove,
+    gated,
     plain,
   };
 }
@@ -614,17 +626,24 @@ describe.each([
     });
 
     it('frees a slot when a task is cancelled or completes', async () => {
-      await start({ tools: { hang: 'always', quick: 'always' }, maxOpenTasksPerClient: 1 });
-      const tasks = await requester();
-      const first = (await call('hang')).result;
-      expect((await call('hang')).result).toMatchObject({ isError: true });
-      await tasks.cancel(first.taskId);
+      const { probe } = await start({ tools: { hang: 'always', gated: 'always' }, maxOpenTasksPerClient: 1 });
+      let openGate!: () => void;
+      probe.gate = new Promise<void>(resolve => (openGate = resolve));
+      try {
+        const tasks = await requester();
+        const first = (await call('hang')).result;
+        expect((await call('hang')).result).toMatchObject({ isError: true });
+        await tasks.cancel(first.taskId);
 
-      const quick = (await call('quick')).result;
-      expect(quick).toMatchObject({ resultType: 'task' });
-      expect((await call('hang')).result).toMatchObject({ isError: true });
-      await waitFor(tasks, quick.taskId, 'completed');
-      expect((await call('hang')).result).toMatchObject({ resultType: 'task' });
+        const gated = (await call('gated')).result;
+        expect(gated).toMatchObject({ resultType: 'task' });
+        expect((await call('hang')).result).toMatchObject({ isError: true });
+        openGate();
+        await waitFor(tasks, gated.taskId, 'completed');
+        expect((await call('hang')).result).toMatchObject({ resultType: 'task' });
+      } finally {
+        openGate();
+      }
     });
 
     it('frees a slot when Studio cancels a task or answers it to completion, and lists no refused task', async () => {

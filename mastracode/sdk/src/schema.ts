@@ -121,6 +121,8 @@ export interface MastraCodeState {
   }>;
   sandboxAllowedPaths: string[];
   pluginSkillPaths: string[];
+  /** The same skill folders as pluginSkillPaths, with the plugin each belongs to. */
+  pluginSkillRoots: Array<{ pluginId: string; path: string }>;
   pluginCommandPaths: string[];
   pluginInstructions: string[];
   activePlan: {
@@ -258,6 +260,7 @@ export const stateSchema = z
     mastracodePendingModelFallback: pendingModelFallbackSchema.nullish(),
     // Asset directories contributed by active plugins.
     pluginSkillPaths: z.array(z.string()).default([]),
+    pluginSkillRoots: z.array(z.object({ pluginId: z.string(), path: z.string() })).default([]),
     pluginCommandPaths: z.array(z.string()).default([]),
     pluginInstructions: z.array(z.string()).default([]),
     // Active plan (set when a plan is approved in Plan mode)

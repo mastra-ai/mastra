@@ -1,6 +1,8 @@
 import type {
   EnvironmentBuild,
   EnvironmentBuildState,
+  EnvironmentBuildTriggers,
+  EnvironmentBuildTriggersPatch,
   EnvironmentLastBuild,
 } from '@mastra/playground-ui/components/EnvironmentBuild';
 
@@ -38,16 +40,7 @@ export interface FactoryEnvironmentSandbox {
 }
 
 /** When the environment builds on its own; present only when the sandbox can build. */
-export interface FactoryEnvironmentBuildTriggers {
-  schedule: {
-    enabled: boolean;
-    cron: string | null;
-    timezone: string | null;
-    /** False when the host's storage has no schedules domain; the cron trigger cannot be enabled then. */
-    scheduleAvailable: boolean;
-  };
-  push: { enabled: boolean; debounceMinutes: number };
-}
+export type FactoryEnvironmentBuildTriggers = EnvironmentBuildTriggers;
 
 export interface FactoryEnvironmentBuildStart {
   outcome: 'started' | 'skipped' | 'unavailable' | 'failed';
@@ -87,10 +80,7 @@ export interface FactoryEnvironmentPatch {
   settings?: Record<string, unknown | null>;
   workspaceSetupCommand?: string | null;
   /** Only accepted when the sandbox can build. */
-  buildTriggers?: {
-    schedule?: { enabled: boolean; cron?: string; timezone?: string };
-    push?: { enabled?: boolean; debounceMinutes?: number };
-  };
+  buildTriggers?: EnvironmentBuildTriggersPatch;
   /** Positions, when given, must be a permutation of 1..n over the listed repositories. */
   repositories?: FactoryEnvironmentRepositoryPatch[];
 }
@@ -146,13 +136,19 @@ export async function listEnvironmentBuilds(baseUrl: string, factoryProjectId: s
   return builds;
 }
 
-/** The build id may be composite (E2B: `<templateId>:<buildId>`), so it travels encoded. */
+/**
+ * The build id may be composite (E2B: `<templateId>:<buildId>`), so it travels encoded.
+ * With `logsOffset`, the build also carries one page of its log from that line.
+ */
 export async function getEnvironmentBuild(
   baseUrl: string,
   factoryProjectId: string,
   buildId: string,
+  options: { logsOffset?: number } = {},
 ): Promise<EnvironmentBuild> {
-  const res = await fetch(`${environmentUrl(baseUrl, factoryProjectId)}/builds/${encodeURIComponent(buildId)}`, {
+  const query = options.logsOffset === undefined ? '' : `?logsOffset=${options.logsOffset}`;
+  const url = `${environmentUrl(baseUrl, factoryProjectId)}/builds/${encodeURIComponent(buildId)}${query}`;
+  const res = await fetch(url, {
     credentials: 'include',
     headers: { Accept: 'application/json' },
   });

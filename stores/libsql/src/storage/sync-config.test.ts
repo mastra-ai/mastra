@@ -28,7 +28,8 @@ describe('LibSQLStore embedded-replica sync config', () => {
       syncInterval: 60,
     });
 
-    expect(createClientMock).toHaveBeenCalledTimes(1);
+    expect(createClientMock).toHaveBeenCalledTimes(2);
+    expect(createClientMock).toHaveBeenCalledWith({ url: 'libsql://my-db.turso.io', authToken: 'test-token' });
     expect(createClientMock).toHaveBeenCalledWith({
       url: 'file:./replica.db',
       authToken: 'test-token',
@@ -73,5 +74,17 @@ describe('LibSQLStore embedded-replica sync config', () => {
       url: 'libsql://my-db.turso.io',
       authToken: 'test-token',
     });
+  });
+
+  it('keeps pending signals to one process for an embedded replica', () => {
+    const replica = new LibSQLStore({
+      id: 'replica-store',
+      url: 'file:./replica.db',
+      syncUrl: 'libsql://my-db.turso.io',
+    });
+    const local = new LibSQLStore({ id: 'local-store', url: 'file:./local.db' });
+
+    expect(replica.stores.memory!.pendingSignalsSharedAcrossProcesses).toBe(false);
+    expect(local.stores.memory!.pendingSignalsSharedAcrossProcesses).toBe(true);
   });
 });
