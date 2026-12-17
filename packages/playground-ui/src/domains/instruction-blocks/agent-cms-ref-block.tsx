@@ -125,17 +125,17 @@ export function AgentCMSRefBlock({ block, promptBlock, usedBy = [], onSaveConten
   return (
     <RefBlockFrame block={block} actions={actions}>
       <div className="flex items-center gap-1.5 pb-1 text-muted-foreground">
-        <IconFileText className="size-icon-sm shrink-0" aria-label="Shared prompt" />
+        <IconFileText className="size-icon-sm shrink-0" aria-label="Shared block" />
         <Txt as="span" variant="meta" tone="muted" truncate>
           {promptBlock.name}
         </Txt>
         {isDraft && (
-          <Badge size="xs" variant="warning" aria-label="Draft prompt block">
+          <Badge size="xs" variant="warning" aria-label="Draft shared block">
             Draft
           </Badge>
         )}
         {hasUnpublishedEdits && (
-          <Badge size="xs" variant="warning" aria-label="Unpublished prompt block edits">
+          <Badge size="xs" variant="warning" aria-label="Unpublished shared block edits">
             Unpublished edits
           </Badge>
         )}

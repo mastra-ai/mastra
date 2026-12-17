@@ -11,7 +11,7 @@ export function AgentCMSRefBlockError({ block }: AgentCMSRefBlockErrorProps) {
   return (
     <RefBlockFrame block={block}>
       <Txt variant="caption" tone="destructive">
-        Couldn&apos;t load this prompt block.
+        Couldn&apos;t load this shared block.
       </Txt>
     </RefBlockFrame>
   );

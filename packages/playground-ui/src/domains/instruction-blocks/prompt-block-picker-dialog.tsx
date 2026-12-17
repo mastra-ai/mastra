@@ -51,9 +51,9 @@ export function PromptBlockPickerDialog({ blocks, page, hasMore, onPageChange }:
       onOpenChange={onOpenChange}
       headerSlot={
         <SearchInput
-          label="Search prompt blocks"
+          label="Search shared blocks"
           className="mt-2"
-          placeholder="Search prompt blocks"
+          placeholder="Search shared blocks"
           value={search}
           onValueChange={handleSearchChange}
         />
@@ -62,7 +62,7 @@ export function PromptBlockPickerDialog({ blocks, page, hasMore, onPageChange }:
       {filtered.length === 0 ? (
         <EmptyState
           iconSlot={<IconFileText />}
-          titleSlot={search ? 'No matching prompt blocks' : 'No prompt blocks available'}
+          titleSlot={search ? 'No matching shared blocks' : 'No shared blocks available'}
         />
       ) : (
         <div className="flex flex-col gap-1">
@@ -90,7 +90,7 @@ export function PromptBlockPickerDialog({ blocks, page, hasMore, onPageChange }:
       )}
 
       <TablePagination
-        aria-label="Prompt block pages"
+        aria-label="Shared block pages"
         className="mt-3"
         page={page}
         hasMore={hasMore}

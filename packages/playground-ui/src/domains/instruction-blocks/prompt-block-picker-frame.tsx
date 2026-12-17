@@ -22,8 +22,8 @@ export function PromptBlockPickerFrame({ open, onOpenChange, headerSlot, childre
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Select a prompt block</DialogTitle>
-          <DialogDescription>Choose a saved prompt block to reference</DialogDescription>
+          <DialogTitle>Select a shared block</DialogTitle>
+          <DialogDescription>Choose a shared block to reference</DialogDescription>
           {headerSlot}
         </DialogHeader>
         <DialogBody>{children}</DialogBody>

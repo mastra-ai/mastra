@@ -113,15 +113,15 @@ describe('AgentCMSBlocks', () => {
       renderBlocks(blocks, { onCreatePromptBlock: created('tone') });
       await openActions();
 
-      expect(screen.getByRole('menuitem', { name: 'Save as prompt block' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Save as shared block' })).toBeTruthy();
       expect(screen.getByRole('menuitem', { name: 'Delete block' })).toBeTruthy();
     });
 
-    it('leaves Save as prompt block out when the host cannot create one', async () => {
+    it('leaves Save as shared block out when the host cannot create one', async () => {
       renderBlocks(blocks);
       await openActions();
 
-      expect(screen.queryByRole('menuitem', { name: 'Save as prompt block' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'Save as shared block' })).toBeNull();
       expect(screen.getByRole('menuitem', { name: 'Delete block' })).toBeTruthy();
     });
 
@@ -156,32 +156,32 @@ describe('AgentCMSBlocks', () => {
       expect(screen.queryByRole('button', { name: 'Add block' })).toBeNull();
     });
 
-    it('closes an open Save as prompt block dialog when the host stops offering it', async () => {
+    it('closes an open Save as shared block dialog when the host stops offering it', async () => {
       const onCreatePromptBlock = created('tone');
       const { rerenderBlocks } = renderBlocks(blocks, { onCreatePromptBlock });
       await openActions();
-      choose(screen.getByRole('menuitem', { name: 'Save as prompt block' }));
-      expect(await screen.findByRole('dialog', { name: 'Save as prompt block' })).toBeTruthy();
+      choose(screen.getByRole('menuitem', { name: 'Save as shared block' }));
+      expect(await screen.findByRole('dialog', { name: 'Save as shared block' })).toBeTruthy();
 
       rerenderBlocks(blocks);
-      expect(screen.queryByRole('dialog', { name: 'Save as prompt block' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Save as shared block' })).toBeNull();
 
       rerenderBlocks(blocks, { onCreatePromptBlock });
-      expect(screen.queryByRole('dialog', { name: 'Save as prompt block' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Save as shared block' })).toBeNull();
     });
   });
 
-  describe('saving a text block as a prompt block', () => {
+  describe('saving a text block as a shared block', () => {
     const saveAs = async (name: string) => {
       await openActions();
-      choose(screen.getByRole('menuitem', { name: 'Save as prompt block' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Save as prompt block' });
+      choose(screen.getByRole('menuitem', { name: 'Save as shared block' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Save as shared block' });
       fireEvent.change(within(dialog).getByRole('textbox', { name: 'Name' }), { target: { value: name } });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
       return dialog;
     };
 
-    it('creates the prompt block and references it in the block’s place', async () => {
+    it('creates the shared block and references it in the block’s place', async () => {
       const onChange = vi.fn<OnChange>();
       const onCreatePromptBlock = created('orders');
       renderBlocks(blocks, { onChange, onCreatePromptBlock });
@@ -199,7 +199,7 @@ describe('AgentCMSBlocks', () => {
         content: 'Answer questions about orders.',
         rules: undefined,
       });
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Save as prompt block' })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Save as shared block' })).toBeNull());
     });
 
     it('keeps the dialog open and says why when the host fails to create it', async () => {
@@ -211,7 +211,7 @@ describe('AgentCMSBlocks', () => {
       expect((await within(dialog).findByRole('alert')).textContent).toContain('Name taken');
       expect(onChange).not.toHaveBeenCalled();
     });
-    describe('when the host changes the list while the prompt block is being created', () => {
+    describe('when the host changes the list while the shared block is being created', () => {
       const refunds = createInstructionBlock('Escalate refunds.');
 
       /** A create the test finishes itself, once the host has changed the list. */
@@ -313,7 +313,7 @@ describe('AgentCMSBlocks', () => {
     });
   });
 
-  describe('a reference to a shared prompt', () => {
+  describe('a reference to a shared block', () => {
     const ref = createRefInstructionBlock('tone');
 
     it('shows the prompt the host loaded, named by its place in the list', () => {
@@ -347,13 +347,13 @@ describe('AgentCMSBlocks', () => {
     it('shows a skeleton while the host loads it', () => {
       renderBlocks([ref], { drawRef: block => <AgentCMSBlocks.RefSkeleton key={block.id} block={block} /> });
 
-      expect(screen.getByRole('status', { name: 'Loading prompt block' })).toBeTruthy();
+      expect(screen.getByRole('status', { name: 'Loading shared block' })).toBeTruthy();
     });
 
     it('says when the prompt failed to load', () => {
       renderBlocks([ref], { drawRef: block => <AgentCMSBlocks.RefError key={block.id} block={block} /> });
 
-      expect(screen.getByText("Couldn't load this prompt block.")).toBeTruthy();
+      expect(screen.getByText("Couldn't load this shared block.")).toBeTruthy();
     });
 
     describe('when the prompt no longer exists', () => {
@@ -362,7 +362,7 @@ describe('AgentCMSBlocks', () => {
       it('says so', () => {
         renderBlocks([ref], { drawRef });
 
-        expect(screen.getByText('Prompt block not found (ID: tone)')).toBeTruthy();
+        expect(screen.getByText('Shared block not found (ID: tone)')).toBeTruthy();
       });
 
       it('can still be removed from the instructions', () => {
@@ -381,13 +381,13 @@ describe('AgentCMSBlocks', () => {
     });
   });
 
-  describe('adding a shared prompt', () => {
+  describe('adding a shared block', () => {
     it('is offered only when the host can pick one', async () => {
       renderBlocks(blocks);
       fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
       await screen.findByRole('menuitem', { name: 'Text' });
 
-      expect(screen.queryByRole('menuitem', { name: 'Shared prompt' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'Shared block' })).toBeNull();
     });
 
     it('adds the prompt picked in the dialog at the end and closes it', async () => {
@@ -397,15 +397,15 @@ describe('AgentCMSBlocks', () => {
         picker: <AgentCMSBlocks.Picker blocks={[tone]} page={0} hasMore={false} onPageChange={vi.fn()} />,
       });
       fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
-      choose(await screen.findByRole('menuitem', { name: 'Shared prompt' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Select a prompt block' });
+      choose(await screen.findByRole('menuitem', { name: 'Shared block' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Select a shared block' });
       fireEvent.click(within(dialog).getByText('Tone'));
 
       expect(onChange).toHaveBeenCalledWith([
         orders,
         expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'tone' }),
       ]);
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Select a prompt block' })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Select a shared block' })).toBeNull());
     });
 
     it('starts each opening with no search', async () => {
@@ -414,17 +414,17 @@ describe('AgentCMSBlocks', () => {
       });
       const openPicker = async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
-        choose(await screen.findByRole('menuitem', { name: 'Shared prompt' }));
-        return screen.findByRole('dialog', { name: 'Select a prompt block' });
+        choose(await screen.findByRole('menuitem', { name: 'Shared block' }));
+        return screen.findByRole('dialog', { name: 'Select a shared block' });
       };
 
       const first = await openPicker();
-      fireEvent.change(within(first).getByPlaceholderText('Search prompt blocks'), { target: { value: 'nothing' } });
+      fireEvent.change(within(first).getByPlaceholderText('Search shared blocks'), { target: { value: 'nothing' } });
       fireEvent.keyDown(first, { key: 'Escape' });
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Select a prompt block' })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Select a shared block' })).toBeNull());
 
       const second = await openPicker();
-      expect(within(second).getByPlaceholderText<HTMLInputElement>('Search prompt blocks').value).toBe('');
+      expect(within(second).getByPlaceholderText<HTMLInputElement>('Search shared blocks').value).toBe('');
       expect(within(second).getByText('Tone')).toBeTruthy();
     });
   });

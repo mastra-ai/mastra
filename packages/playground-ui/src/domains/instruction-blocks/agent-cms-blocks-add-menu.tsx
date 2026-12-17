@@ -50,7 +50,7 @@ export function AgentCMSBlocksAddMenu({ picker }: AgentCMSBlocksAddMenuProps) {
           {picker && (
             <DropdownMenu.Item onSelect={openPicker}>
               <IconFileText />
-              Shared prompt
+              Shared block
             </DropdownMenu.Item>
           )}
         </DropdownMenu.Content>
