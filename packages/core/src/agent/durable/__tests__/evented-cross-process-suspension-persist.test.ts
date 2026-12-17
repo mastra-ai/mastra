@@ -564,4 +564,130 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
       await reading;
     }
   }, 15_000);
+
+  // A background suspension refreshes the retained tool call message from storage before saving it. A
+  // sibling's completed result applied in memory, but not saved yet, must survive that refresh.
+  it.each(['before', 'after'] as const)(
+    'keeps a sibling background result applied %s the suspending task reads the saved message',
+    async order => {
+      pubsub = new CrossProcessToolStepPubSub('same-process');
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const recall = memory.recall.bind(memory);
+      let releaseLookUp!: () => void;
+      const lookUpReleased = new Promise<void>(resolve => (releaseLookUp = resolve));
+      let suspending = false;
+      let interleaved = false;
+      let callOneApplied = false;
+      let runId: string | undefined;
+      const lookUpApplied = () =>
+        vi.waitFor(() => {
+          const parts = globalRunRegistry
+            .get(runId!)
+            ?.messageList?.get.all.db()
+            .flatMap(m => m.content.parts ?? []);
+          const done = parts?.some(
+            part =>
+              part.type === 'tool-invocation' &&
+              part.toolInvocation.toolCallId === 'call-1' &&
+              (part.providerMetadata as any)?.mastra?.backgroundTask?.status === 'completed',
+          );
+          expect(done).toBe(true);
+        });
+      // Each save of the tool call message once call-1 completed in memory: call-1's background status,
+      // and whether call-2 is suspended.
+      const saved: [string | undefined, boolean][] = [];
+      const saveMessages = memory.saveMessages.bind(memory);
+      vi.spyOn(memory, 'saveMessages').mockImplementation(async (args: any) => {
+        for (const message of args.messages) {
+          const status = (toolCallId: string) =>
+            message.content?.parts?.find(
+              (p: any) => p.type === 'tool-invocation' && p.toolInvocation.toolCallId === toolCallId,
+            )?.providerMetadata?.mastra?.backgroundTask?.status;
+          if (callOneApplied && status('call-1'))
+            saved.push([status('call-1'), !!message.content.metadata?.suspendedTools?.['call-2']]);
+        }
+        return saveMessages(args);
+      });
+      vi.spyOn(memory, 'recall').mockImplementation(async args => {
+        // The first read after call-2 suspends is its refresh; let call-1 complete around it.
+        if (!suspending || interleaved) return recall(args);
+        interleaved = true;
+        if (order === 'before') {
+          releaseLookUp();
+          await lookUpApplied();
+          callOneApplied = true;
+          return recall(args);
+        }
+        const saved = await recall(args);
+        releaseLookUp();
+        await lookUpApplied();
+        callOneApplied = true;
+        return saved;
+      });
+      const lookUp = createTool({
+        id: 'lookUp',
+        description: 'Looks the answer up in the background',
+        inputSchema: z.object({ question: z.string() }),
+        background: { enabled: true },
+        execute: async () => {
+          await lookUpReleased;
+          return { colour: 'green' };
+        },
+      });
+      const askLater = createTool({
+        id: 'askLater',
+        description: 'Asks in the background',
+        inputSchema: z.object({ question: z.string() }),
+        background: { enabled: true },
+        execute: async (input, context: any) => {
+          // Both tasks have started (and saved their start) before this one suspends.
+          await new Promise(r => setTimeout(r, 200));
+          suspending = true;
+          await context.agent.suspend({ question: input.question });
+          return { colour: '' };
+        },
+      });
+      const agent = new Agent({
+        id: 'colour-agent',
+        name: 'colour-agent',
+        instructions: 'Ask for a colour.',
+        model: makeModel(['call-1', 'call-2'], id => (id === 'call-1' ? 'lookUp' : 'askLater')) as any,
+        tools: { lookUp, askLater },
+        backgroundTasks: { tools: { lookUp: true, askLater: true } },
+        memory,
+      });
+      const evented = createEventedAgent({ agent });
+      mastra = new Mastra({
+        logger: false,
+        storage,
+        pubsub,
+        backgroundTasks: { enabled: true },
+        agents: { [evented.id]: evented },
+      });
+      await mastra.startWorkers();
+      const durable = mastra.getAgentById(evented.id) as any;
+      const first = await durable.stream('Look it up and ask me', {
+        memory: { thread: 'thread-1', resource: 'user-1' },
+      });
+      runId = first.runId;
+      const reading = (async () => {
+        for await (const _chunk of first.output.fullStream) {
+        }
+      })().catch(() => {});
+      try {
+        // call-2's suspension is saved after call-1 completed in memory, and no save drops call-1's result.
+        await vi.waitFor(() => expect(saved.some(([, callTwoSuspended]) => callTwoSuspended)).toBe(true), {
+          timeout: 8_000,
+          interval: 50,
+        });
+        expect(saved.map(([callOne]) => callOne)).not.toContain('running');
+      } finally {
+        releaseLookUp();
+        first.cleanup();
+        await Promise.race([reading, new Promise(r => setTimeout(r, 500))]);
+      }
+    },
+    15_000,
+  );
 });

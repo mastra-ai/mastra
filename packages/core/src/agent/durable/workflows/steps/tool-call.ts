@@ -1419,6 +1419,35 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         );
         return recalled && { saved: recalled.value.messages.find(message => message.id === messageId) };
       };
+      // The saved copy wins, except for a sibling's background result applied to the retained copy but not
+      // saved yet: its save can queue behind this one, which would otherwise write the placeholder over it.
+      const keepAppliedResults = (retained: MastraDBMessage, saved: MastraDBMessage['content']) => {
+        const finished = (part: MastraDBMessage['content']['parts'][number]) => {
+          const status = (part.providerMetadata as any)?.mastra?.backgroundTask?.status;
+          return part.type === 'tool-invocation' && (status === 'completed' || status === 'failed');
+        };
+        const applied = retained.content.parts.filter(finished);
+        if (!applied.length) return saved;
+        const keptIds = new Set<string>();
+        const parts = saved.parts.map(part => {
+          if (part.type !== 'tool-invocation' || finished(part)) return part;
+          const taskId = (part.providerMetadata as any)?.mastra?.backgroundTask?.taskId;
+          const kept = applied.find(
+            result =>
+              result.type === 'tool-invocation' &&
+              result.toolInvocation.toolCallId === part.toolInvocation.toolCallId &&
+              (result.providerMetadata as any)?.mastra?.backgroundTask?.taskId === taskId,
+          );
+          if (!kept) return part;
+          keptIds.add(part.toolInvocation.toolCallId);
+          return kept;
+        });
+        if (!keptIds.size) return saved;
+        const retainedTasks = (retained.content.metadata as any)?.backgroundTasks ?? {};
+        const backgroundTasks = { ...(saved.metadata as any)?.backgroundTasks };
+        for (const id of keptIds) if (retainedTasks[id]) backgroundTasks[id] = retainedTasks[id];
+        return { ...saved, parts, metadata: { ...saved.metadata, backgroundTasks } };
+      };
       // A background task records its start and suspension on the retained tool call message long
       // after this step read it, so each of those writes starts from the saved copy (see onExecution).
       // An unsaved response holds writes storage has not seen yet; any other copy can be stale.
@@ -1430,7 +1459,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         if (!retained) return false;
         const recalled = await recallSaved(memory, state.threadId, state.resourceId, retained.id);
         if (!recalled?.saved) return false;
-        retained.content = recalled.saved.content;
+        retained.content = keepAppliedResults(retained, recalled.saved.content);
         return true;
       };
       const recoverInvocation = async () => {
@@ -1467,7 +1496,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         if (retained) {
           // Not an unsaved response (checked above), so this copy holds no local writes and
           // can only be stale. Suspending tools run one at a time, so no sibling writes it meanwhile.
-          if (recalled.saved) retained.content = recalled.saved.content;
+          if (recalled.saved) retained.content = keepAppliedResults(retained, recalled.saved.content);
           return;
         }
         const invocation = recalled.saved ?? current;
