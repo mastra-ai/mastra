@@ -125,9 +125,10 @@ run to proceed without asking. Use list_coding_runs to report how a run went.`;
 
 const FLEET_INSTRUCTIONS = `Fleet: delegate_task hands a managed agent a task as a new turn in one of the person's threads
 with it (a new thread unless the person names one) and returns the thread id; the agent works on
-the Platform, so report the thread and don't wait for an answer. signal_agent sends a note into a
-thread the agent already has: it reaches a run in progress, or waits for the next turn unless the
-person asked to wake the agent.`;
+the Platform, so report the thread and don't wait for an answer. signal_agent sends a signal into a
+thread the agent has with the person, or into one of its runs: a user-message by default, or
+context (reactive with a tagName, notification, system-reminder). It reaches a run in progress, and
+on an idle thread waits for the next turn unless the person asked to wake the agent.`;
 
 const DIAGNOSIS_INSTRUCTIONS = `Debugging: to find out why an agent or workflow fails, list_failing_runs finds failed and
 low-scored runs, inspect_failure reads one trace's evidence (failing spans and their errors, the
@@ -342,6 +343,41 @@ export function createWorkstationTools(
           async () => {
             const result = await agent.configuration.update(baseline, input.changes);
             return { saved: result.changed, ...(result.runtimeWarning ? { warning: result.runtimeWarning } : {}) };
+          },
+        );
+      },
+    }),
+    create_agent: createTool({
+      id: 'create_agent',
+      description:
+        "Create a managed agent in this project. The person must approve first. Instructions are plain text; the model is a Gateway model as provider/model and defaults to the Platform's. Returns the new agent's id.",
+      inputSchema: z.object({
+        name: z.string().trim().min(1).max(200),
+        instructions: z.string().trim().min(1).max(20000),
+        description: z.string().max(4000).optional(),
+        model: z.string().trim().min(1).max(200).optional(),
+        connectionIds: z.array(id).max(100).optional(),
+        skillIds: z.array(id).max(100).optional(),
+        builtinTools: z.array(id).max(100).optional(),
+        codeMode: z.boolean().optional(),
+      }),
+      execute: async input => {
+        if (input.instructions.includes(REDACTED)) {
+          return failure(
+            new Error(
+              `These instructions carry ${REDACTED}, the marker read tools leave where they masked a secret. Write the instructions without it.`,
+            ),
+          );
+        }
+        return guard(
+          {
+            tool: 'create_agent',
+            summary: `Create agent "${input.name}"${input.model ? ` on ${input.model}` : ''} in this project`,
+            details: redactForModel(input) as Record<string, unknown>,
+          },
+          async () => {
+            const agent = await project.createAgent(input);
+            return { created: true, agentId: agent.id, name: agent.name };
           },
         );
       },
@@ -762,13 +798,32 @@ function fleetTools(project: MastraProject, resourceId: string, guard: Guard) {
     signal_agent: createTool({
       id: 'signal_agent',
       description:
-        "Send a note into a thread a managed agent already has with the person: it reaches the run in progress; on an idle thread it waits for the agent's next turn, or starts one when wake is true.",
-      inputSchema: z.object({
-        agentId: id,
-        threadId: id,
-        text: z.string().trim().min(1).max(4000),
-        wake: z.boolean().default(false),
-      }),
+        'Send a signal to a managed agent, into a thread it has with the person (threadId) or into one of its runs (runId). type user-message reads as the person speaking; reactive adds context from a system (tagName names it, e.g. ci-result, and defaults to system-reminder); notification reports an external event; system-reminder is guidance. A run in progress gets it on its next model request unless ifActive says otherwise; an idle thread keeps it for the next turn unless ifIdle is wake, which starts one. transient applies it to the current request only, never stored.',
+      inputSchema: z
+        .object({
+          agentId: id,
+          threadId: id.optional(),
+          runId: id.optional(),
+          type: z.enum(['user-message', 'reactive', 'notification', 'system-reminder']).default('user-message'),
+          text: z.string().trim().min(1).max(4000),
+          tagName: z
+            .string()
+            .regex(/^[A-Za-z_][\w.-]{0,63}$/, 'an XML-safe tag: a letter or _, then letters, digits, _, . or -')
+            .optional(),
+          attributes: z
+            .record(
+              z.string().regex(/^[A-Za-z_][\w.-]{0,63}$/, 'XML-safe attribute names'),
+              z.union([z.string().max(500), z.number(), z.boolean()]),
+            )
+            .refine(attributes => Object.keys(attributes).length <= 20, 'at most 20 attributes')
+            .optional(),
+          transient: z.boolean().optional(),
+          ifActive: z.enum(['deliver', 'persist', 'discard']).default('deliver'),
+          ifIdle: z.enum(['wake', 'persist', 'discard']).default('persist'),
+        })
+        .refine(input => (input.threadId === undefined) !== (input.runId === undefined), {
+          message: 'name exactly one of threadId or runId',
+        }),
       execute: async input => {
         let agent;
         try {
@@ -776,22 +831,40 @@ function fleetTools(project: MastraProject, resourceId: string, guard: Guard) {
         } catch (error) {
           return failure(error);
         }
+        const target = input.threadId ? `thread ${input.threadId}` : `run ${input.runId}`;
+        const idle = input.threadId
+          ? input.ifIdle === 'wake'
+            ? '; an idle thread starts a turn'
+            : input.ifIdle === 'persist'
+              ? '; an idle thread keeps it for the next turn'
+              : '; an idle thread drops it'
+          : '';
+        const signal = {
+          type: input.type,
+          contents: input.text,
+          ...(input.tagName ? { tagName: input.tagName } : {}),
+          ...(input.attributes ? { attributes: input.attributes } : {}),
+          ...(input.transient !== undefined ? { transient: input.transient } : {}),
+        };
         return guard(
           {
             tool: 'signal_agent',
-            summary: `Signal agent "${agent.name}" (${agent.id}) in thread ${input.threadId}; ${
-              input.wake ? 'an idle thread starts a turn' : 'an idle thread keeps it for the next turn'
-            }`,
+            summary: `Send a ${input.type} signal to agent "${agent.name}" (${agent.id}) in ${target}${idle}`,
             details: redactForModel(input) as Record<string, unknown>,
           },
           async () => {
-            const response = await agent.conversation.sendSignal({
-              resourceId,
-              threadId: input.threadId,
-              signal: { type: 'user-message', contents: input.text },
-              ifIdle: { behavior: input.wake ? 'wake' : 'persist' },
-            });
-            return { signalled: true, agentId: agent.id, threadId: input.threadId, runId: response.runId };
+            const ifActive = { behavior: input.ifActive };
+            const response = await agent.conversation.sendSignal(
+              input.threadId
+                ? { resourceId, threadId: input.threadId, signal, ifActive, ifIdle: { behavior: input.ifIdle } }
+                : { runId: input.runId!, signal, ifActive },
+            );
+            return {
+              signalled: true,
+              agentId: agent.id,
+              ...(input.threadId ? { threadId: input.threadId } : {}),
+              runId: response.runId,
+            };
           },
         );
       },

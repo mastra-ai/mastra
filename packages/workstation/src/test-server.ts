@@ -655,9 +655,11 @@ export async function startTestPlatform({
           ? { text: 'Delegated; the agent is working on it.' }
           : results.includes('\\"signalled\\":true')
             ? { text: 'Signal sent.' }
-            : results.includes('saved')
-              ? { text: 'Done — I updated the Support agent description.' }
-              : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+            : results.includes('\\"created\\":true')
+              ? { text: 'Created the agent.' }
+              : results.includes('saved')
+                ? { text: 'Done — I updated the Support agent description.' }
+                : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
     } else if (/^diagnose (trace|agent) /i.test(asked)) {
       // `diagnose trace <id>` inspects it; `diagnose agent <id>` lists its failures, then inspects the newest.
       const [, kind, target] = /^diagnose (trace|agent) (\S+?):?(?:\s|$)/i.exec(asked)!;
@@ -679,8 +681,12 @@ export async function startTestPlatform({
     } else if (/^signal (\w+) in (\S+):/i.test(asked)) {
       // `signal <agentId> in <threadId>: <text> [and wake it]` sends a note into a thread.
       const [, agentId, threadId, rest] = /^signal (\w+) in (\S+):\s*(.*)$/is.exec(asked)!;
-      const wake = /\s+and wake it$/i.test(rest!);
-      turn = { tool: 'signal_agent', args: { agentId, threadId, text: rest!.replace(/\s+and wake it$/i, ''), wake } };
+      const ifIdle = /\s+and wake it$/i.test(rest!) ? 'wake' : 'persist';
+      turn = { tool: 'signal_agent', args: { agentId, threadId, text: rest!.replace(/\s+and wake it$/i, ''), ifIdle } };
+    } else if (/^create agent ([^:]+):/i.test(asked)) {
+      // `create agent <name>: <instructions>` creates a managed agent.
+      const [, name, instructions] = /^create agent ([^:]+):\s*(.*)$/is.exec(asked)!;
+      turn = { tool: 'create_agent', args: { name: name!.trim(), instructions } };
     } else if (/description/i.test(asked)) {
       const description = /[“"]([^”"]+)[”"]/.exec(asked)?.[1] ?? 'Updated by the assistant.';
       turn = { tool: 'update_agent_config', args: { agentId: 'support', changes: { description } } };
