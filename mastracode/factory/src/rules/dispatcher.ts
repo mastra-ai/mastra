@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   authorTrusted,
   externalSourceForWorkItem,
@@ -658,12 +659,14 @@ export interface FactoryDecisionDispatcherOptions {
    *
    * The kickoff stays open as `running` until the host reports its run's end with `hostedRunEnded`.
    * `resume` is set on every attempt after the first: an earlier attempt may have done part of the
-   * phase, so the host should continue that work rather than start it over.
+   * phase, so the host should continue that work rather than start it over. The host keeps
+   * `cardAtStart` with its run and passes it back there.
    */
   executePhaseKickoff?: (input: {
     record: FactoryPendingStartRecord;
     binding: FactoryRunBindingRecord;
     item: Card;
+    cardAtStart: FactoryCardAtRunStart;
     startedBy: string;
     resume: boolean;
   }) => Promise<{ runId: string } | { notificationId: string }>;
@@ -899,18 +902,31 @@ function linkFacts(card: Card, trusted: boolean, trustKey: string): LinkFacts {
 }
 
 /**
- * Whether a working-phase run changed its card. A push records which session authors the card's
- * change request; that write is bookkeeping, not the phase's work, so a run that only pushed and
- * ended without an outcome is still run again.
+ * A card as a phase run found it, to tell at the run's end whether the phase was worked. Plain JSON:
+ * a host that runs the phase itself carries it from the run's start to its end.
  */
-function didPhaseWork(before: Card, after: Card): boolean {
-  if (after.revision === before.revision) return false;
-  const comparable = (card: Card) => {
-    const { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: _author, ...metadata } = card.metadata ?? {};
-    const { revision: _revision, updatedAt: _updatedAt, changedAt: _changedAt, ...rest } = card;
-    return JSON.stringify({ ...rest, metadata });
-  };
-  return comparable(after) !== comparable(before);
+export interface FactoryCardAtRunStart {
+  revision: number;
+  /** Digest of everything on the card that a phase's work can change. */
+  contents: string;
+  linkedCardIds: string[];
+}
+
+/**
+ * A push records which session authors the card's change request; that write is bookkeeping, not the
+ * phase's work, so a run that only pushed and ended without an outcome is still run again.
+ */
+function phaseWorkDigest(card: Card): string {
+  const { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: _author, ...metadata } = card.metadata ?? {};
+  const { revision: _revision, updatedAt: _updatedAt, changedAt: _changedAt, ...rest } = card;
+  return createHash('sha256')
+    .update(JSON.stringify({ ...rest, metadata }))
+    .digest('hex');
+}
+
+/** Whether a working-phase run changed its card. */
+function didPhaseWork(before: FactoryCardAtRunStart, after: Card): boolean {
+  return after.revision !== before.revision && phaseWorkDigest(after) !== before.contents;
 }
 
 /** Whether the card's phase, worked by `role`, names how it ends: a goal or an exit tool. */
@@ -1088,10 +1104,10 @@ export class FactoryDecisionDispatcher {
    * `null` when there is nothing to report: this attempt was already reported or superseded, or its
    * binding was revoked because the card moved on.
    *
-   * Report a completed run after applying the outcome it reported, with `cardRevision`: the
-   * `item.revision` its `executePhaseKickoff` was given. A run that ended without finishing a phase
-   * that names how it ends is then started once more, as a run in Factory's own sessions is, and the
-   * board engine is told either way. Without `cardRevision` a completed run always settles.
+   * Report a completed run after applying the outcome it reported, with the `cardAtStart` its
+   * `executePhaseKickoff` was given. A run that ended without finishing a phase that names how it
+   * ends is then started once more, as a run in Factory's own sessions is, and the board engine is
+   * told either way. Without `cardAtStart` a completed run always settles.
    */
   async hostedRunEnded(input: {
     orgId: string;
@@ -1099,9 +1115,9 @@ export class FactoryDecisionDispatcher {
     bindingId: string;
     attempt: number;
     result: 'completed' | 'stopped' | 'failed';
-    cardRevision?: number;
+    cardAtStart?: FactoryCardAtRunStart;
   }): Promise<{ attempt: number; terminal: boolean } | null> {
-    const { result, cardRevision, ...identity } = input;
+    const { result, cardAtStart, ...identity } = input;
     const now = new Date();
     const failure = await this.#hostedRunFailure(input);
     const terminal = !failure || isTerminalFailure(input.attempt, failure);
@@ -1121,52 +1137,57 @@ export class FactoryDecisionDispatcher {
     input: Parameters<FactoryDecisionDispatcher['hostedRunEnded']>[0],
   ): Promise<'run_failed' | 'run_incomplete' | undefined> {
     if (input.result === 'failed') return 'run_failed';
-    if (input.result === 'stopped' || input.cardRevision === undefined) return undefined;
-    const { orgId, factoryProjectId, bindingId, attempt } = input;
+    const { orgId, factoryProjectId, bindingId, attempt, cardAtStart } = input;
+    if (input.result === 'stopped' || !cardAtStart) return undefined;
     const open = await this.#storage.listPendingStarts(orgId, factoryProjectId, { statuses: ['leased', 'running'] });
     const start = open.find(candidate => candidate.bindingId === bindingId && candidate.attempts === attempt);
     const binding = await this.#storage.findRunBindingById({ orgId, factoryProjectId, id: bindingId });
     if (!start || binding?.status !== 'active') return undefined;
     const item = await this.#storage.get({ orgId, id: binding.workItemId });
-    if (item?.revision !== input.cardRevision || item.stages.length !== 1) return undefined;
+    if (item?.stages.length !== 1) return undefined;
     const boards = await this.#boards.load(input);
     const phase = boards.get(boardForWorkItem(item))?.phases[item.stages[0]!];
     if (!namesItsEnd(phase, binding.role)) return undefined;
     const incomplete = await this.#endedIncomplete({
+      cardAtStart,
       item,
       boards,
       ended: { ...binding, runEnd: `${start.kickoffKey}:${attempt}` },
       attempt,
-      linkedBefore: card => card.createdAt < start.createdAt,
     });
     return incomplete ? 'run_incomplete' : undefined;
   }
 
+  async #cardAtRunStart(item: Card): Promise<FactoryCardAtRunStart> {
+    const linked = await this.#storage.listLinked({ item, limit: 100 });
+    return { revision: item.revision, contents: phaseWorkDigest(item), linkedCardIds: linked.map(card => card.id) };
+  }
+
   /**
-   * Whether a run that left its card unchanged also left its phase unfinished. It did not when its
-   * change request is reviewed on a card of its own. Otherwise the phase is run again, or given up
-   * on after its last attempt, and the board engine hears which: an outcome it still finds then ends
-   * the phase after all.
+   * Whether a run that reported no outcome left its phase unfinished. It did not when it changed its
+   * card, or when its change request is reviewed on a card of its own. Otherwise the phase is run
+   * again, or given up on after its last attempt, and the board engine hears which: an outcome it
+   * still finds then ends the phase after all.
    */
   async #endedIncomplete({
+    cardAtStart,
     item,
     boards,
     ended,
     attempt,
-    linkedBefore,
   }: {
+    cardAtStart: FactoryCardAtRunStart;
     item: Card;
     boards: BoardRegistry | null;
     ended: FactoryRunEndedBinding;
     attempt: number;
-    /** Whether a card was already linked to this one when the run started. */
-    linkedBefore: (card: Card) => boolean;
   }): Promise<boolean> {
+    if (didPhaseWork(cardAtStart, item)) return false;
     const linked = await this.#storage.listLinked({ item, limit: 100 });
     const ownCardHandOff = linked.some(card => {
       if (
         card.parentWorkItemId !== item.id ||
-        linkedBefore(card) ||
+        cardAtStart.linkedCardIds.includes(card.id) ||
         card.externalSource?.integrationId !== 'github' ||
         card.externalSource.type !== 'pull-request' ||
         card.stages.length !== 1
@@ -2207,13 +2228,10 @@ export class FactoryDecisionDispatcher {
           const boards = runItem ? await this.#boards.load(record) : null;
           const stage = runItem?.stages.length === 1 ? runItem.stages[0] : undefined;
           const phase = stage && runItem ? boards?.get(boardForWorkItem(runItem))?.phases[stage] : undefined;
-          const workingRevision =
-            namesItsEnd(phase, decision.role) && phase.runner.skill === decision.skillName ? runItem!.revision : null;
-          const existingLinkedReviewIds = new Set(
-            workingRevision === null || !runItem
-              ? []
-              : (await this.#storage.listLinked({ item: runItem, limit: 100 })).map(card => card.id),
-          );
+          const cardAtStart =
+            runItem && namesItsEnd(phase, decision.role) && phase.runner.skill === decision.skillName
+              ? await this.#cardAtRunStart(runItem)
+              : null;
           const stopRequested = () => this.#runStopRequested(record.orgId, binding.id);
           const run = watchRun(session, {
             timeoutMs: this.#skillCompletionObservationTimeoutMs,
@@ -2340,15 +2358,15 @@ export class FactoryDecisionDispatcher {
                   // process tells of the end.
                   const ended = { ...binding, runEnd: this.#openRuns ? deliveryId : latestRunEnd(session) };
                   if (await this.#boardEngine.runEnded(ended, this.#boardEngine)) return;
-                  if (workingRevision === null) return;
+                  if (!cardAtStart) return;
                   const after = await this.#storage.get({ orgId: record.orgId, id: record.workItemId! });
-                  if (!after || didPhaseWork(runItem!, after) || (await kickoffStale())) return;
+                  if (!after || (await kickoffStale())) return;
                   const incomplete = await this.#endedIncomplete({
+                    cardAtStart,
                     item: after,
                     boards,
                     ended,
                     attempt: record.attempts,
-                    linkedBefore: card => existingLinkedReviewIds.has(card.id),
                   });
                   if (!incomplete) return;
                   throw new FactoryDispatchError(
@@ -3960,6 +3978,7 @@ export class FactoryDecisionDispatcher {
               record,
               binding,
               item,
+              cardAtStart: await this.#cardAtRunStart(item),
               startedBy,
               resume: record.attempts > 1,
             });

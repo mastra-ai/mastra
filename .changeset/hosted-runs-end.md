@@ -4,7 +4,7 @@
 
 Fixed cards that stayed in progress when the host ran a phase agent itself and the agent stopped without saying how the phase ended. The phase now runs once more, and if that run also says nothing the card asks for attention. Runs in Factory's own sessions already worked this way.
 
-A host turns this on by passing back the card revision it was given when the run started:
+A host turns this on by keeping the `cardAtStart` that `executePhaseKickoff` now receives, and passing it back when the run ends:
 
 ```ts
 await dispatcher.hostedRunEnded({
@@ -13,8 +13,7 @@ await dispatcher.hostedRunEnded({
   bindingId,
   attempt,
   result: 'completed',
-  // `item.revision` from `executePhaseKickoff`
-  cardRevision,
+  cardAtStart,
 });
 ```
 

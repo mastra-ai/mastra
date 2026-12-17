@@ -13149,7 +13149,7 @@ describe('a phase run a host started that ends without an outcome', () => {
     /** Hands the due kickoff to the host, whose run does `work` and then completes. */
     const runHosted = async (at: string, work?: () => Promise<unknown>) => {
       await dispatcher.runOnce(new Date(at));
-      const { record, item } = executePhaseKickoff.mock.lastCall![0];
+      const { record, cardAtStart } = executePhaseKickoff.mock.lastCall![0];
       await work?.();
       return dispatcher.hostedRunEnded({
         orgId: 'org-1',
@@ -13157,7 +13157,7 @@ describe('a phase run a host started that ends without an outcome', () => {
         bindingId: record.bindingId,
         attempt: record.attempts,
         result: 'completed',
-        cardRevision: item.revision,
+        cardAtStart,
       });
     };
     const kickoff = async () => (await storage.listPendingStarts('org-1', PROJECT_ID))[0];
@@ -13182,13 +13182,13 @@ describe('a phase run a host started that ends without an outcome', () => {
   });
 
   it('is heard once when the host reports its end twice', async () => {
-    const { runHosted, dispatcher, kickoff, toldRunsAgain, storage, id } = await hostedBuilding();
+    const { runHosted, dispatcher, executePhaseKickoff, kickoff, toldRunsAgain } = await hostedBuilding();
     await runHosted('2030-01-01T00:00:00Z');
 
     const { bindingId } = (await kickoff())!;
-    const { revision } = (await storage.get({ orgId: 'org-1', id }))!;
+    const { cardAtStart } = executePhaseKickoff.mock.lastCall![0];
     const repeated = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId, attempt: 1 };
-    expect(await dispatcher.hostedRunEnded({ ...repeated, result: 'completed', cardRevision: revision })).toBeNull();
+    expect(await dispatcher.hostedRunEnded({ ...repeated, result: 'completed', cardAtStart })).toBeNull();
 
     expect(toldRunsAgain()).toEqual([true]);
   });
@@ -13202,6 +13202,22 @@ describe('a phase run a host started that ends without an outcome', () => {
 
     expect(await kickoff()).toMatchObject({ status: 'sent' });
     expect(toldRunsAgain()).toEqual([]);
+  });
+
+  it('is run again when all it left on its card is who pushed', async () => {
+    const { storage, id, runHosted, kickoff, toldRunsAgain } = await hostedBuilding();
+
+    await runHosted('2030-01-01T00:00:00Z', () =>
+      storage.update({
+        orgId: 'org-1',
+        id,
+        userId: 'agent',
+        patch: { metadata: { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: 'work' } },
+      }),
+    );
+
+    expect(await kickoff()).toMatchObject({ status: 'retry' });
+    expect(toldRunsAgain()).toEqual([true]);
   });
 
   it('is not run again when its change request is reviewed on its own card', async () => {
