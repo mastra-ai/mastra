@@ -16,6 +16,7 @@ import {
   MESSAGE_EMBEDDING_CHARS_PER_TOKEN,
   buildMessageEmbeddingRows,
   chunkMessageText,
+  extractMessageEmbeddingText,
   getMemoryTokenBoundary,
   isAfterMemoryTokenBoundary,
   loadMessageHistory,
@@ -4654,6 +4655,10 @@ Notes:
       // sparse patch does not hide stored text. Fields the patch sets take priority.
       const textForEmbeddingById = new Map<string, string | null>();
       const textFields = ['content', 'parts'] as const;
+      // Tool invocations are not text, but editing them still changes the embedded text (and a
+      // tool-only replacement can supply text where the message had none), so they count as a
+      // change that must refresh the message's vector rows.
+      const embeddingFields = ['content', 'parts', 'toolInvocations'] as const;
       const textOf = (
         content: Partial<Pick<MastraDBMessage['content'], (typeof textFields)[number]>>,
         fields: readonly (typeof textFields)[number][],
@@ -4703,15 +4708,21 @@ Notes:
             : {}),
         };
         existingById.set(update.id, { ...effective, content: { ...effective.content, ...content } });
-        const patched = textFields.filter(field => update.content?.[field] !== undefined);
+        const patched = embeddingFields.filter(field => update.content?.[field] !== undefined);
         if (patched.length > 0) {
-          const omitted = textFields.filter(field => !patched.includes(field));
+          const patchedTextFields = textFields.filter(field => patched.includes(field));
+          const omittedTextFields = textFields.filter(field => !patchedTextFields.includes(field));
           // Fall back to stored text only when the projection hid the patched text, not
-          // when the edit cleared it.
-          const text =
-            textOf(projected.content, patched) ??
-            (textOf(update.content, patched) ? textOf(projected.content, omitted) : null);
-          textForEmbeddingById.set(update.id, text);
+          // when the edit cleared it. A patch of tool invocations alone leaves the stored
+          // text untouched, so the projection reads it straight from the message.
+          const textOverride =
+            patchedTextFields.length === 0
+              ? undefined
+              : (textOf(projected.content, patchedTextFields) ??
+                (textOf(update.content, patchedTextFields) ? textOf(projected.content, omittedTextFields) : null));
+          // The shared extractor adds tool invocations to whatever text the message has, so an
+          // edit is indexed exactly like a fresh save of the same message.
+          textForEmbeddingById.set(update.id, extractMessageEmbeddingText(projected, textOverride));
         }
         return [{ ...update, content }];
       });

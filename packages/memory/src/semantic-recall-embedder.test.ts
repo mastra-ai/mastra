@@ -193,6 +193,77 @@ describe('message updates on a self-embedding store', () => {
     expect(args.documents).toEqual(['the edited text']);
     expect(args.vectors).toBeUndefined();
   });
+
+  it('sends the tool invocation when an edit replaces text with a tool-only response', async () => {
+    const vector = makeServerVector();
+    const memory = makeServerMemory(vector);
+    await seed(memory);
+    vi.mocked(vector.upsert).mockClear();
+
+    await memory.updateMessages({
+      messages: [
+        {
+          id: 'msg-1',
+          content: {
+            format: 2,
+            content: '',
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: {
+                  state: 'result',
+                  toolCallId: 'call-1',
+                  toolName: 'getWeather',
+                  args: { city: 'Paris' },
+                  result: { tempC: 18 },
+                },
+              },
+            ],
+          },
+        } as any,
+      ],
+    });
+
+    const [args] = vi.mocked(vector.upsert).mock.calls[0]! as any[];
+    const document = args.documents.join('\n');
+    expect(document).toContain('getWeather');
+    expect(document).toContain('Arguments: {"city":"Paris"}');
+    expect(document).toContain('Result: {"tempC":18}');
+    expect(document).not.toContain('the original text');
+  });
+
+  it('keeps unchanged text when an edit only patches legacy toolInvocations', async () => {
+    const vector = makeServerVector();
+    const memory = makeServerMemory(vector);
+    await seed(memory);
+    vi.mocked(vector.upsert).mockClear();
+
+    await memory.updateMessages({
+      messages: [
+        {
+          id: 'msg-1',
+          content: {
+            format: 2,
+            toolInvocations: [
+              {
+                state: 'result',
+                toolCallId: 'call-1',
+                toolName: 'getWeather',
+                args: { city: 'Paris' },
+                result: { tempC: 18 },
+              },
+            ],
+          },
+        } as any,
+      ],
+    });
+
+    const [args] = vi.mocked(vector.upsert).mock.calls[0]! as any[];
+    const document = args.documents.join('\n');
+    expect(document).toContain('the original text');
+    expect(document).toContain('getWeather');
+    expect(document).toContain('Result: {"tempC":18}');
+  });
 });
 
 describe('thread copies on a self-embedding store', () => {

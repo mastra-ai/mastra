@@ -252,35 +252,47 @@ function buildToolInvocationLines(content: MastraDBMessage['content']): string[]
  * text parts are joined with a space, and each tool invocation contributes its tool name,
  * arguments and result on labeled lines.
  *
+ * `textOverride` lets a caller that only knows one part of a message's content — a sparse edit
+ * that patched the text fields but not the tool invocations, say — supply the text portion
+ * directly: a string replaces it, `null` suppresses it while still indexing tool invocations,
+ * and `undefined` (the default, used by every other caller) derives it from the message.
+ *
  * @internal
  */
-export function extractMessageEmbeddingText(message: MastraDBMessage): string | null {
+export function extractMessageEmbeddingText(message: MastraDBMessage, textOverride?: string | null): string | null {
   if (!isEmbeddable(message)) return null;
 
   const content = message.content as MastraDBMessage['content'] | string | undefined;
-  if (typeof content === 'string') {
-    return removeWorkingMemoryTags(content).trim() || null;
-  }
-  if (!content || typeof content !== 'object') return null;
-
   const sections: string[] = [];
 
-  if (typeof content.content === 'string') {
-    const text = removeWorkingMemoryTags(content.content).trim();
+  if (textOverride === undefined) {
+    if (typeof content === 'string') {
+      const text = removeWorkingMemoryTags(content).trim();
+      if (text) sections.push(text);
+    } else if (content && typeof content === 'object') {
+      if (typeof content.content === 'string') {
+        const text = removeWorkingMemoryTags(content.content).trim();
+        if (text) sections.push(text);
+      }
+
+      if (sections.length === 0 && Array.isArray(content.parts)) {
+        const text = content.parts
+          .filter(part => part?.type === 'text')
+          .map(part => removeWorkingMemoryTags(typeof part.text === 'string' ? part.text : '').trim())
+          .filter(Boolean)
+          .join(' ');
+        if (text) sections.push(text);
+      }
+    }
+  } else if (textOverride !== null) {
+    const text = removeWorkingMemoryTags(textOverride).trim();
     if (text) sections.push(text);
   }
 
-  if (sections.length === 0 && Array.isArray(content.parts)) {
-    const text = content.parts
-      .filter(part => part?.type === 'text')
-      .map(part => removeWorkingMemoryTags(typeof part.text === 'string' ? part.text : '').trim())
-      .filter(Boolean)
-      .join(' ');
-    if (text) sections.push(text);
+  if (content && typeof content === 'object') {
+    const toolLines = buildToolInvocationLines(content);
+    if (toolLines.length > 0) sections.push(toolLines.join('\n'));
   }
-
-  const toolLines = buildToolInvocationLines(content);
-  if (toolLines.length > 0) sections.push(toolLines.join('\n'));
 
   return sections.length > 0 ? sections.join('\n') : null;
 }
