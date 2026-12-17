@@ -267,6 +267,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   #missingSequenceOps = new Set<string>();
 
   #noActivityRange = false;
+  #noItemSearchOptions = false;
   #noExpectedParent = false;
 
   constructor(
@@ -399,6 +400,23 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
+    // Older services accept searchItems but ignore the filter and repeat the first page.
+    if (
+      operation === 'searchItems' &&
+      input &&
+      typeof input === 'object' &&
+      (('properties' in input && input.properties !== undefined) || ('cursor' in input && input.cursor !== undefined))
+    ) {
+      if (!this.#noItemSearchOptions) {
+        try {
+          return await this.request('searchSequenceItemsWithOptions', input);
+        } catch (error) {
+          if (!isUnknownOperation(error)) throw error;
+          this.#noItemSearchOptions = true;
+        }
+      }
+      throw new KnowledgeUnsupportedCapabilityError('item search property filters and cursors');
+    }
     if (this.#missingSequenceOps.has(operation)) return noSequences[operation]();
     // Without replaceItemLinks no item-link rewrite can succeed. Reporting no revisions makes Core
     // skip those items, as it does on a store without sequences, instead of retrying a write that
@@ -602,6 +620,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       supportsIndexRecords: false,
       schemaVersion: 4,
       supportsActivityDateRange: !this.#noActivityRange,
+      supportsItemSearchOptions: !this.#noItemSearchOptions,
       supportsActivityAscending: !this.#noActivityRange,
       supportsExpectedParent: !this.#noExpectedParent,
       supportsSchemaInspection: false,

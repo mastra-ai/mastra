@@ -891,6 +891,9 @@ function searchTool(host: KnowledgePageToolHost) {
       const max = limitOf(limit);
       // Approximate vector top-k has no exhaustive continuation. Opt into keyword paging explicitly.
       const paged = properties !== undefined || cursor !== undefined;
+      if (paged && !run.storage.getCapabilities().supportsItemSearchOptions) {
+        throw new KnowledgeUnsupportedCapabilityError('item search property filters and cursors');
+      }
       const itemsOnly = paged || !!(inRef || since || until || types || untyped);
       let sequenceIds: string[] | undefined;
       if (inRef) {

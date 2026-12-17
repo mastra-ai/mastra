@@ -68,6 +68,8 @@ export interface KnowledgeStorageCapabilities {
    * report it, and core refuses dated activity reads on them rather than return unbounded history.
    */
   supportsActivityDateRange?: boolean;
+  /** Item searches honor properties and cursor, or explicitly refuse them on older servers. */
+  supportsItemSearchOptions?: boolean;
   /**
    * `listPageActivity` accepts `order: 'asc'` and `after` (oldest first). Adapters without it don't
    * report it, and core refuses oldest-first activity reads on them.

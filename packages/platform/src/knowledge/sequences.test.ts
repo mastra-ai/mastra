@@ -103,7 +103,7 @@ describe('sequences through PlatformKnowledge', () => {
     };
     const written = await storage.writeSequenceItems(write as never);
     expect(written.ref).toBe('org:acme#log');
-    expect(written.results[0]!.item!.occurredAt).toEqual(at);
+    expect(written.results[0]).toMatchObject({ item: { occurredAt: at } });
 
     // Dates cross the wire as dates, and nothing else is sent: no lock, no transaction.
     expect(calls).toEqual([

@@ -108,7 +108,7 @@ Returns `{ results }`, each `{ type: 'page', page }`, `{ type: 'note', page, not
 
 With `properties`, search returns items by keyword only, even with semantic search enabled. For example, `{ "query": "release", "properties": { "region": "eu", "edition": 2 } }` matches the number `2`, not the string `"2"`. Strings are case-sensitive. A `null` value requires a present property with that value.
 
-When the result includes `nextCursor`, repeat the same search with that value as `cursor`. Stop when `nextCursor` is absent. Each call checks access again. This isn't a snapshot: if the last item stops matching or becomes unreadable, start again. Upgrade your storage adapter with Core before using these options.
+When the result includes `nextCursor`, repeat the same search with that value as `cursor`. Stop when `nextCursor` is absent. Each call checks access again. This isn't a snapshot: if the last item stops matching or becomes unreadable, start again. Upgrade your storage adapter with Core before using these options. Hosted searches also need an updated `@mastra/platform` client and a service that supports `searchSequenceItemsWithOptions`. If the store or service lacks support, `knowledge_search` throws `KnowledgeUnsupportedCapabilityError` instead of returning unfiltered results.
 
 Without `properties` or `cursor`, these searches also return `more`:
 
