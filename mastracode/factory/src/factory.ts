@@ -2975,6 +2975,7 @@ export class MastraFactory {
           const approvalContext = rewriteApprovalContext(
             auth ?? undefined,
             sourceControlToolProviders.find(provider => provider.id === 'gitlab')?.storage,
+            (sessionId, callId) => liveSessions?.parked(sessionId, callId)?.toolName,
           );
           if (!auth) {
             // Auth disabled: no gate. Still prime the sentinel-local custom

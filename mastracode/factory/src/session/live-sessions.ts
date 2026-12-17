@@ -10,7 +10,9 @@ export interface LiveSession {
   readonly thread: { getId(): string | null };
   readonly run: { isRunning(): boolean };
   readonly state: { get(): Readonly<{ factoryOrgId?: string; factoryProjectId?: string }> };
-  readonly displayState: { get(): { pendingSuspensions: ReadonlyMap<string, { toolName: string }> } };
+  readonly displayState: {
+    get(): { pendingSuspensions: ReadonlyMap<string, { toolName: string; toolCallId?: string }> };
+  };
   subscribe(listener: (event: AgentControllerEvent) => void): () => void;
 }
 
@@ -107,11 +109,13 @@ export class LiveSessions {
   }
 
   /** The tool the session is parked on, oldest first, or nothing when no answer is owed. */
-  parked(sessionId: string): ParkedRun | undefined {
+  parked(sessionId: string, callId?: string): ParkedRun | undefined {
     const tracked = this.#byId.get(sessionId);
     if (!tracked) return undefined;
     let oldest: ParkedRun | undefined;
-    for (const [toolCallId, { toolName }] of tracked.session.displayState.get().pendingSuspensions) {
+    for (const [address, pending] of tracked.session.displayState.get().pendingSuspensions) {
+      const { toolName, toolCallId = address } = pending;
+      if (callId !== undefined && callId !== toolCallId) continue;
       const suspendedAt = tracked.suspendedAt.get(toolCallId) ?? tracked.seenAt;
       if (!oldest || suspendedAt < oldest.suspendedAt) oldest = { toolName, suspendedAt };
     }

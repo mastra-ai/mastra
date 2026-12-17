@@ -34,6 +34,7 @@ const answering = new AsyncLocalStorage<Answer>();
 export function rewriteApprovalContext(
   auth: Parameters<typeof isAdminInCurrentOrg>[0],
   gitlab: Pick<SourceControlStorageHandle, 'sessions' | 'sessionRepositories'> | undefined,
+  waitingTool?: (sessionId: string, toolCallId: string) => string | undefined,
 ) {
   return async (c: Context, next: Next) => {
     if (!gitlab || c.req.method !== 'POST') return next();
@@ -61,12 +62,16 @@ export function rewriteApprovalContext(
       return c.json({ error: 'Invalid session ID.' }, 400);
     }
     const { toolCallId } = body.data;
+    // An unrelated tool may use its own proposalId. After a restart the live
+    // suspension can be absent, so fall back to the persisted proposal below.
+    const tool = waitingTool?.(sessionId, toolCallId);
+    if (tool && tool !== 'source_control_rewrite_branch') return next();
     const proposalId = direct ? body.data.resumeData?.proposalId : body.data.proposalId;
     // Reject an old tab before the controller claims the current suspension. A
     // tool call ID can be reused, including after the controller is recreated.
     const rows = await gitlab.sessionRepositories.listBySession({ sessionId });
     const pending = rows.find(row => row.branchRewrite?.pending?.toolCallId === toolCallId)?.branchRewrite;
-    if (!pending && proposalId === undefined) return next();
+    if (!tool && !pending && proposalId === undefined) return next();
     const session = await gitlab.sessions.getBySessionId(sessionId);
     if (!session) return next();
     const admin =
