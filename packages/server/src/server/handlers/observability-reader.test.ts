@@ -775,6 +775,19 @@ describe('observability reader', () => {
       });
     });
 
+    // Studio reads a 401 as an expired session, and a 403 as a missing permission of the signed-in user.
+    it.each([401, 403])("answers 502 when the reader's credentials are refused (%i)", async status => {
+      const s = setup({ respond: () => Response.json({ error: 'Invalid token' }, { status }) });
+
+      const result = await send(s, LIST_SCORES);
+
+      expect(result).toEqual({
+        ok: false,
+        status: 502,
+        body: { error: `The observability reader was refused (${status}) for /scores: check its credentials` },
+      });
+    });
+
     it('passes an error response through unchanged', async () => {
       const s = setup({
         respond: () => Response.json({ error: 'Not on the Platform' }, { status: 404, headers: { 'x-upstream': '1' } }),

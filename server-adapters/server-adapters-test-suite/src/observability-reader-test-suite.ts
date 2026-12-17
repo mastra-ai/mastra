@@ -331,4 +331,11 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     expect(response.headers.get('x-upstream')).toBe('platform');
     expect(await response.json()).toEqual({ error: 'Not on the Platform' });
   });
+
+  it("answers 502 when the reader's credentials are refused", async () => {
+    const { url, respondWith } = await start();
+    respondWith(() => Response.json({ error: 'Invalid token' }, { status: 401 }));
+    const response = await fetch(`${url}/api/observability/scores`);
+    expect(response.status).toBe(502);
+  });
 }

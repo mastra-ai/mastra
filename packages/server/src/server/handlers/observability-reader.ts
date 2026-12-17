@@ -99,6 +99,14 @@ function readHandler(route: ServerRoute<any, any, any>) {
       environment: params.mastra.getEnvironment?.(),
     });
     if (!response) return handler(params as never);
+    // Studio reads a 401 as the caller's expired session and a 403 as their missing permission, but these
+    // are about the reader's own credentials.
+    if (response.status === 401 || response.status === 403) {
+      await response.body?.cancel();
+      throw new HTTPException(502, {
+        message: `The observability reader was refused (${response.status}) for ${path}: check its credentials`,
+      });
+    }
     if (!response.ok) throw new HTTPException(response.status as never, { res: response });
 
     const contentType = response.headers.get('content-type');
