@@ -309,6 +309,35 @@ describeForAllEngines(
       expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
     });
 
+    it('count the tokens of a step an output processor failed in the total onError reports', async () => {
+      const log: Logged[] = [];
+      let steps = 0;
+
+      await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'What is the status of alpha?',
+        tools: { lookup: lookupTool() },
+        stopWhen: stepCountIs(5),
+        runHooks: recordingHooks('agent', log),
+        agentOutputProcessors: [
+          {
+            id: 'answer-check',
+            processOutputStep: async ({ messages }: { messages: unknown[] }) => {
+              if (++steps === 2) throw new Error('answer check broke');
+              return messages;
+            },
+          },
+        ],
+        onError: () => {},
+        fixtures: toolThenAnswer,
+      });
+
+      expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
+      expect(log[1]!.event.error.message).toContain('answer check broke');
+      expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+    });
+
     it("leave a run total unknown once a provider leaves a step's count out, as the stream does", async () => {
       const log: Logged[] = [];
 
