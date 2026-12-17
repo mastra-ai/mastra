@@ -159,7 +159,6 @@ async function stubbedSessionFacts(reads: StubbedReads, factoryProjectId: string
   );
   return {
     sessions,
-    cards,
     index,
     viewer: {
       viewerUserId,
@@ -197,11 +196,11 @@ export const sessionReadHandlers = [
     const factoryProjectId = String(params.id);
     const facts = await stubbedSessionFacts(stubbedReads(request, factoryProjectId), factoryProjectId);
     if (facts instanceof Response) return facts;
-    const { sessions, cards, index, viewer } = facts;
+    const { sessions, index, viewer } = facts;
     return HttpResponse.json(
       sessionActivity({
         sessions,
-        cards,
+        cardSessionIds: index.cardSessionIds,
         runningSessionIds: viewer.runningSessionIds,
         parkedSessionIds: viewer.parkedSessionIds,
         cardStatuses: index.cardStatuses(viewer),
