@@ -90,6 +90,14 @@ describe('changeset CLI', () => {
     expect(result.stdout).not.toContain('Finding changed packages');
   });
 
+  it('forwards status options and preserves the upstream exit code', () => {
+    const result = spawnSync(tsx, [join(import.meta.dirname, 'index.ts'), 'status', '--invalidoption'], {
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout + result.stderr).toContain('invalidoption');
+  });
+
   it('prints backport usage for --help without running the backport', () => {
     const result = spawnSync(tsx, [join(import.meta.dirname, 'git', 'backport.ts'), '--help'], {
       encoding: 'utf8',

@@ -1,13 +1,6 @@
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
-
-// Use the CLI's own parsers and workspace discovery so ignore glob semantics stay in sync.
-const require = createRequire(import.meta.url);
-const resolveFromCli = createRequire(require.resolve('@changesets/cli/package.json'));
-const importFromCli = specifier => import(pathToFileURL(resolveFromCli.resolve(specifier)).href);
-const { getPackages } = await importFromCli('@manypkg/get-packages');
-const { readConfig } = await importFromCli('@changesets/config');
-const { readChangesets } = await importFromCli('@changesets/read');
+import { readConfig } from '@changesets/config';
+import { readChangesets } from '@changesets/read';
+import { getPackages } from '@manypkg/get-packages';
 
 const cwd = process.cwd();
 const packages = await getPackages(cwd);

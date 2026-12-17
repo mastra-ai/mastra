@@ -27,7 +27,7 @@ function workspace(t) {
   write('package.json', {
     name: 'fixture',
     private: true,
-    scripts: { 'changeset-cli': `node "${fileURLToPath(import.meta.resolve('@changesets/cli/bin.js'))}"` },
+    scripts: { changeset: `node "${fileURLToPath(import.meta.resolve('@changesets/cli/bin.js'))}"` },
   });
   write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
   write('.changeset/config.json', {
@@ -76,8 +76,8 @@ test('alpha versions docs once, archives changesets and preserves them for stabl
   assert.match(read('packages/mcp-docs-server/CHANGELOG.md'), /## 1\.0\.1-alpha\.1/);
   commit();
   checkArchive();
-  run('pnpm', 'changeset-cli', 'pre', 'exit');
-  run('pnpm', 'changeset-cli', 'version');
+  run('pnpm', 'changeset', 'pre', 'exit');
+  run('pnpm', 'changeset', 'version');
   for (const name of ['core', 'other']) {
     assert.equal(manifest(name).version, '1.0.1');
     assert.ok(read(`packages/${name}/CHANGELOG.md`).split('## 1.0.1-alpha')[0].includes(`Changed ${name}.`));
