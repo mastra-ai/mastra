@@ -16,7 +16,7 @@ export interface BreadcrumbProps {
   listClassName?: string;
   /**
    * Lines the first crumb's label up with the content above and below it (a card's title, a page's heading).
-   * A crumb is a pill with its own padding, so its label otherwise starts 0.9em in from the edge; `flush`
+   * A crumb is a pill with its own padding, so its label otherwise starts 8px in from the edge; `flush`
    * pulls the list back by that padding and lets the hover pill reach into the gutter.
    */
   flush?: boolean;
@@ -25,18 +25,9 @@ export interface BreadcrumbProps {
 export const Breadcrumb = ({ children, label, className, listClassName, flush = false }: BreadcrumbProps) => {
   return (
     <nav aria-label={label} className={cn('min-w-0', className)}>
-      {/* `text-label` is the crumbs' own role, so `.9em` here is their padding to the pixel.
-          A trail wider than its row is cut at the list's end instead of widening the row: the current crumb
+      {/* A trail wider than its row is cut at the list's end instead of widening the row: the current crumb
           truncates first, then the list clips. Only sideways, so a focused crumb's ring keeps its top and bottom. */}
-      <ol
-        className={cn(
-          'flex min-w-0 items-center gap-0.5 overflow-x-clip',
-          flush && 'ml-[-.9em] text-label',
-          listClassName,
-        )}
-      >
-        {children}
-      </ol>
+      <ol className={cn('flex min-w-0 items-center overflow-x-clip', flush && '-ml-2', listClassName)}>{children}</ol>
     </nav>
   );
 };
@@ -102,8 +93,8 @@ export const Crumb = ({
           aria-current={isCurrent ? 'page' : undefined}
           className={cn(
             // Same box as `buttonVariants({ variant: 'ghost', size: 'sm' })` so a label and an
-            // icon-sm control sitting next to it share height, radius, padding and colors.
-            'inline-flex min-w-0 items-center gap-2 overflow-hidden rounded-full px-[.9em]',
+            // icon-sm control sitting next to it share height, radius and colors.
+            'inline-flex min-w-0 items-center gap-2 overflow-hidden rounded-full px-2',
             controlSizeClasses.sm,
             controlStateColorTransition,
             // Long labels truncate: the current crumb gets more room than nav crumbs.
@@ -153,8 +144,8 @@ export const Crumb = ({
         {action && <span className="-ml-1 flex h-control-sm shrink-0 items-center">{action}</span>}
       </li>
       {!isCurrent && (
-        <li role="separator" className="flex h-full items-center">
-          <Icon className="text-subtle-foreground">
+        <li role="separator" className="flex h-full shrink-0 items-center">
+          <Icon className="text-border-strong">
             <SlashIcon />
           </Icon>
         </li>

@@ -58,8 +58,7 @@ const withDescriptionClasses =
 // One fill per row, painted on the row's own box: hover and current never stack or differ
 // in size, and there is no pressed state to flash before the row becomes current. This sits
 // on the surface: the outer wrapper on rows with a trailing action, the link itself otherwise.
-const idleSurface =
-  'rounded-lg text-muted-foreground hover:bg-fill-subtle hover:text-foreground [&>svg:not([data-tone])]:text-muted-icon hover:[&>svg:not([data-tone])]:text-icon';
+const idleSurface = 'rounded-lg text-muted-foreground hover:bg-fill-subtle [&>svg:not([data-tone])]:text-muted-icon';
 
 const activeSurface = 'rounded-lg bg-fill text-foreground [&>svg:not([data-tone])]:text-icon';
 
