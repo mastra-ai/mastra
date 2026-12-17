@@ -50,7 +50,69 @@ class FailingOncePubSub extends PubSub implements PubSubType {
   async flush(): Promise<void> {}
 }
 
+/** Parks the subscribe of one topic and the unsubscribe of another until the test releases them. */
+class GatedPubSub extends PubSub implements PubSubType {
+  readonly listening = new Set<string>();
+  readonly subscribeGate = deferred<void>();
+  readonly unsubscribeGate = deferred<void>();
+  readonly subscribing = deferred<void>();
+  readonly unsubscribing = deferred<void>();
+
+  constructor(
+    private readonly slowSubscribeTopic: string,
+    private readonly slowUnsubscribeTopic: string,
+  ) {
+    super();
+  }
+
+  async publish(): Promise<void> {}
+  async subscribe(topic: string, _cb: EventCallback, _options?: SubscribeOptions): Promise<void> {
+    if (topic === this.slowSubscribeTopic) {
+      this.subscribing.resolve();
+      await this.subscribeGate.promise;
+    }
+    this.listening.add(topic);
+  }
+  async unsubscribe(topic: string, _cb: EventCallback): Promise<void> {
+    if (topic === this.slowUnsubscribeTopic) {
+      this.unsubscribing.resolve();
+      await this.unsubscribeGate.promise;
+    }
+    this.listening.delete(topic);
+  }
+  async flush(): Promise<void> {}
+}
+
 describe('Mastra.stopWorkers() user event unsubscribe', () => {
+  // A listener that startWorkers() registers while stopWorkers() is waiting on
+  // its unsubscribes was never part of that batch. It stays subscribed, so it
+  // must stay registered for the next stopWorkers().
+  it('keeps a listener that startWorkers() registered while the unsubscribes were running', async () => {
+    const pubsub = new GatedPubSub('topic-b', 'topic-a');
+    const mastra = new Mastra({
+      logger: false,
+      workers: false,
+      pubsub,
+      events: {
+        'topic-a': (_event: Event) => {},
+        'topic-b': (_event: Event) => {},
+      },
+    });
+
+    const started = mastra.startWorkers();
+    await pubsub.subscribing.promise;
+    const stopped = mastra.stopWorkers();
+    await pubsub.unsubscribing.promise;
+    pubsub.subscribeGate.resolve();
+    await started;
+    pubsub.unsubscribeGate.resolve();
+    await stopped;
+    expect([...pubsub.listening]).toEqual(['topic-b']);
+
+    await mastra.stopWorkers();
+    expect([...pubsub.listening]).toEqual([]);
+  });
+
   // The unsubscribes run concurrently, so one that fails no longer stops the
   // others. A listener that did unsubscribe must be subscribed again by the
   // next startWorkers(), and the one that failed must be retried by the next stop.
