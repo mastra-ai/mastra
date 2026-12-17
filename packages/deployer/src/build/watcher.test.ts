@@ -1,8 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { getInputOptions } from './watcher';
+
+vi.mock('node:module', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:module')>();
+  return { ...actual, createRequire: vi.fn(actual.createRequire) };
+});
 
 // Mock bundler module at the top level
 vi.mock('./bundler', () => ({
@@ -126,14 +132,30 @@ describe('watcher', () => {
         isWorkspacePackage: false,
       });
       await getInputOptions('entry.js', 'node', undefined, {
-        devServerOutputDir: '.mastra/output',
+        devServerOutputDir: join(dir, '.mastra/output'),
         analysisEntries: ['entry.js', tool],
         transpilePackages,
       });
       return vi.mocked(bundler.getInputOptions).mock.lastCall?.[4]?.externalServer;
     };
+    const node = await vi.importActual<typeof import('node:module')>('node:module');
     try {
+      // Source-only CI has no workspace dist exports. Redirect only the server base.
+      const modules = join(dir, 'node_modules', '@mastra');
+      const server = import.meta.resolve('@mastra/deployer/server');
+      vi.mocked(createRequire).mockImplementation(origin =>
+        node.createRequire(origin === server ? join(modules, 'deployer/server.js') : origin),
+      );
+      mkdirSync(join(modules, 'server'), { recursive: true });
+      writeFileSync(join(modules, 'server/server-adapter.js'), '');
       writeFileSync(tool, 'export const tool = 1;');
+      mkdirSync(join(modules, 'core'));
+      writeFileSync(
+        join(modules, 'core/package.json'),
+        JSON.stringify({ exports: { './request-context': './request-context.js' } }),
+      );
+      expect(await check()).toBe(false);
+      writeFileSync(join(modules, 'core/request-context.js'), '');
       expect(await check()).toBe(true);
       expect(await check(['@mastra/core'])).toBe(false);
       writeFileSync(
@@ -143,6 +165,7 @@ describe('watcher', () => {
       expect(await check()).toBe(false);
       expect(vi.mocked(analyzeBundle).mock.lastCall?.[0]).toContainEqual(expect.stringContaining('#server'));
     } finally {
+      vi.mocked(createRequire).mockReset();
       rmSync(dir, { recursive: true });
     }
   });
