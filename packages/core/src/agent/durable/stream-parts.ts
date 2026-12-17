@@ -1,4 +1,4 @@
-import { withoutReportParts } from '@internal/core/durable';
+import { withoutReportParts, withoutRunHookParts } from '@internal/core/durable';
 import { getChunkProducedAt } from '../../stream/base/produced-at';
 import { ChunkFrom } from '../../stream/types';
 import type { ChunkType } from '../../stream/types';
@@ -17,7 +17,9 @@ export function finishChunkOf<OUTPUT = undefined>(runId: string, data: AgentFini
     runId,
     from: ChunkFrom.AGENT,
     payload: {
-      output: Array.isArray(steps) ? { ...data.output, steps: steps.map(withoutReportParts) } : data.output,
+      output: Array.isArray(steps)
+        ? { ...data.output, steps: steps.map(step => withoutRunHookParts(withoutReportParts(step))) }
+        : data.output,
       stepResult: data.stepResult,
       ...(data.messages ? { messages: data.messages } : {}),
       ...(data.textRewritten ? { textRewritten: true } : {}),

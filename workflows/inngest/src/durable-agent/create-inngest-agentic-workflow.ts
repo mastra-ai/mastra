@@ -1,4 +1,9 @@
-import { buildDeferredStepFinishChunk, durableStopConditionSteps, withoutReportParts } from '@internal/core/durable';
+import {
+  buildDeferredStepFinishChunk,
+  durableStopConditionSteps,
+  withoutReportParts,
+  withoutRunHookParts,
+} from '@internal/core/durable';
 import {
   createDurableBackgroundTaskCheckStep,
   createDurableGoalStep,
@@ -871,7 +876,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
                 : state.runAborted
                   ? 'abort'
                   : (state.lastStepResult?.reason ?? 'unknown'),
-              steps: state.accumulatedSteps.map(withoutReportParts),
+              steps: state.accumulatedSteps.map(step => withoutRunHookParts(withoutReportParts(step))),
             },
           });
           const textRewritten = !!lastStep && finishResult.outputTextChanged;

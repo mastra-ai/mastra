@@ -222,6 +222,8 @@ async function withBufferedStepResponses(
   const { runId, initialToolCalls = [], offset: streamOffset, emitted } = toolContext ?? {};
   const buffered = ((await output.steps.catch(() => undefined)) ?? []) as Record<string, unknown>[];
   if (!runSteps?.length) return buffered;
+  // Expanding drops the emitted results that only callbacks read.
+  const records = runSteps as { toolResults?: unknown[] }[];
   runSteps = expandDurableSteps(runSteps);
   // An aborted run ends with a step that never finished, so it was never buffered.
   const trailingAborted =
@@ -251,7 +253,7 @@ async function withBufferedStepResponses(
               match?.toolCalls as ToolCallChunk[] | undefined,
             ),
             toolResults: mergeCallbackToolChunks(
-              historical(callbackToolResults((stored.toolResults ?? []) as unknown[], runId, emitted)),
+              historical(callbackToolResults(records[i]?.toolResults ?? [], runId, emitted)),
               match?.toolResults as ToolResultChunk[] | undefined,
             ),
           }
