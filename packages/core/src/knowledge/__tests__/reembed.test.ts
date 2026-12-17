@@ -83,6 +83,8 @@ type EmbedderState = {
   /** Texts containing this word fail permanently (a 400, like an input the provider refuses). */
   reject?: string;
   paymentOn?: string;
+  paymentAt?: number;
+  beforeEmbed?: (call: number) => Promise<void>;
   /** How many calls answer 429 before calls succeed again; Infinity keeps rate limiting. */
   rateLimited?: number;
   inputs?: string[];
@@ -105,7 +107,9 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
     doEmbed: async ({ values }: { values: string[] }) => {
       state.calls++;
       state.inputs?.push(...values);
-      if (state.paymentOn && values.some(value => value.includes(state.paymentOn!))) {
+      const call = state.calls;
+      await state.beforeEmbed?.(call);
+      if (call === state.paymentAt || (state.paymentOn && values.some(value => value.includes(state.paymentOn!)))) {
         throw new APICallError({
           message: 'Payment required',
           url: 'https://example.com',
@@ -547,6 +551,79 @@ describe('Knowledge reembed()', () => {
     expect(limited.paymentRequired).toBeUndefined();
   });
 
+  const seedLongPage = async () => {
+    const body = Array.from({ length: 5 }, (_, i) => `Section ${i}. ` + 'word '.repeat(1900)).join('\n\n');
+    await plain.upsertPage({ scope: 'org:busy', path: 'long', name: 'Long', body });
+  };
+
+  it('resumes an unpaid chunk without charging for the stored prefix again', async () => {
+    await seedLongPage();
+    const options = { scope: 'org:busy', pauseOnPaymentRequired: true };
+    state.inputs = [];
+    await knowledge.reembed(options);
+    const expected = state.inputs;
+    expect(expected.length).toBeGreaterThan(2);
+    state.inputs = [];
+    state.paymentAt = state.calls + 2;
+    const paused = await knowledge.reembed(options);
+    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), embedded: { pages: 0 } });
+    expect(state.inputs).toEqual(expected.slice(0, 2));
+    const resumed = await knowledge.reembed({ ...options, cursor: paused.nextCursor });
+    expect(resumed.embedded.pages).toBe(1);
+    expect(resumed.failed).toEqual([]);
+    expect(state.inputs.slice(2)).toEqual(expected.slice(1));
+  });
+
+  it('serializes parallel-capable chunk calls and stops at the first unpaid call', async () => {
+    await seedLongPage();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    state.beforeEmbed = async call => {
+      if (call === 1) {
+        started.resolve();
+        await release.promise;
+      }
+    };
+    state.paymentAt = 2;
+    const run = knowledge.reembed({ scope: 'org:busy', pauseOnPaymentRequired: true });
+    await started.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    const callsBeforeRelease = state.calls;
+    release.resolve();
+    const paused = await run;
+    expect(callsBeforeRelease).toBe(1);
+    expect(paused.paymentRequired).toBe(true);
+    expect(state.calls).toBe(2);
+  });
+
+  it('keeps the full generation inactive after a paid page until funded completion', async () => {
+    Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
+    const options = { pauseOnPaymentRequired: true };
+    state.inputs = [];
+    state.paymentAt = 3;
+    const paused = await knowledge.reembed(options);
+    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), embedded: { pages: 1 } });
+    const manifest = await new KnowledgeSemanticIndex(
+      vector,
+      embedder(state),
+      async () => (await storage.getStore('knowledge'))!,
+    ).manifest();
+    const current = (await manifest.state())!.state;
+    expect(current.ready).toBe(false);
+    expect(paused.nextCursor!.startsWith(`${current.generation}.ok.`)).toBe(true);
+    const [probe, paid, unpaid] = state.inputs;
+    expect(probe).toBe('dimension');
+    const resumed = await knowledge.reembed({ ...options, cursor: paused.nextCursor });
+    expect(resumed.nextCursor).toBeUndefined();
+    expect(resumed.failed).toEqual([]);
+    expect(resumed.embedded.pages).toBe(5);
+    expect(state.inputs[3]).toBe(unpaid);
+    expect(state.inputs.filter(input => input === paid || input === probe)).toEqual([probe, paid]);
+    expect(new Set(state.inputs).size).toBe(8);
+    expect(state.inputs).toHaveLength(9);
+    expect((await manifest.state())!.state).toMatchObject({ generation: current.generation, ready: true });
+  });
+
   it('retries a passing 429 and carries on', async () => {
     state.rateLimited = 1;
     const result = await knowledge.reembed({ scope: 'org:acme' });
@@ -638,6 +715,28 @@ describe('Knowledge reembed()', () => {
       return { page, ids: ids.sort() };
     };
     const itemVectors = () => vector.sources().filter(id => id.startsWith('item:'));
+
+    it('resumes at the unpaid item batch without replaying the page, note or paid items', async () => {
+      const { ids } = await seedSequence(4);
+      await plain.addNote({ scope: 'org:acme', path: 'feed', text: 'Feed note' });
+      const options = { scope: 'org:acme', pauseOnPaymentRequired: true };
+      state.inputs = [];
+      await knowledge.reembed(options);
+      const expected = state.inputs;
+      const unpaid = expected.findIndex(input => input.includes('Message 1'));
+      expect(unpaid).toBeGreaterThan(1);
+      state.inputs = [];
+      state.paymentOn = 'Message 1';
+      const paused = await knowledge.reembed(options);
+      expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), embedded: { items: 2 } });
+      expect(state.inputs).toEqual(expected.slice(0, unpaid + 1));
+      state.paymentOn = undefined;
+      const resumed = await knowledge.reembed({ ...options, cursor: paused.nextCursor });
+      expect(resumed.embedded.items).toBe(2);
+      expect(resumed.failed).toEqual([]);
+      expect(state.inputs.slice(unpaid + 1)).toEqual(expected.slice(unpaid));
+      expect(itemVectors()).toEqual(ids);
+    });
 
     it("embeds a sequence page's items written before an embedder was configured", async () => {
       const { ids } = await seedSequence(3);
