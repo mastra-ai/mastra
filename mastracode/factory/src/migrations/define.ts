@@ -61,8 +61,9 @@ export interface FactoryDataMigration extends MigrationBase {
   /** Does one bounded batch and returns where the next starts, or `null` when the scan is done. */
   batch(ctx: FactoryMigrationContext): Promise<FactoryMigrationCursor | null>;
   /**
-   * Rows in this target that still need the migration. The runner records done only at zero, and a
-   * dry-run reports it as the estimate. It must only read: a dry-run calls it outside any transaction.
+   * How much of this target still needs the migration: rows, or 1 for a project still due. The runner
+   * records done only at zero, and a dry-run reports it as the estimate. It must only read: a dry-run
+   * calls it outside any transaction.
    */
   residual(ctx: Omit<FactoryMigrationContext, 'cursor'>): Promise<number>;
 }

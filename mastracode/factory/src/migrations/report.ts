@@ -26,7 +26,10 @@ export interface MigrationEntryReport {
   errors: { scopeKey: string; error: string }[];
   /** Why the entry reads as it does when the journal cannot say, such as a store never migrated. */
   note?: string;
-  /** Dry-run only: what each unfinished scope still needs, from the entry's residual check. */
+  /**
+   * Dry-run only: what each unfinished scope still needs, from the entry's residual check. `rows` is
+   * the sum of those checks, so for project migrations it counts projects still due, not rows.
+   */
   estimate?: { rows: number; byScope: Record<string, number> };
   /** Dry-run only: collections the entry needs that the store cannot provide yet. */
   missing?: MigrationMissingCollection[];
