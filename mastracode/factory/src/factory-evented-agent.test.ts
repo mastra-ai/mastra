@@ -34,6 +34,7 @@ describe('Factory coding agent engine', () => {
   it.each([undefined, 'durable'])(
     'mounts the coding agent on the evented engine (MASTRACODE_EXPERIMENTAL_AGENT=%s)',
     async selection => {
+      vi.stubEnv('MASTRACODE_EVENTED_STORAGE_VERSION', '2');
       if (selection) vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', selection);
       const mastra = await bootFactory();
 
