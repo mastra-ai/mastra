@@ -4,5 +4,4 @@ import { z } from 'zod/v4';
 export const accessibilityRefSchema = z
   .string()
   .min(1)
-  .max(256)
   .describe('Node ref from the most recent accessibility tree read, passed back exactly as shown');

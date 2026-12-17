@@ -660,7 +660,7 @@ describe('accessibility tools', () => {
     ]) {
       await expect(tree.execute(input, { workspace }), JSON.stringify(input)).resolves.toMatchObject({ error: true });
     }
-    for (const ref of ['', 'r'.repeat(257)]) {
+    for (const ref of ['']) {
       await expect(act.execute({ ref, action: 'click' }, { workspace }), ref).resolves.toMatchObject({ error: true });
     }
     await expect(act.execute({ ref: 'g1.s7.1', action: '' }, { workspace })).resolves.toMatchObject({ error: true });
