@@ -624,6 +624,15 @@ describe('Knowledge reembed()', () => {
     expect((await manifest.state())!.state).toMatchObject({ generation: current.generation, ready: true });
   });
 
+  it('stops without retrying when the SDK wraps a payment refusal', async () => {
+    state.beforeEmbed = async () => {
+      throw Object.assign(new Error('wrapped'), { lastError: { statusCode: 402 } });
+    };
+    const paused = await knowledge.reembed({ pauseOnPaymentRequired: true });
+    expect(paused).toMatchObject({ paymentRequired: true, nextCursor: expect.any(String), failed: [] });
+    expect(state.calls).toBe(1);
+  });
+
   it('retries a passing 429 and carries on', async () => {
     state.rateLimited = 1;
     const result = await knowledge.reembed({ scope: 'org:acme' });
@@ -888,7 +897,7 @@ describe('Knowledge reembed()', () => {
       ).toEqual([child.id, refused.id].sort());
     });
 
-    it('reports a failed vector cleanup once when a rate limit stops the same listing', async () => {
+    it.each(['rateLimited', 'paymentRequired'] as const)('reports failed vector cleanup once on %s', async reason => {
       const { page } = await seedSequence(3, n => (n === 0 ? 'slow down' : `Message ${n}`));
       await plain.upsertPage({ scope: 'org:acme', path: 'feed/child', name: 'Child', body: 'A child page' });
       const store = (await storage.getStore('knowledge'))!;
@@ -904,13 +913,15 @@ describe('Knowledge reembed()', () => {
       vector.deleteVectors = async () => {
         throw new Error('delete by id unsupported');
       };
-      state.rateLimitOn = 'slow down';
-      let result = await knowledge.reembed({ scope: 'org:acme' });
-      expect(result.rateLimited).toBe(true);
+      if (reason === 'rateLimited') state.rateLimitOn = 'slow down';
+      else state.paymentOn = 'slow down';
+      const options = { scope: 'org:acme', pauseOnPaymentRequired: reason === 'paymentRequired' };
+      let result = await knowledge.reembed(options);
+      expect(result[reason]).toBe(true);
       const failed = [...result.failed];
-      state.rateLimitOn = undefined;
+      state.rateLimitOn = state.paymentOn = undefined;
       while (result.nextCursor) {
-        result = await knowledge.reembed({ scope: 'org:acme', cursor: result.nextCursor });
+        result = await knowledge.reembed({ ...options, cursor: result.nextCursor });
         failed.push(...result.failed);
       }
 
