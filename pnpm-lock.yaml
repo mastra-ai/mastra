@@ -20,7 +20,7 @@ catalogs:
       version: 4.44.0
     '@microsoft/api-extractor':
       specifier: ^7.61.0
-      version: 7.61.1
+      version: 7.61.0
     '@stryker-mutator/core':
       specifier: 10.0.0
       version: 10.0.0
@@ -2824,7 +2824,7 @@ importers:
     devDependencies:
       '@ai-sdk/provider':
         specifier: ^4.0.40
-        version: 4.0.40
+        version: 4.0.41
       '@copilotkit/aimock':
         specifier: ^1.46.0
         version: 1.47.0(vitest@5.1.2)
@@ -3783,7 +3783,7 @@ importers:
         version: link:../_types-builder
       '@microsoft/api-extractor':
         specifier: 'catalog:'
-        version: 7.61.1(@types/node@22.20.8)
+        version: 7.61.0(@types/node@22.20.8)
       '@opentelemetry/api':
         specifier: ^1.10.0
         version: 1.10.0
@@ -4150,7 +4150,7 @@ importers:
         version: 8.1.8
       '@microsoft/api-extractor':
         specifier: 'catalog:'
-        version: 7.61.1(@types/node@22.20.8)
+        version: 7.61.0(@types/node@22.20.8)
       local-pkg:
         specifier: ^1.2.1
         version: 1.2.1
@@ -4206,7 +4206,7 @@ importers:
         version: link:../../_types-builder
       '@microsoft/api-extractor':
         specifier: 'catalog:'
-        version: 7.61.1(@types/node@22.20.8)
+        version: 7.61.0(@types/node@22.20.8)
       '@opentelemetry/api':
         specifier: ^1.10.0
         version: 1.10.0
@@ -4263,7 +4263,7 @@ importers:
         version: link:../../_types-builder
       '@microsoft/api-extractor':
         specifier: 'catalog:'
-        version: 7.61.1(@types/node@22.20.8)
+        version: 7.61.0(@types/node@22.20.8)
       '@opentelemetry/api':
         specifier: ^1.10.0
         version: 1.10.0
@@ -4324,7 +4324,7 @@ importers:
         version: link:../../_types-builder
       '@microsoft/api-extractor':
         specifier: 'catalog:'
-        version: 7.61.1(@types/node@22.20.8)
+        version: 7.61.0(@types/node@22.20.8)
       '@opentelemetry/api':
         specifier: 1.10.0
         version: 1.10.0
@@ -4370,7 +4370,7 @@ importers:
         version: 4.0.169(zod@4.6.7)
       '@ai-sdk/provider':
         specifier: ^4.0.40
-        version: 4.0.40
+        version: 4.0.41
       '@ai-sdk/provider-utils':
         specifier: ^5.0.92
         version: 5.0.93(zod@4.6.7)
@@ -4382,7 +4382,7 @@ importers:
         version: link:../../_types-builder
       '@microsoft/api-extractor':
         specifier: 'catalog:'
-        version: 7.61.1(@types/node@22.20.8)
+        version: 7.61.0(@types/node@22.20.8)
       '@opentelemetry/api':
         specifier: 1.10.0
         version: 1.10.0
@@ -7921,7 +7921,7 @@ importers:
         version: link:../../packages/core
       '@microsoft/api-extractor':
         specifier: 'catalog:'
-        version: 7.61.1(@types/node@22.20.8)
+        version: 7.61.0(@types/node@22.20.8)
       '@types/node':
         specifier: 22.20.8
         version: 22.20.8
@@ -16763,12 +16763,12 @@ packages:
     resolution: {integrity: sha512-a9yebCxGCShzKsd+M5NkYt5Fa1zn2p+WavZJX/bYW+hnL00NHSE+GaPQzyPoQogaiQM/qNNDUolu50eIXS2igQ==}
     engines: {node: '>=18'}
 
-  '@microsoft/api-extractor-model@7.33.19':
-    resolution: {integrity: sha512-29EDAd2Dl//5nYHI4PrU3B1Reh/ks2WvkUWsMrZBqdHhRrZP8yZ4CJXRBku0MceuoFN62a2Ay0LgUXm/vosteA==}
+  '@microsoft/api-extractor-model@7.33.18':
+    resolution: {integrity: sha512-RknFY/CDTV3/bLZCPmX91f/iK4BuB3rZICDxQG6gUM9e6d0Cf8/JQ9GAstiI+y3qhZnugEdXmsJNrZB76HPOcQ==}
     engines: {node: '>=20.9.0'}
 
-  '@microsoft/api-extractor@7.61.1':
-    resolution: {integrity: sha512-GXauVaLiLuUGh6v8UPvpxzaCysWCf2CMwiGPNYq3U251Db8p1dj9lxFJQRG1EZ3xwwCFsgRSnYMikpyGoBmr1g==}
+  '@microsoft/api-extractor@7.61.0':
+    resolution: {integrity: sha512-WkVdDjKc1jkTBfky89qs5aLQRSbb7qfODNY90p2ltxBGPwLLkpvhc0gAaPd4ACI+Al99DUL9rNDUIVIckkS78w==}
     engines: {node: '>=20.9.0'}
     hasBin: true
 
@@ -20964,8 +20964,8 @@ packages:
   '@rspack/lite-tapable@1.1.0':
     resolution: {integrity: sha512-E2B0JhYFmVAwdDiG14+DW0Di4Ze4Jg10Pc4/lILUrd5DRCaklduz2OvJ5HYQ6G+hd+WTzqQb3QnDNfK4yvAFYw==}
 
-  '@rushstack/node-core-library@5.25.5':
-    resolution: {integrity: sha512-0RcOb+MKJapPpDYdWofVqts/tYF7F3mexkIDqvWsmGfyYs4/tbdKr9HvG+JbISMFL2qTAqTkFSH3FxF4/b3D3A==}
+  '@rushstack/node-core-library@5.25.4':
+    resolution: {integrity: sha512-j0jLPqWoxowzTmtRZZ5oCaAnVALe48UmV2HsEvTdiEews4Ilh5FcM6QId1X3HRMzlZslaNMTy1PCLf2HHBSk9w==}
     engines: {node: '>=20.9.0'}
     peerDependencies:
       '@types/node': 22.20.8
@@ -20985,8 +20985,8 @@ packages:
     resolution: {integrity: sha512-SHZdzc9b2ptUb5uvRWALtAceD/QKZ4UAnZjcaKviTMPmHBnW14gs7XDocn6sDv2EqgnxxFPFkpV7/I3cUijCbw==}
     engines: {node: '>=20.9.0'}
 
-  '@rushstack/terminal@0.24.11':
-    resolution: {integrity: sha512-1vdLa7klvB0ZpLHw1JOWkmlkkV/m2q+UQ5D/JmjjJjsyUiNcGgMTWP45l4g9y8/9Ccf/aNFGIQB+budScOuclA==}
+  '@rushstack/terminal@0.24.10':
+    resolution: {integrity: sha512-OXHYAgEK8FM3UTR2bwLlE+0Ki/JRXfblMrMwHxfTDQXsXhaVaebQO94EQZtfgqpIcT4nLfL7IW/YwGfMVVM4KQ==}
     engines: {node: '>=20.9.0'}
     peerDependencies:
       '@types/node': 22.20.8
@@ -20994,8 +20994,8 @@ packages:
       '@types/node':
         optional: true
 
-  '@rushstack/ts-command-line@5.3.21':
-    resolution: {integrity: sha512-fSgQ3vfz7VGk9UrnmXbl1VHsbAmRZguTFXIQJWd14gdp2KeEB+c35NxUMeeADT9O4KLl1dmBtTrdf5n3J7LVvg==}
+  '@rushstack/ts-command-line@5.3.20':
+    resolution: {integrity: sha512-hUnKANoseowG3nbyzi8nZx7L46T8bMZj0BLbbzEHUDwDrIsUHDXN2r7SwMODvh/52oHE0R0zr49MGfmpyxdgSg==}
     engines: {node: '>=20.9.0'}
 
   '@sapphire/async-queue@1.5.5':
@@ -41728,23 +41728,23 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@microsoft/api-extractor-model@7.33.19(@types/node@22.20.8)':
+  '@microsoft/api-extractor-model@7.33.18(@types/node@22.20.8)':
     dependencies:
       '@microsoft/tsdoc': 0.17.1
       '@microsoft/tsdoc-config': 0.18.3
-      '@rushstack/node-core-library': 5.25.5(@types/node@22.20.8)
+      '@rushstack/node-core-library': 5.25.4(@types/node@22.20.8)
     transitivePeerDependencies:
       - '@types/node'
 
-  '@microsoft/api-extractor@7.61.1(@types/node@22.20.8)':
+  '@microsoft/api-extractor@7.61.0(@types/node@22.20.8)':
     dependencies:
-      '@microsoft/api-extractor-model': 7.33.19(@types/node@22.20.8)
+      '@microsoft/api-extractor-model': 7.33.18(@types/node@22.20.8)
       '@microsoft/tsdoc': 0.17.1
       '@microsoft/tsdoc-config': 0.18.3
-      '@rushstack/node-core-library': 5.25.5(@types/node@22.20.8)
+      '@rushstack/node-core-library': 5.25.4(@types/node@22.20.8)
       '@rushstack/rig-package': 0.7.4
-      '@rushstack/terminal': 0.24.11(@types/node@22.20.8)
-      '@rushstack/ts-command-line': 5.3.21(@types/node@22.20.8)
+      '@rushstack/terminal': 0.24.10(@types/node@22.20.8)
+      '@rushstack/ts-command-line': 5.3.20(@types/node@22.20.8)
       diff: 8.0.4
       minimatch: 11.0.12
       resolve: 1.22.13
@@ -46330,7 +46330,7 @@ snapshots:
 
   '@rspack/lite-tapable@1.1.0': {}
 
-  '@rushstack/node-core-library@5.25.5(@types/node@22.20.8)':
+  '@rushstack/node-core-library@5.25.4(@types/node@22.20.8)':
     dependencies:
       ajv: 8.20.0
       ajv-draft-04: 1.0.0(ajv@8.20.0)
@@ -46352,17 +46352,17 @@ snapshots:
       jju: 1.4.0
       resolve: 1.22.13
 
-  '@rushstack/terminal@0.24.11(@types/node@22.20.8)':
+  '@rushstack/terminal@0.24.10(@types/node@22.20.8)':
     dependencies:
-      '@rushstack/node-core-library': 5.25.5(@types/node@22.20.8)
+      '@rushstack/node-core-library': 5.25.4(@types/node@22.20.8)
       '@rushstack/problem-matcher': 0.2.1(@types/node@22.20.8)
       supports-color: 8.1.1
     optionalDependencies:
       '@types/node': 22.20.8
 
-  '@rushstack/ts-command-line@5.3.21(@types/node@22.20.8)':
+  '@rushstack/ts-command-line@5.3.20(@types/node@22.20.8)':
     dependencies:
-      '@rushstack/terminal': 0.24.11(@types/node@22.20.8)
+      '@rushstack/terminal': 0.24.10(@types/node@22.20.8)
       '@types/argparse': 1.0.38
       argparse: 1.0.10
       string-argv: 0.3.2
