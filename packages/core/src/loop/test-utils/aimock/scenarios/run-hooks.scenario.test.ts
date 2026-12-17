@@ -7,7 +7,7 @@ import type { RunHooks } from '../../../../agent';
 import { noopLogger } from '../../../../logger';
 import { ConsoleLogger } from '../../../../logger/default-logger';
 import { MockMemory } from '../../../../memory/mock';
-import type { ProcessInputStepArgs, ProcessOutputStreamArgs } from '../../../../processors';
+import type { ProcessInputStepArgs, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../../../../processors';
 import { RequestContext } from '../../../../request-context';
 import { createTool } from '../../../../tools';
 import {
@@ -815,6 +815,49 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(log[0]!.event.toolResults).toHaveLength(1);
     expect(log[0]!.event.toolResults![0]).toMatchObject({ toolCallId: 'call_lookup', toolName: 'lookup' });
     expect(log[0]!.event.toolResults![0]!.result).toBeUndefined();
+  });
+
+  it('keep what the run hooks read off the steps the stream and processors get', async () => {
+    const stepsSeen: unknown[] = [];
+
+    const { output, chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      inputProcessors: [
+        {
+          id: 'step-reader',
+          processInputStep: async ({ steps, stepNumber }: ProcessInputStepArgs) => {
+            if (stepNumber === 1) stepsSeen.push(steps);
+            return {};
+          },
+        },
+      ],
+      agentOutputProcessors: [
+        {
+          id: 'redact-lookup',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+            part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: '[redacted]' } } : part,
+          processOutputResult: async ({ messages, result }: ProcessOutputResultArgs) => {
+            stepsSeen.push(result.steps);
+            return messages;
+          },
+        },
+      ],
+      fixtures: toolThenAnswer,
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    stepsSeen.push(
+      await output.steps,
+      chunks!.find(chunk => chunk.type === 'finish'),
+    );
+    expect(stepsSeen).toHaveLength(4);
+    expect(stepsSeen.every(Boolean)).toBe(true);
+    expect(JSON.stringify(stepsSeen)).not.toContain('emittedResult');
   });
 
   itFailsOnInngest('report the result of a call beforeApproval rejected as the stream emitted it', async () => {
