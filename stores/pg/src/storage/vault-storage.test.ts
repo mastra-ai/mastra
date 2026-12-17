@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { expect, it } from 'vitest';
-import { PostgresStore } from '../storage';
+import { PostgresStore, VaultPG } from '../storage';
 
 it('preserves retired sessions, grant isolation and binding fences across PostgreSQL restarts', async () => {
   const schemaName = `vault_${randomUUID().replaceAll('-', '')}`;
@@ -17,7 +17,9 @@ it('preserves retired sessions, grant isolation and binding fences across Postgr
     return vault;
   }
   try {
-    const [first, contender] = await Promise.all([open('writer'), open('contender')]);
+    const first = new VaultPG({ pool: admin, schemaName });
+    await first.init();
+    const contender = await open('contender');
     const wins = await Promise.all(
       [first, contender].map((store, i) =>
         store.compareAndSetBinding({ id: 'race', expected: null, value: String(i) }),
@@ -32,19 +34,59 @@ it('preserves retired sessions, grant isolation and binding fences across Postgr
       target: { type: 'server' as const, serverId: 'worker' },
       bindingId: 'binding',
       active: true,
+      keyId: 'initial',
+      mac: 'issued',
+      expiresAt: new Date(Date.now() + 60000),
     };
-    await first.saveSession(session);
-    const retired = { ...session, active: false, inactiveReason: 'destroyed' };
-    await first.saveSession(retired);
+    const create = { session, expectedMac: null };
+    expect(await first.compareAndSetSession({ ...create, expectedMac: 'missing' })).toBe(false);
+    expect(await first.compareAndSetSession({ ...create, session: { ...session, expiresAt: new Date(0) } })).toBe(
+      false,
+    );
+    expect(await first.compareAndSetSession(create)).toBe(true);
+    expect(await contender.compareAndSetSession(create)).toBe(false);
+    const renewals = ['a', 'b'].map(mac => ({
+      ...session,
+      mac,
+      keyId: 'next',
+      expiresAt: new Date(Date.now() + 120000),
+    }));
+    const results = await Promise.all(
+      [first, contender].map((store, i) =>
+        store.compareAndSetSession({ session: renewals[i]!, expectedMac: session.mac }),
+      ),
+    );
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const renewed = renewals[results.indexOf(true)]!;
+    expect(await first.getSession({ sessionId: 'run' })).toEqual(renewed);
+    const retired = { ...renewed, active: false, inactiveReason: 'destroyed', mac: 'retired' };
+    expect(await first.compareAndSetSession({ session: retired, expectedMac: renewed.mac })).toBe(true);
+    expect(await contender.compareAndSetSession({ session, expectedMac: retired.mac })).toBe(false);
+    const expired = { ...session, sessionId: 'expired' };
+    expect(await first.compareAndSetSession({ session: expired, expectedMac: null })).toBe(true);
+    await admin.query(
+      `UPDATE "${schemaName}".mastra_vault_sessions SET "expiresAtZ"=clock_timestamp() WHERE "sessionId"='expired'`,
+    );
+    expect(await contender.compareAndSetSession({ session: expired, expectedMac: expired.mac })).toBe(false);
     const owner = { ...scope, ownerId: 'alice', ownerKind: 'user' as const };
     const grant = {
       ...owner,
       id: 'grant',
+      keyId: 'initial',
+      mac: 'granted',
       label: 'example',
       hosts: ['example.org'],
       credential: { type: 'static' as const, header: 'authorization' },
       secretCiphertext: 'opaque',
       createdAt: new Date('2026-03-08T01:59:59.123-08:00'),
+    };
+    const revoke = {
+      ...owner,
+      id: grant.id,
+      revokedAt: new Date(),
+      expectedMac: grant.mac,
+      keyId: 'next',
+      mac: 'revoked',
     };
     await first.insertGrant(grant);
     const timestamps = async () =>
@@ -62,7 +104,7 @@ it('preserves retired sessions, grant isolation and binding fences across Postgr
     for (const mismatch of [{ projectId: 'other' }, { environmentId: 'dev' }, { environmentId: undefined }]) {
       expect(await first.listActiveGrants({ ...owner, ...mismatch })).toEqual([]);
       expect(await first.listActiveGrantsForOwners({ ...scope, ...mismatch, owners })).toEqual([]);
-      expect(await first.revokeGrant({ ...owner, ...mismatch, id: grant.id, revokedAt: new Date() })).toBe(false);
+      expect(await first.revokeGrant({ ...revoke, ...mismatch })).toBe(false);
     }
     const agentGrant = {
       ...grant,
@@ -81,9 +123,13 @@ it('preserves retired sessions, grant isolation and binding fences across Postgr
     const peer = await open('peer');
     expect(await reader.getSession({ sessionId: 'run' })).toMatchObject(retired);
     expect(await reader.listActiveGrants(owner)).toEqual([grant]);
-    const revoke = { ...owner, id: grant.id, revokedAt: new Date() };
+    expect(await peer.revokeGrant({ ...revoke, expectedMac: 'stale' })).toBe(false);
     expect(await peer.revokeGrant({ ...revoke, orgId: 'other' })).toBe(false);
-    expect(await peer.revokeGrant(revoke)).toBe(true);
+    expect((await Promise.all([peer.revokeGrant(revoke), reader.revokeGrant(revoke)])).filter(Boolean)).toHaveLength(1);
+    expect(
+      (await admin.query(`SELECT "keyId",mac FROM "${schemaName}".mastra_vault_grants WHERE id=$1`, [grant.id]))
+        .rows[0],
+    ).toEqual({ keyId: revoke.keyId, mac: revoke.mac });
     expect(await timestamps()).toEqual({ createdAtZ: grant.createdAt, revokedAtZ: revoke.revokedAt });
     expect(await reader.listActiveGrantsForOwners({ ...scope, owners: [{ kind: 'user', id: 'alice' }] })).toEqual([]);
     expect(await peer.compareAndSetBinding({ id, expected: 'active', value: 'revoked' })).toBe(true);

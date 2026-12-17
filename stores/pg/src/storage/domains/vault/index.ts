@@ -1,6 +1,6 @@
 import { TABLE_SCHEMAS, TABLE_VAULT_GRANTS, TABLE_VAULT_SESSIONS, VaultStorage } from '@mastra/core/storage';
-import type { StorageVaultGrant, StorageVaultOwnerKey } from '@mastra/core/storage';
-import type { VaultScope, VaultSubject, VaultSession } from '@mastra/core/vault/ee';
+import type { CreateIndexOptions, StorageVaultGrant, StorageVaultOwnerKey } from '@mastra/core/storage';
+import type { VaultScope, VaultSubject, VaultSession, VaultSessionWrite, VaultAuthority } from '@mastra/core/vault/ee';
 
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import type { DbClient } from '../../client';
@@ -23,6 +23,9 @@ const ownerIndex = (schemaPrefix: string) =>
 function rowToSession(row: Record<string, any>): VaultSession {
   return {
     sessionId: row.sessionId,
+    expiresAt: new Date(row.expiresAtZ),
+    keyId: row.keyId,
+    mac: row.mac,
     orgId: row.orgId,
     projectId: row.projectId ?? undefined,
     environmentId: row.environmentId ?? undefined,
@@ -38,6 +41,8 @@ function rowToSession(row: Record<string, any>): VaultSession {
 function rowToGrant(row: Record<string, any>): StorageVaultGrant {
   return {
     id: row.id,
+    keyId: row.keyId,
+    mac: row.mac,
     orgId: row.orgId,
     projectId: row.projectId ?? undefined,
     environmentId: row.environmentId ?? undefined,
@@ -58,13 +63,15 @@ export class VaultPG extends VaultStorage {
   #schemaPrefix: string;
   #skipDefaultIndexes?: boolean;
   #schemaName?: string;
+  #indexes: CreateIndexOptions[];
   #bindings: string;
   #sessions: string;
   #grants: string;
 
   constructor(config: PgDomainConfig) {
     super();
-    const { client, readClient, schemaName, skipDefaultIndexes } = resolvePgConfig(config);
+    const { client, readClient, schemaName, skipDefaultIndexes, indexes } = resolvePgConfig(config);
+    this.#indexes = indexes?.filter(i => i.table === TABLE_VAULT_SESSIONS || i.table === TABLE_VAULT_GRANTS) ?? [];
     this.#schemaName = schemaName;
     this.#client = client;
     this.#db = new PgDB({ client, readClient, schemaName, skipDefaultIndexes });
@@ -125,6 +132,7 @@ export class VaultPG extends VaultStorage {
     }
     await this.#db.createTable({ tableName: TABLE_VAULT_GRANTS, schema: TABLE_SCHEMAS[TABLE_VAULT_GRANTS] });
     if (!this.#skipDefaultIndexes) await this.#db.createIndex(ownerIndex(this.#schemaPrefix));
+    for (const index of this.#indexes) await this.#db.createIndex(index);
   }
 
   async dangerouslyClearAll(): Promise<void> {
@@ -139,31 +147,47 @@ export class VaultPG extends VaultStorage {
     return row ? rowToSession(row) : null;
   }
 
-  async saveSession(s: VaultSession) {
-    await this.#client.none(
-      `INSERT INTO ${this.#sessions} ("sessionId","orgId","principal","target","active","inactiveReason","metadata","projectId","environmentId","bindingId","updatedAt")
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())
-       ON CONFLICT ("sessionId") DO UPDATE SET "projectId"=excluded."projectId","environmentId"=excluded."environmentId","bindingId"=excluded."bindingId","orgId"=EXCLUDED."orgId", "principal"=EXCLUDED."principal",
-         "target"=EXCLUDED."target", "active"=EXCLUDED."active", "inactiveReason"=EXCLUDED."inactiveReason", "metadata"=EXCLUDED."metadata", "updatedAt"=now()`,
-      [
-        s.sessionId,
-        s.orgId,
-        s.principal ? JSON.stringify(s.principal) : null,
-        s.target ? JSON.stringify(s.target) : null,
-        s.active,
-        s.inactiveReason ?? null,
-        s.metadata ? JSON.stringify(s.metadata) : null,
-        s.projectId ?? null,
-        s.environmentId ?? null,
-        s.bindingId ?? null,
-      ],
-    );
+  async compareAndSetSession({ session: s, expectedMac }: VaultSessionWrite) {
+    if (!Number.isFinite(s.expiresAt.getTime())) return false;
+    const values = [
+      s.sessionId,
+      s.orgId,
+      JSON.stringify(s.principal),
+      JSON.stringify(s.target),
+      s.active,
+      s.inactiveReason ?? null,
+      s.metadata ? JSON.stringify(s.metadata) : null,
+      s.projectId ?? null,
+      s.environmentId ?? null,
+      s.bindingId ?? null,
+      s.keyId,
+      s.mac,
+      s.expiresAt.toISOString(),
+    ];
+    if (expectedMac === null) {
+      return !!(await this.#client.oneOrNone(
+        `INSERT INTO ${this.#sessions} ("sessionId","orgId",principal,target,active,"inactiveReason",metadata,"projectId","environmentId","bindingId","keyId",mac,"expiresAt","expiresAtZ","updatedAt","updatedAtZ")
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::timestamptz AT TIME ZONE 'UTC',$13::timestamptz,now(),now()
+         WHERE NOT $5::boolean OR $13::timestamptz > clock_timestamp()
+         ON CONFLICT ("sessionId") DO NOTHING RETURNING "sessionId"`,
+        values,
+      ));
+    }
+    return !!(await this.#client.oneOrNone(
+      `UPDATE ${this.#sessions} SET "orgId"=$2,principal=$3,target=$4,active=$5,"inactiveReason"=$6,metadata=$7,
+         "projectId"=$8,"environmentId"=$9,"bindingId"=$10,"keyId"=$11,mac=$12,
+         "expiresAt"=$13::timestamptz AT TIME ZONE 'UTC',"expiresAtZ"=$13::timestamptz,"updatedAt"=now(),"updatedAtZ"=now()
+       WHERE "sessionId"=$1 AND active AND mac=$14
+         AND (NOT $5::boolean OR ("expiresAtZ" > clock_timestamp() AND $13::timestamptz > clock_timestamp()))
+       RETURNING "sessionId"`,
+      [...values, expectedMac],
+    ));
   }
 
   async insertGrant(g: StorageVaultGrant) {
     await this.#client.none(
-      `INSERT INTO ${this.#grants} ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId","createdAtZ","revokedAtZ")
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+      `INSERT INTO ${this.#grants} ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId","createdAtZ","revokedAtZ","keyId",mac)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
       [
         g.id,
         g.orgId,
@@ -179,6 +203,8 @@ export class VaultPG extends VaultStorage {
         g.environmentId ?? null,
         g.createdAt.toISOString(),
         g.revokedAt?.toISOString() ?? null,
+        g.keyId,
+        g.mac,
       ],
     );
   }
@@ -216,10 +242,25 @@ export class VaultPG extends VaultStorage {
     ownerKind,
     ownerId,
     revokedAt,
-  }: StorageVaultOwnerKey & { id: string; revokedAt: Date }) {
+    expectedMac,
+    keyId,
+    mac,
+  }: StorageVaultOwnerKey & VaultAuthority & { expectedMac: string; id: string; revokedAt: Date }) {
     const rows = await this.#client.manyOrNone(
-      `UPDATE ${this.#grants} SET "revokedAt" = $1, "revokedAtZ" = $8 WHERE "id" = $2 AND "orgId" = $3 AND "ownerKind" = $4 AND "ownerId" = $5 AND "projectId" IS NOT DISTINCT FROM $6 AND "environmentId" IS NOT DISTINCT FROM $7 AND ("revokedAt" IS NULL) RETURNING "id"`,
-      [revokedAt, id, orgId, ownerKind, ownerId, projectId ?? null, environmentId ?? null, revokedAt.toISOString()],
+      `UPDATE ${this.#grants} SET "revokedAt" = $1, "revokedAtZ" = $8,"keyId"=$9,mac=$10 WHERE mac=$11 AND "id" = $2 AND "orgId" = $3 AND "ownerKind" = $4 AND "ownerId" = $5 AND "projectId" IS NOT DISTINCT FROM $6 AND "environmentId" IS NOT DISTINCT FROM $7 AND ("revokedAt" IS NULL) RETURNING "id"`,
+      [
+        revokedAt,
+        id,
+        orgId,
+        ownerKind,
+        ownerId,
+        projectId ?? null,
+        environmentId ?? null,
+        revokedAt.toISOString(),
+        keyId,
+        mac,
+        expectedMac,
+      ],
     );
     return rows.length > 0;
   }
