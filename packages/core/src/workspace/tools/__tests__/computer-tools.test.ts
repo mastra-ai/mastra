@@ -9,8 +9,8 @@
 
 import { describe, it, expect, vi } from 'vitest';
 
-import { AccessibilityRefError } from '../..';
 import { WORKSPACE_TOOLS } from '../../constants';
+import { AccessibilityRefError } from '../../index';
 import type { AccessibilitySnapshot, ComputerAccessibility, SandboxComputer, WorkspaceSandbox } from '../../sandbox';
 import { Workspace } from '../../workspace';
 import { computerScreenshotTool } from '../computer-screenshot';
@@ -532,6 +532,18 @@ describe('accessibility tools', () => {
     expect(computer.screenshot).not.toHaveBeenCalled();
   });
 
+  it('passes provider-defined refs through unchanged', async () => {
+    const { computer, accessibility } = computerWithAccessibility();
+    const { workspace, emitted } = await setup(computer);
+    const result = await emitted[WORKSPACE_TOOLS.COMPUTER.ACCESSIBILITY_ACT].execute(
+      { ref: 'button-save', action: 'click' },
+      { workspace },
+    );
+
+    expect(result).not.toMatchObject({ error: true });
+    expect(accessibility.act).toHaveBeenCalledWith('button-save', 'click');
+  });
+
   it('tree notes truncation and applies schema defaults', async () => {
     const { computer, accessibility } = computerWithAccessibility({
       getTree: vi.fn(async () => ({ ...SNAPSHOT, truncated: true })),
@@ -648,16 +660,7 @@ describe('accessibility tools', () => {
     ]) {
       await expect(tree.execute(input, { workspace }), JSON.stringify(input)).resolves.toMatchObject({ error: true });
     }
-    for (const ref of [
-      'g1.s7',
-      'g1..1',
-      '.s7.1',
-      'g1.s7.x',
-      'g 1.s7.1',
-      'g1.s7.1;rm',
-      'g1.s7.1234567',
-      `${'g'.repeat(17)}.${'s'.repeat(16)}.999999`,
-    ]) {
+    for (const ref of ['', 'r'.repeat(257)]) {
       await expect(act.execute({ ref, action: 'click' }, { workspace }), ref).resolves.toMatchObject({ error: true });
     }
     await expect(act.execute({ ref: 'g1.s7.1', action: '' }, { workspace })).resolves.toMatchObject({ error: true });
