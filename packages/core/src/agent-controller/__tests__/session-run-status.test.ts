@@ -87,8 +87,26 @@ describe('AgentController durable run status', () => {
       { type: 'run_status', runId, status: 'success' },
     ]);
 
-    const defaultResult: void = await session.sendMessage({ content: 'Complete another task' });
-    expect(defaultResult).toBeUndefined();
+    const publish = pubsub.publish.bind(pubsub);
+    let rejectedWrites = 0;
+    const fault = vi.spyOn(pubsub, 'publish').mockImplementation(async (topic, event) => {
+      if (event.data?.type === 'user-message-admitted') {
+        rejectedWrites++;
+        throw new Error('Admission journal unavailable');
+      }
+      await publish(topic, event);
+    });
+    try {
+      const defaultResult: void = await session.sendMessage({ content: 'Complete another task' });
+      expect(defaultResult).toBeUndefined();
+      expect(rejectedWrites).toBeGreaterThan(0);
+      await vi.waitFor(() => {
+        expect(liveStatuses.at(-1)).toMatchObject({ status: 'success' });
+        expect(liveStatuses.at(-1)?.runId).not.toBe(runId);
+      });
+    } finally {
+      fault.mockRestore();
+    }
 
     session.thread.detachFromCurrent();
     await controller.destroy();
@@ -212,8 +230,13 @@ describe('AgentController durable run status', () => {
     await vi.waitFor(async () => expect(await session.getRunStatus({ signalId })).toMatchObject({ status: 'running' }));
     const running = await session.getRunStatus({ signalId });
 
-    await session.abort();
-    await sending;
+    const followUp = session.sendMessage({ content: 'One more thing', signalId: 'follow-up' });
+    try {
+      await vi.waitFor(async () => expect(await session.getRunStatus({ signalId: 'follow-up' })).toEqual(running));
+    } finally {
+      await session.abort();
+      await Promise.all([sending, followUp]);
+    }
 
     await vi.waitFor(async () =>
       expect(await session.getRunStatus({ runId: running!.runId })).toEqual({

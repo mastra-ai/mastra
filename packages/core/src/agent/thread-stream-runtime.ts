@@ -9138,8 +9138,8 @@ export class AgentThreadStreamRuntime {
       } else {
         settledRunIds.set(runId, streamId);
       }
-      runStatuses.set(runId, { streamId, status, ...(failure ? { failure } : {}) });
       if (!options.withRunStatus) return;
+      runStatuses.set(runId, { streamId, status, ...(failure ? { failure } : {}) });
       statuses.push({
         streamId,
         chunk: { type: 'thread-run-status', runId, from: ChunkFrom.AGENT, payload: { status } },
@@ -9560,7 +9560,16 @@ export class AgentThreadStreamRuntime {
       const data = event.data as AgentThreadStreamRuntimeEvent | undefined;
       if (!data) return;
       if (data.type === 'user-message-presentation') {
-        enqueuePresentation(data.chunk);
+        const { chunk } = data;
+        // A local follow-up announces admission through its pending presentation, not a queued preview.
+        if (
+          options.withRunStatus &&
+          chunk.type === 'data-user-message-pending' &&
+          chunk.data.metadata?.status === 'pending'
+        ) {
+          admittedRunIdsBySignalId.set(chunk.data.id, chunk.runId);
+        }
+        enqueuePresentation(chunk);
         return;
       }
       if (data.type === 'user-message-delivered') {
@@ -9568,7 +9577,7 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if (data.type === 'user-message-admitted') {
-        admittedRunIdsBySignalId.set(data.signalId, data.admittedRunId);
+        if (options.withRunStatus) admittedRunIdsBySignalId.set(data.signalId, data.admittedRunId);
         return;
       }
       if ('streamId' in data && data.streamId !== undefined && supersededStreamIds.has(data.streamId)) return;
@@ -11403,7 +11412,7 @@ export class AgentThreadStreamRuntime {
         }
         if (localAcceptance.error) throw new Error(localAcceptance.error);
         if (signal.type === 'user') {
-          await this.#publishAndWait(pubsub, reservedKey, {
+          this.#publish(pubsub, reservedKey, {
             type: 'user-message-admitted',
             signalId: signal.id,
             admittedRunId: localAcceptance.runId,
@@ -11547,7 +11556,7 @@ export class AgentThreadStreamRuntime {
       this.#startLeaseRenewal(resolvedPubSub, reservedKey, reservedRunId, threadLeaseOwner(reservedRunId));
       try {
         if (signal.type === 'user') {
-          await this.#publishAndWait(pubsub, reservedKey, {
+          this.#publish(pubsub, reservedKey, {
             type: 'user-message-admitted',
             signalId: signal.id,
             admittedRunId: reservedRunId,
