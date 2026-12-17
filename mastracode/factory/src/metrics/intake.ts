@@ -22,6 +22,13 @@ export function keepIntakeSource(source: IntakeSource): void {
   }
 }
 
+// A partial attempt can repair a missed event even if another item needs retrying.
+export function recordReplayed(source: IntakeSource, kind: string, count: number) {
+  const metrics = factoryMetrics();
+  if (count > 0 && metrics.enabled('intake'))
+    metrics.count('intake', 'mastra_factory_intake_replayed_total', { source, kind }, count);
+}
+
 /**
  * One reconcile sweep. `replayed` counts changes the sweep found that live events never
  * delivered: each one is a missed webhook.
@@ -33,8 +40,7 @@ export function recordReconcileSweep(
 ): void {
   const metrics = factoryMetrics();
   if (!metrics.enabled('intake')) return;
-  if (result.replayed > 0)
-    metrics.count('intake', 'mastra_factory_intake_replayed_total', { source, kind }, result.replayed);
+  recordReplayed(source, kind, result.replayed);
   if (result.ok) lastSweepAt.set(`${source}:${kind}`, { source, kind, at: Date.now() });
   else metrics.count('intake', 'mastra_factory_intake_sweep_failures_total', { source, kind });
 }

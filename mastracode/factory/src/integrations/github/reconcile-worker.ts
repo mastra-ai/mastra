@@ -3,7 +3,7 @@ import type { LeaseProvider, PubSub } from '@mastra/core/events';
 import { MastraWorker } from '@mastra/core/worker';
 import type { WorkerDeps } from '@mastra/core/worker';
 
-import { recordReconcileSweep, recordSweepWorkerStarted } from '../../metrics/intake.js';
+import { recordReconcileSweep, recordReplayed, recordSweepWorkerStarted } from '../../metrics/intake.js';
 import type { IntegrationStorage } from '../../storage/domains/integrations/base.js';
 import type {
   ConfiguredExternalRepositoryKey,
@@ -113,12 +113,18 @@ export class GithubReconcileWorker extends MastraWorker {
         ...(this.#discover ? { discovery: this.#discoveryIntervalMs } : {}),
         ...(this.#reconcileIssues ? { issues: this.#issueIntervalMs } : {}),
       },
+      completed(due, results) {
+        for (const [operation, kind] of Object.entries({ pullRequests: 'merge_close', discovery: 'open' })) {
+          if (!due.includes(operation)) continue;
+          const ok = !results.some(
+            result =>
+              result.status === 'failed' && (result.operation === operation || result.operation === 'discovery-failed'),
+          );
+          recordReconcileSweep('github', kind, { ok, replayed: 0 });
+        }
+      },
       discover: async ({ due }) => {
         const keys = await this.#sourceControl.projectRepositories.listConfiguredExternalKeys();
-        if (!keys.length) {
-          if (due.includes('pullRequests')) recordReconcileSweep('github', 'merge_close', { replayed: 0, ok: true });
-          if (due.includes('discovery')) recordReconcileSweep('github', 'open', { replayed: 0, ok: true });
-        }
         return due.flatMap(operation => keys.map(key => ({ operation, key: JSON.stringify(key) })));
       },
       execute: async ({ operation, key }, check) => {
@@ -127,25 +133,17 @@ export class GithubReconcileWorker extends MastraWorker {
         if (!targets.length) return 'skipped';
         return inRepositorySweep(operation, check, async () => {
           await check();
-          const kind = operation === 'pullRequests' ? 'merge_close' : operation === 'discovery' ? 'open' : undefined;
-          let ok = false;
-          let replayed = 0;
-          try {
-            if (operation === 'pullRequests' && this.#reconcile) {
-              const result = await this.#reconcile(targets);
-              replayed = result.merged + result.closed;
-              ok = !result.failed;
-            } else if (operation === 'discovery' && this.#discover) {
-              const result = await this.#discover(targets);
-              replayed = result.created + result.repaired;
-              ok = !result.failed;
-            } else if (operation === 'issues' && this.#reconcileIssues) {
-              ok = !(await this.#reconcileIssues(targets)).failed;
-            } else return 'skipped' as const;
-            if (!ok) throw new Error('GitHub reconcile failed');
-          } finally {
-            if (kind) recordReconcileSweep('github', kind, { replayed, ok });
-          }
+          if (operation === 'pullRequests' && this.#reconcile) {
+            const result = await this.#reconcile(targets);
+            recordReplayed('github', 'merge_close', result.merged + result.closed);
+            if (result.failed) throw new Error('GitHub reconcile failed');
+          } else if (operation === 'discovery' && this.#discover) {
+            const result = await this.#discover(targets);
+            recordReplayed('github', 'open', result.created + result.repaired);
+            if (result.failed) throw new Error('GitHub discovery failed');
+          } else if (operation === 'issues' && this.#reconcileIssues) {
+            if ((await this.#reconcileIssues(targets)).failed) throw new Error('GitHub issue reconcile failed');
+          } else return 'skipped' as const;
         });
       },
     };

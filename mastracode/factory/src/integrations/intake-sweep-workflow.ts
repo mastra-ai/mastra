@@ -11,6 +11,7 @@ export interface IntakeSource {
   intervals: Record<string, number>;
   discover(batch: IntakeBatch): Promise<IntakeTarget[]>;
   backlogTargets?(keys: string[]): IntakeTarget[];
+  completed?(due: string[], results: Result[]): void;
   execute: IntakeExecutor;
 }
 const targetSchema = z.object({ index: z.number().int().nonnegative(), operation: z.string() });
@@ -144,14 +145,16 @@ export class IntakeSweep {
     }
   }
 
-  finish(run: string) {
-    return this.change(state => {
+  async finish(run: string) {
+    const completed = await this.change(state => {
       const active = state.active;
       if (!active || active.run !== run || active.token || active.targets?.length !== active.results.length)
         throw lost();
       delete state.active;
-      return active.results;
+      return active;
     });
+    this.source.completed?.(completed.due, completed.results);
+    return completed.results;
   }
 }
 

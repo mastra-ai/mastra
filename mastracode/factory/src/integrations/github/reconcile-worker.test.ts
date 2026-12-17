@@ -1,6 +1,10 @@
+import { Mastra } from '@mastra/core/mastra';
 import type { WorkerDeps } from '@mastra/core/worker';
+import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as metrics from '../../metrics/intake.js';
+import { IntegrationStorage } from '../../storage/domains/integrations/base.js';
 import type { GithubIssueReconcileSummary } from './issue-reconciler.js';
 import { GithubReconcileWorker } from './reconcile-worker.js';
 import type { GithubReconcileRepositorySource } from './reconcile-worker.js';
@@ -406,4 +410,39 @@ describe('GithubReconcileWorker', () => {
         }),
     ).toThrow(/positive number/);
   });
+});
+
+it('counts one failed durable sweep even when a sibling succeeds after retries', async () => {
+  const db = new LibSQLFactoryStorage({ id: 'metrics', url: ':memory:' });
+  const storage = db.registerDomain(new IntegrationStorage());
+  await db.init();
+  const record = vi.spyOn(metrics, 'recordReconcileSweep');
+  const reconcile = vi.fn(async ([repo]: ReconcileRepository[]) => ({
+    ...EMPTY_SUMMARY,
+    failed: repo?.id === 99 ? 1 : 0,
+  }));
+  const runner = new GithubReconcileWorker({
+    reconcile,
+    sourceControl: repositorySource({
+      keys: ['99', '100'].map(repositoryExternalId => ({ installationExternalId: '17', repositoryExternalId })),
+      slugByExternalId: { 99: 'a/b', 100: 'a/c' },
+      orgIdByExternalId: { 99: 'one', 100: 'one' },
+    }),
+  }).durable(storage);
+  const mastra = new Mastra({
+    logger: false,
+    storage: db.getMastraStorage(),
+    workers: [runner],
+    workflows: { [runner.workflow.id]: runner.workflow },
+  });
+  try {
+    await mastra.startWorkers();
+    await vi.waitFor(() => expect(record).toHaveBeenCalled(), { timeout: 5000 });
+    expect(reconcile).toHaveBeenCalledTimes(4);
+    expect(record.mock.calls).toEqual([['github', 'merge_close', { ok: false, replayed: 0 }]]);
+  } finally {
+    record.mockRestore();
+    await mastra.shutdown();
+    await db.close();
+  }
 });
