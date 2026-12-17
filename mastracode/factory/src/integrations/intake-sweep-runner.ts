@@ -5,7 +5,7 @@ import { probeSchedulesAvailable } from '../environment/build-schedule.js';
 import type { ScheduleService } from '../environment/build-schedule.js';
 import type { IntegrationStorage } from '../storage/domains/integrations/base.js';
 import { IntakeSweep, intakeWorkflow } from './intake-sweep-workflow.js';
-import type { IntakeSource } from './intake-sweep-workflow.js';
+import type { IntakeExecutor, IntakeSource } from './intake-sweep-workflow.js';
 
 export function cadence(intervals: number[]) {
   const interval = Math.min(...intervals);
@@ -39,7 +39,7 @@ async function schedule(schedules: ScheduleService, workflowId: string, cron?: s
 }
 
 export class IntakeRunner extends MastraWorker {
-  backlog?: IntakeSource['execute'];
+  backlog?: IntakeExecutor;
   readonly workflow;
   readonly sweep: IntakeSweep;
   #started = false;

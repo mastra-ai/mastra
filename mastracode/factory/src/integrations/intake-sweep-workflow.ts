@@ -4,10 +4,11 @@ import type { IntegrationStorage } from '../storage/domains/integrations/base.js
 
 export type IntakeTarget = { operation: string; key: string };
 export type IntakeBatch = { due: string[]; backlog: string[] };
+export type IntakeExecutor = (target: IntakeTarget, check: () => Promise<void>) => Promise<'skipped' | void>;
 export interface IntakeSource {
   intervals: Record<string, number>;
   discover(batch: IntakeBatch): Promise<IntakeTarget[]>;
-  execute(target: IntakeTarget, check: () => Promise<void>): Promise<'skipped' | void>;
+  execute: IntakeExecutor;
 }
 const targetSchema = z.object({ index: z.number().int().nonnegative(), operation: z.string() });
 const resultSchema = targetSchema.extend({ attempts: z.number(), status: z.enum(['success', 'failed', 'skipped']) });
