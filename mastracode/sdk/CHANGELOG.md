@@ -1,5 +1,21 @@
 # @mastra/code-sdk
 
+## 1.24.0-alpha.17
+
+### Patch Changes
+
+- dependencies updates: ([#29496](https://github.com/mastra-ai/mastra/pull/29496))
+  - Updated dependency [`@aws-sdk/credential-providers@^3.1189.0` ↗︎](https://www.npmjs.com/package/@aws-sdk/credential-providers/v/3.1189.0) (from `^3.1156.0`, in `dependencies`)
+
+- The Code SDK now requires a version of `@mastra/core` that exports the Vault table schemas used by its PostgreSQL dependency. ([#33386](https://github.com/mastra-ai/mastra/pull/33386))
+
+- Updated dependencies [[`e42ab85`](https://github.com/mastra-ai/mastra/commit/e42ab856680c48065b0780ed3ea33b07e529aefc), [`7a1dd9b`](https://github.com/mastra-ai/mastra/commit/7a1dd9b271a5d4bbc6a3aff3670a50d257785c5f), [`59a0546`](https://github.com/mastra-ai/mastra/commit/59a0546f9f0208780808f9af8382623fe4744fc5), [`934f53a`](https://github.com/mastra-ai/mastra/commit/934f53a34b4b1a47ea501381b66862eb1e643b5a), [`ce0c31d`](https://github.com/mastra-ai/mastra/commit/ce0c31df709cf786f5889bd22a5d5863240858c9)]:
+  - @mastra/core@1.90.0-alpha.16
+  - @mastra/libsql@1.35.0-alpha.8
+  - @mastra/pg@1.41.0-alpha.9
+  - @mastra/client-js@1.66.0-alpha.16
+  - @mastra/mcp@2.13.1-alpha.3
+
 ## 1.24.0-alpha.16
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @mastra/turso
 
+## 0.1.27-alpha.8
+
+### Patch Changes
+
+- Raised the `@mastra/core` peer minimum to 1.90.0-alpha.15 to match LibSQL's Vault storage requirements. ([#33385](https://github.com/mastra-ai/mastra/pull/33385))
+
+- Updated dependencies [[`e42ab85`](https://github.com/mastra-ai/mastra/commit/e42ab856680c48065b0780ed3ea33b07e529aefc), [`7a1dd9b`](https://github.com/mastra-ai/mastra/commit/7a1dd9b271a5d4bbc6a3aff3670a50d257785c5f), [`59a0546`](https://github.com/mastra-ai/mastra/commit/59a0546f9f0208780808f9af8382623fe4744fc5), [`934f53a`](https://github.com/mastra-ai/mastra/commit/934f53a34b4b1a47ea501381b66862eb1e643b5a)]:
+  - @mastra/core@1.90.0-alpha.16
+  - @mastra/libsql@1.35.0-alpha.8
+
 ## 0.1.27-alpha.7
 
 ### Patch Changes

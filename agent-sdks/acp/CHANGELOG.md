@@ -1,5 +1,26 @@
 # @mastra/acp
 
+## 0.5.0-alpha.0
+
+### Minor Changes
+
+- Added support for ACP session config options, so you can discover and change settings such as reasoning effort before prompting an agent. ([#33726](https://github.com/mastra-ai/mastra/pull/33726))
+
+  ```ts
+  const options = await agent.getConfigOptions();
+  const effort = options.find(option => option.category === 'thought_level');
+  if (effort) {
+    const updated = await agent.setConfigOption(effort.id, 'low');
+  }
+  ```
+
+  `getAvailableModels()`, `setModel()`, and the `model` option now use the agent's `model` config option when it is advertised, including grouped choices. Agents that only support the legacy model API keep working as before.
+
+### Patch Changes
+
+- Updated dependencies [[`e42ab85`](https://github.com/mastra-ai/mastra/commit/e42ab856680c48065b0780ed3ea33b07e529aefc), [`59a0546`](https://github.com/mastra-ai/mastra/commit/59a0546f9f0208780808f9af8382623fe4744fc5), [`934f53a`](https://github.com/mastra-ai/mastra/commit/934f53a34b4b1a47ea501381b66862eb1e643b5a)]:
+  - @mastra/core@1.90.0-alpha.16
+
 ## 0.4.5
 
 ### Patch Changes

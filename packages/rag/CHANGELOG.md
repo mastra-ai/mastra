@@ -1,5 +1,14 @@
 # @mastra/rag
 
+## 2.8.4-alpha.3
+
+### Patch Changes
+
+- dependencies updates: ([#29496](https://github.com/mastra-ai/mastra/pull/29496))
+  - Updated dependency [`@aws-sdk/client-bedrock-agent-runtime@^3.1189.0` ↗︎](https://www.npmjs.com/package/@aws-sdk/client-bedrock-agent-runtime/v/3.1189.0) (from `^3.1156.0`, in `dependencies`)
+- Updated dependencies [[`e42ab85`](https://github.com/mastra-ai/mastra/commit/e42ab856680c48065b0780ed3ea33b07e529aefc), [`59a0546`](https://github.com/mastra-ai/mastra/commit/59a0546f9f0208780808f9af8382623fe4744fc5), [`934f53a`](https://github.com/mastra-ai/mastra/commit/934f53a34b4b1a47ea501381b66862eb1e643b5a)]:
+  - @mastra/core@1.90.0-alpha.16
+
 ## 2.8.4-alpha.2
 
 ### Patch Changes

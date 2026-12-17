@@ -1,5 +1,15 @@
 # @mastra/react
 
+## 1.19.0-alpha.16
+
+### Patch Changes
+
+- dependencies updates: ([#33718](https://github.com/mastra-ai/mastra/pull/33718))
+  - Updated dependency [`shiki@^4.6.1` ↗︎](https://www.npmjs.com/package/shiki/v/4.6.1) (from `^1.29.2`, in `dependencies`)
+- Updated dependencies [[`e42ab85`](https://github.com/mastra-ai/mastra/commit/e42ab856680c48065b0780ed3ea33b07e529aefc), [`59a0546`](https://github.com/mastra-ai/mastra/commit/59a0546f9f0208780808f9af8382623fe4744fc5), [`934f53a`](https://github.com/mastra-ai/mastra/commit/934f53a34b4b1a47ea501381b66862eb1e643b5a)]:
+  - @mastra/core@1.90.0-alpha.16
+  - @mastra/client-js@1.66.0-alpha.16
+
 ## 1.19.0-alpha.15
 
 ### Patch Changes

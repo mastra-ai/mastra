@@ -1,5 +1,24 @@
 # @mastra/pg
 
+## 1.41.0-alpha.9
+
+### Minor Changes
+
+- Added PostgreSQL persistence for Enterprise Vault sessions, grants, and bindings. `PostgresStore` now provides the `vault` storage domain. ([#33386](https://github.com/mastra-ai/mastra/pull/33386))
+
+  ```ts
+  import { PostgresStore } from '@mastra/pg';
+
+  const storage = new PostgresStore({ id: 'postgres', connectionString: process.env.DATABASE_URL! });
+  await storage.init();
+  const vault = await storage.getStore('vault');
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`e42ab85`](https://github.com/mastra-ai/mastra/commit/e42ab856680c48065b0780ed3ea33b07e529aefc), [`59a0546`](https://github.com/mastra-ai/mastra/commit/59a0546f9f0208780808f9af8382623fe4744fc5), [`934f53a`](https://github.com/mastra-ai/mastra/commit/934f53a34b4b1a47ea501381b66862eb1e643b5a)]:
+  - @mastra/core@1.90.0-alpha.16
+
 ## 1.41.0-alpha.8
 
 ### Minor Changes

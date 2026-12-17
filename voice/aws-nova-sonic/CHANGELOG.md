@@ -1,5 +1,13 @@
 # @mastra/voice-aws-nova-sonic
 
+## 0.2.8-alpha.0
+
+### Patch Changes
+
+- dependencies updates: ([#29496](https://github.com/mastra-ai/mastra/pull/29496))
+  - Updated dependency [`@aws-sdk/client-bedrock-runtime@^3.1189.0` ↗︎](https://www.npmjs.com/package/@aws-sdk/client-bedrock-runtime/v/3.1189.0) (from `^3.1156.0`, in `dependencies`)
+  - Updated dependency [`@aws-sdk/credential-provider-node@^3.972.102` ↗︎](https://www.npmjs.com/package/@aws-sdk/credential-provider-node/v/3.972.102) (from `^3.972.88`, in `dependencies`)
+
 ## 0.2.7
 
 ### Patch Changes

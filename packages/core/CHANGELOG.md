@@ -1,5 +1,30 @@
 # @mastra/core
 
+## 1.90.0-alpha.16
+
+### Minor Changes
+
+- Added Enterprise Vault server and sandbox bindings. Use `vault.bind()` to isolate grants and `getBinding()` to recover a binding from trusted storage before rotating its token with `renew()`. Sessions expire after five minutes by default; set `session.ttlMs` to customize the lease. ([#33399](https://github.com/mastra-ai/mastra/pull/33399))
+
+  ```ts
+  const options = {
+    orgId: 'org',
+    userId: 'user',
+    target: { type: 'server', serverId: 'worker' },
+    proxyUrl: 'https://vault.example.com',
+  } as const;
+
+  const binding = await vault.bind(options);
+  const recovered = await vault.getBinding({ ...options, bindingId: binding.id });
+  const config = await recovered.renew();
+  ```
+
+### Patch Changes
+
+- Fixed scheduled agent runs being cut off during shutdown. `AgentScheduleWorker` now honors the `drainTimeout` passed to `mastra.stopWorkers()`: in pull mode it forwards the remaining budget to its transport instead of falling back to 5 seconds, and in push mode it waits for in-flight schedule fires (including `onFinish` hooks and trigger history) before returning. ([#33729](https://github.com/mastra-ai/mastra/pull/33729))
+
+- Fixed `ToolSearchProcessor` with `injectCatalog: true` steering models into calling catalog tools before they were loaded. The auto-load catalog no longer says listed tools can be called now; it tells the model to call `search_tools` first. When a model calls a tool that isn't loaded, the error now says to call `load_tool` or `search_tools` first when those tools are available. Fixes #32956. ([#33368](https://github.com/mastra-ai/mastra/pull/33368))
+
 ## 1.90.0-alpha.15
 
 ### Minor Changes

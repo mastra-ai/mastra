@@ -1,5 +1,15 @@
 # @mastra/playground-ui
 
+## 75.0.0-alpha.16
+
+### Patch Changes
+
+- Updated dependencies [[`f80939d`](https://github.com/mastra-ai/mastra/commit/f80939d4d7663969511c5f7070429331b915a43a), [`e42ab85`](https://github.com/mastra-ai/mastra/commit/e42ab856680c48065b0780ed3ea33b07e529aefc), [`59a0546`](https://github.com/mastra-ai/mastra/commit/59a0546f9f0208780808f9af8382623fe4744fc5), [`934f53a`](https://github.com/mastra-ai/mastra/commit/934f53a34b4b1a47ea501381b66862eb1e643b5a)]:
+  - @mastra/react@1.19.0-alpha.16
+  - @mastra/core@1.90.0-alpha.16
+  - @mastra/client-js@1.66.0-alpha.16
+  - @mastra/ai-sdk@1.12.4-alpha.1
+
 ## 75.0.0-alpha.15
 
 ### Patch Changes
