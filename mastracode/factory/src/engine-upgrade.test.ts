@@ -4,7 +4,7 @@
  * boot, Factory ends such a run and wakes its session, so the call parks again, on the evented
  * engine, where a person's approval runs it.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,11 +19,13 @@ import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createWorkflowBoardEngine } from './board-engine/workflow-engine.js';
+import { ENGINE_UPGRADE_CONTINUE } from './engine-upgrade.js';
 import { MastraFactory } from './factory.js';
 import { GithubIntegration } from './integrations/github/integration.js';
 import { mountApiRoutes } from './routes/test-utils.js';
 import { createFactorySecretEncryption } from './secret-encryption.js';
 import type { ModelCredentialsStorage } from './storage/domains/credentials/base.js';
+import { FACTORY_SESSION_NOTIFICATION_SOURCE } from './tools/deliver.js';
 
 /** Set while the test boots the release before this one, which mounted the plain agent. */
 const engine = vi.hoisted(() => ({ plain: false, wakeFails: false }));
@@ -32,7 +34,8 @@ vi.mock('./tools/deliver.js', async importOriginal => {
   return {
     ...actual,
     deliverFactorySessionNotification: (...args: Parameters<typeof actual.deliverFactorySessionNotification>) => {
-      if (engine.wakeFails && args[1].kind === 'engine-upgrade') throw new Error('The session store is unavailable.');
+      if (engine.wakeFails && args[0].notification.kind === 'engine-upgrade')
+        throw new Error('The session store is unavailable.');
       return actual.deliverFactorySessionNotification(...args);
     },
   };
@@ -129,11 +132,12 @@ afterEach(() => {
 
 describe('a Factory upgraded onto the evented engine', () => {
   it.each([
-    ['', false],
-    [', after a boot that could not wake its session', true],
-  ])(
+    ['', 'clean'],
+    [', after a boot that could not wake its session', 'wake-failed'],
+    [', after a boot that stored its continuation and stopped before sending it', 'stored-unsent'],
+  ] as const)(
     'parks again, on the evented engine, a tool call left waiting for approval on the plain one%s',
-    async (_, wakeFailsOnce) => {
+    async (_, before) => {
       const dir = mkdtempSync(join(tmpdir(), 'factory-engine-upgrade-'));
       const url = `file:${join(dir, 'factory.db')}`;
       const model = new LLMock({ port: 0 });
@@ -157,50 +161,72 @@ describe('a Factory upgraded onto the evented engine', () => {
         // The release before: a session's task_write waits for its owner's approval, on the plain engine.
         engine.plain = true;
         running = await boot(url);
-        const before = running;
-        expect(before.mastra.getAgentById('code-agent').durable).toBeFalsy();
-        await before.storage
+        const earlier = running;
+        expect(earlier.mastra.getAgentById('code-agent').durable).toBeFalsy();
+        await earlier.storage
           .getDomain<ModelCredentialsStorage>('model-credentials')
           .setCredential({ orgId: ORG }, 'openai', { type: 'api_key', key: 'sk-upgrade-test' });
-        const { project } = await (await before.send('POST', '/web/factory/projects', { name: 'Upgrade' })).json();
-        await before.send('PATCH', `/web/factory/projects/${project.id}`, { defaultModelId: 'openai/gpt-5.6-sol' });
-        const installation = await before.sourceControl.installations.upsert({
+        const { project } = await (await earlier.send('POST', '/web/factory/projects', { name: 'Upgrade' })).json();
+        await earlier.send('PATCH', `/web/factory/projects/${project.id}`, { defaultModelId: 'openai/gpt-5.6-sol' });
+        const installation = await earlier.sourceControl.installations.upsert({
           orgId: ORG,
           connectedByUserId: USER,
           externalId: '123',
         });
-        const repository = await before.sourceControl.repositories.upsert({
+        const repository = await earlier.sourceControl.repositories.upsert({
           orgId: ORG,
           input: { installationId: installation.id, externalId: '456', slug: 'upgrade/project', defaultBranch: 'main' },
         });
-        const connection = await before.sourceControl.connections.create({
+        const connection = await earlier.sourceControl.connections.create({
           orgId: ORG,
           factoryProjectId: project.id,
           installationId: installation.id,
           createdByUserId: USER,
         });
-        const projectRepository = await before.sourceControl.projectRepositories.link({
+        const projectRepository = await earlier.sourceControl.projectRepositories.link({
           orgId: ORG,
           connectionId: connection.id,
           repositoryId: repository.id,
         });
         const sessionId = randomUUID();
-        const created = await before.send('POST', `/web/source-control/projects/${projectRepository.id}/sessions`, {
+        const created = await earlier.send('POST', `/web/source-control/projects/${projectRepository.id}/sessions`, {
           sessionId,
         });
         expect(created.status, await created.text()).toBe(200);
         const requestContext = userContext();
-        const session = (await before.controller.getSession(sessionId, requestContext))!;
+        const session = (await earlier.controller.getSession(sessionId, requestContext))!;
         await session.state.set({ yolo: false });
         const threadId = session.thread.getId()!;
         const turn = session.sendMessage({ content: 'Record the task.', requestContext });
         void turn.catch(() => undefined);
         await expect.poll(() => session.hasPersistedToolApproval('call_plain'), { timeout: 20_000 }).toBe(true);
+        if (before === 'stored-unsent') {
+          // A boot on this release stored the keyed continuation, then stopped before sending it.
+          const workflows = (await earlier.storage.getMastraStorage().getStore('workflows'))!;
+          const [parked] = (await workflows.listWorkflowRuns({ workflowName: 'agentic-loop', status: 'suspended' }))
+            .runs;
+          const thread = await earlier.controller.queryThreadById({ threadId });
+          const notifications = (await earlier.storage.getMastraStorage().getStore('notifications'))!;
+          await notifications.createNotification({
+            // Core's record id for a keyed notification, so the next boot's send finds it a duplicate.
+            id: `idem-${createHash('sha256').update(`factory-engine-upgrade:${parked!.runId}`).digest('hex').slice(0, 32)}`,
+            threadId,
+            resourceId: thread!.resourceId,
+            agentId: 'code-agent',
+            source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+            kind: 'engine-upgrade',
+            priority: 'high',
+            summary: ENGINE_UPGRADE_CONTINUE,
+            payload: { message: ENGINE_UPGRADE_CONTINUE },
+            sourceId: parked!.runId,
+            createdAt: new Date(Date.now() - 5 * 60_000),
+          });
+        }
         await running.close();
         running = undefined;
 
         engine.plain = false;
-        if (wakeFailsOnce) {
+        if (before === 'wake-failed') {
           // The first boot on this release can't wake the session: the run stays parked for the next boot.
           engine.wakeFails = true;
           const warn = vi.spyOn(console, 'warn');

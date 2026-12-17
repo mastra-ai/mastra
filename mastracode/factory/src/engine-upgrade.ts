@@ -76,3 +76,32 @@ export async function continueRunsParkedOnPlainEngine({
   }
   return continued;
 }
+
+/** How long a continuation may sit stored but unsent before a later boot schedules it itself. */
+const UNSENT_GRACE_MS = 60_000;
+
+/**
+ * Whether the continuation already stored under `id` on `threadId` reaches its session: it was sent
+ * or is scheduled. One a process stored and then stopped before sending (no signal, no schedule,
+ * older than a minute) is scheduled for now, so the notification dispatcher sends it. A younger one
+ * may still be on its way from another process, and the run waits for the next boot.
+ */
+export async function continuationOnItsWay({
+  storage,
+  threadId,
+  id,
+  now = new Date(),
+}: {
+  storage: Pick<MastraStorage, 'getStore'> | undefined;
+  threadId: string;
+  id: string;
+  now?: Date;
+}): Promise<boolean> {
+  const notifications = await storage?.getStore('notifications');
+  const record = await notifications?.getNotification({ threadId, id });
+  if (!notifications || !record) return false;
+  if (record.status !== 'pending' || record.deliveredSignalId || record.deliverAt || record.summaryAt) return true;
+  if (now.getTime() - record.createdAt.getTime() < UNSENT_GRACE_MS) return false;
+  await notifications.updateNotification({ id, threadId, deliverAt: now });
+  return true;
+}
