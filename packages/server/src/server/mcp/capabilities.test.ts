@@ -72,7 +72,7 @@ describe('getBuiltinMCPCapabilities', () => {
       expect(await toolNames(mastra)).toContain('query_traces');
     });
 
-    it("lists the tools without the reader's capabilities when the reader doesn't answer in time", async () => {
+    it("leaves the observability tools out when the reader doesn't answer in time", async () => {
       const timeout = new AbortController();
       const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal);
       const requests: Request[] = [];
@@ -87,7 +87,9 @@ describe('getBuiltinMCPCapabilities', () => {
         timeout.abort(new DOMException('timed out', 'TimeoutError'));
 
         expect((await capabilities).observability).toBeNull();
-        expect(await tools).not.toContain('query_traces');
+        expect((await tools).filter(name => /trace|span|score|feedback|metric|log|observability/.test(name))).toEqual(
+          [],
+        );
         expect(requests[0]!.signal.aborted).toBe(true);
       } finally {
         timeoutSpy.mockRestore();
