@@ -146,6 +146,9 @@ jobs:
         if: ${{ !cancelled() && steps.tier.outcome == 'success' && steps.tier.outputs.skip != 'true' }}
         run: node --test .github/scripts/check-changeset-packages.test.mjs
 
+      - name: Test release versioning
+        run: node --test .github/scripts/version-prerelease.test.mjs
+
       # Check all pending changesets, including on changeset-only PRs.
       - name: Reject unknown or ignored changeset packages
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -207,7 +210,7 @@ jobs:
           install-dependencies: 'false'
 
       - name: Test npm package existence check, publish and placeholder scripts
-        run: node --test .github/scripts/check-npm-packages-exist.test.mjs .github/scripts/publish-packages.test.mjs .github/scripts/resolve-snapshot-tag.test.mjs .github/scripts/version-snapshot.test.mjs .github/scripts/version-prerelease.test.mjs scripts/npm-placeholder-publish.test.mjs .github/scripts/sync-docs.test.mjs
+        run: node --test .github/scripts/check-npm-packages-exist.test.mjs .github/scripts/publish-packages.test.mjs .github/scripts/resolve-snapshot-tag.test.mjs .github/scripts/version-snapshot.test.mjs scripts/npm-placeholder-publish.test.mjs .github/scripts/sync-docs.test.mjs
 
       - name: Test the test-tier scripts
         run: node --test scripts/test-tiers/*.test.mjs
