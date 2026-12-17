@@ -118,10 +118,16 @@ function isOwnChangeRequestRejection(err: unknown): boolean {
 export const OWN_CHANGE_REQUEST_WARNING =
   '> ⚠️ **Factory misconfiguration:** the review token is the PR author, so GitHub cannot record this verdict as a review or count it toward branch protection. Configure a separate reviewer token for Factory reviews.';
 
-/** Puts the misconfiguration warning after the verdict and `Reviewed head:` lines, which must stay first. */
-function withOwnChangeRequestWarning(body: string): string {
-  const lines = body.split('\n');
-  let at = /^\s*(?:##\s*)?verdict:/i.test(lines[0] ?? '') ? 1 : 0;
+/**
+ * Puts the misconfiguration warning after the verdict and `Reviewed head:` lines, which must stay
+ * first. A comment carries no review state, so a body that names no verdict gets one.
+ */
+function withOwnChangeRequestWarning(body: string | undefined, verdict: 'approve' | 'request-changes'): string {
+  const lines = (body ?? '').split('\n');
+  if (!/^\s*(?:##\s*)?verdict:/i.test(lines[0] ?? '')) {
+    lines.unshift(verdict === 'approve' ? '## Verdict: approve' : '## Verdict: request changes');
+  }
+  let at = 1;
   if (/^\s*reviewed head:/i.test(lines[at] ?? '')) at++;
   lines.splice(at, 0, OWN_CHANGE_REQUEST_WARNING);
   return lines.join('\n');
@@ -1095,7 +1101,7 @@ export async function createSourceControlTools({
           review = await target.provider.versionControl.createReview({
             ...base,
             event: 'comment',
-            body: withOwnChangeRequestWarning(input.body ?? 'Verdict: approve'),
+            body: withOwnChangeRequestWarning(input.body, verdict),
           });
           publishedAs = 'comment';
         }
