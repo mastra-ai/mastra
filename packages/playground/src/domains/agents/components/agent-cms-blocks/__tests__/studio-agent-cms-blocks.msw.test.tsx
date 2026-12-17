@@ -226,7 +226,7 @@ describe('StudioAgentCMSBlocks', () => {
 
         expect(within(menu).getByText('How we sound')).not.toBeNull();
         expect(await within(menu).findByText('Used by Triage bot')).not.toBeNull();
-        expect(within(menu).getByRole('menuitem', { name: 'Open prompt' })).not.toBeNull();
+        expect(within(menu).getByRole('menuitem', { name: 'Open block' })).not.toBeNull();
         expect(within(menu).getByRole('menuitem', { name: 'Copy text into instructions' })).not.toBeNull();
         expect(within(menu).getByRole('menuitem', { name: 'Remove from instructions' })).not.toBeNull();
       });
@@ -293,7 +293,7 @@ describe('StudioAgentCMSBlocks', () => {
 
       expect(await within(dialog).findByRole('status', { name: 'Loading shared blocks' })).not.toBeNull();
       release();
-      expect(await screen.findByText('No shared blocks available')).not.toBeNull();
+      expect(await screen.findByText('No shared blocks yet')).not.toBeNull();
     });
 
     it('offers only published prompts, including ones with newer edits', async () => {

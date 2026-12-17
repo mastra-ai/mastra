@@ -427,5 +427,81 @@ describe('AgentCMSBlocks', () => {
       expect(within(second).getByPlaceholderText<HTMLInputElement>('Search shared blocks').value).toBe('');
       expect(within(second).getByText('Tone')).toBeTruthy();
     });
+
+    it('creates the first shared block from the empty picker and adds it at the end', async () => {
+      const onChange = vi.fn<OnChange>();
+      const onCreate = vi.fn().mockResolvedValue({ id: 'greeting' });
+      renderBlocks(blocks, {
+        onChange,
+        picker: (
+          <AgentCMSBlocks.Picker blocks={[]} page={0} hasMore={false} onPageChange={vi.fn()} onCreate={onCreate} />
+        ),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+      choose(await screen.findByRole('menuitem', { name: 'Shared block' }));
+      const picker = await screen.findByRole('dialog', { name: 'Select a shared block' });
+      expect(within(picker).queryByPlaceholderText('Search shared blocks')).toBeNull();
+      fireEvent.click(within(picker).getByRole('button', { name: 'New shared block' }));
+
+      const form = await screen.findByRole('dialog', { name: 'New shared block' });
+      const create = within(form).getByRole('button', { name: 'Create' });
+      expect(create.hasAttribute('disabled')).toBe(true);
+      fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'Greeting' } });
+      fireEvent.change(within(form).getByLabelText('Instructions'), { target: { value: 'Greet {{customer}}.' } });
+      fireEvent.click(create);
+
+      await waitFor(() =>
+        expect(onCreate).toHaveBeenCalledWith({
+          name: 'Greeting',
+          description: undefined,
+          content: 'Greet {{customer}}.',
+        }),
+      );
+      await waitFor(() =>
+        expect(onChange).toHaveBeenCalledWith([
+          orders,
+          expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'greeting' }),
+        ]),
+      );
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New shared block' })).toBeNull());
+    });
+
+    it('keeps the new shared block form open with the error when creating fails', async () => {
+      const onChange = vi.fn<OnChange>();
+      renderBlocks(blocks, {
+        onChange,
+        picker: (
+          <AgentCMSBlocks.Picker
+            blocks={[]}
+            page={0}
+            hasMore={false}
+            onPageChange={vi.fn()}
+            onCreate={vi.fn().mockRejectedValue(new Error('Name taken'))}
+          />
+        ),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+      choose(await screen.findByRole('menuitem', { name: 'Shared block' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'New shared block' }));
+      const form = await screen.findByRole('dialog', { name: 'New shared block' });
+      fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'Greeting' } });
+      fireEvent.change(within(form).getByLabelText('Instructions'), { target: { value: 'Hi' } });
+      fireEvent.click(within(form).getByRole('button', { name: 'Create' }));
+
+      expect((await within(form).findByRole('alert')).textContent).toContain('Name taken');
+      expect(screen.getByRole('dialog', { name: 'New shared block' })).toBeTruthy();
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('offers no create action without onCreate', async () => {
+      renderBlocks(blocks, {
+        picker: <AgentCMSBlocks.Picker blocks={[]} page={0} hasMore={false} onPageChange={vi.fn()} />,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+      choose(await screen.findByRole('menuitem', { name: 'Shared block' }));
+      const picker = await screen.findByRole('dialog', { name: 'Select a shared block' });
+      expect(within(picker).getByText('No shared blocks yet')).toBeTruthy();
+      expect(within(picker).queryByRole('button', { name: 'New shared block' })).toBeNull();
+    });
   });
 });

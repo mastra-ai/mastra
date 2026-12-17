@@ -97,7 +97,7 @@ export function AgentCMSRefBlock({ block, promptBlock, usedBy = [], onSaveConten
           <DropdownMenu.Separator />
           <DropdownMenu.Item onSelect={() => navigate(paths.cmsPromptBlockEditLink(block.promptBlockId))}>
             <IconSquareArrowTopRight />
-            Open prompt
+            Open block
           </DropdownMenu.Item>
           {canEdit && (
             <DropdownMenu.Item onSelect={copyIntoInstructions}>

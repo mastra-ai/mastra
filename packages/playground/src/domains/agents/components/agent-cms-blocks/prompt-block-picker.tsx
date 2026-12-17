@@ -1,5 +1,5 @@
 import { AgentCMSBlocks } from '@mastra/playground-ui/domains/instruction-blocks';
-import { useStoredPromptBlocks } from '@mastra/react/hooks/prompt-blocks';
+import { useStoredPromptBlockMutations, useStoredPromptBlocks } from '@mastra/react/hooks/prompt-blocks';
 import { useState } from 'react';
 
 const PROMPT_BLOCKS_PER_PAGE = 50;
@@ -15,6 +15,7 @@ export function PromptBlockPicker() {
     perPage: PROMPT_BLOCKS_PER_PAGE,
     status: 'published',
   });
+  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
 
   // While the next page loads, the last one stays on screen: paging on from it would skip a page.
   const changePage = (next: number) => {
@@ -26,6 +27,12 @@ export function PromptBlockPicker() {
   if (!data) return <AgentCMSBlocks.PickerError onRetry={() => void refetch()} />;
 
   return (
-    <AgentCMSBlocks.Picker blocks={data.promptBlocks} page={page} hasMore={data.hasMore} onPageChange={changePage} />
+    <AgentCMSBlocks.Picker
+      blocks={data.promptBlocks}
+      page={page}
+      hasMore={data.hasMore}
+      onPageChange={changePage}
+      onCreate={createStoredPromptBlock.mutateAsync}
+    />
   );
 }
