@@ -1,10 +1,10 @@
-import { DurableStepIds } from '@mastra/core/agent/durable';
 import { InMemoryStore } from '@mastra/core/storage';
-import type { MastraCompositeStore } from '@mastra/core/storage';
+import type { MastraCompositeStore, StorageDomains } from '@mastra/core/storage';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { toBoardSource } from '../boards/project-boards.js';
+import { parkedRunSnapshot } from '../session/__tests__/parked-run.js';
 import type { RowSession } from '../session/session-rows.js';
 import { processSessionRuns } from '../session/session-runs.js';
 import type { RunThread } from '../session/session-runs.js';
@@ -51,18 +51,20 @@ function storedRuns({
 }): Pick<MastraCompositeStore, 'getStore'> {
   const store = new InMemoryStore();
   const ready = (async () => {
-    const [workflows, memory] = await Promise.all([store.getStore('workflows'), store.getStore('memory')]);
+    const workflows = await store.getStore('workflows');
+    const memory = await store.getStore('memory');
+    if (!workflows || !memory) throw new Error('The in-memory store has no workflows or memory domain');
     for (const thread of parked) {
-      // A durable agent run parked on a tool approval, as core stores it.
-      await workflows!.persistWorkflowSnapshot({
-        workflowName: DurableStepIds.AGENTIC_LOOP,
-        runId: runOf(thread).runId,
+      const { runId } = runOf(thread);
+      await workflows.persistWorkflowSnapshot({
+        workflowName: 'agentic-loop',
+        runId,
         resourceId: thread.resourceId,
-        snapshot: { status: 'suspended', context: { input: { messageListState: { memoryInfo: thread } } } } as never,
+        snapshot: parkedRunSnapshot(runId, thread),
       });
     }
     for (const [threadId, sessionId] of stamps) {
-      await memory!.saveThread({
+      await memory.saveThread({
         thread: {
           id: threadId,
           resourceId: projectId,
@@ -75,10 +77,10 @@ function storedRuns({
     }
   })();
   return {
-    getStore: (async (name: never) => {
+    async getStore<K extends keyof StorageDomains>(name: K): Promise<StorageDomains[K] | undefined> {
       await ready;
       return store.getStore(name);
-    }) as MastraCompositeStore['getStore'],
+    },
   };
 }
 

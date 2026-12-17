@@ -1,5 +1,5 @@
 import { Agent } from '@mastra/core/agent';
-import { agentThreadStreamRuntime, DurableStepIds } from '@mastra/core/agent/durable';
+import { agentThreadStreamRuntime } from '@mastra/core/agent/durable';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import { MockMemory } from '@mastra/core/memory';
@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { ProjectSessions } from '../routes/project-sessions.js';
+import { parkedRunSnapshot } from './__tests__/parked-run.js';
 import type { RowSession } from './session-rows.js';
 import { leasedThreadRuns, processSessionRuns, readSessionRuns } from './session-runs.js';
 import type { SessionRunSources, ThreadRun } from './session-runs.js';
@@ -46,7 +47,7 @@ describe('a Factory session on a real controller', () => {
    * A session whose run holds until `ask()` lets it call a tool that needs a person's approval, which
    * parks it: the run in flight, then the parked run, as core writes them.
    */
-  async function sessionAsking() {
+  async function sessionAsking({ sessionId = 'chat', resourceId = PROJECT } = {}) {
     let ask!: () => void;
     const asked = new Promise<void>(resolve => (ask = resolve));
     const model = new MastraLanguageModelV2Mock({
@@ -85,7 +86,7 @@ describe('a Factory session on a real controller', () => {
     });
     await controller.init();
     // A Factory session's own thread carries its id, under its project's resource once shared.
-    const session = await controller.createSession({ id: 'chat', resourceId: PROJECT, threadId: 'chat' });
+    const session = await controller.createSession({ id: sessionId, resourceId, threadId: sessionId });
     const events: AgentControllerEvent[] = [];
     session.subscribe(event => events.push(event));
     const hosts: Record<string, SessionRunSources> = {
@@ -118,6 +119,21 @@ describe('a Factory session on a real controller', () => {
       await vi.waitFor(async () => expect(await readSessionRuns(sources, reader), host).toEqual(facts([], ['chat'])));
     }
   });
+
+  it('shows a session isolated for untrusted work waiting, though its run sits under its own id', async () => {
+    // A run on a pull request keeps its own resource, so it neither reads nor plants the project's memory.
+    const { session, events, ask, hosts } = await sessionAsking({ sessionId: 'review', resourceId: 'review' });
+    const sources = hosts['a host whose runs go through this process']!;
+    const reader = query([row('review'), row('quiet')], { cards: ['review'] });
+
+    void session.sendMessage({ content: 'review the pull request' }).catch(() => {});
+    await vi.waitFor(() => expect(session.run.isRunning()).toBe(true));
+    await expect(readSessionRuns(sources, reader)).resolves.toEqual(facts(['review'], []));
+
+    ask();
+    await vi.waitFor(() => expect(events.some(event => event.type === 'tool_approval_required')).toBe(true));
+    await vi.waitFor(async () => expect(await readSessionRuns(sources, reader)).toEqual(facts([], ['review'])));
+  });
 });
 
 describe('readSessionRuns', () => {
@@ -127,13 +143,12 @@ describe('readSessionRuns', () => {
     return workflows;
   }
 
-  /** A durable agent run parked on a tool approval, as core stores it. */
   function park(workflows: WorkflowsStorage, runId: string, thread: { threadId: string; resourceId: string }) {
     return workflows.persistWorkflowSnapshot({
-      workflowName: DurableStepIds.AGENTIC_LOOP,
+      workflowName: 'agentic-loop',
       runId,
       resourceId: thread.resourceId,
-      snapshot: { status: 'suspended', context: { input: { messageListState: { memoryInfo: thread } } } } as never,
+      snapshot: parkedRunSnapshot(runId, thread),
     });
   }
 

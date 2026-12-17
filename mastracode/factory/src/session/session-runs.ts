@@ -1,7 +1,7 @@
 import { agentThreadStreamRuntime, DurableStepIds } from '@mastra/core/agent/durable';
 import type { PubSub } from '@mastra/core/events';
 import { getSnapshotMemoryInfo } from '@mastra/core/storage';
-import type { MastraCompositeStore, WorkflowsStorage } from '@mastra/core/storage';
+import type { MastraCompositeStore, WorkflowRun, WorkflowsStorage } from '@mastra/core/storage';
 import type { WorkflowRunState } from '@mastra/core/workflows';
 
 import type { SeenSessions } from '../routes/project-sessions.js';
@@ -143,13 +143,13 @@ export async function readSessionRuns(sources: SessionRunSources, query: Session
       session?.visibility === 'private' && !query.cardSessionIds.has(sessionId) ? session.userId : shared;
     return { threadId: sessionId, resourceId };
   });
-  const [runs, parked] = await Promise.all([
-    sources.runs(ownThreads),
-    Promise.resolve(sources.workflows()).then(workflows => parkedRunsByThread(workflows, [shared, query.viewerUserId])),
-  ]);
-
   const reaches = (resourceId: string) =>
     resourceId === shared || resourceId === query.viewerUserId || asked.has(resourceId);
+  const [runs, parked] = await Promise.all([
+    sources.runs(ownThreads),
+    Promise.resolve(sources.workflows()).then(workflows => parkedRunsByThread(workflows, reaches)),
+  ]);
+
   const sessionOf = async (thread: RunThread): Promise<string | undefined> => {
     if (!reaches(thread.resourceId)) return undefined;
     if (asked.has(thread.threadId)) return thread.threadId;
@@ -184,42 +184,56 @@ function threadKey({ resourceId, threadId }: RunThread): string {
   return JSON.stringify([resourceId, threadId]);
 }
 
-/** The runs stored parked on a person under `resources`, by thread. */
+/**
+ * The runs stored parked on a person under a resource the reader reaches, by thread. A session keeps its
+ * threads under the project's resource, its owner's, or its own id (a run on untrusted content, or a session
+ * from before resources were shared), so every parked run's resource is listed first, without its snapshot;
+ * only the resources the reader reaches are then read whole. A read costs one listing per loop workflow, and
+ * one more per resource holding a parked run the reader may see.
+ */
 async function parkedRunsByThread(
   workflows: WorkflowsStorage | undefined,
-  resources: readonly string[],
+  reaches: (resourceId: string) => boolean,
 ): Promise<Map<string, { thread: RunThread; runIds: Set<string> }>> {
   const parked = new Map<string, { thread: RunThread; runIds: Set<string> }>();
   if (!workflows) return parked;
-  const reads = [...new Set(resources)].flatMap(resourceId =>
-    AGENTIC_LOOP_WORKFLOWS.map(workflowName => ({ resourceId, workflowName })),
+  const holding = await Promise.all(
+    AGENTIC_LOOP_WORKFLOWS.map(async workflowName => {
+      const resources = new Set<string>();
+      for await (const run of suspendedRuns(workflows, { workflowName, summary: true })) {
+        if (run.resourceId && reaches(run.resourceId)) resources.add(run.resourceId);
+      }
+      return [...resources].map(resourceId => ({ workflowName, resourceId }));
+    }),
   );
   await Promise.all(
-    reads.map(async ({ resourceId, workflowName }) => {
-      for (let page = 0; ; page++) {
-        const { runs } = await workflows.listWorkflowRuns({
-          workflowName,
-          status: 'suspended',
-          resourceId,
-          perPage: PAGE_SIZE,
-          page,
-        });
-        for (const run of runs) {
-          const snapshot = parsedSnapshot(run.snapshot);
-          if (snapshot?.status !== 'suspended') continue;
-          const memory = getSnapshotMemoryInfo(snapshot);
-          // Adapters may ignore a filter and return more; the run must sit under this resource.
-          if (!memory?.threadId || (run.resourceId ?? memory.resourceId) !== resourceId) continue;
-          const thread = { threadId: memory.threadId, resourceId };
-          const entry = parked.get(threadKey(thread)) ?? { thread, runIds: new Set<string>() };
-          entry.runIds.add(run.runId);
-          parked.set(threadKey(thread), entry);
-        }
-        if (runs.length < PAGE_SIZE) return;
+    holding.flat().map(async ({ workflowName, resourceId }) => {
+      for await (const run of suspendedRuns(workflows, { workflowName, resourceId })) {
+        const snapshot = parsedSnapshot(run.snapshot);
+        if (snapshot?.status !== 'suspended') continue;
+        const memory = getSnapshotMemoryInfo(snapshot);
+        // Adapters may ignore a filter and return more; the run must sit under this resource.
+        if (!memory?.threadId || (run.resourceId ?? memory.resourceId) !== resourceId) continue;
+        const thread = { threadId: memory.threadId, resourceId };
+        const entry = parked.get(threadKey(thread)) ?? { thread, runIds: new Set<string>() };
+        entry.runIds.add(run.runId);
+        parked.set(threadKey(thread), entry);
       }
     }),
   );
   return parked;
+}
+
+/** Every run of `workflowName` stored suspended, page by page; `summary` leaves their snapshots out. */
+async function* suspendedRuns(
+  workflows: WorkflowsStorage,
+  filter: { workflowName: string; resourceId?: string; summary?: boolean },
+): AsyncGenerator<WorkflowRun> {
+  for (let page = 0; ; page++) {
+    const { runs } = await workflows.listWorkflowRuns({ ...filter, status: 'suspended', perPage: PAGE_SIZE, page });
+    yield* runs;
+    if (runs.length < PAGE_SIZE) return;
+  }
 }
 
 function parsedSnapshot(snapshot: WorkflowRunState | string): WorkflowRunState | undefined {

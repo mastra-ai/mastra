@@ -72,14 +72,14 @@ A host can serve both reads without an agent controller or source-control sessio
 
 Factory reads each session's status from the agent runtime, not from an agent controller. A run holds its thread's lease while it runs, and a run that waits for an approval is stored as suspended. `runs` (from `@mastra/factory/session/session-runs`) says where the host's runs are:
 
-- `sharedResource` is the memory resource the project's shared sessions keep their threads under. A private session keeps its threads under its owner.
+- `sharedResource` is the memory resource the project's shared sessions keep their threads under. A private session keeps its threads under its owner, and a session running untrusted work, such as a pull request review, under its own id.
 - `runs` answers which threads have a run in progress. `leasedThreadRuns(pubsub)` reads each thread's lease, so it finds runs on other instances. A host whose runs all go through the current process can list them instead, which also finds threads a session opened after its first.
 - `workflows` returns the store where suspended runs are kept.
 - `sessionOfThread`, optional, names the session a later thread belongs to.
 
 `processSessionRuns()` builds all four for a host that runs every session in the current process, as the deployed Factory does.
 
-A session whose thread is suspended shows as waiting. A suspended run keeps its thread's lease for a while, and that lease still counts as waiting, not running.
+A session whose thread is suspended shows as waiting, under whichever of those resources its run sits. A suspended run keeps its thread's lease for a while, and that lease still counts as waiting, not running.
 
 #### Migration and dry run
 
