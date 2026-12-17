@@ -803,7 +803,7 @@ function codingTools(host: WorkstationCodingHost, guard: Guard) {
             tool: 'start_coding_task',
             summary: `Run Mastra Code in ${host.describe()}${input.repoUrl ? ` on ${input.repoUrl}` : ''}, ${
               input.autonomous
-                ? 'approving every tool itself (inside the sandbox only)'
+                ? 'approving every tool itself (inside the sandbox only; what it changes there persists for later runs)'
                 : 'asking before each edit and command'
             }`,
             details: redactForModel({

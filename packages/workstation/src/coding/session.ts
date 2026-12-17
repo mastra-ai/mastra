@@ -104,8 +104,8 @@ const SWEEP = `${RUNNING}
 for dir in "$RUN_ROOT"/*/; do
   [ -d "$dir" ] || continue
   pid=$(cat "$dir/pid" 2>/dev/null)
-  [ -n "$pid" ] && running "$pid" g || continue
-  if [ "$STOP" = 1 ] && [ "$(${stopGroup('"$pid"')} | tail -n 1)" = gone ]; then
+  [ -n "$pid" ] && running "$pid" g "$dir" || continue
+  if [ "$STOP" = 1 ] && [ "$(${stopGroup('"$pid"', '"$dir"')} | tail -n 1)" = gone ]; then
     echo "stopped=$pid"
     rm -rf -- "$dir"
   else
@@ -237,7 +237,12 @@ export class CodingSession {
       .replace(/[^\w.-]/g, '');
     const { sandboxId } = await this.ensure();
     const result = await this.#exec(sandboxId)(PREPARE_REPO, {
-      env: { REPO_URL: url, REPO_NAME: name || 'repo', ...(gitToken ? { GIT_TOKEN: gitToken } : {}) },
+      // A name of only dots would point the clone at the workspace or its parent.
+      env: {
+        REPO_URL: url,
+        REPO_NAME: /^\.*$/.test(name) ? 'repo' : name,
+        ...(gitToken ? { GIT_TOKEN: gitToken } : {}),
+      },
       timeoutSeconds: GIT_TIMEOUT_SECONDS,
     });
     const out = fields(result.stdout);

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -163,6 +164,15 @@ describe('coding session', { timeout: 30_000 }, () => {
     for (const exec of execs) expect(exec.command).not.toContain(gitToken);
   });
 
+  it('clones a repository whose name is only dots into its own directory', async () => {
+    server.sandboxes.createRepo('..git', { 'README.md': '# Dots\n' });
+    const coding = session();
+    const repo = await coding.prepareRepo({ url: `${apiUrl}/git/..git` });
+    if (repo.status !== 'ready') throw new Error(repo.message);
+    expect(repo.path).toBe(join(coding.sandbox!.home, 'workspace/repo'));
+    expect(readFileSync(join(repo.path, 'README.md'), 'utf8')).toBe('# Dots\n');
+  });
+
   it('treats unreachable repositories as states, not errors', async () => {
     const coding = session();
     await expect(coding.prepareRepo({ url: `${apiUrl}/git/missing` })).resolves.toMatchObject({
@@ -320,6 +330,28 @@ describe('coding session', { timeout: 30_000 }, () => {
     server.sandboxes.state.scenario = 'happy';
     const run = await later.start({ prompt: 'now', cwd: repo.path, autonomous: true });
     expect((await collect(run)).at(-1)).toMatchObject({ reason: 'exited', exitCode: 0 });
+  });
+
+  it('never signals a process that reused a dead run’s id, and starts beside it', async () => {
+    const coding = session();
+    const repo = await coding.prepareRepo({ url: `${apiUrl}/git/demo` });
+    if (repo.status !== 'ready') throw new Error(repo.message);
+    // An unrelated process group, as a restarted sandbox might hand out the old run's id to.
+    const stranger = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+    try {
+      const runs = join(coding.sandbox!.home, '.mastra-workstation/runs');
+      mkdirSync(join(runs, 'before-restart'), { recursive: true });
+      writeFileSync(join(runs, 'before-restart/pid'), `${stranger.pid}\n`);
+      writeFileSync(join(runs, 'before-restart/start'), 'Thu Jan  1 00:00:00 1970\n');
+
+      expect(await coding.stopLeftovers()).toEqual({ stopped: [], live: [] });
+      expect(process.kill(stranger.pid!, 0)).toBe(true);
+      const run = await coding.start({ prompt: 'hello', cwd: repo.path, autonomous: true });
+      expect((await collect(run)).at(-1)).toMatchObject({ reason: 'exited', exitCode: 0 });
+      expect(process.kill(stranger.pid!, 0)).toBe(true);
+    } finally {
+      stranger.kill('SIGKILL');
+    }
   });
 
   it("leaves run directories it doesn't own alone: one still launching, one whose output is unread", async () => {

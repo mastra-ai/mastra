@@ -131,8 +131,18 @@ export const STEP_TIMEOUT_SECONDS = 30;
  * `running PID` succeeds while that process is alive; `running PID g` while any process in its
  * group is. A zombie doesn't count: nothing may reap it, and it runs nothing.
  */
+/**
+ * `running PID [g] [DIR]`: whether process PID (with `g`, or any process in its group) is alive. With
+ * DIR, a live PID whose start time differs from `DIR/start` is another process that reused the id
+ * (after a sandbox restart, say), so it doesn't count. A group whose leader exited is still the run's:
+ * an id isn't reused while its group exists.
+ */
 export const RUNNING = [
   'running() {',
+  '  if [ -n "$3" ] && [ -s "$3/start" ]; then',
+  '    now=$(ps -o lstart= -p "$1" 2>/dev/null)',
+  '    [ -z "$now" ] || [ "$now" = "$(cat "$3/start")" ] || return 1',
+  '  fi',
   '  if ps -A -o pid= -o pgid= -o stat= > /dev/null 2>&1; then',
   `    ps -A -o pid= -o pgid= -o stat= | awk -v id="$1" -v group="$2" '($1 == id || (group != "" && $2 == id)) && $3 !~ /^Z/ { found = 1 } END { exit !found }'`,
   '  elif [ -n "$2" ]; then kill -0 -"$1" 2> /dev/null',
@@ -142,16 +152,17 @@ export const RUNNING = [
 ].join('\n');
 
 /**
- * Shell lines that TERM the process group led by `$1`-style `pid` (a literal or a variable), give
- * it two seconds, KILL what is left, and print `gone` or `running`. Needs `RUNNING` defined first.
+ * Shell lines that TERM the process group led by `pid` (a literal or a variable), give it two
+ * seconds, KILL what is left, and print `gone` or `running`. `dir` (quoted for `sh`) is the run's
+ * directory: a group that isn't the run's is never signalled. Needs `RUNNING` defined first.
  */
-export function stopGroup(pid: string): string {
+export function stopGroup(pid: string, dir: string): string {
   // `kill -SIG -PID` names the group; dash's `kill` refuses `--`.
   return [
-    `kill -TERM -${pid} 2>/dev/null`,
-    `i=0; while running ${pid} g && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done`,
-    `kill -KILL -${pid} 2>/dev/null; sleep 0.1`,
-    `if running ${pid} g; then echo running; else echo gone; fi`,
+    `running ${pid} g ${dir} && kill -TERM -${pid} 2>/dev/null`,
+    `i=0; while running ${pid} g ${dir} && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done`,
+    `running ${pid} g ${dir} && kill -KILL -${pid} 2>/dev/null; sleep 0.1`,
+    `if running ${pid} g ${dir}; then echo running; else echo gone; fi`,
   ].join('\n');
 }
 
@@ -186,7 +197,8 @@ export async function startCodingRun(options: CodingRunOptions): Promise<CodingR
     `elif command -v perl > /dev/null 2>&1; then perl -e 'setpgrp(0, 0); exec @ARGV or die' sh -c ${q(run)} > /dev/null 2>&1 < /dev/null &`,
     `else echo "Neither setsid nor perl is available to run Mastra Code in its own process group." >&2; exit 1; fi`,
     // The pid file lets a later session find a run this one left behind.
-    `pid=$!; echo "$pid" > ${q(`${dir}/pid`)}; echo "workstation-pid:$pid"`,
+    // Its start time tells the run apart from a process that later reuses the id.
+    `pid=$!; echo "$pid" > ${q(`${dir}/pid`)}; ps -o lstart= -p "$pid" > ${q(`${dir}/start`)} 2>/dev/null; echo "workstation-pid:$pid"`,
   ].join('\n');
   const launched = await options.exec(launch, {
     env: { ...options.env, ...options.credentials, WORKSTATION_PROMPT: options.prompt },
@@ -310,7 +322,7 @@ class RunFollower implements CodingRun {
 
   /** TERMs the run's process group, gives it two seconds, KILLs what is left. True once it is gone. */
   async #kill(): Promise<boolean> {
-    const result = await this.options.exec(`${RUNNING}\n${stopGroup(String(this.pid))}`, {
+    const result = await this.options.exec(`${RUNNING}\n${stopGroup(String(this.pid), shellQuote(this.dir))}`, {
       timeoutSeconds: STEP_TIMEOUT_SECONDS,
     });
     return /^gone$/m.test(result.stdout);
@@ -433,7 +445,7 @@ class RunFollower implements CodingRun {
     const command = [
       RUNNING,
       `code=$(cat ${exitFile} 2>/dev/null)`,
-      `if [ -z "$code" ] && ! running ${this.pid}; then code=$(cat ${exitFile} 2>/dev/null); [ -n "$code" ] || code=lost; fi`,
+      `if [ -z "$code" ] && ! running ${this.pid} '' ${q(this.dir)}; then code=$(cat ${exitFile} 2>/dev/null); [ -n "$code" ] || code=lost; fi`,
       `tail -c +${this.#offset + 1} ${q(`${this.dir}/events.jsonl`)} 2>/dev/null | head -c ${this.#readBytes}`,
       `printf '\\nworkstation-exit:%s\\n' "$code" >&2`,
     ].join('\n');

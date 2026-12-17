@@ -977,7 +977,9 @@ describe('workstation assistant', () => {
     script({ name: 'start_coding_task', arguments: { ...task, autonomous: true } });
     await run(who, 'Fix it, no need to ask');
     expect(started).toEqual([{ ...task, autonomous: true }]);
-    expect(asked[1]!.summary).toContain('approving every tool itself (inside the sandbox only)');
+    expect(asked[1]!.summary).toContain(
+      'approving every tool itself (inside the sandbox only; what it changes there persists for later runs)',
+    );
     expect(JSON.stringify(gateway.calls.at(-1)!.messages)).toContain('run-1');
 
     // Listing is a read: it doesn't ask. A credential field in what the host reports is masked.
