@@ -1053,18 +1053,28 @@ describe('evented step code on storage v2', () => {
   });
 });
 
-/** Models a real broker: events are JSON round-tripped. Records what crossed the workflow topics. */
+/**
+ * Models a real broker: events are JSON round-tripped, unless `serialize` is false (the in-process
+ * pubsub, which hands the published object on). Records what crossed the workflow topics.
+ */
 class SerializingPubSub extends EventEmitterPubSub {
   sent: { topic: string; event: any }[] = [];
+  constructor(private readonly serialize = true) {
+    super();
+  }
   async publish(topic: string, event: any) {
-    const copy = JSON.parse(JSON.stringify(event));
+    const copy = this.serialize ? JSON.parse(JSON.stringify(event)) : event;
     if (topic === 'workflows' || topic === 'workflows-finish') this.sent.push({ topic, event: copy });
     return super.publish(topic, copy);
   }
 }
 
-async function withWorkers<T>(workflow: any, test: (pubsub: SerializingPubSub, storage: MockStore) => Promise<T>) {
-  const pubsub = new SerializingPubSub();
+async function withWorkers<T>(
+  workflow: any,
+  test: (pubsub: SerializingPubSub, storage: MockStore) => Promise<T>,
+  { serialize = true }: { serialize?: boolean } = {},
+) {
+  const pubsub = new SerializingPubSub(serialize);
   const storage = new MockStore();
   const mastra = new Mastra({ logger: false, storage, workflows: { wf: workflow }, pubsub });
   await mastra.startWorkers();
@@ -1182,9 +1192,16 @@ describe('evented event sizes on storage v2 (COR-1716)', () => {
     });
   });
 
-  it.each([false, undefined])(
-    "publish a nested run's finish unless its workflow sets publishNestedFinish: %s",
-    async publishNestedFinish => {
+  // The in-process pubsub hands on the end's own `workflow: undefined` key, which must not reach
+  // the processor as the resolved workflow.
+  it.each([
+    { publishNestedFinish: false, serialize: true },
+    { publishNestedFinish: undefined, serialize: true },
+    { publishNestedFinish: false, serialize: false },
+    { publishNestedFinish: undefined, serialize: false },
+  ])(
+    "publish a nested run's finish unless its workflow sets publishNestedFinish: $publishNestedFinish (serialized: $serialize)",
+    async ({ publishNestedFinish, serialize }) => {
       const inner = createWorkflow({
         id: 'approval-inner',
         inputSchema: z.any(),
@@ -1208,27 +1225,33 @@ describe('evented event sizes on storage v2 (COR-1716)', () => {
         .then(inner)
         .commit();
 
-      await withWorkers(workflow, async pubsub => {
-        for (const approved of [true, false]) {
-          pubsub.sent = [];
-          const run = await workflow.createRun();
-          expect((await run.start({ inputData: {} })).status).toBe('suspended');
-          const result = await run.resume({ step: [inner.id, 'approve'], resumeData: { approved } });
-          expect(result.status).toBe(approved ? 'success' : 'failed');
-          if (approved) expect((result as any).result).toEqual({ approved: true });
+      await withWorkers(
+        workflow,
+        async pubsub => {
+          for (const approved of [true, false]) {
+            pubsub.sent = [];
+            const run = await workflow.createRun();
+            expect((await run.start({ inputData: {} })).status).toBe('suspended');
+            const result = await run.resume({ step: [inner.id, 'approve'], resumeData: { approved } });
+            expect(result.status).toBe(approved ? 'success' : 'failed');
+            if (approved) expect((result as any).result).toEqual({ approved: true });
 
-          const nestedRunIds = new Set(
-            pubsub.sent.filter(({ event }) => event.data?.workflowId === inner.id).map(({ event }) => event.data.runId),
-          );
-          expect(nestedRunIds.size).toBe(1);
-          const finishes = pubsub.sent.filter(({ topic }) => topic === 'workflows-finish');
-          const nestedFinishes = finishes.filter(({ event }) => nestedRunIds.has(event.runId));
-          expect(nestedFinishes.length > 0).toBe(publishNestedFinish !== false);
-          expect(finishes.map(({ event }) => `${event.runId}:${event.type}`)).toContain(
-            `${run.runId}:${approved ? 'workflow.end' : 'workflow.fail'}`,
-          );
-        }
-      });
+            const nestedRunIds = new Set(
+              pubsub.sent
+                .filter(({ event }) => event.data?.workflowId === inner.id)
+                .map(({ event }) => event.data.runId),
+            );
+            expect(nestedRunIds.size).toBe(1);
+            const finishes = pubsub.sent.filter(({ topic }) => topic === 'workflows-finish');
+            const nestedFinishes = finishes.filter(({ event }) => nestedRunIds.has(event.runId));
+            expect(nestedFinishes.length > 0).toBe(publishNestedFinish !== false);
+            expect(finishes.map(({ event }) => `${event.runId}:${event.type}`)).toContain(
+              `${run.runId}:${approved ? 'workflow.end' : 'workflow.fail'}`,
+            );
+          }
+        },
+        { serialize },
+      );
     },
   );
 });
