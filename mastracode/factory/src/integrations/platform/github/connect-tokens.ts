@@ -30,6 +30,12 @@ export type GithubUserPatSource = (orgId: string, userId: string) => Promise<str
 
 type Cached<T> = { value: T; expiresAt: number };
 
+/** An installation token, and the GitHub App installation it was minted for. */
+export interface InstallationGrant {
+  token: string;
+  installationId: number;
+}
+
 /** Thrown when a GitHub App connection's context does not name its installation. */
 export class GithubConnectInstallationUnknownError extends Error {
   constructor(connectionId: string) {
@@ -60,7 +66,7 @@ export class GithubConnectTokens {
   readonly #connect: ConnectClient;
   readonly #now: () => number;
   readonly #userPat: GithubUserPatSource;
-  readonly #installations = new Map<string, Cached<string>>();
+  readonly #installations = new Map<string, Cached<InstallationGrant>>();
   /** A connection's GitHub App installation id, until a mint refuses it (the app was reinstalled). */
   readonly #installationIds = new Map<string, number>();
   readonly #users = new Map<string, Cached<GithubUserToken | null>>();
@@ -75,7 +81,12 @@ export class GithubConnectTokens {
   }
 
   /** A token with the installation's whole grant, for Factory's own server-side calls. */
-  installationToken(connectionId: string): Promise<string> {
+  async installationToken(connectionId: string): Promise<string> {
+    return (await this.#mint(connectionId, connectionId, {})).token;
+  }
+
+  /** `installationToken`, with the installation it was minted for: a reinstall can move it mid-call. */
+  installationGrant(connectionId: string): Promise<InstallationGrant> {
     return this.#mint(connectionId, connectionId, {});
   }
 
@@ -84,7 +95,7 @@ export class GithubConnectTokens {
     const repositories = [...new Set(scope.repositories)].sort();
     const permissions = Object.fromEntries(Object.entries(scope.permissions).sort(([a], [b]) => a.localeCompare(b)));
     const key = `${connectionId}\u0000${repositories.join(',')}\u0000${JSON.stringify(permissions)}`;
-    return this.#mint(connectionId, key, { repositories, permissions });
+    return this.#mint(connectionId, key, { repositories, permissions }).then(grant => grant.token);
   }
 
   /** Drops every cached token of the connection, scoped or not. A moved installation is found by the next mint. */
@@ -94,14 +105,15 @@ export class GithubConnectTokens {
     }
   }
 
-  #mint(connectionId: string, key: string, body: Partial<GithubTokenScope>): Promise<string> {
+  #mint(connectionId: string, key: string, body: Partial<GithubTokenScope>): Promise<InstallationGrant> {
     const cached = this.#installations.get(key);
     if (cached && cached.expiresAt > this.#now()) return Promise.resolve(cached.value);
     return this.#once(`installation:${key}`, async () => {
       const cachedId = this.#installationIds.get(connectionId);
       let minted: MintedInstallationToken;
+      let installationId = await this.#installationId(connectionId);
       try {
-        minted = await this.#request(connectionId, await this.#installationId(connectionId), body);
+        minted = await this.#request(connectionId, installationId, body);
       } catch (error) {
         // A reinstalled app has a new installation behind the same connection,
         // so the platform refuses the old one (404) or GitHub no longer has it
@@ -109,12 +121,13 @@ export class GithubConnectTokens {
         if (!isGone(error)) throw error;
         this.#installationIds.delete(connectionId);
         if (cachedId === undefined) throw error;
-        const installationId = await this.#installationId(connectionId);
+        installationId = await this.#installationId(connectionId);
         if (installationId === cachedId) throw error;
         minted = await this.#request(connectionId, installationId, body);
       }
-      this.#installations.set(key, { value: minted.token, expiresAt: this.#expiry(minted.expires_at) });
-      return minted.token;
+      const grant = { token: minted.token, installationId };
+      this.#installations.set(key, { value: grant, expiresAt: this.#expiry(minted.expires_at) });
+      return grant;
     });
   }
 

@@ -7,6 +7,7 @@ import type {
   GithubCheckRunCreate,
   GithubComment,
   GithubIssue,
+  GithubIssuePage,
   GithubPage,
   GithubPullRequest,
   GithubReview,
@@ -205,7 +206,7 @@ export class LegacyGithubTransport implements GithubTransport {
     return /\/pull\/\d+$/.test(issue.htmlUrl) ? { ...issue, pullRequest: true } : issue;
   }
 
-  async listIssues(call: GithubCall, query: GithubPage & { state: 'open'; labels?: string[] }): Promise<GithubIssue[]> {
+  async listIssues(call: GithubCall, query: GithubPage & { state: 'open'; labels?: string[] }): Promise<GithubIssuePage> {
     const params = new URLSearchParams({
       state: query.state,
       page: String(query.page),
@@ -213,7 +214,8 @@ export class LegacyGithubTransport implements GithubTransport {
     });
     if (query.labels && query.labels.length > 0) params.set('label', query.labels.join(','));
     const result = await this.#request<{ issues: GithubIssue[] }>('GET', `${repositoryPath(call, 'issues')}?${params}`);
-    return result.issues;
+    // The route doesn't say how much of GitHub's page was pull requests: only an empty page ends the list.
+    return { issues: result.issues, more: result.issues.length > 0 };
   }
 
   updateIssue(

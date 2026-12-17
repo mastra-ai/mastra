@@ -338,7 +338,7 @@ describe('GitHub app switch', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ linked: true });
       expect(platform.linked.has('conn-org')).toBe(true);
-      await expect(modes.claimedConnections('org-1', ['conn-org'])).resolves.toEqual(new Set(['conn-org']));
+      await expect(modes.connectionOwners(['conn-org'])).resolves.toEqual(new Map([['conn-org', 'org-1']]));
 
       expect(await (await status()).json()).toMatchObject({
         connections: [{ id: 'conn-org', status: 'active', accountLogin: 'acme' }],
@@ -372,6 +372,34 @@ describe('GitHub app switch', () => {
         available: [],
       });
       expect((await useConnection({ connectionId: 'conn-github' })).status).toBe(404);
+    });
+
+    it('never offers or links a connection another org owns', async () => {
+      const { status, useConnection, addOrgConnection, platform, modes } = await setup({ github: null });
+      addOrgConnection('conn-org', 'tok-org', { installationId: 900, account: 'acme', repositories: [101] });
+      // org-2 made or chose it, and it was detached from the project since.
+      await expect(modes.claimConnection('org-2', 'conn-org')).resolves.toBe(true);
+
+      expect(await (await status()).json()).toMatchObject({ available: [] });
+      expect((await useConnection({ connectionId: 'conn-org' })).status).toBe(404);
+      expect(platform.linked.has('conn-org')).toBe(false);
+      await expect(modes.connectionOwners(['conn-org'])).resolves.toEqual(new Map([['conn-org', 'org-2']]));
+    });
+
+    it('finishes on retry a connection whose link failed, or whose answer was lost', async () => {
+      const { useConnection, addOrgConnection, platform, modes } = await setup({ github: null });
+      addOrgConnection('conn-org', 'tok-org', { installationId: 900, account: 'acme', repositories: [101] });
+      platform.linkReplies.set('conn-org', { status: 503, body: { title: 'unavailable' } });
+      expect((await useConnection({ connectionId: 'conn-org' })).status).toBe(502);
+
+      platform.linkReplies.delete('conn-org');
+      expect((await useConnection({ connectionId: 'conn-org' })).status).toBe(200);
+      expect(platform.linked.has('conn-org')).toBe(true);
+      // Linked already: a retry after a lost answer still succeeds, without linking again.
+      const links = platform.requests.filter(request => request.method === 'POST').length;
+      expect((await useConnection({ connectionId: 'conn-org' })).status).toBe(200);
+      expect(platform.requests.filter(request => request.method === 'POST').length).toBe(links);
+      await expect(modes.connectionOwners(['conn-org'])).resolves.toEqual(new Map([['conn-org', 'org-1']]));
     });
 
     it('reports a link the platform refuses, and leaves the connection unlinked', async () => {
@@ -634,6 +662,51 @@ describe('GitHub app switch', () => {
       );
     expect((await target('900')).map(row => [row.orgId, row.data.installationExternalId])).toEqual([['org-1', '900']]);
     expect((await target('7')).map(row => row.orgId)).toEqual(['org-2']);
+  });
+
+  it("moves an account's links and pull request subscriptions to its reinstalled app's installation", async () => {
+    const { switchApps, githubStatus, install, generic, linked, sourceControl, modes } = await setup();
+    const subscriptions = generic as unknown as GithubSubscriptionStorage;
+    await subscribeToPullRequest(
+      {
+        orgId: 'org-1',
+        installationExternalId: '7',
+        projectRepositoryId: linked.link.id,
+        repositoryExternalId: '101',
+        repositorySlug: 'acme/app',
+        changeRequestId: '5',
+        sessionId: 'session-5',
+        ownerId: 'admin-1',
+        resourceId: 'resource-1',
+        threadId: 'thread-5',
+        source: 'factory-pr-create',
+      },
+      subscriptions,
+    );
+    expect((await switchApps()).status).toBe(200);
+
+    // The app is reinstalled on acme: GitHub gives it a new installation.
+    await install('conn-github-acme', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-acme', {
+      installationId: 910,
+      account: 'acme',
+      repositories: [101],
+    });
+    expect((await githubStatus()).status).toBe(200);
+
+    expect((await modes.get('org-1')).installations?.map(installation => installation.installationId)).toEqual([
+      910,
+    ]);
+    const rows = await sourceControl.installations.list({ orgId: 'org-1' });
+    expect(rows.map(row => row.externalId)).toEqual(['910']);
+    expect(rows[0]!.id).toBe(linked.connection.installationId);
+    const target = (installationExternalId: string) =>
+      listPullRequestSubscriptionsForWebhook(
+        { installationExternalId, repositoryExternalId: '101', changeRequestId: '5' },
+        undefined,
+        subscriptions,
+      );
+    expect((await target('910')).map(row => row.orgId)).toEqual(['org-1']);
+    expect(await target('900')).toEqual([]);
   });
 
   it('lets exactly one of two concurrent switches move the installations', async () => {

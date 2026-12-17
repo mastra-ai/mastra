@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { loose } from '../../../routes/route.js';
 import type { RouteAuth } from '../../../routes/route.js';
 import type { PlatformConnectBinding } from '../foundation/connect-binding.js';
+import { logPlatformWarn } from '../logging.js';
 import { platformErrorMessage, platformErrorStatus } from '../platform-connect.js';
 import { connectToolExclusion, offersSessionTools } from './session-tools.js';
 
@@ -366,7 +367,19 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
             ...(params ? { connectionConfig: params } : {}),
           });
           provider.binding.invalidateConnections();
-          await provider.onConnectSession?.({ orgId: resolved.tenant.orgId, connectionId: session.connectionId });
+          try {
+            await provider.onConnectSession?.({ orgId: resolved.tenant.orgId, connectionId: session.connectionId });
+          } catch (err) {
+            // Never hand out a session the org couldn't record: drop its connection, and a retry starts afresh.
+            await provider.binding.connect.disconnect(session.connectionId).catch(disconnectError =>
+              logPlatformWarn('Could not drop a connection whose session was refused', {
+                connectionId: session.connectionId,
+                error: platformErrorMessage(disconnectError),
+              }),
+            );
+            provider.binding.invalidateConnections();
+            throw err;
+          }
           c.header('Cache-Control', 'no-store');
           return c.json(session, 201);
         } catch (err) {

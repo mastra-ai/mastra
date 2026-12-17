@@ -3,7 +3,7 @@ import type { PlatformConnectEventDelivery } from '../foundation/index.js';
 import { deliverGithubEvent, githubEventInstallationId, githubEventRepositoryId, parseGithubEvent } from './events.js';
 import type { GithubEventDeliveryConfig, GithubEventLogger } from './events.js';
 import type { LinkedGithubRepositories } from './linked-repositories.js';
-import type { PlatformGithubModes } from './mode.js';
+import type { PlatformGithubModeRecord, PlatformGithubModes } from './mode.js';
 
 /** The Connect provider whose GitHub App installation serves an org's GitHub after its switch. */
 export const FACTORY_GITHUB_PROVIDER_KEY = 'github';
@@ -19,6 +19,8 @@ export interface ConnectGithubEventsConfig {
   onDependabotAlert?(): void;
   logger?: GithubEventLogger;
   now?: () => number;
+  /** Runs a deferred attempt later; tests pass their own. */
+  schedule?: (run: () => void, delayMs: number) => void;
 }
 
 /**
@@ -31,7 +33,63 @@ export function connectGithubEventHandler(
 ): (event: PlatformConnectEventDelivery) => Promise<void> {
   const handled = new Set<string>();
   const now = config.now ?? Date.now;
+  const schedule =
+    config.schedule ??
+    ((run: () => void, delayMs: number) => {
+      setTimeout(run, delayMs).unref?.();
+    });
+  /** When each org's mode was last read from storage, for an event it was left out of. */
   const checkedAt = new Map<string, number>();
+  const checkedBefore = (orgId: string, timestamp: number) =>
+    (checkedAt.get(orgId) ?? Number.NEGATIVE_INFINITY) < timestamp;
+  const sinceCheck = (orgId: string) => now() - (checkedAt.get(orgId) ?? Number.NEGATIVE_INFINITY);
+
+  /**
+   * Re-reads the orgs' modes; a check counts only once its read succeeded, so a
+   * retry after a failed one reads again. Links are re-read when an org's
+   * current mode says it's served by this connection, yet its links didn't let
+   * the event through: they still name the installation it had before.
+   */
+  const recheck = async (orgIds: readonly string[], parsed: ParsedGithubWebhook, connectionId: string) => {
+    const installationId = githubEventInstallationId(parsed);
+    let served = false;
+    for (const orgId of orgIds) {
+      const at = now();
+      config.modes.invalidate(orgId);
+      const record = await config.modes.get(orgId);
+      checkedAt.set(orgId, at);
+      if (servesConnection(record, installationId, connectionId)) served = true;
+    }
+    if (served) config.repositories.invalidate();
+    return served;
+  };
+
+  /**
+   * The rest of an event, for orgs its re-read spacing left out: run once the
+   * spacing passes, delivered only to those orgs, so none is woken twice.
+   * Kept in memory: a replica that stops first loses it.
+   */
+  const defer = (orgIds: string[], parsed: ParsedGithubWebhook, event: PlatformConnectEventDelivery) => {
+    const delayMs = Math.max(0, ...orgIds.map(orgId => STALE_REFRESH_INTERVAL_MS - sinceCheck(orgId)));
+    schedule(() => {
+      void (async () => {
+        const stale = orgIds.filter(orgId => checkedBefore(orgId, event.timestamp));
+        if (stale.length > 0) await recheck(stale, parsed, event.connectionId);
+        const accepted = (await acceptConnectGithubEvent(config, parsed, event.connectionId, event.timestamp)).filter(
+          orgId => orgIds.includes(orgId),
+        );
+        if (accepted.length === 0) return;
+        await deliverGithubEvent(config.delivery, parsed, accepted, config.logger, `${event.connectionId}:deferred`);
+      })().catch(error =>
+        config.logger?.error('Platform GitHub: a deferred Connect GitHub event failed', {
+          deliveryId: parsed.deliveryId,
+          orgIds,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }, delayMs);
+  };
+
   return async event => {
     const logger = config.logger;
     if (event.provider !== FACTORY_GITHUB_PROVIDER_KEY) {
@@ -74,25 +132,16 @@ export function connectGithubEventHandler(
     // this one's caches by broadcast, which can lag the event. An org's switch comes before the events it
     // applies to, so an org's mode read after the event happened is current for it. Before leaving an org out,
     // re-read its mode, at most once per interval and without waiting: events on a connection are handled one at
-    // a time, so a wait here would hold every later one. Links are re-read only once an org turns out switched.
-    const recheck = (await linkedOrgsLeftOut(config, parsed, orgIds)).filter(
-      orgId =>
-        (checkedAt.get(orgId) ?? Number.NEGATIVE_INFINITY) < event.timestamp &&
-        now() - (checkedAt.get(orgId) ?? Number.NEGATIVE_INFINITY) >= STALE_REFRESH_INTERVAL_MS,
+    // a time, so a wait here would hold every later one. An org the spacing leaves out gets the event later.
+    const unchecked = (await linkedOrgsLeftOut(config, parsed, orgIds)).filter(orgId =>
+      checkedBefore(orgId, event.timestamp),
     );
-    let reaccept = false;
-    let relink = false;
-    for (const orgId of recheck) {
-      checkedAt.set(orgId, now());
-      const before = await config.modes.get(orgId);
-      config.modes.invalidate(orgId);
-      if ((await config.modes.get(orgId)).mode !== 'connect') continue;
-      reaccept = true;
-      // A switch re-points the org's links to the app's installation.
-      if (before.mode !== 'connect') relink = true;
+    const due = unchecked.filter(orgId => sinceCheck(orgId) >= STALE_REFRESH_INTERVAL_MS);
+    if (due.length > 0 && (await recheck(due, parsed, event.connectionId))) {
+      orgIds = await acceptConnectGithubEvent(config, parsed, event.connectionId, event.timestamp);
     }
-    if (relink) config.repositories.invalidate();
-    if (reaccept) orgIds = await acceptConnectGithubEvent(config, parsed, event.connectionId, event.timestamp);
+    const waiting = unchecked.filter(orgId => !due.includes(orgId));
+    if (waiting.length > 0) defer(waiting, parsed, event);
     if (orgIds.length === 0) {
       logger?.debug('Platform GitHub: Connect GitHub event is not for a switched org’s linked repository', {
         eventId: event.id,
@@ -101,9 +150,24 @@ export function connectGithubEventHandler(
       remember(handled, key);
       return;
     }
-    await deliverGithubEvent(config.delivery, parsed, orgIds, logger);
+    await deliverGithubEvent(config.delivery, parsed, orgIds, logger, event.connectionId);
     remember(handled, key);
   };
+}
+
+/** Whether the org's switch record has this connection serving the event's installation. */
+function servesConnection(
+  record: PlatformGithubModeRecord,
+  installationId: number | undefined,
+  connectionId: string,
+): boolean {
+  return (
+    record.mode === 'connect' &&
+    installationId !== undefined &&
+    !!record.installations?.some(
+      installation => installation.installationId === installationId && installation.connectionId === connectionId,
+    )
+  );
 }
 
 /**

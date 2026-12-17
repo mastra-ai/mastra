@@ -192,14 +192,19 @@ function SwitchWhenReadyRow({ status }: { status: GithubSwitchStatus }) {
 
 function GithubAppRow({ status }: { status: GithubSwitchStatus }) {
   const expired = status.connections.find(connection => connection.status === 'needs_reauth');
-  const accounts = status.connections
-    .filter(connection => connection.status === 'active')
-    .map(connection => connection.accountLogin ?? 'Installed');
+  const active = status.connections.filter(connection => connection.status === 'active');
+  const accounts = active.flatMap(connection => (connection.accountLogin ? [connection.accountLogin] : []));
+  const installed =
+    active.length === 0
+      ? 'Not installed.'
+      : accounts.length > 0
+        ? `Installed on ${accounts.join(', ')}.`
+        : 'Installed.';
   return (
     <IntegrationItem
       provider="github"
       name="GitHub"
-      description={`${FACTORY_GITHUB_APP_ROLE} ${accounts.length > 0 ? `Installed on ${accounts.join(', ')}.` : 'Not installed.'}`}
+      description={`${FACTORY_GITHUB_APP_ROLE} ${installed}`}
       error={expired ? 'Needs reauthorization' : undefined}
     >
       {expired ? <PlatformReconnectButton provider={FACTORY_GITHUB_APP} connectionId={expired.id} /> : null}

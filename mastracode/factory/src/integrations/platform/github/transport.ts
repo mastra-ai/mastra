@@ -106,6 +106,12 @@ export interface GithubCall {
   signal?: AbortSignal;
 }
 
+export interface GithubIssuePage {
+  issues: GithubIssue[];
+  /** A page can be all pull requests: it holds no issues, yet the next page can. */
+  more: boolean;
+}
+
 export interface GithubPage {
   page: number;
   perPage: number;
@@ -138,7 +144,8 @@ export interface GithubTransport {
   ): Promise<{ merged: boolean; message: string; sha: string | null }>;
 
   getIssue(call: GithubCall, number: number): Promise<GithubIssue>;
-  listIssues(call: GithubCall, query: GithubPage & { state: 'open'; labels?: string[] }): Promise<GithubIssue[]>;
+  /** One page of open issues, pull requests left out; `more` says whether GitHub has another page. */
+  listIssues(call: GithubCall, query: GithubPage & { state: 'open'; labels?: string[] }): Promise<GithubIssuePage>;
   updateIssue(
     call: GithubCall,
     number: number,

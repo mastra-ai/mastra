@@ -299,6 +299,25 @@ describe('platform connect routes', () => {
     expect(onConnectSession).toHaveBeenCalledWith({ orgId: 'org1', connectionId: 'conn-new' });
   });
 
+  it("drops the new connection and hands out no session when the provider can't record it", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async (_input, init) => (init?.method === 'DELETE' ? new Response(null, { status: 204 }) : json(SESSION, 201)));
+    const onConnectSession = vi.fn(async () => {
+      throw new Error('storage unavailable');
+    });
+    const app = buildApp(org1(), fetchImpl, { onConnectSession });
+
+    const response = await app.request('/web/integrations/platform/gitlab/connect-session', { method: 'POST' });
+
+    expect(response.status).toBe(502);
+    expect(JSON.stringify(await response.json())).not.toContain('conn-new');
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://integrations.example.com/v2/connections/conn-new',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+  });
+
   it('passes the connection settings the form collected to the platform when minting the session', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => json(SESSION, 201));
     const app = buildApp(org1(), fetchImpl);

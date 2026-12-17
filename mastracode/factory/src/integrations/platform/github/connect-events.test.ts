@@ -291,11 +291,19 @@ describe('Connect GitHub events', () => {
       ];
       const storage = modeStorage({ 'org-1': switched });
       const reads = vi.fn();
+      const failing = { reads: 0 };
       const counted = {
         ...storage,
         settings: {
           ...storage.settings,
-          get: async (orgId: string, userId: string) => (reads(orgId), storage.settings.get(orgId, userId)),
+          get: async (orgId: string, userId: string) => {
+            reads(orgId);
+            if (orgId === 'org-2' && failing.reads > 0) {
+              failing.reads -= 1;
+              throw new Error('storage unavailable');
+            }
+            return storage.settings.get(orgId, userId);
+          },
         },
       } as unknown as PlatformGithubModeStorage;
       const repositories = linked(links);
@@ -315,11 +323,13 @@ describe('Connect GitHub events', () => {
         getRepositoryCollaboratorPermission: vi.fn(async () => 'none' as const),
       } as unknown as GithubWebhookDispatchIntegration;
       const clock = { now: 100_000 };
+      const scheduled: { run: () => void; delayMs: number }[] = [];
       const handle = connectGithubEventHandler({
         delivery: { controller: {} as never, github, ingestFactoryEvent, dispatch },
         repositories,
         modes,
         now: () => clock.now,
+        schedule: (run, delayMs) => void scheduled.push({ run, delayMs }),
       });
       await expect(modes.get('org-2')).resolves.toMatchObject({ mode: 'legacy' });
       const switchOrg2 = async () => {
@@ -328,7 +338,20 @@ describe('Connect GitHub events', () => {
       };
       const orgsOf = (call: number) => (ingestFactoryEvent.mock.calls[call]?.[1] as { orgIds?: string[] })?.orgIds;
       const org2Reads = () => reads.mock.calls.filter(([orgId]) => orgId === 'org-2').length;
-      return { handle, clock, switchOrg2, orgsOf, ingestFactoryEvent, org2Reads, repositories };
+      return {
+        handle,
+        clock,
+        switchOrg2,
+        orgsOf,
+        ingestFactoryEvent,
+        org2Reads,
+        repositories,
+        modes,
+        links,
+        storage,
+        scheduled,
+        failing,
+      };
     }
 
     it('delivers to an org this replica still caches as legacy, alongside one it already knows switched', async () => {
@@ -359,25 +382,59 @@ describe('Connect GitHub events', () => {
       expect(clock.now).toBe(101_000);
     });
 
-    it('picks up a switch made right after it re-read the org once the interval passes, without waiting', async () => {
-      const { handle, clock, switchOrg2, orgsOf } = await lagging();
+    it('delivers later to an org the interval left out, once it can re-read it, without waking the others again', async () => {
+      const { handle, clock, switchOrg2, orgsOf, ingestFactoryEvent, scheduled } = await lagging();
       await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
       expect(orgsOf(0)).toEqual(['org-1']);
+      // A still-legacy org left out of a re-read event needs nothing more.
+      expect(scheduled).toEqual([]);
 
       // A second later org-2 switches on another replica, and an event follows before its broadcast arrives:
-      // it goes out at once, without org-2; the reconcile sweep repairs what org-2 missed.
+      // it goes out at once to org-1, and org-2's share waits out the interval instead of holding the connection.
       clock.now += 1_000;
       await switchOrg2();
       await handle(
         connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 10 }),
       );
       expect(orgsOf(1)).toEqual(['org-1']);
+      expect(scheduled).toEqual([{ run: expect.any(Function), delayMs: 4_000 }]);
 
-      clock.now += 5_000;
-      await handle(
-        connectEvent('pull_request.reopened', pullRequestPayload(), { timestamp: clock.now - 10 }),
+      clock.now += 4_000;
+      scheduled[0]!.run();
+      await vi.waitFor(() => expect(ingestFactoryEvent).toHaveBeenCalledTimes(3));
+      expect(orgsOf(2)).toEqual(['org-2']);
+      expect((ingestFactoryEvent.mock.calls[2]?.[0] as { payload: { action: string } }).payload.action).toBe(
+        'closed',
       );
-      expect(orgsOf(2)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
+    });
+
+    it('reads the org again on the retry after its re-read failed', async () => {
+      const { handle, clock, switchOrg2, orgsOf, org2Reads, failing, repositories } = await lagging();
+      await expect(repositories.forRepository(101)).resolves.toHaveLength(2);
+      await switchOrg2();
+      const event = connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 });
+      failing.reads = 1;
+
+      await expect(handle(event)).rejects.toThrow('storage unavailable');
+      const before = org2Reads();
+      await handle(event);
+
+      expect(org2Reads()).toBe(before + 1);
+      expect(orgsOf(0)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
+    });
+
+    it("re-reads links when an org's current mode says this connection serves it, though its links don't yet", async () => {
+      const { handle, clock, orgsOf, modes, links, storage, repositories } = await lagging();
+      // This replica read org-2's switch already, but its links still name the legacy installation.
+      await expect(repositories.forRepository(101)).resolves.toHaveLength(2);
+      await storage.settings.save('org-2', '__platform_github_mode__', switched);
+      modes.invalidate('org-2');
+      await expect(modes.get('org-2')).resolves.toMatchObject({ mode: 'connect' });
+      links[1] = { installationId: 900, repositoryId: 101, orgId: 'org-2' };
+
+      await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
+
+      expect(orgsOf(0)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
     });
 
     it('does not re-read an org for an event from before its last re-read', async () => {

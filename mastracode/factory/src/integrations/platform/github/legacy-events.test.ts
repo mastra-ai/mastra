@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { GithubSignalSubscriptionRow } from '../../github/subscriptions.js';
 import type { dispatchGithubWebhook, GithubWebhookDispatchIntegration } from '../../github/webhook.js';
-import { GithubEventDeliveryIncompleteError } from './events.js';
+import { deliverGithubEvent, GithubEventDeliveryIncompleteError, parseGithubEvent } from './events.js';
 import type { GithubEventDeliveryConfig } from './events.js';
 import { legacyGithubEventHandler } from './legacy-events.js';
 import type { LegacyGithubEvent } from './legacy-events.js';
@@ -106,13 +106,14 @@ function setup(
   );
   const onDependabotAlert = vi.fn();
   const onLateSwitchedOrgEvent = vi.fn();
+  const delivery: GithubEventDeliveryConfig = {
+    controller: options.controller ?? ({} as never),
+    github,
+    ingestFactoryEvent,
+    ...(options.realDispatch ? {} : { dispatch }),
+  };
   const handle = legacyGithubEventHandler({
-    delivery: {
-      controller: options.controller ?? ({} as never),
-      github,
-      ingestFactoryEvent,
-      ...(options.realDispatch ? {} : { dispatch }),
-    },
+    delivery,
     repositories,
     modes: new PlatformGithubModes(() => modeStorage(options.modes)),
     onDependabotAlert,
@@ -121,6 +122,7 @@ function setup(
   const log = logger();
   return {
     route: (event: LegacyGithubEvent) => handle(event, log as never),
+    delivery,
     dispatch,
     ingestFactoryEvent,
     github,
@@ -567,6 +569,23 @@ describe('legacy GitHub App events', () => {
       // Delivered to both, so a replay is skipped.
       await route(comment('delivery-comment'));
       expect(sent).toEqual({ a: 1, b: 2 });
+    });
+
+    it("keeps each copy's retry progress, so one copy's success doesn't make another's retry wake again", async () => {
+      const { delivery, sent } = wakes(attempt => attempt === 1);
+      const event = comment('delivery-copies');
+      const parsed = parseGithubEvent(event)!;
+
+      // The copy through conn-a fails to wake b; the one through conn-b then wakes both.
+      await expect(deliverGithubEvent(delivery, parsed, ['org-1'], undefined, 'conn-a')).rejects.toBeInstanceOf(
+        GithubEventDeliveryIncompleteError,
+      );
+      await deliverGithubEvent(delivery, parsed, ['org-1'], undefined, 'conn-b');
+      expect(sent).toEqual({ a: 2, b: 2 });
+
+      // conn-a's retry wakes only what it hasn't reached.
+      await deliverGithubEvent(delivery, parsed, ['org-1'], undefined, 'conn-a');
+      expect(sent).toEqual({ a: 2, b: 3 });
     });
 
     it('gives up after three attempts, so one broken session does not hold the log', async () => {

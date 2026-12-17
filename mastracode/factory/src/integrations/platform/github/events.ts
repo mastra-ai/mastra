@@ -124,6 +124,8 @@ export async function deliverGithubEvent(
   event: ParsedGithubWebhook,
   orgIds: readonly string[],
   logger?: GithubEventLogger,
+  /** Which copy of the delivery this is, when it can arrive more than once (one per connection). */
+  copy?: string,
 ): Promise<void> {
   if (isFactoryIngestedEvent(event)) {
     await config.ingestFactoryEvent?.(event, { orgIds });
@@ -138,7 +140,9 @@ export async function deliverGithubEvent(
   const github = config.github;
   let retried = retriedDeliveries.get(config);
   if (!retried) retriedDeliveries.set(config, (retried = new Map()));
-  const retry = retried.get(event.deliveryId) ?? { reached: new Set<string>(), attempts: 0 };
+  // Each copy keeps its own progress: one copy's success must not forget what another's retry already woke.
+  const retryKey = copy === undefined ? event.deliveryId : `${copy}\u0000${event.deliveryId}`;
+  const retry = retried.get(retryKey) ?? { reached: new Set<string>(), attempts: 0 };
   const result = await dispatch(event, {
     controller: config.controller,
     listSubscriptions: async (target, options) =>
@@ -175,7 +179,7 @@ export async function deliverGithubEvent(
       });
     },
   });
-  retried.delete(event.deliveryId);
+  retried.delete(retryKey);
   if (result.failed === 0) return;
   retry.attempts += 1;
   const details = {
@@ -194,7 +198,7 @@ export async function deliverGithubEvent(
     const oldest = retried.keys().next();
     if (!oldest.done) retried.delete(oldest.value);
   }
-  retried.set(event.deliveryId, retry);
+  retried.set(retryKey, retry);
   throw new GithubEventDeliveryIncompleteError(event.deliveryId, result.failed);
 }
 

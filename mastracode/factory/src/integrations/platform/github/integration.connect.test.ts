@@ -327,6 +327,42 @@ describe('PlatformGithubIntegration in connect mode', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('keeps reading open issues past a page of only pull requests', async () => {
+    const { github, integration } = await setup();
+    const item = (number: number, pullRequest = false) => ({
+      number,
+      title: `Item ${number}`,
+      state: 'open',
+      html_url: `https://github.example.com/acme/app/${pullRequest ? 'pull' : 'issues'}/${number}`,
+      labels: [],
+      assignees: [],
+      user: { login: 'ada' },
+      created_at: '2026-07-01T00:00:00Z',
+      updated_at: '2026-07-02T00:00:00Z',
+      ...(pullRequest ? { pull_request: { url: `https://api.github.com/repos/acme/app/pulls/${number}` } } : {}),
+    });
+    // GitHub's first page is 30 pull requests; the issue is on the second.
+    const pages: Record<string, unknown[]> = {
+      '1': Array.from({ length: 30 }, (_, i) => item(100 + i, true)),
+      '2': [item(7)],
+    };
+    const route = github.route;
+    github.route = request =>
+      request.method === 'GET' && request.path === '/repos/acme/app/issues'
+        ? { status: 200, body: pages[request.query.get('page') ?? ''] ?? [] }
+        : route?.(request);
+
+    const states = await integration.listOpenIssueStates({ installationId: 900, repository: 'acme/app' });
+    expect(states.map(state => state.number)).toEqual([7]);
+
+    const connection = { type: 'app-installation' as const, installationId: 900, orgId: 'org-1' };
+    const first = await integration.intake.listIssues({ connection, sourceIds: ['acme/app'] });
+    expect(first).toEqual({ issues: [], nextCursor: '2' });
+    const second = await integration.intake.listIssues({ connection, sourceIds: ['acme/app'], cursor: '2' });
+    expect(second.issues.map(issue => issue.id)).toEqual(['7']);
+    expect(second.nextCursor).toBeNull();
+  });
+
   it("searches the repo picker's repositories through the Connect GitHub App, never the legacy routes", async () => {
     const { platform, github, integration } = await setup();
     const repository = (name: string, pushedAt: string) => ({
@@ -490,6 +526,38 @@ describe('PlatformGithubIntegration in connect mode', () => {
       integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId: repository!.id }),
     ).rejects.toBeInstanceOf(PlatformGithubConnectionInactiveError);
     expect(platform.requests.filter(request => request.path.includes('token'))).toEqual([]);
+  });
+
+  it("moves a repository to the account's reinstalled app when the old installation's connection is no longer active", async () => {
+    const { platform, integration, generic, storage } = await setup({ appActive: false });
+    connection(platform, 'conn-github-new', FACTORY_GITHUB_PROVIDER_KEY);
+    platform.credentials.set('conn-github-new', { type: 'oauth2', accessToken: 'tok-github-new', expiresAt: FUTURE });
+    platform.contexts.set('conn-github-new', { connection_config: { installation_id: '910' }, metadata: null });
+    await new PlatformGithubModes(() => generic as unknown as PlatformGithubModeStorage).saveConnect('org-1', {
+      switchedAt: Date.parse('2026-11-13T00:00:00.000Z'),
+      installations: [
+        { accountLogin: 'acme', installationId: 900, connectionId: 'conn-github' },
+        { accountLogin: 'acme', installationId: 910, connectionId: 'conn-github-new' },
+      ],
+    });
+    const register = (externalId: string) =>
+      integration.versionControl.registerInstallation({
+        orgId: 'org-1',
+        userId: 'user-1',
+        installation: { externalId, accountName: 'acme', accountType: 'Organization' },
+      });
+    const stale = await register('900');
+    const [repository] = await integration.versionControl.registerRepositories({
+      orgId: 'org-1',
+      installationId: stale.id,
+      repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+    });
+    const replacement = await register('910');
+
+    const access = await integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId: repository!.id });
+
+    expect(access.authorization.token).toBeTruthy();
+    expect((await storage.repositories.get({ orgId: 'org-1', id: repository!.id }))?.installationId).toBe(replacement.id);
   });
 
   it('opens a pull request as the app, naming the acting user by their GitHub login, and has the app assign them', async () => {
