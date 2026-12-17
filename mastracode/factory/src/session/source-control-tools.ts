@@ -26,6 +26,7 @@ import {
   pushRepositoryBranch,
   refreshMergeRequestCheckout,
 } from '../integrations/github/sandbox.js';
+import { isApprovalFallbackBody, isReviewVerdictBody, reviewBodyFormatError } from '../review-body-format.js';
 import { normalizedVerdictLine } from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
@@ -43,6 +44,7 @@ import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories } from './environment-repositories.js';
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
 import { slackPullRequestRequester, pullRequestAssigneeUserId } from './pull-request-assignees.js';
+import { publishGithubReviewVerdict } from './review-publication.js';
 import type { ChangeTarget } from './self-review-gate.js';
 import { isPerson, resolveWorkItemHumanUserId } from './work-item-human.js';
 import { resolveWorkItemRepository } from './work-item-repository.js';
@@ -776,7 +778,16 @@ export async function createSourceControlTools({
     source_control_comment_change_request: createTool({
       id: 'source_control_comment_change_request',
       description: `Add a top-level comment to a pull request or merge request in the active repository. ${repositoryArgument}`,
-      inputSchema: changeRequestSchema.extend({ body: z.string().trim().min(1) }),
+      inputSchema: changeRequestSchema.extend({
+        body: z
+          .string()
+          .trim()
+          .min(1)
+          .superRefine((body, ctx) => {
+            const formatError = reviewBodyFormatError(body);
+            if (formatError) ctx.addIssue({ code: 'custom', message: formatError });
+          }),
+      }),
       execute: async input => {
         const target = await targetFor(input);
         return target.provider.versionControl.createComment({
@@ -948,7 +959,7 @@ export async function createSourceControlTools({
     }),
     source_control_review_change_request: createTool({
       id: 'source_control_review_change_request',
-      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. ${repositoryArgument}`,
+      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. A body that opens with a "Verdict:" line is a Factory review verdict and must match the review template; one that does not is rejected with what is missing, and nothing is posted. On GitHub a verdict edits the earlier Factory verdict when GitHub allows it, and lands as a comment with a misconfiguration warning when the review identity authored the pull request; the result's "publication" says which happened. ${repositoryArgument}`,
       inputSchema: changeRequestSchema
         .extend({
           event: z.enum(['approve', 'request-changes', 'comment']),
@@ -962,6 +973,16 @@ export async function createSourceControlTools({
         .superRefine((input, ctx) => {
           const mismatch = verdictEventMismatch(input.event, input.body);
           if (mismatch) ctx.addIssue({ code: 'custom', path: ['body'], message: mismatch });
+          const formatError = reviewBodyFormatError(input.body);
+          if (formatError) ctx.addIssue({ code: 'custom', path: ['body'], message: formatError });
+          if (isApprovalFallbackBody(input.body)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['body'],
+              message:
+                '"(approval not recorded)" marks the GitLab approval fallback comment; post it with source_control_comment_change_request. A review needs the full verdict template. Nothing was posted.',
+            });
+          }
           const reviewedHead = reviewedHeadFromBody(input.body);
           if (reviewedHead === null) {
             ctx.addIssue({
@@ -980,6 +1001,7 @@ export async function createSourceControlTools({
       execute: async input => {
         const target = await targetFor(input);
         const reviewedHead = reviewedHeadFromBody(input.body);
+        let pullRequestAuthor: string | null = null;
         if (reviewedHead) {
           const pullRequest = await target.provider.versionControl.getPullRequest({
             ...(await reference(target)),
@@ -993,6 +1015,7 @@ export async function createSourceControlTools({
               `Review body says "Reviewed head: ${reviewedHead}" but the current change-request head is ${pullRequest.headSha}. Nothing was posted. Re-review the current head and regenerate the body before publishing.`,
             );
           }
+          pullRequestAuthor = pullRequest.author;
         }
         // GitHub only: an active Review session signs its verdict with the
         // configured reviewer credential, resolved after the head check so a
@@ -1012,6 +1035,25 @@ export async function createSourceControlTools({
               ? { commitId: reviewedHead }
               : {}),
         };
+        // A GitHub verdict replaces the earlier one where GitHub allows, and falls back to a comment when the
+        // review identity authored the pull request, so each pass leaves one verdict.
+        if (
+          target.provider.id === 'github' &&
+          input.event !== 'comment' &&
+          reviewedHead &&
+          input.body &&
+          isReviewVerdictBody(input.body)
+        ) {
+          const { commitId: _commitId, ...ref } = base;
+          return publishGithubReviewVerdict({
+            versionControl: target.provider.versionControl,
+            ref,
+            event: input.event,
+            body: input.body,
+            headSha: reviewedHead,
+            pullRequestAuthor,
+          });
+        }
         if (input.event === 'approve') {
           return target.provider.versionControl.createReview({
             ...base,

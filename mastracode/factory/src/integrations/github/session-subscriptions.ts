@@ -15,6 +15,7 @@ import type { GithubIntegration } from './integration.js';
 import { getGithubPat } from './pat.js';
 import { subscribeToPullRequest, unsubscribeFromPullRequest } from './subscriptions.js';
 import { getGithubRefreshTarget, getRegisteredGithubPatKind, requireGithubTokenInjector } from './token-refresh.js';
+import { triageCommentFormatProblems } from './triage-comment-format.js';
 
 type RepositorySessionState = { factoryProjectId?: string };
 
@@ -37,10 +38,11 @@ const pullRequestInputSchema = z.object({
   pullRequest: z.union([z.number().int().positive(), z.string().min(1)]),
 });
 
-const TRIAGE_COMMENT_MARKER = '<!-- mastra-factory-triage -->';
 const triageCommentInputSchema = z.object({
   issueNumber: z.number().int().positive(),
-  body: z.string().startsWith(TRIAGE_COMMENT_MARKER),
+  body: z.string().superRefine((body, ctx) => {
+    for (const message of triageCommentFormatProblems(body)) ctx.addIssue({ code: 'custom', message });
+  }),
 });
 
 const triageCommentLocks = new Map<string, Promise<void>>();

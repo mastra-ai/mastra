@@ -171,7 +171,7 @@ On any mismatch, stop and record it as a blocking security finding with both val
 
 Compose two artifacts, in order — the **published body** goes on the PR, the **session handoff** goes back into the run's conversation. Don't send either to the conversation yet; both are drafted here, the published body is sent to the PR, the verdict is recorded, and only then is the session handoff posted.
 
-The **published body** (what `gh pr review --body-file` receives) is what the author reads, often from a notification. Every line has to earn its place: plain words, no jargon, no restating the diff, no praise, nothing about the author. The verdict comes first and the findings come next; anything a reader does not need in order to act or to trust the verdict stays in the session handoff. Use this shape, dropping each optional part that would be empty:
+The **published body** (what `source_control_review_change_request` receives as `body`) is what the author reads, often from a notification. Every line has to earn its place: plain words, no jargon, no restating the diff, no praise, nothing about the author. The verdict comes first and the findings come next; anything a reader does not need in order to act or to trust the verdict stays in the session handoff. Use this shape, dropping each optional part that would be empty:
 
 ```markdown
 ## Verdict: request changes
@@ -222,35 +222,20 @@ The **session handoff** (posted as the final conversation message after the verd
 
 Next, publish the re-review on the PR itself — this is part of every pass, not something to wait to be asked for. Write the published body to `.artifacts/factory-rereview/pr-<number>-<headSha>.md`, where `<headSha>` is the full SHA you reviewed. Always write this file fresh in the current pass — never reuse, copy, or edit a body file from an earlier pass, which describes a different head and may carry the opposite verdict.
 
-**Gate the file immediately before posting.** Run these checks against the exact file you are about to pass to `--body-file`, and post nothing if any fails — regenerate the body from this pass's findings instead:
+**Gate the file immediately before posting.** Run these checks against the exact file you are about to publish, and post nothing if any fails — regenerate the body from this pass's findings instead:
 
-1. `head -n1 <file>` is exactly `## Verdict: approve` when you will use `--approve`, or exactly `## Verdict: request changes` when you will use `--request-changes`.
+1. `head -n1 <file>` is exactly `## Verdict: approve` when you will pass `event` `approve`, or exactly `## Verdict: request changes` when you will pass `event` `request-changes`.
 2. The `Reviewed head:` SHA in the file equals `gh pr view <number> --json headRefOid --jq .headRefOid` and the `headSha` you will pass to `factory_report_outcome`.
 
-**Update your earlier verdict instead of stacking a new one.** Before posting, find your latest verdict post on this PR. List `gh api repos/<owner>/<repo>/pulls/<number>/reviews --paginate` and `gh api repos/<owner>/<repo>/issues/<number>/comments --paginate`, keep entries whose `.user.login` is `<factory-app>[bot]` and whose body (after an optional leading `> Opened by @<actor>` line) starts with `Verdict:` or `## Verdict:`, drop reviews in state `DISMISSED`, and take the newest. Then:
+**Publish with `source_control_review_change_request`, never `gh pr review`, `gh pr comment` or `gh api`.** Pass the PR number as `changeRequestId`, the file's contents as `body`, `event` `approve` or `request-changes` to match the verdict line, and the reviewed head SHA as `commitId`. The tool posts nothing and names what is wrong when the body departs from the shape above, the verdict line contradicts `event`, or `Reviewed head:` is not the current head: fix the body and call it again rather than posting another way. It also keeps one verdict per PR:
 
-- Your verdict is request changes and the PR author (REST `.user.login`) is not `<factory-app>[bot]`: post a new verdict. Edits send no notification and do not complete a pending re-review request, so a human author would never learn the pass finished.
-- The latest is a PR comment and you are publishing as a comment (misconfiguration or fallback below): edit it with `gh api -X PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@<file>`.
-- The latest is an `APPROVED` review on an older `commit_id`: post a new review matching your current verdict (`--approve` for approve, `--request-changes` for request changes). Never edit it, because editing only changes the body and the approval would stay pinned to the old commit.
-- The latest is a review in the same state as your verdict (`CHANGES_REQUESTED` for request changes, or `APPROVED` for approve when its `commit_id` equals the head you reviewed): edit it with `gh api -X PUT repos/<owner>/<repo>/pulls/<number>/reviews/<id> -F body=@<file>`.
-- Otherwise (no earlier verdict, the verdict flipped, or the form changed), post a new one as described below. GitHub cannot change the state of a submitted review, so a flipped verdict always needs a new review.
+- It edits your latest verdict review when it is in the same state, and for an approval only when it is pinned to the head you reviewed.
+- It posts a new review when the verdict flipped, when an approval would stay pinned to an older commit, and for request changes on a PR a person opened, because edits send no notification and a human author would never learn the pass finished.
+- When GitHub refuses the verdict because the review identity authored the PR, it publishes the body as a comment with a `Factory misconfiguration` line after `Reviewed head:`, editing its earlier fallback comment when there is one, so the misconfiguration is visible rather than silent.
 
-If an edit is refused, post a new verdict as described below and report it under **Verification**. On a Factory-authored PR, editing a request-changes verdict wakes the authoring Work item the same way a new one does. The body file must not contain a `> Opened by` line; the proxy adds it. Report under **Verification** whether you edited or created the verdict.
+The result's `publication` (`created`, `edited`, `comment-created` or `comment-edited`) says which happened; report it under **Verification**, and report a comment fallback in the **Factory routing** block too. The body file must not contain a `> Opened by` line; the proxy adds it. If the call fails for any other reason, report the failure in the handoff; do not post the verdict another way.
 
-When you are not editing, submit a PR review matching the verdict:
-
-- approve → `gh pr review <number> --approve --body-file <file>`
-- request changes → `gh pr review <number> --request-changes --body-file <file>`
-
-**Author-identity misconfiguration must be visible, never silent.** GitHub refuses both approve and request changes from the PR's author, so a review token that authored the PR can never record a verdict in `reviewDecision` or satisfy branch protection. Before submitting, compare the reviewing identity (`gh api user --jq .login`; for an App installation token that call may fail — then treat a submission rejected with GitHub's "Can not approve/request changes on your own pull request" error as the same signal) with the PR author login from the REST lookup in the in-run cross-check (`.user.login`, never `gh pr view`'s `.author.login`, which formats App authors as `app/<slug>` and would hide a match). When they match:
-
-1. Add this line to the published body immediately after the `Reviewed head:` line (the verdict line stays first and `Reviewed head:` stays second): `> ⚠️ **Factory misconfiguration:** the review token is the PR author, so GitHub cannot record this verdict as a review or count it toward branch protection. Configure a separate reviewer token for Factory reviews.`
-2. Publish with `gh pr comment <number> --body-file <file>`. Keep the verdict line first, as above: Factory wakes the author on a request-changes verdict only from a comment, or from a `COMMENTED` review Factory posted on its own PR, whose first line (after the proxy's `> Opened by` line) is the verdict.
-3. Report the misconfiguration and the publish method under **Verification** and in the **Factory routing** block of the handoff.
-
-If submission fails for any other reason, fall back to `gh pr comment <number> --body-file <file>` so the verdict still lands on the PR, and report the fallback under **Verification** — how the verdict was published is an operational outcome, not an assumption.
-
-After the body is posted successfully (review or comment fallback), delete the body file so no later pass can post it.
+After the body is posted successfully (as a review or the comment fallback), delete the body file so no later pass can post it.
 
 After publishing, reconcile the verdict label: approve adds `status:auto-approved` and removes `status:changes-requested`; request changes adds `status:changes-requested` and removes `status:auto-approved`.
 

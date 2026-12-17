@@ -740,9 +740,12 @@ describe('bundled Factory skill assets', () => {
     expect(review).toContain('Verdict: approve');
     expect(review).toContain('Verdict: request changes');
     // The verdict must be published on the PR itself, unprompted.
-    expect(review).toContain('gh pr review <number> --approve --body-file');
-    expect(review).toContain('gh pr review <number> --request-changes --body-file');
-    expect(review).toContain('gh pr comment <number> --body-file');
+    // Both GitHub review skills publish through the review tool, which checks the template.
+    for (const skill of [review, await read('factory-rereview')]) {
+      expect(skill).toContain('**Publish with `source_control_review_change_request`, never `gh pr review`');
+      expect(skill).toContain('`event` `approve` or `request-changes`');
+      expect(skill).not.toContain('--body-file');
+    }
     // A push can land mid-review; publishing must re-check the head first.
     for (const skill of [review, await read('factory-rereview')]) {
       expect(skill).toContain('**The head must not have moved.**');
@@ -844,8 +847,8 @@ describe('bundled Factory skill assets', () => {
     // the final conversation message.
     inOrder(
       "Don't send either to the conversation yet",
-      'gh pr review <number> --approve --body-file',
-      'gh pr review <number> --request-changes --body-file',
+      '**Publish with `source_control_review_change_request`',
+      '`event` `approve` or `request-changes`',
       'Then make your terminal `factory_report_outcome` call',
       'post the **session handoff**',
       'as your final conversation message',
