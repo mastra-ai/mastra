@@ -100,14 +100,30 @@ async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = f
   const admissionAppending = new Promise<void>(resolve => {
     admissionReached = resolve;
   });
+  let laterPublishTried!: () => void;
+  const laterPublishAttempted = new Promise<void>(resolve => {
+    laterPublishTried = resolve;
+  });
+  // The runtime's ordered publish looks up the publish still in flight on this pubsub before it waits on it; from the
+  // run's stream pump, that lookup is the run trying to publish one of its parts to the thread.
+  const weakMapGet = WeakMap.prototype.get;
+  const publishAttempts = vi.spyOn(WeakMap.prototype, 'get').mockImplementation(function (
+    this: WeakMap<object, unknown>,
+    key: object,
+  ) {
+    if (key === pubsub && admissionHeld && new Error().stack?.includes('emitPart')) laterPublishTried();
+    return weakMapGet.call(this, key);
+  });
   /** What reached the broker, in append order. */
   const appended: string[] = [];
+  let appendedBeforeAdmission = 0;
   let idleBSignalId: string | undefined;
   pubsub.publish = async (topic: string, event: any) => {
     if (holdFirstAdmission && event.data?.type === 'user-message-admitted' && !admissionHeld) {
       // The first append fails transiently and the backend retries it until the test lets it land, as Redis Streams'
       // publish does.
       admissionHeld = true;
+      appendedBeforeAdmission = appended.length;
       admissionReached();
       await admissionReleased;
     }
@@ -137,9 +153,9 @@ async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = f
   const doStream = model.doStream.bind(model);
   model.doStream = async options => {
     if (getStreamCount() !== 1) return doStream(options);
-    // Keep the follow-up run live until it has admitted the forward.
+    // Keep the follow-up run live until it has admitted the forward, or, when that admission is held, has tried to.
     const result = await doStream(options);
-    const held = new TransformStream({ flush: () => forwardAdmitted });
+    const held = new TransformStream({ flush: () => (holdFirstAdmission ? admissionAppending : forwardAdmitted) });
     return { ...result, stream: result.stream.pipeThrough(held) };
   };
   const agent = new Agent({
@@ -181,9 +197,12 @@ async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = f
     await stream.text;
     if (holdFirstAdmission) {
       await admissionAppending;
-      // The run goes on and has more to publish to the thread; none of it may reach the broker ahead of the admission.
-      await new Promise(resolve => setTimeout(resolve, 100));
+      // The follow-up run goes on and tries to publish its parts to the thread; none may reach the broker ahead of the
+      // admission.
+      await laterPublishAttempted;
+      await new Promise(resolve => setTimeout(resolve, 0));
       expect(appended).not.toContain('user-message-admitted');
+      expect(appended.slice(appendedBeforeAdmission)).not.toContain('stream-part');
       expect(appended.filter(type => type === 'run-registered')).toHaveLength(2);
       expect(completed).toHaveLength(1);
       releaseAdmission();
@@ -229,6 +248,7 @@ async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = f
       expect(handled.indexOf('user-message-admitted')).toBeLessThan(handled.indexOf('forwarded-lease-probe'));
     }
   } finally {
+    publishAttempts.mockRestore();
     releaseAdmission();
     admitted();
     releaseFirst();
