@@ -47,6 +47,8 @@ export interface PlatformKnowledgeOptions extends Omit<
 > {
   /** A token, or a function called before every request so long-lived clients never hold an expired one. */
   accessToken?: PlatformAccessToken;
+  /** A scoped app token, instead of accessToken. Never falls back to host credentials. */
+  appToken?: string;
   projectId?: string;
   instanceId?: string;
   /**
@@ -360,7 +362,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     }
   }
 
-  private async request(operation: string, input?: unknown): Promise<unknown> {
+  async request(operation: string, input?: unknown): Promise<unknown> {
     const token = typeof this.token === 'function' ? await this.token() : this.token;
     const response = await fetch(`${this.endpoint}/operations/${operation}`, {
       method: 'POST',
@@ -407,6 +409,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
           ? `Knowledge request failed (${response.status}): ${text}`
           : `Knowledge request failed (${response.status})`);
       const name = body.name ?? body.error?.name;
+      if (name === 'KnowledgeUnsupportedCapabilityError')
+        throw Object.assign(new KnowledgeUnsupportedCapabilityError(operation), { status: response.status });
       if (name === 'KnowledgeSchemaRequiredError') throw new coreStorage.KnowledgeSchemaRequiredError();
       if (name === 'KnowledgeSequenceNotFoundError' && typeof body.pageId === 'string') {
         throw new coreStorage.KnowledgeSequenceNotFoundError(body.pageId);
@@ -724,6 +728,31 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
 const DEFAULT_API_URL = 'https://knowledge-api.mastra.ai';
 
 export class PlatformKnowledge extends Knowledge {
+  readonly #app?: RemoteKnowledgeStorage;
+  readonly sequences: Pick<
+    KnowledgeSequencesStorage,
+    'getSequence' | 'getItem' | 'getItemsByExternalId' | 'listItems' | 'searchItems' | 'upsertItems'
+  >;
+  readonly writeSequenceItems: KnowledgeStorage['writeSequenceItems'];
+  readonly getPage: KnowledgeStorage['getPage'];
+  readonly getNote: KnowledgeStorage['getNote'];
+  readonly listPageActivity: KnowledgeStorage['listPageActivity'];
+  override createTools(options?: Parameters<Knowledge['createTools']>[0]) {
+    const app = this.#app;
+    if (!app) return super.createTools(options);
+    const tools = super.createTools({
+      read: options?.read,
+      write: options?.write,
+      pinnedContext: false,
+    });
+    for (const [name, tool] of Object.entries(tools))
+      own(tool, 'execute', (input: unknown) => app.request(`tool.${name}`, input));
+    return tools;
+  }
+
+  override getInstructions(options?: Parameters<Knowledge['getInstructions']>[0]) {
+    return super.getInstructions(this.#app ? { ...options, pinnedContext: false } : options);
+  }
   readonly #importerClasses: readonly PlatformKnowledgeImporterClass[];
   readonly #deniedCredentialEnv: readonly string[];
   #importerWarnings: string[] = [];
@@ -733,11 +762,19 @@ export class PlatformKnowledge extends Knowledge {
   constructor(options: PlatformKnowledgeOptions = {}) {
     // `MASTRA_KNOWLEDGE_ACCESS_TOKEN` is a Knowledge-only credential, narrower than the general
     // Platform token, so it's preferred when set.
-    const token =
-      options.accessToken ??
-      (process.env.MASTRA_KNOWLEDGE_ACCESS_TOKEN?.trim() || undefined) ??
-      process.env.MASTRA_PLATFORM_ACCESS_TOKEN ??
-      process.env.MASTRA_PLATFORM_SECRET_KEY;
+    const scoped = 'appToken' in options;
+    if (scoped && (!options.appToken?.startsWith('mkt_') || 'accessToken' in options))
+      throw new TypeError('Pass a valid appToken instead of accessToken');
+    if (scoped)
+      for (const key of Object.keys(options))
+        if (!['appToken', 'apiUrl', 'instanceId', 'id', 'tools'].includes(key))
+          throw new KnowledgeUnsupportedCapabilityError(key);
+    const token = scoped
+      ? options.appToken
+      : (options.accessToken ??
+        (process.env.MASTRA_KNOWLEDGE_ACCESS_TOKEN?.trim() || undefined) ??
+        process.env.MASTRA_PLATFORM_ACCESS_TOKEN ??
+        process.env.MASTRA_PLATFORM_SECRET_KEY);
     const instanceId = options.instanceId ?? process.env.MASTRA_KNOWLEDGE_INSTANCE_ID;
     const apiUrl = options.apiUrl ?? (process.env.MASTRA_KNOWLEDGE_API_URL?.trim() || undefined) ?? DEFAULT_API_URL;
     if (!token) {
@@ -752,6 +789,7 @@ export class PlatformKnowledge extends Knowledge {
     }
     const {
       accessToken: _accessToken,
+      appToken: _appToken,
       projectId: _projectId,
       instanceId: _instanceId,
       apiUrl: _apiUrl,
@@ -760,9 +798,10 @@ export class PlatformKnowledge extends Knowledge {
       ...config
     } = options;
     const endpoint = `${apiUrl.replace(/\/$/, '')}/v1/knowledge/${encodeURIComponent(instanceId)}`;
+    const remote = new RemoteKnowledgeStorage(scoped ? `${endpoint}/app` : endpoint, token);
     const storage = new MastraCompositeStore({
       id: `platform-knowledge-${instanceId}`,
-      domains: { knowledge: new RemoteKnowledgeStorage(endpoint, token) },
+      domains: { knowledge: remote },
     });
     super({
       ...config,
@@ -776,6 +815,51 @@ export class PlatformKnowledge extends Knowledge {
       scopes: {},
       storage,
     });
+    const sequences = new RemoteKnowledgeSequences(remote);
+    this.sequences = {
+      getSequence: sequences.getSequence,
+      getItem: sequences.getItem,
+      getItemsByExternalId: sequences.getItemsByExternalId,
+      listItems: sequences.listItems,
+      searchItems: sequences.searchItems,
+      upsertItems: sequences.upsertItems.bind(sequences),
+    };
+    this.writeSequenceItems = remote.writeSequenceItems.bind(remote);
+    this.getPage = remote.getPage.bind(remote);
+    this.getNote = remote.getNote.bind(remote);
+    this.listPageActivity = remote.listPageActivity.bind(remote);
+    if (scoped) {
+      this.#app = remote;
+      // An attached agent must not derive local principals or load host declarations.
+      // Discovery and pins come from the service, not from the agent's run context.
+      own(this, '__needsAgentPersona', async () => false);
+      own(this, '__principalsKey', async () => undefined);
+      own(this, '__heldScopes', async () => []);
+      own(this, '__deliveredPins', () => remote.request('getPinnedContext', { read: this.__toolGroups.read }));
+      for (const name of [
+        'searchPages',
+        'upsertPage',
+        'movePage',
+        'removePage',
+        'addNote',
+        'updateNote',
+        'removeNote',
+        'getPinnedContext',
+      ] as const)
+        own(this, name, (input: unknown) => remote.request(name, input));
+      for (const name of [
+        'deleteScope',
+        'reembed',
+        'reindexLinks',
+        'relinkPage',
+        'explainAccess',
+        'readScopeFor',
+        'getStorage',
+      ])
+        own(this, name, async () => {
+          throw new KnowledgeUnsupportedCapabilityError(name);
+        });
+    }
     this.#apiUrl = apiUrl;
     this.#instanceId = instanceId;
     // Older cores in the peer range have no importers on Knowledge: Platform could list the classes but
