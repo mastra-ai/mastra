@@ -144,4 +144,15 @@ describe.each([
     await worker.stop({ drainTimeout: 30_000 });
     expect(Date.now() - started).toBeLessThan(1_000);
   });
+
+  it('rejects an invalid drainTimeout without marking the worker stopped', async () => {
+    const { worker, releasePrepare } = await setup(modes);
+
+    await expect(worker.stop({ drainTimeout: Number.NaN })).rejects.toThrow();
+    expect(worker.isRunning).toBe(true);
+
+    releasePrepare.resolve();
+    await worker.stop({ drainTimeout: 30_000 });
+    expect(worker.isRunning).toBe(false);
+  });
 });

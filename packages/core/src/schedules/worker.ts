@@ -115,19 +115,21 @@ export class AgentScheduleWorker extends MastraWorker {
 
   async stop(options?: WorkerStopOptions): Promise<void> {
     if (!this.#running) return;
+    // Validate before touching lifecycle state so a rejected stop() leaves the worker running and stoppable.
+    const drainTimeout = assertDrainTimeout(
+      options?.drainTimeout ?? waitMs(DEFAULT_DRAIN_TIMEOUT_MS, 50),
+      'AgentScheduleWorker.stop()',
+    );
     try {
       if (this.#transport) {
         await this.#transport.stop(options);
         this.#transport = undefined;
       }
       if (this.#pushCb && this.deps) {
-        const drainTimeout = assertDrainTimeout(
-          options?.drainTimeout ?? waitMs(DEFAULT_DRAIN_TIMEOUT_MS, 50),
-          'AgentScheduleWorker.stop()',
-        );
+        const deadline = Date.now() + drainTimeout;
         await this.deps.pubsub.unsubscribe(TOPIC_AGENT_SCHEDULES, this.#pushCb);
         this.#pushCb = undefined;
-        await this.#drainPushInFlight(drainTimeout);
+        await this.#drainPushInFlight(Math.max(0, deadline - Date.now()));
       }
     } finally {
       this.#running = false;
