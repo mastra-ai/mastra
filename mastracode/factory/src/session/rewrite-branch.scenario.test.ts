@@ -625,6 +625,20 @@ describe('GitLab branch repair through a Factory session', () => {
         );
       if (path === 'parked') {
         await expect(answer(proposalId, { ...owner, workosId: 'follower' })).rejects.toThrow(/direct approval/);
+        // Even without a live index, a decision-only request cannot claim a rewrite through the parked route.
+        await expect(
+          s.throughHttp(
+            async () => {
+              throw new Error('Expected parked route');
+            },
+            owner,
+            {
+              parked: true,
+              proposalId: null,
+              controller: { getSession: async () => session } as never,
+            },
+          ),
+        ).rejects.toThrow(/direct approval/);
       }
       await expect(answer(null)).rejects.toThrow(/proposal/);
       expect(proposalId).not.toBe(oldId);

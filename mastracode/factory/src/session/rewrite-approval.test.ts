@@ -26,6 +26,28 @@ describe('rewrite approval middleware', () => {
     },
   );
 
+  it('lets an ordinary parked gate reach the route without depending on rewrite storage', async () => {
+    const gitlab = new SourceControlStorageInMemory('gitlab');
+    gitlab.sessionRepositories.listBySession = async () => {
+      throw new Error('GitLab storage unavailable');
+    };
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('factoryAuthUser' as never, { workosId: 'owner', organizationId: 'org' } as never);
+      await next();
+    });
+    app.use('*', rewriteApprovalContext({} as never, gitlab));
+    app.post('*', async c => c.json(await c.req.json()));
+    const body = { decision: 'approve', toolCallId: 'gate' };
+    const response = await app.request('/web/user-sessions/session/parked-approval', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(body);
+  });
+
   it.each([undefined, 'fdbec383-e81b-4a23-8640-262b559b9cb0'])(
     'an unrelated tool can resume while GitLab storage is unavailable (proposalId %s)',
     async proposalId => {

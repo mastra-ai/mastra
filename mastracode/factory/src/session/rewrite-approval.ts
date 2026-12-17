@@ -67,6 +67,9 @@ export function rewriteApprovalContext(
     const tool = waitingTool?.(sessionId, toolCallId);
     if (tool && tool !== 'source_control_rewrite_branch') return next();
     const proposalId = direct ? body.data.resumeData?.proposalId : body.data.proposalId;
+    // Ordinary gate approvals have no suspension. The parked route itself refuses
+    // a rewrite without both IDs before claiming it. Direct resumes need the persisted check.
+    if (!direct && !tool && proposalId === undefined) return next();
     // Reject an old tab before the controller claims the current suspension. A
     // tool call ID can be reused, including after the controller is recreated.
     const rows = await gitlab.sessionRepositories.listBySession({ sessionId });
