@@ -532,6 +532,27 @@ describe('accessibility tools', () => {
     expect(computer.screenshot).not.toHaveBeenCalled();
   });
 
+  it('invokes any action name the tree advertised, however long', async () => {
+    const action = `org.example.${'custom-action-'.repeat(8)}invoke`;
+    expect(action.length).toBeGreaterThan(64);
+    const { computer, accessibility } = computerWithAccessibility({
+      getTree: vi.fn(async () => ({
+        ...SNAPSHOT,
+        nodes: SNAPSHOT.nodes.map(node => (node.ref === 'g1.s7.1' ? { ...node, actions: [action] } : node)),
+      })),
+    });
+    const { workspace, emitted } = await setup(computer);
+    const tree = await emitted[WORKSPACE_TOOLS.COMPUTER.ACCESSIBILITY_TREE].execute({}, { workspace });
+    expect(tree).toContain(`actions=[${action}]`);
+
+    const result = await emitted[WORKSPACE_TOOLS.COMPUTER.ACCESSIBILITY_ACT].execute(
+      { ref: 'g1.s7.1', action },
+      { workspace },
+    );
+    expect(result).not.toMatchObject({ error: true });
+    expect(accessibility.act).toHaveBeenCalledWith('g1.s7.1', action);
+  });
+
   it('passes provider-defined refs through unchanged', async () => {
     const { computer, accessibility } = computerWithAccessibility();
     const { workspace, emitted } = await setup(computer);
@@ -664,9 +685,6 @@ describe('accessibility tools', () => {
       await expect(act.execute({ ref, action: 'click' }, { workspace }), ref).resolves.toMatchObject({ error: true });
     }
     await expect(act.execute({ ref: 'g1.s7.1', action: '' }, { workspace })).resolves.toMatchObject({ error: true });
-    await expect(act.execute({ ref: 'g1.s7.1', action: 'a'.repeat(65) }, { workspace })).resolves.toMatchObject({
-      error: true,
-    });
     await expect(setText.execute({ ref: 'g1.s7.2', text: 'a'.repeat(32769) }, { workspace })).resolves.toMatchObject({
       error: true,
     });

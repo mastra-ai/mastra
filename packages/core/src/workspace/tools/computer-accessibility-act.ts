@@ -13,7 +13,7 @@ export const computerAccessibilityActTool = createTool({
     'Invoke an accessibility action (one listed in the node\'s actions, e.g. "click") on a control from the latest accessibility tree read. A stale ref is refused; read the tree again.',
   inputSchema: z.object({
     ref: accessibilityRefSchema,
-    action: z.string().min(1).max(64).describe("Action name from the node's actions list"),
+    action: z.string().min(1).describe("Action name from the node's actions list"),
   }),
   execute: async ({ ref, action }, context) => {
     const { workspace, sandbox, computer, accessibility } = requireComputerAccessibility(context);
