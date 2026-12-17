@@ -1,11 +1,21 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { localExec, shellQuote, startCodingRun } from './run-bridge.js';
+import { localExec, RUNNING, shellQuote, startCodingRun } from './run-bridge.js';
 import type { CodingEvent, CodingExec, CodingRun, CodingRunOptions } from './run-bridge.js';
 
 const runnerScript = fileURLToPath(new URL('./test-runner.mjs', import.meta.url));
@@ -379,5 +389,30 @@ describe.each(shells)('startCodingRun under %s', name => {
 
   it('fails to start when the working directory is missing', async () => {
     await expect(start('happy', { cwd: join(root, 'nope') })).rejects.toThrow(/Couldn't start Mastra Code in/);
+  });
+});
+
+// Start times from `/proc` count clock ticks since boot, so a resumed sandbox or a stepped clock keeps them.
+describe.runIf(existsSync('/proc/self/stat'))('run identity on Linux', () => {
+  it('recognizes a run by its start ticks, even when its name holds a parenthesis and spaces', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-identity-'));
+    const sleep = spawnSync('sh', ['-c', 'command -v sleep'], { encoding: 'utf8' }).stdout.trim();
+    const odd = join(dir, 'a) b c');
+    symlinkSync(sleep, odd);
+    const child = spawn(odd, ['30'], { stdio: 'ignore' });
+    try {
+      await new Promise(resolve => child.once('spawn', resolve));
+      const stat = readFileSync(`/proc/${child.pid}/stat`, 'utf8');
+      const ticks = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]!;
+      const running = (start: string) => {
+        writeFileSync(join(dir, 'start'), `${start}\n`);
+        return spawnSync('sh', ['-c', `${RUNNING}\nrunning ${child.pid} '' ${shellQuote(dir)}`]).status;
+      };
+      expect(running(ticks)).toBe(0);
+      expect(running(String(Number(ticks) + 1))).toBe(1);
+    } finally {
+      child.kill('SIGKILL');
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

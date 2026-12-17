@@ -131,8 +131,17 @@ export const STEP_TIMEOUT_SECONDS = 30;
  * `running PID` succeeds while that process is alive; `running PID g` while any process in its
  * group is. A zombie doesn't count: nothing may reap it, and it runs nothing.
  */
+/**
+ * Shell that prints when process `pid` (a shell word) started. With `/proc`, that is clock ticks since
+ * boot (field 22 of its stat, read after the parenthesized name, which may hold spaces): a sandbox
+ * paused and resumed, or a stepped clock, leaves it alone. `ps`'s `lstart` is derived from the wall
+ * clock, so it is only the fallback.
+ */
+const startedAt = (pid: string) =>
+  `{ if [ -r /proc/${pid}/stat ]; then sed 's/.*) //' /proc/${pid}/stat | cut -d ' ' -f 20; else ps -o lstart= -p ${pid}; fi; } 2>/dev/null`;
+
 /** Names this boot of the sandbox: the kernel's boot id where there is one, and when PID 1 started. */
-const BOOT = '{ cat /proc/sys/kernel/random/boot_id; ps -o lstart= -p 1; } 2>/dev/null';
+const BOOT = `{ cat /proc/sys/kernel/random/boot_id 2>/dev/null; ${startedAt('1')}; }`;
 
 /**
  * `running PID [g] [DIR]`: whether process PID (with `g`, or any process in its group) is alive. With
@@ -145,7 +154,7 @@ export const RUNNING = [
   'running() {',
   `  if [ -n "$3" ] && [ -s "$3/boot" ] && [ "$(${BOOT})" != "$(cat "$3/boot")" ]; then return 1; fi`,
   '  if [ -n "$3" ] && [ -s "$3/start" ]; then',
-  '    now=$(ps -o lstart= -p "$1" 2>/dev/null)',
+  `    now=$(${startedAt('"$1"')})`,
   '    [ -z "$now" ] || [ "$now" = "$(cat "$3/start")" ] || return 1',
   '  fi',
   '  if ps -A -o pid= -o pgid= -o stat= > /dev/null 2>&1; then',
@@ -203,7 +212,7 @@ export async function startCodingRun(options: CodingRunOptions): Promise<CodingR
     `else echo "Neither setsid nor perl is available to run Mastra Code in its own process group." >&2; exit 1; fi`,
     // The pid file lets a later session find a run this one left behind.
     // Its start time tells the run apart from a process that later reuses the id.
-    `pid=$!; echo "$pid" > ${q(`${dir}/pid`)}; ps -o lstart= -p "$pid" > ${q(`${dir}/start`)} 2>/dev/null; ${BOOT} > ${q(`${dir}/boot`)}; echo "workstation-pid:$pid"`,
+    `pid=$!; echo "$pid" > ${q(`${dir}/pid`)}; ${startedAt('"$pid"')} > ${q(`${dir}/start`)}; ${BOOT} > ${q(`${dir}/boot`)}; echo "workstation-pid:$pid"`,
   ].join('\n');
   const launched = await options.exec(launch, {
     env: { ...options.env, ...options.credentials, WORKSTATION_PROMPT: options.prompt },
