@@ -39,7 +39,7 @@ import {
   REPLACE_FEEDBACK,
   UPDATE_FEEDBACK_REVIEW_STATUS,
 } from './observability-new-endpoints';
-import { getObservabilityReaderAccess, SERVER_CONTEXT_KEYS } from './observability-reader';
+import { getObservabilityReaderAccess, SERVER_CONTEXT_KEYS, withObservabilityReader } from './observability-reader';
 
 type Mode = 'read' | 'write' | 'unsupported';
 
@@ -265,6 +265,8 @@ async function refusal(promise: Promise<unknown>) {
   return error as HTTPException;
 }
 
+const GET_TRACE_QUERY_FIELDS_BODY_KEYS = ['timeRange', 'predicateScope', 'search', 'limit'];
+
 const feedbackInput = { traceId: 't1', feedbackType: 'thumbs', value: 1 };
 
 describe('observability reader', () => {
@@ -486,6 +488,81 @@ describe('observability reader', () => {
         orderBy: [{ field: 'startedAt', direction: 'desc' }],
         page: { limit: 100 },
       });
+    });
+
+    // A route with every kind of param, read through the reader.
+    const mixedRoute = (bodySchema: z.ZodType, withQuery = true) =>
+      withObservabilityReader(
+        createRoute({
+          method: 'POST',
+          path: '/observability/mixed/:id',
+          responseType: 'json',
+          pathParamSchema: z.object({ id: z.string() }),
+          ...(withQuery ? { queryParamSchema: z.object({ q: z.string().optional() }) } : {}),
+          bodySchema,
+          summary: 'mixed',
+          description: 'mixed',
+          tags: ['Observability'],
+          requiresAuth: false,
+          handler: async () => ({ from: 'app' }),
+        }),
+        { mode: 'read' },
+      );
+
+    it('sends path params in the path, declared query params in the URL and body fields in the body', async () => {
+      const s = setup();
+      await send(s, mixedRoute(z.object({ b: z.string() })), {
+        path: { id: 'i/1' },
+        query: { q: 'y', apiKey: 'secret' },
+        body: { b: 'z' },
+      });
+
+      expect(s.calls[0]!.url.pathname).toBe('/api/observability/mixed/i%2F1');
+      expect(Object.fromEntries(s.calls[0]!.url.searchParams)).toEqual({ q: 'y' });
+      expect(JSON.parse(s.calls[0]!.body)).toEqual({ b: 'z' });
+    });
+
+    it("sends only the body schema's fields, whatever else is in the handler's params", async () => {
+      const s = setup();
+      const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+      await QUERY_SPANS.handler({
+        mastra: s.mastra,
+        requestContext: s.requestContext,
+        request: new Request('http://localhost/api/observability/spans/query', { method: 'POST' }),
+        routePrefix: '/api',
+        abortSignal: new AbortController().signal,
+        timeRange,
+        stray: 'not in the body schema',
+      } as never);
+
+      expect(JSON.parse(s.calls[0]!.body)).toEqual({ timeRange });
+    });
+
+    it('sends the fields of every branch of a union body schema', async () => {
+      const s = setup();
+      const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+      await send(s, QUERY_THREADS, { query: { apiKey: 'secret' }, body: { timeRange: { traces: timeRange } } });
+
+      expect(s.calls[0]!.url.search).toBe('');
+      expect(JSON.parse(s.calls[0]!.body)).toMatchObject({ timeRange: { traces: timeRange } });
+      expect(JSON.parse(s.calls[0]!.body)).not.toHaveProperty('apiKey');
+    });
+
+    it("sends a passthrough body's extra fields, but not the raw query of a route without a query schema", async () => {
+      const s = setup();
+      await send(s, mixedRoute(z.object({ b: z.string() }).passthrough(), false), {
+        query: { apiKey: 'secret' },
+        body: { b: 'z', extra: 1 },
+      });
+
+      expect(s.calls[0]!.url.search).toBe('');
+      expect(JSON.parse(s.calls[0]!.body)).toEqual({ b: 'z', extra: 1 });
+    });
+
+    it('refuses to build a read route whose body schema has no object shape', () => {
+      expect(() => mixedRoute(z.string())).toThrow(
+        'POST /observability/mixed/:id: the reader needs an object body schema',
+      );
     });
 
     it("drops the caller's credentials", async () => {
@@ -754,6 +831,32 @@ describe('observability reader', () => {
         await schema.parseAsync(query),
       );
       expect(call!.body).toBe('');
+    });
+
+    it("sends an in-process POST's body fields, not its other params", async () => {
+      const { calls, mastra, requestContext } = setup();
+      const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+
+      await dispatchRoute(
+        GET_TRACE_QUERY_FIELDS,
+        { body: { timeRange, predicateScope: 'trace' } },
+        {
+          mastra,
+          requestContext,
+          abortSignal: new AbortController().signal,
+          routePrefix: '/api',
+          request: mcpRequest(),
+          registeredTools: {},
+          taskStore: undefined,
+        },
+      );
+
+      const [call] = calls;
+      expect(call!.url.search).toBe('');
+      expect(Object.keys(JSON.parse(call!.body)).every(key => GET_TRACE_QUERY_FIELDS_BODY_KEYS.includes(key))).toBe(
+        true,
+      );
+      expect(JSON.parse(call!.body)).toMatchObject({ timeRange, predicateScope: 'trace' });
     });
 
     it("sends a POST tool's params as the body, without the MCP query", async () => {

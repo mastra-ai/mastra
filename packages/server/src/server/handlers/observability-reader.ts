@@ -98,6 +98,7 @@ function unsupportedHandler(route: ServerRoute<any, any, any>) {
 function readHandler(route: ServerRoute<any, any, any>, access: Extract<ObservabilityReaderAccess, { mode: 'read' }>) {
   const handler = route.handler;
   const queryKeys = declaredKeys(route);
+  const bodyShape = declaredBody(route);
   return async (params: ReaderParams) => {
     const reader = params.mastra.observability?.getReader?.();
     if (!reader) return handler(params as never);
@@ -111,7 +112,7 @@ function readHandler(route: ServerRoute<any, any, any>, access: Extract<Observab
     refuseOrganizationScope(access.organizationScopeCode, params.requestContext);
 
     const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), params);
-    const response = await reader.handle(toReaderRequest(route, path, params, queryKeys), {
+    const response = await reader.handle(toReaderRequest(route, path, params, queryKeys, bodyShape), {
       path,
       environment: params.mastra.getEnvironment?.(),
     });
@@ -131,6 +132,44 @@ function readHandler(route: ServerRoute<any, any, any>, access: Extract<Observab
 }
 
 // The reader is sent only the query params the route declares, never the caller's raw query string.
+interface DeclaredBody {
+  keys: ReadonlySet<string>;
+  /** The schema keeps keys it doesn't declare (a passthrough object), so the validated params can carry them. */
+  open: boolean;
+}
+
+/**
+ * The keys a route's body schema produces: an object's shape, through preprocess pipes, unions and
+ * optional wrappers. Any other schema throws when the route is built, so it can't silently send the
+ * reader whatever ended up in the handler's params.
+ */
+function declaredBody(route: ServerRoute<any, any, any>): DeclaredBody | undefined {
+  if (!route.bodySchema) return undefined;
+  const keys = new Set<string>();
+  let open = false;
+  const visit = (schema: any): void => {
+    const def = schema?._zod?.def;
+    switch (def?.type) {
+      case 'object':
+        for (const key of Object.keys(def.shape)) keys.add(key);
+        if (def.catchall && def.catchall._zod.def.type !== 'never') open = true;
+        return;
+      case 'pipe':
+        return visit(def.out);
+      case 'union':
+        return def.options.forEach(visit);
+      case 'optional':
+      case 'nullable':
+      case 'default':
+        return visit(def.innerType);
+      default:
+        throw new Error(`${route.method} ${route.path}: the reader needs an object body schema`);
+    }
+  };
+  visit(route.bodySchema);
+  return { keys, open };
+}
+
 function declaredKeys(route: ServerRoute<any, any, any>): ReadonlySet<string> | undefined {
   const schema = route.queryParamSchema as { shape?: Record<string, unknown> } | undefined;
   if (!schema) return undefined;
@@ -187,6 +226,7 @@ function toReaderRequest(
   path: string,
   params: ReaderParams,
   queryKeys: ReadonlySet<string> | undefined,
+  declaredBody: DeclaredBody | undefined,
 ): Request {
   const original = params.request ? new URL(params.request.url) : undefined;
   const url = new URL(
@@ -201,7 +241,10 @@ function toReaderRequest(
   const bodyFields: [string, unknown][] = [];
   for (const [key, value] of fields) {
     if (queryKeys?.has(key)) url.searchParams.append(key, toQueryValue(value));
-    else if (queryKeys || !original?.searchParams.has(key)) bodyFields.push([key, value]);
+    else if (declaredBody?.keys.has(key)) bodyFields.push([key, value]);
+    // A passthrough body's extra keys are in the params too. Without a query schema, the caller's raw
+    // query is there as well, unvalidated, so keys from the query string are left out.
+    else if (declaredBody?.open && (queryKeys || !original?.searchParams.has(key))) bodyFields.push([key, value]);
   }
 
   const headers = new Headers(params.request?.headers);
