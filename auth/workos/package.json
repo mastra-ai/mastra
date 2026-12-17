@@ -1,6 +1,6 @@
 {
   "name": "@mastra/auth-workos",
-  "version": "1.6.9",
+  "version": "1.8.0",
   "description": "Mastra WorkOS Auth integration",
   "type": "module",
   "main": "dist/index.js",
@@ -28,8 +28,8 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@mastra/auth": "workspace:*",
-    "@workos-inc/node": "8.13.0",
-    "@workos/authkit-session": "^0.7.1",
+    "@workos-inc/node": "12.2.0",
+    "@workos/authkit-session": "^0.9.1",
     "lru-cache": "^11.5.3"
   },
   "peerDependencies": {
@@ -39,15 +39,19 @@
     "@internal/auth": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
-    "@types/node": "22.19.15",
+    "@mastra/core": "workspace:*",
+    "@mastra/hono": "workspace:*",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "hono": "^4.13.13",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.d.*ts.map"
   ],
   "homepage": "https://mastra.ai",
   "repository": {

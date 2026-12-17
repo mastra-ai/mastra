@@ -5,6 +5,7 @@ import { MockStore } from '../storage';
 import { createTool } from '../tools';
 import { createBackgroundTask } from './create';
 import type { BackgroundTask, TaskContext } from './types';
+import { BackgroundTaskWaitAbortedError } from './wait-aborted-error';
 
 /**
  * "Library mode" coverage: the app constructs a Mastra and dispatches
@@ -53,6 +54,27 @@ describe('background tasks in library mode (no startWorkers)', () => {
     expect(completed.result).toEqual({ ok: true });
     expect(executeFn).toHaveBeenCalledTimes(1);
 
+    await mastra.stopWorkers();
+  });
+
+  it('rejects a wait aborted without a reason with BackgroundTaskWaitAbortedError', async () => {
+    const mastra = makeLibraryModeMastra();
+    const manager = mastra.backgroundTaskManager!;
+    const handle = createBackgroundTask(manager, {
+      toolName: 'lib-tool',
+      toolCallId: 'call-null-abort',
+      args: {},
+      agentId: 'agent-1',
+      runId: 'run-null-abort',
+      context: ctx(() => new Promise(() => {})),
+    });
+    const { task } = await handle.dispatch();
+    const abortController = new AbortController();
+
+    const wait = manager.waitForNextTask([task.id], { abortSignal: abortController.signal, timeoutMs: 5000 });
+    abortController.abort(null);
+
+    await expect(wait).rejects.toBeInstanceOf(BackgroundTaskWaitAbortedError);
     await mastra.stopWorkers();
   });
 
@@ -258,11 +280,11 @@ describe('background tasks in library mode (no startWorkers)', () => {
     }
     const manager = mastra.backgroundTaskManager!;
 
+    // A portable task: a closure-bound one can't be enqueued on a manager
+    // whose background-task worker is filtered out (#31089).
     const executeFn = vi.fn().mockResolvedValue('never');
-    const { task } = await manager.enqueue(
-      { toolName: 't', toolCallId: 'c1', args: {}, agentId: 'a1', runId: 'r1' },
-      ctx(executeFn),
-    );
+    manager.registerStaticExecutor('t', { execute: executeFn });
+    const { task } = await manager.enqueue({ toolName: 't', toolCallId: 'c1', args: {}, agentId: 'a1', runId: 'r1' });
     await tick(500);
 
     // With orchestration/backgroundTasks filtered out, the task's evented

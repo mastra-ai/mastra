@@ -19,7 +19,7 @@ import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 const graphTool = createGraphRAGTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   graphOptions: {
     dimension: 1536,
     threshold: 0.7,
@@ -60,8 +60,9 @@ time.
   {
     name: 'vectorStoreName',
     type: 'string',
-    description: 'Name of the vector store to query. (Can be set at creation or overridden at runtime.)',
-    isOptional: false,
+    description:
+      'Name of the vector store to query. (Can be set at creation or overridden at runtime.) Optional when `vectorStore` is provided.',
+    isOptional: true,
   },
   {
     name: 'indexName',
@@ -201,7 +202,7 @@ The default description focuses on:
 const graphTool = createGraphRAGTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   graphOptions: {
     dimension: 1536,
     threshold: 0.8, // Higher similarity threshold
@@ -217,7 +218,7 @@ const graphTool = createGraphRAGTool({
 const graphTool = createGraphRAGTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: 'openai/text-embedding-3-small	',
+  model: '__ROUTER_OPENAI_EMBEDDING_MODEL__',
   description:
     "Analyze document relationships to find complex patterns and connections in our company's historical data",
 })
@@ -231,7 +232,7 @@ This example shows how to customize the tool description for a specific use case
 const graphTool = createGraphRAGTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: 'openai/text-embedding-3-small	',
+  model: '__ROUTER_OPENAI_EMBEDDING_MODEL__',
 })
 ```
 
@@ -281,7 +282,7 @@ const vectorStoreResolver: VectorStoreResolver = async ({ requestContext }) => {
 
 const graphTool = createGraphRAGTool({
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   vectorStore: vectorStoreResolver,
 })
 ```

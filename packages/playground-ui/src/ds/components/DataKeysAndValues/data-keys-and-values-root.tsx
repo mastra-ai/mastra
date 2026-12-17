@@ -1,3 +1,4 @@
+import { stackedRowsGap } from '@/ds/primitives/stack';
 import { cn } from '@/lib/utils';
 
 export interface DataKeysAndValuesProps {
@@ -7,7 +8,8 @@ export interface DataKeysAndValuesProps {
 }
 
 const DENSITY_GAP_Y: Record<NonNullable<DataKeysAndValuesProps['density']>, string> = {
-  default: 'gap-y-1.5',
+  // Keys and values are 24px rows (a 20px line and `py-0.5`).
+  default: stackedRowsGap,
   dense: 'gap-y-0',
 };
 

@@ -2,12 +2,9 @@ import { DEFAULT_TRACES_FILTERS } from '../../traces/components/traces-explorer/
 import { TRACE_FILTER_BAR_OPERATORS } from '../../traces/trace-filters';
 import type { TraceFilterGroup, TraceFilterToken } from '../../traces/trace-query-filters';
 import type { TraceDatePreset } from '../../traces/types';
-import {
-  THREAD_TIME_RANGE_PRESETS,
-  useThreadsFilterBar,
-  useThreadsFilterBarFields,
-} from '../hooks/use-threads-filter-bar';
+import { THREAD_TIME_RANGE_PRESETS, useThreadsFilterBar } from '../hooks/use-threads-filter-bar';
 import { FilterBar } from '@/ds/components/FilterBar';
+import type { FilterBarField } from '@/ds/components/FilterBar';
 import { FILTER_BAR_TIME_RANGE_FIELD_ID } from '@/ds/components/FilterBar/filter-bar-time-range';
 
 // Items are rebuilt from tokens with `id: fieldId` (traceTokensToFilterBarItems); give the
@@ -15,6 +12,8 @@ import { FILTER_BAR_TIME_RANGE_FIELD_ID } from '@/ds/components/FilterBar/filter
 const createItemId = (fieldId: string) => fieldId;
 
 export type ThreadsFilterBarProps = {
+  /** The fields the bar offers, with their suggestions (Studio: `useThreadsFilterBarFields`). */
+  fields: FilterBarField[];
   datePreset: TraceDatePreset;
   dateFrom?: Date;
   dateTo?: Date;
@@ -26,11 +25,13 @@ export type ThreadsFilterBarProps = {
   onDateChange: (value: Date | undefined, type: 'from' | 'to') => void;
   onDateRangeChange: (from: Date | undefined, to: Date | undefined) => void;
   onFiltersChange: (tokens: TraceFilterToken[], groups: TraceFilterGroup[]) => void;
-  disabled?: boolean;
+  /** Holds the time range, e.g. while the host loads the first page for the current one. */
+  timeRangeDisabled?: boolean;
 };
 
 /** The threads filter bar: the time range plus the fields `queryTraceThreads()` accepts. */
 export function ThreadsFilterBar({
+  fields,
   datePreset,
   dateFrom,
   dateTo,
@@ -41,9 +42,8 @@ export function ThreadsFilterBar({
   onDateChange,
   onDateRangeChange,
   onFiltersChange,
-  disabled,
+  timeRangeDisabled,
 }: ThreadsFilterBarProps) {
-  const fields = useThreadsFilterBarFields();
   const { filterBarValue, onFilterBarChange } = useThreadsFilterBar({ tokens, groups, onFiltersChange });
 
   return (
@@ -68,7 +68,7 @@ export function ThreadsFilterBar({
               minDate={minDate}
               onDateChange={onDateChange}
               onDateRangeChange={onDateRangeChange}
-              disabled={disabled}
+              disabled={timeRangeDisabled}
               presets={THREAD_TIME_RANGE_PRESETS}
               defaultPreset={DEFAULT_TRACES_FILTERS.datePreset}
             />

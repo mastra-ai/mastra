@@ -15,16 +15,6 @@ afterEach(() => {
 });
 
 describe('CodeBlock', () => {
-  it('renders plain code text', () => {
-    render(
-      <TooltipProvider>
-        <CodeBlock code="pnpm dlx mastra init" />
-      </TooltipProvider>,
-    );
-
-    expect(screen.getByText('pnpm dlx mastra init')).toBeDefined();
-  });
-
   it('renders highlighted tokens with syntax role classes', async () => {
     render(
       <TooltipProvider>
@@ -45,7 +35,7 @@ describe('CodeBlock', () => {
     const pre = screen.getByText('pnpm dlx mastra init');
 
     expect(pre.classList.contains('whitespace-pre-wrap')).toBe(true);
-    expect(pre.classList.contains('break-all')).toBe(true);
+    expect(pre.classList.contains('wrap-anywhere')).toBe(true);
   });
 
   it('preserves columns behind a horizontal scroll with overflow="scroll"', () => {
@@ -57,7 +47,7 @@ describe('CodeBlock', () => {
 
     const pre = screen.getByText('pnpm dlx mastra init');
 
-    expect(pre.classList.contains('overflow-x-auto')).toBe(true);
+    expect(pre.classList.contains('overflow-auto')).toBe(true);
     expect(pre.classList.contains('whitespace-pre')).toBe(true);
     expect(pre.classList.contains('whitespace-pre-wrap')).toBe(false);
   });
@@ -237,17 +227,10 @@ describe('CodeBlock — copying', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Copy the install command' })).toBeTruthy());
   });
 
-  it('falls back to its own name for the copy action', async () => {
-    renderBlock(<CodeBlock code="npm i" />);
-
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy to clipboard' })).toBeTruthy());
-  });
-
-  it('keeps a caller class alongside its own', () => {
+  it('forwards a caller class', () => {
     const { container } = renderBlock(<CodeBlock code="npm i" className="my-own-class" />);
 
     const figure = container.querySelector('figure');
     expect(figure?.classList.contains('my-own-class')).toBe(true);
-    expect(figure?.classList.contains('rounded-2xl')).toBe(true);
   });
 });

@@ -4,15 +4,15 @@
  * count live here, so the page never downloads the board to count them.
  */
 
-import type { z } from 'zod';
+import { metadataLabels, workItemBranchSource } from '@internal/factory-contract';
 
+import type { z } from 'zod';
 import type { InstalledBoard } from '../boards/index.js';
-import { boardFlow, boardForWorkItem, isPullRequestCard } from '../boards/index.js';
-import type { FactoryRuleBoardFlow } from '../rules/types.js';
+import { authoringPhase, boardForWorkItem, isPullRequestCard, triagePhase } from '../boards/index.js';
+import { changeRequestReview } from '../boards/phase-outcomes.js';
+import type { ChangeRequestReview } from '../boards/phase-outcomes.js';
 import type { Card, FactoryDeferredDecisionRecord } from '../storage/domains/work-items/base.js';
-import { workItemBranchSource } from '../work-item-branch.js';
 import { sourceMetadata } from '../work-items/card-facts.js';
-import { metadataLabels } from '../work-items/card-labels.js';
 import type { workItemStartersResponseSchema } from './contracts.js';
 
 export type WorkItemStarters = z.infer<typeof workItemStartersResponseSchema>;
@@ -86,12 +86,12 @@ function openedAt(card: Card, { sourceCreatedAt }: Record<string, unknown>): num
   return Number.isNaN(opened) ? card.createdAt.getTime() : opened;
 }
 
-/** A review verdict given on an earlier head no longer speaks for the pull request. */
-function verdictOutdated({ reviewedHeadSha, pullRequestHeadSha }: Record<string, unknown>): boolean {
+/** A review given on an earlier head no longer speaks for the pull request. */
+function reviewOutdated(review: ChangeRequestReview, { pullRequestHeadSha }: Record<string, unknown>): boolean {
   return (
-    typeof reviewedHeadSha === 'string' &&
+    review.headSha !== undefined &&
     typeof pullRequestHeadSha === 'string' &&
-    reviewedHeadSha.toLowerCase() !== pullRequestHeadSha.toLowerCase()
+    review.headSha.toLowerCase() !== pullRequestHeadSha.toLowerCase()
   );
 }
 
@@ -107,21 +107,23 @@ interface StarterSeats {
   working: string[];
 }
 
-function starterSeats(board: InstalledBoard, flow: FactoryRuleBoardFlow): StarterSeats {
+function starterSeats(board: InstalledBoard): StarterSeats {
   const working = Object.keys(board.phases).filter(phase => board.phaseKind(phase) === 'working');
-  const triageContext = flow.triage === undefined ? undefined : board.roleForPhase(flow.triage);
-  const build = flow.build;
+  const triage = triagePhase(board);
+  const triageContext = triage === undefined ? undefined : board.contextForPhase(triage);
+  const build = authoringPhase(board);
+  const planner = build === undefined ? undefined : board.contextForPhase(build);
   return {
     working,
-    ...(flow.triage !== undefined && triageContext !== undefined
-      ? { triage: { phase: flow.triage, context: triageContext } }
+    ...(triage !== undefined && triageContext !== undefined
+      ? { triage: { phase: triage, context: triageContext } }
       : {}),
-    ...(flow.buildRole !== undefined ? { planner: flow.buildRole } : {}),
+    ...(planner !== undefined ? { planner } : {}),
     ...(build !== undefined
       ? {
           planPhase: working.find(
             phase =>
-              phase !== build && board.roleForPhase(phase) === flow.buildRole && board.allowsTransition(phase, build),
+              phase !== build && board.contextForPhase(phase) === planner && board.allowsTransition(phase, build),
           ),
         }
       : {}),
@@ -167,10 +169,9 @@ export function workItemStarters({
   };
   if (!board) return starters;
 
-  const flow = boardFlow(board);
-  const seats = starterSeats(board, flow);
+  const seats = starterSeats(board);
   const firstPhase = Object.keys(board.phases)[0];
-  const triagePhase = flow.triage;
+  const triage = seats.triage?.phase;
   const horizon = now - REVIEW_HORIZON_MS;
   const areas = new Map<string, number>();
   let oldestOpenedAt = Number.POSITIVE_INFINITY;
@@ -189,13 +190,10 @@ export function workItemStarters({
     if (isPullRequest(card)) {
       const facts = sourceMetadata(card);
       if (!isOpenPullRequest(facts, finished)) continue;
-      // Factory's verdict sits on the card, over what the source reports.
-      const verdict = { ...card.workItem.metadata, ...card.metadata };
-      if (
-        verdict.factoryAuthored === true &&
-        verdict.reviewVerdict === 'request changes' &&
-        !verdictOutdated(verdict)
-      ) {
+      // Factory's review sits on the card, over what the source reports.
+      const metadata = { ...card.workItem.metadata, ...card.metadata };
+      const review = changeRequestReview(metadata, undefined);
+      if (metadata.factoryAuthored === true && review?.sentBack && !reviewOutdated(review, metadata)) {
         starters.changesRequested += 1;
       }
       if (!resting) continue;
@@ -214,7 +212,7 @@ export function workItemStarters({
       else if (awaitsTriageDecision(board, seats, card)) starters.undecided += 1;
     }
 
-    const notStarted = resting || (triagePhase !== undefined && card.stages.includes(triagePhase));
+    const notStarted = resting || (triage !== undefined && card.stages.includes(triage));
     if (!notStarted) continue;
     const labels = metadataLabels(sourceMetadata(card));
     if (

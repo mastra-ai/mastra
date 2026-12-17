@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { Components, ExtraProps } from 'react-markdown';
-import { KnowledgePageLink, useHasKnowledgeLinks, useKnowledgeLinksContext } from '../../knowledge/knowledge-links';
-import type { UseKnowledgePagePreview } from '../../knowledge/knowledge-links';
+import { KnowledgePageLink } from '../../knowledge/knowledge-links';
+import { useHasKnowledgeLinks, useKnowledgeLinksContext } from '../../knowledge/knowledge-links-context';
+import type { UseKnowledgePagePreview } from '../../knowledge/knowledge-links-context';
 import type { MessageMetadata } from '../message-metadata';
 import { TripwireNotice } from '../tripwire-notice';
 import { errorMessage, messageTextKind } from './message-text-kind';
@@ -45,7 +46,7 @@ function ChatKnowledgeRef({ node, ...props }: ComponentProps<'span'> & ExtraProp
   if (node?.properties[KNOWLEDGE_BARE_PROPERTY] === 'bare') return <BareKnowledgeRef pageRef={ref} />;
   return (
     <KnowledgePageLink pageRef={ref} className={REF_LINK_CLASS}>
-      {ref}
+      {props.children}
     </KnowledgePageLink>
   );
 }

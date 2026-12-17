@@ -8,6 +8,7 @@ import type { TableVariant } from './table-context';
 import { TablePagination } from './table-pagination';
 import { TableRowButton } from './table-row-button';
 import { TableRowLink } from './table-row-link';
+import { forwardRowClick, isForwardedRowClick } from './table-row-target';
 import { TableSortButton } from './table-sort-button';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { focusRingInset } from '@/ds/primitives/transitions';
@@ -20,6 +21,8 @@ export interface TableProps extends ComponentProps<'table'> {
   variant?: TableVariant;
   columnDividers?: boolean;
   style?: CSSProperties;
+  /** The table's `Table.Pagination`, which always sits 16px under the table. */
+  footer?: ReactNode;
 }
 
 const rowSize = {
@@ -55,11 +58,18 @@ function TableFrame({ variant, size = 'default', className, columnDividers, ...p
   return <table className={cn('w-full', rowSize[size], className)} {...props} />;
 }
 
-export function Table({ variant = 'default', ...props }: TableProps) {
-  return (
+export function Table({ variant = 'default', footer, ...props }: TableProps) {
+  const table = (
     <TableVariantContext value={variant}>
       <TableFrame variant={variant} {...props} />
     </TableVariantContext>
+  );
+  if (!footer) return table;
+  return (
+    <div className="flex flex-col gap-4">
+      {table}
+      {footer}
+    </div>
   );
 }
 
@@ -68,7 +78,7 @@ export type TableHeaderProps = ComponentProps<'thead'> & {
 };
 
 const insideHeaderStyles = [
-  '[&>tr>th]:border-b [&>tr>th]:bg-background [&>tr>th]:bg-clip-padding',
+  '[&>tr>th]:border-b [&>tr>th]:bg-row [&>tr>th]:bg-clip-padding',
   '[&>tr>th:first-child]:rounded-tl-lg [&>tr>th:last-child]:rounded-tr-lg',
 ];
 
@@ -119,7 +129,7 @@ const insetHeadClass = cn(
 );
 
 const legacyHeadClass =
-  'h-full text-left text-meta tracking-wide whitespace-nowrap text-placeholder uppercase first:pl-3 last:pr-3';
+  'h-full text-left text-meta tracking-wide whitespace-nowrap text-muted-foreground uppercase first:pl-3 last:pr-3';
 
 export const Th = ({ className, children, align, ...props }: ThProps) => {
   const variant = useTableVariant();
@@ -147,12 +157,7 @@ const tableBodyStyles = [
   '[&>tr+tr>td]:border-t',
   '[&>tr:first-child>td:first-child]:rounded-tl-lg',
   '[&>tr:first-child>td:last-child]:rounded-tr-lg',
-  '[&>tr:first-child_[data-row-target]]:after:rounded-t-lg',
   '[thead[data-placement=inside]+&>tr:first-child>td]:rounded-none',
-  '[thead[data-placement=inside]+&>tr:first-child_[data-row-target]]:after:rounded-none',
-  '[&>tr:last-child_[data-row-target]]:after:rounded-b-lg',
-  '[&_:is(a,button,input,select,textarea):not([data-row-target])]:relative',
-  '[&_:is(a,button,input,select,textarea):not([data-row-target])]:z-1',
 ];
 
 export interface TbodyProps extends ComponentProps<'tbody'> {
@@ -200,6 +205,17 @@ export const Row = forwardRef<HTMLTableRowElement, RowProps>(
       }
     }, [isActive]);
 
+    const handleInsetClick = (event: React.MouseEvent<HTMLTableRowElement>) => {
+      // The click handed to the row target bubbles back here; the original click already ran onClick
+      // and already reached the row's ancestors, so this copy stops at the row.
+      if (isForwardedRowClick(event)) {
+        event.stopPropagation();
+        return;
+      }
+      forwardRowClick(event);
+      onClick?.();
+    };
+
     const handleKeyDown = (event: React.KeyboardEvent<HTMLTableRowElement>) => {
       if (event.key === 'Enter' && onClick) {
         onClick();
@@ -216,9 +232,11 @@ export const Row = forwardRef<HTMLTableRowElement, RowProps>(
           variant === 'default' && 'focus:bg-fill-subtle',
           variant === 'default' && focusRingInset,
           variant === 'inset' && [
-            'has-[[data-row-target]]:relative',
+            'has-[[data-row-target]]:cursor-pointer',
             'has-[[data-row-target]]:hover:*:bg-surface-panel',
             'has-[[data-row-target]:focus-visible]:*:bg-surface-panel',
+            'has-[[data-row-target]:focus-visible]:outline-1 has-[[data-row-target]:focus-visible]:-outline-offset-1',
+            'has-[[data-row-target]:focus-visible]:outline-border-focus has-[[data-row-target]:focus-visible]:outline-solid',
           ],
           selected && 'bg-fill-hover',
           onClick && 'cursor-pointer',
@@ -226,7 +244,7 @@ export const Row = forwardRef<HTMLTableRowElement, RowProps>(
         )}
         data-slot={insetSlot(variant, 'table-row')}
         style={style}
-        onClick={onClick}
+        onClick={variant === 'inset' ? handleInsetClick : onClick}
         ref={internalRef}
         tabIndex={onClick ? 0 : undefined}
         onKeyDown={handleKeyDown}

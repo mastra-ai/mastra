@@ -135,6 +135,10 @@ export function mergeStepResult(
   return merged;
 }
 
+/**
+ * Merges `result` into `snapshot` in place and returns `snapshot.context` itself, not a copy: the
+ * SQL stores only write the snapshot, so a store that hands the context out must copy it.
+ */
 export function mergeWorkflowStepResult({
   snapshot,
   stepId,
@@ -159,12 +163,5 @@ export function mergeWorkflowStepResult({
   }
 
   snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
-  try {
-    return JSON.parse(JSON.stringify(snapshot.context));
-  } catch {
-    // Step results may contain non-serializable values (circular refs, functions, etc.)
-    // when the workflow opts out of full persistence. Return a shallow copy so the
-    // caller still gets a usable context without crashing.
-    return { ...snapshot.context };
-  }
+  return snapshot.context;
 }

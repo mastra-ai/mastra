@@ -1,14 +1,32 @@
 // @vitest-environment jsdom
+import { MastraClient } from '@mastra/client-js';
+import { useQuery } from '@tanstack/react-query';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { renderWithProviders } from '../../../../test/render';
+import { server } from '../../../../test/msw-server';
+import { renderWithProviders, TEST_BASE_URL } from '../../../../test/render';
 import { bodyHeadings } from '../../lib/bodyHeadings';
 import type { KnowledgeNotePayload, KnowledgePagePayload } from '../../pageTypes';
 import { KnowledgePageDetail } from '../KnowledgePageDetail';
 import { KnowledgePageTree } from '../KnowledgePageTree';
+import { emptyScopeGraph, labeledScopeGraph, scopeLabelsGraph } from './fixtures/scope-labels';
+
+const client = new MastraClient({ baseUrl: TEST_BASE_URL });
+
+function RouteTree() {
+  const { data } = useQuery({ queryKey: ['scope-labels'], queryFn: () => client.getKnowledge('company').graph() });
+  return (
+    <KnowledgePageTree
+      pages={data?.pages ?? []}
+      initiallyExpanded={scopeLabelsGraph.pages.map(page => page.id)}
+      onSelect={() => {}}
+    />
+  );
+}
 
 function page(id: string, parentId: string | null, position: string, extra: Partial<KnowledgePagePayload> = {}) {
   return {
@@ -95,6 +113,35 @@ describe('KnowledgePageTree', () => {
     expect(onSelect).toHaveBeenCalledWith('refunds');
   });
 
+  it('marks a sequence with its order icon and counts its items beside its children', () => {
+    renderWithProviders(
+      <KnowledgePageTree
+        pages={[
+          orgPage,
+          page('log', 'org', 'a1', { name: 'Release log', sequence: { orderBy: 'timeline', itemCount: 21 } }),
+          page('runbook', 'org', 'a2', {
+            name: 'Refund runbook',
+            childCount: 1,
+            sequence: { orderBy: 'position', itemCount: 7 },
+          }),
+          page('empty', 'org', 'a3', { name: 'Empty list', sequence: { orderBy: 'position', itemCount: 0 } }),
+          page('plain', 'org', 'a4', { name: 'Plain' }),
+        ]}
+        onSelect={() => {}}
+      />,
+    );
+    const row = (name: string) => screen.getByRole('treeitem', { name: new RegExp(name) });
+    expect(within(row('Release log')).getByTestId('knowledge-tree-icon-timeline')).toBeTruthy();
+    expect(within(row('Release log')).getByTestId('knowledge-tree-item-count').textContent).toBe('21 items');
+    expect(within(row('Release log')).queryByTestId('knowledge-tree-count')).toBeNull();
+    expect(within(row('Refund runbook')).getByTestId('knowledge-tree-icon-ordered')).toBeTruthy();
+    expect(within(row('Refund runbook')).getByTestId('knowledge-tree-item-count').textContent).toBe('7 items');
+    expect(within(row('Refund runbook')).getByTestId('knowledge-tree-count').textContent).toBe('1 below');
+    expect(within(row('Empty list')).getByTestId('knowledge-tree-item-count').textContent).toBe('0 items');
+    expect(within(row('Plain')).queryByTestId('knowledge-tree-item-count')).toBeNull();
+    expect(within(row('Acme')).queryByTestId('knowledge-tree-icon-timeline')).toBeNull();
+  });
+
   it('says so when there are no pages', () => {
     renderWithProviders(<KnowledgePageTree pages={[]} onSelect={() => {}} />);
     expect(screen.getByText('No pages yet.')).toBeTruthy();
@@ -102,6 +149,37 @@ describe('KnowledgePageTree', () => {
 });
 
 describe('KnowledgePageTree scope rows and pins', () => {
+  it('renders declared labels and accessible expansion names from real route payloads', async () => {
+    server.use(http.get(`${TEST_BASE_URL}/api/knowledge/company/graph`, () => HttpResponse.json(scopeLabelsGraph)));
+    renderWithProviders(<RouteTree />);
+    expect(await screen.findByRole('treeitem', { name: /Acme/ })).toBeTruthy();
+    expect(screen.getByRole('treeitem', { name: /Roadmap/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Collapse Acme' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Collapse Roadmap' })).toBeTruthy();
+    expect(screen.getByText('org:org-1')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Collapse Acme' }));
+    expect(screen.queryByRole('treeitem', { name: /Roadmap/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Expand Acme' }));
+    expect(screen.getByRole('treeitem', { name: /Roadmap/ })).toBeTruthy();
+  });
+
+  it('renders API scope labels without losing the canonical address', async () => {
+    server.use(http.get(`${TEST_BASE_URL}/api/knowledge/company/graph`, () => HttpResponse.json(labeledScopeGraph)));
+    renderWithProviders(<RouteTree />);
+    const row = await screen.findByRole('treeitem', { name: /Acme/ });
+    expect(row.textContent).toBe('Acmeorg:acme');
+  });
+
+  it('gives an empty scope a folder icon without making it expandable', async () => {
+    server.use(http.get(`${TEST_BASE_URL}/api/knowledge/company/graph`, () => HttpResponse.json(emptyScopeGraph)));
+    renderWithProviders(<RouteTree />);
+    const row = await screen.findByRole('treeitem', { name: /empty/ });
+    expect(row.querySelector('[data-central-icon="IconFolder1"]')).toBeTruthy();
+    expect(row.querySelector('[data-central-icon="IconFileText"]')).toBeNull();
+    expect(row.hasAttribute('aria-expanded')).toBe(false);
+    expect(within(row).queryByRole('button')).toBeNull();
+  });
+
   it('names a scope that only has its address by its kind', () => {
     const named = page('org', null, 'a0', { name: 'org:acme', address: 'org:acme' });
     renderWithProviders(<KnowledgePageTree pages={[named]} onSelect={() => {}} />);
@@ -273,5 +351,17 @@ describe('KnowledgePageDetail', () => {
     expect(screen.getByText('Scope')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Acme' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Notes' })).toBeNull();
+  });
+
+  it('names a sequence page by its order mode', () => {
+    const log = page('log', 'org', 'a1', { name: 'Release log', sequence: { orderBy: 'timeline' } });
+    const { unmount } = renderWithProviders(
+      <KnowledgePageDetail page={log} notes={[]} pagesById={pagesById} onPageClick={() => {}} />,
+    );
+    expect(screen.getByText('Timeline')).toBeTruthy();
+    unmount();
+    const runbook = page('runbook', 'org', 'a2', { name: 'Refund runbook', sequence: { orderBy: 'position' } });
+    renderWithProviders(<KnowledgePageDetail page={runbook} notes={[]} pagesById={pagesById} onPageClick={() => {}} />);
+    expect(screen.getByText('Ordered')).toBeTruthy();
   });
 });

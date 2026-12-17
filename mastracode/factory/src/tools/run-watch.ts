@@ -1,11 +1,18 @@
-import type { AgentControllerEvent } from '@mastra/core/agent-controller';
+import type { AgentControllerEvent, SessionBeforeAgentEndListener } from '@mastra/core/agent-controller';
 import { toPersistedErrorIdentity } from '@mastra/core/error';
 
-import { FACTORY_OPEN_RUN_STALE_MS, heartbeatSessionOpenRun } from '../session/run-audit.js';
-import type { RunEndCaptureSession } from '../session/run-audit.js';
 import type { FactoryRunOutcome } from './reports.js';
 
 type RunEndReason = Extract<AgentControllerEvent, { type: 'agent_end' }>['reason'];
+type StartedMessage = Extract<AgentControllerEvent, { type: 'message_start' }>['message'];
+
+/** Signal metadata key the dispatcher puts on a kickoff, so the run that takes it is reported as a stage's end. */
+export const FACTORY_KICKOFF_METADATA_KEY = 'factoryKickoff';
+
+function isKickoff(message: StartedMessage): boolean {
+  const signal = message.content?.metadata?.signal as { metadata?: Record<string, unknown> } | undefined;
+  return signal?.metadata?.[FACTORY_KICKOFF_METADATA_KEY] !== undefined;
+}
 
 /**
  * Whether a bare yes or no is all a paused tool needs to carry on: its resume data is an
@@ -42,13 +49,17 @@ export interface ParkedTool {
 
 export interface RunReportSession {
   subscribe(listener: (event: AgentControllerEvent) => void): () => void;
+  onBeforeAgentEnd?(listener: SessionBeforeAgentEndListener): () => void;
 }
 
-/** Reports one run's end; `since` is when the run's window opened. Should not throw. */
-export type SessionRunEndReport = (outcome: FactoryRunOutcome, since: Date) => Promise<void>;
+/** Reports one run's end; `since` is when the run's window opened, `run` the run that ended, when known. Should not throw. */
+export type SessionRunEndReport = (outcome: FactoryRunOutcome, since: Date, run?: { id: string }) => Promise<void>;
 
 /** Told when the run holds a tool call for approval; the run stays open meanwhile. */
 export type SessionApprovalReport = (request: { toolName: string; toolCallId: string; args: unknown }) => Promise<void>;
+
+/** How core's `agent_end.abortReason` says an observational-memory failure stopped the run. */
+export const MEMORY_FAILURE_ABORT_REASON = 'memory-failure';
 
 /** How much of a run's error message a `failed` report quotes. */
 const ERROR_MESSAGE_LENGTH = 400;
@@ -58,7 +69,12 @@ const ERROR_MESSAGE_LENGTH = 400;
  * typed message, a wake, or a run after a restart. Attached to each Factory
  * session when it is created, so it outlives any one start. A run someone
  * stopped or steered says nothing, and its window carries into the next run,
- * so reports the agent made in it still count.
+ * so reports the agent made in it still count. A run that only carried a note
+ * is treated the same way: core broadcasts a signal saved to an idle thread
+ * (the stage-transition note sent ahead of a kickoff) as a run with no model step.
+ * A completed run that took a board kickoff is reported as `boardStarted`.
+ * Each report names the run that ended when core gives its id, so the
+ * processes holding the session send a finished run's report once.
  */
 export function observeSessionRunReports(
   session: RunReportSession,
@@ -74,12 +90,39 @@ export function observeSessionRunReports(
 ): () => void {
   let parked: ParkedTool | undefined;
   let lastError: string | undefined;
+  let noted = false;
+  let worked = false;
+  let kickoff = false;
   let since = new Date();
   const settle = (work: Promise<void>) =>
     void work.catch(error => {
       console.warn('[Factory reports] Unable to report on a session run.', error);
     });
-  return session.subscribe(event => {
+  // Core hands the before-listeners the same `agent_end` object it then emits, so the event
+  // finds its run even when two run ends interleave.
+  const endingRuns = new WeakMap<object, string>();
+  const stopRunIds = session.onBeforeAgentEnd?.((event, { runId }) => {
+    if (runId) endingRuns.set(event, runId);
+  });
+  const unsubscribe = session.subscribe(event => {
+    if (event.type === 'agent_start') {
+      // Saving a signal also emits its message outside any run, so one seen before this run
+      // started says nothing about it.
+      noted = false;
+      worked = false;
+      return;
+    }
+    if (event.type === 'message_start') {
+      if (event.message.role === 'signal') {
+        noted = true;
+        if (isKickoff(event.message)) kickoff = true;
+      } else if (event.message.role === 'assistant') worked = true;
+      return;
+    }
+    if (event.type === 'usage_update' || event.type === 'tool_start' || event.type === 'tool_end') {
+      worked = true;
+      return;
+    }
     if (event.type === 'tool_suspended' || event.type === 'tool_approval_required') {
       parked = {
         toolName: event.toolName,
@@ -102,57 +145,46 @@ export function observeSessionRunReports(
       return;
     }
     if (event.type !== 'agent_end') return;
-    const outcome = runOutcome(event.reason, parked, lastError);
+    const runId = endingRuns.get(event);
+    const outcome = runOutcome(event.reason, parked, lastError, event.abortReason);
+    const noteOnly = noted && !worked;
+    const boardStarted = kickoff;
     parked = undefined;
     lastError = undefined;
+    noted = false;
+    worked = false;
+    kickoff = false;
     if (!outcome) return;
-    // Not an end: the Factory answers the call and the same run carries on in its window.
-    if (outcome.status === 'blocked' && outcome.toolCallId && answersItself?.(outcome.toolCallId)) return;
+    if (outcome.status === 'done' && noteOnly) return;
+    // Not an end: the Factory answers the call and the same run carries on in its window, kickoff included.
+    if (outcome.status === 'blocked' && outcome.toolCallId && answersItself?.(outcome.toolCallId)) {
+      kickoff = boardStarted;
+      return;
+    }
     // Move the window now, so a run that starts before this report settles is judged on its own;
     // reports made up to the end, including its last millisecond, belong to the run that ended.
     const runSince = since;
     since = new Date(Date.now() + 1);
-    settle(report(outcome, runSince));
+    const ended = outcome.status === 'done' && boardStarted ? { ...outcome, boardStarted: true } : outcome;
+    settle(runId ? report(ended, runSince, { id: runId }) : report(ended, runSince));
   });
+  return () => {
+    unsubscribe();
+    stopRunIds?.();
+  };
 }
 
 /**
- * Renew a kicked-off run's open-run entry until the run ends, like the
- * dispatcher's heartbeat, so no dispatcher starts the role again meanwhile.
- * `endReason` is how that run ended, once it has; `stop` is for a kickoff that fails.
+ * `null` for an aborted run: someone stopped or steered it, which is not an outcome. A run
+ * that a memory-model failure stopped did not end by anyone's choice, so it failed.
  */
-export function heartbeatOpenRunUntilEnd(
-  session: RunEndCaptureSession,
-  kickoffId: string,
-): { endReason: () => RunEndReason; stop: () => void } {
-  let endReason: RunEndReason;
-  let unsubscribe = () => {};
-  const timer = setInterval(
-    () => void heartbeatSessionOpenRun(session, kickoffId),
-    Math.floor(FACTORY_OPEN_RUN_STALE_MS / 3),
-  );
-  timer.unref?.();
-  let stopped = false;
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    clearInterval(timer);
-    unsubscribe();
-  };
-  unsubscribe = session.subscribe(event => {
-    if (event.type !== 'agent_end') return;
-    endReason ??= event.reason;
-    stop();
-  });
-  return { endReason: () => endReason, stop };
-}
-
-/** `null` for an aborted run: someone stopped or steered it, which is not an outcome. */
 export function runOutcome(
   reason: RunEndReason,
   parked: ParkedTool | undefined,
   errorMessage?: string,
+  abortReason?: string,
 ): FactoryRunOutcome | null {
+  if (reason === 'aborted' && abortReason === MEMORY_FAILURE_ABORT_REASON) reason = 'error';
   switch (reason) {
     case 'error': {
       const message = errorMessage?.trim();
@@ -180,4 +212,40 @@ export function runOutcome(
     default:
       return { status: 'done' };
   }
+}
+
+/**
+ * The reports of a session's runs, for a session whose card's board engine is told when a run
+ * waits on a person. The engine may take the card's other inputs first, so nothing waits on that
+ * telling: the person hears of the wait, and the run's end is reported, without it.
+ */
+export function reportsTellingOfWaits({
+  reportRunEnd,
+  notifyApproval,
+  runPaused,
+  answersItself,
+}: {
+  reportRunEnd: SessionRunEndReport;
+  notifyApproval: SessionApprovalReport;
+  /** Tells the board engine that the session's run waits for a person's answer. */
+  runPaused: () => Promise<void>;
+  answersItself: (toolCallId: string) => boolean;
+}): { report: SessionRunEndReport; onApprovalRequested: SessionApprovalReport } {
+  const paused = () =>
+    void (async () => runPaused())().catch(error => {
+      console.warn('[Factory] Unable to tell the board engine a session waits for approval.', error);
+    });
+  return {
+    report: async (outcome, since, run) => {
+      const reported = reportRunEnd(outcome, since, run);
+      if (outcome.status === 'blocked' && (outcome.approval || outcome.decision)) paused();
+      await reported;
+    },
+    onApprovalRequested: async request => {
+      const notified = notifyApproval(request);
+      // A call Factory answers itself waits on nobody.
+      if (!answersItself(request.toolCallId)) paused();
+      await notified;
+    },
+  };
 }

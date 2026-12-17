@@ -1,5 +1,5 @@
 import type { ProjectListRepository } from '@mastra/factory/routes/contracts';
-import type { FactoryTransitionResultRejected } from '@mastra/factory/rules/types';
+import type { FactoryTransitionResultRejected, WorkItem, FactoryUserSession } from '@internal/factory-contract';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -13,8 +13,6 @@ import { recordProviderListRequests } from '../../../../../e2e/ui/provider-list-
 import { workBoardInfo } from '../../../../../e2e/ui/board-catalog';
 import { renderWithProviders, TEST_BASE_URL } from '../../../../../e2e/ui/render';
 import { createQueryClient } from '../../../../query-client';
-import type { WorkItem } from '../../factory/services/workItems';
-import type { FactoryUserSession } from '../../workspaces/services/user-sessions';
 import { createAppRoutes } from '../../../router';
 import {
   ACTIVE_FACTORY_ID,
@@ -462,7 +460,7 @@ describe('Global search', () => {
     renderSearchRoute();
 
     const dialog = await openWithShortcut();
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
+    const results = within(dialog).getByRole('listbox');
 
     expect(await screen.findByText('Add universal command search')).toBeInTheDocument();
     expect(await screen.findByText('Review command palette PR')).toBeInTheDocument();
@@ -480,40 +478,39 @@ describe('Global search', () => {
       'Manage Factory',
       'Connections',
       'Repositories',
-      'Work Intake',
+      'Intake',
       'Models',
       'Memory',
       'Behavior',
     ]) {
-      expect(within(dialog).getByText(label)).toBeInTheDocument();
+      // A session's kind chip can carry the same word as a settings page, e.g. "Intake".
+      expect(
+        within(dialog).getByText(label, { ignore: '[data-slot="metadata-item"], script, style' }),
+      ).toBeInTheDocument();
     }
-    expect(within(dialog).queryByText('Activity')).not.toBeInTheDocument();
-    expect(within(dialog).queryByText('Audit log')).not.toBeInTheDocument();
     expect(requests.sessionRequests).toEqual({ [ACTIVE_FACTORY_ID]: 1 });
   });
 
-  it('uses the Playground-style category rail to scope visible results', async () => {
+  it('lists the best match first: a title starting with the typed word above one that only contains it', async () => {
     stubSearchApi();
     const user = userEvent.setup();
     renderSearchRoute();
     const dialog = await openWithShortcut();
     await screen.findByText('Review command palette PR');
 
-    const rail = screen.getByRole('complementary', { name: 'Search categories' });
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
-    expect(within(rail).getByRole('button', { name: /All/ })).toHaveAttribute('aria-pressed', 'true');
-    expect(within(rail).getByRole('button', { name: /Navigation/ })).toBeInTheDocument();
-    expect(within(rail).getByRole('button', { name: /Work sessions/ })).toBeInTheDocument();
-    expect(within(rail).getByRole('button', { name: /Review sessions/ })).toBeInTheDocument();
-    expect(within(rail).getByRole('button', { name: /User sessions/ })).toBeInTheDocument();
-    expect(within(rail).getByRole('button', { name: /Factories/ })).toBeInTheDocument();
+    await user.type(screen.getByRole('combobox', { name: 'Search MastraCode' }), 'palette');
 
-    await user.click(within(rail).getByRole('button', { name: /Review sessions/ }));
-
-    expect(screen.getByText('Review command palette PR')).toBeInTheDocument();
-    expect(screen.queryByText('Add universal command search')).not.toBeInTheDocument();
-    expect(within(results).queryByText('Navigation')).not.toBeInTheDocument();
-    expect(within(rail).getByRole('button', { name: /Review sessions/ })).toHaveAttribute('aria-pressed', 'true');
+    const workItems = within(dialog).getByRole('group', { name: 'Work Items' });
+    await waitFor(() =>
+      expect(
+        within(workItems)
+          .getAllByRole('option')
+          .map(option => option.textContent),
+      ).toEqual([
+        expect.stringContaining('Palette keyboard traps focus on mobile'),
+        expect.stringContaining('Bump the command palette dependencies'),
+      ]),
+    );
   });
 
   it('filters across titles, branches, ids, and Factory repositories without ever downloading the board', async () => {
@@ -579,7 +576,7 @@ describe('Global search', () => {
     expect(requests.workItemQueries.toSorted()).toEqual(['scope=sessions', 'started=false&q=']);
   });
 
-  it('finds a card past the first 20 once its words are typed, while the rail keeps counting every card', async () => {
+  it('finds a card past the first 20 once its words are typed', async () => {
     const backlog = Array.from({ length: 24 }, (_, index) =>
       unstartedCard(`backlog-${index}`, `Backlog chore ${index}`, `2026-07-${String(index + 1).padStart(2, '0')}`),
     );
@@ -589,20 +586,17 @@ describe('Global search', () => {
     const user = userEvent.setup();
     renderSearchRoute();
     const dialog = await openWithShortcut();
-    const rail = screen.getByRole('complementary', { name: 'Search categories' });
 
-    expect(await within(rail).findByRole('button', { name: /^Work items\s*25$/ })).toBeInTheDocument();
-    expect(within(dialog).getByText('Backlog chore 23')).toBeInTheDocument();
+    expect(await within(dialog).findByText('Backlog chore 23')).toBeInTheDocument();
     expect(within(dialog).queryByText('Rotate the signing keys')).not.toBeInTheDocument();
 
     await user.type(screen.getByRole('combobox', { name: 'Search MastraCode' }), 'SIGNING rotate');
 
     expect(await within(dialog).findByText('Rotate the signing keys')).toBeInTheDocument();
-    expect(within(rail).getByRole('button', { name: /^Work items\s*25$/ })).toBeInTheDocument();
     // One search for the settled text, none for the letters on the way to it.
     expect(requests.workItemQueries.filter(query => query.startsWith('started=false'))).toEqual([
       'started=false&q=',
-      'started=false&q=SIGNING+rotate',
+      'started=false&q=signing+rotate',
     ]);
   });
 
@@ -639,10 +633,8 @@ describe('Global search', () => {
     const user = userEvent.setup();
     renderSearchRoute();
     const dialog = await openWithShortcut();
-    const rail = screen.getByRole('complementary', { name: 'Search categories' });
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
+    const results = within(dialog).getByRole('listbox');
 
-    expect(await within(rail).findByRole('button', { name: /^Work items\s*25$/ })).toBeInTheDocument();
     expect(await within(results).findByText('Backlog chore 23')).toBeInTheDocument();
     expect(within(results).queryByText(pullRequest.title)).not.toBeInTheDocument();
 
@@ -677,7 +669,7 @@ describe('Global search', () => {
     const user = userEvent.setup();
     renderSearchRoute();
     const dialog = await openWithShortcut();
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
+    const results = within(dialog).getByRole('listbox');
     await within(results).findByText('Rotate the signing keys');
 
     await user.type(screen.getByRole('combobox', { name: 'Search MastraCode' }), '42');
@@ -695,22 +687,18 @@ describe('Global search', () => {
     renderSearchRoute();
     const dialog = await openWithShortcut();
     await screen.findByText('Review command palette PR');
-    const rail = screen.getByRole('complementary', { name: 'Search categories' });
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
     const listed = (titles: string[]) =>
       waitFor(() => {
-        expect(within(results).getAllByRole('option')).toHaveLength(titles.length);
-        for (const title of titles) expect(within(results).getByText(title)).toBeInTheDocument();
+        const workItems = within(dialog).getByRole('group', { name: 'Work Items' });
+        expect(within(workItems).getAllByRole('option')).toHaveLength(titles.length);
+        for (const title of titles) expect(within(workItems).getByText(title)).toBeInTheDocument();
       });
 
-    expect(await within(rail).findByRole('button', { name: /^Work items\s*2$/ })).toBeInTheDocument();
-    await user.click(within(rail).getByRole('button', { name: /Work items/ }));
     // The cards holding no session, each once; no card holding a session.
     await listed(['Bump the command palette dependencies', 'Palette keyboard traps focus on mobile']);
 
     await user.type(screen.getByRole('combobox', { name: 'Search MastraCode' }), 'palette');
     await listed(['Bump the command palette dependencies', 'Palette keyboard traps focus on mobile']);
-    expect(within(rail).getByRole('button', { name: /^Work items\s*2$/ })).toBeInTheDocument();
   });
 
   it('opens the session a listed card gained since, instead of starting another', async () => {
@@ -928,12 +916,9 @@ describe('Global search', () => {
     const dialog = await openWithShortcut();
     await screen.findByText('Review command palette PR');
 
-    const rail = screen.getByRole('complementary', { name: 'Search categories' });
-    expect(await within(rail).findByRole('button', { name: /^Work items\s*2$/ })).toBeInTheDocument();
-
     await user.type(screen.getByRole('combobox', { name: 'Search MastraCode' }), '#4242');
     const card = await screen.findByText('Bump the command palette dependencies');
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
+    const results = within(dialog).getByRole('listbox');
     expect(within(results).getByText('Work Items')).toBeInTheDocument();
     expect(screen.queryByText('Palette keyboard traps focus on mobile')).not.toBeInTheDocument();
 
@@ -956,7 +941,7 @@ describe('Global search', () => {
     const dialog = await openWithShortcut();
     await screen.findByText('Review command palette PR');
     const input = screen.getByRole('combobox', { name: 'Search MastraCode' });
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
+    const results = within(dialog).getByRole('listbox');
 
     // A card holding a session: the palette reads it itself.
     await user.type(input, 'https://github.com/mastra-ai/mastra/pull/900/files#diff-1a2b');
@@ -1041,7 +1026,7 @@ describe('Global search', () => {
     const dialog = await openWithShortcut();
     await screen.findByText('Review command palette PR');
     const input = screen.getByRole('combobox', { name: 'Search MastraCode' });
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
+    const results = within(dialog).getByRole('listbox');
     const search = async (typed: string) => {
       await user.clear(input);
       await user.type(input, typed);
@@ -1065,22 +1050,19 @@ describe('Global search', () => {
     expect(within(results).queryByText('Add universal command search')).not.toBeInTheDocument();
   });
 
-  it('scopes results to board cards with no session', async () => {
+  it('lists only board cards with no session under Work Items', async () => {
     stubSearchApi();
-    const user = userEvent.setup();
     renderSearchRoute();
     const dialog = await openWithShortcut();
     await screen.findByText('Review command palette PR');
 
-    const rail = screen.getByRole('complementary', { name: 'Search categories' });
-    await user.click(within(rail).getByRole('button', { name: /Work items/ }));
-
-    expect(within(dialog).getByText('Bump the command palette dependencies')).toBeInTheDocument();
-    expect(within(dialog).getByText('Palette keyboard traps focus on mobile')).toBeInTheDocument();
-    expect(within(dialog).queryByText('Harden the review board drop target')).not.toBeInTheDocument();
-    expect(within(dialog).queryByText('Rail scopes overflow on narrow viewports')).not.toBeInTheDocument();
-    expect(screen.queryByText('Review command palette PR')).not.toBeInTheDocument();
-    expect(screen.queryByText('research-notes')).not.toBeInTheDocument();
+    const workItems = await within(dialog).findByRole('group', { name: 'Work Items' });
+    expect(within(workItems).getByText('Bump the command palette dependencies')).toBeInTheDocument();
+    expect(within(workItems).getByText('Palette keyboard traps focus on mobile')).toBeInTheDocument();
+    expect(within(workItems).queryByText('Harden the review board drop target')).not.toBeInTheDocument();
+    expect(within(workItems).queryByText('Rail scopes overflow on narrow viewports')).not.toBeInTheDocument();
+    expect(within(workItems).queryByText('Review command palette PR')).not.toBeInTheDocument();
+    expect(within(workItems).queryByText('research-notes')).not.toBeInTheDocument();
   });
 
   it('lists a pull request already filed as a card only once', async () => {
@@ -1092,7 +1074,7 @@ describe('Global search', () => {
 
     await user.type(screen.getByRole('combobox', { name: 'Search MastraCode' }), '#900');
 
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
+    const results = within(dialog).getByRole('listbox');
     await waitFor(() => expect(within(results).getAllByRole('option')).toHaveLength(1));
     expect(within(results).getByText('Review Sessions')).toBeInTheDocument();
   });
@@ -1101,7 +1083,7 @@ describe('Global search', () => {
     const requests = stubSearchApi({ activeFactoryHasRepositories: false });
     renderSearchRoute();
     const dialog = await openWithShortcut();
-    const results = within(dialog).getByRole('region', { name: 'Search results' });
+    const results = within(dialog).getByRole('listbox');
 
     expect(within(results).getByText('Navigation')).toBeInTheDocument();
     expect(within(results).getByText('Factories')).toBeInTheDocument();

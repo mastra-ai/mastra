@@ -1,9 +1,9 @@
 import { z } from 'zod/v4';
-import { Agent, isSupportedLanguageModel } from '../agent';
+import { Agent } from '../agent';
 import type { AgentExecutionOptions } from '../agent';
 import type { MastraDBMessage, MastraMessagePart, MastraToolInvocationPart } from '../agent/message-list';
 import type { AgentInstructions, AgentMemoryOption, ToolsInput } from '../agent/types';
-import { tryStreamWithJsonFallback } from '../agent/utils';
+import { isSupportedLanguageModel, tryStreamWithJsonFallback } from '../agent/utils';
 import { ErrorCategory, ErrorDomain, getErrorFromUnknown, MastraError } from '../error';
 import { resolveModelConfig } from '../llm/model/resolve-model';
 import type { MastraModelConfig, WidenedMastraModelConfig } from '../llm/model/shared.types';
@@ -1094,6 +1094,11 @@ class MastraScorer<
       metadata: {
         ...(prepared.targetTraceId ? { targetTraceId: prepared.targetTraceId } : {}),
         ...(prepared.targetSpanId ? { targetSpanId: prepared.targetSpanId } : {}),
+        // Spans inherit metadata, so a judge's model calls carry the experiment and its cost counts toward it.
+        // Read the input, not the prepared run: a custom prepareRun can drop the correlation context.
+        ...(input.targetCorrelationContext?.experimentId
+          ? { experimentId: input.targetCorrelationContext.experimentId }
+          : {}),
       },
       // The scorer run is its own trace, so the scored target's hide flags do not reach it
       // through span parentage. Its spans don't split along the target's input/output: the

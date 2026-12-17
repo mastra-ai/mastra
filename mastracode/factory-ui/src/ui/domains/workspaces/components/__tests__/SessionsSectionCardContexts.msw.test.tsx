@@ -9,8 +9,8 @@ import { workBoardCatalog } from '../../../../../../e2e/ui/board-catalog';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import type { BoardCatalogResponse } from '../../../../../api/types';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
-import type { WorkItem, WorkItemSessionRef } from '../../../factory/services/workItems';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import type { WorkItem, WorkItemSessionRef } from '@internal/factory-contract';
 import type { FactoryUserSession } from '../../services/user-sessions';
 import { SessionsSection } from '../SessionsSection';
 import { closeSessionProperties, openSessionProperties } from './fixtures/sessionProperties';
@@ -176,14 +176,6 @@ describe('Sessions sidebar lists one row per card', () => {
     expect(cardRow).toHaveTextContent('Write docs');
     expect(screen.queryByRole('list', { name: 'Write docs card' })).not.toBeInTheDocument();
     expect(cardRow.closest('ul')).toBe(userRow.closest('ul'));
-  });
-
-  it('keeps a plain user session as a flat row', async () => {
-    renderSection();
-
-    const row = await screen.findByRole('link', { name: 'Scratch notes' });
-    expect(row).toHaveTextContent('Scratch notes');
-    expect(screen.queryByRole('list', { name: 'Scratch notes' })).not.toBeInTheDocument();
   });
 });
 

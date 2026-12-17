@@ -6,7 +6,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { findUp } from 'find-up-simple';
+import { file as findFile } from 'empathic/find';
 import { pathExists, readJson, readJSON } from 'fs-extra/esm';
 import { getPackageInfo as getOriginalPackageInfo } from 'local-pkg';
 import { getPackageName } from './utils';
@@ -110,7 +110,7 @@ export async function getPackageInfo(
   }
 
   async function hasAncestorNamed(name: string, dir: string): Promise<boolean> {
-    const path = await findUp('package.json', { cwd: dir });
+    const path = findFile('package.json', { cwd: dir });
     if (!path) {
       return false;
     }
@@ -122,9 +122,7 @@ export async function getPackageInfo(
   }
 
   async function searchUpForPackageJson(rootPath: string) {
-    const path = await findUp('package.json', {
-      cwd: rootPath,
-    });
+    const path = findFile('package.json', { cwd: rootPath });
 
     if (!path) {
       return undefined;

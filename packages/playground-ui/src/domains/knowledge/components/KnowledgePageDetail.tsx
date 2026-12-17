@@ -4,11 +4,29 @@ import type { Components, ExtraProps } from 'react-markdown';
 
 import { bodyHeadings } from '../lib/bodyHeadings';
 import { scopeTitle } from '../lib/pageAddress';
-import { bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget } from '../lib/pageRefs';
+import { pageKindLabel } from '../lib/pageKind';
+import {
+  KNOWLEDGE_NOTE,
+  KNOWLEDGE_PAGE_ARTICLE,
+  KNOWLEDGE_PAGE_ASIDE,
+  KNOWLEDGE_PAGE_BADGES,
+  KNOWLEDGE_PAGE_BODY,
+  KNOWLEDGE_PAGE_HEADER,
+  KNOWLEDGE_PAGE_MAIN,
+  KNOWLEDGE_PEEK_BODY,
+  KNOWLEDGE_PEEK_COUNTS,
+  KNOWLEDGE_PEEK_PREVIEW,
+} from '../lib/pageLayout';
+import { bodyLinks, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeBodyLink } from '../lib/pageRefs';
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { parseRecordSegments } from '../lib/recordText';
-import { KNOWLEDGE_REF_PROPERTY, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
+import {
+  KNOWLEDGE_LABEL_PROPERTY,
+  KNOWLEDGE_REF_PROPERTY,
+  remarkKeepLineBreaks,
+  remarkKnowledgeLinks,
+} from '../lib/remarkKnowledgeLinks';
 import type {
   KnowledgeActivityAction,
   KnowledgePageActivityPayload,
@@ -45,6 +63,7 @@ const ACTIVITY_LABELS: Record<KnowledgeActivityAction, string> = {
   'note-restored': 'Note restored',
   'pin-added': 'Pinned',
   'pin-removed': 'Unpinned',
+  'sequence-updated': 'Items updated',
 };
 
 /** Who wrote something, readably: an importer's run id reads as "Importer". */
@@ -88,7 +107,7 @@ function knowledgePagePath(page: KnowledgePagePayload, ancestors: KnowledgePageP
 
 const BodyLinks = createContext<{
   index: KnowledgePageRefIndex;
-  onPageClick: (page: KnowledgePagePayload) => void;
+  onPageClick: (page: KnowledgePagePayload, itemId?: string) => void;
 } | null>(null);
 
 /**
@@ -97,18 +116,27 @@ const BodyLinks = createContext<{
  */
 function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const links = useContext(BodyLinks);
-  const ref = node?.properties[KNOWLEDGE_REF_PROPERTY];
-  if (typeof ref !== 'string' || !links) return <span {...props} />;
-  const target = links.index.resolve(ref);
+  const rawRef = node?.properties[KNOWLEDGE_REF_PROPERTY];
+  if (typeof rawRef !== 'string' || !links) return <span {...props} />;
+  const rawLabel = node?.properties[KNOWLEDGE_LABEL_PROPERTY];
+  const {
+    ref,
+    label,
+    page: target,
+    itemId,
+  } = resolveKnowledgeBodyLink(links.index, {
+    ref: rawRef,
+    label: typeof rawLabel === 'string' ? rawLabel : undefined,
+  });
   return target ? (
     <KnowledgeTooltip label={ref}>
       <button
         type="button"
         data-testid="knowledge-body-link"
         className="rounded bg-badge-blue-subtle px-1 text-left font-medium wrap-anywhere text-badge-blue-foreground hover:underline"
-        onClick={() => links.onPageClick(target)}
+        onClick={() => links.onPageClick(target, itemId)}
       >
-        {target.name}
+        {label ?? target.name}
       </button>
     </KnowledgeTooltip>
   ) : (
@@ -117,28 +145,29 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
         data-testid="knowledge-body-link-unresolved"
         className="rounded border border-dashed border-border px-1 wrap-anywhere text-muted-foreground"
       >
-        {ref}
+        {label ?? ref}
       </span>
     </KnowledgeTooltip>
   );
 }
 
 const BODY_REMARK_PLUGINS = [remarkKnowledgeLinks];
+const LINE_BREAK_REMARK_PLUGINS = [remarkKnowledgeLinks, remarkKeepLineBreaks];
 
 type LinkedPage = { page: KnowledgePagePayload; count: number };
 export type PageLinkLists = { in: LinkedPage[]; out: LinkedPage[] };
 
 function linkedPages(page: KnowledgePagePayload, index: KnowledgePageRefIndex) {
   const counts = new Map<string, { page: KnowledgePagePayload; count: number }>();
-  for (const ref of page.body ? bodyLinkRefs(page.body) : []) {
-    const target = index.resolve(ref);
+  for (const link of page.body ? bodyLinks(page.body) : []) {
+    const { page: target } = resolveKnowledgeBodyLink(index, link);
     if (!target || target.id === page.id) continue;
     counts.set(target.id, { page: target, count: (counts.get(target.id)?.count ?? 0) + 1 });
   }
   return [...counts.values()];
 }
 
-function PeekCount({ label, value }: { label: string; value: number | string }) {
+export function PeekCount({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex flex-col gap-0.5 px-3 py-2">
       <dt>
@@ -156,25 +185,55 @@ function PeekCount({ label, value }: { label: string; value: number | string }) 
 }
 const BODY_COMPONENTS: Components = { span: BodySpan };
 
+/** Markdown with `[[ref]]` page links, as a page body draws it, for text outside a page body (sequence items). */
+export function KnowledgeLinkedMarkdown({
+  text,
+  index,
+  onPageClick,
+  keepLineBreaks = false,
+}: {
+  text: string;
+  index: KnowledgePageRefIndex;
+  onPageClick: (page: KnowledgePagePayload, itemId?: string) => void;
+  /** Show single line breaks as written, as chat-like item text expects. */
+  keepLineBreaks?: boolean;
+}) {
+  const links = useMemo(() => ({ index, onPageClick }), [index, onPageClick]);
+  return (
+    <BodyLinks.Provider value={links}>
+      <MarkdownRenderer
+        remarkPlugins={keepLineBreaks ? LINE_BREAK_REMARK_PLUGINS : BODY_REMARK_PLUGINS}
+        components={BODY_COMPONENTS}
+      >
+        {text}
+      </MarkdownRenderer>
+    </BodyLinks.Provider>
+  );
+}
+
 export function KnowledgeDetailSection({
   label,
   count,
+  className,
   children,
 }: {
   label: string;
   count?: number;
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <section aria-label={label} className="flex flex-col gap-2">
-      <Txt as="h3" variant="label" tone="ink" className="flex items-center gap-1.5">
-        {label}
+    <section aria-label={label} className={className ? `flex flex-col gap-2 ${className}` : 'flex flex-col gap-2'}>
+      <h3 className="flex items-center gap-1.5">
+        <Txt as="span" variant="label" tone="ink">
+          {label}
+        </Txt>
         {count ? (
-          <Txt as="span" variant="label" tone="muted" className="tabular-nums">
+          <Txt as="span" variant="label" tone="muted" numeric>
             {count}
           </Txt>
         ) : null}
-      </Txt>
+      </h3>
       {children}
     </section>
   );
@@ -242,7 +301,7 @@ export function KnowledgeNoteItem({
     <li
       ref={itemRef}
       data-highlighted={highlighted || undefined}
-      className={`flex gap-3 rounded-lg border border-border bg-card ${compact ? 'p-2' : 'p-3'}`}
+      className={KNOWLEDGE_NOTE[compact ? 'compact' : 'full']}
       style={highlighted ? { borderColor: 'var(--chart-blue)', boxShadow: '0 0 0 1px var(--chart-blue)' } : undefined}
     >
       {compact ? null : <AuthorMark author={note.provenance.author} />}
@@ -316,6 +375,8 @@ export function KnowledgePageDetail({
   mentionedBy = [],
   notesMore,
   childPages,
+  sequence,
+  sequencePreview,
   activity,
   links,
   onOpenPage,
@@ -329,7 +390,7 @@ export function KnowledgePageDetail({
   pin?: KnowledgePinPayload;
   /** Loaded pages, for scope names and mention links. */
   pagesById: ReadonlyMap<string, KnowledgePagePayload>;
-  onPageClick: (page: KnowledgePagePayload) => void;
+  onPageClick: (page: KnowledgePagePayload, itemId?: string) => void;
   /** Marks the notes that mention this page, e.g. after a mention line in the graph was clicked. */
   highlightMentionOf?: string;
   /** Readable ancestors, root first: a breadcrumb and the page's path. */
@@ -340,6 +401,10 @@ export function KnowledgePageDetail({
   notesMore?: ReactNode;
   /** The page's children, when the host can list them. */
   childPages?: ReactNode;
+  /** A sequence page's items, shown under the body. */
+  sequence?: ReactNode;
+  /** In the compact panel: a sequence page's first items, shown in place of an empty body. */
+  sequencePreview?: ReactNode;
   activity?: KnowledgePageActivityPayload[];
 }) {
   const firstHighlighted = useRef<HTMLLIElement | null>(null);
@@ -352,7 +417,7 @@ export function KnowledgePageDetail({
     : (ancestors.find(candidate => candidate.id === page.scopeId) ?? pagesById.get(page.scopeId));
   const path = knowledgePagePath(page, ancestors);
 
-  const kind = page.isScope ? (page.displayLabel ?? 'Scope') : 'Page';
+  const kind = pageKindLabel(page);
   // Core's `related` leaves out the page and its ancestors, so notes mentioning them resolve against these too.
   const notePages = useMemo(
     () => new Map([...pagesById, ...[...ancestors, page].map(entry => [entry.id, entry] as const)]),
@@ -430,7 +495,7 @@ export function KnowledgePageDetail({
               <ul className="flex flex-col gap-1">
                 {linksTo.map(({ page: target, count }) => (
                   <li key={target.id} className="flex min-w-0 items-center gap-2">
-                    <IconArrowRight aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
+                    <IconArrowRight aria-hidden tone="muted" className="size-icon-xs shrink-0" />
                     <button
                       type="button"
                       className="min-w-0 truncate text-left text-body-sm text-foreground hover:underline"
@@ -439,7 +504,7 @@ export function KnowledgePageDetail({
                       {scopeTitle(target)}
                     </button>
                     {count > 1 ? (
-                      <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
+                      <Txt as="span" variant="caption" tone="muted" numeric>
                         ×{count}
                       </Txt>
                     ) : null}
@@ -456,7 +521,7 @@ export function KnowledgePageDetail({
               <ul className="flex flex-col gap-1">
                 {linkedFrom.map(({ page: source, count }) => (
                   <li key={source.id} className="flex min-w-0 items-center gap-2">
-                    <IconArrowLeft aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
+                    <IconArrowLeft aria-hidden tone="muted" className="size-icon-xs shrink-0" />
                     <button
                       type="button"
                       className="min-w-0 truncate text-left text-body-sm text-foreground hover:underline"
@@ -465,7 +530,7 @@ export function KnowledgePageDetail({
                       {scopeTitle(source)}
                     </button>
                     {count > 1 ? (
-                      <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
+                      <Txt as="span" variant="caption" tone="muted" numeric>
                         ×{count}
                       </Txt>
                     ) : null}
@@ -498,19 +563,9 @@ export function KnowledgePageDetail({
     ) : null;
 
   return (
-    <article
-      key={page.id}
-      aria-label={page.name}
-      className="@container flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
-    >
-      <header
-        className={
-          compact
-            ? 'flex flex-col gap-3 border-b border-surface-rim px-4 pt-3 pb-4'
-            : 'flex flex-col gap-3 border-b border-border bg-fill-subtle px-6 pt-5 pb-4'
-        }
-      >
-        <Breadcrumb label="Breadcrumb" className="ml-[-.9em] min-w-0" listClassName="overflow-hidden">
+    <article key={page.id} aria-label={page.name} className={KNOWLEDGE_PAGE_ARTICLE}>
+      <header className={KNOWLEDGE_PAGE_HEADER[compact ? 'compact' : 'full']}>
+        <Breadcrumb label="Breadcrumb" flush>
           {ancestors.map(ancestor => (
             <Crumb key={ancestor.id} as="button" onClick={() => onPageClick(ancestor)}>
               {scopeTitle(ancestor)}
@@ -525,22 +580,22 @@ export function KnowledgePageDetail({
             <div className="flex min-w-0 items-center gap-2">
               <KnowledgeSourceIcon page={page} className="size-icon-lg" />
               <KnowledgeTooltip label={(page.isScope ? page.address : path) ?? page.name}>
-                <Txt as="h2" variant="title" className="min-w-0 break-words" data-testid="knowledge-page-title">
+                <Txt as="h2" variant="title" wrap="anywhere" className="min-w-0" data-testid="knowledge-page-title">
                   {scopeTitle(page)}
                 </Txt>
               </KnowledgeTooltip>
-              <Badge variant="neutral" size="sm" className="shrink-0 tabular-nums">
+              <Badge variant="neutral" size="sm" numeric className="shrink-0">
                 v{page.version}
               </Badge>
             </div>
           )}
           {page.description ? (
-            <Txt variant="body" tone="muted" className={`wrap-anywhere ${compact ? 'line-clamp-3' : 'line-clamp-6'}`}>
+            <Txt variant="body" tone="muted" wrap="anywhere" lines={compact ? 3 : 6}>
               {page.description}
             </Txt>
           ) : null}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <Badge variant={page.isScope ? 'info' : 'neutral'} size="sm">
+          <div className={KNOWLEDGE_PAGE_BADGES}>
+            <Badge variant={page.isScope ? 'info' : 'neutral'} size="sm" data-testid="knowledge-page-kind">
               {kind}
             </Badge>
             {pin ? (
@@ -568,24 +623,25 @@ export function KnowledgePageDetail({
       </header>
 
       {compact ? (
-        <div className="flex flex-col gap-6 p-4">
-          <dl
-            aria-label="Links and notes"
-            className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border"
-          >
+        <div className={KNOWLEDGE_PEEK_BODY}>
+          <dl aria-label="Links and notes" className={KNOWLEDGE_PEEK_COUNTS}>
             <PeekCount label="Links in" value={linksIn} />
             <PeekCount label="Links out" value={linksTo.length} />
             <PeekCount label="Notes" value={notesMore ? `${notes.length}+` : notes.length} />
           </dl>
-          <KnowledgeDetailSection label="Preview">
-            {page.body ? (
-              <ScrollArea maxHeight="12rem">
-                <div data-testid="knowledge-page-body">{body}</div>
-              </ScrollArea>
-            ) : (
-              noBody
-            )}
-          </KnowledgeDetailSection>
+          {sequencePreview ? <KnowledgeDetailSection label="Items">{sequencePreview}</KnowledgeDetailSection> : null}
+          {/* The preview takes the panel's free height: a long body scrolls inside it, down to 12rem. */}
+          {sequencePreview && !page.body ? null : (
+            <KnowledgeDetailSection label="Preview" className={KNOWLEDGE_PEEK_PREVIEW}>
+              {page.body ? (
+                <ScrollArea className="min-h-0">
+                  <div data-testid="knowledge-page-body">{body}</div>
+                </ScrollArea>
+              ) : (
+                noBody
+              )}
+            </KnowledgeDetailSection>
+          )}
           {connections}
           {peekNotes.length > 0 ? (
             <KnowledgeDetailSection label={highlightMentionOf ? 'Notes that mention it' : 'Latest note'}>
@@ -599,15 +655,17 @@ export function KnowledgePageDetail({
           ) : null}
         </div>
       ) : (
-        <div className="flex flex-col gap-8 p-6 @3xl:flex-row">
-          <div className="flex min-w-0 flex-col gap-8 @3xl:flex-1">
+        <div className={KNOWLEDGE_PAGE_BODY}>
+          <div className={KNOWLEDGE_PAGE_MAIN}>
             {page.body ? (
               <div ref={bodyRef} data-testid="knowledge-page-body" className="max-w-3xl">
                 {body}
               </div>
-            ) : (
+            ) : sequence ? null : (
               noBody
             )}
+
+            {sequence}
 
             {notes.length > 0 || notesMore ? (
               <KnowledgeDetailSection label="Notes" count={notesMore ? undefined : notes.length}>
@@ -617,7 +675,7 @@ export function KnowledgePageDetail({
             ) : null}
           </div>
 
-          <aside className="flex min-w-0 flex-col divide-y divide-border border-t border-border *:py-6 *:last:pb-0 @3xl:w-72 @3xl:shrink-0 @3xl:border-t-0 @3xl:border-l @3xl:pl-8 @3xl:*:first:pt-0">
+          <aside className={KNOWLEDGE_PAGE_ASIDE}>
             {headings.length > 1 ? (
               <KnowledgeDetailSection label="On this page">
                 <ol className="flex flex-col gap-1.5 border-l border-border">

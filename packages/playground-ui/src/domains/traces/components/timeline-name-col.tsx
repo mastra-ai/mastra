@@ -2,13 +2,14 @@ import type { ReactNode } from 'react';
 import { useEffect, useRef } from 'react';
 import type { UISpan, UISpanStyle } from '../types';
 import { splitSpanName } from '../utils/span-timeline';
+import { SpanRowTrailing } from './span-row-trailing';
 import { SPAN_TREE_INDENT, SPAN_TREE_LINE, SPAN_TREE_META_GAP, SPAN_TREE_PAD_Y, SpanTreeRail } from './span-tree-rail';
 import { SpanTypeBadge } from './span-type-badge';
 import { Badge } from '@/ds/components/Badge';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { SegmentedName } from '@/ds/components/SegmentedName';
 import { Txt } from '@/ds/components/Txt';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
-import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import { controlIconOnly, controlIconState } from '@/ds/primitives/control-icon';
 import { focusRing, focusRingInset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
@@ -28,6 +29,11 @@ type TimelineNameColProps = {
   toggleChildren?: () => void;
   /** Secondary line rendered under the span name (duration, ...). */
   meta?: ReactNode;
+  /**
+   * End-of-row cell (timing bar, ...). When set (even to `null`), the row spans two columns of
+   * its grid parent (subgrid) so hover, selection and click cover the trailing cell too.
+   */
+  trailing?: ReactNode;
 };
 
 export function TimelineNameCol({
@@ -45,6 +51,7 @@ export function TimelineNameCol({
   isExpanded,
   toggleChildren,
   meta,
+  trailing,
 }: TimelineNameColProps) {
   const rowRef = useRef<HTMLDivElement>(null);
   const isSelected = selectedSpanId === span.id;
@@ -61,19 +68,10 @@ export function TimelineNameCol({
   const toggleLabel = isExpanded ? `Collapse children (${numOfChildren})` : `Expand children (${numOfChildren})`;
   const depth = isRootSpan ? 0 : (guides?.length ?? 0) + 1;
   const [kind, value] = splitSpanName(span.name);
+  const hasTrailing = trailing !== undefined;
 
-  return (
-    <div
-      ref={rowRef}
-      aria-label={`View details for span ${span.name}`}
-      aria-selected={isSelected}
-      // The whole row selects the span; the name button is the keyboard target and its click bubbles here.
-      onClick={() => onSpanClick?.(span.id)}
-      className={cn('relative flex cursor-pointer items-stretch rounded-md pl-1 hover:bg-fill-subtle', {
-        'opacity-40 dark:opacity-30 [&:hover]:opacity-70 dark:[&:hover]:opacity-60': isFaded,
-        'bg-fill-hover': isSelected,
-      })}
-    >
+  const nameCell = (
+    <>
       <SpanTreeRail depth={depth} guides={guides ?? []} isLastChild={isLastChild} hasStem={hasChildren && isExpanded} />
 
       <div
@@ -101,11 +99,12 @@ export function TimelineNameCol({
                   so the row explains its own presence. */}
               <Txt
                 as="span"
-                variant="body-sm"
+                variant="label"
+                truncate
                 data-highlight={span.matchedInPayloadOnly ? undefined : ''}
                 data-highlight-indirect={span.matchedInPayloadOnly ? '' : undefined}
                 title={span.matchedInPayloadOnly ? 'Matches your search in this span’s details' : undefined}
-                className="min-w-0 truncate font-[450]"
+                className="min-w-0"
               >
                 {kind ? <SegmentedName parts={[kind, value]} /> : span.name}
               </Txt>
@@ -128,8 +127,10 @@ export function TimelineNameCol({
               as="span"
               variant="caption"
               tone="muted"
+              truncate
+              numeric
               style={{ marginTop: SPAN_TREE_META_GAP }}
-              className="truncate pl-2 leading-4 tabular-nums"
+              className="ml-2"
             >
               {meta}
             </Txt>
@@ -149,15 +150,44 @@ export function TimelineNameCol({
             aria-label={toggleLabel}
             aria-expanded={isExpanded}
             className={cn(
-              'flex size-5 cursor-pointer items-center justify-center rounded-md',
-              'hover:bg-fill [&:hover>svg]:opacity-100 [&>svg]:size-icon-md [&>svg]:opacity-50',
+              'flex size-5 cursor-pointer items-center justify-center rounded-md hover:bg-fill [&>svg]:size-icon-md',
+              // The chevron is the toggle's label: muted at rest, full ink on hover, as the design system's controls do.
+              controlIconState,
+              controlIconOnly,
               focusRing,
             )}
           >
-            {isExpanded ? <IconChevronDownMedium /> : <IconChevronRightMedium />}
+            <DisclosureChevron direction="right" />
           </button>
         )}
       </div>
+    </>
+  );
+
+  return (
+    <div
+      ref={rowRef}
+      aria-label={`View details for span ${span.name}`}
+      aria-selected={isSelected}
+      // The whole row selects the span; the name button is the keyboard target and its click bubbles here.
+      onClick={() => onSpanClick?.(span.id)}
+      className={cn('cursor-pointer items-stretch rounded-md hover:bg-fill-subtle', {
+        // With a trailing cell the row spans both grid columns (subgrid), so the trailing cells of
+        // every row stay aligned while the row's hover, selection and fade cover them too.
+        'col-span-2 grid grid-cols-subgrid': hasTrailing,
+        'relative flex pl-1': !hasTrailing,
+        'opacity-40 dark:opacity-30 [&:hover]:opacity-70 dark:[&:hover]:opacity-60': isFaded,
+        'bg-fill-hover': isSelected,
+      })}
+    >
+      {hasTrailing ? (
+        <>
+          <div className="relative flex min-w-0 items-stretch pl-1">{nameCell}</div>
+          <SpanRowTrailing>{trailing}</SpanRowTrailing>
+        </>
+      ) : (
+        nameCell
+      )}
     </div>
   );
 }

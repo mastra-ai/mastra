@@ -4,13 +4,14 @@ import { Navigate, useSearchParams } from 'react-router';
 import { Link } from '../../lib/link';
 import { useEntityIndexUrlState } from './use-entity-index-url-state';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { navCrumb } from '@/domains/navigation/crumbs';
 
 const crumbs = [navCrumb('/intelligence')];
 
 export function SignalsOverviewPage() {
   return (
-    <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+    <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
       <h1 className="sr-only">Intelligence</h1>
       <TraceIntelligenceProvider cacheScope="oss-studio" LinkComponent={Link}>
         <SignalsOverviewContent />
@@ -40,6 +41,7 @@ function SignalsOverviewContent() {
     <TraceIntelligenceEntityIndex
       entityType="agent"
       {...urlState}
+      sessionExpired={<StudioSessionExpired />}
       getEntityHref={entity => {
         const detailSearch = new URLSearchParams();
         for (const key of ['datePreset', 'dateFrom', 'dateTo']) {

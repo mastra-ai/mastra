@@ -1,5 +1,6 @@
 import { MastraError, ErrorDomain, ErrorCategory } from '@internal/core/error';
-import { MastraVoice } from '.';
+
+import { MastraVoice } from './voice';
 
 export class DefaultVoice extends MastraVoice {
   constructor() {

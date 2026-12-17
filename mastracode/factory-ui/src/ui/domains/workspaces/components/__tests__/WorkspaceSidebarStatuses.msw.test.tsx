@@ -5,10 +5,9 @@ import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
-import type { FactoryDecisionStatus, FactoryDecisionSummary } from '../../../factory/services/decisions';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import type { FactoryDecisionStatus, FactoryDecisionSummary, WorkItemSessionRef } from '@internal/factory-contract';
 import type { PullRequestSubscription } from '../../../factory/services/githubSubscriptions';
-import type { WorkItemSessionRef } from '../../../factory/services/workItems';
 import type { FactoryUserSession } from '../../services/user-sessions';
 import { SessionsSection } from '../SessionsSection';
 import { LIVE_SESSION, testChatSession } from './fixtures/sessionsSection';

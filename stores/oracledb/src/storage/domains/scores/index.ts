@@ -341,6 +341,33 @@ export class ScoresOracle extends ScoresStorage {
     }
   }
 
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    try {
+      const conditions = [`${SCORE_TRACE_ID} = :traceId`];
+      const binds: Record<string, unknown> = { traceId };
+      applyTenancyFilters(conditions, binds, filters);
+
+      return await this.listScores({
+        whereClause: `WHERE ${conditions.join(' AND ')}`,
+        binds,
+        pagination,
+        operation: 'LIST_SCORES_BY_TRACE',
+        details: { traceId },
+      });
+    } catch (error) {
+      if (error instanceof MastraError) throw error;
+      throw this.storageError('LIST_SCORES_BY_TRACE', 'FAILED', { traceId }, error);
+    }
+  }
+
   getDefaultIndexDefinitions(): OracleCreateIndexOptions[] {
     return defaultScoreIndexes(this.indexName.bind(this));
   }

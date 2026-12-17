@@ -3,6 +3,7 @@ node_modules
 dist/
 test-outputs/
 .vitest-reports/
+.vitest/
 .DS_Store
 .mastra-om-repro/
 

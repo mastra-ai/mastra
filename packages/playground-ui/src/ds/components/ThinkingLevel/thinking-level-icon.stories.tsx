@@ -5,7 +5,7 @@ import { ThinkingLevelIcon } from './thinking-level-icon';
 import { ALL_LEVELS, LOW_HIGH_LEVELS } from './thinking-level-story-data';
 
 const meta: Meta<typeof ThinkingLevelIcon> = {
-  title: 'Elements/ThinkingLevel/Icon',
+  title: 'Design System/Elements/ThinkingLevel/Icon',
   component: ThinkingLevelIcon,
   parameters: {
     layout: 'centered',

@@ -1,14 +1,23 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
+import { FEATURED_MODELS, modelLab } from './model-picker-labs';
 import { ModelPickerPanel } from './model-picker-panel';
-import type { ModelPickerAddProvider, ModelPickerProvider, ModelPickerValue } from './model-picker-types';
+import { modelPickerStyles } from './model-picker-styles';
+import type {
+  ModelPickerAddProvider,
+  ModelPickerFeatured,
+  ModelPickerProvider,
+  ModelPickerValue,
+} from './model-picker-types';
 import { ProviderLogo } from './provider-logo';
 import { Button } from '@/ds/components/Button';
+import { comboboxTriggerClass } from '@/ds/components/Combobox/combobox-styles';
 import { DIALOG_DRAWER_BREAKPOINT_PX } from '@/ds/components/Dialog/dialog-shell';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from '@/ds/components/Drawer';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
+import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { focusRing } from '@/ds/primitives/transitions';
 import { useIsMobile } from '@/hooks/use-is-mobile';
 import { cn } from '@/utils/cn';
@@ -19,11 +28,13 @@ export interface ModelPickerProps {
   providers: ModelPickerProvider[];
   value?: ModelPickerValue;
   onValueChange: (value: ModelPickerValue) => void;
+  customModel?: (query: string) => ModelPickerValue | undefined;
   /** Marked "Default" in the list. */
   defaultModel?: ModelPickerValue;
-  /** Trigger content. Defaults to the selected provider's icon and the model's readable name. */
+  /** Trigger content. Defaults to the model's lab logo and its readable name. */
   children?: ReactNode;
-  renderProviderIcon?: (providerId: string) => ReactNode;
+  /** The models listed before "Show all". Defaults to each lab's headline families (`FEATURED_MODELS`). */
+  featured?: ModelPickerFeatured;
   /** Above the search field, e.g. the credential the selected model runs on. */
   header?: ReactNode;
   /**
@@ -35,46 +46,57 @@ export interface ModelPickerProps {
   addProvider?: ModelPickerAddProvider;
   /** An action at the end of the list that goes back to the default, e.g. clearing an override. Pass it only while there is something to reset. */
   reset?: { label: string; onClick: () => void };
-  /** Open filtered to the selected model's provider instead of "All". Suits large catalogs. */
-  openOnSelectedProvider?: boolean;
   busy?: boolean;
   /** Shows the trigger as it always looks, but disabled, with this explaining why in its tooltip. */
   unavailableReason?: string;
   side?: 'top' | 'bottom';
   align?: 'start' | 'end';
+  chevron?: boolean;
+  /** `inline`: a ghost button sized to the model, for composers. `field`: a full-width select, for forms. */
+  appearance?: 'inline' | 'field';
   triggerClassName?: string;
   'aria-label'?: string;
 }
 
-const defaultProviderIcon = (providerId: string) => <ProviderLogo providerId={providerId} size={14} />;
+/** The trigger's leading mark: the model's lab logo, or a warning triangle while the picked model can't run. */
+function TriggerMark({ blocked, icon }: { blocked: boolean; icon: ReactNode }) {
+  // A toned icon keeps its ink inside the ghost button, which paints every other icon with its own icon color.
+  if (blocked) return <IconExclamationTriangle aria-hidden tone="warning" className="size-icon-sm shrink-0" />;
+  return <span className="flex shrink-0">{icon}</span>;
+}
 
 /**
- * One trigger for provider and model: a ghost button with the provider's icon and the model's name. It
- * opens a searchable list filtered by provider: a popover beside the trigger, and the design system's
- * bottom Drawer on phones so it swipes closed. Searching looks across every provider.
+ * One trigger for the model: its lab's logo and its name. It opens a searchable list of one provider's models by lab,
+ * with the provider to switch under it: a popover beside the trigger, and the design system's bottom Drawer on phones
+ * so it swipes closed.
  */
 export function ModelPicker({
   providers,
   value,
   onValueChange,
+  customModel,
   defaultModel,
   children,
-  renderProviderIcon = defaultProviderIcon,
+  featured = FEATURED_MODELS,
   header,
   settings,
   addProvider,
   reset,
-  openOnSelectedProvider = false,
   busy,
   unavailableReason,
   side = 'top',
   align = 'end',
+  chevron = true,
+  appearance = 'inline',
   triggerClassName,
   'aria-label': ariaLabel,
 }: ModelPickerProps) {
   const sheet = useIsMobile(DIALOG_DRAWER_BREAKPOINT_PX);
   const [open, setOpen] = useState(false);
   const selectedProvider = providers.find(provider => provider.id === value?.provider);
+  // The picked model can't run: the trigger turns the warning color, a triangle in the logo's place.
+  const blocked = Boolean(selectedProvider?.notice);
+  const blockedId = useId();
   const close = () => setOpen(false);
   const select = (next: ModelPickerValue) => {
     close();
@@ -84,24 +106,59 @@ export function ModelPicker({
   const triggerProps = {
     type: 'button' as const,
     disabled: busy,
-    'aria-label': ariaLabel,
+    'aria-label': ariaLabel ?? (!children && value?.model ? `Model: ${formatModelName(value.model)}` : undefined),
+    // A description, so it's read whatever name the trigger has (a caller's `aria-label` included).
+    'aria-describedby': blocked ? blockedId : undefined,
     'aria-busy': busy,
     title: value ? `${value.provider}/${value.model}` : undefined,
   };
-  const triggerClass = cn('max-w-full min-w-0 gap-1.5', triggerClassName);
+  const field = appearance === 'field';
+  const triggerClass = field
+    ? comboboxTriggerClass({ variant: 'default', size: 'md', className: cn('gap-1.5', triggerClassName) })
+    : cn('max-w-full min-w-0', triggerClassName);
   const triggerContent = (
     <>
       {children ?? (
-        <>
+        <span className="flex min-w-0 items-center gap-1.5">
           <span className="sr-only">Model: </span>
-          {value?.provider ? <span className="flex shrink-0">{renderProviderIcon(value.provider)}</span> : null}
-          <span className="truncate max-sm:max-w-28">
+          {value ? (
+            <TriggerMark
+              blocked={blocked}
+              icon={<ProviderLogo providerId={modelLab(value.provider, value.model)} size={14} />}
+            />
+          ) : null}
+          <span
+            className={cn('truncate max-sm:max-w-28', blocked && 'text-warning-foreground')}
+            data-composer-line-hidden={value?.provider ? true : undefined}
+          >
             {value?.model ? formatModelName(value.model) : 'Select model'}
           </span>
-        </>
+        </span>
       )}
-      <IconChevronDownMedium aria-hidden className="size-icon-xs shrink-0" />
+      {blocked ? (
+        <span id={blockedId} className="sr-only">
+          Can't run
+        </span>
+      ) : null}
+      {chevron && (
+        <IconChevronDownMedium
+          aria-hidden
+          className="size-icon-xs shrink-0"
+          data-composer-line-hidden={children || value?.provider ? true : undefined}
+        />
+      )}
     </>
+  );
+
+  // A form field reuses the combobox trigger's look; elsewhere it's a ghost button sized to the model.
+  const triggerElement = field ? (
+    <button type="button" className={triggerClass}>
+      {triggerContent}
+    </button>
+  ) : (
+    <Button variant="ghost" size="sm" className={triggerClass}>
+      {triggerContent}
+    </Button>
   );
 
   if (unavailableReason) {
@@ -115,21 +172,37 @@ export function ModelPicker({
               tabIndex={0}
               aria-disabled="true"
               aria-label={`${name}. ${unavailableReason}`}
-              className={cn('inline-flex max-w-full min-w-0 cursor-not-allowed rounded-full', focusRing)}
+              className={cn(
+                'inline-flex max-w-full min-w-0 cursor-not-allowed rounded-full',
+                field && 'w-full',
+                focusRing,
+              )}
             />
           }
         >
           {/* Inert so the wrapper takes the pointer: a disabled button swallows the hover the tooltip needs. */}
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled
-            aria-hidden
-            tabIndex={-1}
-            className={cn(triggerClass, 'pointer-events-none')}
-          >
-            {triggerContent}
-          </Button>
+          {field ? (
+            <button
+              type="button"
+              disabled
+              aria-hidden
+              tabIndex={-1}
+              className={cn(triggerClass, 'pointer-events-none')}
+            >
+              {triggerContent}
+            </button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled
+              aria-hidden
+              tabIndex={-1}
+              className={cn(triggerClass, 'pointer-events-none')}
+            >
+              {triggerContent}
+            </Button>
+          )}
         </TooltipTrigger>
         <TooltipContent side={side} className="max-w-64">
           {unavailableReason}
@@ -144,8 +217,8 @@ export function ModelPicker({
       value={value}
       defaultModel={defaultModel}
       onSelect={select}
-      initialProviderFilter={openOnSelectedProvider ? selectedProvider?.id : undefined}
-      renderProviderIcon={renderProviderIcon}
+      customModel={customModel}
+      featured={featured}
       header={header}
       settings={settings}
       addProvider={addProvider}
@@ -158,7 +231,7 @@ export function ModelPicker({
           },
         }
       }
-      onAddProvider={close}
+      onClose={close}
       sheet={sheet}
     />
   );
@@ -166,26 +239,13 @@ export function ModelPicker({
   if (sheet) {
     return (
       <Drawer open={open} onOpenChange={setOpen}>
-        <DrawerTrigger
-          {...triggerProps}
-          render={
-            <Button variant="ghost" size="sm" className={triggerClass}>
-              {triggerContent}
-            </Button>
-          }
-        />
+        <DrawerTrigger {...triggerProps} render={triggerElement}>
+          {triggerContent}
+        </DrawerTrigger>
         {/* Focusing search on open would raise the keyboard over the sheet; it stays one tap away. */}
-        <DrawerContent
-          showCloseButton={false}
-          initialFocus={false}
-          // The muted frame matches the popover, so the inset card reads the same in both themes. The
-          // handle is muted too, so it takes the side handle's stronger fill to stay visible on the frame.
-          className="bg-muted pb-[max(0.75rem,env(safe-area-inset-bottom))] **:data-[slot=drawer-handle]:bg-border-strong"
-        >
+        <DrawerContent showCloseButton={false} initialFocus={false} safeArea>
           <DrawerTitle className="sr-only">Choose a model</DrawerTitle>
           {panel}
-          {/* Fills the drawer's 3rem swipe bleed below the screen edge, as Dialog does. */}
-          <div aria-hidden className="h-12 shrink-0" />
         </DrawerContent>
       </Drawer>
     );
@@ -193,14 +253,11 @@ export function ModelPicker({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger {...triggerProps} variant="ghost" size="sm" className={triggerClass}>
-        {triggerContent}
-      </PopoverTrigger>
+      <PopoverTrigger {...triggerProps} render={triggerElement} />
       <PopoverContent
         side={side}
         align={align}
-        // An inset card holds search and the list; the header and settings sit on the frame around it.
-        className="w-80 rounded-[calc(var(--radius-xl)+--spacing(1))] bg-muted p-1"
+        className={field ? modelPickerStyles.fieldPopup : modelPickerStyles.popup}
         // A touch open (e.g. a tablet) would raise the keyboard over the list; search stays one tap away.
         initialFocus={openType => openType !== 'touch'}
       >

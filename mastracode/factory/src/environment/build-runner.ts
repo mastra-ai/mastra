@@ -7,13 +7,21 @@
 import type { Mastra } from '@mastra/core/mastra';
 import type { FactorySandboxContext } from '@mastra/core/workspace';
 import type { RepositoryPushEvent } from '../integrations/base.js';
-import { resolveProjectEnvironment } from '../workspace.js';
+import type { FactoryProject } from '../storage/domains/projects/base.js';
+import { readEnvironmentBuildContext } from './build-history.js';
+import type { EnvironmentBuildReadContext } from './build-history.js';
 import { probeSchedulesAvailable } from './build-schedule.js';
 import type { ScheduleService } from './build-schedule.js';
 import { createEnvironmentBuildWorkflow, ENVIRONMENT_BUILD_WORKFLOW_ID } from './build-workflow.js';
-import type { EnvironmentBuildWorkflowOptions } from './build-workflow.js';
+import type { EnvironmentBuildWorkflowOptions, EnvironmentBuildWorkflowResult } from './build-workflow.js';
 import type { EnvironmentBuildDeps, EnvironmentBuildOutcome, EnvironmentBuildTrigger } from './build.js';
-import { environmentBuildContextWithEnv, errorReason, resolveEnvironmentHeads } from './build.js';
+import {
+  environmentBuildContextWithEnv,
+  environmentBuildDebounced,
+  errorReason,
+  readEnvironmentBuildInputs,
+  resolveEnvironmentHeads,
+} from './build.js';
 
 /** Longest wait between `settings` runs that find another process holding the build-start lease. */
 const SETTINGS_RETRY_MAX_MS = 30_000;
@@ -26,14 +34,45 @@ export type StartEnvironmentBuild = (
 export interface EnvironmentBuildRunnerOptions extends Omit<EnvironmentBuildWorkflowOptions, 'onStart' | 'onSettled'> {
   /** The booted instance; `undefined` until the host finished `finalize()`. */
   getMastra: () => Mastra | undefined;
+  /** Tells a session that was waiting on a build how it ended; it wakes the session if it is idle. */
+  notifySession?: (target: EnvironmentBuildWaiter, message: string) => Promise<unknown>;
   logger?: { info: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
-/** What a read of a build's status or history hands the provider. */
-export interface EnvironmentBuildReadContext {
-  ctx: FactorySandboxContext;
-  settings: Record<string, unknown>;
+/** A session whose command was refused until the environment is built. */
+export interface EnvironmentBuildWaiter {
+  sessionId: string;
 }
+
+/**
+ * Whether a session's sandbox may boot now: `refuse` is what its command fails
+ * with while it waits on a build, `note` what the agent is told about the
+ * build it boots from.
+ */
+export interface EnvironmentBuildDecision {
+  refuse?: string;
+  note?: string;
+}
+
+/** What a session's agent is told while its sandbox waits on an environment build. */
+export const BUILD_MESSAGES = {
+  /** No finished build and the first one is running: the command is refused until it ends. */
+  building: "The sandbox can't start yet: the environment is being built. You'll be told when it finishes.",
+  /** A saved change is being built: the command is refused until it ends. */
+  rebuilding:
+    "The sandbox can't start yet: the environment is being rebuilt with its latest saved change. You'll be told when it finishes.",
+  /** No finished build and the last one failed: the command is refused, and the session waits on the next build. */
+  failedRefusal: (reason: string) =>
+    `The sandbox can't start because the environment build failed: ${reason}. It starts once a build succeeds, so tell the user what failed. You'll be told when a build finishes.`,
+  /** Sent to a session that waited on a first build that failed. */
+  failed: (reason: string) =>
+    `The environment build failed: ${reason}. The sandbox starts once a build succeeds, so tell the user what failed.`,
+  /** A saved change failed to build: the sandbox boots the previous build with this note, and waiting sessions are sent it. */
+  previousBuild: (reason: string) =>
+    `The environment's latest saved change failed to build, so this sandbox runs the previous build: ${reason}`,
+  /** Sent to each session that waited on a build that finished. */
+  finished: 'The environment build finished. Run the command again to start the sandbox.',
+};
 
 export class EnvironmentBuildRunner {
   readonly workflow;
@@ -44,10 +83,16 @@ export class EnvironmentBuildRunner {
   readonly #sleep: (ms: number) => Promise<void>;
   /** Projects with a saved change that a run of theirs skipped; that run's end builds it. */
   readonly #awaitingRun = new Set<string>();
+  readonly #notifySession: EnvironmentBuildRunnerOptions['notifySession'];
+  /** Sessions refused a sandbox until the project's build ends, by project. */
+  readonly #waiting = new Map<string, Map<string, EnvironmentBuildWaiter & { rebuild: boolean }>>();
+  /** Why the project's last build failed, while it has no finished build. Cleared by the next started build. */
+  readonly #failed = new Map<string, string>();
   #scheduleAvailable = false;
 
   constructor(deps: EnvironmentBuildDeps, options: EnvironmentBuildRunnerOptions) {
-    const { getMastra, logger, ...workflowOptions } = options;
+    const { getMastra, logger, notifySession, ...workflowOptions } = options;
+    this.#notifySession = notifySession;
     this.#deps = deps;
     this.#getMastra = getMastra;
     this.#logger = logger;
@@ -65,6 +110,7 @@ export class EnvironmentBuildRunner {
       // was itself skipped against the lease or a running build hands back
       // nothing: the run it deferred to is still going.
       onSettled: (projectId, result) => {
+        if (result.outcome === 'started') this.#buildEnded(projectId, result);
         if (result.outcome === 'started') {
           this.#awaitingRun.delete(projectId);
           this.onEnvironmentSaved(projectId);
@@ -93,34 +139,9 @@ export class EnvironmentBuildRunner {
     return this.#scheduleAvailable;
   }
 
-  /**
-   * The context a status or history read hands the provider. Heads come from
-   * the stored last attempt (the build being read was pinned to them), else
-   * the active template, so a read never calls GitHub; before the first build
-   * they are resolved live once.
-   */
-  async readContext(projectId: string): Promise<EnvironmentBuildReadContext | undefined> {
-    const sourceControl = this.#deps.sourceControl;
-    if (!sourceControl) return undefined;
-    const project = await this.#deps.projects.getById({ id: projectId });
-    if (!project) return undefined;
-    const environment = await resolveProjectEnvironment(sourceControl.storage, project);
-    const heads =
-      project.lastBuildHeads ??
-      project.activeTemplateHeads ??
-      (await resolveEnvironmentHeads(sourceControl, project, environment));
-    return {
-      ctx: (
-        await environmentBuildContextWithEnv(
-          project,
-          environment,
-          heads,
-          sourceControl.versionControl,
-          this.#deps.sandboxEnvs,
-        )
-      ).ctx,
-      settings: environment.settings,
-    };
+  /** The context a status or history read hands the provider; see `readEnvironmentBuildContext`. */
+  readContext(projectId: string): Promise<EnvironmentBuildReadContext | undefined> {
+    return readEnvironmentBuildContext(this.#deps, projectId);
   }
 
   /**
@@ -142,6 +163,104 @@ export class EnvironmentBuildRunner {
         });
       });
   };
+
+  /**
+   * A new sandbox created from the project's built template asks for a
+   * `session` run, so the template follows the default branches without a
+   * push event. The run builds only when a head moved since the last build and
+   * no push or session build started inside the debounce window. The window is
+   * checked here first, so a sandbox created inside it costs nothing. Fire and
+   * forget: the session never waits on it.
+   */
+  readonly onSandboxCreated = (
+    project: Pick<FactoryProject, 'id' | 'lastPushBuildAt' | 'buildPushDebounceMinutes'>,
+  ): void => {
+    if (environmentBuildDebounced(project, new Date())) return;
+    void this.start(project.id, 'session');
+  };
+
+  /** Whether this runner can build at all; without source control every build is unavailable. */
+  get canBuild(): boolean {
+    return Boolean(this.#deps.sandbox?.builds && this.#deps.sourceControl);
+  }
+
+  /**
+   * Decide whether a session's sandbox boots now. It boots from the finished
+   * build when that build has the environment as saved now. With no finished
+   * build, or one built before a saved change (settings, repositories, setup
+   * commands, Build variables), it waits: a build starts unless one is running,
+   * and the session is told how it ends. A build that already failed is not
+   * retried here, since it would fail the same way; a session then boots the
+   * previous build if there is one, else it is refused with the failure.
+   */
+  readonly awaitEnvironmentBuild = async (
+    project: FactoryProject,
+    waiter: EnvironmentBuildWaiter,
+  ): Promise<EnvironmentBuildDecision> => {
+    const rebuild = Boolean(project.activeTemplateHeads);
+    if (rebuild && !(await this.#builtBeforeChange(project))) return {};
+    const failed = this.#failed.get(project.id);
+    const outcome = failed === undefined ? await this.start(project.id, 'manual') : undefined;
+    if (outcome?.outcome === 'unavailable' || (outcome?.outcome === 'skipped' && outcome.reason === 'no_environment')) {
+      return {};
+    }
+    const reason = failed ?? (outcome?.outcome === 'failed' ? outcome.reason : undefined);
+    if (rebuild && reason !== undefined) {
+      return {
+        note: BUILD_MESSAGES.previousBuild(reason),
+      };
+    }
+    const waiting = this.#waiting.get(project.id) ?? new Map<string, EnvironmentBuildWaiter & { rebuild: boolean }>();
+    waiting.set(waiter.sessionId, { ...waiter, rebuild });
+    this.#waiting.set(project.id, waiting);
+    if (reason !== undefined) {
+      return {
+        refuse: BUILD_MESSAGES.failedRefusal(reason),
+      };
+    }
+    return { refuse: rebuild ? BUILD_MESSAGES.rebuilding : BUILD_MESSAGES.building };
+  };
+
+  /** Whether the active build predates a saved change; a build pinned before its inputs were recorded never does. */
+  async #builtBeforeChange(project: FactoryProject): Promise<boolean> {
+    const sourceControl = this.#deps.sourceControl;
+    if (!project.activeTemplateInputs || !sourceControl) return false;
+    try {
+      const { buildInputs } = await readEnvironmentBuildInputs(project, sourceControl, this.#deps.sandboxEnvs);
+      return buildInputs !== project.activeTemplateInputs;
+    } catch (error) {
+      this.#logger?.info('environment inputs could not be read; booting the active build', {
+        factoryProjectId: project.id,
+        reason: errorReason(error),
+      });
+      return false;
+    }
+  }
+
+  /** Tell every session waiting on the project's build how it ended. */
+  #buildEnded(projectId: string, result: EnvironmentBuildWorkflowResult): void {
+    const reason = result.reason ?? 'the build did not finish';
+    if (result.status === 'ready') this.#failed.delete(projectId);
+    else this.#failed.set(projectId, reason);
+    const waiting = this.#waiting.get(projectId);
+    this.#waiting.delete(projectId);
+    if (!waiting || !this.#notifySession) return;
+    for (const { rebuild, ...waiter } of waiting.values()) {
+      const message =
+        result.status === 'ready'
+          ? BUILD_MESSAGES.finished
+          : rebuild
+            ? BUILD_MESSAGES.previousBuild(reason)
+            : BUILD_MESSAGES.failed(reason);
+      this.#notifySession(waiter, message).catch((error: unknown) => {
+        this.#logger?.info('environment build waiter could not be told', {
+          factoryProjectId: projectId,
+          sessionId: waiter.sessionId,
+          reason: errorReason(error),
+        });
+      });
+    }
+  }
 
   /**
    * A saved change to a project's environment (settings, setup commands,
@@ -217,6 +336,12 @@ export class EnvironmentBuildRunner {
         this.#pending.get(run.runId)?.({ outcome: 'failed', reason: 'The build run ended before it started a build.' });
         this.#pending.delete(run.runId);
       });
-    return outcome;
+    // A started build replaces the failed one; its own end records how it went.
+    return outcome.then(started => {
+      if (started.outcome === 'started') this.#failed.delete(projectId);
+      return started;
+    });
   };
 }
+
+export type { EnvironmentBuildReadContext } from './build-history.js';

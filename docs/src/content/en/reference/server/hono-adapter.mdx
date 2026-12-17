@@ -109,6 +109,13 @@ export default app
       'MCP transport options, such as `setRequestAuth` to control what tools see as `context.mcp.extra.authInfo`. Defaults to `server.mcpOptions` from your `Mastra` config.',
     isOptional: true,
   },
+  {
+    name: 'waitUntil',
+    type: '(promise: Promise<unknown>) => void',
+    description:
+      "Platform function that keeps background work, such as thread title generation, running after the response is sent. When omitted, the adapter reads it from the request: Cloudflare Workers' execution context or Netlify's function context. Pass it explicitly on runtimes that don't expose it on the request, such as Vercel (`waitUntil` from `@vercel/functions`).",
+    isOptional: true,
+  },
 ]}
 />
 

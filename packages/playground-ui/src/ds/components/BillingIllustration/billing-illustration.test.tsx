@@ -23,6 +23,10 @@ describe('BillingIllustration', () => {
     expect(projectSizes.map(solids)).toEqual([2, 2, 3, 5]);
   });
 
+  it.each([...projectSizes, ...plans, 'credits' as const])('draws %s in opaque grays, so crossings stay even', name => {
+    expect(draw(name)).not.toMatch(/stroke-opacity/);
+  });
+
   it('dashes only the serverless outlines and keeps its light solid', () => {
     const dashedNames = projectSizes.filter(name => draw(name).includes('stroke-dasharray'));
     const serverlessLight = draw('serverless').match(/<path [^>]*fill="white"[^>]*>/)?.[0];
@@ -53,7 +57,7 @@ describe('BillingIllustration', () => {
     expect(delays).toEqual(['0', '50', '100']);
   });
 
-  it('lights each plan screen and window and windows on hover, in drawing order', () => {
+  it('lights the screens and windows of each plan on hover, in drawing order', () => {
     const delays = (name: BillingIllustrationName) =>
       [...draw(name).matchAll(/\[fill-opacity:0\][^>]*style="transition-delay:(\d+)ms"/g)].map(([, ms]) => Number(ms));
 

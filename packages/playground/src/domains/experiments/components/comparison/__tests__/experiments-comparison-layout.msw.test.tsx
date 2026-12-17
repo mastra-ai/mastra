@@ -3,8 +3,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CompareMetricsMenu } from '../compare-metrics-menu';
-import { ExperimentsComparison } from '../experiments-comparison';
+import { StudioCompareMetricsMenu } from '../studio-compare-metrics-menu';
+import { StudioExperimentsComparison } from '../studio-experiments-comparison';
 import {
   BASELINE_ID,
   CHALLENGER_ID,
@@ -105,7 +105,7 @@ const useMetricsUsage = (release?: Promise<void>) => {
 const renderComparison = (contenderIds: string[] = [CONTENDER_ID]) =>
   renderWithProviders(
     <TestLinkProvider>
-      <ExperimentsComparison datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={contenderIds} />
+      <StudioExperimentsComparison datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={contenderIds} />
     </TestLinkProvider>,
     { router: true },
   );
@@ -131,8 +131,13 @@ const findItemRow = (itemId: string) => screen.findByRole('row', { name: itemId 
 const sideOf = (itemId: string, side: SideName) => within(itemRow(itemId)).getByRole('cell', { name: side });
 const summaryOf = (side: SideName) =>
   within(screen.getByRole('row', { name: 'Summary' })).getByRole('cell', { name: side });
-const findSummaryOf = async (side: SideName) =>
-  within(await screen.findByRole('row', { name: 'Summary' })).getByRole('cell', { name: side });
+/** The summary of a side once the results it is computed from have loaded. */
+const findSummaryOf = (side: SideName) =>
+  waitFor(() => {
+    const cell = summaryOf(side);
+    expect(within(cell).queryByRole('status', { name: 'Loading summary' })).toBeNull();
+    return cell;
+  });
 
 const findOutputOf = (itemId: string, side: SideName) =>
   waitFor(() => within(sideOf(itemId, side)).getByRole('region', { name: 'Output' }));
@@ -191,14 +196,6 @@ describe('experiments comparison table', () => {
   });
 
   describe('when an item row is clicked', () => {
-    it('opens the dataset item in a side panel named after it', async () => {
-      renderComparison();
-
-      fireEvent.click(await findItemRow('item-a'));
-
-      expect(await screen.findByRole('dialog', { name: 'Dataset item item-a' })).toBeTruthy();
-    });
-
     it('shows the dataset item input and ground truth in the side panel', async () => {
       renderComparison();
 
@@ -250,7 +247,7 @@ describe('experiments comparison table', () => {
     it('does not open the dataset item side panel', async () => {
       renderComparison();
       const trigger = await waitFor(() =>
-        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show accuracy reason' }),
+        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show Answer accuracy reason' }),
       );
 
       fireEvent.click(trigger);
@@ -265,7 +262,9 @@ describe('experiments comparison table', () => {
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () =>
           HttpResponse.json(contenderTraceSpans),
         ),
-        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+        // The trace drawer reads the whole trace: its tree, messages and tool results.
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(contenderTraceSpans)),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
           HttpResponse.json(scoresResponse([])),
         ),
         http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(contenderTraceFeedback)),
@@ -366,6 +365,33 @@ describe('experiments comparison table', () => {
     });
   });
 
+  describe('when the clicked item fails to load', () => {
+    it('says so in the side panel, not that it is missing, and loads it again from "Try again"', async () => {
+      let fail = true;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}/items/item-a`, () =>
+          fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(datasetItemsById['item-a']),
+        ),
+      );
+      renderComparison();
+
+      fireEvent.click(await findItemRow('item-a'));
+
+      const panel = await screen.findByRole('dialog', { name: 'Dataset item item-a' });
+      const alert = await within(panel).findByRole('alert');
+      expect(within(alert).getByText('Could not load the item.')).toBeTruthy();
+      expect(within(panel).queryByText('Dataset item "item-a" not found.')).toBeNull();
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      const input = await within(panel).findByRole('region', { name: 'Input' });
+      expect(within(input).getByText(/What is the capital of France/)).toBeTruthy();
+    });
+  });
+
   describe('when the item is missing from the contender experiment', () => {
     it('shows an explicit empty state on the contender side only', async () => {
       renderComparison();
@@ -414,7 +440,9 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => {
-        expect(within(sideOf('item-a', 'Contender 1')).getByRole('link', { name: 'Open accuracy' })).toBeTruthy();
+        expect(
+          within(sideOf('item-a', 'Contender 1')).getByRole('link', { name: 'Open Answer accuracy' }),
+        ).toBeTruthy();
       });
       // accuracy 0.9 against 0.5.
       expect(within(sideOf('item-a', 'Contender 1')).getByText('+80.0%')).toBeTruthy();
@@ -427,7 +455,7 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       const trigger = await waitFor(() =>
-        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show accuracy reason' }),
+        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show Answer accuracy reason' }),
       );
       expect(screen.queryByText('Missing the country')).toBeNull();
 
@@ -442,9 +470,11 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => {
-        expect(within(sideOf('item-a', 'Baseline')).getByRole('link', { name: 'Open relevancy' })).toBeTruthy();
+        expect(within(sideOf('item-a', 'Baseline')).getByRole('link', { name: 'Open Answer relevancy' })).toBeTruthy();
       });
-      expect(within(sideOf('item-a', 'Baseline')).queryByRole('button', { name: 'Show relevancy reason' })).toBeNull();
+      expect(
+        within(sideOf('item-a', 'Baseline')).queryByRole('button', { name: 'Show Answer relevancy reason' }),
+      ).toBeNull();
     });
   });
 
@@ -468,7 +498,20 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       expect(await findItemRow('item-a')).toBeTruthy();
-      expect(within(sideOf('item-a', 'Baseline')).getByRole('status')).toBeTruthy();
+      expect(within(sideOf('item-a', 'Baseline')).getByRole('status', { name: 'Loading result' })).toBeTruthy();
+    });
+
+    it('marks the summary as loading instead of showing figures without results', async () => {
+      server.use(
+        http.get(`${experimentsBase}/${BASELINE_ID}/results`, () => new Promise(() => {})),
+        http.get(`${experimentsBase}/${CONTENDER_ID}/results`, () => new Promise(() => {})),
+      );
+
+      renderComparison();
+
+      await findItemRow('item-a');
+      expect(within(summaryOf('Contender 1')).getByRole('status', { name: 'Loading summary' })).toBeTruthy();
+      expect(within(summaryOf('Contender 1')).queryByText('Errors')).toBeNull();
     });
   });
 
@@ -507,36 +550,41 @@ describe('experiments comparison table', () => {
   });
 
   describe('when observability storage supports metrics and usage is pending', () => {
-    it('keeps the page spinner up instead of the table', async () => {
+    it('shows the table and only holds back the costs', async () => {
       const requestedExperimentIds = useMetricsUsage(new Promise(() => {}));
       renderComparison();
 
       await waitFor(() => expect(requestedExperimentIds).toHaveLength(2));
-      expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
-      expect(screen.queryByRole('columnheader', { name: 'Items' })).toBeNull();
+      expect(await screen.findByRole('columnheader', { name: 'Items' })).toBeTruthy();
+      expect(screen.queryByText('Agent cost')).toBeNull();
     });
   });
 
   describe('when observability storage supports metrics and usage resolves', () => {
-    it('renders the comparison table', async () => {
-      useMetricsUsage();
-      renderComparison();
-
-      expect(await screen.findByRole('columnheader', { name: 'Items' })).toBeTruthy();
-      expect(await findItemRow('item-a')).toBeTruthy();
-    });
-
     it('shows each experiment total cost, with the contender difference against the baseline', async () => {
       useMetricsUsage();
       renderComparison();
 
       const baseline = await findSummaryOf('Baseline');
-      await waitFor(() => expect(within(baseline).getByText('Total cost')).toBeTruthy());
+      await waitFor(() => expect(within(baseline).getByText('Agent cost')).toBeTruthy());
       expect(within(baseline).getByText('$0.002')).toBeTruthy();
 
       const contender = summaryOf('Contender 1');
       expect(within(contender).getByText('$0.003')).toBeTruthy();
       expect(within(contender).getByText('+100.0%')).toBeTruthy();
+    });
+
+    it("shows each experiment's judge cost apart from its agent cost", async () => {
+      useMetricsUsage();
+      renderComparison();
+
+      const baseline = await findSummaryOf('Baseline');
+      await waitFor(() => expect(within(baseline).getByText('Judge cost')).toBeTruthy());
+      expect(within(baseline).getByText('$0.004')).toBeTruthy();
+
+      const contender = summaryOf('Contender 1');
+      expect(within(contender).getByText('$0.002')).toBeTruthy();
+      expect(within(contender).getByText('-50.0%')).toBeTruthy();
     });
 
     it('reveals the absolute cost difference when the contender delta is focused', async () => {
@@ -590,7 +638,7 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => expect(within(sideOf('item-a', 'Baseline')).getByText(/"Paris"/)).toBeTruthy());
-      expect(screen.queryByText('Total cost')).toBeNull();
+      expect(screen.queryByText('Agent cost')).toBeNull();
       expect(screen.queryByText('Cost')).toBeNull();
       expect(screen.queryByText('Total tokens')).toBeNull();
       expect(screen.queryByText('Tokens')).toBeNull();
@@ -659,8 +707,8 @@ describe('experiments comparison table', () => {
     const renderWithPicker = () =>
       renderWithProviders(
         <TestLinkProvider>
-          <CompareMetricsMenu datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
-          <ExperimentsComparison datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
+          <StudioCompareMetricsMenu datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
+          <StudioExperimentsComparison datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
         </TestLinkProvider>,
         { router: true },
       );
@@ -690,11 +738,11 @@ describe('experiments comparison table', () => {
       renderWithPicker();
       await findItemRow('item-a');
 
-      await uncheck('accuracy');
+      await uncheck('Answer accuracy');
 
-      await waitFor(() => expect(termsOf(summaryOf('Baseline'))).not.toContain('accuracy'));
-      expect(termsOf(sideOf('item-a', 'Baseline'))).not.toContain('accuracy');
-      expect(termsOf(sideOf('item-a', 'Baseline'))).toContain('relevancy');
+      await waitFor(() => expect(termsOf(summaryOf('Baseline'))).not.toContain('Answer accuracy'));
+      expect(termsOf(sideOf('item-a', 'Baseline'))).not.toContain('Answer accuracy');
+      expect(termsOf(sideOf('item-a', 'Baseline'))).toContain('Answer relevancy');
     });
 
     it('keeps it hidden after the page is reopened', async () => {
@@ -727,7 +775,7 @@ describe('experiments comparison table', () => {
     it('offers no cost or tokens entry in the metrics picker', async () => {
       renderWithProviders(
         <TestLinkProvider>
-          <CompareMetricsMenu datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
+          <StudioCompareMetricsMenu datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
         </TestLinkProvider>,
         { router: true },
       );

@@ -72,10 +72,11 @@ function wordStops(text: string): number[] {
  * prose to lay down — a tool row between two paragraphs — paces the whole of it
  * from one place and draws the rest against the same cursor.
  *
- * Nothing here reads `streaming` past the first render: a reply that stops
- * arriving is one whose measured speed decays, which winds the buffer down on its
- * own. Words, not characters, are what a reader sees land, and they are not the
- * same length: an even flow of characters still drops "and if we do" in one frame
+ * When `streaming` turns false the rest lands at once: the reply is finished, and
+ * a reveal still typing it out would run on beside the next reply.
+ *
+ * Words, not characters, are what a reader sees land, and they are not the same
+ * length: an even flow of characters still drops "and if we do" in one frame
  * and spends four on "implementation".
  */
 export function useRevealedText(text: string, streaming: boolean): string {
@@ -84,10 +85,13 @@ export function useRevealedText(text: string, streaming: boolean): string {
   const words = stops.length - 1;
 
   const [landed, setLanded] = useState(() => (streaming && !calm ? 0 : words));
+  const [wasStreaming, setWasStreaming] = useState(streaming);
+  const ended = wasStreaming && !streaming;
+  if (streaming !== wasStreaming) setWasStreaming(streaming);
 
   // Winds the cursor back when a shorter reply replaces the one on screen, which
   // no key can express: same element, same message, new text.
-  const shown = calm ? words : Math.min(words, Math.max(landed, words - MAX_LAG));
+  const shown = calm || ended ? words : Math.min(words, Math.max(landed, words - MAX_LAG));
   if (shown !== landed) setLanded(shown);
 
   const chasing = shown < words;

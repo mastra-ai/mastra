@@ -41,8 +41,8 @@ type ItemStyleOptions = NavRowSurfaceOptions & NavItemLayoutOptions;
 const nestedExpandedItemClasses = (level: number) => {
   if (level <= 0) return 'gap-2 py-1 px-3';
   if (level === 1) return `gap-2 py-1 pr-3 pl-8 ${controlHeight.md}`;
-  if (level === 2) return `gap-2 py-1 pr-3 pl-10 ${controlHeight.md}`;
-  return `gap-2 py-1 pr-3 pl-12 ${controlHeight.md}`;
+  if (level === 2) return `gap-2 py-1 pr-3 pl-12 ${controlHeight.md}`;
+  return `gap-2 py-1 pr-3 pl-16 ${controlHeight.md}`;
 };
 
 // A row whose label carries a `description` grows to hold the second line at every depth,
@@ -53,14 +53,15 @@ const withDescriptionClasses =
   'has-[[data-slot=sidebar-nav-description]]:h-auto has-[[data-slot=sidebar-nav-description]]:min-h-control-lg has-[[data-slot=sidebar-nav-description]]:items-start has-[[data-slot=sidebar-nav-description]]:py-1.5 has-[[data-slot=sidebar-nav-description]]:[&>svg]:h-lh';
 
 // Two neutral tones, never more: a row is either quiet (`muted-foreground`) or
-// current (`foreground`). Icons inherit that colour — lucide strokes with
-// `currentColor` — so there is nothing to restate per state.
+// current (`foreground`). Its icon is one step quieter than the label.
+// An icon given a `tone` (a board's picked hue) carries meaning, so it keeps its own ink.
 // One fill per row, painted on the row's own box: hover and current never stack or differ
 // in size, and there is no pressed state to flash before the row becomes current. This sits
 // on the surface: the outer wrapper on rows with a trailing action, the link itself otherwise.
-const idleSurface = 'rounded-lg text-muted-foreground hover:bg-fill-subtle hover:text-foreground';
+const idleSurface =
+  'rounded-lg text-muted-foreground hover:bg-fill-subtle hover:text-foreground [&>svg:not([data-tone])]:text-muted-icon hover:[&>svg:not([data-tone])]:text-icon';
 
-const activeSurface = 'rounded-lg bg-fill text-foreground';
+const activeSurface = 'rounded-lg bg-fill text-foreground [&>svg:not([data-tone])]:text-icon';
 
 const featuredSurface = 'my-2 rounded-lg border border-transparent bg-brand-green text-black hover:brightness-95';
 
@@ -78,8 +79,8 @@ export const navItemLayoutClasses = ({ isCollapsed, level = 0, size }: NavItemLa
     focusRing,
     !isCollapsed && nestedExpandedItemClasses(level),
     !isCollapsed && withDescriptionClasses,
-    // The rail's 40px rows keep the expanded rows' 12px padding, so icons don't move between the two states.
-    isCollapsed && 'gap-0 px-3 py-0',
+    // Center the icon in the rail's 40px rows at any icon size. It shifts by 1px when the sidebar toggles.
+    isCollapsed && 'justify-center gap-0 p-0',
   );
 
 export const navItemClasses = ({ isActive, isCollapsed, isFeatured, level, size }: ItemStyleOptions = {}) =>

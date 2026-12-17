@@ -13,9 +13,9 @@ import type { ProcessorState } from '../../../processors/runner';
 import type { RequestContext } from '../../../request-context';
 import { createStep } from '../../../workflows/workflow';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
+import { addSystemMessage, getInitialSignalEchoes } from '../../helpers';
 import { assertThreadOwnedByResource } from '../../memory-thread-ownership';
 import { MessageList } from '../../message-list';
-import { mastraDBMessageToSignal } from '../../signals';
 import type { AgentMethodType } from '../../types';
 import type { PrepareStreamRunScope } from './run-scope';
 import {
@@ -26,33 +26,6 @@ import {
 } from './run-scope-keys';
 import type { AgentCapabilities } from './schema';
 import { prepareMemoryStepOutputSchema } from './schema';
-
-/**
- * Helper function to add system message(s) to a MessageList
- * Handles string, CoreSystemMessage, SystemModelMessage, and arrays of these message formats
- * Used for both agent instructions and user-provided system messages
- */
-function addSystemMessage(messageList: MessageList, content: SystemMessage | undefined, tag?: string): void {
-  if (!content) return;
-
-  if (Array.isArray(content)) {
-    // Handle array of system messages
-    for (const msg of content) {
-      messageList.addSystem(msg, tag);
-    }
-  } else {
-    // Handle string, CoreSystemMessage, or SystemModelMessage
-    messageList.addSystem(content, tag);
-  }
-}
-
-function getInitialSignalEchoes(messageList: MessageList) {
-  const inputMessageIds = messageList.makeMessageSourceChecker().input;
-  return messageList.get.all
-    .db()
-    .filter(message => message.role === 'signal' && inputMessageIds.has(message.id))
-    .map(mastraDBMessageToSignal);
-}
 
 interface PrepareMemoryStepOptions<OUTPUT = undefined> {
   capabilities: AgentCapabilities;

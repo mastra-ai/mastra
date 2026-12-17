@@ -1,6 +1,6 @@
 {
   "name": "@mastra/express",
-  "version": "1.5.29",
+  "version": "1.5.34",
   "description": "Mastra Express adapter for the server",
   "type": "module",
   "main": "dist/index.js",
@@ -31,7 +31,7 @@
     "@mastra/server": "workspace:*"
   },
   "devDependencies": {
-    "@ai-sdk/openai": "^2.0.139",
+    "@ai-sdk/openai": "^2.0.146",
     "@copilotkit/aimock": "^1.46.0",
     "@internal/lint": "workspace:*",
     "@internal/storage-test-utils": "workspace:*",
@@ -47,19 +47,19 @@
     "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@types/swagger-ui-express": "^4.1.8",
     "compression": "^1.8.2",
     "cors": "^2.8.6",
     "express": "^5.3.0",
     "swagger-ui-express": "^5.0.1",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.83.0-0 <2.0.0-0",
+    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
     "@types/express": "^5.0.5",
     "express": "^5.1.0"
   },
@@ -67,7 +67,8 @@
     "node": ">=22.13.0"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.d.*ts.map"
   ],
   "homepage": "https://mastra.ai",
   "repository": {

@@ -939,6 +939,15 @@ export class SourceControlStorage extends FactoryStorageDomain {
     await this.ops.updateMany(SESSIONS, { session_id: sessionId }, { resources_migrated_at: new Date() });
   }
 
+  /**
+   * Whether the organization still owns a session row with this id, across providers and
+   * whether or not its repository is still linked. Retiring a session deletes the row, so a
+   * miss is durable evidence the session is gone; read errors propagate as "unknown".
+   */
+  async sessionExists({ orgId, sessionId }: { orgId: string; sessionId: string }): Promise<boolean> {
+    return (await this.ops.findOne<SessionDbRow>(SESSIONS, { session_id: sessionId, org_id: orgId })) !== null;
+  }
+
   async init(): Promise<void> {
     await this.ensureCollections(SOURCE_CONTROL_SCHEMAS);
     await this.#backfillEnvironment();

@@ -1,5 +1,6 @@
 /**
- * Tool approval prompt: one inline row in the chat, directly under the pending tool call.
+ * Tool approval prompt: the question in the chat, directly under the pending tool call, and the key
+ * choices in the prompt slot in place of the input (see prompt-choices.ts).
  *
  * Keyboard shortcuts:
  *   y       — approve this one call
@@ -14,6 +15,7 @@ import { safeStringify } from '@mastra/core/utils';
 import chalk from 'chalk';
 import { decodePrintableShortcut } from '../key-input.js';
 import { theme } from '../theme.js';
+import type { InlinePrompt } from './prompt-choices.js';
 import { card } from './surface.js';
 
 /** Long argument values (e.g. file contents) stop after this many lines until expanded with Ctrl+E. */
@@ -53,7 +55,7 @@ export interface ToolApprovalDialogOptions {
   requestRender?: () => void;
 }
 
-export class ToolApprovalDialogComponent implements Component, Focusable {
+export class ToolApprovalDialogComponent implements Component, Focusable, InlinePrompt {
   private toolName: string;
   private args: unknown;
   private categoryLabel: string | undefined;
@@ -84,36 +86,40 @@ export class ToolApprovalDialogComponent implements Component, Focusable {
   invalidate(): void {}
 
   /**
-   * One inline row under the pending tool call (which already shows the command / path):
-   *   ▎ Allow?   y yes  ·  a always allow Execute  ·  Y YOLO  ·  n no
-   * On narrow terminals the options wrap under "Allow?".
-   * When no visible row shows this exact call (`showTarget`), the card names the tool and lists its arguments:
+   * Nothing in the chat when the pending tool call's row above already shows the command / path: the whole
+   * question is drawn where the input is (renderChoices). When no visible row shows this exact call
+   * (`showTarget`), the chat names the tool and lists its arguments:
    *   ▎ Allow write_file?
    *   ▎   path: src/auth.ts
-   *   ▎ y yes  ·  a always allow Edit  ·  Y YOLO  ·  n no
    */
   render(width: number): string[] {
+    if (!this.showTarget) return [];
+    const warning = theme.getTheme().warning;
+    const room = width - 2; // "▎ "
+    const label = theme.bold(theme.fg('text', `Allow ${this.toolName}?`));
+    const argRows = this.targetArgRows(room - 2).map(row => theme.fg('muted', `  ${row}`));
+    return card(warning, [label, ...argRows]).map(l => truncateToWidth(l, width));
+  }
+
+  /**
+   * The key choices, packed into as few rows as fit, after "Allow?" unless the chat already asks:
+   *   Allow?   y yes  ·  a always allow Execute  ·  Y YOLO  ·  n no
+   */
+  renderChoices(width: number): string[] {
     const warning = theme.getTheme().warning;
     const key = (k: string, label: string) => `${chalk.bold.hex(warning)(k)} ${theme.fg('muted', label)}`;
     const always = this.categoryLabel ? `always allow ${this.categoryLabel}` : 'always allow category';
     const options = [key('y', 'yes'), key('a', always), key('Y', 'YOLO'), key('n', 'no')];
     const sep = theme.fg('dim', '  ·  ');
-    const room = width - 2; // "▎ "
     if (!this.showTarget) {
-      const label = theme.bold(theme.fg('text', 'Allow?'));
-      const line = `${label}   ${options.join(sep)}`;
-      if (visibleWidth(line) <= room) return card(warning, [line]);
+      const line = `${theme.bold(theme.fg('text', 'Allow?'))}   ${options.join(sep)}`;
+      if (visibleWidth(line) <= width) return [line];
     }
-    const label = this.showTarget
-      ? theme.bold(theme.fg('text', `Allow ${this.toolName}?`))
-      : theme.bold(theme.fg('text', 'Allow?'));
-    const argRows = this.showTarget ? this.targetArgRows(room - 2).map(row => theme.fg('muted', `  ${row}`)) : [];
-    // The question on its own row (then the arguments), then the options packed into as few rows as fit.
-    const rows = [label, ...argRows];
+    const rows: string[] = this.showTarget ? [] : [theme.bold(theme.fg('text', 'Allow?'))];
     let row = '';
     for (const option of options) {
       const next = row ? `${row}${sep}${option}` : option;
-      if (row && visibleWidth(next) > room) {
+      if (row && visibleWidth(next) > width) {
         rows.push(row);
         row = option;
       } else {
@@ -121,7 +127,11 @@ export class ToolApprovalDialogComponent implements Component, Focusable {
       }
     }
     rows.push(row);
-    return card(warning, rows).map(l => truncateToWidth(l, width));
+    return rows.map(l => truncateToWidth(l, width));
+  }
+
+  get settled(): boolean {
+    return this.resolved;
   }
 
   /**

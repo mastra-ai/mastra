@@ -1,7 +1,7 @@
 import { Tabs } from '@base-ui/react/tabs';
 import type { ComponentPropsWithoutRef } from 'react';
 import { useSidebar } from '../root/sidebar-context';
-import { useSidebarNavStack } from './sidebar-nav-stack-context';
+import { SidebarNavStackPageContext, useSidebarNavStack } from './sidebar-nav-stack-context';
 import { sidebarNavStackPageClasses } from './sidebar-nav-stack-page-classes';
 
 export type SidebarNavStackRootViewProps = ComponentPropsWithoutRef<'div'>;
@@ -21,7 +21,7 @@ export function SidebarNavStackRootView({ children, className, ...props }: Sideb
       aria-hidden={!active}
       className={sidebarNavStackPageClasses('root', className)}
     >
-      {children}
+      <SidebarNavStackPageContext.Provider value={rootValue}>{children}</SidebarNavStackPageContext.Provider>
     </Tabs.Panel>
   );
 }

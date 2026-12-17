@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { DashboardScope, OnDashboardDrilldown } from '../lib/definition';
+import type { DashboardScope, OnDashboardDrilldown, OnDashboardRangeSelect } from '../lib/definition';
 import type { DashboardEnvironment } from '../lib/gate';
 import { preparedGate } from '../lib/plan-widget';
 import type { ReadyPreparedWidget } from '../lib/plan-widget';
@@ -21,15 +21,23 @@ export type StatelessWidgetProps = {
   results?: (DashboardResult | undefined)[];
   /** Asks the host to send the failed requests again. */
   onRetry: () => void;
+  /** Shown in place of a failed request's error when the session expired (a 401), e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
   scope: DashboardScope;
   onDrilldown?: OnDashboardDrilldown;
+  /**
+   * Lets the user drag across two or more buckets of a chart over time (timeseries, scores) to pick
+   * that time span, e.g. to narrow the page's range to it, as the Traces histogram does. Called on
+   * release with the span from the first bucket's start to the last one's end, inside the page's
+   * window. A click on one bucket stays a drilldown. No drag without it; KPIs and tables ignore it.
+   */
+  onRangeSelect?: OnDashboardRangeSelect;
   expand?: DashboardExpand;
   dragHandle?: MetricsCardDragHandleProps;
   /**
    * Makes the card's title editable in place, and is called with the trimmed new title when the
    * user changes it (Enter or blur; Escape reverts). The host stores it and passes the widget back
-   * with its new `title`. Only a plain title is editable, not one that picks between several views.
-   * KPI groups have no title.
+   * with its new `title`. KPI groups have no title.
    */
   onTitleChange?: (title: string) => void;
   /** The card's Create alert button; see `DashboardAlert`. */
@@ -39,6 +47,8 @@ export type StatelessWidgetProps = {
    * waits for the card's hover (e.g. `onCardHover`) or stays in view.
    */
   actions?: ReactNode;
+  /** The host's control beside each column header of a table; see `WidgetKindProps['columnActions']`. */
+  columnActions?: (columnId: string) => ReactNode;
 };
 
 /**

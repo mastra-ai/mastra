@@ -15,14 +15,14 @@ import { maskSandboxEnvValues, resolveSandboxEnv, sandboxBuildContext } from '..
 import type { FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SandboxEnvStore } from '../storage/domains/sandbox-envs/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
-import { environmentSandboxContext, resolveProjectEnvironment } from '../workspace.js';
-import type { SessionEnvironment } from '../workspace.js';
 import { headsChanged, recordedHeadResolver, resolveCurrentHeads } from './heads.js';
 import type { EnvironmentHeads } from './heads.js';
 import { groupedRepositoryAccess } from './repository-access.js';
+import { environmentSandboxContext, resolveProjectEnvironment } from './session-environment.js';
+import type { SessionEnvironment } from './session-environment.js';
 
 /** `settings`: a saved change to the environment; builds only when the template inputs changed. */
-export const ENVIRONMENT_BUILD_TRIGGERS = ['manual', 'schedule', 'push', 'settings'] as const;
+export const ENVIRONMENT_BUILD_TRIGGERS = ['manual', 'schedule', 'push', 'session', 'settings'] as const;
 export type EnvironmentBuildTrigger = (typeof ENVIRONMENT_BUILD_TRIGGERS)[number];
 
 export interface EnvironmentBuildSourceControl {
@@ -145,6 +145,17 @@ function withBuildEnv(
   };
 }
 
+/** The project's environment as saved now and the fingerprint a build of it would record. */
+export async function readEnvironmentBuildInputs(
+  project: FactoryProject,
+  sourceControl: Pick<EnvironmentBuildSourceControl, 'storage'>,
+  sandboxEnvs: Pick<SandboxEnvStore, 'resolve'> | undefined,
+) {
+  const environment = await resolveProjectEnvironment(sourceControl.storage, project);
+  const buildEnv = await environmentBuildEnv(project, sandboxEnvs);
+  return { environment, buildEnv, buildInputs: environmentBuildInputs(environment, buildEnv.buildEnvRevision) };
+}
+
 /**
  * Fingerprint of everything a build bakes into the template besides the
  * repository heads: provider settings, the repositories and their order,
@@ -210,6 +221,17 @@ export const UNRESOLVED_BUILD_START_TIMEOUT_MS = MAX_BUILD_WAIT_MS;
 /** Tries at recording a started build before the run leaves its lease to lapse. */
 const RECORD_ATTEMPTS = 5;
 
+/** Whether a push or session build already started inside the project's debounce window. */
+export function environmentBuildDebounced(
+  project: Pick<FactoryProject, 'lastPushBuildAt' | 'buildPushDebounceMinutes'>,
+  at: Date,
+): boolean {
+  return (
+    project.lastPushBuildAt !== null &&
+    at.getTime() - project.lastPushBuildAt.getTime() < project.buildPushDebounceMinutes * 60_000
+  );
+}
+
 /**
  * Start a build for `projectId` when `trigger` calls for one. Every trigger
  * takes the project's build-start lease before reading build state and renews
@@ -220,7 +242,9 @@ const RECORD_ATTEMPTS = 5;
  * build is ready and neither a head nor any other template input changed;
  * `manual` otherwise always builds. A `push` that would build then takes the
  * leading-edge debounce claim, so only a push that starts a build opens the
- * window. `settings` (a saved environment change) builds only once the
+ * window. `session` (a session's sandbox started from the built template)
+ * follows the same rules as `push` and shares its window. `settings` (a
+ * saved environment change) builds only once the
  * project has a template and the template inputs differ from the last
  * build's, whatever the heads; it skips as `no_template` before the first
  * build, and saving the same inputs twice skips as `unchanged`.
@@ -254,16 +278,12 @@ export async function runEnvironmentBuild(
   const now = deps.now ?? (() => new Date());
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
 
-  const pushDebounced = (project: FactoryProject, at: Date) =>
-    project.lastPushBuildAt !== null &&
-    at.getTime() - project.lastPushBuildAt.getTime() < project.buildPushDebounceMinutes * 60_000;
-  if (input.trigger === 'push' && pushDebounced(initial, now())) return { outcome: 'skipped', reason: 'debounced' };
+  // A started session asks like a push does: it builds only when a head moved,
+  // and it shares the push debounce window.
+  const debounces = input.trigger === 'push' || input.trigger === 'session';
+  if (debounces && environmentBuildDebounced(initial, now())) return { outcome: 'skipped', reason: 'debounced' };
 
-  const readInputs = async (project: FactoryProject) => {
-    const environment = await resolveProjectEnvironment(sourceControl.storage, project);
-    const buildEnv = await environmentBuildEnv(project, deps.sandboxEnvs);
-    return { environment, buildEnv, buildInputs: environmentBuildInputs(environment, buildEnv.buildEnvRevision) };
-  };
+  const readInputs = (project: FactoryProject) => readEnvironmentBuildInputs(project, sourceControl, deps.sandboxEnvs);
   // A `settings` run builds only for a project with a template whose inputs
   // moved; checked before any head lookup, so a save that changed nothing the
   // template bakes never calls GitHub or the provider.
@@ -281,6 +301,11 @@ export async function runEnvironmentBuild(
     // Also checked before the lease, so a save that changes nothing never
     // holds it against a Build now right behind it.
     const reason = settingsSkip(initial, await readInputs(initial));
+    // An unchanged save names the recorded build, so a replay whose first
+    // check never enqueued still gets that build polled.
+    if (reason === 'unchanged' && initial.lastBuildId && initial.lastBuildHeads) {
+      return { outcome: 'skipped', reason, buildId: initial.lastBuildId, heads: initial.lastBuildHeads };
+    }
     if (reason) return { outcome: 'skipped', reason };
   }
 
@@ -304,6 +329,13 @@ export async function runEnvironmentBuild(
   renewal.unref?.();
 
   const attempted = { lastBuildAttemptedAt: now() };
+  // A build the provider still reports running past the workflow's own wait has no
+  // run polling it any more. Its age comes from the provider when it reports a start,
+  // else from when this factory started (or lost track of) it.
+  const outlivedWait = (build: { startedAt?: string }, fallback: Date | null) => {
+    const startedAt = build.startedAt ? new Date(build.startedAt) : fallback;
+    return startedAt !== null && now().getTime() - startedAt.getTime() >= MAX_BUILD_WAIT_MS;
+  };
   // Set once this run has reconciled an uncertain start, or builds past it.
   let resolved = false;
   const release = (changes: Parameters<EnvironmentBuildDeps['projects']['releaseBuildStart']>[0]['changes'] = {}) =>
@@ -346,7 +378,11 @@ export async function runEnvironmentBuild(
         // mark stays until that build is gone, since its inputs are unknown.
         if (builds.list) {
           const listed = await builds.list(ctx, environment.settings);
-          const running = listed.find(build => build.status === 'pending' || build.status === 'building');
+          const running = listed.find(
+            build =>
+              (build.status === 'pending' || build.status === 'building') &&
+              !outlivedWait(build, project.buildStartUncertainSince),
+          );
           if (running) {
             await release();
             return { outcome: 'skipped', reason: 'in_progress', buildId: running.buildId };
@@ -374,10 +410,21 @@ export async function runEnvironmentBuild(
         const last = await builds.get(ctx, environment.settings, project.lastBuildId);
         // Two runs polling one template fight over it (each poll resubmits its
         // own definition and the provider cancels the other), so a running
-        // build is never joined by a second one, whatever asked.
-        if (last.status === 'pending' || last.status === 'building') {
+        // build is never joined by a second one, whatever asked. One the
+        // provider still reports running past the workflow's own wait has no
+        // run polling it any more and is treated as failed.
+        if (
+          (last.status === 'pending' || last.status === 'building') &&
+          !outlivedWait(last, project.lastBuildAttemptedAt)
+        ) {
           await release();
-          return { outcome: 'skipped', reason: 'in_progress', buildId: project.lastBuildId };
+          return {
+            outcome: 'skipped',
+            reason: 'in_progress',
+            buildId: project.lastBuildId,
+            ...(last.templateId ? { templateId: last.templateId } : {}),
+            ...(project.lastBuildHeads ? { heads: project.lastBuildHeads } : {}),
+          };
         }
         // A ready build whose poll ran out or died with its host was never
         // pinned; pin it now so the skip below compares against what it built.
@@ -393,7 +440,7 @@ export async function runEnvironmentBuild(
           if (pinned) pinnedHeads = project.lastBuildHeads;
         }
         if (
-          (input.trigger === 'schedule' || input.trigger === 'push') &&
+          (input.trigger === 'schedule' || debounces) &&
           last.status === 'ready' &&
           !headsChanged(pinnedHeads, heads) &&
           project.lastBuildInputs === buildInputs
@@ -409,7 +456,7 @@ export async function runEnvironmentBuild(
     // A run that lost its lease while reading must not start beside its successor.
     if (!held) return { outcome: 'skipped', reason: 'starting' };
 
-    if (input.trigger === 'push') {
+    if (debounces) {
       // Claimed only now, so a push that skipped above never closes the window.
       let claimed: boolean;
       try {

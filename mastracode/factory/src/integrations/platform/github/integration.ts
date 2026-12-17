@@ -1,3 +1,5 @@
+import { MastraConnectError } from '@mastra/connect';
+import type { ConnectClient } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
@@ -29,6 +31,7 @@ import type {
   PullRequest,
   PullRequestComment,
   PublishCommitCheckInput,
+  ResolveReviewThreadInput,
   PullRequestRef,
   RepositoriesAccess,
   RepositoryAccess,
@@ -43,6 +46,7 @@ import type {
   VersionControl,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
+import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
 import type {
   SourceControlInstallation,
@@ -53,8 +57,8 @@ import { attachDependabotRules } from '../../dependabot/rules.js';
 import { createDependabotSync } from '../../dependabot/sync.js';
 import type { DependabotSync, GithubDependabotAlert } from '../../dependabot/sync.js';
 import { GithubAppIdentity } from '../../github/app-identity.js';
-import type { GithubEventRules, GithubRuleOverrides } from '../../github/default-rules.js';
-import { resolveGithubRules } from '../../github/default-rules.js';
+import type { GithubEventRules } from '../../github/default-rules.js';
+import { defaultGithubRules } from '../../github/default-rules.js';
 import type {
   GithubIntegration,
   GithubRepositoryPermission,
@@ -82,14 +86,9 @@ import {
 import { settleOrAbort } from '../../github/settle-or-abort.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { parseAuthorizedBotsEnv } from '../../github/webhook.js';
-import {
-  logPlatformBootInfo,
-  logPlatformInfo,
-  logPlatformWarn,
-  PlatformApiClient,
-  PlatformApiError,
-  platformApiClientConfigFromEnv,
-} from '../api-client.js';
+import { logPlatformBootInfo, logPlatformInfo, logPlatformWarn } from '../logging.js';
+import { createPlatformConnectClient, platformErrorStatus } from '../platform-connect.js';
+import type { PlatformConnectOption } from '../platform-connect.js';
 import { PlatformGithubEventWorker } from './event-worker.js';
 import type { PlatformGithubEventStorage } from './event-worker.js';
 
@@ -242,7 +241,7 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
   }
 }
 
-const REPOSITORY_TOKEN_PERMISSIONS = {
+const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
   contents: 'write',
   issues: 'write',
   pull_requests: 'write',
@@ -251,6 +250,12 @@ const REPOSITORY_TOKEN_PERMISSIONS = {
   actions: 'read',
   statuses: 'read',
 } as const;
+
+/**
+ * GitHub rejects pushes that touch `.github/workflows/` without `workflows`. Installations that
+ * have not accepted it yet fall back to {@link BASE_REPOSITORY_TOKEN_PERMISSIONS}.
+ */
+const REPOSITORY_TOKEN_PERMISSIONS = { ...BASE_REPOSITORY_TOKEN_PERMISSIONS, workflows: 'write' } as const;
 
 /** The Platform mints one installation token for at most this many named repositories. */
 const MAX_REPOSITORIES_PER_TOKEN = 10;
@@ -266,7 +271,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   get rules(): GithubEventRules {
     return this.#rules;
   }
-  readonly #client: PlatformApiClient;
+  readonly #client: ConnectClient;
   readonly #endpointHost: string;
   readonly #slug: string | undefined;
   /**
@@ -507,11 +512,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         const repositoryName = splitRepository(repository.slug).repo;
 
         try {
-          const token = await this.#client.request<{ token: string }>(
-            'POST',
-            `${API_PREFIX}/github-app/installations/${installationId}/token`,
-            { repositories: [repositoryName], permissions: REPOSITORY_TOKEN_PERMISSIONS },
-          );
+          const token = await this.#requestInstallationToken(installationId, [repositoryName]);
           const access: RepositoryAccess = {
             cloneUrl,
             authorization: { scheme: 'bearer', token: token.token },
@@ -542,11 +543,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
             let token: { token: string };
             try {
-              token = await this.#client.request<{ token: string }>(
-                'POST',
-                `${API_PREFIX}/github-app/installations/${candidateInstallationId}/token`,
-                { repositories: [repositoryName], permissions: REPOSITORY_TOKEN_PERMISSIONS },
-              );
+              token = await this.#requestInstallationToken(candidateInstallationId, [repositoryName]);
             } catch (candidateErr) {
               if (isDeadInstallation(candidateErr)) continue;
               throw candidateErr;
@@ -590,13 +587,9 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         const installationId = parsePositiveInteger(installation.externalId);
         if (installationId === null) throw new Error('GitHub installation id is invalid.');
 
-        const token = await this.#client.request<{ token: string }>(
-          'POST',
-          `${API_PREFIX}/github-app/installations/${installationId}/token`,
-          {
-            repositories: found.map(repository => splitRepository(repository.slug).repo),
-            permissions: REPOSITORY_TOKEN_PERMISSIONS,
-          },
+        const token = await this.#requestInstallationToken(
+          installationId,
+          found.map(repository => splitRepository(repository.slug).repo),
         );
         const authorization = { scheme: 'bearer' as const, token: token.token };
         const expiresAt = Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS;
@@ -619,6 +612,8 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    isFactoryAuthor: async ({ login }) => this.isFactoryCommentAuthor(login),
+    getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#updatePullRequest({ ...input, state: 'closed' }),
@@ -638,6 +633,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     createReviewComment: input => this.#createReviewComment(input),
     updateReviewComment: input => this.#updateReviewComment(input),
     deleteReviewComment: input => this.#deleteReviewComment(input),
+    resolveReviewThread: input => this.#resolveReviewThread(input),
     listRequestedReviewers: input => this.#requestedReviewers('GET', input),
     requestReviewers: input => this.#requestedReviewers('POST', input),
     removeRequestedReviewers: input => this.#requestedReviewers('DELETE', input),
@@ -646,16 +642,16 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   constructor(
     options: {
-      /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-      rules?: GithubRuleOverrides;
       /** GitHub App slug used to recognize Factory's own webhook writes. */
       slug?: string;
+      /** Connect client, or options for one; defaults to the platform environment. */
+      connect?: PlatformConnectOption;
     } = {},
   ) {
-    this.#rules = resolveGithubRules(options.rules);
-    const config = platformApiClientConfigFromEnv();
-    this.#client = new PlatformApiClient(config);
-    this.#endpointHost = new URL(config.baseUrl).host;
+    assertNoRuleOverrides('PlatformGithubIntegration', options);
+    this.#rules = defaultGithubRules;
+    this.#client = createPlatformConnectClient(options.connect);
+    this.#endpointHost = new URL(this.#client.baseUrl).host;
     this.#slug = options.slug;
     // Identity is deliberately NOT taken from `options.slug`. That slug names
     // the deployment's own self-hosted GitHub App, which is a different App
@@ -1202,7 +1198,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       const comment = await this.#client.request<GithubComment>(
         'PATCH',
         repositoryPath(input.repository, `issues/comments/${existing.id}`),
-        { body: input.body },
+        { body: { body: input.body } },
       );
       this.#observeSelfAuthor(comment, undefined);
       return { action: 'updated', commentId: String(comment.id), url: comment.htmlUrl };
@@ -1210,7 +1206,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const comment = await this.#client.request<GithubComment>(
       'POST',
       repositoryPath(input.repository, `issues/${input.issueNumber}/comments`),
-      { body: input.body },
+      { body: { body: input.body } },
     );
     this.#observeSelfAuthor(comment, undefined);
     return { action: 'created', commentId: String(comment.id), url: comment.htmlUrl };
@@ -1283,7 +1279,6 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         const result = await this.#client.request<{ permission: GithubRepositoryPermission }>(
           'GET',
           `${API_PREFIX}/github/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/collaborators/${encodeURIComponent(username)}/permission`,
-          undefined,
           { signal: AbortSignal.timeout(COLLABORATOR_PERMISSION_LOOKUP_TIMEOUT_MS) },
         );
         // Failures are not cached: a rate-limited or aborted lookup must retry
@@ -1360,15 +1355,44 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return searched ?? find(await this.listInstallationRepos(installationId));
   }
 
+  /**
+   * Mints an installation token with {@link REPOSITORY_TOKEN_PERMISSIONS}. An installation that has
+   * not accepted the `workflows` permission rejects that request outright, so retry without it
+   * rather than lose every token for the installation. If the retry fails too, the original
+   * failure surfaces.
+   */
+  async #requestInstallationToken(installationId: number, repositories: string[]): Promise<{ token: string }> {
+    const path = `${API_PREFIX}/github-app/installations/${installationId}/token`;
+    try {
+      return await this.#client.request<{ token: string }>('POST', path, {
+        body: { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
+      });
+    } catch (err) {
+      if (!isTokenMintRejected(err)) throw err;
+      let token: { token: string };
+      try {
+        token = await this.#client.request<{ token: string }>('POST', path, {
+          body: { repositories, permissions: BASE_REPOSITORY_TOKEN_PERMISSIONS },
+        });
+      } catch (retryErr) {
+        // A dead installation must still reach the reinstall recovery in `getRepositoryAccess`.
+        throw isDeadInstallation(retryErr) ? retryErr : err;
+      }
+      logPlatformWarn('GitHub installation has not granted the workflows permission; minted without it', {
+        installationId,
+      });
+      return token;
+    }
+  }
+
   async mintInstallationToken(installationId: number): Promise<string> {
     const repositories = await this.listInstallationRepos(installationId);
     if (repositories.length === 0 || repositories.length > MAX_REPOSITORIES_PER_TOKEN) {
       throw new Error('Platform GitHub token minting requires between one and ten installation repositories.');
     }
-    const result = await this.#client.request<{ token: string }>(
-      'POST',
-      `${API_PREFIX}/github-app/installations/${installationId}/token`,
-      { repositories: repositories.map(repository => repository.name), permissions: REPOSITORY_TOKEN_PERMISSIONS },
+    const result = await this.#requestInstallationToken(
+      installationId,
+      repositories.map(repository => repository.name),
     );
     return result.token;
   }
@@ -1382,7 +1406,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const result = await this.#client.request<{ labels: string[] }>(
       'POST',
       repositoryPath(sourceId, `issues/${issueNumber}/labels`),
-      { labels },
+      { body: { labels } },
     );
     return result.labels;
   }
@@ -1404,7 +1428,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
             'GET',
             repositoryPath(`${owner}/${repo}`, `pulls/${pull_number}`),
           );
-          return { data: { base: { repo: { id: data.base.repo.id } }, head: { ref: data.head.ref } } };
+          return {
+            data: {
+              number: data.number,
+              html_url: data.htmlUrl,
+              base: { repo: { id: data.base.repo.id } },
+              head: { ref: data.head.ref },
+            },
+          };
         },
       },
     } as unknown as ReturnType<GithubIntegration['getInstallationOctokit']>;
@@ -1470,10 +1501,12 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         'PATCH',
         repositoryPath(repository, `issues/${issueNumber}`),
         {
-          state: targetState,
-          ...(stateReason ? { state_reason: stateReason } : {}),
+          body: {
+            state: targetState,
+            ...(stateReason ? { state_reason: stateReason } : {}),
+          },
+          ...actingUser(input.actingUserId),
         },
-        { actingUserId: input.actingUserId },
       );
       return parseIntakeIssue(repository, issue);
     } catch (error) {
@@ -1500,8 +1533,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       const comment = await this.#client.request<GithubComment>(
         'POST',
         repositoryPath(repository, `issues/${issueNumber}/comments`),
-        { body: input.body },
-        { actingUserId: input.actingUserId },
+        { body: { body: input.body }, ...actingUser(input.actingUserId) },
       );
       this.#observeSelfAuthor(comment, input.actingUserId);
       return { id: String(comment.id), url: comment.htmlUrl };
@@ -1544,65 +1576,82 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   async #createPullRequest(input: CreatePullRequestInput) {
     requireGithubConnection(input.connection);
-    const result = await this.#client.request<GithubPullRequest>(
-      'POST',
-      repositoryPath(input.sourceId, 'pulls'),
-      {
+    const result = await this.#client.request<GithubPullRequest>('POST', repositoryPath(input.sourceId, 'pulls'), {
+      body: {
         head: input.headBranch,
         base: input.baseBranch,
         title: input.title,
         body: input.body,
         draft: input.draft,
       },
-      { actingUserId: input.actingUserId },
-    );
+      ...actingUser(input.actingUserId),
+    });
     const created = parsePullRequest(result);
-    if (input.actingUserId && input.connection.type === 'app-installation') {
-      try {
-        const user = await this.#fetchUserConnection(input.actingUserId);
-        const login = user.githubUsername;
-        if (user.connected && login) {
-          const { owner, repo } = splitRepository(input.sourceId);
-          const { token } = await this.#client.request<{ token: string }>(
-            'POST',
-            `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
-            { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS },
-          );
-          const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
-          const { data } = await octokit.issues.addAssignees({
-            owner,
-            repo,
-            issue_number: result.number,
-            assignees: [login],
-          });
-          if (!data.assignees?.some(assignee => assignee.login?.toLowerCase() === login.toLowerCase())) {
-            logPlatformWarn('GitHub did not assign the PR opener', { url: created.url, login });
-          } else {
-            created.assignees = data.assignees.flatMap(assignee => (assignee.login ? [assignee.login] : []));
-          }
-        }
-      } catch (error) {
-        logPlatformWarn('Failed to assign the PR opener', {
-          url: created.url,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
+    const assignees = await this.#assignPullRequest(
+      input,
+      result.number,
+      [input.assigneeUserId ?? input.actingUserId, ...(input.additionalAssigneeUserIds ?? [])].filter(
+        (id): id is string => Boolean(id),
+      ),
+      created.url,
+    );
+    if (assignees) created.assignees = assignees;
     return created;
   }
 
+  async #pullRequestAssigneeLogins(userIds: string[]): Promise<string[]> {
+    const logins = new Map<string, string>();
+    for (const userId of new Set(userIds)) {
+      const user = await this.#fetchUserConnection(userId);
+      if (user.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
+    }
+    return [...logins.values()];
+  }
+
+  async #assignPullRequest(
+    input: Pick<CreatePullRequestInput, 'connection' | 'sourceId'>,
+    number: number,
+    userIds: string[],
+    url: string,
+  ) {
+    if (userIds.length === 0 || input.connection.type !== 'app-installation') return;
+    try {
+      const logins = await this.#pullRequestAssigneeLogins(userIds);
+      if (logins.length === 0) return;
+      const { owner, repo } = splitRepository(input.sourceId);
+      const { token } = await this.#requestInstallationToken(input.connection.installationId, [repo]);
+      const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
+      const { data } = await octokit.issues.addAssignees({
+        owner,
+        repo,
+        issue_number: number,
+        assignees: logins,
+      });
+      const assigned = data.assignees?.flatMap(assignee => (assignee.login ? [assignee.login] : [])) ?? [];
+      for (const login of logins) {
+        if (!assigned.some(assignee => assignee.toLowerCase() === login.toLowerCase())) {
+          logPlatformWarn('GitHub did not assign a requested PR assignee', { url, login });
+        }
+      }
+      return assigned;
+    } catch (error) {
+      logPlatformWarn('Failed to assign PR participants', {
+        url,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   async #updatePullRequest(input: UpdatePullRequestInput) {
-    const result = await this.#client.request<GithubPullRequest>(
-      'PATCH',
-      pullRequestPath(input, input.pullRequestId),
-      {
+    const result = await this.#client.request<GithubPullRequest>('PATCH', pullRequestPath(input, input.pullRequestId), {
+      body: {
         title: input.title,
         body: input.body === null ? '' : input.body,
         base: input.baseBranch,
         state: input.state,
       },
-      { actingUserId: input.actingUserId },
-    );
+      ...actingUser(input.actingUserId),
+    });
     return parsePullRequest(result);
   }
 
@@ -1610,8 +1659,10 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return this.#client.request<{ merged: boolean; message: string; sha: string | null }>(
       'PUT',
       `${pullRequestPath(input, input.pullRequestId)}/merge`,
-      { commitTitle: input.commitTitle, commitMessage: input.commitMessage, method: input.method },
-      { actingUserId: input.actingUserId },
+      {
+        body: { commitTitle: input.commitTitle, commitMessage: input.commitMessage, method: input.method },
+        ...actingUser(input.actingUserId),
+      },
     );
   }
 
@@ -1631,8 +1682,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const comment = await this.#client.request<GithubComment>(
       'POST',
       repositoryPath(input.sourceId, `issues/${requirePositiveId(input.pullRequestId, 'pull request')}/comments`),
-      { body: input.body },
-      { actingUserId: input.actingUserId },
+      { body: { body: input.body }, ...actingUser(input.actingUserId) },
     );
     this.#observeSelfAuthor(comment, input.actingUserId);
     return parseComment(comment);
@@ -1643,8 +1693,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const comment = await this.#client.request<GithubComment>(
       'PATCH',
       repositoryPath(input.sourceId, `issues/comments/${requirePositiveId(input.commentId, 'comment')}`),
-      { body: input.body },
-      { actingUserId: input.actingUserId },
+      { body: { body: input.body }, ...actingUser(input.actingUserId) },
     );
     return parseComment(comment);
   }
@@ -1654,8 +1703,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     await this.#client.request<void>(
       'DELETE',
       repositoryPath(input.sourceId, `issues/comments/${requirePositiveId(input.commentId, 'comment')}`),
-      undefined,
-      { actingUserId: input.actingUserId },
+      { ...actingUser(input.actingUserId) },
     );
   }
 
@@ -1686,13 +1734,48 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #createReview(input: CreateReviewInput) {
+    // A user OAuth token — a reviewer's PAT — authors the review as that user
+    // directly, so a separate account can approve a pull request the App
+    // opened. Connect signs the request as the installation and names an acting
+    // user, which cannot approve the App's own pull request, so an OAuth
+    // connection goes straight to GitHub with no acting-user header.
+    if (input.connection.type === 'oauth') {
+      return parseReview(await this.#createReviewWithToken(input, input.connection.accessToken));
+    }
     const review = await this.#client.request<GithubReview>(
       'POST',
       `${pullRequestPath(input, input.pullRequestId)}/reviews`,
-      { body: input.body, commitId: input.commitId, event: input.event ? reviewEvent(input.event) : undefined },
-      { actingUserId: input.actingUserId },
+      {
+        body: { body: input.body, commitId: input.commitId, event: input.event ? reviewEvent(input.event) : undefined },
+        ...actingUser(input.actingUserId),
+      },
     );
     return parseReview(review);
+  }
+
+  /** Create a review as the user the token belongs to, by calling GitHub directly. */
+  async #createReviewWithToken(input: CreateReviewInput, accessToken: string): Promise<GithubReview> {
+    const { owner, repo } = splitRepository(input.sourceId);
+    const octokit = new Octokit({ auth: accessToken, request: { timeout: 15_000 } });
+    const { data } = await octokit.pulls.createReview({
+      owner,
+      repo,
+      pull_number: requirePositiveId(input.pullRequestId, 'pull request'),
+      body: input.body,
+      commit_id: input.commitId,
+      event: input.event ? reviewEvent(input.event) : undefined,
+    });
+    return {
+      id: data.id,
+      htmlUrl: data.html_url,
+      body: data.body ?? null,
+      state: data.state as GithubReview['state'],
+      commitId: data.commit_id ?? null,
+      submittedAt: data.submitted_at ?? null,
+      user: data.user
+        ? { login: data.user.login, avatarUrl: data.user.avatar_url ?? null, htmlUrl: data.user.html_url ?? null }
+        : null,
+    };
   }
 
   async #publishCommitCheck(input: PublishCommitCheckInput): Promise<CommitCheck> {
@@ -1702,18 +1785,20 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       'POST',
       repositoryPath(input.sourceId, 'check-runs'),
       {
-        name: input.name,
-        headSha: input.headSha,
-        ...(input.status === 'in-progress'
-          ? { status: 'in_progress' }
-          : { status: 'completed', conclusion: input.status }),
-        output: {
-          title: input.title.slice(0, CHECK_TITLE_LIMIT),
-          summary: input.summary.slice(0, CHECK_TEXT_LIMIT),
-          ...(input.details ? { text: input.details.slice(0, CHECK_TEXT_LIMIT) } : {}),
+        body: {
+          name: input.name,
+          headSha: input.headSha,
+          ...(input.status === 'in-progress'
+            ? { status: 'in_progress' }
+            : { status: 'completed', conclusion: input.status }),
+          output: {
+            title: input.title.slice(0, CHECK_TITLE_LIMIT),
+            summary: input.summary.slice(0, CHECK_TEXT_LIMIT),
+            ...(input.details ? { text: input.details.slice(0, CHECK_TEXT_LIMIT) } : {}),
+          },
         },
+        ...actingUser(input.actingUserId),
       },
-      { actingUserId: input.actingUserId },
     );
     return { id: String(run.id), name: input.name, headSha: input.headSha, status: input.status, url: run.htmlUrl };
   }
@@ -1722,8 +1807,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const review = await this.#client.request<GithubReview>(
       'PUT',
       `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}`,
-      { body: input.body },
-      { actingUserId: input.actingUserId },
+      { body: { body: input.body }, ...actingUser(input.actingUserId) },
     );
     return parseReview(review);
   }
@@ -1732,8 +1816,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const review = await this.#client.request<GithubReview>(
       'POST',
       `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}/events`,
-      { body: input.body, event: reviewEvent(input.event) },
-      { actingUserId: input.actingUserId },
+      { body: { body: input.body, event: reviewEvent(input.event) }, ...actingUser(input.actingUserId) },
     );
     return parseReview(review);
   }
@@ -1742,8 +1825,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const review = await this.#client.request<GithubReview>(
       'PUT',
       `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}/dismissals`,
-      { message: input.message },
-      { actingUserId: input.actingUserId },
+      { body: { message: input.message }, ...actingUser(input.actingUserId) },
     );
     return parseReview(review);
   }
@@ -1752,8 +1834,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     await this.#client.request<void>(
       'DELETE',
       `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}`,
-      undefined,
-      { actingUserId: input.actingUserId },
+      { ...actingUser(input.actingUserId) },
     );
   }
 
@@ -1791,8 +1872,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       await this.#client.request<GithubReviewComment>(
         'POST',
         `${pullRequestPath(input, input.pullRequestId)}/comments`,
-        body,
-        { actingUserId: input.actingUserId },
+        { body: body, ...actingUser(input.actingUserId) },
       ),
     );
   }
@@ -1803,8 +1883,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       await this.#client.request<GithubReviewComment>(
         'PATCH',
         repositoryPath(input.sourceId, `pulls/comments/${requirePositiveId(input.commentId, 'review comment')}`),
-        { body: input.body },
-        { actingUserId: input.actingUserId },
+        { body: { body: input.body }, ...actingUser(input.actingUserId) },
       ),
     );
   }
@@ -1814,8 +1893,16 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     await this.#client.request<void>(
       'DELETE',
       repositoryPath(input.sourceId, `pulls/comments/${requirePositiveId(input.commentId, 'review comment')}`),
-      undefined,
-      { actingUserId: input.actingUserId },
+      { ...actingUser(input.actingUserId) },
+    );
+  }
+
+  async #resolveReviewThread(input: ResolveReviewThreadInput) {
+    requireGithubConnection(input.connection);
+    await this.#client.request<void>(
+      'PUT',
+      repositoryPath(input.sourceId, `pulls/comments/${requirePositiveId(input.commentId, 'review comment')}/thread`),
+      { body: { resolved: input.resolved }, ...actingUser(input.actingUserId) },
     );
   }
 
@@ -1824,8 +1911,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return this.#client.request<{ users: string[]; teams: string[] }>(
       method,
       `${pullRequestPath(input, input.pullRequestId)}/requested-reviewers`,
-      method === 'GET' ? undefined : { users: input.users, teams: input.teams },
-      method === 'GET' ? undefined : { actingUserId: input.actingUserId },
+      method === 'GET' ? {} : { body: { users: input.users, teams: input.teams }, ...actingUser(input.actingUserId) },
     );
   }
 }
@@ -2008,12 +2094,32 @@ function reviewEvent(event: 'approve' | 'request-changes' | 'comment') {
   return 'COMMENT' as const;
 }
 
+/**
+ * Names the Factory user a platform GitHub write acts for, so the platform
+ * authors it with that user's GitHub connection instead of the App bot.
+ */
+function actingUser(actingUserId: string | undefined): { headers?: Record<string, string> } {
+  return actingUserId ? { headers: { 'x-acting-user-id': actingUserId } } : {};
+}
+
 function isNotFound(error: unknown): boolean {
-  return error instanceof PlatformApiError && error.status === 404;
+  return platformErrorStatus(error) === 404;
 }
 
 // Platform answers 404 when the installation row is gone, 409 when it is suspended or soft-deleted.
 // A 502 also covers a dead installation but is indistinguishable from a transient GitHub outage.
 function isDeadInstallation(error: unknown): boolean {
-  return error instanceof PlatformApiError && (error.status === 404 || error.status === 409);
+  const status = platformErrorStatus(error);
+  return status === 404 || status === 409;
+}
+
+// The Platform token endpoint hides GitHub's 422 "permissions requested are not granted" behind
+// an opaque 502 `github_app_token_mint_failed`, sent as plain JSON so `problemCode` stays unset.
+// The same answer follows GitHub 5xx retries Platform gave up on, so this can also match an outage.
+const TOKEN_MINT_REJECTED_PROBLEM = 'github_app_token_mint_failed';
+const TOKEN_MINT_REJECTED_DETAIL = 'GitHub rejected the installation token request';
+
+function isTokenMintRejected(error: unknown): boolean {
+  if (platformErrorStatus(error) !== 502 || !(error instanceof MastraConnectError)) return false;
+  return error.problemCode === TOKEN_MINT_REJECTED_PROBLEM || !!error.detail?.startsWith(TOKEN_MINT_REJECTED_DETAIL);
 }

@@ -1,6 +1,6 @@
 import type { IndexConfig, IndexType } from './types';
 
-import type { PgVector } from '.';
+import type { PgVector } from './index';
 
 export interface TestResult {
   distribution: string;

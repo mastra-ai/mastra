@@ -1,10 +1,10 @@
 import { convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 
-import { Mastra } from '../../..';
 import { MessageList } from '../../../agent/message-list';
 import type { MastraDBMessage } from '../../../agent/message-list/state/types';
 import { EventEmitterPubSub } from '../../../events';
+import { Mastra } from '../../../index';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL } from '../../../workflows/constants';

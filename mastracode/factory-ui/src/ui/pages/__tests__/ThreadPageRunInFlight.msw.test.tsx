@@ -42,7 +42,11 @@ interface Tool {
 }
 
 const viewPullRequest: Tool = { id: 'toolu_view', name: 'execute_command', args: { command: 'gh pr view 30471' } };
-const reviewSource: Tool = { id: 'toolu_review', name: 'factory_review_source', args: { changeRequestId: '30471' } };
+const reviewSource: Tool = {
+  id: 'toolu_review',
+  name: 'source_control_get_change_request',
+  args: { changeRequestId: '30471' },
+};
 const crossCheck: Tool = { id: 'toolu_cross', name: 'execute_command', args: { command: 'git log --format=%an' } };
 const writeNotes: Tool = { id: 'toolu_write', name: 'write_file', args: { path: 'review.md', content: 'notes' } };
 const postComment: Tool = {
@@ -51,7 +55,11 @@ const postComment: Tool = {
   args: { changeRequestId: '30471', body: 'Looks good' },
 };
 
-const CALLS_BEFORE_THE_COMMENT = ['Tool: factory_review_source', 'Tool: execute_command', 'Tool: write_file'];
+const CALLS_BEFORE_THE_COMMENT = [
+  'Tool: source_control_get_change_request',
+  'Tool: execute_command',
+  'Tool: write_file',
+];
 
 function toolPart(tool: Tool, state: 'call' | 'result'): MastraMessagePart {
   return {
@@ -188,7 +196,7 @@ function stubThreadRoute() {
       () => new Response(new ReadableStream<Uint8Array>(), { headers: { 'content-type': 'text/event-stream' } }),
     ),
     http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-      HttpResponse.json({ modelId: null, thinkingLevel: null }),
+      HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
     ),
     http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/sessions`, () =>
       HttpResponse.json({ sessions: [userSession] }),
@@ -229,6 +237,8 @@ function setTabVisibility(state: 'visible' | 'hidden') {
 async function openThread(run: Run) {
   const router = createMemoryRouter(createAppRoutes(), { initialEntries: [THREAD_PATH] });
   const { client } = renderWithProviders(<RouterProvider router={router} />);
+  // The thread page loads lazily; the first test in the file waits for its first import.
+  await screen.findByRole('textbox', { name: 'Message' }, { timeout: 10_000 });
   await waitForMutationsIdle(client);
   await waitFor(() => expect(run.streaming).toBe(true));
   return { client, router };

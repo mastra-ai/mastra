@@ -31,7 +31,7 @@ const workspace = new Workspace({
 
 const browserAgent = new Agent({
   id: 'browser-agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   workspace,
   instructions: 'You are a web automation assistant.',
   memory: new Memory(),
@@ -88,8 +88,9 @@ When `cdpUrl` is provided, `BrowserViewer` connects to the existing browser inst
   },
   {
     name: 'viewport',
-    type: '{ width: number; height: number }',
-    description: 'Browser viewport dimensions.',
+    type: "{ width: number; height: number } | 'window'",
+    description:
+      "Browser viewport dimensions. Pass `'window'` to disable viewport emulation and use the browser window size.",
     isOptional: true,
     defaultValue: '{ width: 1280, height: 720 }',
   },

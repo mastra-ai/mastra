@@ -55,7 +55,7 @@ export const setupLoginRefreshScenario = {
     terminal.write('\r');
 
     await runtime.waitForScreenText(/Model Packs/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Anthropic\s+All Anthropic models via Max subscription/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Anthropic\s+Available models via Max subscription/i, terminal, 8_000);
 
     const modelPackScreen = terminal.serialize().view;
     if (/No model providers configured/i.test(modelPackScreen)) {
@@ -68,12 +68,12 @@ export const setupLoginRefreshScenario = {
     terminal.write('\r');
 
     await runtime.waitForScreenText(/Project:\s+mastra/i, terminal, 8_000);
-    await runtime.waitForScreenText(/anthropic\/claude-fable-5/i, terminal, 8_000);
+    await runtime.waitForScreenText(/anthropic\/claude-fable-5-2(?![\w-])/i, terminal, 8_000);
 
     terminal.submit('/memory');
     await runtime.waitForScreenText(/Observational Memory Settings/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Observer model\s+Auto \(claude-haiku-4-5\)/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Reflector model\s+Auto \(claude-haiku-4-5\)/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Observer model\s+Auto \(claude-haiku-5-5\)/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Reflector model\s+Auto \(claude-haiku-5-5\)/i, terminal, 8_000);
     terminal.write('\x1b');
     await runtime.waitForScreenTextAbsent(/Observational Memory Settings/i, terminal, 8_000);
 

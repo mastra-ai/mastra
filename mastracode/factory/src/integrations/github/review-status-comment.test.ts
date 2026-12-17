@@ -86,8 +86,25 @@ describe('renderReviewStatusComment', () => {
       [{ state: state({ phase: 'queued' }) }, 'NOTE'],
       [{ state: state({ phase: 'reviewing' }) }, 'NOTE'],
       [{ state: state({ phase: 'retrying' }) }, 'WARNING'],
-      [{ state: state({ phase: 'completed' }), stats: { verdict: 'approve' } }, 'TIP'],
-      [{ state: state({ phase: 'completed' }), stats: { verdict: 'request changes' } }, 'IMPORTANT'],
+      [
+        {
+          state: state({ phase: 'completed' }),
+          stats: { review: { label: 'approve', sentBack: false, verdict: true } },
+        },
+        'TIP',
+      ],
+      [{ state: state({ phase: 'completed' }), stats: { review: { label: 'Ship it', sentBack: false } } }, 'TIP'],
+      [
+        {
+          state: state({ phase: 'completed' }),
+          stats: { review: { label: 'request changes', sentBack: true, verdict: true } },
+        },
+        'IMPORTANT',
+      ],
+      [
+        { state: state({ phase: 'completed' }), stats: { review: { label: 'Needs fixes', sentBack: true } } },
+        'IMPORTANT',
+      ],
       [{ state: state({ phase: 'completed' }) }, 'IMPORTANT'],
       [{ state: state({ phase: 'failed' }), stats: { durationMs: 1_000 } }, 'CAUTION'],
       [{ state: state({ phase: 'cancelled' }) }, 'WARNING'],
@@ -125,7 +142,11 @@ describe('renderReviewStatusComment', () => {
       view({
         repository: 'acme/app',
         state: state({ phase: 'completed', head: HEAD }),
-        stats: { verdict: 'request changes', reviewedHeadSha: reviewed, durationMs: 125_000 },
+        stats: {
+          review: { label: 'request changes', sentBack: true, verdict: true },
+          reviewedHeadSha: reviewed,
+          durationMs: 125_000,
+        },
       }),
     );
     expect(body).not.toContain(GIF);
@@ -137,6 +158,18 @@ describe('renderReviewStatusComment', () => {
     expect(body).not.toContain('|');
   });
 
+  it.each([
+    [{ label: 'Changes requested', sentBack: true }, '### 🔁 Review complete: changes requested'],
+    [{ label: 'Approved', sentBack: false }, '### ✅ Review complete: approved'],
+    [{ label: 'QA passed', sentBack: false }, '### ✅ Review complete: QA passed'],
+  ])('titles a completed review with the outcome it reported (%o)', (review, title) => {
+    const body = renderReviewStatusComment(
+      view({ state: state({ phase: 'completed', head: HEAD }), stats: { review, reviewedHeadSha: HEAD } }),
+    );
+    expect(body).toContain(title);
+    expect(body).not.toContain('without reporting an outcome');
+  });
+
   it('never calls a commit reviewed without a verdict, and says when none was recorded', () => {
     const body = renderReviewStatusComment(
       view({
@@ -145,14 +178,14 @@ describe('renderReviewStatusComment', () => {
       }),
     );
     expect(body).toContain('### ☑️ Review finished');
-    expect(body).toContain('The review run ended without recording a verdict for this pass.');
+    expect(body).toContain('The review run ended without reporting an outcome for this pass.');
     expect(body).toContain('> <sub>Started on `aaaaaaa` · took 1m 28s</sub>');
     expect(body).not.toContain('Reviewed');
   });
 
   it('drops the footer, or the parts of it, that it has no data for', () => {
     const bare = renderReviewStatusComment(view({ state: state({ phase: 'completed' }) }));
-    expect(bare).toContain('without recording a verdict');
+    expect(bare).toContain('without reporting an outcome');
     expect(bare).not.toContain('<sub>');
     const timed = renderReviewStatusComment(
       view({ state: state({ phase: 'cancelled' }), stats: { durationMs: 41_000 } }),
@@ -199,6 +232,37 @@ describe('renderReviewStatusComment', () => {
     expect(body).not.toContain(GIF);
     const bare = renderReviewStatusComment(view({ state: state({ phase: 'retrying' }) }));
     expect(bare).toContain('The last attempt did not finish.');
+  });
+});
+
+describe('session link', () => {
+  const SESSION = 'https://factory.example.test/factories/fp-1/workspaces/session-1/threads/thread-1';
+
+  it('links the session while reviewing and keeps the link once the review ends', () => {
+    const reviewing = renderReviewStatusComment(
+      view({ state: state({ phase: 'reviewing', head: HEAD, session: SESSION }) }),
+    );
+    expect(reviewing).toContain(`<sub>[Factory session](${SESSION})</sub>`);
+    expect(parseReviewStatusState(reviewing)?.session).toBe(SESSION);
+
+    const done = renderReviewStatusComment(
+      view({
+        state: state({ phase: 'completed', head: HEAD, session: SESSION }),
+        repository: 'mastra-ai/mastra',
+        stats: { review: { label: 'approve', sentBack: false, verdict: true }, reviewedHeadSha: HEAD },
+      }),
+    );
+    expect(done).toContain(`· [Factory session](${SESSION})</sub>`);
+  });
+
+  it('drops session links that could break out of the comment', () => {
+    const bad = (session: string) =>
+      parseReviewStatusState(`<!-- mastra-factory-review-status:state ${JSON.stringify({ ...state(), session })} -->`);
+    expect(bad('javascript:alert(1)')).toEqual(state());
+    expect(bad('https://x.test/a) [evil](https://y.test')).toEqual(state());
+    expect(bad('https://x.test/--><script>')).toEqual(state());
+    expect(bad(SESSION)).toEqual(state({ session: SESSION }));
+    expect(bad('http://[::1]:4111/factories/fp-1')).toEqual(state({ session: 'http://[::1]:4111/factories/fp-1' }));
   });
 });
 

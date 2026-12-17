@@ -6,6 +6,7 @@ import type { MCPServerBase } from '@mastra/core/mcp';
 import type { Tool } from '@mastra/core/tools';
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from '@modelcontextprotocol/client';
 import type { ProgressNotification, Prompt, Resource, ResourceTemplateType } from '@modelcontextprotocol/client';
+import type { Skill, SkillFile } from '@modelcontextprotocol/client/ext/skills';
 import equal from 'fast-deep-equal';
 import { UnauthorizedError } from '../shared/oauth-types';
 import type { MCPDetailedTask, MCPTaskInputResponses } from '../shared/tasks';
@@ -121,7 +122,8 @@ export interface MCPClientOptions<TServers extends MCPClientServers<TServers> = 
   /**
    * Install process exit and signal hooks that disconnect servers and end the process (default: true).
    * Set to false when the host handles shutdown, and call disconnect() from its shutdown handler.
-   * Set this on every client: exit-hook's global signal listeners persist after disconnect().
+   * The hooks are shared and reference-counted: the first client that registers them installs them,
+   * and the last one to disconnect removes them, so a later signal reaches the host's own handler.
    */
   registerProcessHooks?: boolean;
   /**
@@ -169,6 +171,8 @@ export class MCPClient<TServers extends MCPClientServers<TServers> = MCPServerMa
   private defaultTimeout: number;
   private defaultClientInfo?: MCPClientInfo;
   private readonly registerProcessHooks: boolean;
+  /** Set by {@link toMCPServerProxies} when lifecycle is delegated to a Mastra instance. */
+  private lifecycleDelegated = false;
   private webhook?: EventsWebhookSetup;
   private mcpClientsById = new Map<string, InternalMastraMCPClient>();
   private disconnectPromise: Promise<void> | null = null;
@@ -537,6 +541,43 @@ To fix this you have three different options:
         }
       },
       /**
+       * Asks a server to suggest values for a variable of one of its resource templates.
+       *
+       * @param params.serverName - Name of the server
+       * @param params.uri - The template's `uriTemplate` or a concrete URI matching it
+       * @param params.argument - The variable being completed and what has been typed so far
+       * @param params.context - Values of the template's other, already-chosen variables
+       * @throws {MastraError} If the server doesn't support completions or the request fails
+       *
+       * @example
+       * ```typescript
+       * const { values } = await mcp.resources.complete({
+       *   serverName: 'files',
+       *   uri: 'file:///{path}',
+       *   argument: { name: 'path', value: 'src/' },
+       * });
+       * ```
+       */
+      complete: async ({
+        serverName,
+        ...params
+      }: { serverName: string } & Parameters<InternalMastraMCPClient['resources']['complete']>[0]) => {
+        try {
+          const internalClient = await this.getConnectedClientForServer(serverName);
+          return await internalClient.resources.complete(params);
+        } catch (error) {
+          throw new MastraError(
+            {
+              id: 'MCP_CLIENT_COMPLETE_RESOURCE_FAILED',
+              domain: ErrorDomain.MCP,
+              category: ErrorCategory.THIRD_PARTY,
+              details: { serverName, uri: params.uri, argument: params.argument.name },
+            },
+            error,
+          );
+        }
+      },
+      /**
        * Subscribes to update notifications for a resource on a server. Subscriptions ride
        * the client's single `subscriptions/listen` stream and are restored after reconnects.
        *
@@ -683,6 +724,78 @@ To fix this you have three different options:
    * });
    * ```
    */
+  /**
+   * Agent Skills served by the configured servers over the MCP Skills extension (SEP-2640).
+   * When a skill lists its files, every file read is checked against the size and digest the
+   * server listed for it, and a file that fails the check throws a `SkillVerificationError`.
+   * A skill with `resources: 'dynamic'` lists no files, so its reads come back with
+   * `verified: false`. Loading a skill into an agent,
+   * and asking a user before doing so, is up to the caller.
+   *
+   * @example
+   * ```typescript
+   * const skills = await mcp.skills.list();
+   * const [skill] = skills.docsServer;
+   * const manifest = await mcp.skills.read('docsServer', skill);
+   * console.log(manifest.frontmatter, manifest.body);
+   * const reference = await mcp.skills.read('docsServer', skill, 'references/API.md');
+   * ```
+   */
+  public get skills() {
+    this.addToInstanceCache();
+    const call = async <T>(
+      id: Uppercase<string>,
+      serverName: string,
+      details: Record<string, string>,
+      fn: (client: InternalMastraMCPClient) => Promise<T>,
+    ): Promise<T> => {
+      try {
+        return await fn(await this.getConnectedClientForServer(serverName));
+      } catch (error) {
+        throw new MastraError(
+          { id, domain: ErrorDomain.MCP, category: ErrorCategory.THIRD_PARTY, details: { serverName, ...details } },
+          error,
+        );
+      }
+    };
+    return {
+      /**
+       * Lists the skills of every configured server. Servers without the extension list none;
+       * a server that fails is logged and left out.
+       */
+      list: async (): Promise<Record<string, Skill[]>> =>
+        (
+          await this.discoverValuesWithErrors(
+            async serverName => {
+              const { skills } = await this.getConnectedClientForServer(serverName);
+              return skills.supported ? (await skills.list()).skills : [];
+            },
+            { errorId: 'MCP_CLIENT_LIST_SKILLS_FAILED', logMessage: 'Failed to list skills from server:' },
+          )
+        ).values,
+      /** One skill entry by its `SKILL.md` URI. */
+      get: (serverName: string, uri: string): Promise<Skill> =>
+        call('MCP_CLIENT_GET_SKILL_FAILED', serverName, { uri }, async client => (await client.skills.get(uri)).skill),
+      /**
+       * Reads one file of a skill, verified when the skill lists its files (`verified` says
+       * which). `ref` is a path relative to the skill
+       * (`references/API.md`) or an absolute URI; the default is its `SKILL.md`, returned
+       * with its parsed `frontmatter` and `body`.
+       */
+      read: (serverName: string, skill: Skill, ref?: string): Promise<SkillFile> =>
+        call('MCP_CLIENT_READ_SKILL_FAILED', serverName, { uri: skill.uri, ref: ref ?? 'SKILL.md' }, client =>
+          client.skills.read(skill, ref),
+        ),
+      /** The direct children of a skill directory, on servers that support directory reads. */
+      readDirectory: async (serverName: string, uri: string) =>
+        (
+          await call('MCP_CLIENT_READ_SKILL_DIRECTORY_FAILED', serverName, { uri }, client =>
+            client.skills.readDirectory(uri),
+          )
+        ).resources,
+    };
+  }
+
   public get prompts() {
     this.addToInstanceCache();
     return {
@@ -740,6 +853,43 @@ To fix this you have three different options:
                 serverName,
                 name,
               },
+            },
+            error,
+          );
+        }
+      },
+      /**
+       * Asks a server to suggest values for an argument of one of its prompts.
+       *
+       * @param params.serverName - Name of the server
+       * @param params.name - Name of the prompt
+       * @param params.argument - The argument being completed and what has been typed so far
+       * @param params.context - Values of the prompt's other, already-chosen arguments
+       * @throws {MastraError} If the server doesn't support completions or the request fails
+       *
+       * @example
+       * ```typescript
+       * const { values } = await mcp.prompts.complete({
+       *   serverName: 'weatherServer',
+       *   name: 'forecast',
+       *   argument: { name: 'city', value: 'Lon' },
+       * });
+       * ```
+       */
+      complete: async ({
+        serverName,
+        ...params
+      }: { serverName: string } & Parameters<InternalMastraMCPClient['prompts']['complete']>[0]) => {
+        try {
+          const internalClient = await this.getConnectedClientForServer(serverName);
+          return await internalClient.prompts.complete(params);
+        } catch (error) {
+          throw new MastraError(
+            {
+              id: 'MCP_CLIENT_COMPLETE_PROMPT_FAILED',
+              domain: ErrorDomain.MCP,
+              category: ErrorCategory.THIRD_PARTY,
+              details: { serverName, name: params.name, argument: params.argument.name },
             },
             error,
           );
@@ -1719,6 +1869,13 @@ To fix this you have three different options:
    * `mcpServers` config so that external (non-Mastra) servers appear in Studio
    * alongside local MCPServer instances.
    *
+   * Calling this method delegates lifecycle ownership to the Mastra instance
+   * that receives the proxies: process-exit hooks are disabled so the MCP
+   * client does not preempt the host's graceful shutdown, and each proxy's
+   * `close()` disconnects the underlying MCP connection. Mastra calls
+   * `close()` during its own `shutdown()`, so MCP transports are torn down
+   * as part of the managed lifecycle rather than by a competing signal handler.
+   *
    * @returns Record mapping server names to proxy instances
    *
    * @example
@@ -1737,10 +1894,26 @@ To fix this you have three different options:
    * ```
    */
   public toMCPServerProxies(): Record<string, MCPServerBase> {
+    // Lifecycle is now delegated to Mastra: disable the process-exit hooks so
+    // they cannot preempt the host's graceful shutdown (e.g. the deployer's
+    // HTTP drain and core teardown). Mastra.shutdown() will call close() on
+    // each proxy, which disconnects the underlying MCP connection.
+    this.lifecycleDelegated = true;
+
+    // Release hooks on clients that were already connected (e.g. the caller
+    // ran listTools() before creating Mastra). This only releases the process
+    // listeners; it does not disconnect active transports.
+    for (const client of this.mcpClientsById.values()) {
+      client.__transferLifecycle();
+    }
+
+    const disconnect = () => this.disconnect();
     const proxies: Record<string, MCPServerBase> = {};
     for (const serverName of Object.keys(this.serverConfigs)) {
-      proxies[serverName] = new MCPClientServerProxy({ name: serverName, id: serverName }, () =>
-        this.getConnectedClientForServer(serverName),
+      proxies[serverName] = new MCPClientServerProxy(
+        { name: serverName, id: serverName },
+        () => this.getConnectedClientForServer(serverName),
+        disconnect,
       );
     }
     return proxies;
@@ -1792,7 +1965,7 @@ To fix this you have three different options:
       name,
       server: config,
       timeout: config.timeout ?? this.defaultTimeout,
-      registerProcessHooks: this.registerProcessHooks,
+      registerProcessHooks: this.lifecycleDelegated ? false : this.registerProcessHooks,
       clientInfo: {
         name: config.clientInfo?.name ?? this.defaultClientInfo?.name,
         version: config.clientInfo?.version ?? this.defaultClientInfo?.version,

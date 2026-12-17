@@ -55,6 +55,7 @@ import { resolveServerRoute } from '../mcp/route';
 import { normalizeRoutePath } from '../utils';
 import type { SetMcpRequestAuth } from './mcp-auth';
 import { generateOpenAPIDocument, convertCustomRoutesToOpenAPIPaths } from './openapi-utils';
+import { retainRequestWhileBodyIsOpen } from './retain-request';
 import type { ServerContext, ServerRoute } from './routes';
 import { OPT_IN_ROUTES, SERVER_ROUTES, getEffectivePermission } from './routes';
 import { getBuiltInRouteFGAConfig } from './routes/fga-manifest';
@@ -63,7 +64,8 @@ export * from './routes';
 export { applyMcpRequestAuth, buildMcpAuthInfoFromRequestContext } from './mcp-auth';
 export type { McpAuthInfo, SetMcpRequestAuth } from './mcp-auth';
 export { propagateRequestAbort } from './mcp-disconnect';
-export { BUILTIN_MCP_HTTP_ROUTE, resolveServerRoute } from '../mcp/route';
+export { BUILTIN_MCP_HTTP_ROUTE, BUILTIN_MCP_SERVER_CARD_ROUTE, resolveServerRoute } from '../mcp/route';
+export { isBuiltinMCPServerCardServed } from '../mcp/config';
 export {
   checkMCPAudience,
   createMCPOAuthMetadataRoutes,
@@ -294,60 +296,6 @@ function isExpectedResponseCloseError(error: unknown): boolean {
     code === 'ERR_STREAM_WRITE_AFTER_END' ||
     code === 'ERR_STREAM_PREMATURE_CLOSE'
   );
-}
-
-/**
- * Returns `response` with a pass-through body that holds the re-dispatched
- * custom route `request` until that body is fully read, errors or is cancelled.
- *
- * `new Request(url, { signal })` gives the request its own signal and forwards
- * the outer abort to it through a listener that only weakly references the
- * request's controller (nodejs/undici#4068). Once a custom route returns a
- * streaming Response, nothing else holds that inner Request, so a GC can drop
- * it and a client disconnect never reaches `c.req.raw.signal` (#29154).
- *
- * The reference lives on the body because the body is reachable exactly while
- * an adapter is still sending the response. Anything reachable from the outer
- * signal (a WeakMap keyed by it, or an abort listener on it) would leak instead:
- * undici's request finalizer holds the outer signal strongly while the inner
- * controller is alive, so signal -> request -> controller -> signal is never
- * collected when the signal never aborts, as after a normal Express response.
- * An abort ends or cancels the body, which releases the request too.
- */
-function retainRequestWhileBodyIsOpen(response: Response, request: Request): Response {
-  const source = response.body;
-  if (!source) return response;
-
-  const reader = source.getReader();
-  const retained: { request?: Request } = { request };
-  const release = () => {
-    retained.request = undefined;
-  };
-  const body = new ReadableStream<Uint8Array>(
-    {
-      async pull(controller) {
-        try {
-          const { done, value } = await reader.read();
-          if (done) {
-            release();
-            controller.close();
-          } else {
-            controller.enqueue(value);
-          }
-        } catch (error) {
-          release();
-          controller.error(error);
-        }
-      },
-      cancel(reason) {
-        release();
-        return reader.cancel(reason);
-      },
-    },
-    // Read from the route's body only when the adapter asks for a chunk.
-    { highWaterMark: 0 },
-  );
-  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
 function isResponseClosed(response: { writableEnded?: boolean; destroyed?: boolean }): boolean {
@@ -809,13 +757,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
    * Gets the effective FGA provider for the current request based on auth mode.
    */
   protected getEffectiveFGAProvider(requestContext: RequestContext) {
-    const authMode = requestContext.get(MASTRA_AUTH_MODE_KEY) as MastraAuthMode | undefined;
-
-    if (authMode === 'studio') {
-      return this.mastra.getStudio?.()?.fga ?? this.mastra.getServer()?.fga;
-    }
-
-    return this.mastra.getServer()?.fga;
+    return getFGAProvider(this.mastra, requestContext);
   }
 
   /**
@@ -1062,7 +1004,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
 
     const publicRoutes = SERVER_ROUTES.filter(r => r.requiresAuth === false).map(r => ({
       method: r.method.toUpperCase(),
-      pattern: `${prefix}${r.path}`,
+      pattern: `${prefix}${resolveServerRoute(r, this.mastra, SERVER_ROUTES).path}`,
     }));
 
     if (isMCPOAuthDiscoveryEnabled(this.mastra)) {
@@ -2276,7 +2218,7 @@ async function runRoutePipeline(
           ...context,
         }
       : context;
-    return { ok: true, result: await route.handler({ ...params, ...serverContext }) };
+    return { ok: true, result: await route.handler({ ...params, ...serverContext, waitUntil: context.waitUntil }) };
   } catch (error) {
     const customResponse = policy.customErrorResponses ? getCustomHTTPExceptionResponse(error) : undefined;
     if (customResponse) {
@@ -2410,6 +2352,17 @@ export async function checkRouteFGA(
   requestContext: RequestContext,
   params: Record<string, unknown>,
 ): Promise<{ status: number; error: string; message: string } | null> {
+  // Branch routes authorize the complete lineage in their handlers and deliberately translate
+  // denied access to BRANCH_NOT_FOUND so the route preflight must not disclose the target thread.
+  if (
+    route.path === '/memory/threads/:threadId/branch' ||
+    route.path === '/memory/threads/:threadId/parent' ||
+    route.path === '/memory/threads/:threadId/branches' ||
+    route.path === '/memory/threads/:threadId/branch-history'
+  ) {
+    return null;
+  }
+
   // Use request context to determine which FGA provider to use (studio vs server)
   const fgaProvider = getFGAProvider(mastra, requestContext);
   if (!fgaProvider) return null;
