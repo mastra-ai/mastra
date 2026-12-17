@@ -119,6 +119,7 @@ export class VaultLibSQL extends VaultStorage {
   }
 
   async compareAndSetSession({ session: s, expectedMac }: VaultSessionWrite) {
+    if (!Number.isFinite(s.expiresAt.getTime())) return false;
     const values = [
       s.orgId,
       json(s.principal),
@@ -138,12 +139,15 @@ export class VaultLibSQL extends VaultStorage {
     const result = await this.#client.execute(
       expectedMac === null
         ? {
-            sql: `INSERT INTO "${TABLE_VAULT_SESSIONS}" (orgId,principal,target,active,inactiveReason,metadata,projectId,environmentId,bindingId,updatedAt,expiresAt,keyId,mac,sessionId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(sessionId) DO NOTHING`,
-            args: values,
+            sql: `INSERT INTO "${TABLE_VAULT_SESSIONS}" (orgId,principal,target,active,inactiveReason,metadata,projectId,environmentId,bindingId,updatedAt,expiresAt,keyId,mac,sessionId) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?
+              WHERE ? = 0 OR julianday(?) > julianday('now')
+              ON CONFLICT(sessionId) DO NOTHING`,
+            args: [...values, s.active ? 1 : 0, s.expiresAt.toISOString()],
           }
         : {
-            sql: `UPDATE "${TABLE_VAULT_SESSIONS}" SET orgId=?,principal=?,target=?,active=?,inactiveReason=?,metadata=?,projectId=?,environmentId=?,bindingId=?,updatedAt=?,expiresAt=?,keyId=?,mac=? WHERE sessionId=? AND mac=?`,
-            args: [...values, expectedMac],
+            sql: `UPDATE "${TABLE_VAULT_SESSIONS}" SET orgId=?,principal=?,target=?,active=?,inactiveReason=?,metadata=?,projectId=?,environmentId=?,bindingId=?,updatedAt=?,expiresAt=?,keyId=?,mac=? WHERE sessionId=? AND mac=? AND active=1
+              AND (? = 0 OR (julianday(expiresAt) > julianday('now') AND julianday(?) > julianday('now')))`,
+            args: [...values, expectedMac, s.active ? 1 : 0, s.expiresAt.toISOString()],
           },
     );
     return result.rowsAffected === 1;
