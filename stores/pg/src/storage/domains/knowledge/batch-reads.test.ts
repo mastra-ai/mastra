@@ -93,6 +93,14 @@ describe('KnowledgePG batch reads', () => {
     expect(Object.keys(chains)).toHaveLength(leaves.length);
   });
 
+  it('reads a single deep path in one statement', async () => {
+    const queries = await queriesFor(async () => {
+      const page = await store.getPageByPath({ scopeId, path: paths[5]!, read: 'all' });
+      expect(page?.id).toBe(leaves[5]);
+    });
+    expect(queries).toBe(1);
+  });
+
   it('reads every path in one statement', async () => {
     let found: unknown[] = [];
     expect(await queriesFor(async () => (found = await store.getPagesByPaths({ scopeId, paths, read: 'all' })))).toBe(
