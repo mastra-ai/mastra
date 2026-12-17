@@ -579,6 +579,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    isFactoryAuthor: async ({ login }) => this.isFactoryCommentAuthor(login),
     getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),

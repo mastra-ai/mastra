@@ -17,6 +17,7 @@ import {
   createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
+  checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
@@ -250,6 +251,7 @@ createKnowledgeSchemaResetTests(async () => {
       expect(names).toEqual(
         new Set([
           ...KNOWLEDGE_PAGES_TABLE_NAMES,
+          'mastra_knowledge_index_manifest',
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
           ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
@@ -716,3 +718,14 @@ async function hostWritesWithoutSequenceTables(storage: MastraCompositeStore) {
     warn.mockRestore();
   }
 }
+
+it('adds the manifest to existing schema 4 without resetting pages', async () => {
+  const client = createClient({ url: 'file::memory:?cache=shared' });
+  try {
+    await checkKnowledgeManifestUpgrade(new KnowledgeLibSQL({ client }), () =>
+      client.execute('DROP TABLE mastra_knowledge_index_manifest'),
+    );
+  } finally {
+    client.close();
+  }
+});
