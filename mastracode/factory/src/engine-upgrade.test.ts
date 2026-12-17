@@ -29,6 +29,11 @@ import { FACTORY_SESSION_NOTIFICATION_SOURCE } from './tools/deliver.js';
 
 /** Set while the test boots the release before this one, which mounted the plain agent. */
 const engine = vi.hoisted(() => ({ plain: false, wakeFails: false }));
+vi.mock('./engine-upgrade.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./engine-upgrade.js')>()),
+  // The boot's second pass, so the test needn't wait a minute for it.
+  UNSENT_GRACE_MS: 5_000,
+}));
 vi.mock('./tools/deliver.js', async importOriginal => {
   const actual = await importOriginal<typeof import('./tools/deliver.js')>();
   return {
@@ -135,6 +140,8 @@ describe('a Factory upgraded onto the evented engine', () => {
     ['', 'clean'],
     [', after a boot that could not wake its session', 'wake-failed'],
     [', after a boot that stored its continuation and stopped before sending it', 'stored-unsent'],
+    [', after a boot that stopped moments ago before sending its continuation', 'stored-just-now'],
+    [', whose stored continuation was dismissed before it was sent', 'dismissed'],
   ] as const)(
     'parks again, on the evented engine, a tool call left waiting for approval on the plain one%s',
     async (_, before) => {
@@ -200,14 +207,14 @@ describe('a Factory upgraded onto the evented engine', () => {
         const turn = session.sendMessage({ content: 'Record the task.', requestContext });
         void turn.catch(() => undefined);
         await expect.poll(() => session.hasPersistedToolApproval('call_plain'), { timeout: 20_000 }).toBe(true);
-        if (before === 'stored-unsent') {
+        if (before !== 'clean' && before !== 'wake-failed') {
           // A boot on this release stored the keyed continuation, then stopped before sending it.
           const workflows = (await earlier.storage.getMastraStorage().getStore('workflows'))!;
           const [parked] = (await workflows.listWorkflowRuns({ workflowName: 'agentic-loop', status: 'suspended' }))
             .runs;
           const thread = await earlier.controller.queryThreadById({ threadId });
           const notifications = (await earlier.storage.getMastraStorage().getStore('notifications'))!;
-          await notifications.createNotification({
+          const stored = await notifications.createNotification({
             // Core's record id for a keyed notification, so the next boot's send finds it a duplicate.
             id: `idem-${createHash('sha256').update(`factory-engine-upgrade:${parked!.runId}`).digest('hex').slice(0, 32)}`,
             threadId,
@@ -219,8 +226,13 @@ describe('a Factory upgraded onto the evented engine', () => {
             summary: ENGINE_UPGRADE_CONTINUE,
             payload: { message: ENGINE_UPGRADE_CONTINUE },
             sourceId: parked!.runId,
-            createdAt: new Date(Date.now() - 5 * 60_000),
+            // Just inside the minute a process gets to send what it stored: the boot leaves it, and its
+            // second pass, once the minute is up, queues it.
+            createdAt: new Date(Date.now() - (before === 'stored-just-now' ? 57_000 : 5 * 60_000)),
           });
+          if (before === 'dismissed') {
+            await notifications.updateNotification({ id: stored.id, threadId, status: 'dismissed' });
+          }
         }
         await running.close();
         running = undefined;
