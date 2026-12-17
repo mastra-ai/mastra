@@ -78,10 +78,19 @@ export function cardControls({
     held: awaitsTriageDecision(item, columnStage, definition),
     attentionReason,
   });
+  // A failed run the person can retry as it is keeps its own Retry; any other phase run the board stopped
+  // retrying may run again, whatever made the board give up.
   const retryPhase =
-    interrupted && state.status.kind !== 'waiting' && state.owner.kind === 'free' && decision?.status !== 'failed';
+    interrupted &&
+    state.status.kind !== 'waiting' &&
+    state.owner.kind === 'free' &&
+    !(decision?.status === 'failed' && decision.canRetry);
   if (retryPhase && transitionReason === undefined) {
-    state.status = { kind: 'error', label: 'Agent run interrupted' };
+    state.status = {
+      kind: 'error',
+      label: attentionReason ?? 'Factory stopped retrying this run',
+      ...(state.status.kind === 'error' && state.status.detail ? { detail: state.status.detail } : {}),
+    };
   }
   const { status } = state;
   const run = cardPrimaryAction({
@@ -100,7 +109,7 @@ export function cardControls({
   const actions = cardActions({
     state,
     retry: retryPhase
-      ? { label: 'Retry', ariaLabel: 'Retry interrupted run', start: () => onMove(columnStage, { reenter: true }) }
+      ? { label: 'Retry', ariaLabel: 'Run this phase again', start: () => onMove(columnStage, { reenter: true }) }
       : retryButton({
           decisionId: status.kind === 'error' ? status.retryDecisionId : undefined,
           onRetry: onRetryDecision,
