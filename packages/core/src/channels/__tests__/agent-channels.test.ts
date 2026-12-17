@@ -1094,6 +1094,17 @@ describe('AgentChannels', () => {
         expect(postEphemeral).toHaveBeenCalledWith('channel-1:thread-1', 'alice', 'PRIVATE', { fallbackToDM: false });
       });
 
+      it('shows a requester-only message on the card where the platform has no ephemeral messages', async () => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;
+        const { adapter, click } = await setup(toolDisplay);
+        delete (adapter as any).postEphemeral;
+
+        await click('tool_approve:tool-call-1');
+
+        expect(adapter.editMessage).toHaveBeenCalledWith('channel-1:thread-1', 'card-1', 'PRIVATE');
+      });
+
       it('edits a requester-only message onto a card that was already private', async () => {
         const toolDisplay = (event: any) =>
           event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;

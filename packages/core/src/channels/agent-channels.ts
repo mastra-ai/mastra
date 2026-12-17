@@ -1077,14 +1077,16 @@ export class AgentChannels {
                 fallback: PostableMessage,
               ): Promise<void> => {
                 const onlyToRequester = resolved?.toRequester === true && !stashed?.private && !chatThread.isDM;
+                // Null means the platform has no ephemeral messages; the card then shows it to everyone.
+                const deliveredPrivately =
+                  onlyToRequester && !!resumedFor
+                    ? (await chatThread.postEphemeral(resumedFor, resolved.message, { fallbackToDM: false })) != null
+                    : false;
                 await adapter.editMessage(
                   chatThread.id,
                   messageId,
-                  !resolved || onlyToRequester ? fallback : resolved.message,
+                  !resolved || deliveredPrivately ? fallback : resolved.message,
                 );
-                if (onlyToRequester && resumedFor) {
-                  await chatThread.postEphemeral(resumedFor, resolved.message, { fallbackToDM: false });
-                }
               };
 
               if (!approved) {
