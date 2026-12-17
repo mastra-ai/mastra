@@ -39,3 +39,4 @@ Changes in the deployed Factory:
 
 - A session waiting for an approval shows as waiting after a restart and across instances, even before anyone opens it again.
 - A suspended run that still holds its thread's lease is no longer listed in `runningSessionIds`. Its session still shows as waiting.
+- A session whose memory resource migration has not run yet shows as waiting only after the migration moves it. Sessions created since the migration are not affected.

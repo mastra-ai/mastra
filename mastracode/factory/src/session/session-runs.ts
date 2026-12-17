@@ -49,7 +49,7 @@ export interface SessionRunFacts {
 export interface SessionRunSources {
   /**
    * The memory resource the project's shared sessions keep their threads under. A private session keeps its
-   * threads under its owner, and a session from before resources were shared keeps them under its own id.
+   * threads under its owner, and a card's session running untrusted work under its own id.
    */
   sharedResource(factoryProjectId: string): string;
   /**
@@ -134,8 +134,9 @@ const PAGE_SIZE = 100;
  * A thread belongs to a session when it is the session's own thread, sits under the session's id, or names
  * the session (`sessionOfThread`), and only under a resource the reader's sessions use: the project's
  * shared one, the reader's own, or a session's id. Parked runs are only listed under the project's resource,
- * the reader's and the isolated sessions' ids, so other projects' runs cost the read nothing. Rejects when
- * parked runs can't be listed.
+ * the reader's and the isolated sessions' ids, so other projects' runs cost the read nothing. A session still
+ * under its own id from before resources were shared shows running, but waiting only once the resource
+ * migration has moved it. Rejects when parked runs can't be listed.
  */
 export async function readSessionRuns(sources: SessionRunSources, query: SessionRunsQuery): Promise<SessionRunFacts> {
   const shared = sources.sharedResource(query.factoryProjectId);
