@@ -673,8 +673,9 @@ export interface FactoryDecisionDispatcherOptions {
    * needs `runFailed`, decides whether the kickoff starts again. A run that ended without the
    * phase's outcome is reported through `runEnded` with `startAgain`: the engine runs it once more,
    * and that attempt carries `ping`, the message asking the agent for it. `resume` is set on every attempt
-   * after the first: an earlier attempt may have done part of the phase, so the host should continue
-   * that work rather than start it over.
+   * after the first, and on the first attempt of a run that re-entered its phase (a person's Retry,
+   * say): an earlier run may have done part of the phase, so the host should continue that work
+   * rather than start it over.
    */
   executePhaseKickoff?: (input: {
     record: FactoryPendingStartRecord;
@@ -3924,6 +3925,18 @@ export class FactoryDecisionDispatcher {
     });
   }
 
+  /**
+   * Whether the decision that queued this kickoff re-entered its phase, so the run continues the
+   * session's work. A host keys its kickoff by the decision's id or by its idempotency key.
+   */
+  async #kickoffResumes(record: FactoryPendingStartRecord, workItemId: string): Promise<boolean> {
+    const decisions = await this.#storage.listDeferredDecisions(record.orgId, record.factoryProjectId, { workItemId });
+    const queued = decisions.find(
+      decision => decision.id === record.kickoffKey || decision.idempotencyKey === record.kickoffKey,
+    );
+    return (queued?.decision as { resume?: unknown } | undefined)?.resume === true;
+  }
+
   async #dispatchPendingStart(record: FactoryPendingStartRecord, now: Date): Promise<void> {
     let hosted = false;
     let seat: FactoryCardSeat | undefined;
@@ -3970,7 +3983,7 @@ export class FactoryDecisionDispatcher {
               binding,
               item,
               startedBy,
-              resume: record.attempts > 1,
+              resume: record.attempts > 1 || (await this.#kickoffResumes(record, binding.workItemId)),
               ...(ping ? { ping } : {}),
             });
             hosted = true;
