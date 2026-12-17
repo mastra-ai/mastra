@@ -610,7 +610,7 @@ it.skipIf(!workerPrefix)(
         }
         console.log('factory-phase-worker-ready');
         await expect
-          .poll(() => existsSync(process.env.FACTORY_PHASE_TEST_WORKER_STOP!), { timeout: 60_000 })
+          .poll(() => existsSync(process.env.FACTORY_PHASE_TEST_WORKER_STOP!), { timeout: 150_000 })
           .toBe(true);
         if (kickoffPoll) clearInterval(kickoffPoll);
       } finally {
@@ -621,8 +621,9 @@ it.skipIf(!workerPrefix)(
       await storage.close();
     }
   },
-  // Hold mode waits up to 120s for the other process, then up to 60s more for its stop.
-  240_000,
+  // Hold and watch modes wait up to 120s for the other process, then up to 150s for its stop: longer than the other
+  // process's waits on two stages after this one is ready.
+  330_000,
 );
 
 it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
