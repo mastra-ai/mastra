@@ -22,21 +22,18 @@
   ],
   "structuredOutput": ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash", "qwen3.8-27b", "qwen3.8-flash-next"],
   "reasoning": {
-    "qwen3.8-27b": [
+    "nemotron-3-nano-omni-30b-a3b-reasoning": [
       {
         "type": "toggle"
-      },
+      }
+    ],
+    "glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "xhigh"]
+        "values": ["low", "high", "max"]
       }
     ],
     "mimo-v2.6-pro-rl": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "mimo-v2.6-flash-rl": [
       {
         "type": "toggle"
       }
@@ -52,12 +49,15 @@
         "type": "toggle"
       }
     ],
-    "nemotron-3-nano-omni-30b-a3b-reasoning": [
+    "mimo-v2.6-flash-rl": [
       {
         "type": "toggle"
       }
     ],
-    "qwen3.8-flash-next": [
+    "qwen3.8-27b": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "medium", "xhigh"]
@@ -72,10 +72,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.3-flash": [
+    "qwen3.8-flash-next": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "xhigh"]
       }
     ]
   }

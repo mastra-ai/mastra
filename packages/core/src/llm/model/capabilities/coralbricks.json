@@ -14,10 +14,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "amazon-ergo-1.0-value": [
+    "deepseek-v4.1-flash-value": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "deepseek-v4.1-flash": [
@@ -26,10 +26,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-value": [
+    "amazon-ergo-1.0-value": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "high"]
       }
     ]
   }

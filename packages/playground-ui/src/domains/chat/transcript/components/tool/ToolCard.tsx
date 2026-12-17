@@ -27,7 +27,6 @@ export function ToolCard({
 
   return (
     <Activity
-      appearance="inline"
       foldable={foldable}
       status={toolCallStatus(tool.status)}
       aria-label={`Tool: ${tool.toolName}`}

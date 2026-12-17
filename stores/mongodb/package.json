@@ -1,6 +1,6 @@
 {
   "name": "@mastra/mongodb",
-  "version": "1.28.3-alpha.5",
+  "version": "1.29.0",
   "description": "MongoDB provider for Mastra - includes vector store capabilities",
   "license": "Apache-2.0",
   "type": "module",
@@ -45,11 +45,11 @@
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
     "@mastra/memory": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "dotenv": "^18.0.9",
-    "tsdown": "0.23.1",
+    "dotenv": "^18.0.10",
+    "tsdown": "0.23.10",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

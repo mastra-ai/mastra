@@ -7,7 +7,7 @@ description: "Browse Eden AI model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/edenai.svg" alt="Eden AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Eden AI
 
-Access 270 Eden AI models through Mastra's model router. Authentication is handled automatically using the `EDENAI_API_KEY` environment variable.
+Access 268 Eden AI models through Mastra's model router. Authentication is handled automatically using the `EDENAI_API_KEY` environment variable.
 
 Learn more in the [Eden AI documentation](https://docs.edenai.co).
 
@@ -1210,18 +1210,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.64
   },
   {
-    "model": "edenai/glm-5.3-fast",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 2.1,
-    "outputCost": 6.6
-  },
-  {
     "model": "edenai/glm-5.3-flash",
     "imageInput": true,
     "audioInput": false,
@@ -2070,8 +2058,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.24,
-    "outputCost": 0.8
+    "inputCost": 0.27,
+    "outputCost": 0.9
   },
   {
     "model": "edenai/inkling-small",
@@ -2130,8 +2118,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.64398,
-    "outputCost": 3.2199
+    "inputCost": 0.64224,
+    "outputCost": 3.211201
   },
   {
     "model": "edenai/kimi-k2.7-code",
@@ -2168,18 +2156,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 2.85,
     "outputCost": 14.25
-  },
-  {
-    "model": "edenai/kimi-k3-fast",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 1048576,
-    "inputCost": 4.5,
-    "outputCost": 22.5
   },
   {
     "model": "edenai/kimi-k3.1-pro",
@@ -2416,7 +2392,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
+    "contextWindow": 1048576,
     "maxOutput": 262144,
     "inputCost": 0.8,
     "outputCost": 3.1
@@ -2466,8 +2442,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 100000,
     "maxOutput": 100000,
-    "inputCost": 0.32199,
-    "outputCost": 0.42932
+    "inputCost": 0.32112,
+    "outputCost": 0.42816
   },
   {
     "model": "edenai/ministral-3b-2512",
@@ -2982,8 +2958,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.160995,
-    "outputCost": 0.85864
+    "inputCost": 0.16056,
+    "outputCost": 0.85632
   },
   {
     "model": "edenai/qwen3-max",
