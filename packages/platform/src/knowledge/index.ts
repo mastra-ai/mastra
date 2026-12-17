@@ -361,6 +361,12 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         pageId?: unknown;
         pages?: unknown;
         address?: unknown;
+        field?: unknown;
+        itemType?: unknown;
+        sequenceId?: unknown;
+        externalId?: unknown;
+        expectedVersion?: unknown;
+        currentVersion?: unknown;
       } = {};
       try {
         const parsed: unknown = JSON.parse(text);
@@ -376,6 +382,39 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
           ? `Knowledge request failed (${response.status}): ${text}`
           : `Knowledge request failed (${response.status})`);
       const name = body.name ?? body.error?.name;
+      if (name === 'KnowledgeSchemaRequiredError') throw new coreStorage.KnowledgeSchemaRequiredError();
+      if (name === 'KnowledgeSequenceNotFoundError' && typeof body.pageId === 'string') {
+        throw new coreStorage.KnowledgeSequenceNotFoundError(body.pageId);
+      }
+      if (name === 'KnowledgeSequenceItemInvalidError' && typeof body.field === 'string') {
+        throw new coreStorage.KnowledgeSequenceItemInvalidError(body.field, message);
+      }
+      if (
+        name === 'KnowledgeSequenceItemPropertiesError' &&
+        typeof body.key === 'string' &&
+        (body.itemType === null || typeof body.itemType === 'string')
+      ) {
+        const error = new coreStorage.KnowledgeSequenceItemPropertiesError(body.itemType, body.key, '');
+        error.message = message;
+        throw error;
+      }
+      if (typeof body.sequenceId === 'string' && typeof body.externalId === 'string') {
+        if (name === 'KnowledgeSequencePageItemError') {
+          throw new coreStorage.KnowledgeSequencePageItemError(body.sequenceId, body.externalId);
+        }
+        if (
+          name === 'KnowledgeSequenceItemVersionError' &&
+          typeof body.expectedVersion === 'number' &&
+          (body.currentVersion === null || typeof body.currentVersion === 'number')
+        ) {
+          throw new coreStorage.KnowledgeSequenceItemVersionError(
+            body.sequenceId,
+            body.externalId,
+            body.expectedVersion,
+            body.currentVersion,
+          );
+        }
+      }
       if (name === 'KnowledgeNotFoundError') {
         const error = new KnowledgeNotFoundError('record', operation);
         error.message = message;
