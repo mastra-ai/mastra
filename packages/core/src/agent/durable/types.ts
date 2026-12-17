@@ -566,6 +566,11 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
    */
   emittedResult?: { value: unknown };
   /**
+   * Set when an output processor dropped the result of a call `beforeApproval` rejected. Callbacks still report it,
+   * as they do on main; run hooks leave it out, as the stream never emitted it.
+   */
+  hiddenFromRunHooks?: boolean;
+  /**
    * Non-transient data-* chunks emitted by output processors via
    * writer.custom() during this tool call. The tool-call step's messageList
    * is a local copy whose mutations don't cross the step boundary, so parts

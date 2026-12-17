@@ -244,6 +244,9 @@ const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
   resultHidden: z.boolean().optional(),
   // The result as the stream emitted it, when an output processor changed it.
   emittedResult: z.object({ value: z.unknown() }).optional(),
+  // Set when an output processor dropped the result of a call beforeApproval rejected. Callbacks still
+  // report it, as they do on main; run hooks leave it out, as the stream never emitted it.
+  hiddenFromRunHooks: z.boolean().optional(),
   tripwire: z
     .object({
       reason: z.string(),
@@ -1757,7 +1760,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 }
               : undefined;
           let emittedResult: { value: unknown } | undefined;
+          let hiddenFromRunHooks = false;
           if (pubsub) {
+            let resultEmitted = false;
             try {
               const resultChunk = await applyToolPayloadTransformToChunk(
                 {
@@ -1793,6 +1798,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 collectProcessorDataPart,
                 chunk => {
                   if (chunk.type !== 'tool-result' || chunk.payload.toolCallId !== toolCallId) return;
+                  resultEmitted = true;
                   emittedResult = chunk.payload.result === result ? undefined : { value: chunk.payload.result };
                 },
               );
@@ -1802,11 +1808,13 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               }
               logger?.warn?.(`[DurableAgent] Failed to emit tool-result chunk for ${toolName}: ${emitError}`);
             }
+            hiddenFromRunHooks = !resultEmitted;
           }
           return {
             ...typedInput,
             result,
             ...(emittedResult ? { emittedResult } : {}),
+            ...(hiddenFromRunHooks ? { hiddenFromRunHooks: true } : {}),
             ...(validationErrorOutput ?? {}),
             ...(processorDataParts.length ? { processorDataParts } : {}),
           };

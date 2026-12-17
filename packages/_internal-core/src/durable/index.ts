@@ -54,7 +54,7 @@ export function expandDurableStepContent(content: unknown[], toolResults: Durabl
 }
 
 // Fields a step's tool-result records keep only for the run hooks.
-const RUN_HOOK_FIELDS = ['emittedResult'];
+const RUN_HOOK_FIELDS = ['emittedResult', 'hiddenFromRunHooks'];
 
 function hasRunHookFields(record: unknown): boolean {
   return !!record && typeof record === 'object' && RUN_HOOK_FIELDS.some(key => key in record);
