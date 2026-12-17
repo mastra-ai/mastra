@@ -553,6 +553,17 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     );
     const going = runs.find(record => record.status !== 'proposed');
     if (going) return { state: 'running', runKey: String(going.decision.idempotencyKey) };
+    // So is a phase kickoff queued, being started or waiting to start again on this role's seat
+    // (a host's kickoffs wait there for their run): the dispatcher starts it.
+    const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId, {
+      statuses: ['pending', 'leased', 'retry'],
+    });
+    if (starts?.length) {
+      const seats = await this.#context.workItems.listRunBindings?.(card.orgId, card.factoryProjectId, card.workItemId);
+      const seat = seats?.find(binding => binding.status === 'active' && binding.role === role);
+      const start = seat && starts.find(record => record.bindingId === seat.id && record.message !== null);
+      if (start) return { state: 'running', runKey: start.kickoffKey };
+    }
     // A run with no decision behind it (a person's turn with the phase's session) has no key to
     // name: until a move names one, a Stop or failure told of a run in this phase is the card's.
     if (await this.#context.runs?.inFlight(card)) return { state: 'running' };

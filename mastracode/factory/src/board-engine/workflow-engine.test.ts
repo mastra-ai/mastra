@@ -2504,6 +2504,75 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       });
     });
 
+    it('takes on a card whose phase kickoff the dispatcher will start again as running, naming that kickoff', async () => {
+      const { storage, engine } = await setup();
+      // A person's Start, kicked off once: its run failed, and the kickoff waits to start again.
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:started' },
+            title: 'Started item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-started', branch: 'factory/started', threadId: 'thread-started' },
+        resourceId: 'resource-started',
+        kickoffKey: 'kickoff-started',
+        kickoffMessage: 'Plan this.',
+      });
+      const now = new Date();
+      const claimed = (
+        await storage.claimPendingStarts({
+          ownerId: 'worker',
+          now,
+          leaseExpiresAt: new Date(now.getTime() + 30_000),
+          limit: 10,
+        })
+      ).find(start => start.bindingId === binding.id);
+      expect(claimed).toBeDefined();
+      await storage.failPendingStart({
+        ...claimed!,
+        ownerId: 'worker',
+        now,
+        availableAt: new Date(now.getTime() + 1_000),
+        lastError: 'The model broke.',
+        failureCode: 'run_failed',
+        terminal: false,
+      });
+      expect((await storage.listPendingStarts(ORG, PROJECT_ID, { statuses: ['retry'] })).map(s => s.bindingId)).toEqual(
+        [binding.id],
+      );
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'running',
+        phase: 'planning',
+        probes: 0,
+        deadlineAt: expect.any(Number),
+      });
+      // The run it names is the kickoff's: a failure of that run is the card's, one of another isn't.
+      await engine.runFailed(
+        { ...card(item.id), role: 'work' },
+        { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'another-run', runKey: 'another-run' },
+      );
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'running' });
+      await engine.runFailed(
+        { ...card(item.id), role: 'work' },
+        { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'kickoff-started', runKey: 'kickoff-started' },
+      );
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({
+        state: 'needs_attention',
+        failure: 'run_failed',
+      });
+    });
+
     it('takes on a card with a run in flight but no run decision as running, naming no run', async () => {
       // A run the dispatcher queued no decision for (a person's turn with the phase's session):
       // the card's record names no run, so a Stop or failure told of a run in its phase is its.
