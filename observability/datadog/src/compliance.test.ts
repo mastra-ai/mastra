@@ -401,14 +401,15 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
 
   it('keeps the Mastra trace ID when the app extracts only W3C trace headers', async () => {
     const tracer = (await import('dd-trace')).default;
-    const styles = (tracer as any)._tracer._config.tracePropagationStyle;
-    const extract = styles.extract;
-    styles.extract = ['tracecontext'];
+    const propagation = (tracer as any)._tracer._config.propagation;
+    const extract = propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT;
+    expect(extract).toEqual(expect.any(Array));
+    propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = ['tracecontext'];
     try {
       const traceId = hexId(16);
       expect((await emit(makeSpan({ traceId, type: SpanType.AGENT_RUN }))).trace_id).toBe(traceId);
     } finally {
-      styles.extract = extract;
+      propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = extract;
     }
   });
 
