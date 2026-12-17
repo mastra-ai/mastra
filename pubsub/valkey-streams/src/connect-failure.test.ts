@@ -117,8 +117,9 @@ describe('a first connect that fails', () => {
   }, 15_000);
 });
 
-// The writer waits much longer than GLIDE's 250 ms default for a reply, so a
-// teardown command sent into an outage would hold close() up for as long.
+// Only a publish gets the long wait for a reply. If the commands a teardown
+// sends (CLIENT UNBLOCK, the group destroy, a reclaim pass in flight) waited
+// as long, close() during an outage would take minutes.
 describe('close() while Valkey is unreachable', () => {
   it('resolves within seconds with a grouped and a fan-out subscription open', async () => {
     const proxy = makeOutageProxy(valkeyTarget());

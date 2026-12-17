@@ -64,8 +64,12 @@ class ValkeyMulti {
     this.#batch.xgroupCreate(key, group, id, { mkStream: options.MKSTREAM });
     return this;
   }
-  async exec(): Promise<unknown[]> {
-    return (await (await this.getClient()).exec(this.#batch, true, { decoder: Decoder.String })) ?? [];
+  /** `timeout` replaces the client's `requestTimeout` for this transaction. */
+  async exec(options: { timeout?: number } = {}): Promise<unknown[]> {
+    return (
+      (await (await this.getClient()).exec(this.#batch, true, { decoder: Decoder.String, timeout: options.timeout })) ??
+      []
+    );
   }
 }
 
@@ -179,9 +183,18 @@ export class ValkeyStreamsClient {
     const result = await this.command(['GET', key]);
     return result === null ? null : text(result);
   }
-  /** The script's reply as GLIDE decodes it: a number, a string, or nested arrays of them. */
-  async eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown> {
-    return this.command(['EVAL', script, String(options.keys.length), ...options.keys, ...options.arguments]);
+  /**
+   * The script's reply as GLIDE decodes it: a number, a string, or nested
+   * arrays of them. `timeoutMs` replaces the client's `requestTimeout` for
+   * this call. GLIDE takes a timeout per batch, not per command, so the call
+   * is then sent as a batch of one.
+   */
+  async eval(script: string, options: { keys: string[]; arguments: string[] }, timeoutMs?: number): Promise<unknown> {
+    const args = ['EVAL', script, String(options.keys.length), ...options.keys, ...options.arguments];
+    if (timeoutMs === undefined) return this.command(args);
+    const batch = new Batch(false).customCommand(args);
+    const replies = await (await this.getClient()).exec(batch, true, { decoder: Decoder.String, timeout: timeoutMs });
+    return replies?.[0];
   }
   private getClient() {
     if (!this.#client) {

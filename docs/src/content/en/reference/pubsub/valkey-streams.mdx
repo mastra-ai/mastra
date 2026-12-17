@@ -65,7 +65,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
     name: 'valkeyOptions',
     type: 'ValkeyClientOptions',
     description:
-      "GLIDE connection options, including native client configuration. Unless you set `requestTimeout`, the connection that publishes, acknowledges and holds leases waits up to `publishRetryBudgetMs` (at least 120000 ms) for a reply instead of GLIDE's default 250 ms. A request that times out is not sent again, because Valkey may still run it.",
+      "GLIDE connection options, including native client configuration. Unless you set `requestTimeout`, `publish` waits for Valkey's reply for `publishRetryBudgetMs` or 120000 ms, whichever is longer, instead of GLIDE's default 250 ms. A publish that times out is not sent again, because Valkey may still run it. Every other command uses the client's `requestTimeout`.",
     isOptional: true,
   },
   {
