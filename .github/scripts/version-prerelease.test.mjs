@@ -142,6 +142,10 @@ test('add scopes packages, legacy flags include changed packages, and summaries 
   const legacy = changes().find(text => text.trim().endsWith('1.20'));
   assert.match(legacy, /"@mastra\/other": patch/);
   assert.match(legacy, /"@mastra\/core": minor/);
+  run('pnpm', 'changeset', '-mReview message', '-s', '--patch', '@mastra/core');
+  const attached = changes().find(text => text.trim().endsWith('Review message'));
+  assert.match(attached, /"@mastra\/core": patch/);
+  assert.match(attached, /"@mastra\/other": patch/);
   write('.changeset/broken.md', 'missing frontmatter');
   assert.match(run('pnpm', 'changeset', '--help'), /Usage/i);
 });
