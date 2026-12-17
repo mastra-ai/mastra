@@ -265,7 +265,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       buildId,
       templateId: found.templateId,
       status: found.status,
-      ...(finished && found.updatedAt ? { finishedAt: found.updatedAt } : {}),
+      ...(finished ? { finishedAt: found.updatedAt } : {}),
       ...(found.error ? { error: found.error } : {}),
       ...(found.failedStep ? { failedStep: found.failedStep } : {}),
       ...(logs.length ? { logs } : {}),
