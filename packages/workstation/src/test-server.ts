@@ -461,11 +461,24 @@ export async function startTestPlatform({
   const threadListHolds = new Map<string, Promise<void>>();
   /** One-shot work run after an agent's next thread list is read, before it's returned. */
   const afterThreadList = new Map<string, () => Promise<unknown>>();
+  // Thread lists being answered now, and the most at once; a list whose caller hung up stops counting.
+  let threadListsOpen = 0;
+  let threadListsPeak = 0;
   app.use(`${prefix}/memory/threads`, async (c, next) => {
     if (c.req.method !== 'GET') return next();
     const agentId = c.req.query('agentId') ?? '';
     threadListReads.set(agentId, (threadListReads.get(agentId) ?? 0) + 1);
-    await threadListHolds.get(agentId);
+    threadListsPeak = Math.max(threadListsPeak, ++threadListsOpen);
+    const hungUp = new Promise<void>(resolve => {
+      if (c.req.raw.signal.aborted) resolve();
+      else c.req.raw.signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    try {
+      await Promise.race([threadListHolds.get(agentId), hungUp]);
+    } finally {
+      threadListsOpen--;
+    }
+    if (c.req.raw.signal.aborted) return c.body(null, 499 as 400);
     const status = threadListFailures.get(agentId);
     if (status) return c.json({ error: 'Memory is unavailable' }, status as 503);
     await next();
@@ -476,7 +489,9 @@ export async function startTestPlatform({
   // The Platform's rules on a schedule made over the API (`withScheduleLimits`, `createSchedule`):
   // each run starts a new conversation, so no thread or resource; a five-field cron; and a repeating
   // schedule ends within 90 days, 30 unless it asks otherwise.
+  let scheduleListFailure = false;
   app.use(`${prefix}/schedules`, async (c, next) => {
+    if (c.req.method === 'GET' && scheduleListFailure) return c.json({ error: 'Schedules are unavailable' }, 503);
     if (c.req.method !== 'POST') return next();
     const body = (await c.req.raw.clone().json()) as {
       threadId?: unknown;
@@ -830,6 +845,12 @@ export async function startTestPlatform({
     },
     /** How many times an agent's thread list has been read. */
     threadListReads: (agentId: string) => threadListReads.get(agentId) ?? 0,
+    /** Thread lists being answered now, and the most answered at once; a list whose caller hung up stops counting. */
+    threadListsOpen: () => ({ now: threadListsOpen, peak: threadListsPeak }),
+    /** Fails every read of the schedule list until turned off. */
+    failScheduleLists: (fail: boolean) => {
+      scheduleListFailure = fail;
+    },
     /** Delays an agent's thread lists until the returned function is called. */
     holdThreadLists: (agentId: string) => {
       let release = () => {};
