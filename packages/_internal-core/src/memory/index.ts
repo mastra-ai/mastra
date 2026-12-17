@@ -4,6 +4,8 @@
  * decisions are identical across adapters.
  */
 
+export * from './thread-execution';
+
 /**
  * Observational memory columns that lifecycle writes depend on. Storage adapters merge these
  * into the table schema they get from `@mastra/core`, so the columns exist even when the

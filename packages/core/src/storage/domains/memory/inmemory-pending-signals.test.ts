@@ -60,4 +60,29 @@ describe('InMemoryMemory pending-signal rows', () => {
     const claimed = await memory.claimPendingSignals({ threadId: thread.id, runId: 'run-2', consumedIds: [] });
     expect(claimed.map(row => row.id)).toEqual([message.id]);
   });
+
+  // A writer that predates executions changes only the signal run and leaves the execution behind.
+  it('ignores an execution left behind for a run that is no longer the signal run', async () => {
+    const db = new InMemoryDB();
+    const memory = new InMemoryMemory({ db });
+    const thread = { id: 'thread-1', resourceId: 'resource-1', createdAt: new Date(), updatedAt: new Date() };
+    await memory.saveThread({ thread });
+    const execution = { runId: 'run-1', agentId: 'agent', generation: 1, ownerId: 'owner', state: 'active' as const };
+    await memory.transitionThreadExecution({ ...scope(thread), expected: null, next: execution });
+
+    db.signalRunIds.delete(thread.id);
+    expect(await memory.getThreadExecution(scope(thread))).toEqual({ status: 'found', current: { kind: 'idle' } });
+
+    db.signalRunIds.set(thread.id, 'run-2');
+    expect(await memory.getThreadExecution(scope(thread))).toEqual({
+      status: 'found',
+      current: { kind: 'legacy', runId: 'run-2' },
+    });
+    expect(await memory.transitionThreadExecution({ ...scope(thread), expected: execution, next: null })).toMatchObject(
+      { status: 'conflict' },
+    );
+    expect(db.signalRunIds.get(thread.id)).toBe('run-2');
+  });
 });
+
+const scope = (thread: { id: string; resourceId: string }) => ({ threadId: thread.id, resourceId: thread.resourceId });

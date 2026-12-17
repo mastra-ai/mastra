@@ -1,5 +1,14 @@
-import { withBufferedReflectionVerified } from '@internal/core/memory';
+import {
+  assertClaimExecution,
+  assertThreadExecutionTransition,
+  copyThreadExecution,
+  planThreadExecutionTransition,
+  sameThreadExecution,
+  threadExecutionFromRow,
+  withBufferedReflectionVerified,
+} from '@internal/core/memory';
 import { MessageList } from '../../../agent/message-list';
+import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
 import type { MastraDBMessage, StorageThreadType } from '../../../memory/types';
 import { normalizePerPage, calculatePagination } from '../../base';
 import { matchesRunFence, resolveRunFence, RunFenceConflictError } from '../../run-fencing';
@@ -33,6 +42,7 @@ import type {
   UpdateObservationalMemoryConfigInput,
 } from '../../types';
 import {
+  createStorageErrorId,
   filterByDateRange,
   jsonValueEquals,
   safelyParseJSON,
@@ -41,7 +51,14 @@ import {
 } from '../../utils';
 import type { InMemoryDB } from '../inmemory-db';
 import { MemoryStorage } from './base';
-import type { PendingSignalEnqueueResult } from './base';
+import type {
+  PendingSignalEnqueueResult,
+  ThreadExecution,
+  ThreadExecutionCurrent,
+  ThreadExecutionLookup,
+  ThreadExecutionTransitionInput,
+  ThreadExecutionTransitionResult,
+} from './base';
 import {
   assertActiveObservationsApplied,
   compareObservationalMemoryHeadOrder,
@@ -84,6 +101,7 @@ export class InMemoryMemory extends MemoryStorage {
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
   override readonly supportsPendingSignals: boolean = true;
+  override readonly supportsThreadAdmission: boolean = true;
   private db: InMemoryDB;
 
   constructor({ db }: { db: InMemoryDB }) {
@@ -99,6 +117,7 @@ export class InMemoryMemory extends MemoryStorage {
     this.db.threads.clear();
     this.db.messages.clear();
     this.db.signalRunIds.clear();
+    this.db.signalExecutions.clear();
     this.db.resources.clear();
     this.db.observationalMemory.clear();
     this.db.runFences.clear();
@@ -148,6 +167,17 @@ export class InMemoryMemory extends MemoryStorage {
   async saveThread({ thread, fence }: { thread: StorageThreadType; fence?: RunFence }): Promise<StorageThreadType> {
     assertNotQueueThreadId(thread.id, 'saveThread');
     this.assertFence(fence, 'saveThread');
+    const existing = this.db.threads.get(thread.id);
+    // `updateThreadResourceId` moves a thread through here; an execution must not follow it to another resource.
+    if (existing && existing.resourceId !== thread.resourceId && this.currentExecution(thread.id).kind === 'managed') {
+      throw new MastraError({
+        id: createStorageErrorId('INMEMORY', 'UPDATE_THREAD_RESOURCE_ID', 'EXECUTION_RUNNING'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: `Thread "${thread.id}" has a running execution and cannot move to another resource`,
+        details: { threadId: thread.id, resourceId: thread.resourceId },
+      });
+    }
     const key = thread.id;
     this.db.threads.set(key, thread);
     return thread;
@@ -184,6 +214,7 @@ export class InMemoryMemory extends MemoryStorage {
     if (isQueueThreadId(threadId)) return;
     this.db.threads.delete(threadId);
     this.db.signalRunIds.delete(threadId);
+    this.db.signalExecutions.delete(threadId);
 
     const pendingThreadId = pendingQueueThreadId(threadId);
     const takenThreadId = takenQueueThreadId(threadId);
@@ -862,6 +893,7 @@ export class InMemoryMemory extends MemoryStorage {
     const previous = this.db.signalRunIds.get(threadId);
     if (previous !== runId) this.releaseQueuedRows(threadId);
     this.db.signalRunIds.set(threadId, runId);
+    this.db.signalExecutions.delete(threadId);
   }
 
   async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
@@ -905,13 +937,20 @@ export class InMemoryMemory extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    execution,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    execution?: ThreadExecution;
   }): Promise<MastraDBMessage[]> {
     assertNotQueueThreadId(threadId, 'claimPendingSignals');
+    assertClaimExecution(runId, execution);
     if (!this.db.threads.has(threadId) || this.db.signalRunIds.get(threadId) !== runId) return [];
+    if (execution) {
+      const current = this.currentExecution(threadId);
+      if (current.kind !== 'managed' || !sameThreadExecution(current.execution, execution)) return [];
+    }
 
     // Taken rows belong to the thread, not to a run. A second live run taking on this thread is a
     // bug outside storage; this does not guard against it. Rows of a run that ended without its
@@ -953,7 +992,58 @@ export class InMemoryMemory extends MemoryStorage {
     if (current) {
       this.releaseQueuedRows(threadId);
       this.db.signalRunIds.delete(threadId);
+      this.db.signalExecutions.delete(threadId);
     }
+  }
+
+  async getThreadExecution({
+    threadId,
+    resourceId,
+  }: {
+    threadId: string;
+    resourceId?: string;
+  }): Promise<ThreadExecutionLookup> {
+    assertNotQueueThreadId(threadId, 'getThreadExecution');
+    const thread = this.db.threads.get(threadId);
+    if (!thread) return { status: 'thread-not-found' };
+    if (resourceId !== undefined && thread.resourceId !== resourceId) return { status: 'resource-mismatch' };
+    return { status: 'found', current: this.currentExecution(threadId) };
+  }
+
+  async transitionThreadExecution(input: ThreadExecutionTransitionInput): Promise<ThreadExecutionTransitionResult> {
+    assertThreadExecutionTransition(input);
+    const { threadId, resourceId, expected, next, consumedIds = [] } = input;
+    assertNotQueueThreadId(threadId, 'transitionThreadExecution');
+    const thread = this.db.threads.get(threadId);
+    if (!thread) return { status: 'thread-not-found' };
+    if (thread.resourceId !== resourceId) return { status: 'resource-mismatch' };
+
+    const plan = planThreadExecutionTransition(this.currentExecution(threadId), { expected, next });
+    if (!plan.write) return plan.result;
+
+    if (plan.settle) {
+      const pendingThreadId = pendingQueueThreadId(threadId);
+      const takenThreadId = takenQueueThreadId(threadId);
+      const consumed = new Set(consumedIds);
+      for (const row of this.signalRowsOf(threadId)) {
+        if (row.thread_id !== takenThreadId) continue;
+        if (consumed.has(row.id)) this.db.messages.delete(row.id);
+        else row.thread_id = pendingThreadId;
+      }
+    }
+    if (plan.release) this.releaseQueuedRows(threadId);
+    if (next) {
+      this.db.signalRunIds.set(threadId, next.runId);
+      this.db.signalExecutions.set(threadId, copyThreadExecution(next));
+    } else {
+      this.db.signalRunIds.delete(threadId);
+      this.db.signalExecutions.delete(threadId);
+    }
+    return plan.result;
+  }
+
+  private currentExecution(threadId: string): ThreadExecutionCurrent {
+    return threadExecutionFromRow(this.db.signalRunIds.get(threadId), this.db.signalExecutions.get(threadId));
   }
 
   async cancelPendingSignals({

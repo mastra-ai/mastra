@@ -1,3 +1,10 @@
+import type {
+  ThreadExecution,
+  ThreadExecutionCurrent,
+  ThreadExecutionLookup,
+  ThreadExecutionTransitionInput,
+  ThreadExecutionTransitionResult,
+} from '@internal/core/memory';
 import type { MastraMessageContentV2 } from '../../../agent';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
 import type { MastraDBMessage, StorageThreadType } from '../../../memory/types';
@@ -50,8 +57,20 @@ function isPlainObj(value: unknown): value is Record<string, unknown> {
 
 export type PendingSignalEnqueueResult = 'accepted' | 'run-closed' | 'thread-not-found';
 
+export type {
+  ThreadExecution,
+  ThreadExecutionCurrent,
+  ThreadExecutionLookup,
+  ThreadExecutionTransitionInput,
+  ThreadExecutionTransitionResult,
+};
+
 function pendingSignalsNotSupportedError(adapterName: string): Error {
   return new Error(`Pending agent signals are not supported by this storage adapter (${adapterName}).`);
+}
+
+function threadAdmissionNotSupportedError(adapterName: string): Error {
+  return new Error(`Thread admission is not supported by this storage adapter (${adapterName}).`);
 }
 
 // Constants for metadata key validation
@@ -109,6 +128,16 @@ export abstract class MemoryStorage extends StorageDomain {
   get pendingSignalsSharedAcrossProcesses(): boolean {
     return !!this.supportsPendingSignals;
   }
+
+  /**
+   * Whether this adapter implements `getThreadExecution`,
+   * `transitionThreadExecution` and the `execution` argument of
+   * `claimPendingSignals`, with reads that see every committed transition.
+   * Requires `supportsPendingSignals`. Adapters that set it must pass the
+   * thread admission conformance suite.
+   * @experimental
+   */
+  readonly supportsThreadAdmission?: boolean = false;
 
   private threadMetadataUpdateQueues = new Map<string, Promise<void>>();
 
@@ -361,6 +390,9 @@ export abstract class MemoryStorage extends StorageDomain {
   //   `QUEUE_THREAD_PREFIX` (`assertNotQueueThreadId`). `deleteThread` given
   //   such an id changes nothing, as for a thread that does not exist.
   // - The signal run survives `saveThread` and `updateThread`.
+  // - On adapters with `supportsThreadAdmission`, the signal run can carry a
+  //   `ThreadExecution`, which follows the same rules as the signal run, and
+  //   `updateThreadResourceId` rejects a move while the thread has one.
   //
   // Every method below rejects a reserved thread id and changes no thread's
   // `updatedAt`. Each change to a row is an update of its thread id or its
@@ -407,7 +439,8 @@ export abstract class MemoryStorage extends StorageDomain {
    * When the recorded run is not `runId`, none included, the thread's queued
    * rows move to pending, since the run they waited for is gone. Recording
    * the same run again leaves them queued. Changes no message.
-   * Records nothing when the thread does not exist.
+   * Records nothing when the thread does not exist. The recorded run carries
+   * no `ThreadExecution`.
    * @experimental
    */
   async setSignalRun(_args: { threadId: string; runId: string }): Promise<void> {
@@ -461,12 +494,17 @@ export abstract class MemoryStorage extends StorageDomain {
    * rows are messages and are not returned.
    * Otherwise, including for a missing thread, return nothing and change
    * nothing. Does not change any `createdAt`.
+   *
+   * With `execution` (on adapters with `supportsThreadAdmission`), the thread's
+   * execution must also equal it in full, so a stale segment of the same run
+   * takes nothing. `execution.runId` must be `runId`.
    * @experimental
    */
   async claimPendingSignals(_args: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    execution?: ThreadExecution;
   }): Promise<MastraDBMessage[]> {
     throw pendingSignalsNotSupportedError(this.constructor.name);
   }
@@ -483,7 +521,9 @@ export abstract class MemoryStorage extends StorageDomain {
    * became the signal run deletes only what it consumed and leaves the other
    * taken rows to that run. Pending rows and messages are untouched. The
    * delete goes by id, so repeating a close changes nothing while no consumed
-   * id is sent again.
+   * id is sent again. Clearing the signal run also clears its
+   * `ThreadExecution`. Runs admitted through `transitionThreadExecution`
+   * close through it instead, which rejects a stale close entirely.
    * @experimental
    */
   async closeSignalRun(_args: { threadId: string; runId: string; consumedIds: string[] }): Promise<void> {
@@ -511,6 +551,63 @@ export abstract class MemoryStorage extends StorageDomain {
    */
   async listPendingSignals(_args: { threadId: string }): Promise<MastraDBMessage[]> {
     throw pendingSignalsNotSupportedError(this.constructor.name);
+  }
+
+  // ============================================
+  // Thread admission
+  //
+  // A `ThreadExecution` marks the thread's signal run as admitted: one
+  // execution per thread, replaced only by a compare-and-set against the
+  // exact execution the caller saw. It is stored beside the signal run and is
+  // only valid while its `runId` is the signal run, so a writer that only
+  // knows `setSignalRun` and `closeSignalRun` leaves a `legacy` or `idle`
+  // thread, never a stale managed one. Reads go to the primary. The marker
+  // never appears in thread reads or metadata; `saveThread` and
+  // `updateThread` keep it, `deleteThread` removes it, and `copyThread` and
+  // `cloneThread` do not copy it.
+  // ============================================
+
+  /**
+   * The thread's signal run and execution, read from the primary.
+   * With `resourceId`, a thread of another resource answers
+   * `resource-mismatch`.
+   * @experimental
+   */
+  async getThreadExecution(_args: { threadId: string; resourceId?: string }): Promise<ThreadExecutionLookup> {
+    throw threadAdmissionNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * Atomically replace the thread's execution `expected` with `next`, in one
+   * transaction that locks the thread row only for its duration. Never
+   * creates the thread.
+   *
+   * - `thread-not-found` / `resource-mismatch` when the thread is missing or
+   *   belongs to another resource. Nothing changes.
+   * - `applied` with `changed: false` when the thread already has `next`
+   *   (an idle thread for a null `next`). Nothing changes, so sending a
+   *   transition again after a lost response does not settle or promote rows
+   *   twice. A late close also sees an idle thread: `changed: false` does not
+   *   establish ownership or authorize publishing a terminal event, and it
+   *   does not prove this call's `consumedIds` were settled: they were only
+   *   if an earlier attempt of the same transition committed.
+   * - `conflict` with the current state when it is not `expected`, compared
+   *   in full. A `legacy` signal run never matches. Nothing changes, so a
+   *   stale close deletes none of the rows its successor took.
+   * - Otherwise `applied` with `changed: true`:
+   *   - When the signal run changes (start from idle, replacement, close),
+   *     queued rows move to pending.
+   *   - When a run is closed (`next` null) or replaced by another run, taken
+   *     rows in `consumedIds` are deleted and the other taken rows move to
+   *     pending.
+   *   - A transition of the same run (park, resume, new generation) changes
+   *     only the execution; queued rows keep waiting.
+   *
+   * Does not change the thread's `updatedAt`.
+   * @experimental
+   */
+  async transitionThreadExecution(_args: ThreadExecutionTransitionInput): Promise<ThreadExecutionTransitionResult> {
+    throw threadAdmissionNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -578,7 +675,9 @@ export abstract class MemoryStorage extends StorageDomain {
    * Unlike a plain `saveThread`, this preserves the thread's `createdAt` and moves the
    * `resourceId` of every message row so the thread and its history stay consistent under
    * the new owner. Same-resource calls are a no-op. Callers are responsible for authorizing
-   * the reassignment; this method performs no ownership checks.
+   * the reassignment; this method performs no ownership checks. Adapters with
+   * `supportsThreadAdmission` reject a move while the thread has a
+   * `ThreadExecution`.
    *
    * @param args.threadId - The thread to reassign.
    * @param args.resourceId - The resource that should own the thread after the call.

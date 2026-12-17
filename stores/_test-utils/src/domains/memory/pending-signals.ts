@@ -4,6 +4,7 @@ import type { MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
 import type { MastraStorage, MemoryStorage } from '@mastra/core/storage';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createSampleMessageV2, createSampleThread } from './data';
+import { createThreadAdmissionTest } from './thread-admission';
 
 export interface PendingSignalsTestOptions {
   storage: MastraStorage;
@@ -1290,4 +1291,6 @@ export function createPendingSignalsTest({ storage, peerStorage }: PendingSignal
       });
     });
   });
+
+  createThreadAdmissionTest({ storage, peerStorage });
 }

@@ -1,14 +1,27 @@
 import {
   assertActiveObservationsApplied,
+  assertClaimExecution,
+  assertThreadExecutionTransition,
   isAppendOnlySince,
   isBufferedChunkCoveredByCursor,
   isBufferedReflectionUnchangedSince,
   maxObservationCursor,
   planReflectionGenerationText,
+  planThreadExecutionTransition,
+  sameThreadExecution,
+  serializeThreadExecution,
+  threadExecutionFromRow,
   withObservationalMemoryLifecycleColumns,
   withBufferedReflectionVerified,
 } from '@internal/core/memory';
-import type { UpdateActiveObservationsResult, UpdateBufferedObservationsResult } from '@internal/core/memory';
+import type {
+  ThreadExecution,
+  ThreadExecutionLookup,
+  ThreadExecutionTransitionInput,
+  ThreadExecutionTransitionResult,
+  UpdateActiveObservationsResult,
+  UpdateBufferedObservationsResult,
+} from '@internal/core/memory';
 import type { MastraMessageContentV2 } from '@mastra/core/agent';
 import { MessageList } from '@mastra/core/agent';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
@@ -103,10 +116,12 @@ import { runPrune, resolveTargets } from '../../retention';
  * `pendingQueueThreadId(threadId)` until a run takes them and `takenQueueThreadId(threadId)` after,
  * so they are not part of any thread until `saveMessages` moves them to one. The thread's
  * `signalRunId`, not in core's shared schema, is the only run allowed to insert for a run or to
- * claim; `init()` adds it here.
+ * claim; `init()` adds it here. `signalExecution` holds the serialized `ThreadExecution` admitted
+ * with the signal run.
  */
 const SIGNAL_THREAD_COLUMNS = {
   signalRunId: { type: 'text', nullable: true },
+  signalExecution: { type: 'text', nullable: true },
 } satisfies Record<string, StorageColumn>;
 /**
  * Context-window branches joined into one `UNION ALL`. SQLite rejects more than 500 compound terms,
@@ -178,6 +193,8 @@ export class MemoryLibSQL extends MemoryStorage {
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
   override readonly supportsPendingSignals: boolean = true;
+  /** Off on an embedded replica, whose local reads can miss another instance's writes. */
+  override readonly supportsThreadAdmission: boolean;
 
   override get pendingSignalsSharedAcrossProcesses(): boolean {
     return this.#sharedAcrossProcesses;
@@ -209,6 +226,11 @@ export class MemoryLibSQL extends MemoryStorage {
     const client = resolveClient(config);
     this.#client = client;
     this.#embeddedReplica = config.embeddedReplica === true;
+    // As for Vault: a local client passed in without `embeddedReplica: false` may be a replica.
+    this.supportsThreadAdmission = !(
+      this.#embeddedReplica ||
+      ('client' in config && config.embeddedReplica !== false && !isRemoteClient(config.client))
+    );
     // `LibSQLStore` passes what it knows of the whole connection config. Built directly, a domain on a url
     // is shared unless the database lives in memory, and a client passed in only when it is remote.
     this.#sharedAcrossProcesses =
@@ -1450,6 +1472,17 @@ export class MemoryLibSQL extends MemoryStorage {
             return normalized;
           }
 
+          const { signalRunId, signalExecution } = row as unknown as Record<string, unknown>;
+          if (threadExecutionFromRow(signalRunId, signalExecution).kind === 'managed') {
+            throw new MastraError({
+              id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD_RESOURCE_ID', 'EXECUTION_RUNNING'),
+              domain: ErrorDomain.STORAGE,
+              category: ErrorCategory.USER,
+              text: `Thread "${threadId}" has a running execution and cannot move to another resource`,
+              details: { threadId, resourceId },
+            });
+          }
+
           const now = new Date();
           await tx.execute({
             sql: `UPDATE "${TABLE_THREADS}" SET "resourceId" = ?, "updatedAt" = ? WHERE id = ?`,
@@ -1468,6 +1501,7 @@ export class MemoryLibSQL extends MemoryStorage {
         }
       });
     } catch (error) {
+      if (error instanceof MastraError) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD_RESOURCE_ID', 'FAILED'),
@@ -2070,7 +2104,10 @@ export class MemoryLibSQL extends MemoryStorage {
                     WHERE thread_id = ? AND EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" IS NOT ?)`,
               args: [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId), threadId, runId],
             },
-            { sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = ? WHERE id = ?`, args: [runId, threadId] },
+            {
+              sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = ?, "signalExecution" = NULL WHERE id = ?`,
+              args: [runId, threadId],
+            },
           ],
           'write',
         ),
@@ -2175,38 +2212,60 @@ export class MemoryLibSQL extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    execution,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    execution?: ThreadExecution;
   }): Promise<MastraDBMessage[]> {
     assertNotQueueThreadId(threadId, 'claimPendingSignals');
+    assertClaimExecution(runId, execution);
     const isSignalRun = `EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" = ?)`;
     const takenThreadId = takenQueueThreadId(threadId);
+    // Taken rows belong to the thread, not to a run. A second live run taking on this thread is a
+    // bug outside storage; this does not guard against it. Rows of a run that ended without its
+    // close come back here, consumed ones included, instead of staying out of reach.
+    const statements = [
+      {
+        sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ? AND ${isSignalRun}`,
+        args: [takenThreadId, pendingQueueThreadId(threadId), threadId, runId],
+      },
+      {
+        // consumedIds can hold every signal a long run consumed, so it is bound as one JSON
+        // array. Rows are sorted after the read.
+        sql: `SELECT id, content, role, type, "createdAt", thread_id, ${THREAD_RESOURCE_ID_COLUMN}
+              FROM "${TABLE_MESSAGES}"
+              WHERE thread_id = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${isSignalRun}`,
+        args: [threadId, takenThreadId, JSON.stringify(consumedIds), threadId, runId],
+      },
+    ];
     try {
-      // Taken rows belong to the thread, not to a run. A second live run taking on this thread is a
-      // bug outside storage; this does not guard against it. Rows of a run that ended without its
-      // close come back here, consumed ones included, instead of staying out of reach.
-      const [, claimed] = await this.#write('claimPendingSignals', () =>
-        this.#client.batch(
-          [
-            {
-              sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ? AND ${isSignalRun}`,
-              args: [takenThreadId, pendingQueueThreadId(threadId), threadId, runId],
-            },
-            {
-              // consumedIds can hold every signal a long run consumed, so it is bound as one JSON
-              // array. Rows are sorted after the read.
-              sql: `SELECT id, content, role, type, "createdAt", thread_id, ${THREAD_RESOURCE_ID_COLUMN}
-                    FROM "${TABLE_MESSAGES}"
-                    WHERE thread_id = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${isSignalRun}`,
-              args: [threadId, takenThreadId, JSON.stringify(consumedIds), threadId, runId],
-            },
-          ],
-          'write',
-        ),
+      if (!execution) {
+        const [, claimed] = await this.#write('claimPendingSignals', () => this.#client.batch(statements, 'write'));
+        return this.#parseSignalRows(threadId, claimed!.rows);
+      }
+      // With an execution, a stale segment of the same run takes nothing. The stored execution is
+      // read and compared field by field with the rules every adapter shares, inside the write
+      // transaction, so a transition cannot land between the check and the claim.
+      const claimed = await this.#db.executeWriteOperationWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            const thread = (
+              await tx.execute({
+                sql: `SELECT "signalRunId", "signalExecution" FROM "${TABLE_THREADS}" WHERE id = ?`,
+                args: [threadId],
+              })
+            ).rows[0];
+            if (!thread) return [];
+            const current = threadExecutionFromRow(thread.signalRunId, thread.signalExecution);
+            if (current.kind !== 'managed' || !sameThreadExecution(current.execution, execution)) return [];
+            await tx.execute(statements[0]!);
+            return (await tx.execute(statements[1]!)).rows;
+          }),
+        'claimPendingSignals',
       );
-      return this.#parseSignalRows(threadId, claimed!.rows);
+      return this.#parseSignalRows(threadId, claimed);
     } catch (error) {
       throw this.#pendingSignalError('CLAIM_PENDING_SIGNALS', error, { threadId, runId });
     }
@@ -2247,7 +2306,7 @@ export class MemoryLibSQL extends MemoryStorage {
               args: [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId), threadId, runId],
             },
             {
-              sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = NULL WHERE id = ? AND "signalRunId" = ?`,
+              sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = NULL, "signalExecution" = NULL WHERE id = ? AND "signalRunId" = ?`,
               args: [threadId, runId],
             },
           ],
@@ -2256,6 +2315,88 @@ export class MemoryLibSQL extends MemoryStorage {
       );
     } catch (error) {
       throw this.#pendingSignalError('CLOSE_SIGNAL_RUN', error, { threadId, runId });
+    }
+  }
+
+  async getThreadExecution({
+    threadId,
+    resourceId,
+  }: {
+    threadId: string;
+    resourceId?: string;
+  }): Promise<ThreadExecutionLookup> {
+    assertNotQueueThreadId(threadId, 'getThreadExecution');
+    try {
+      const result = await this.#client.execute({
+        sql: `SELECT "resourceId", "signalRunId", "signalExecution" FROM "${TABLE_THREADS}" WHERE id = ?`,
+        args: [threadId],
+      });
+      const thread = result.rows[0];
+      if (!thread) return { status: 'thread-not-found' };
+      if (resourceId !== undefined && thread.resourceId !== resourceId) return { status: 'resource-mismatch' };
+      return { status: 'found', current: threadExecutionFromRow(thread.signalRunId, thread.signalExecution) };
+    } catch (error) {
+      throw this.#pendingSignalError('GET_THREAD_EXECUTION', error, { threadId });
+    }
+  }
+
+  async transitionThreadExecution(input: ThreadExecutionTransitionInput): Promise<ThreadExecutionTransitionResult> {
+    assertThreadExecutionTransition(input);
+    const { threadId, resourceId, expected, next, consumedIds = [] } = input;
+    assertNotQueueThreadId(threadId, 'transitionThreadExecution');
+    const takenThreadId = takenQueueThreadId(threadId);
+    const pendingThreadId = pendingQueueThreadId(threadId);
+    try {
+      // BEGIN IMMEDIATE: no other connection or process writes between the read and the writes. A
+      // SQLITE_BUSY retry reruns the read, so a transition whose first attempt committed answers
+      // `changed: false`.
+      return await this.#db.executeWriteOperationWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            const result = await tx.execute({
+              sql: `SELECT "resourceId", "signalRunId", "signalExecution" FROM "${TABLE_THREADS}" WHERE id = ?`,
+              args: [threadId],
+            });
+            const thread = result.rows[0];
+            if (!thread) return { status: 'thread-not-found' } as const;
+            if (thread.resourceId !== resourceId) return { status: 'resource-mismatch' } as const;
+
+            const plan = planThreadExecutionTransition(
+              threadExecutionFromRow(thread.signalRunId, thread.signalExecution),
+              { expected, next },
+            );
+            if (!plan.write) return plan.result;
+
+            const statements: { sql: string; args: InValue[] }[] = [];
+            if (plan.settle) {
+              statements.push(
+                {
+                  sql: `DELETE FROM "${TABLE_MESSAGES}" WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?))`,
+                  args: [takenThreadId, JSON.stringify(consumedIds)],
+                },
+                {
+                  sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ?`,
+                  args: [pendingThreadId, takenThreadId],
+                },
+              );
+            }
+            if (plan.release) {
+              statements.push({
+                sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ?`,
+                args: [pendingThreadId, queuedQueueThreadId(threadId)],
+              });
+            }
+            statements.push({
+              sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = ?, "signalExecution" = ? WHERE id = ?`,
+              args: [next?.runId ?? null, next ? serializeThreadExecution(next) : null, threadId],
+            });
+            for (const statement of statements) await tx.execute(statement);
+            return plan.result;
+          }),
+        'transitionThreadExecution',
+      );
+    } catch (error) {
+      throw this.#pendingSignalError('TRANSITION_THREAD_EXECUTION', error, { threadId });
     }
   }
 

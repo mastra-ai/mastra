@@ -21,6 +21,7 @@ describe('Pending agent signals on InMemoryStore', () => {
     const memory = await new MockStore().getStore('memory');
     expect(memory?.supportsPendingSignals).toBe(true);
     expect(memory?.pendingSignalsSharedAcrossProcesses).toBe(false);
+    expect(memory?.supportsThreadAdmission).toBe(true);
   });
 });
 

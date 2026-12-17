@@ -27,6 +27,19 @@ describe('MemoryStorage without pending signals', () => {
   it('reports no support and no sharing', () => {
     expect(memory.supportsPendingSignals).toBe(false);
     expect(memory.pendingSignalsSharedAcrossProcesses).toBe(false);
+    expect(memory.supportsThreadAdmission).toBe(false);
+  });
+
+  it.each([
+    ['getThreadExecution', () => memory.getThreadExecution({ threadId })],
+    [
+      'transitionThreadExecution',
+      () => memory.transitionThreadExecution({ threadId, resourceId: 'resource-1', expected: null, next: null }),
+    ],
+  ] as const)('rejects %s', async (_name, call) => {
+    await expect(call()).rejects.toThrow(
+      'Thread admission is not supported by this storage adapter (AdapterWithoutPendingSignals).',
+    );
   });
 
   it.each([

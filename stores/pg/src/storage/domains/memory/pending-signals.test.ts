@@ -6,7 +6,7 @@ import type { MemoryStorage } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import type { PoolConfig } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PostgresStore } from '../../index';
+import { exportSchemas, PostgresStore } from '../../index';
 import { connectionString } from '../../test-utils';
 
 // Postgres-specific behavior of pending agent signals. The shared conformance tests run from
@@ -710,6 +710,34 @@ describe('Pending signals across two processes', () => {
     expect(await storedThreadId()).toEqual([pendingThreadOf(thread)]);
     expect(ids(await claim(thread, runId))).toEqual([queued.id]);
   });
+
+  // A process on a release without executions writes only "signalRunId" and leaves the execution behind.
+  it('ignores an execution left behind by a process that only writes the signal run', async () => {
+    const thread = await newThread();
+    const scope = { threadId: thread.id, resourceId: thread.resourceId };
+    const execution = { runId: newRun(), agentId: 'agent', generation: 1, ownerId: 'owner', state: 'active' as const };
+    await ctx.memory.transitionThreadExecution({ ...scope, expected: null, next: execution });
+    const writeSignalRun = (runId: string | null) =>
+      ctx.pool.query(`UPDATE "${ctx.schemaName}"."mastra_threads" SET "signalRunId" = $2 WHERE id = $1`, [
+        thread.id,
+        runId,
+      ]);
+
+    await writeSignalRun(null);
+    expect(await ctx.peer.getThreadExecution(scope)).toEqual({ status: 'found', current: { kind: 'idle' } });
+
+    const legacyRun = newRun();
+    await writeSignalRun(legacyRun);
+    expect(await ctx.peer.getThreadExecution(scope)).toEqual({
+      status: 'found',
+      current: { kind: 'legacy', runId: legacyRun },
+    });
+    expect(await ctx.peer.transitionThreadExecution({ ...scope, expected: execution, next: null })).toEqual({
+      status: 'conflict',
+      current: { kind: 'legacy', runId: legacyRun },
+    });
+    expect(await ctx.memory.getSignalRun({ threadId: thread.id })).toBe(legacyRun);
+  });
 });
 
 describe('Pending-signal schema', () => {
@@ -740,6 +768,7 @@ describe('Pending-signal schema', () => {
     ).rows;
 
   const expectedColumns = [
+    { table_name: 'mastra_threads', column_name: 'signalExecution', data_type: 'text', is_nullable: 'YES' },
     { table_name: 'mastra_threads', column_name: 'signalRunId', data_type: 'text', is_nullable: 'YES' },
   ];
 
@@ -758,7 +787,9 @@ describe('Pending-signal schema', () => {
       );
       await legacyMemory.saveMessages({ messages });
       // The tables as a release without pending signals left them.
-      await admin.query(`ALTER TABLE "${schemaName}"."mastra_threads" DROP COLUMN "signalRunId"`);
+      await admin.query(
+        `ALTER TABLE "${schemaName}"."mastra_threads" DROP COLUMN "signalRunId", DROP COLUMN "signalExecution"`,
+      );
       expect(await signalColumns(schemaName)).toEqual([]);
       // Message reads and writes name no signal column, so they work before the migration runs.
       const added = createSampleMessageV2({ threadId: thread.id, resourceId: thread.resourceId });
@@ -805,6 +836,67 @@ describe('Pending-signal schema', () => {
       await store.init();
 
       expect(await signalColumns(schemaName)).toEqual(expectedColumns);
+    });
+  });
+
+  it('upgrades a database with signal runs but no executions, and reads a run it left behind as legacy', async () => {
+    await onFreshSchema('execupgrade', async (schemaName, stores) => {
+      const before = new PostgresStore({ id: 'signals-before-executions', connectionString, schemaName });
+      stores.push(before);
+      const beforeMemory = await memoryOf(before);
+      const thread = await beforeMemory.saveThread({ thread: createSampleThread() as StorageThreadType });
+      const runId = newRun();
+      await admin.query(`ALTER TABLE "${schemaName}"."mastra_threads" DROP COLUMN "signalExecution"`);
+      // A release with pending signals but without executions records the run in the old column only.
+      await admin.query(`UPDATE "${schemaName}"."mastra_threads" SET "signalRunId" = $2 WHERE id = $1`, [
+        thread.id,
+        runId,
+      ]);
+
+      const upgraded = new PostgresStore({ id: 'signals-with-executions', connectionString, schemaName });
+      stores.push(upgraded);
+      const memory = await memoryOf(upgraded);
+      expect(await signalColumns(schemaName)).toEqual(expectedColumns);
+
+      const scope = { threadId: thread.id, resourceId: thread.resourceId };
+      expect(await memory.getThreadExecution(scope)).toEqual({ status: 'found', current: { kind: 'legacy', runId } });
+      const next = { runId: newRun(), agentId: 'agent', generation: 1, ownerId: 'owner', state: 'active' as const };
+      expect(await memory.transitionThreadExecution({ ...scope, expected: null, next })).toEqual({
+        status: 'conflict',
+        current: { kind: 'legacy', runId },
+      });
+      await memory.closeSignalRun({ threadId: thread.id, runId, consumedIds: [] });
+      expect(await memory.transitionThreadExecution({ ...scope, expected: null, next })).toMatchObject({
+        status: 'applied',
+        changed: true,
+      });
+    });
+  });
+
+  it('exports the execution column with the signal run column', () => {
+    const ddl = exportSchemas('export_exec');
+    expect(ddl).toContain(`ALTER TABLE "export_exec"."mastra_threads" ADD COLUMN IF NOT EXISTS "signalRunId" TEXT;`);
+    expect(ddl).toContain(
+      `ALTER TABLE "export_exec"."mastra_threads" ADD COLUMN IF NOT EXISTS "signalExecution" TEXT;`,
+    );
+  });
+
+  it('offers thread admission only when reads go to the primary', async () => {
+    await onFreshSchema('replica', async (schemaName, stores) => {
+      const pool = new Pool({ connectionString });
+      const readPool = new Pool({ connectionString });
+      try {
+        const primaryOnly = new PostgresStore({ id: 'admission-primary', pool, schemaName });
+        const sameReadPool = new PostgresStore({ id: 'admission-same-read', pool, readPool: pool, schemaName });
+        const withReplica = new PostgresStore({ id: 'admission-replica', pool, readPool, schemaName });
+        stores.push(primaryOnly, sameReadPool, withReplica);
+        expect((await memoryOf(primaryOnly)).supportsThreadAdmission).toBe(true);
+        expect((await memoryOf(sameReadPool)).supportsThreadAdmission).toBe(true);
+        expect((await memoryOf(withReplica)).supportsThreadAdmission).toBe(false);
+      } finally {
+        await Promise.allSettled(stores.splice(0).map(store => store.close()));
+        await Promise.allSettled([pool.end(), readPool.end()]);
+      }
     });
   });
 });

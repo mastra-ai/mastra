@@ -276,7 +276,11 @@ export class LibSQLStore extends MastraCompositeStore {
     const scores = new ScoresLibSQL(domainConfig);
     const workflows = new WorkflowsLibSQL(domainConfig);
     const workflowDefinitions = new WorkflowDefinitionsLibSQL(domainConfig);
-    const memory = new MemoryLibSQL(domainConfig);
+    // A supplied local client doesn't tell us whether reads come from an embedded replica.
+    const memory = new MemoryLibSQL({
+      ...domainConfig,
+      embeddedReplica: 'url' in config ? domainConfig.embeddedReplica : undefined,
+    });
     const knowledge = new KnowledgeLibSQL({
       ...domainConfig,
       storageIsolationKey: config.storageIsolationKey ?? getLibSQLKnowledgeIsolationKey(config, this.client),

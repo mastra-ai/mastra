@@ -25,6 +25,7 @@ import type {
 import type { AgentVersion } from './agents';
 import type { MCPClientVersion } from './mcp-clients';
 import type { MCPServerVersion } from './mcp-servers';
+import type { ThreadExecution } from './memory/base';
 import type { TraceEntry } from './observability';
 import type { FeedbackRecord } from './observability/feedback';
 import type { LogRecord } from './observability/logs';
@@ -55,6 +56,8 @@ export class InMemoryDB {
   readonly messages = new Map<string, StorageMessageType>();
   /** Each thread's signal run id, keyed by thread id. Kept apart from `threads` so thread reads never return it. */
   readonly signalRunIds = new Map<string, string>();
+  /** The execution admitted with each thread's signal run, valid only while its runId is the signal run. */
+  readonly signalExecutions = new Map<string, ThreadExecution>();
   readonly resources = new Map<string, StorageResourceType>();
   readonly workflows = new Map<string, StorageWorkflowRun>();
   /** Storage v2 run headers, keyed like `workflows`. */
@@ -154,6 +157,7 @@ export class InMemoryDB {
     this.threads.clear();
     this.messages.clear();
     this.signalRunIds.clear();
+    this.signalExecutions.clear();
     this.resources.clear();
     this.workflows.clear();
     this.workflowRunHeaders.clear();

@@ -209,7 +209,13 @@ describe('LibSQL pending signals', () => {
       try {
         const messageColumns = await columnsOf(url, 'mastra_messages');
         expect(messageColumns.filter(name => name.startsWith('signal'))).toEqual([]);
-        expect(await columnsOf(url, 'mastra_threads')).toContain('signalRunId');
+        expect(await columnsOf(url, 'mastra_threads')).toEqual(
+          expect.arrayContaining(['signalRunId', 'signalExecution']),
+        );
+        expect(await memory.getThreadExecution({ threadId: thread.id })).toEqual({
+          status: 'found',
+          current: { kind: 'idle' },
+        });
 
         const listed = await memory.listMessages({
           threadId: thread.id,
@@ -245,8 +251,9 @@ describe('LibSQL pending signals', () => {
 
         const columns = await columnsOf(url, 'mastra_messages');
         expect(columns.filter(name => name.startsWith('signal'))).toEqual([]);
-        expect((await columnsOf(url, 'mastra_threads')).filter(name => name === 'signalRunId')).toEqual([
+        expect((await columnsOf(url, 'mastra_threads')).filter(name => name.startsWith('signal'))).toEqual([
           'signalRunId',
+          'signalExecution',
         ]);
         const listed = await second!.listMessages({ threadId: thread.id, perPage: false });
         expect(listed.messages.map(message => message.id)).toEqual(messageIds);
@@ -293,6 +300,83 @@ describe('LibSQL pending signals', () => {
         expect(await columnsOf(url, 'mastra_threads')).not.toContain('signalRunId');
       } finally {
         client.close();
+      }
+    });
+
+    // A release with pending signals but without executions added only "signalRunId", and its
+    // processes write only that column.
+    it('adds the execution column to a database with signal runs, and reads a run left by an older process as legacy', async () => {
+      const url = tempDbUrl();
+      const { thread } = await createDatabaseWithoutSignalColumns(url);
+      const runId = `run-${randomUUID()}`;
+      const client = createClient({ url });
+      try {
+        await client.execute(`ALTER TABLE mastra_threads ADD COLUMN "signalRunId" TEXT`);
+        await client.execute({
+          sql: `UPDATE mastra_threads SET "signalRunId" = ? WHERE id = ?`,
+          args: [runId, thread.id],
+        });
+
+        const { store, memory } = await openMemory(url);
+        try {
+          expect((await columnsOf(url, 'mastra_threads')).filter(name => name.startsWith('signal'))).toEqual([
+            'signalRunId',
+            'signalExecution',
+          ]);
+          const scope = { threadId: thread.id, resourceId: thread.resourceId };
+          expect(await memory.getThreadExecution(scope)).toEqual({
+            status: 'found',
+            current: { kind: 'legacy', runId },
+          });
+
+          await memory.closeSignalRun({ threadId: thread.id, runId, consumedIds: [] });
+          const execution = {
+            runId: `run-${randomUUID()}`,
+            agentId: 'agent',
+            generation: 1,
+            ownerId: 'owner',
+            state: 'active' as const,
+          };
+          await memory.transitionThreadExecution({ ...scope, expected: null, next: execution });
+          // The older process clears and later sets the signal run, leaving the execution behind.
+          await client.execute({
+            sql: `UPDATE mastra_threads SET "signalRunId" = NULL WHERE id = ?`,
+            args: [thread.id],
+          });
+          expect(await memory.getThreadExecution(scope)).toEqual({ status: 'found', current: { kind: 'idle' } });
+          const legacyRun = `run-${randomUUID()}`;
+          await client.execute({
+            sql: `UPDATE mastra_threads SET "signalRunId" = ? WHERE id = ?`,
+            args: [legacyRun, thread.id],
+          });
+          expect(await memory.transitionThreadExecution({ ...scope, expected: execution, next: null })).toEqual({
+            status: 'conflict',
+            current: { kind: 'legacy', runId: legacyRun },
+          });
+        } finally {
+          await store.close();
+        }
+      } finally {
+        client.close();
+      }
+    });
+
+    it('offers thread admission on a database file and declines it on an embedded replica or an unknown local client', async () => {
+      const url = tempDbUrl();
+      const fileStore = new LibSQLStore({ id: 'admission-file', url });
+      const client = createClient({ url });
+      const clientStore = new LibSQLStore({ id: 'admission-client', client });
+      try {
+        expect((await fileStore.getStore('memory'))!.supportsThreadAdmission).toBe(true);
+        expect((await clientStore.getStore('memory'))!.supportsThreadAdmission).toBe(false);
+        // What `LibSQLStore` passes for a url with `syncUrl`; opening a real replica needs a sync server.
+        expect(new MemoryLibSQL({ client, embeddedReplica: true }).supportsThreadAdmission).toBe(false);
+        expect(new MemoryLibSQL({ client }).supportsThreadAdmission).toBe(false);
+        expect(new MemoryLibSQL({ client, embeddedReplica: false }).supportsThreadAdmission).toBe(true);
+      } finally {
+        await clientStore.close();
+        client.close();
+        await fileStore.close();
       }
     });
 
@@ -817,6 +901,55 @@ describe('LibSQL pending signals', () => {
       expect(
         (await memory.claimPendingSignals({ threadId: thread.id, runId, consumedIds: [] })).map(message => message.id),
       ).toEqual([queued.id]);
+    } finally {
+      client.close();
+      await store.close();
+    }
+  });
+
+  // The stored execution is compared by its fields, as the shared rules read it, not as text: another
+  // writer may store the same execution with its keys in another order or with extra keys.
+  it('claims for a stored execution written with reordered and extra keys, and for nothing it cannot parse', async () => {
+    const url = tempDbUrl();
+    const { store, memory } = await openMemory(url);
+    const client = createClient({ url });
+    const writeExecution = (threadId: string, stored: string) =>
+      client.execute({ sql: `UPDATE mastra_threads SET "signalExecution" = ? WHERE id = ?`, args: [stored, threadId] });
+    try {
+      const thread = await newThread(memory);
+      const scope = { threadId: thread.id, resourceId: thread.resourceId };
+      const execution = {
+        runId: `run-${randomUUID()}`,
+        agentId: 'agent',
+        generation: 2,
+        ownerId: 'owner',
+        state: 'active' as const,
+      };
+      await memory.transitionThreadExecution({ ...scope, expected: null, next: execution });
+      const { state, ownerId, generation, agentId, runId } = execution;
+      await writeExecution(thread.id, JSON.stringify({ note: 'extra', state, ownerId, generation, agentId, runId }));
+
+      expect(await memory.getThreadExecution(scope)).toEqual({
+        status: 'found',
+        current: { kind: 'managed', execution },
+      });
+      const signal = signalFor(thread);
+      await memory.enqueuePendingSignal({ message: signal });
+      const claim = (by = execution) =>
+        memory.claimPendingSignals({ threadId: thread.id, runId, consumedIds: [], execution: by });
+      expect((await claim()).map(message => message.id)).toEqual([signal.id]);
+      expect(await claim({ ...execution, generation: 1 })).toEqual([]);
+
+      // Unparseable or incomplete, the run reads as legacy: a fenced claim takes nothing.
+      for (const stored of ['{not json', JSON.stringify({ runId, agentId, ownerId, state })]) {
+        await writeExecution(thread.id, stored);
+        expect(await memory.getThreadExecution(scope)).toEqual({ status: 'found', current: { kind: 'legacy', runId } });
+        expect(await claim()).toEqual([]);
+        expect(await memory.transitionThreadExecution({ ...scope, expected: execution, next: null })).toMatchObject({
+          status: 'conflict',
+        });
+      }
+      expect(await memory.getSignalRun({ threadId: thread.id })).toBe(runId);
     } finally {
       client.close();
       await store.close();
