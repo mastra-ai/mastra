@@ -2,6 +2,7 @@ import type { Mastra } from '@mastra/core/mastra';
 import {
   getObservabilityStorageCapabilities,
   implementsObservabilityStorageMethod,
+  NO_OBSERVABILITY_STORAGE_CAPABILITIES,
 } from '../handlers/observability-shared';
 import type { ObservabilityStorageCapabilities } from '../handlers/observability-shared';
 
@@ -38,6 +39,7 @@ const NO_STORE: StoreCapabilities = {
 
 /** `undefined` when the store lookup failed, so the next call tries again. */
 async function resolveStoreCapabilities(mastra: Mastra): Promise<StoreCapabilities | undefined> {
+  if (mastra.observability?.getReader?.()) return resolveReaderCapabilities(mastra);
   let store;
   try {
     store = await mastra.getStorage()?.getStore('observability');
@@ -56,6 +58,44 @@ async function resolveStoreCapabilities(mastra: Mastra): Promise<StoreCapabiliti
       implementsObservabilityStorageMethod(store, 'getTraceLight') ||
       implementsObservabilityStorageMethod(store, 'getStructure'),
   };
+}
+
+/**
+ * With an observability reader, the observability routes are answered by the reader, so its `GET /capabilities`
+ * says which of their tools work. `undefined` when it doesn't answer with JSON, so the next call asks again.
+ */
+async function resolveReaderCapabilities(mastra: Mastra): Promise<StoreCapabilities | undefined> {
+  let answer: unknown;
+  try {
+    const response = await mastra.observability!.getReader!()!.handle(
+      new Request('http://localhost/api/observability/capabilities', { headers: { accept: 'application/json' } }),
+      { path: '/capabilities', environment: mastra.getEnvironment?.() },
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    answer = await response.json();
+  } catch {
+    return undefined;
+  }
+  return {
+    observability: overlay(NO_OBSERVABILITY_STORAGE_CAPABILITIES, (answer as { capabilities?: unknown })?.capabilities),
+    scores: { list: true, analyze: true },
+    traceStructure: true,
+  };
+}
+
+/** `defaults` (all false) with each boolean the answer sends, nested ones included. */
+function overlay<T extends object>(defaults: T, answer: unknown): T {
+  if (!answer || typeof answer !== 'object') return defaults;
+  const result: Record<string, unknown> = { ...(defaults as Record<string, unknown>) };
+  for (const [key, current] of Object.entries(result)) {
+    const value = (answer as Record<string, unknown>)[key];
+    if (current && typeof current === 'object') result[key] = overlay(current, value);
+    else if (typeof value === 'boolean') result[key] = value;
+  }
+  return result as T;
 }
 
 /**
