@@ -121,6 +121,8 @@ export function buildDurableResumeEventData(
       resumePath?: any;
       /** Resume label (the tool call id for agent runs) that picks one parked step. */
       label?: string;
+      /** The foreach item the label names. */
+      forEachIndex?: number;
       /** The InngestAgent resume claim the resumed segment holds until it ends. */
       claim?: RunFence;
     };

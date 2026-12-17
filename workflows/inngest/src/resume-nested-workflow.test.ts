@@ -28,6 +28,9 @@ import { init, serve as inngestServe } from './index';
  * 2. When the child finishes, Inngest re-executes the resume block to deliver
  *    the memoized invoke result. The child is no longer suspended on that pass;
  *    the engine now replays the memoized invoke instead of throwing.
+ *
+ * It also covers which step `resume()` picks when it names no step, or a
+ * resume label that names one item of a foreach.
  */
 
 const DEV_SERVER_PORT = 4210;
@@ -102,7 +105,83 @@ function buildWorkflows(inngest: Inngest) {
     .then(labelInnerWorkflow)
     .commit();
 
-  return { outerIdWorkflow, labelWorkflow, innerStepAction, labelStepAction };
+  // Scenario 3: resume that names no step.
+  const noStepAction = vi.fn().mockImplementation(async ({ resumeData, suspend }) => {
+    if (!resumeData?.suspect) {
+      return await suspend({ message: 'Who is the suspect?' });
+    }
+    return { suspect: resumeData.suspect };
+  });
+  const noStepInnerWorkflow = createWorkflow({
+    id: 'no-step-inner-wf',
+    inputSchema: suspectSchema,
+    outputSchema: suspectSchema,
+  })
+    .then(
+      createStep({
+        id: 'no-step-step',
+        inputSchema: suspectSchema,
+        outputSchema: suspectSchema,
+        suspendSchema: z.object({ message: z.string() }),
+        resumeSchema: suspectSchema,
+        execute: noStepAction,
+      }),
+    )
+    .commit();
+  const noStepWorkflow = createWorkflow({
+    id: 'no-step-main-wf',
+    inputSchema: suspectSchema,
+    outputSchema: suspectSchema,
+  })
+    .then(noStepInnerWorkflow)
+    .commit();
+
+  // Scenario 4: foreach items, each suspended under its own resume label, top-level and nested.
+  const itemStep = createStep({
+    id: 'item-step',
+    inputSchema: suspectSchema,
+    outputSchema: suspectSchema,
+    suspendSchema: z.object({ message: z.string() }),
+    resumeSchema: suspectSchema,
+    execute: async ({ inputData, resumeData, suspend }) => {
+      if (!resumeData?.suspect) {
+        return await suspend({ message: `Who is ${inputData.suspect}?` }, { resumeLabel: `item-${inputData.suspect}` });
+      }
+      return { suspect: resumeData.suspect };
+    },
+  });
+  const foreachWorkflow = createWorkflow({
+    id: 'foreach-label-wf',
+    inputSchema: z.array(suspectSchema),
+    outputSchema: z.array(suspectSchema),
+  })
+    .foreach(itemStep, { concurrency: 2 })
+    .commit();
+  const nestedForeachInner = createWorkflow({
+    id: 'nested-foreach-inner-wf',
+    inputSchema: z.array(suspectSchema),
+    outputSchema: z.array(suspectSchema),
+  })
+    .foreach(itemStep, { concurrency: 2 })
+    .commit();
+  const nestedForeachWorkflow = createWorkflow({
+    id: 'nested-foreach-main-wf',
+    inputSchema: z.array(suspectSchema),
+    outputSchema: z.array(suspectSchema),
+  })
+    .then(nestedForeachInner)
+    .commit();
+
+  return {
+    outerIdWorkflow,
+    labelWorkflow,
+    noStepWorkflow,
+    foreachWorkflow,
+    nestedForeachWorkflow,
+    innerStepAction,
+    labelStepAction,
+    noStepAction,
+  };
 }
 
 async function waitForFunctionRegistration(expectedFnIds: string[], maxAttempts = 30): Promise<void> {
@@ -146,6 +225,9 @@ beforeAll(async () => {
     workflows: {
       outerIdWorkflow: workflows.outerIdWorkflow,
       labelWorkflow: workflows.labelWorkflow,
+      noStepWorkflow: workflows.noStepWorkflow,
+      foreachWorkflow: workflows.foreachWorkflow,
+      nestedForeachWorkflow: workflows.nestedForeachWorkflow,
     } as any,
   });
 
@@ -196,7 +278,13 @@ beforeAll(async () => {
 
   // Trigger registration, then wait until the dev server sees our functions.
   await fetch(`http://localhost:${HANDLER_PORT}/inngest/api`, { method: 'PUT' }).catch(() => {});
-  await waitForFunctionRegistration(['workflow.outer-id-main-wf', 'workflow.label-main-wf']);
+  await waitForFunctionRegistration([
+    'workflow.outer-id-main-wf',
+    'workflow.label-main-wf',
+    'workflow.no-step-main-wf',
+    'workflow.foreach-label-wf',
+    'workflow.nested-foreach-main-wf',
+  ]);
 }, 120_000);
 
 afterAll(async () => {
@@ -250,5 +338,37 @@ describe('nested workflow suspend/resume (#23182)', () => {
       result: { suspect: 'labeled-suspect' },
     });
     expect(resumeResult.steps['label-inner-wf']).toMatchObject({ status: 'success' });
+  });
+
+  it('resumes the one suspended child step when resume() names no step', async () => {
+    const { noStepWorkflow, noStepAction } = workflows;
+
+    const run = await noStepWorkflow.createRun();
+    const initialResult = await run.start({ inputData: { suspect: 'initial-suspect' } });
+    expect(initialResult.status).toBe('suspended');
+
+    const resumeResult = await run.resume({ resumeData: { suspect: 'unnamed-suspect' } });
+
+    expect(noStepAction).toHaveBeenCalledTimes(2);
+    expect(resumeResult).toMatchObject({
+      status: 'success',
+      result: { suspect: 'unnamed-suspect' },
+    });
+    expect(resumeResult.steps['no-step-inner-wf']).toMatchObject({ status: 'success' });
+  });
+
+  it.each([
+    ['a foreach', 'foreachWorkflow'],
+    ['a nested foreach', 'nestedForeachWorkflow'],
+  ] as const)('resumes only the item of %s its resume label names', async (_, key) => {
+    const run = await workflows[key].createRun();
+    const initialResult = await run.start({ inputData: [{ suspect: 'a' }, { suspect: 'b' }] });
+    expect(initialResult.status).toBe('suspended');
+
+    const first = await run.resume({ label: 'item-b', resumeData: { suspect: 'B' } });
+    expect(first.status).toBe('suspended');
+
+    const second = await run.resume({ label: 'item-a', resumeData: { suspect: 'A' } });
+    expect(second).toMatchObject({ status: 'success', result: [{ suspect: 'A' }, { suspect: 'B' }] });
   });
 });

@@ -579,6 +579,25 @@ export class InngestRun<
           typeof step === 'string' ? step : step?.id,
         );
       }
+    } else {
+      // Without a step, resume the one suspended step, down to its nested leaf, as core's resume does.
+      const suspendedStepPaths = Object.keys(snapshot.suspendedPaths ?? {}).flatMap(stepId => {
+        const stepResult = snapshot.context?.[stepId] as { status?: string; suspendPayload?: any } | undefined;
+        if (stepResult?.status !== 'suspended') return [];
+        const nestedPath = stepResult.suspendPayload?.__workflow_meta?.path;
+        return [Array.isArray(nestedPath) ? [stepId, ...nestedPath] : [stepId]];
+      });
+      if (suspendedStepPaths.length === 0) {
+        throw new Error('No suspended steps found in this workflow run');
+      }
+      if (suspendedStepPaths.length > 1) {
+        const pathStrings = suspendedStepPaths.map(path => `[${path.join(', ')}]`);
+        throw new Error(
+          `Multiple suspended steps found: ${pathStrings.join(', ')}. ` +
+            'Please specify which step to resume using the "step" parameter.',
+        );
+      }
+      steps = suspendedStepPaths[0]!;
     }
 
     const suspendedStep = this.workflowSteps[steps?.[0] ?? ''];
@@ -628,6 +647,9 @@ export class InngestRun<
             steps,
             resumePayload: resumeDataToUse,
             resumePath: steps?.[0] ? (snapshot?.suspendedPaths?.[steps?.[0]] as any) : undefined,
+            label: params.label,
+            // A label can name one item of a foreach; only that item resumes, as in core's resume.
+            forEachIndex: snapshotResumeLabel?.foreachIndex,
           },
           requestContext: mergedRequestContext,
           actor: params.actor,
