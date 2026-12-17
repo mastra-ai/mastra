@@ -201,8 +201,9 @@ export interface BackgroundProcessConfig {
   /**
    * Send the agent a notification when a background process exits on its own, with its
    * exit code and the tail of its output. An idle thread is woken by it. Needs the
-   * `notifications` storage domain. Skipped when the process was stopped with `kill_process`
-   * or by a cancelled run; sent when it hit its timeout. Default: false.
+   * `notifications` storage domain. Sent when it hit its timeout; skipped when stopped with
+   * `kill_process`. A process stopped by a cancelled run is noted on the thread without
+   * waking it. Default: false.
    */
   notifyOnExit?: boolean;
 }
