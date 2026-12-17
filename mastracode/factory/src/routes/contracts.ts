@@ -1015,6 +1015,8 @@ const sessionRowFields = {
   runByFactory: z.literal(true).optional(),
   /** A followed card's session waiting on a person. */
   waitingSessionId: z.string().optional(),
+  /** The displayed rewrite must travel with the decision, even if the session parks again. */
+  waitingRewrite: z.object({ toolCallId: z.string(), proposalId: z.string().uuid(), reason: z.string() }).optional(),
 };
 
 const sessionRowSchema = z.object({

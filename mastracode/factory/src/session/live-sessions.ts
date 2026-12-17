@@ -1,5 +1,6 @@
 import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import type { PubSub } from '@mastra/core/events';
+import { z } from 'zod';
 
 import { touchFeed } from '../feed-events.js';
 import type { SourceControlSession } from '../storage/domains/source-control/base.js';
@@ -11,7 +12,9 @@ export interface LiveSession {
   readonly run: { isRunning(): boolean };
   readonly state: { get(): Readonly<{ factoryOrgId?: string; factoryProjectId?: string }> };
   readonly displayState: {
-    get(): { pendingSuspensions: ReadonlyMap<string, { toolName: string; toolCallId?: string }> };
+    get(): {
+      pendingSuspensions: ReadonlyMap<string, { toolName: string; toolCallId?: string; suspendPayload?: unknown }>;
+    };
   };
   subscribe(listener: (event: AgentControllerEvent) => void): () => void;
 }
@@ -30,7 +33,10 @@ export interface SessionRows {
 export interface ParkedRun {
   toolName: string;
   suspendedAt: number;
+  rewrite?: { toolCallId: string; proposalId: string; reason: string };
 }
+
+const rewritePrompt = z.object({ id: z.string().uuid(), reason: z.string().min(1) });
 
 interface TrackedSession {
   session: LiveSession;
@@ -117,7 +123,12 @@ export class LiveSessions {
       const { toolName, toolCallId = address } = pending;
       if (callId !== undefined && callId !== toolCallId) continue;
       const suspendedAt = tracked.suspendedAt.get(toolCallId) ?? tracked.seenAt;
-      if (!oldest || suspendedAt < oldest.suspendedAt) oldest = { toolName, suspendedAt };
+      if (oldest && suspendedAt >= oldest.suspendedAt) continue;
+      oldest = { toolName, suspendedAt };
+      if (toolName === 'source_control_rewrite_branch') {
+        const prompt = rewritePrompt.safeParse(pending.suspendPayload);
+        if (prompt.success) oldest.rewrite = { toolCallId, proposalId: prompt.data.id, reason: prompt.data.reason };
+      }
     }
     return oldest;
   }

@@ -28,6 +28,7 @@ import { createProjectSessionsReader } from '../routes/project-sessions.js';
 import { buildSourceControlSessionRoutes } from '../routes/source-control-sessions.js';
 import { fakeRouteAuth, mountApiRoutes } from '../routes/test-utils.js';
 import { createSharedFactoryDatabaseForTests } from '../storage/test-utils.js';
+import { LiveSessions } from './live-sessions.js';
 import { rewriteApprovalContext } from './rewrite-approval.js';
 import { createSourceControlTools } from './source-control-tools.js';
 
@@ -353,6 +354,7 @@ async function scenario(local = false) {
       callId?: string;
       proposalId?: string | null;
       controller?: Parameters<typeof buildSourceControlSessionRoutes>[0]['controller'];
+      live?: LiveSessions;
     } = {},
   ) => {
     const app = new Hono();
@@ -360,7 +362,14 @@ async function scenario(local = false) {
       if (!local) c.set('factoryAuthUser' as never, actor as never);
       await next();
     });
-    app.use('*', rewriteApprovalContext(local ? undefined : ({} as never), storage));
+    app.use(
+      '*',
+      rewriteApprovalContext(
+        local ? undefined : ({} as never),
+        storage,
+        (sessionId, toolCallId) => options.live?.parked(sessionId, toolCallId)?.toolName,
+      ),
+    );
     if (options.controller) {
       const sourceControls = [storage];
       mountApiRoutes(
@@ -528,6 +537,7 @@ describe('GitLab branch repair through a Factory session', () => {
         }),
       });
       const memory = new MockMemory({ storage });
+      let live: LiveSessions;
       async function open(threadId?: string) {
         const workspace = new Workspace({ name: 'session', sandbox: s.sandbox as never });
         const sessionSandbox = async (id: string): Promise<Workspace['sandbox']> =>
@@ -549,6 +559,7 @@ describe('GitLab branch repair through a Factory session', () => {
           modes: [{ id: 'build', name: 'Build', default: true, agent: mastra.getAgent('repair') }],
         });
         await controller.init();
+        live = new LiveSessions(controller);
         return controller.createSession({
           id: 'session',
           resourceId: 'session',
@@ -573,6 +584,18 @@ describe('GitLab branch repair through a Factory session', () => {
         expect.objectContaining({ type: 'tool_suspended', toolName: 'source_control_rewrite_branch' }),
       );
       expect(s.remote()).toBe(s.previous);
+      const pending = events.find(event => (event as { type: string }).type === 'tool_suspended') as {
+        suspendPayload: { id: string };
+      };
+      const proposalId = pending.suspendPayload.id;
+      expect(live!.parked('session', 'call-1')?.rewrite).toMatchObject({
+        proposalId,
+        toolCallId: 'call-1',
+        reason: expect.stringContaining(input.commit),
+      });
+      expect(pending.suspendPayload).toMatchObject({
+        resumeSchema: { properties: { proposalId: { const: proposalId } } },
+      });
       if (path === 'restart') {
         await s.restart();
         session = await open(session.thread.getId()!);
@@ -582,14 +605,7 @@ describe('GitLab branch repair through a Factory session', () => {
         });
         await session.restoreStoredToolSuspension('call-1');
       }
-      const pending = events.find(event => (event as { type: string }).type === 'tool_suspended') as {
-        suspendPayload: { id: string };
-      };
-      const proposalId = pending.suspendPayload.id;
-      expect(pending.suspendPayload).toMatchObject({
-        resumeSchema: { properties: { proposalId: { const: proposalId } } },
-      });
-      const answer = (id: string | null) =>
+      const answer = (id: string | null, actor = owner) =>
         s.throughHttp(
           async resumeData => {
             if (parked) throw new Error('Expected the real parked approval route');
@@ -604,9 +620,12 @@ describe('GitLab branch repair through a Factory session', () => {
           },
           path === 'admin'
             ? { ...owner, workosId: 'admin', organizationRoles: { org: ['admin'] }, rolesReported: true }
-            : owner,
-          { parked, proposalId: id, controller: { getSession: async () => session } as never },
+            : actor,
+          { parked, live, proposalId: id, controller: { getSession: async () => session } as never },
         );
+      if (path === 'parked') {
+        await expect(answer(proposalId, { ...owner, workosId: 'follower' })).rejects.toThrow(/direct approval/);
+      }
       await expect(answer(null)).rejects.toThrow(/proposal/);
       expect(proposalId).not.toBe(oldId);
       await expect(answer(oldId)).rejects.toThrow(/proposal/);

@@ -80,6 +80,7 @@ export interface SessionListRow {
   runByFactory?: boolean;
   /** A followed card's phase session that waits on a person, answerable from this row. */
   waitingSessionId?: string;
+  waitingRewrite?: SessionRowWire['waitingRewrite'];
   updatedAt: string;
 }
 
@@ -146,6 +147,7 @@ export function presentSessionRow(wire: SessionRowWire, presentation: SessionRow
     ...(wire.childRows ? { childRows: wire.childRows.map(child => presentSessionRow(child, presentation)) } : {}),
     ...(wire.phaseLabel !== undefined ? { phaseLabel: wire.phaseLabel } : {}),
     ...(wire.runByFactory ? { runByFactory: true } : {}),
+    ...(wire.waitingRewrite && { waitingRewrite: wire.waitingRewrite }),
     ...(wire.waitingSessionId !== undefined ? { waitingSessionId: wire.waitingSessionId } : {}),
   };
   if (wire.origin === 'user') {
