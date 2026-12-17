@@ -446,6 +446,8 @@ export function durableFinishEvent<OUTPUT>({
   request: { body?: unknown } | undefined;
   response?: MastraOnFinishCallbackArgs<OUTPUT>['response'];
 }): MastraOnFinishCallbackArgs<OUTPUT> {
+  const reasoning = steps.flatMap((s: any) => s?.reasoning ?? []);
+  const reasoningText = reasoning.map((part: ReasoningChunk) => part.payload.text).join('');
   return {
     runId,
     ...(model.modelId && model.provider && model.version ? { model } : {}),
@@ -463,8 +465,8 @@ export function durableFinishEvent<OUTPUT>({
     staticToolCalls: [],
     staticToolResults: [],
     files: [],
-    sources: [],
-    reasoning: [],
+    sources: steps.flatMap((s: any) => s?.sources ?? []),
+    reasoning,
     content: [],
     finishReason: data.stepResult?.reason ?? 'stop',
     usage: normalizeUsage(data.output?.usage),
@@ -473,7 +475,7 @@ export function durableFinishEvent<OUTPUT>({
     request: request ?? { body: undefined },
     // The process running the run keeps no per-step response, so it passes the run's last response.
     response: steps.at(-1)?.response ?? response ?? {},
-    reasoningText: undefined,
+    reasoningText: reasoningText || undefined,
     providerMetadata: undefined,
   };
 }
