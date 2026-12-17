@@ -11,7 +11,10 @@ import {
 } from '@mastra/playground-ui/components/Dialog';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { SettingsSkeleton } from '@mastra/playground-ui/new/settings';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+
+import { queryKeys } from '../../../../api/keys';
 
 import {
   useGithubSwitchQuery,
@@ -119,6 +122,12 @@ export function GithubAppsSwitchRows() {
   const github = useGithubStatusQuery().data;
   const legacy = github?.mode === 'legacy';
   const query = useGithubSwitchQuery(legacy);
+  const queryClient = useQueryClient();
+  // Another admin switched the org after GitHub status was cached: refetch it, so the page shows GitHub connected.
+  const switchedSinceStatus = legacy && query.data?.mode === 'connect';
+  useEffect(() => {
+    if (switchedSinceStatus) void queryClient.invalidateQueries({ queryKey: queryKeys.githubStatus() });
+  }, [switchedSinceStatus, queryClient]);
   if (!legacy) return null;
   if (query.isPending) return <SettingsSkeleton variant="item" label="Loading the GitHub app" rows={1} />;
   if (query.isError) {

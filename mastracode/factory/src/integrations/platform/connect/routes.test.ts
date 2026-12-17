@@ -37,6 +37,7 @@ function buildApp(
     resolveTools?: ConnectToolsSource['resolveTools'];
     isAdmin?: boolean;
     reconnectParams?: (connectionId: string) => Promise<Record<string, string>>;
+    onConnectSession?: (input: { orgId: string; connectionId: string }) => Promise<void>;
     /** Storage the bindings remember linked connections in, as boot linking gives them. */
     linkStore?: PlatformConnectLinkStore;
   } = {},
@@ -71,6 +72,7 @@ function buildApp(
       connectionIntegrationIds: [integrationId],
       binding,
       ...(integrationId === 'gitlab' && options.reconnectParams ? { reconnectParams: options.reconnectParams } : {}),
+      ...(integrationId === 'gitlab' && options.onConnectSession ? { onConnectSession: options.onConnectSession } : {}),
     };
   });
   const projectId = options.connectToolsProjectId;
@@ -284,6 +286,17 @@ describe('platform connect routes', () => {
         headers: expect.objectContaining({ authorization: 'Bearer platform-secret' }),
       }),
     );
+  });
+
+  it('tells the provider which org started the session, and the connection it is for', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => json(SESSION, 201));
+    const onConnectSession = vi.fn(async () => {});
+    const app = buildApp(org1(), fetchImpl, { onConnectSession });
+
+    const response = await app.request('/web/integrations/platform/gitlab/connect-session', { method: 'POST' });
+
+    expect(response.status).toBe(201);
+    expect(onConnectSession).toHaveBeenCalledWith({ orgId: 'org1', connectionId: 'conn-new' });
   });
 
   it('passes the connection settings the form collected to the platform when minting the session', async () => {

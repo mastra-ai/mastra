@@ -150,10 +150,12 @@ async function setup(
     generic,
     /** What each app token reaches on GitHub; null makes GitHub refuse it. */
     apps,
-    /** Installs an app on another account, as its own connection. */
-    install: (id: string, integrationId: string, token: string, install: AppInstall) => {
+    /** Installs an app on another account, as its own connection, through a session `orgId` started. */
+    install: async (id: string, integrationId: string, token: string, install: AppInstall, orgId = 'org-1') => {
       apps[token] = install;
       addApp(id, integrationId, token, install);
+      const [provider] = integration.platformConnectProviders();
+      await provider!.onConnectSession!({ orgId, connectionId: id });
     },
     /** Adds an org connection made through Mastra Connect elsewhere, not linked to the Factory project. */
     addOrgConnection: (
@@ -322,7 +324,7 @@ describe('GitHub app switch', () => {
 
   describe('using an app connection the org made elsewhere', () => {
     it('offers it, and links it to the Factory project so the switch can go ahead', async () => {
-      const { status, useConnection, addOrgConnection, platform, switchApps } = await setup({ github: null });
+      const { status, useConnection, addOrgConnection, platform, switchApps, modes } = await setup({ github: null });
       addOrgConnection('conn-org', 'tok-org', { installationId: 900, account: 'acme', repositories: [101] });
 
       expect(await (await status()).json()).toMatchObject({
@@ -335,6 +337,7 @@ describe('GitHub app switch', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ linked: true });
       expect(platform.linked.has('conn-org')).toBe(true);
+      await expect(modes.claimedConnections('org-1', ['conn-org'])).resolves.toEqual(new Set(['conn-org']));
 
       expect(await (await status()).json()).toMatchObject({
         connections: [{ id: 'conn-org', status: 'active', accountLogin: 'acme' }],
@@ -468,12 +471,12 @@ describe('GitHub app switch', () => {
   it('picks up the accounts the app is installed on after the switch, like the legacy app does', async () => {
     const { switchApps, githubStatus, install, modes, platform } = await setup();
     expect((await switchApps()).status).toBe(200);
-    install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', {
+    await install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', {
       installationId: 910,
       account: 'globex',
       repositories: [201],
     });
-    install('conn-github-initech', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-initech', {
+    await install('conn-github-initech', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-initech', {
       installationId: 920,
       account: 'initech',
       repositories: [301],
@@ -500,6 +503,53 @@ describe('GitHub app switch', () => {
     expect(contextReads()).toBe(before);
   });
 
+  it("never records another org's installation when it picks up new ones", async () => {
+    const { switchApps, githubStatus, install, modes } = await setup();
+    expect((await switchApps()).status).toBe(200);
+    // Every tenant sees the project's app connections; this one org-2's admin made.
+    await install(
+      'conn-github-globex',
+      FACTORY_GITHUB_PROVIDER_KEY,
+      'tok-github-globex',
+      { installationId: 910, account: 'globex', repositories: [201] },
+      'org-2',
+    );
+
+    const response = await githubStatus();
+    expect(response.status).toBe(200);
+    expect((await response.json()).installations.map((installation: { installationId: number }) => installation.installationId)).toEqual([900]);
+    expect((await modes.get('org-1')).installations?.map(installation => installation.installationId)).toEqual([900]);
+    await expect(modes.orgsForInstallation(910)).resolves.toEqual([]);
+  });
+
+  it("plans and switches with the org's own installations only, so another org's can't block or join it", async () => {
+    const { status, switchApps, install, apps, modes } = await setup();
+    await install(
+      'conn-github-globex',
+      FACTORY_GITHUB_PROVIDER_KEY,
+      'tok-github-globex',
+      { installationId: 910, account: 'globex', repositories: [201] },
+      'org-2',
+    );
+    const broken = { installationId: 930, account: 'umbrella', repositories: [401] };
+    await install('conn-github-umbrella', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-umbrella', broken, 'org-2');
+    apps['tok-github-umbrella'] = null;
+
+    const response = await status();
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.connections.map((connection: { id: string }) => connection.id)).toEqual(['conn-github']);
+    expect(body.plan).toMatchObject({
+      ready: true,
+      missing: { unreadable: [] },
+      installations: [{ installationId: 900, accountLogin: 'acme' }],
+    });
+
+    expect((await switchApps()).status).toBe(200);
+    expect((await modes.get('org-1')).installations?.map(installation => installation.installationId)).toEqual([900]);
+    await expect(modes.orgsForInstallation(910)).resolves.toEqual([]);
+  });
+
   it('keeps an installation another replica recorded when it picks up a new one', async () => {
     const { switchApps, status, githubStatus, install, modes } = await setup();
     expect((await switchApps()).status).toBe(200);
@@ -517,7 +567,7 @@ describe('GitHub app switch', () => {
         },
       ],
     });
-    install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', {
+    await install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', {
       installationId: 910,
       account: 'globex',
       repositories: [201],
@@ -534,7 +584,7 @@ describe('GitHub app switch', () => {
     const { switchApps, githubStatus, install, apps, modes } = await setup();
     expect((await switchApps()).status).toBe(200);
     const globex = { installationId: 910, account: 'globex', repositories: [201] };
-    install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', globex);
+    await install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', globex);
     apps['tok-github-globex'] = null;
 
     expect((await githubStatus()).status).toBe(200);

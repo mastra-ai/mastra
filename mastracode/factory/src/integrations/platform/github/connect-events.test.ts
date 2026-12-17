@@ -185,6 +185,17 @@ describe('Connect GitHub events', () => {
     expect(dispatch).toHaveBeenCalledTimes(2);
   });
 
+  it('still delivers a delivery it already saw through a connection that serves no org', async () => {
+    const { handle, dispatch } = setup();
+    const copy = { sourceEventId: 'gh-shared', dedupeKey: 'gh-shared' };
+    await handle(connectEvent('pull_request.opened', pullRequestPayload(), { ...copy, connectionId: 'conn-other' }));
+    expect(dispatch).not.toHaveBeenCalled();
+
+    await handle(connectEvent('pull_request.opened', pullRequestPayload(), copy));
+
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves Dependabot alerts to the worker sync, without dispatching them', async () => {
     const { handle, dispatch, ingestFactoryEvent } = setup();
     await handle(connectEvent('dependabot_alert.created', { alert: { number: 1 } }));
@@ -277,8 +288,16 @@ describe('Connect GitHub events', () => {
         { installationId: 7, repositoryId: 101, orgId: 'org-2' },
       ];
       const storage = modeStorage({ 'org-1': switched });
+      const reads = vi.fn();
+      const counted = {
+        ...storage,
+        settings: {
+          ...storage.settings,
+          get: async (orgId: string, userId: string) => (reads(orgId), storage.settings.get(orgId, userId)),
+        },
+      } as unknown as PlatformGithubModeStorage;
       const repositories = linked(links);
-      const modes = new PlatformGithubModes(() => storage);
+      const modes = new PlatformGithubModes(() => counted);
       const ingestFactoryEvent = vi.fn(async (..._args: unknown[]) => ({ status: 'committed' }) as never);
       const dispatch = vi.fn<typeof dispatchGithubWebhook>().mockResolvedValue({
         delivered: 1,
@@ -294,13 +313,11 @@ describe('Connect GitHub events', () => {
         getRepositoryCollaboratorPermission: vi.fn(async () => 'none' as const),
       } as unknown as GithubWebhookDispatchIntegration;
       const clock = { now: 100_000 };
-      const sleep = vi.fn(async (ms: number) => void (clock.now += ms));
       const handle = connectGithubEventHandler({
         delivery: { controller: {} as never, github, ingestFactoryEvent, dispatch },
         repositories,
         modes,
         now: () => clock.now,
-        sleep,
       });
       await expect(modes.get('org-2')).resolves.toMatchObject({ mode: 'legacy' });
       const switchOrg2 = async () => {
@@ -308,7 +325,8 @@ describe('Connect GitHub events', () => {
         await storage.settings.save('org-2', '__platform_github_mode__', switched);
       };
       const orgsOf = (call: number) => (ingestFactoryEvent.mock.calls[call]?.[1] as { orgIds?: string[] })?.orgIds;
-      return { handle, clock, sleep, switchOrg2, orgsOf, ingestFactoryEvent };
+      const org2Reads = () => reads.mock.calls.filter(([orgId]) => orgId === 'org-2').length;
+      return { handle, clock, switchOrg2, orgsOf, ingestFactoryEvent, org2Reads, repositories };
     }
 
     it('delivers to an org this replica still caches as legacy, alongside one it already knows switched', async () => {
@@ -320,29 +338,57 @@ describe('Connect GitHub events', () => {
       expect(orgsOf(0)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
     });
 
-    it('waits out the re-read spacing instead of dropping an event that came right after another re-read', async () => {
-      const { handle, clock, sleep, switchOrg2, orgsOf } = await lagging();
-      // The first event re-reads (org-2 is still legacy), and is org-1's alone.
+    it('re-reads a legacy org that links the repository at most once per interval, never holding events', async () => {
+      const { handle, clock, orgsOf, org2Reads, repositories } = await lagging();
+      const invalidate = vi.spyOn(repositories, 'invalidate');
+      const before = org2Reads();
+
+      for (let i = 0; i < 10; i++) {
+        clock.now += 100;
+        await handle(
+          connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 10 }),
+        );
+      }
+
+      expect(org2Reads() - before).toBe(1);
+      // A still-legacy org never sends the replica back for its links.
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(orgsOf(9)).toEqual(['org-1']);
+      expect(clock.now).toBe(101_000);
+    });
+
+    it('picks up a switch made right after it re-read the org once the interval passes, without waiting', async () => {
+      const { handle, clock, switchOrg2, orgsOf } = await lagging();
       await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
       expect(orgsOf(0)).toEqual(['org-1']);
 
-      // A second later org-2 switches on another replica, and an event follows before its broadcast arrives.
+      // A second later org-2 switches on another replica, and an event follows before its broadcast arrives:
+      // it goes out at once, without org-2; the reconcile sweep repairs what org-2 missed.
       clock.now += 1_000;
       await switchOrg2();
-      await handle(connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 10 }));
+      await handle(
+        connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 10 }),
+      );
+      expect(orgsOf(1)).toEqual(['org-1']);
 
-      expect(sleep).toHaveBeenCalledWith(4_000);
-      expect(orgsOf(1)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
+      clock.now += 5_000;
+      await handle(
+        connectEvent('pull_request.reopened', pullRequestPayload(), { timestamp: clock.now - 10 }),
+      );
+      expect(orgsOf(2)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
     });
 
-    it('does not re-read for an event from before its last re-read', async () => {
-      const { handle, clock, sleep, orgsOf } = await lagging();
+    it('does not re-read an org for an event from before its last re-read', async () => {
+      const { handle, clock, orgsOf, org2Reads } = await lagging();
       await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
-      clock.now += 1_000;
+      const before = org2Reads();
+      clock.now += 10_000;
 
-      await handle(connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 2_000 }));
+      await handle(
+        connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 20_000 }),
+      );
 
-      expect(sleep).not.toHaveBeenCalled();
+      expect(org2Reads()).toBe(before);
       expect(orgsOf(1)).toEqual(['org-1']);
     });
   });

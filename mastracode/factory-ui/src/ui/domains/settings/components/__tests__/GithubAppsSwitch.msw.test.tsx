@@ -11,7 +11,7 @@ import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
-import { renderWithProviders, TEST_BASE_URL } from '../../../../../../e2e/ui/render';
+import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import type { PlatformProviderConnection } from '../../../factory/services/platformConnect';
 import type { GithubStatus } from '../../../workspaces/services/github';
 import type { GithubSwitchMissing, GithubSwitchStatus } from '../../../workspaces/services/githubApps';
@@ -372,6 +372,35 @@ describe('Switching GitHub to the GitHub app', () => {
       expect(calls.switches).toBe(1);
     });
 
+    it('shows GitHub connected when another admin switched the org after its status was read', async () => {
+      const connected: GithubStatus = {
+        ...legacyStatus,
+        mode: 'connect',
+        platformProjectId: 'proj_1',
+        installations: [
+          { installationId: 900, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-github' },
+        ],
+      };
+      const calls = serve({
+        githubStatus: legacyStatus,
+        switchStatus: { mode: 'connect', switchedAt: 1, connections: [], available: [] },
+      });
+      let statusReads = 0;
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/github/status`, () => {
+          statusReads += 1;
+          return HttpResponse.json(statusReads === 1 ? legacyStatus : connected);
+        }),
+      );
+      renderSourceControl();
+
+      await waitFor(() =>
+        expect(within(rowOf('acme')).getByRole('link', { name: 'Manage GitHub app connection' })).toBeInTheDocument(),
+      );
+      expect(statusReads).toBeGreaterThan(1);
+      expect(calls.switches).toBe(0);
+    });
+
     // A suspended legacy installation isn't listed in status, but its projects still move with the switch.
     it('asks before switching when the plan moves projects that status does not list', async () => {
       const world: World = {
@@ -385,10 +414,10 @@ describe('Switching GitHub to the GitHub app', () => {
         },
       };
       const calls = serve(world);
-      renderSourceControl();
+      const { client } = renderSourceControl();
 
       await waitFor(() => expect(within(sourceControl()).getByText('Switch to the GitHub app')).toBeInTheDocument());
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await waitForMutationsIdle(client);
       expect(calls.switches).toBe(0);
     });
 

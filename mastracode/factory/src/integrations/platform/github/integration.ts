@@ -87,6 +87,7 @@ import {
 import { settleOrAbort } from '../../github/settle-or-abort.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { parseAuthorizedBotsEnv } from '../../github/webhook.js';
+import type { PlatformConnectProviderRegistration } from '../connect/routes.js';
 import { PlatformConnectIntegration } from '../foundation/index.js';
 import type { PlatformConnectEventDelivery, PlatformConnectEventRoute } from '../foundation/index.js';
 import { logPlatformBootInfo, logPlatformError, logPlatformInfo, logPlatformWarn } from '../logging.js';
@@ -701,6 +702,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     return this.storage;
   }
 
+  /** A Factory org that starts an app connection claims it, so only that org switches to it. */
+  platformConnectProviders(): PlatformConnectProviderRegistration[] {
+    return super.platformConnectProviders().map(provider => ({
+      ...provider,
+      onConnectSession: ({ orgId, connectionId }) => this.#modes.claimConnection(orgId, connectionId),
+    }));
+  }
+
   get integrationStorage(): GithubSubscriptionStorage {
     if (!this.#integrationStorage) {
       throw new Error('PlatformGithubIntegration generic storage has not been initialized.');
@@ -1107,7 +1116,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
             return c.json({ error: 'invalid_body', message: 'connectionId must be a non-empty string.' }, 400);
           }
           try {
-            const result = await this.#switch.useConnection(body.data.connectionId);
+            const result = await this.#switch.useConnection(resolved.tenant.orgId, body.data.connectionId);
             if (result.status === 'not_found') return c.json({ error: 'connection_not_found' }, 404);
             if (result.status === 'not_linked') return c.json({ error: 'link_failed', message: result.reason }, 502);
             logPlatformInfo('Linked an org GitHub app connection to the Factory project', {

@@ -1724,6 +1724,36 @@ describe('PlatformGithubIntegration', () => {
     );
   });
 
+  it("reconciles an issue from the legacy route, and refuses a number that is a pull request's", async () => {
+    // The legacy route answers in its normalized shape (`parseIssue`), which drops GitHub's `pull_request`
+    // field; a pull request's URL still says what it is.
+    const issue = (number: number, kind: 'issues' | 'pull') => ({
+      number,
+      title: `Item ${number}`,
+      body: null,
+      state: 'open',
+      htmlUrl: `https://github.com/acme/app/${kind}/${number}`,
+      labels: ['bug'],
+      assignees: ['linus'],
+      commentCount: 0,
+      user: { login: 'ada', avatarUrl: null, htmlUrl: null },
+      createdAt: '2026-07-01T00:00:00Z',
+      updatedAt: '2026-07-02T00:00:00Z',
+    });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(json(issue(5, 'issues')))
+      .mockResolvedValueOnce(json(issue(6, 'pull')));
+    const integration = createIntegration(fetchImpl);
+
+    await expect(
+      integration.fetchIssueState({ installationId: 7, repository: 'acme/app', number: 5 }),
+    ).resolves.toMatchObject({ title: 'Item 5', url: 'https://github.com/acme/app/issues/5', state: 'open' });
+    await expect(
+      integration.fetchIssueState({ installationId: 7, repository: 'acme/app', number: 6 }),
+    ).resolves.toBeUndefined();
+  });
+
   it('rejects the removed rules option', () => {
     expect(() => new PlatformGithubIntegration({ rules: {} } as never)).toThrow(
       "PlatformGithubIntegration: 'rules' was removed.",
