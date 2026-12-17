@@ -169,6 +169,18 @@ export interface ChannelAdapterBaseConfig {
   toolApprovers?: 'requester' | 'anyone';
 
   /**
+   * What a new message does while a run in its thread waits on a tool approval.
+   * Unset, the message waits with the run until someone answers the card.
+   *
+   * Set, the person who asked moves on by writing again: their pending approval
+   * is declined and their new message is answered. Anyone else is told, privately,
+   * that the run waits on the person who asked, until `ms` has passed since the
+   * card was posted; after that, their message declines the approval too.
+   * Checked when a message arrives, so nothing happens in a thread nobody writes in.
+   */
+  approvalHold?: { ms: number };
+
+  /**
    * Show platform typing indicators (and adaptive status text where supported,
    * e.g. Slack Assistant mode displays `<App Name> <status>`).
    *

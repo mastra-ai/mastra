@@ -269,6 +269,13 @@ const agent = new Agent({
       "Who may approve or deny a pending tool call in this adapter's channel. By default, anyone who can see the card can respond. Set `'requester'` to let only the user who triggered the call respond when their identity was recorded; runs without a recorded requester (such as scheduled runs) still allow another channel member to respond. Pending-approval and thread-mapping checks always apply.",
   },
   {
+    name: 'approvalHold',
+    type: '{ ms: number }',
+    isOptional: true,
+    description:
+      "What a new message does while the thread's run waits on a tool approval. Unset, the message waits with the run until someone responds to the card. Set, a new message from the person who asked declines their pending approval and gets answered. Anyone else is told privately who the run waits on, until `ms` has passed since the card was posted; after that, their message declines the approval and gets answered too. Checked when a message arrives, not on a timer.",
+  },
+  {
     name: 'typingStatus',
     type: 'boolean | ((chunk: AgentChunkType, ctx: TypingStatusContext) => string | false | null | undefined | void)',
     isOptional: true,

@@ -1983,6 +1983,19 @@ export class AgentChannels {
     // Otherwise pass the parts array directly — both shapes match AgentSignalContents.
     const signalContents: AgentSignalContents = parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : parts;
 
+    const memoryRef = { thread: mastraThread.id, resource: threadResourceId };
+    if (adapterConfig?.approvalHold) {
+      await this.answerHeldApproval({
+        mastra,
+        chatThread,
+        platform,
+        sender: message.author?.userId,
+        holdMs: adapterConfig.approvalHold.ms,
+        requestContext,
+        memory: memoryRef,
+      });
+    }
+
     await this.dispatchInboundMessage({
       signalContents,
       attributes,
@@ -1990,12 +2003,104 @@ export class AgentChannels {
       providerOptions,
       requestContext,
       thread: mastraThread,
-      memory: {
-        thread: mastraThread.id,
-        resource: threadResourceId,
-      },
+      memory: memoryRef,
       autoResumeSuspendedTools: canRenderApprovalButtons ? undefined : true,
     });
+  }
+
+  /**
+   * Applies `approvalHold` to a message arriving while its thread's run waits on
+   * approvals: declines them when the person who asked writes again or the hold
+   * has run out, and otherwise tells the sender, privately, who the run waits on.
+   * The message is then dispatched as usual. Read from the thread's history, as a
+   * click on another instance would, so any instance applies it.
+   */
+  private async answerHeldApproval({
+    mastra,
+    chatThread,
+    platform,
+    sender,
+    holdMs,
+    requestContext,
+    memory,
+  }: {
+    mastra: Mastra;
+    chatThread: Thread;
+    platform: string;
+    sender: string | undefined;
+    holdMs: number;
+    requestContext: RequestContext;
+    memory: { thread: string; resource: string };
+  }): Promise<void> {
+    try {
+      const held = await this.heldApprovals({ mastra, threadId: memory.thread, platform });
+      if (!held) return;
+      const movedOn = !!sender && sender === held.requesterId;
+      if (!movedOn && Date.now() - held.since < holdMs) {
+        if (!sender) return;
+        const who = held.requesterId ? chatThread.mentionUser(held.requesterId) : 'the person who asked';
+        const tools = held.approvals.map(a => stripToolPrefix(a.toolName)).join(', ');
+        await chatThread.postEphemeral(
+          sender,
+          { markdown: `Waiting on ${who} to answer the ${tools} request.` },
+          {
+            fallbackToDM: false,
+          },
+        );
+        return;
+      }
+      for (const { toolCallId, runId } of held.approvals) {
+        await this.dispatchDecline({ runId, toolCallId, requestContext, memory });
+        this.pendingApprovalCards.delete(toolCallId);
+      }
+    } catch (err) {
+      // The message still goes through; the approval keeps waiting for a click.
+      this.log('warn', 'Could not apply approvalHold to a waiting approval', {
+        platform,
+        threadId: memory.thread,
+        error: err,
+      });
+    }
+  }
+
+  /**
+   * The approvals the thread's run waits on, from its newest assistant message,
+   * with who asked (when one person did) and when the run began waiting; or
+   * `undefined` when nothing waits.
+   */
+  private async heldApprovals({
+    mastra,
+    threadId,
+    platform,
+  }: {
+    mastra: Mastra;
+    threadId: string;
+    platform: string;
+  }): Promise<{ approvals: PersistedPendingApproval[]; requesterId: string | undefined; since: number } | undefined> {
+    const memoryStore = await mastra.getStorage()?.getStore('memory');
+    if (!memoryStore) return undefined;
+    const { messages } = await memoryStore.listMessages({
+      threadId,
+      page: 0,
+      perPage: APPROVAL_LOOKUP_PAGE_SIZE,
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+      includeTotal: false,
+    });
+    const newest = messages.find(m => m.role === 'assistant');
+    // SAFETY: agents write `pendingToolApprovals` in this shape, as `readPersistedApproval` reads it.
+    const pending = newest?.content?.metadata?.pendingToolApprovals as
+      | Record<string, PersistedPendingApproval>
+      | undefined;
+    const approvals = Object.values(pending ?? {});
+    const first = approvals[0];
+    if (!newest || !first) return undefined;
+    const lookup = await this.readPersistedApproval({ mastra, threadId, toolCallId: first.toolCallId, platform });
+    if (lookup.status !== 'pending') return undefined;
+    return {
+      approvals,
+      requesterId: lookup.authors.length === 1 && !lookup.unattributed ? lookup.authors[0] : undefined,
+      since: new Date(newest.createdAt).getTime(),
+    };
   }
 
   /** A message with neither text nor attachments gives the agent nothing to run on. */

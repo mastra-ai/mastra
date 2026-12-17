@@ -1295,3 +1295,106 @@ describe('approval clicks that resume a real agent run', () => {
     expect(refunds).toEqual([10]);
   });
 });
+
+describe('approvalHold: a message while a run waits on an approval', () => {
+  let cleanup: (() => Promise<void>) | undefined;
+
+  afterEach(async () => {
+    await cleanup?.();
+    cleanup = undefined;
+  });
+
+  const HOLD_MS = 120_000;
+
+  async function waiting(messages: MastraDBMessage[]) {
+    const store = new InMemoryStore({ id: 'approval-hold' });
+    const mastra = new Mastra({ storage: store, workers: false, scheduler: { enabled: false }, logger: false });
+    const memory = (await store.getStore('memory')) as MemoryStorage;
+    await memory.saveThread({
+      thread: { id: THREAD_ID, resourceId: RESOURCE_ID, createdAt: when(0), updatedAt: when(0), metadata: {} },
+    });
+    await memory.saveMessages({ messages });
+    const channels = new RecordingChannels({ adapters: { mock: { adapter: createAdapter(false), gateway: false } } });
+    cleanup = () => mastra.shutdown();
+    const notices: Array<{ user: string; text: string }> = [];
+    const chatThread = {
+      id: EXTERNAL_THREAD_ID,
+      isDM: false,
+      mentionUser: (id: string) => `<@${id}>`,
+      postEphemeral: async (user: string, message: { markdown: string }) => {
+        notices.push({ user, text: message.markdown });
+        return { id: 'notice', threadId: EXTERNAL_THREAD_ID, usedFallback: false, raw: {} };
+      },
+    };
+    const write = (sender: string, at: number) => {
+      vi.setSystemTime(at);
+      return (channels as any).answerHeldApproval({
+        mastra,
+        chatThread,
+        platform: 'mock',
+        sender,
+        holdMs: HOLD_MS,
+        requestContext: new Map(),
+        memory: { thread: THREAD_ID, resource: RESOURCE_ID },
+      });
+    };
+    return { channels, notices, write };
+  }
+
+  const asked = when(1).getTime();
+
+  afterEach(() => vi.useRealTimers());
+
+  it('declines the approval when the person who asked writes again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+
+    await write('alice', asked + 1_000);
+
+    expect(channels.decisions).toEqual([{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }]);
+    expect(notices).toEqual([]);
+  });
+
+  it('tells anyone else, privately, who the run waits on, and leaves the approval waiting', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+
+    await write('bob', asked + 1_000);
+
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([{ user: 'bob', text: 'Waiting on <@alice> to answer the refund request.' }]);
+  });
+
+  it('declines the approval for anyone once the hold has run out', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+
+    await write('bob', asked + HOLD_MS);
+
+    expect(channels.decisions).toEqual([{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }]);
+    expect(notices).toEqual([]);
+  });
+
+  it('does nothing once the approval has been answered', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      answeredToolCall('approval', 1, 'call-1'),
+      assistant('reply', 2),
+    ]);
+
+    await write('alice', asked + HOLD_MS);
+
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([]);
+  });
+});

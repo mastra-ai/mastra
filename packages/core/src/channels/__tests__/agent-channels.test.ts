@@ -3311,6 +3311,35 @@ describe('AgentChannels', () => {
       spy.mockRestore();
     });
 
+    it.each([
+      [{ ms: 60_000 }, ['hold', 'dispatch']],
+      [undefined, ['dispatch']],
+    ])('applies approvalHold %j before dispatching the message', async (approvalHold, expected) => {
+      const chatMod = await getChatModule();
+      let registeredDMWrapper: ((...args: any[]) => unknown) | undefined;
+      const spy = vi.spyOn(chatMod.Chat.prototype as any, 'onDirectMessage').mockImplementation((handler: any) => {
+        registeredDMWrapper = handler;
+      });
+      const channels = new AgentChannels({
+        adapters: { discord: { adapter: createMockAdapter('discord'), approvalHold } },
+      });
+      channels.__setAgent(mockAgent);
+      await channels.initialize(makeMastra());
+      const order: string[] = [];
+      vi.spyOn(channels as any, 'answerHeldApproval').mockImplementation(async (args: any) => {
+        order.push('hold');
+        expect(args).toMatchObject({ holdMs: 60_000, sender: message.author.userId });
+      });
+      vi.spyOn(channels as any, 'dispatchInboundMessage').mockImplementation(async () => {
+        order.push('dispatch');
+      });
+
+      await registeredDMWrapper!(makeChatThread({ adapter: channels.adapters.discord }), message, {});
+
+      expect(order).toEqual(expected);
+      spy.mockRestore();
+    });
+
     it('merges batched messages into one agent turn, oldest first', async () => {
       const chatMod = await getChatModule();
       let registeredDMWrapper: ((...args: any[]) => unknown) | undefined;
