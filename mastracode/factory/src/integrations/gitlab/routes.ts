@@ -7,6 +7,7 @@ import { loose } from '../../routes/route.js';
 import type { RouteAuth } from '../../routes/route.js';
 import type { AuditEmitter } from '../../storage/domains/audit/domain.js';
 import type { IntakeStorage } from '../../storage/domains/intake/base.js';
+import { checkSweep, inSweep, sweepOperation } from '../intake-scope.js';
 import { GitLabApiError } from './api.js';
 import { decodeIssueReference, decodeSourceId, encodeSourceId, gitlabConnection } from './integration.js';
 import type { GitLabIntegrationBase } from './integration.js';
@@ -214,30 +215,36 @@ export async function ingestLinkedGitLabRepositoryBacklog(args: {
     orgId: args.orgId,
     repositoryId: linked.repository.id,
   });
-  for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
-    const result = await args.gitlab.versionControl.listPullRequests({
-      ...target,
-      includeDrafts: false,
-      cursor: String(page),
-    });
-    await ingestListedEvents(
-      result.pullRequests.flatMap(pr => listedMergeRequestEvents(project, pr)),
-      args.ingestFactoryEvent,
-    );
-    if (result.nextCursor === null) break;
-  }
+  if (sweepOperation('backlog-pulls'))
+    for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
+      const result = await args.gitlab.versionControl.listPullRequests({
+        ...target,
+        includeDrafts: false,
+        cursor: String(page),
+      });
+      await checkSweep();
+      const failures = await ingestListedEvents(
+        result.pullRequests.flatMap(pr => listedMergeRequestEvents(project, pr)),
+        args.ingestFactoryEvent,
+      );
+      if (failures.length && inSweep()) throw new Error('Backlog ingestion failed');
+      if (result.nextCursor === null) break;
+    }
   const sourceId = encodeSourceId({ host: linked.host, projectId: String(projectId) });
   let cursor: string | undefined;
-  for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
-    const result = await args.gitlab.intake.listIssues({
-      connection: target.connection,
-      sourceIds: [sourceId],
-      cursor,
-    });
-    await ingestListedEvents(result.issues.map(listedIssueEvent), args.ingestFactoryEvent);
-    if (result.nextCursor === null) break;
-    cursor = result.nextCursor;
-  }
+  if (sweepOperation('backlog-issues'))
+    for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
+      const result = await args.gitlab.intake.listIssues({
+        connection: target.connection,
+        sourceIds: [sourceId],
+        cursor,
+      });
+      await checkSweep();
+      const failures = await ingestListedEvents(result.issues.map(listedIssueEvent), args.ingestFactoryEvent);
+      if (failures.length && inSweep()) throw new Error('Backlog ingestion failed');
+      if (result.nextCursor === null) break;
+      cursor = result.nextCursor;
+    }
 }
 
 /** Selected GitLab sources routed to one Factory, or null when GitLab intake is turned off. */

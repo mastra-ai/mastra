@@ -1,4 +1,5 @@
 import { Mastra } from '@mastra/core/mastra';
+import { MastraCompositeStore } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { Hono } from 'hono';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -6,7 +7,7 @@ import { intakeRunGuard } from '../routes/intake-run-guard.js';
 import { IntegrationStorage } from '../storage/domains/integrations/base.js';
 import { cadence, IntakeRunner } from './intake-sweep-runner.js';
 
-async function host(interval = 300000) {
+async function host(interval = 300000, schedules = true) {
   const db = new LibSQLFactoryStorage({ id: 'intake', url: ':memory:' });
   const storage = db.registerDomain(new IntegrationStorage());
   await db.init();
@@ -27,7 +28,13 @@ async function host(interval = 300000) {
   );
   const mastra = new Mastra({
     logger: false,
-    storage: db.getMastraStorage(),
+    storage: schedules
+      ? db.getMastraStorage()
+      : new MastraCompositeStore({
+          id: 'without-schedules',
+          default: db.getMastraStorage(),
+          domains: { schedules: false },
+        }),
     workers: [runner],
     workflows: { [runner.workflow.id]: runner.workflow },
   });
@@ -82,3 +89,47 @@ it('keeps global details local and blocks manual execution including indirect sc
     expect((await app.request('/api/workflows/other/start', { method: 'POST' })).status).toBe(200);
   }
 });
+
+it('starts the same persisted workflow without schedules and drains queued imports once', async () => {
+  const { mastra, runner, calls } = await host(300000, false);
+  const attempts: string[] = [];
+  runner.backlog = async ({ operation, key }) => {
+    attempts.push(operation + key);
+    if (operation === 'backlog-issues') throw new Error('upstream');
+  };
+  await runner.request(['one', 'one']);
+  await mastra.startWorkers();
+  await vi.waitFor(
+    async () => expect((await runner.workflow.listWorkflowRuns({ status: 'failed' })).runs).toHaveLength(1),
+    { timeout: 5000 },
+  );
+  expect(attempts).toEqual(['backlog-issuesone', 'backlog-issuesone', 'backlog-issuesone', 'backlog-pullsone']);
+  await runner.request();
+  await vi.waitFor(() => expect(calls).toHaveLength(2));
+  expect(attempts).toHaveLength(4);
+});
+
+it('bounds terminal history without deleting a suspended run or another workflow', async () => {
+  const { mastra, runner } = await host();
+  await mastra.startWorkers();
+  const store = (await mastra.getStorage()!.getStore('workflows'))!;
+  const workflowName = runner.workflow.id;
+  const sample = await vi.waitFor(async () => {
+    const { runs } = await store.listWorkflowRuns({ workflowName, status: 'success' });
+    expect(runs).toHaveLength(1);
+    return runs[0]!;
+  });
+  const snapshot = await store.loadWorkflowSnapshot({ workflowName, runId: sample.runId });
+  if (!snapshot) throw new Error('missing snapshot');
+  const persist = (runId: string, status: typeof snapshot.status, name = workflowName) =>
+    store.persistWorkflowSnapshot({ workflowName: name, runId, snapshot: { ...snapshot, runId, status } });
+  await persist('held', 'suspended');
+  await persist('board', 'failed', 'factory-board');
+  for (let i = 0; i < 330; i++) await persist(`run-${i}`, i % 2 ? 'failed' : 'success');
+  await runner.prune();
+  const { runs, total } = await store.listWorkflowRuns({ workflowName });
+  expect(total).toBe(289);
+  expect(runs.map(r => r.runId)).toEqual(expect.arrayContaining(['held', 'run-329']));
+  expect(await store.loadWorkflowSnapshot({ workflowName: 'factory-board', runId: 'board' })).toBeTruthy();
+  expect(await store.loadWorkflowSnapshot({ workflowName, runId: sample.runId })).toBeFalsy();
+}, 15000);

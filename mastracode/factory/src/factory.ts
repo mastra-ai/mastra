@@ -113,7 +113,8 @@ import {
 import { isFactoryGithubLogin, trustedCollaborator } from './integrations/github/rules.js';
 import { dismissStaleFactoryReviews } from './integrations/github/stale-reviews.js';
 import type { GitLabIntegrationBase } from './integrations/gitlab/integration.js';
-import type { IntakeRunner } from './integrations/intake-sweep-runner.js';
+import { inRepositorySweep } from './integrations/intake-scope.js';
+import { IntakeRunner } from './integrations/intake-sweep-runner.js';
 import { IssueReconcileWorker } from './integrations/issue-reconcile-worker.js';
 import { KeptCards } from './integrations/kept-cards.js';
 import {
@@ -2006,34 +2007,17 @@ export class MastraFactory {
         : {}),
       ...(githubIntegration || gitlabIntegration
         ? {
-            onProjectRepositoryLinked: ({ orgId, projectRepository }) => {
-              void (async () => {
-                const linkedInGithub =
-                  githubIntegration &&
-                  (await sourceControlStorage.forIntegration('github').projectRepositories.get({
-                    orgId,
-                    id: projectRepository.id,
-                  }));
-                if (linkedInGithub) {
-                  await githubIntegration.ingestLinkedRepositoryBacklog({
-                    orgId,
-                    projectRepositoryId: projectRepository.id,
-                  });
-                } else if (gitlabIntegration) {
-                  const linkedInGitlab = await sourceControlStorage.forIntegration('gitlab').projectRepositories.get({
-                    orgId,
-                    id: projectRepository.id,
-                  });
-                  if (linkedInGitlab) {
-                    await gitlabIntegration.ingestLinkedRepositoryBacklog({
-                      orgId,
-                      projectRepositoryId: projectRepository.id,
-                    });
-                  }
-                }
-              })().catch(error => {
-                console.warn('[factory] Failed to import a linked repository backlog:', error);
-              });
+            onProjectRepositoryLinked: async ({ orgId, projectRepository: link }) => {
+              for (const id of ['github', 'gitlab']) {
+                const runner = runners.get(id);
+                if (
+                  !runner ||
+                  !(await sourceControlStorage.forIntegration(id).projectRepositories.get({ orgId, id: link.id }))
+                )
+                  continue;
+                await runner.request([JSON.stringify([orgId, link.id, link.connectionId, link.repositoryId, false])]);
+                return;
+              }
             },
           }
         : {}),
@@ -2708,27 +2692,16 @@ export class MastraFactory {
             intakeReady,
             ...(githubIntegration && sourceControlReady
               ? {
-                  onIntakeSourcesSelected: ({ orgId, integrationId, sourceIds }) => {
-                    if (integrationId !== 'github') return;
-                    void (async () => {
-                      const projectRepositoryIds = await linkedGithubProjectRepositoryIds(
-                        sourceControlStorage.forIntegration('github'),
-                        orgId,
-                        sourceIds,
-                      );
-                      for (const projectRepositoryId of projectRepositoryIds) {
-                        await githubIntegration
-                          .ingestLinkedRepositoryBacklog({ orgId, projectRepositoryId })
-                          .catch(error => {
-                            console.warn(
-                              `[factory] Failed to bring in issues from newly selected repository ${projectRepositoryId}:`,
-                              error,
-                            );
-                          });
-                      }
-                    })().catch(error => {
-                      console.warn('[factory] Failed to bring in issues from newly selected repositories:', error);
-                    });
+                  onIntakeSourcesSelected: async ({ orgId, integrationId, sourceIds }) => {
+                    const runner = runners.get('github');
+                    if (integrationId !== 'github' || !runner) return;
+                    const sc = sourceControlStorage.forIntegration('github');
+                    const keys: string[] = [];
+                    for (const id of await linkedGithubProjectRepositoryIds(sc, orgId, sourceIds)) {
+                      const link = await sc.projectRepositories.get({ orgId, id });
+                      if (link) keys.push(JSON.stringify([orgId, id, link.connectionId, link.repositoryId, true]));
+                    }
+                    if (keys.length) await runner.request(keys);
                   },
                 }
               : {}),
@@ -3251,6 +3224,52 @@ export class MastraFactory {
         return runner;
       }),
     );
+    for (const {
+      integration: { id },
+    } of readyContexts) {
+      const provider = id === 'github' ? githubIntegration : id === 'gitlab' ? gitlabIntegration : undefined;
+      if (!provider || !sourceControlReady) continue;
+      const sc = sourceControlStorage.forIntegration(id);
+      let runner = runners.get(id);
+      if (!runner) {
+        runner = new IntakeRunner(
+          `${id}-backlog`,
+          id,
+          integrationStorage,
+          { intervals: {}, discover: async () => [], execute: async () => 'skipped' },
+          id === 'github' ? 'github:pull-request-reconcile' : 'gitlab:issue-reconcile',
+        );
+        runners.set(id, runner);
+        integrationWorkers.push(runner);
+      }
+      runner.backlog = async ({ operation, key }, check) => {
+        const [orgId, projectRepositoryId, connectionId, repositoryId, selection]: [
+          string,
+          string,
+          string,
+          string,
+          boolean,
+        ] = JSON.parse(key);
+        const link = await sc.projectRepositories.get({ orgId, id: projectRepositoryId });
+        if (!link || link.connectionId !== connectionId || link.repositoryId !== repositoryId) return 'skipped';
+        const connection = await sc.connections.get({ orgId, id: connectionId });
+        if (!connection || connection.integrationId !== id) return 'skipped';
+        if (selection) {
+          const { github } = await intakeStorage.getConfig({ orgId, integrationIds: ['github'] });
+          const repo = await sc.repositories.get({ orgId, id: repositoryId });
+          if (
+            !repo ||
+            !github?.enabled ||
+            !github.sourceIds?.some(slug => slug.toLowerCase() === repo.slug.toLowerCase())
+          )
+            return 'skipped';
+        }
+        await check();
+        await inRepositorySweep(operation, check, () =>
+          provider.ingestLinkedRepositoryBacklog({ orgId, projectRepositoryId }),
+        );
+      };
+    }
     // One event poller per deployment reads the platform event log of every
     // Platform integration's connections and routes each event to its
     // integration. Integrations without an event route add nothing.

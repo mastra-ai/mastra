@@ -53,6 +53,12 @@ export class IntakeSweep {
     );
   }
 
+  async delayUntilDue() {
+    const state = await this.storage.readSweep<State>(this.id);
+    if (state?.active) return Math.max(1, state.active.expires - this.now());
+    return Math.max(1, Math.min(...Object.keys(this.source.intervals).map(key => state?.next[key] ?? 0)) - this.now());
+  }
+
   cronInterval?: number;
 
   claim(run: string) {

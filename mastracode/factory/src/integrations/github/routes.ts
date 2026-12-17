@@ -32,6 +32,7 @@ import type {
   SourceControlRepository,
 } from '../../storage/domains/source-control/base.js';
 
+import { checkSweep, inSweep, sweepOperation } from '../intake-scope.js';
 import { getGithubFeatureDiagnostics, isGithubFeatureEnabled } from './config.js';
 import type { GithubIntegration } from './integration.js';
 import { clearGithubPat, getGithubPat, getGithubPatStatus, setGithubPat } from './pat.js';
@@ -289,6 +290,7 @@ async function ingestPolledEvents(
   const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
   // Best-effort: one failed row must not stop the rest of the backlog page from landing.
   if (rejected) {
+    if (inSweep()) throw new Error('Backlog ingestion failed');
     console.warn('[Mastra Factory] Failed to ingest polled GitHub events', { error: rejected.reason });
   }
 }
@@ -327,34 +329,38 @@ export async function ingestLinkedRepositoryBacklog(args: {
   const connection = { type: 'app-installation' as const, installationId: Number(project.installation.externalId) };
   const sourceId = project.repository.slug;
 
-  for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
-    const { issues, nextCursor } = await args.github.intake.listIssues({
-      connection,
-      sourceIds: [sourceId],
-      cursor: String(page),
-    });
-    await ingestPolledEvents(
-      issues.map(issue => polledIssueEvent(project, listedIssueOf(issue))),
-      args.ingestFactoryEvent,
-    );
-    if (nextCursor === null) break;
-  }
-  for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
-    const { pullRequests, nextCursor } = await args.github.versionControl.listPullRequests({
-      connection,
-      sourceId,
-      includeDrafts: false,
-      cursor: String(page),
-    });
-    await ingestPolledEvents(
-      pullRequests.map(pr => {
-        const state = listedPullRequestState(pr);
-        return polledPullRequestEvent(reconcileRepositoryOf(project), state.number, state);
-      }),
-      args.ingestFactoryEvent,
-    );
-    if (nextCursor === null) break;
-  }
+  if (sweepOperation('backlog-issues'))
+    for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
+      const { issues, nextCursor } = await args.github.intake.listIssues({
+        connection,
+        sourceIds: [sourceId],
+        cursor: String(page),
+      });
+      await checkSweep();
+      await ingestPolledEvents(
+        issues.map(issue => polledIssueEvent(project, listedIssueOf(issue))),
+        args.ingestFactoryEvent,
+      );
+      if (nextCursor === null) break;
+    }
+  if (sweepOperation('backlog-pulls'))
+    for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
+      const { pullRequests, nextCursor } = await args.github.versionControl.listPullRequests({
+        connection,
+        sourceId,
+        includeDrafts: false,
+        cursor: String(page),
+      });
+      await checkSweep();
+      await ingestPolledEvents(
+        pullRequests.map(pr => {
+          const state = listedPullRequestState(pr);
+          return polledPullRequestEvent(reconcileRepositoryOf(project), state.number, state);
+        }),
+        args.ingestFactoryEvent,
+      );
+      if (nextCursor === null) break;
+    }
 }
 
 /**

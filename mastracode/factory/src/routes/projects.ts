@@ -127,8 +127,7 @@ export interface ProjectRoutesDeps extends RouteDependencies {
     slug: string;
   }) => Promise<SourceControlRepository | null>;
   /**
-   * Fire-and-forget hook invoked after a repository is linked to a project —
-   * kicks the initial base-checkpoint build. Must never throw.
+   * Await durable backlog acceptance, not provider requests.
    */
   onProjectRepositoryLinked?: (args: { orgId: string; projectRepository: ProjectRepository }) => void;
   /** Shared lifecycle for retiring sessions before their owning records are deleted. */
@@ -631,7 +630,7 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
             }
           }
           try {
-            this.deps.onProjectRepositoryLinked?.({ orgId: tenant.orgId, projectRepository });
+            await this.deps.onProjectRepositoryLinked?.({ orgId: tenant.orgId, projectRepository });
           } catch (error) {
             console.warn('[factory] onProjectRepositoryLinked failed after a successful repository link:', error);
           }

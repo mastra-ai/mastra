@@ -327,7 +327,7 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
             const synced = new Set(syncedSourceIds(before[integrationId]));
             const added = syncedSourceIds(after[integrationId]).filter(sourceId => !synced.has(sourceId));
             if (added.length > 0)
-              this.deps.onSourcesSelected?.({ orgId: tenant.orgId, integrationId, sourceIds: added });
+              await this.deps.onSourcesSelected?.({ orgId: tenant.orgId, integrationId, sourceIds: added });
           }
           await ctx.audit(audit, {
             action: 'factory.intake.config_updated',

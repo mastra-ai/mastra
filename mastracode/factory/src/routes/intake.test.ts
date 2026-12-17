@@ -134,6 +134,22 @@ describe('intake configuration', () => {
     ]);
   });
 
+  it('waits for durable acceptance before acknowledging a selection', async () => {
+    const order: string[] = [];
+    const app = buildApp(orgUser, integrations, async () => {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      order.push('persisted');
+    });
+    const response = await app.request('/web/intake/config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ github: { enabled: true, sourceIds: ['acme/app'] } }),
+    });
+    order.push('response');
+    expect(response.status).toBe(200);
+    expect(order).toEqual(['persisted', 'response']);
+  });
+
   it('reports only the sources a save newly selects, so their existing items can be brought in', async () => {
     const onSourcesSelected = vi.fn();
     const app = buildApp(orgUser, integrations, onSourcesSelected);

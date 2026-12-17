@@ -26,6 +26,10 @@ export function sweepOperation(operation: string) {
   return !current.getStore() || current.getStore()?.operation === operation;
 }
 
+export function inSweep() {
+  return current.getStore() !== undefined;
+}
+
 export function checkSweep() {
   return current.getStore()?.check();
 }

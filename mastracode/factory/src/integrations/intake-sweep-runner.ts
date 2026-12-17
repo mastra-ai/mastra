@@ -39,9 +39,11 @@ async function schedule(schedules: ScheduleService, workflowId: string, cron?: s
 }
 
 export class IntakeRunner extends MastraWorker {
+  backlog?: IntakeSource['execute'];
   readonly workflow;
   readonly sweep: IntakeSweep;
   #started = false;
+  #fallback = false;
   #timer?: ReturnType<typeof setTimeout>;
   #boot?: ReturnType<typeof setTimeout>;
   #requests?: ReturnType<typeof setInterval>;
@@ -60,13 +62,32 @@ export class IntakeRunner extends MastraWorker {
     super();
     this.sweep = new IntakeSweep(id, storage, {
       intervals: source.intervals,
-      discover: batch => this.#track(source.discover(batch)),
-      execute: (target, check) => this.#track(this.#leased(check, verify => source.execute(target, verify))),
+      discover: batch =>
+        this.#track(
+          (async () => {
+            const operations =
+              id === 'gitlab' ? ['backlog-pulls', 'backlog-issues'] : ['backlog-issues', 'backlog-pulls'];
+            return [
+              ...batch.backlog.flatMap(key => operations.map(operation => ({ key, operation }))),
+              ...(await source.discover(batch)),
+            ];
+          })(),
+        ),
+      execute: (target, check) =>
+        this.#track(
+          this.#leased(check, verify =>
+            target.operation.startsWith('backlog-') && this.backlog
+              ? this.backlog(target, verify)
+              : source.execute(target, verify),
+          ),
+        ),
     });
     this.workflow = intakeWorkflow(
       this.sweep,
       () => this.#started,
       async () => {
+        this.#cleanup();
+        void this.#rearm();
         if (this.#started && (await this.sweep.pending())) this.wake();
       },
     );
@@ -141,18 +162,57 @@ export class IntakeRunner extends MastraWorker {
       2000,
     );
     this.#requests.unref?.();
+    this.#cleanup();
     this.onStart?.();
     this.#boot = setTimeout(() => this.wake(), 0);
     this.#boot.unref?.();
-    if (!managed) {
-      const tick = () => {
-        if (!this.#started) return;
-        this.#timer = setTimeout(tick, interval);
-        this.#timer.unref?.();
-        this.wake();
-      };
-      this.#timer = setTimeout(tick, interval);
-      this.#timer.unref?.();
+    this.#fallback = !managed && Number.isFinite(interval);
+  }
+  async #rearm() {
+    if (!this.#fallback || !this.#started) return;
+    const delay = await this.sweep.delayUntilDue().catch(() => 2000);
+    if (!this.#started) return;
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => this.wake(), Math.min(delay, 2147483647));
+    this.#timer.unref?.();
+  }
+  #pruning?: Promise<void>;
+  #cleanup() {
+    if (!this.#started || this.#pruning) return;
+    this.#pruning = this.prune()
+      .catch(() => this.deps?.logger.warn('Failed to prune intake runs'))
+      .finally(() => {
+        this.#pruning = undefined;
+      });
+  }
+  async prune() {
+    const store = await this.deps?.storage.getStore('workflows');
+    if (!store?.supportsGuardedRunDeletes()) {
+      this.deps?.logger.warn('Cannot safely prune intake runs without guarded workflow deletes');
+      return;
+    }
+    const workflowName = this.workflow.id;
+    const terminal = ['success', 'failed', 'skipped', 'canceled', 'bailed', 'tripwire'] as const;
+    let last: string | undefined;
+    while (this.#started) {
+      let kept = 0;
+      const victims: string[] = [];
+      for (let page = 0; victims.length < 32; page++) {
+        const { runs, total } = await store.listWorkflowRuns({ workflowName, page, perPage: 64, summary: true });
+        if (total <= 288) return;
+        for (const row of runs) {
+          const snapshot = typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot;
+          if (row.workflowName !== workflowName || !terminal.some(status => status === snapshot?.status)) continue;
+          if (++kept > 288) victims.push(row.runId);
+          if (victims.length === 32) break;
+        }
+        if (!runs.length || (page + 1) * 64 >= total) break;
+      }
+      if (!victims.length) return;
+      if (last === victims.join(',')) throw new Error('Intake retention made no progress');
+      last = victims.join(',');
+      for (const runId of victims)
+        await store.deleteWorkflowRunById({ workflowName, runId, expectedStatus: [...terminal] });
     }
   }
   async stop() {
@@ -161,7 +221,7 @@ export class IntakeRunner extends MastraWorker {
     clearTimeout(this.#timer);
     clearInterval(this.#requests);
     await this.#cancel?.();
-    await Promise.allSettled([...this.#active, this.#launch]);
+    await Promise.allSettled([...this.#active, this.#launch, this.#pruning]);
   }
   requestRun() {
     void this.request().catch(() => this.deps?.logger.warn('Failed to queue intake sweep'));
@@ -176,6 +236,7 @@ export class IntakeRunner extends MastraWorker {
       .catch(() => this.deps?.logger.warn('Failed to launch intake workflow'))
       .finally(() => {
         this.#launch = undefined;
+        void this.#rearm();
       });
   }
   async #run() {
@@ -183,8 +244,14 @@ export class IntakeRunner extends MastraWorker {
     do {
       const run = await this.workflow.createRun();
       if (!this.#started) return;
-      this.#cancel = async () => { await run.cancel(); };
-      try { await run.start({ inputData: {} }); } finally { this.#cancel = undefined; }
+      this.#cancel = async () => {
+        await run.cancel();
+      };
+      try {
+        await run.start({ inputData: {} });
+      } finally {
+        this.#cancel = undefined;
+      }
     } while (this.#started && (await this.sweep.pending()));
   }
 }

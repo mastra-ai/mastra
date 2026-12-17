@@ -41,6 +41,7 @@ const tables: Tables = {
 };
 
 import { SourceControlStorageInMemory } from '../../storage/domains/source-control/inmemory.js';
+import { inRepositorySweep } from '../intake-scope.js';
 const sourceControlStorage = new SourceControlStorageInMemory();
 
 function installationRow(row: Record<string, any>) {
@@ -1541,6 +1542,25 @@ describe('issue detail route', () => {
 describe('linked repository backlog import', () => {
   const deliveryIds = (ingest: ReturnType<typeof vi.fn>) =>
     ingest.mock.calls.map(([event]) => (event as { deliveryId: string }).deliveryId);
+
+  it('retries only issue ingestion without listing pull requests', async () => {
+    seedMaterializedProject();
+    const ingestFactoryEvent = vi.fn().mockRejectedValue(new Error('unavailable'));
+    await expect(
+      inRepositorySweep(
+        'backlog-issues',
+        async () => {},
+        () =>
+          ingestLinkedRepositoryBacklog({
+            github: githubStub,
+            orgId: 'org1',
+            projectRepositoryId: 'p1',
+            ingestFactoryEvent,
+          }),
+      ),
+    ).rejects.toThrow('Backlog ingestion failed');
+    expect(listRepoOpenPullRequests).not.toHaveBeenCalled();
+  });
 
   it('ingests every page of open issues and pull requests for the linked repository', async () => {
     seedMaterializedProject();

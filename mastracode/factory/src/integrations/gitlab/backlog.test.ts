@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { inRepositorySweep } from '../intake-scope.js';
 
 import { encodeSourceId, GitLabIntegration } from './integration.js';
 import { ingestLinkedGitLabRepositoryBacklog } from './routes.js';
@@ -57,5 +58,10 @@ describe('GitLab linked repository backlog', () => {
     const listedIssue = ingest.mock.calls.find(([event]) => event.event === 'Issue Hook')?.[0];
     expect(listedIssue.payload.object_attributes).not.toHaveProperty('assignees');
     expect(listedIssue.payload.object_attributes.author).toBeUndefined();
+    ingest.mockRejectedValueOnce(new Error('unavailable'));
+    await expect(inRepositorySweep('backlog-issues', async () => {}, () => ingestLinkedGitLabRepositoryBacklog({
+      gitlab, orgId: 'org1', projectRepositoryId: 'link-1', ingestFactoryEvent: ingest,
+    }))).rejects.toThrow('Backlog ingestion failed');
+    expect(listPrs).toHaveBeenCalledTimes(2);
   });
 });
