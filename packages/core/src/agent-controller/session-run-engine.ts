@@ -1783,12 +1783,11 @@ export class SessionRunEngine {
         if (chunk.type === 'thread-history') continue;
 
         if (chunk.type === 'thread-run-status') {
-          const status = subscription.__getRunStatus?.({ runId: chunk.runId });
           this.#session.emit({
             type: 'run_status',
             runId: chunk.runId,
             status: chunk.payload.status,
-            ...(status?.failure !== undefined ? { failure: status.failure } : {}),
+            ...(chunk.payload.failure !== undefined ? { failure: chunk.payload.failure } : {}),
           });
           continue;
         }

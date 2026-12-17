@@ -3,6 +3,7 @@ import { DurableStepIds } from '../agent/durable/constants';
 import { MessageList } from '../agent/message-list';
 import type { MastraDBMessage, MastraMessageContentV2 } from '../agent/message-list/state/types';
 import { isUserAuthoredMessage } from '../agent/signals';
+import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
 import type { ActiveThreadRun } from '../agent/thread-stream-runtime';
 import type { AgentInstructions, ToolsInput, ToolsetsInput } from '../agent/types';
 import type { ActorSignal, MastraFGAPermissionInput } from '../auth/ee';
@@ -617,18 +618,13 @@ export class AgentController<TState = {}> {
           requestContext: await this.buildRequestContext(session, requestContext),
         }),
       getRunStatus: async ({ agent, resourceId, threadId, runId, signalId }) => {
-        const subscription = await (agent ?? this.getCurrentAgent(session)).subscribeToThread({
-          resourceId,
-          threadId,
-          withInitialHistory: true,
-          withRunStatus: true,
-          requestContext: await this.buildRequestContext(session),
-        });
-        try {
-          return subscription.__getRunStatus?.({ runId, signalId });
-        } finally {
-          subscription.unsubscribe();
-        }
+        const target = agent ?? this.getCurrentAgent(session);
+        return agentThreadStreamRuntime.subscribeToThread(
+          target,
+          { resourceId, threadId, withInitialHistory: true, withRunStatus: true },
+          target.getPubSub(),
+          { runId, signalId },
+        );
       },
       buildStreamOptions: input => this.buildAgentMessageStreamOptions({ session, ...input }),
       buildSharedRunOptions: requestContext => this.buildSharedRunOptions(session, requestContext),

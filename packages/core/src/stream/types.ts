@@ -997,7 +997,7 @@ export type ThreadHistoryChunk = BaseChunkType & { type: 'thread-history'; paylo
  */
 export type ThreadRunStatusChunk = BaseChunkType & {
   type: 'thread-run-status';
-  payload: { status: 'success' | 'failed' | 'aborted' | 'suspended' | 'interrupted' };
+  payload: { status: 'success' | 'failed' | 'aborted' | 'suspended' | 'interrupted'; failure?: unknown };
 };
 
 export type AgentChunkType<OUTPUT = undefined> =

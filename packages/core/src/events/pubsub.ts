@@ -187,6 +187,9 @@ export abstract class PubSub {
     return this.supportsOffsets;
   }
 
+  /** Read up to a fixed journal tail without attaching a live reader. @internal */
+  __readTopicSnapshot?(topic: string): Promise<Event[]>;
+
   /**
    * Surface attempts to use an unsupported non-zero offset.
    * Implementations may override this hook to use their configured logger.

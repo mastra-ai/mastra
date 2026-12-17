@@ -593,7 +593,7 @@ export interface SessionMachinery {
     threadId: string;
     requestContext?: RequestContext;
   }): Promise<AgentThreadSubscription<any, true, true>>;
-  /** Read a retained run outcome from a fresh thread subscription. */
+  /** Read a retained run outcome from the thread journal. */
   getRunStatus(
     input: {
       agent?: Agent;

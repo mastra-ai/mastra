@@ -279,7 +279,7 @@ const runId = session.getCurrentRunId()
 
 Returns: `string | null`
 
-#### `getRunStatus({ runId })` / `getRunStatus({ signalId })`
+#### `getRunStatus()`
 
 Read the retained status of a run on the Session's current thread. Pass exactly one of `runId` or `signalId`.
 
@@ -316,7 +316,9 @@ type SessionRunStatus =
 - `interrupted`: A durable run stopped during a shutdown or ownership handoff and may continue under the same run ID.
 - `success`, `failed`, or `aborted`: The run reached a terminal outcome.
 
-The method returns `undefined` when the identity is unknown or its lifecycle events are no longer retained. Historical lookup depends on a PubSub backend that retains and replays thread events across process replacement. In-memory or live-only PubSub implementations can't provide cross-restart lookup. Message and suspension storage don't replace this PubSub requirement.
+`getRunStatus()` reads the thread journal without loading message history. It returns `undefined` if the backend can't read retained events, the identity is unknown, or the required entries have expired. A lookup by `signalId` also returns `undefined` if the journal doesn't yet contain the mapping to a run. This doesn't mean the send failed.
+
+Redis Streams and Valkey Streams support lookup after a restart while they retain the required entries. Message and suspension storage alone don't provide run status.
 
 The method throws when both identities or neither identity is supplied, or when the Session has no active thread.
 

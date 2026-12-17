@@ -38,12 +38,16 @@ describe('AgentController durable run status', () => {
     let pubsub = new LeasePubSub();
     pubsub.retain = true;
 
+    let requireTenant = false;
     const createController = async () => {
       const agent = new Agent({
         id: 'run-status-agent',
         name: 'Run status agent',
         instructions: 'Reply when the work is complete.',
-        memory,
+        memory: ({ requestContext }) => {
+          if (requireTenant && !requestContext.get('tenant')) throw new Error('Missing tenant in memory factory');
+          return memory;
+        },
         model: new MastraLanguageModelV2Mock({ doStream: async () => ({ stream: reply() }) }),
       });
       const mastra = new Mastra({ agents: { agent }, storage, pubsub, logger: false });
@@ -133,10 +137,13 @@ describe('AgentController durable run status', () => {
       }),
     );
 
-    await expect(restartedSession.getRunStatus({ runId })).resolves.toEqual({
+    pubsub.delayBacklog = true;
+    await expect.soft(restartedSession.getRunStatus({ runId })).resolves.toEqual({
       runId,
       status: 'success',
     });
+    pubsub.delayBacklog = false;
+    requireTenant = true;
     await expect(restartedSession.getRunStatus({ signalId })).resolves.toEqual({
       runId,
       status: 'success',
@@ -333,6 +340,49 @@ describe('AgentController durable run status', () => {
       'running',
       'success',
     ]);
+  });
+
+  it.each(['old', 'new'])('preserves parked status until confirmed resume on %s stream', async streamId => {
+    const storage = new InMemoryStore();
+    const pubsub = new LeasePubSub();
+    pubsub.retain = true;
+    const agent = new Agent({
+      id: 'interrupted-run-status-agent',
+      name: 'Interrupted run status agent',
+      instructions: 'Reply.',
+      memory: new MockMemory({ storage }),
+      model: new MastraLanguageModelV2Mock({ doStream: async () => ({ stream: reply() }) }),
+    });
+    const mastra = new Mastra({ agents: { agent }, storage, pubsub, logger: false });
+    const registeredAgent = mastra.getAgent('agent');
+    const controller = new AgentController({
+      id: 'interrupted-run-status-controller',
+      agent: registeredAgent,
+      pubsub,
+      storage,
+      workspace: createMockWorkspace(),
+      modes: [{ id: 'default', name: 'Default', default: true, agent: registeredAgent }],
+      initialState: { yolo: true } as any,
+    });
+    await controller.init();
+    const session = await controller.createSession({ id: 'interrupted-run-status-session', ownerId: 'owner-1' });
+    const thread = await session.thread.create({ id: 'interrupted-run-status-thread' });
+    const runId = 'interrupted-run';
+    const topic = agentThreadStreamTopic(session.identity.getResourceId(), thread.id);
+    const publish = (data: Record<string, unknown>) =>
+      pubsub.publish(topic, { type: 'agent.thread-stream', runId, data: { ...data, runId } });
+
+    await publish({ type: 'run-registered', streamId: 'old', streamSeq: 1, generation: 1 });
+    await publish({ type: 'run-completed', streamId: 'old', status: 'suspended', persisted: true });
+    const parked = { runId, status: 'suspended' };
+    await expect(session.getRunStatus({ runId })).resolves.toEqual(parked);
+    pubsub.owners.set([session.identity.getResourceId(), thread.id].join('\u0000'), runId);
+    await publish({ type: 'run-registered', streamId: 'retry', streamSeq: 2, discardable: true });
+    await expect.soft(session.getRunStatus({ runId })).resolves.toEqual(parked);
+    await publish({ type: 'run-discarded', streamId: 'retry' });
+    await expect.soft(session.getRunStatus({ runId })).resolves.toEqual(parked);
+    await publish({ type: 'run-registered', streamId, streamSeq: 3, generation: 2 });
+    await expect(session.getRunStatus({ runId })).resolves.toEqual({ runId, status: 'running' });
   });
 
   it('reports interrupted handoff and the recovered terminal outcome under one run id', async () => {

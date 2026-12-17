@@ -34,7 +34,8 @@ describe('AgentController foreground delegation recovery', () => {
     pubsub.retain = true;
     let addressModelCalls = 0;
     let supervisorCalls = 0;
-    let inventoryCompleted = false;
+    let inventoryCalls = 0;
+    let inventoryFinished = false;
 
     const createController = async () => {
       const address = new Agent({
@@ -83,8 +84,16 @@ describe('AgentController foreground delegation recovery', () => {
           provider: 'mock',
           modelId: 'foreground-inventory',
           doStream: async () => {
-            inventoryCompleted = true;
-            return { stream: textStream('Inventory reserved.') };
+            inventoryCalls++;
+            return {
+              stream: textStream('Inventory reserved.').pipeThrough(
+                new TransformStream({
+                  flush() {
+                    inventoryFinished = true;
+                  },
+                }),
+              ),
+            };
           },
         }),
       });
@@ -164,7 +173,9 @@ describe('AgentController foreground delegation recovery', () => {
 
     await session.sendMessage({ content: 'Process order 123.' });
     await vi.waitFor(() => expect(suspendedToolCallId).toBeDefined());
-    expect(inventoryCompleted).toBe(true);
+    await vi.waitFor(() => expect(inventoryFinished).toBe(true));
+    expect(inventoryCalls).toBe(1);
+    expect(supervisorCalls).toBe(1);
 
     const address = session.suspensions.resolveAddress({ toolCallId: suspendedToolCallId! });
     expect(address).toBeDefined();
@@ -215,6 +226,9 @@ describe('AgentController foreground delegation recovery', () => {
       expect(JSON.stringify(persisted)).toContain('Inventory reserved.');
     });
 
+    expect(inventoryCalls).toBe(1);
+    expect(supervisorCalls).toBe(2);
+    expect(addressModelCalls).toBe(2);
     await controller.getMastra()?.stopWorkers();
   });
 
@@ -367,6 +381,7 @@ describe('AgentController foreground delegation recovery', () => {
       expect(suspension).toBeDefined();
 
       await session.abort();
+      await session.abortSettled({ untilIdle: true });
       await vi.waitFor(() => expect(inventoryAborted).toBe(true));
       expect(session.suspensions.has(suspension!)).toBe(false);
       await session.respondToToolSuspension({ address: suspension!, resumeData: 'SW1A 1AA' });

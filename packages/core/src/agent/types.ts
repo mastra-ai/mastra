@@ -467,14 +467,6 @@ export interface AgentThreadSubscription<
   >;
   activeRunId: () => string | null;
   /** @internal */
-  __getRunStatus?: (input: { runId?: string; signalId?: string }) =>
-    | {
-        runId: string;
-        status: ThreadRunStatusChunk['payload']['status'] | 'running';
-        failure?: unknown;
-      }
-    | undefined;
-  /** @internal */
   __getCurrentRunRequestContext?: () => RequestContext | undefined;
   /**
    * Abort the active run. Pass `localOnly` to leave a remote owner's run alone,

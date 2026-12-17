@@ -1540,6 +1540,24 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
   }
 
+  async __readTopicSnapshot(topic: string): Promise<Event[]> {
+    await this.#ensureWriterConnected();
+    const key = this.#streamKey(topic);
+    const [tail] = (await this.#writeClient.xRevRange(key, '+', '-', { COUNT: 1 })) ?? [];
+    if (!tail) return [];
+    const events: Event[] = [];
+    let start = '-';
+    for (;;) {
+      const page = (await this.#writeClient.xRange(key, start, tail.id, { COUNT: TRIM_PAGE_SIZE })) ?? [];
+      for (const entry of page) {
+        const event = this.#parseEvent(entry.message);
+        if (event) events.push(event);
+      }
+      if (page.length < TRIM_PAGE_SIZE) return events;
+      start = `(${page[page.length - 1]!.id}`;
+    }
+  }
+
   /**
    * Delete a topic's stream, and with it every consumer group on that stream.
    * This is the Redis implementation of the optional `clearTopic` hook that

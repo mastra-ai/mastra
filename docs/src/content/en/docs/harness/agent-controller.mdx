@@ -133,7 +133,7 @@ const status = await session.getRunStatus({
 })
 ```
 
-Cross-restart lookup requires a PubSub backend that retains and replays thread lifecycle events. Storage still persists messages and suspended runs, but it doesn't provide the general run-outcome journal used by `getRunStatus()`. See the [`Session` reference](/reference/agent-controller/session#getrunstatus-runid-signalid-requestcontext-) for the full contract.
+To look up a run after a restart, use a PubSub backend that can read retained thread events, such as Redis Streams or Valkey Streams. Storage still persists messages and suspended runs, but it doesn't provide the general run-outcome journal used by `getRunStatus()`. See the [`Session` reference](/reference/agent-controller/session#getrunstatus) for the full contract.
 
 ## Sessions and threads
 
