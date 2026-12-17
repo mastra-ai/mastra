@@ -111,7 +111,7 @@ export const eventedWriter = new Agent({
 })
 ```
 
-Evented agents store new runs in workflow storage version 2, which writes only what changed at each step. Where the storage adapter doesn't support version 2, new runs are stored as version 1. Set `durable.storageVersion` to choose the version yourself. Runs keep the version they were created with.
+Evented agents store new runs in workflow storage version 2, which writes only what changed at each step, and use version 1 on a storage adapter that doesn't support version 2. To choose the version yourself, set `durable.storageVersion`. A run keeps the version it was created with, even after you change this setting.
 
 In one process, an evented agent runs on the default PubSub backend with no extra setup, which is how you try it locally. To run its steps on several processes, such as dedicated [workers](/docs/deployment/workers), configure a PubSub backend that redelivers unacknowledged events, a storage adapter with workflow step guards, and a server cache that every process shares. `EventEmitterPubSub` and `UnixSocketPubSub` don't qualify. Messages sent to a running evented agent reach a run on another process only when the agent's memory uses [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent). See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents) for the supported backends and adapters.
 
@@ -441,10 +441,16 @@ Evented agents whose steps run on several processes have further requirements. S
 
 Mastra doesn't publish a benchmarked hardware reference for durable agents, so size your database from your own workload. This section covers what drives the load and what to watch.
 
-Each checkpoint upserts the run's full snapshot as JSONB in `mastra_workflow_snapshot`, with one row for the agent workflow and one for its nested execution workflow. The snapshot holds the conversation and every tool result so far, so it grows during a run, and the total bytes a run writes grow faster than its step count. Write load depends on:
+What a checkpoint writes depends on the run's storage version, set by `durable.storageVersion`. Agents on the default engine use version 1 unless you set it, and evented agents use version 2.
+
+With version 1, each checkpoint upserts the run's full snapshot as JSONB in `mastra_workflow_snapshot`, with one row for the agent workflow and one for its nested execution workflow. The snapshot holds the conversation and every tool result so far, so it grows during a run, and the total bytes a run writes grow faster than its step count.
+
+With version 2, each checkpoint updates the run's header row in `mastra_workflow_runs` and writes what changed at that step as rows in `mastra_workflow_run_entries`. Mastra writes a full copy of the run's state from time to time and deletes the entries that later ones replace. A run's writes grow with what each step adds rather than with the whole conversation.
+
+Write load depends on:
 
 - **Checkpoint frequency**: An agent on the default engine with `recovery.durableAgents` set to `'off'` (the default) writes few checkpoints. With `'auto'`, it writes a `running` checkpoint at every step. An agent on the evented engine always writes at every step. See [snapshot persistence](#snapshot-persistence).
-- **Steps per run and payload size**: Every byte a tool returns is written again in each later checkpoint of the run.
+- **Steps per run and payload size**: With version 1, every byte a tool returns is written again in each later checkpoint of the run. With version 2, it's written again only in the occasional full copy of the state.
 - **Concurrent runs**: Load grows with the number of runs in progress.
 
 To reduce writes and keep crash recovery:
@@ -455,10 +461,18 @@ To reduce writes and keep crash recovery:
 
 Each `PostgresStore` opens up to `max` connections, 20 by default, per process. A `pool`, `writePool`, or separate `readPool` you pass in uses its own limit. Add up the limits of every pool that connects to the server, across all replicas and processes, and keep the total below the server's `max_connections` with room for other clients. If you put a transaction-mode pooler such as PgBouncer in front, budget its server-side connections the same way. See [PostgreSQL](/integrations/databases/postgresql).
 
-Every checkpoint upsert leaves a dead row version, and Mastra deletes a finished run's rows, so `mastra_workflow_snapshot` collects dead rows fast. Suspended runs keep their rows. If deletion fails, Mastra logs a `Failed to delete workflow snapshot rows` warning and the rows stay until you delete or [prune](/reference/storage/retention) them. The exception is an evented agent on a shared pub/sub transport with storage-backed fencing: it logs `durable execution delivery failed` and retries the delete with the event. Pruning removes snapshots by inactivity, including suspended runs and running runs whose step hasn't written a checkpoint recently. Set `workflowSnapshot.maxAge` longer than your longest expected suspension and your longest step, or leave snapshot pruning off if you can't bound them. Make autovacuum more aggressive for this table. Replace `public` with your `schemaName` if you set one:
+Every checkpoint update or entry it replaces leaves a dead row version, and Mastra deletes a finished run's rows, so `mastra_workflow_snapshot` (version 1) and `mastra_workflow_runs` and `mastra_workflow_run_entries` (version 2) collect dead rows fast. Suspended runs keep their rows. If deletion fails, Mastra logs a `Failed to delete workflow snapshot rows` warning and the rows stay until you delete or [prune](/reference/storage/retention) them. The exception is an evented agent on a shared pub/sub transport with storage-backed fencing: it logs `durable execution delivery failed` and retries the delete with the event. Pruning removes snapshots by inactivity, including suspended runs and running runs whose step hasn't written a checkpoint recently. Set `workflowSnapshot.maxAge` longer than your longest expected suspension and your longest step, or leave snapshot pruning off if you can't bound them. Make autovacuum more aggressive for the tables your runs use. Replace `public` with your `schemaName` if you set one:
 
 ```sql
 ALTER TABLE public.mastra_workflow_snapshot SET (
+  autovacuum_vacuum_scale_factor = 0.01,
+  toast.autovacuum_vacuum_scale_factor = 0.01
+);
+ALTER TABLE public.mastra_workflow_runs SET (
+  autovacuum_vacuum_scale_factor = 0.01,
+  toast.autovacuum_vacuum_scale_factor = 0.01
+);
+ALTER TABLE public.mastra_workflow_run_entries SET (
   autovacuum_vacuum_scale_factor = 0.01,
   toast.autovacuum_vacuum_scale_factor = 0.01
 );
@@ -466,12 +480,12 @@ ALTER TABLE public.mastra_workflow_snapshot SET (
 
 To decide whether to add capacity or tune the workload, watch:
 
-- `n_dead_tup` and `last_autovacuum` for `mastra_workflow_snapshot` in `pg_stat_user_tables`, and for its TOAST table in `pg_stat_all_tables`, where large snapshots are stored
-- The snapshot upsert's share of `total_exec_time` and `wal_bytes` in `pg_stat_statements`. This requires `pg_stat_statements` in `shared_preload_libraries` (a server restart) and `CREATE EXTENSION pg_stat_statements`
+- `n_dead_tup` and `last_autovacuum` for these tables in `pg_stat_user_tables`, and for their TOAST tables in `pg_stat_all_tables`, where large snapshots and state copies are stored
+- The checkpoint writes' share of `total_exec_time` and `wal_bytes` in `pg_stat_statements`. This requires `pg_stat_statements` in `shared_preload_libraries` (a server restart) and `CREATE EXTENSION pg_stat_statements`
 - WAL bytes per second (`pg_stat_wal`)
 - Active connections compared with the pool `max`
 
-If the snapshot upsert dominates writes, reduce checkpoint size or frequency first. If many unrelated queries are slow, add capacity.
+If checkpoint writes dominate, reduce checkpoint size or frequency first. If many unrelated queries are slow, add capacity.
 
 ## Make tools safe to repeat
 

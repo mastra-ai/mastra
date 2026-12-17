@@ -478,6 +478,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     engine = 'normal',
     fsRouted,
     tracingPolicy,
+    storageVersion,
   } = opts;
 
   fixtures(llm);
@@ -500,7 +501,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       // .getAgent() returns the wrapper.  On subsequent calls
       // (e.g. resume), the agent is already wrapped — skip re-wrapping to
       // preserve the run registry across calls.
-      const durableWrapper = wrapForEngine(sharedAgent.agent, engine);
+      const durableWrapper = wrapForEngine(sharedAgent.agent, engine, undefined, undefined, storageVersion);
       const agentId = sharedAgent.agent.name;
       // An external engine's worker looks the agent up on the host's Mastra, so move it there.
       if (engineHost && engine === engineHost.engine) sharedAgent.mastra = engineHost.getMastra();
@@ -541,6 +542,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       maxRetries,
       agentOutputProcessors,
       tracingPolicy,
+      storageVersion,
     });
     agent = built.agent;
     mastra = built.mastra;

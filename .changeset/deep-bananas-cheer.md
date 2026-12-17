@@ -11,6 +11,7 @@ To keep version 1, set it explicitly:
 ```ts
 const agent = new Agent({
   id: 'writer',
+  name: 'Writer',
   instructions: 'You write articles.',
   model: 'openai/gpt-6.2-sol',
   durable: { executionEngine: 'evented', storageVersion: 1 },

@@ -106,6 +106,7 @@ export interface CreateDurableAgentOptions<
  * ```typescript
  * const agent = new Agent({
  *   id: 'my-agent',
+ *   name: 'My Agent',
  *   instructions: 'You are helpful',
  *   model: 'openai/gpt-6.2-sol',
  *   durable: { executionEngine: 'default' },
