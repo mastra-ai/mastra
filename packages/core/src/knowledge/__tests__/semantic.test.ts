@@ -71,6 +71,25 @@ describe('Knowledge semantic search', () => {
     expect(embedder.calls).toBe(calls + 1);
   });
 
+  it('keeps the active batch when a deletion is superseded before retirement', async () => {
+    const { page } = await knowledge.upsertPage({
+      scope: 'org:acme',
+      path: 'returns',
+      name: 'Returns',
+      body: 'refund',
+    });
+    await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+    const ids = vector.ids();
+    expect(ids).toHaveLength(1);
+    let checks = 0;
+    const result = await knowledge.reconcileSearchSource({
+      source: { kind: 'page', id: page.id },
+      isCurrent: async () => ++checks === 1,
+    });
+    expect(result.status).toBe('retry');
+    expect(vector.ids()).toEqual(ids);
+  });
+
   it('does not publish a superseded source after vector I/O', async () => {
     const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
     const { page } = await host.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
