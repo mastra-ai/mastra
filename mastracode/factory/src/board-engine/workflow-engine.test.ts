@@ -1716,6 +1716,37 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       });
     });
 
+    it("doesn't charge the card with an attempt whose lease another worker took over", async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: {
+          // This worker stalls past its lease while finding the session: another worker claims the row.
+          getSession: async () => {
+            const later = new Date(ahead(1).getTime() + 60_000);
+            await storage.claimDeferredDecisions({
+              ownerId: 'worker-b',
+              now: later,
+              leaseExpiresAt: new Date(later.getTime() + 30_000),
+              limit: 10,
+            });
+            return undefined;
+          },
+        } as never,
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+        boardEngine: engine,
+        storage,
+      });
+
+      await dispatcher.runOnce(ahead(1));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'leased', attempts: 2, leaseOwner: 'worker-b' });
+      const record = await engine.describe({ workItemId: item.id });
+      expect(record).toMatchObject({ state: 'running' });
+      expect(record).not.toHaveProperty('attempts', 1);
+    });
+
     it("retries a failed phase kickoff when the card says, naming the kickoff's run", async () => {
       const { storage, engine } = await setup();
       const { item, binding } = await storage.prepareRunStart({
@@ -1748,6 +1779,56 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       expect(retrying).toMatchObject({ status: 'retry', attempts: 1 });
       expect(retrying!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
       await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+    });
+
+    it("doesn't charge the card with a kickoff attempt another worker took over", async () => {
+      const { storage, engine } = await setup();
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:taken' },
+            title: 'Taken item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-taken', branch: 'factory/taken', threadId: 'thread-taken' },
+        resourceId: 'resource-taken',
+        kickoffKey: 'kickoff-taken',
+        kickoffMessage: 'Plan this.',
+      });
+      await engine.adopt({ orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: {
+          // This worker stalls past its lease while finding the session: another worker claims the kickoff.
+          getSession: async () => {
+            const later = new Date(ahead(1).getTime() + 60_000);
+            await storage.claimPendingStarts({
+              ownerId: 'worker-b',
+              now: later,
+              leaseExpiresAt: new Date(later.getTime() + 30_000),
+              limit: 10,
+            });
+            return undefined;
+          },
+        } as never,
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+        boardEngine: engine,
+        storage,
+      });
+
+      await dispatcher.runOnce(ahead(1));
+
+      const start = (await storage.listPendingStarts(ORG, PROJECT_ID)).find(row => row.bindingId === binding.id);
+      expect(start).toMatchObject({ status: 'leased', attempts: 2, leaseOwner: 'worker-b' });
+      const record = await engine.describe({ workItemId: item.id });
+      expect(record).toMatchObject({ state: 'running' });
+      expect(record).not.toHaveProperty('attempts', 1);
     });
   });
 

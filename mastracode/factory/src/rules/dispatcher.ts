@@ -1525,6 +1525,11 @@ export class FactoryDecisionDispatcher {
       // The card moved on while the attempt failed: the failure is the old phase's, and a phase the same
       // role works must not be charged with it.
       if (await this.#decisionOvertaken(record, run.role)) return;
+      // An attempt whose lease another worker took over isn't this worker's to report: that
+      // worker runs the next attempt, and the card must not be charged with this one.
+      const leaseExpiresAt = new Date(Date.now() + LEASE_MS);
+      if (!(await this.#storage.renewDeferredDecisionLease(leaseIdentity(record, this.#ownerId), leaseExpiresAt)))
+        return;
       return (
         (await this.#boardEngine.runFailed(
           {
@@ -1562,6 +1567,9 @@ export class FactoryDecisionDispatcher {
   ): Promise<FactoryRunRetry | undefined> {
     if (!this.#boardEngine.runFailed || failureCode === 'run_incomplete') return undefined;
     try {
+      // A kickoff another worker took over is that worker's to report.
+      const leaseExpiresAt = new Date(Date.now() + LEASE_MS);
+      if (!(await this.#storage.renewPendingStartLease(leaseIdentity(record, this.#ownerId), leaseExpiresAt))) return;
       return (
         (await this.#boardEngine.runFailed(seat, {
           code: failureCode,
