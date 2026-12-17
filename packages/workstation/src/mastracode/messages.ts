@@ -281,13 +281,21 @@ export function workingRow(
 
 /**
  * The prompt: " → text " on a shaded panel that fades to the background on the right, framed by half
- * blocks. The glyph becomes "/" for commands; it greys out while the prompt isn't focused.
+ * blocks; further rows of a multi-line prompt line up under the first. The glyph becomes "/" for
+ * commands; it greys out while the prompt isn't focused.
  */
-export function promptPanel(field: string, text: string, width: number, focused: boolean): string[] {
+export function promptPanel(field: string[], text: string, width: number, focused: boolean): string[] {
   const glyph = text.trimStart().startsWith('/') ? '/' : '→';
   const prompt = focused ? chalk.bold.hex(displayModeColor(mastraBrand.green))(glyph) : theme.fg('dim', glyph);
-  return fadePanel([` ${prompt} ${field}`], width, 1.5);
+  return fadePanel(
+    field.map((row, index) => (index ? `   ${row}` : ` ${prompt} ${row}`)),
+    width,
+    1.5,
+  );
 }
+
+/** Rows a multi-line prompt grows to before it scrolls. */
+export const PROMPT_ROWS = 8;
 
 /** Status line under the prompt: " · "-separated parts with one column of padding. */
 export function statusLine(parts: string[], right: string, width: number): string {

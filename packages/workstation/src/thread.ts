@@ -5,7 +5,7 @@ import { isKey } from './components/keys.js';
 import { Screen } from './components/screen.js';
 import type { Env } from './components/screen.js';
 import { block, fitLine } from './components/style.js';
-import { TextField } from './components/text-field.js';
+import { TextArea } from './components/text-area.js';
 import { accumulate, describeError, emptyConversation, safeText, statusOf } from './conversation.js';
 import type { Conversation, Entry } from './conversation.js';
 import {
@@ -13,6 +13,7 @@ import {
   assistantMessage,
   errorCard,
   pendingUserMessage,
+  PROMPT_ROWS,
   promptPanel,
   statusLine,
   toolExecution,
@@ -52,7 +53,7 @@ export class Thread extends Screen {
   #maxScroll = 0;
   /** When the current run was first seen running here, for the Working row's elapsed time. */
   #runStartedAt?: number;
-  readonly #field: TextField;
+  readonly #field: TextArea;
 
   constructor(
     env: Env,
@@ -63,7 +64,7 @@ export class Thread extends Screen {
     private readonly handlers: ThreadHandlers,
   ) {
     super(env);
-    this.#field = new TextField({
+    this.#field = new TextArea({
       placeholder: 'Message or /help',
       onChange: value => handlers.onDraft(value),
       onSubmit: value => void this.#submit(value),
@@ -320,7 +321,10 @@ export class Thread extends Screen {
     const lines = this.#detail
       ? wrap(this.#detail, inner - CHAT_INDENT_STR.length).map(text => CHAT_INDENT_STR + theme.fg('text', text))
       : transcript(conversation, inner);
-    const viewport = Math.max(1, height - 6);
+    const field = this.#busy
+      ? [theme.fg('muted', 'Sending…')]
+      : this.#field.render(inner - 4, PROMPT_ROWS, focused, this.env.theme);
+    const viewport = Math.max(1, height - 5 - field.length);
     const maxScroll = Math.max(0, lines.length - viewport);
     this.#viewport = viewport;
     this.#maxScroll = maxScroll;
@@ -353,7 +357,6 @@ export class Thread extends Screen {
       theme.fg('muted', hint),
       inner,
     );
-    const field = this.#busy ? theme.fg('muted', 'Sending…') : this.#field.render(inner - 4, focused, this.env.theme);
     const now = Date.now();
     const content = [
       ...block(lines.slice(Math.max(0, end - viewport), end), viewport),

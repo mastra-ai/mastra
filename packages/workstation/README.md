@@ -122,6 +122,7 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 - Type to filter agent lists; arrows and Enter select.
 - Ctrl+K: go to a section, managed agent, environment, project, theme or help, or sign in again. It opens on the jump you last made from the current section, so Ctrl+K then Enter repeats it. `?` on the rail opens keyboard help.
 - Ctrl+P: search projects. Ctrl+A: agents. Ctrl+N: new thread (in the agent list, a new agent; in schedules, a new schedule). Ctrl+R: refresh. Ctrl+Q: quit.
+- In a message or Operator prompt, Enter sends and Shift+Enter (or Alt+Enter, or Ctrl+J) starts a new line; pasted text keeps its lines. The prompt grows to eight rows, then scrolls.
 - Tab moves focus between the composer, the thread list and the rail. Escape closes details or help first, then moves focus back towards the rail. Under a dialog, the footer lists the dialog's keys.
 - On the rail: arrows move through sections; Enter opens the highlighted section.
 - Page Up/Page Down: scroll the thread.

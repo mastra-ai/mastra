@@ -107,6 +107,29 @@ describe('Assistant', () => {
     expect(frame(app)).not.toContain('Allow?');
   });
 
+  it('takes a multi-line prompt: Shift+Enter, Alt+Enter and Ctrl+J start lines, pasted lines stay, Enter sends', async () => {
+    const { app, server } = await openAssistant();
+    await press(app, 'Summarize the backlog', 'Summarize the backlog');
+    await press(app, '\x1b[13;2u', /→ Summarize the backlog\s*\n.*\n?/);
+    await press(app, 'by team', /→ Summarize the backlog[^\n]*\n[^\n]*by team/);
+    await press(app, '\x1b\r', /by team/);
+    await press(app, 'and owner', /by team[^\n]*\n[^\n]*and owner/);
+    await press(app, '\n', /and owner/);
+    await press(app, '\x1b[200~- refunds\r\n- billing\x1b[201~', /- refunds[^\n]*\n[^\n]*- billing/);
+    // ↑ moves inside the prompt rather than leaving it.
+    app.stdin.write('\x1b[A');
+    await press(app, ' (EU)', /- refunds \(EU\)[^\n]*\n[^\n]*- billing/);
+    expect(server.gatewayCalls.length).toBe(0);
+    await press(app, '\r', /Ready/);
+    await see(app, () => expect(server.gatewayCalls.length).toBeGreaterThan(0));
+    const users = (JSON.parse(server.gatewayCalls[0]!.wire) as Array<{ role: string; content: unknown }>).filter(
+      message => message.role === 'user',
+    );
+    expect(JSON.stringify(users.at(-1)!.content)).toContain(
+      JSON.stringify('Summarize the backlog\nby team\nand owner\n- refunds (EU)\n- billing').slice(1, -1),
+    );
+  });
+
   it('asks before a change; declining writes nothing and the model is told', async () => {
     const { app, server } = await openAssistant();
 

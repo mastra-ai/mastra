@@ -7,7 +7,7 @@ import { isKey } from '../components/keys.js';
 import { Screen } from '../components/screen.js';
 import type { Env } from '../components/screen.js';
 import { block, fitLine } from '../components/style.js';
-import { TextField } from '../components/text-field.js';
+import { TextArea } from '../components/text-area.js';
 import { describeError, safeText, toolOutput } from '../conversation.js';
 import type { Entry } from '../conversation.js';
 import type { EditorConnect, NvimRelease } from '../editor/editor-session.js';
@@ -15,6 +15,7 @@ import {
   approvalPrompt,
   assistantMessage,
   errorCard,
+  PROMPT_ROWS,
   promptPanel,
   statusLine,
   toolExecution,
@@ -138,7 +139,7 @@ export class Assistant extends Screen {
   #ids = 0;
   /** The thread the latest delegation went to; Ctrl+O opens it. */
   #delegated?: { agentId: string; threadId: string };
-  readonly #field: TextField;
+  readonly #field: TextArea;
   /** The draft a prefilled prompt took the place of; it comes back once that prompt is sent. */
   #setAside?: string;
   /** The last prompt put in the field from outside, while it's still unsent and unedited. */
@@ -153,7 +154,7 @@ export class Assistant extends Screen {
     private readonly welcome?: AssistantWelcome,
   ) {
     super(env);
-    this.#field = new TextField({
+    this.#field = new TextArea({
       placeholder: 'Ask Operator… (y/n answers an approval)',
       onChange: value => env.dirty.set('assistant', value ? 'an assistant prompt' : undefined),
       onSubmit: value => this.#submit(value),
@@ -646,7 +647,9 @@ export class Assistant extends Screen {
   render(width: number, height: number, focused: boolean): string[] {
     const inner = width - 1;
     const lines = this.#transcript(inner);
-    const viewport = Math.max(1, height - 6);
+    const approving = this.#approvals.length > 0;
+    const field = this.#field.render(inner - 4, PROMPT_ROWS, focused && !approving, this.env.theme);
+    const viewport = Math.max(1, height - 5 - field.length);
     this.#viewport = viewport;
     this.#maxScroll = Math.max(0, lines.length - viewport);
     const offset = Math.min(this.#scroll, this.#maxScroll);
@@ -674,8 +677,6 @@ export class Assistant extends Screen {
       inner,
     );
     const now = Date.now();
-    const approving = this.#approvals.length > 0;
-    const field = this.#field.render(inner - 4, focused && !approving, this.env.theme);
     const workingSince = this.#runStartedAt ?? this.#codingView?.startedAt;
     return [
       ...block(lines.slice(Math.max(0, end - viewport), end), viewport),
