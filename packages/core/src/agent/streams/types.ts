@@ -82,9 +82,9 @@ export interface AgentStreamsConfig {
 
   /**
    * Storage version for new durable runs. Version 2 uses the run journal when supported,
-   * otherwise the agent logs a warning and stores new runs as version 1.
-   * Existing runs keep their stored version.
-   * @default 1
+   * otherwise new runs are stored as version 1. The agent logs a warning only when
+   * `storageVersion: 2` is set explicitly. Existing runs keep their stored version.
+   * @default 2 with executionEngine 'evented', 1 otherwise
    * @experimental
    */
   storageVersion?: 1 | 2;

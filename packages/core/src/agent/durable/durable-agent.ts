@@ -209,8 +209,8 @@ export class DurableAgent<
    */
   protected readonly userShouldPersistSnapshot: ShouldPersistSnapshotFn | undefined;
 
-  /** Storage version for new runs (see DurableAgentConfig.storageVersion) */
-  #storageVersion: 1 | 2;
+  /** Storage version for new runs (see DurableAgentConfig.storageVersion). Undefined takes the engine's default. */
+  #storageVersion: 1 | 2 | undefined;
 
   /**
    * Create a new DurableAgent that wraps an existing Agent
@@ -259,7 +259,7 @@ export class DurableAgent<
     this.#maxSteps = maxSteps;
     this.#streamConfig = { pubsub, cache, cleanupTimeoutMs, shouldCache };
     this.userShouldPersistSnapshot = shouldPersistSnapshot;
-    this.#storageVersion = storageVersion ?? 1;
+    this.#storageVersion = storageVersion;
 
     // Keep processor access on the wrapped agent, but dispatch through this wrapper.
     this.#wrappedAgent.getChannels()?.__setDispatchAgent(this);
@@ -766,15 +766,6 @@ export class DurableAgent<
   }
 
   // ===========================================================================
-  // Protected methods for subclass overrides
-  // ===========================================================================
-
-  /** Whether new runs opt into journal storage. @internal */
-  protected get storesRunsInJournal(): boolean {
-    return this.#storageVersion === 2;
-  }
-
-  // ===========================================================================
   // Public API
   // ===========================================================================
 
@@ -788,7 +779,7 @@ export class DurableAgent<
       this.executionEngine.workflow ??
       this.executionEngine.getWorkflow({
         maxSteps: this.#maxSteps,
-        storesRunsInJournal: this.storesRunsInJournal,
+        storageVersion: this.#storageVersion,
         shouldPersistSnapshot: this.userShouldPersistSnapshot,
         logger: this.logger,
         guardrailLogger: this.guardrailLogger,

@@ -7,25 +7,6 @@
  *
  * The returned agent must be registered on a `Mastra` instance (with storage)
  * before use; calling it unregistered fails with a clear `MastraError`.
- *
- * @example
- * ```typescript
- * import { Agent } from '@mastra/core/agent';
- * import { createEventedAgent } from '@mastra/core/agent/durable';
- *
- * const agent = new Agent({
- *   id: 'my-agent',
- *   name: 'My Agent',
- *   instructions: 'You are a helpful assistant',
- *   model: openai('gpt-4'),
- * });
- *
- * const eventedAgent = createEventedAgent({ agent });
- *
- * const mastra = new Mastra({
- *   agents: { myAgent: eventedAgent },
- * });
- * ```
  */
 
 import type { MastraServerCache } from '../../cache/base';
@@ -89,9 +70,10 @@ export interface CreateEventedAgentOptions<
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
 
   /**
-   * How the agent's new runs are stored (`1` or `2`). Defaults to `1`. See
+   * How the agent's new runs are stored (`1` or `2`). See
    * {@link DurableAgentConfig.storageVersion}.
    *
+   * @default 2
    * @experimental
    */
   storageVersion?: 1 | 2;
@@ -115,18 +97,21 @@ export interface CreateEventedAgentOptions<
  * @param options - Configuration options
  * @returns An EventedAgent instance (register it on a `Mastra` host before use)
  *
+ * @deprecated Use `new Agent({ ..., durable: { executionEngine: 'evented' } })`. The `durable`
+ * option also takes `pubsub`, `cache`, `maxSteps`, `shouldCache` and `storageVersion`.
+ *
  * @example
  * ```typescript
  * const agent = new Agent({
  *   id: 'my-agent',
  *   instructions: 'You are helpful',
- *   model: openai('gpt-4'),
+ *   model: 'openai/gpt-6.2-sol',
+ *   durable: { executionEngine: 'evented' },
  * });
  *
- * const eventedAgent = createEventedAgent({ agent });
- *
  * const mastra = new Mastra({
- *   agents: { myAgent: eventedAgent },
+ *   agents: { myAgent: agent },
+ *   storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
  * });
  * ```
  */

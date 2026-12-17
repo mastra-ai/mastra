@@ -15,42 +15,38 @@ Breaking changes may occur without a major version bump until the API is stable.
 
 `DurableAgent` wraps an existing [`Agent`](/reference/agents/agent) with durable execution and resumable streams. It runs the agentic loop so that a client can disconnect and reconnect without missing events, and it streams those events over [PubSub](/docs/server/pubsub). Use it when a run must outlive a single request or survive a dropped connection.
 
-Create one with the [`createDurableAgent`](#createdurableagentoptions) factory, or use [`createEventedAgent`](#createeventedagentoptions) for fire-and-forget execution on the built-in workflow engine. For Inngest-powered execution, use [`createInngestAgent`](/reference/agents/inngest-agent) from `@mastra/inngest`.
+Set `durable.executionEngine` on an `Agent` to run it as a durable agent: `'default'` runs the loop in-process, and `'evented'` runs it fire-and-forget on the built-in workflow engine. For Inngest-powered execution, use [`createInngestAgent`](/reference/agents/inngest-agent) from `@mastra/inngest`.
 
 ## Usage example
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
 import { Agent } from '@mastra/core/agent'
-import { createDurableAgent } from '@mastra/core/agent/durable'
 
-const agent = new Agent({
+const durableAgent = new Agent({
   id: 'my-agent',
   name: 'My Agent',
   instructions: 'You are a helpful assistant',
   model: '__ROUTER_OPENAI_MODEL__',
+  durable: { executionEngine: 'default' },
 })
-
-const durableAgent = createDurableAgent({ agent })
 
 export const mastra = new Mastra({
   agents: { myAgent: durableAgent },
 })
 ```
 
-Stream a response and read the result. The `cleanup` function unsubscribes from PubSub when you are done with the run:
+Stream a response and read the result:
 
 ```typescript
-const { output, runId, cleanup } = await durableAgent.stream('Hello!')
+const output = await durableAgent.stream('Hello!')
 
 const text = await output.text
-
-cleanup()
 ```
 
 ### Native agent execution
 
-Set `durable.executionEngine` on an `Agent` to enable checkpointed execution without wrapping it:
+Set `durable.executionEngine` on an `Agent` to enable checkpointed execution:
 
 ```typescript
 import { Agent, type AgentStreamOutput } from '@mastra/core/agent'
@@ -70,21 +66,23 @@ output.cleanup?.()
 
 Both engines can checkpoint execution, but they differ in [when they persist snapshots](/docs/harness/durable-agents#snapshot-persistence). Use `'default'` to run on the default in-process engine, `'evented'` to run on workers over pubsub, or `false` for the plain agent loop, which doesn't checkpoint. Evented execution falls back to in-process durable execution when the agent has no Mastra host, or when the host's workflows store doesn't support concurrent updates. A host with no workflows store keeps evented execution.
 
-Set `Mastra.durable.executionEngine` to provide a default for agents registered through `agents` or `addAgent()`. An agent's explicit setting takes precedence. The native engine selection is fixed for the lifetime of the agent instance once it registers or first executes. Editor forks keep that selection. A wrapper factory chooses the engine for calls made through the wrapper without changing the underlying agent's selection.
+Set `Mastra.durable.executionEngine` to provide a default for agents registered through `agents` or `addAgent()`. An agent's explicit setting takes precedence. The native engine selection is fixed for the lifetime of the agent instance once it registers or first executes. Editor forks keep that selection.
 
-Native `stream()` and `resumeStream()` return `MastraModelOutput`. When durable execution is selected, the output also carries `abort()`, `cleanup()`, `threadId`, and `resourceId`. Use `AgentStreamOutput` to access those optional fields. The public signatures for `stream()`, `resumeStream()`, and the tool approval and decline helpers remain typed as `MastraModelOutput`. `getFullOutput()` returns the usual `FullOutput`, without those lifecycle controls. `generate()` keeps its usual result shape. The wrapper factories keep returning `DurableAgentStreamResult`, whose model output is in `.output`.
+Native `stream()` and `resumeStream()` return `MastraModelOutput`. When durable execution is selected, the output also carries `abort()`, `cleanup()`, `threadId`, and `resourceId`. Use `AgentStreamOutput` to access those optional fields. The public signatures for `stream()`, `resumeStream()`, and the tool approval and decline helpers remain typed as `MastraModelOutput`. `getFullOutput()` returns the usual `FullOutput`, without those lifecycle controls. `generate()` keeps its usual result shape. The `DurableAgent` class's `stream()`, and `resume()` and `recover()` on any durable agent, return `DurableAgentStreamResult`, whose model output is in `.output`.
 
 `durable: true` enables resumable-stream publication and inherits any Mastra execution default. `durable: false` opts out of both publication and inherited execution defaults. Without a Mastra execution default, neither boolean form enables checkpoint execution. Set `executionEngine` explicitly to select an execution backend.
 
 - `durable.maxSteps` sets the agent's durable step limit. A call's `maxSteps` takes precedence over `defaultOptions.maxSteps`, which takes precedence over `durable.maxSteps`. If none is set, the limit is five steps.
-- `durable.storageVersion` is experimental and defaults to `1`, which saves a full snapshot. Version `2` saves only what changed using the run journal. On a workflow store without journal support, Mastra logs a warning and starts new runs on version `1`. Existing runs keep the version they started with.
+- `durable.storageVersion` is experimental. Version `1` saves a full snapshot. Version `2` saves only what changed using the run journal. It defaults to `2` on the evented engine and `1` on the default engine. On a workflow store without journal support, Mastra starts new runs on version `1`, and logs a warning only when you set `storageVersion: 2` yourself. Existing runs keep the version they started with.
 - `durable.shouldPersistSnapshot` controls [which checkpoints are saved](/docs/harness/durable-agents#snapshot-persistence). Set `recovery.durableAgents: 'auto'` on `Mastra` to save running checkpoints under the default policy and recover orphaned runs on restart.
 
 Before switching engines, stop accepting new runs and let existing runs finish on their original engine. Resolve suspended runs there too. Don't rely on the new engine to resume or recover runs started by the old one.
 
 ## `createDurableAgent(options)`
 
-Wraps an `Agent` with durable execution and resumable streams. This is the recommended way to create a `DurableAgent`.
+Deprecated. Use `durable: { executionEngine: 'default' }` on [`Agent`](#native-agent-execution).
+
+Wraps an `Agent` with durable execution and resumable streams.
 
 ```typescript
 import { createDurableAgent } from '@mastra/core/agent/durable'
@@ -166,7 +164,9 @@ Returns: `DurableAgent`
 
 ## `createEventedAgent(options)`
 
-Wraps an `Agent` with fire-and-forget durable execution on the built-in evented workflow engine. Like `createDurableAgent`, it returns a result you stream from, but the run is started without being awaited: events on the Mastra instance's PubSub drive execution independently of the caller. Register the agent on a `Mastra` instance with storage to get evented execution; without one, the agent falls back to the default in-process engine and logs a warning. It doesn't accept `id` or `name` overrides.
+Deprecated. Use `durable: { executionEngine: 'evented' }` on [`Agent`](#native-agent-execution).
+
+Wraps an `Agent` with fire-and-forget durable execution on the built-in evented workflow engine. It returns a result you stream from, but the run is started without being awaited: events on the Mastra instance's PubSub drive execution independently of the caller. Register the agent on a `Mastra` instance with storage to get evented execution; without one, the agent falls back to the default in-process engine and logs a warning. It doesn't accept `id` or `name` overrides.
 
 An evented agent runs in one process on any PubSub backend. Running its steps on several processes needs a backend that redelivers unacknowledged events, a storage adapter with workflow step guards, and a server cache on `Mastra` that every process shares. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
 
@@ -221,22 +221,22 @@ Returns: `EventedAgent` (a subclass of `DurableAgent`)
     type: '(params: { stepResults, workflowStatus }) => boolean',
     isOptional: true,
     description:
-      'Accepted for API symmetry with `createDurableAgent`, but ignored: the evented engine requires the full snapshot set (`pending`, `paused`, `suspended`, `running`) because the initial `running` write creates the base row that suspend-merges and multi-worker coordination build on. A warning is logged if set.',
+      'Accepted for API symmetry with the default engine, but ignored: the evented engine requires the full snapshot set (`pending`, `paused`, `suspended`, `running`) because the initial `running` write creates the base row that suspend-merges and multi-worker coordination build on. A warning is logged if set.',
   },
   {
     name: 'storageVersion',
     type: '1 | 2',
     isOptional: true,
     description:
-      'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent logs a warning and stores new runs as version 1. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
-    defaultValue: '1',
+      'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent stores new runs as version 1, and logs a warning only when `storageVersion: 2` is set explicitly. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
+    defaultValue: '2',
   },
 ]}
 />
 
 ## Constructor parameters
 
-The `DurableAgent` class accepts the same options as `createDurableAgent`, plus `cleanupTimeoutMs`. Prefer the factory unless you need to subclass.
+The `DurableAgent` class accepts the following options.
 
 <PropertiesTable
   content={[
@@ -299,8 +299,9 @@ The `DurableAgent` class accepts the same options as `createDurableAgent`, plus 
     name: 'storageVersion',
     type: '1 | 2',
     isOptional: true,
-    description: 'Experimental. How new runs of this agent are stored. See `storageVersion` on `createDurableAgent`.',
-    defaultValue: '1',
+    description:
+      'Experimental. How new runs of this agent are stored. See `storageVersion` in [native agent execution](#native-agent-execution).',
+    defaultValue: '1, or 2 on `EventedAgent`',
   },
   {
     name: 'cleanupTimeoutMs',
@@ -402,7 +403,7 @@ Indexed replay is limited to events still available in the configured cache. The
 
 A failed cache write loses only that event from the cache. It has no `index`, and the events written before and after it still replay when the cache numbers and appends an event in one step. The in-memory and Valkey caches always do. `RedisServerCache` does while Redis scripting works, and switches to two steps when the client has no `eval` or Redis Cluster rejects the script with `CROSSSLOT`. A custom cache that keeps the default `listPushIndexed()` also takes two steps. A two-step cache can leave a gap that makes offset replay skip later events, so replay such a log without an `offset` and skip indexes already processed. Cache replay can't recover an event the cache never stored. A transport that retains it, such as `RedisStreamsPubSub`, can still deliver it without an `index`.
 
-With a PubSub that reaches other processes, such as Redis Streams, set a server cache that every process shares, such as `RedisServerCache`, on the `Mastra` instance. With the default in-memory cache, a step of an evented agent (`createEventedAgent()`) that runs outside the process that started the run, such as on a dedicated worker, publishes its events without an index, so an offset can't skip them. An observer that reconnects through another process, such as a different server replica, can't replay from the starting process's cache either. Mastra logs a warning at startup when an evented agent runs on this setup. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
+With a PubSub that reaches other processes, such as Redis Streams, set a server cache that every process shares, such as `RedisServerCache`, on the `Mastra` instance. With the default in-memory cache, a step of an evented agent that runs outside the process that started the run, such as on a dedicated worker, publishes its events without an index, so an offset can't skip them. An observer that reconnects through another process, such as a different server replica, can't replay from the starting process's cache either. Mastra logs a warning at startup when an evented agent runs on this setup. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
 
 By default `observe()` waits indefinitely for events. If the process running the run dies, the run stops producing events but never emits a completion event, so the observed stream would wait forever. Pass `idleTimeoutMs` to end the stream after a bounded period of silence. Before timing out, `observe()` can consult an optional `isAlive` check. Return `true` while work continues, such as during a long-running tool call or a pause for human input. A `false` result ends the stream with an error, as does omitting `isAlive`. A transient throw from `isAlive` is treated as "still alive", so a momentary check failure never ends a live stream.
 

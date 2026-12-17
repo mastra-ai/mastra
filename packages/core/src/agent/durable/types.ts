@@ -1561,11 +1561,11 @@ export interface DurableAgentConfig<
    * write sends only what changed.
    *
    * Where the storage adapter doesn't support version 2, new runs are stored
-   * as version 1 and a warning is logged. Runs keep the version they were
-   * created with: a run resumed after this option changes continues in its
-   * stored version.
+   * as version 1. A warning is logged only when `storageVersion: 2` is set
+   * explicitly. Runs keep the version they were created with: a run resumed
+   * after this option or its default changes continues in its stored version.
    *
-   * @default 1
+   * @default 2 for evented agents, 1 otherwise
    * @experimental
    */
   storageVersion?: 1 | 2;
