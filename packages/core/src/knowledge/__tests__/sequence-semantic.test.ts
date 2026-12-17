@@ -60,6 +60,25 @@ describe('Knowledge semantic search over sequence items', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it('filters item properties before ranking and pages beyond fifty even with semantic search enabled', async () => {
+    const run = acme();
+    const page = await log('Releases');
+    for (let i = 0; i < 51; i++) {
+      await append(run, page.ref, `release ${i}`, { properties: { edition: 2 } });
+      await append(run, page.ref, `release launch ${i}`, { properties: { edition: '2' } });
+    }
+    const query = { query: 'release launch', properties: { edition: 2 }, limit: 50 };
+    const first = await run('knowledge_search', query);
+    expect(first.results).toHaveLength(50);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const second = await run('knowledge_search', { ...query, cursor: first.nextCursor });
+    expect(second.results).toHaveLength(1);
+    expect(second.nextCursor).toBeUndefined();
+    expect(new Set([...itemTexts(first), ...itemTexts(second)])).toEqual(
+      new Set(Array.from({ length: 51 }, (_, i) => `release ${i}`)),
+    );
+  });
+
   it('finds a sequence item semantically with revision IDs after migration', async () => {
     await vector.createIndex({ indexName: 'knowledge_pages_dimension_4', dimension: 4 });
     const support = await log('Log');
