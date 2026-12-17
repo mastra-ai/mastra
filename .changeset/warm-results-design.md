@@ -19,4 +19,4 @@ The POST observability query, aggregate, breakdown, timeseries, percentiles and 
 
 Reads scoped by the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`, since the reader's source covers the whole project and can't filter by your app's tenants. Without `server.auth`, the reader only answers the Studio that `mastra dev` serves; a standalone `mastra studio` on another port, and a built app, get 403.
 
-The built-in MCP server lists its observability tools from the reader's capabilities, so its trace and span query tools are offered when the reader answers them. If the reader doesn't answer within five seconds, the observability tools are left out of that listing, and the next listing asks the reader again.
+The built-in MCP server lists its observability tools from the reader's capabilities, so its trace and span query tools are offered when the reader answers them. If the reader doesn't answer within five seconds, the observability tools are left out of that listing, and the next listing asks the reader again. A listing without the `observability` and `observability_analytics` toolsets doesn't ask the reader.

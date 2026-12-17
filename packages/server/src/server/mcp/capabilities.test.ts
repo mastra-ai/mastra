@@ -45,7 +45,7 @@ describe('getBuiltinMCPCapabilities', () => {
           reader: { handle },
         }),
       });
-    const toolNames = async (mastra: Mastra) =>
+    const toolNames = async (mastra: Mastra, query = '') =>
       Object.keys(
         await buildBuiltinMCPTools(
           {
@@ -56,7 +56,7 @@ describe('getBuiltinMCPCapabilities', () => {
             routePrefix: '/api',
             request: new Request('http://localhost/api/mcp'),
           },
-          resolveBuiltinMCPConfig(mastra, new Request('http://localhost/api/mcp')),
+          resolveBuiltinMCPConfig(mastra, new Request(`http://localhost/api/mcp${query}`)),
         ),
       );
 
@@ -115,6 +115,15 @@ describe('getBuiltinMCPCapabilities', () => {
       } finally {
         timeoutSpy.mockRestore();
       }
+    });
+
+    it('lists the tools of other toolsets without asking the reader', async () => {
+      const handle = vi.fn(() => new Promise<Response>(() => {}));
+      const mastra = withReader(handle);
+
+      await toolNames(mastra, '?toolsets=agents,workflows,tools,memory');
+
+      expect(handle).not.toHaveBeenCalled();
     });
 
     it("asks the reader again after it couldn't answer", async () => {

@@ -1,4 +1,5 @@
 import type { Mastra } from '@mastra/core/mastra';
+import type { MastraMCPToolset } from '@mastra/core/server';
 import {
   getObservabilityStorageCapabilities,
   implementsObservabilityStorageMethod,
@@ -120,9 +121,16 @@ function overlay<T extends object>(defaults: T, answer: unknown): T {
  * Store capabilities are resolved once per Mastra instance (the store does not change while the process runs),
  * unless the lookup fails, which is retried on the next call; memory and the editor are checked on every call
  * because agents can be added at runtime.
+ *
+ * Only the `observability` and `observability_analytics` toolsets use the store capabilities, so with `toolsets`
+ * that include neither, the store (or the observability reader) isn't asked.
  */
-export async function getBuiltinMCPCapabilities(mastra: Mastra): Promise<BuiltinMCPCapabilities> {
-  let pending = storeCapabilities.get(mastra);
+export async function getBuiltinMCPCapabilities(
+  mastra: Mastra,
+  toolsets?: ReadonlySet<MastraMCPToolset>,
+): Promise<BuiltinMCPCapabilities> {
+  const usesStore = !toolsets || toolsets.has('observability') || toolsets.has('observability_analytics');
+  let pending = usesStore ? storeCapabilities.get(mastra) : Promise.resolve(NO_STORE);
   if (!pending) {
     pending = resolveStoreCapabilities(mastra);
     storeCapabilities.set(mastra, pending);
