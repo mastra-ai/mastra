@@ -170,9 +170,9 @@ async function hostedCard({
   const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' };
 
   /** What the host tells the board when the run of `record`'s attempt failed. */
-  const runFailed = (record: FactoryPendingStartRecord, attempt = record.attempts) =>
+  const runFailed = (record: FactoryPendingStartRecord, attempt = record.attempts, code = 'run_failed') =>
     engine.runFailed(card, {
-      code: 'run_failed',
+      code,
       attempt,
       // The host's guess; the board decides.
       terminal: false,
@@ -180,6 +180,22 @@ async function hostedCard({
       runKey: record.kickoffKey,
     });
   const kickoff = async () => (await storage.listPendingStarts(ORG, PROJECT_ID))[0]!;
+  /** The kickoff of the newest phase run queued on the card. */
+  const latestKickoff = async () => (await storage.listPendingStarts(ORG, PROJECT_ID)).at(-1)!;
+  /** A person pressing Retry on the card: a move into the phase it holds, asking to run it again. */
+  const retry = async (identity: string, expectedRevision?: number) =>
+    engine.requestMove({
+      orgId: ORG,
+      factoryProjectId: PROJECT_ID,
+      workItemId: item.id,
+      board: 'work',
+      stage: 'execute',
+      expectedRevision: expectedRevision ?? (await storage.get({ orgId: ORG, id: item.id }))!.revision,
+      actor: { type: 'human', id: 'user-1' },
+      ingress: { type: 'human', identity },
+      cause: 'card_action',
+      reenter: true,
+    });
   return {
     storage,
     engine,
@@ -190,6 +206,8 @@ async function hostedCard({
     card,
     runFailed,
     kickoff,
+    latestKickoff,
+    retry,
     readQueue,
     queuesAtHandoff,
   };
@@ -311,6 +329,100 @@ describe('a phase run a host runs, retried by the board', () => {
           executePhaseKickoff: vi.fn(),
         }),
     ).toThrow(/executePhaseKickoff requires a board engine that retries failed runs/);
+  });
+});
+
+describe('a phase run the board gave up on, retried by a person', () => {
+  /** Runs the card's phase until the board gives up after its fifth failed attempt. */
+  async function givenUp() {
+    const hosted = await hostedCard();
+    const { dispatcher, runFailed, kickoff } = hosted;
+    await dispatcher.runOnce(later());
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await dispatcher.runOnce(later());
+      await runFailed(await kickoff());
+    }
+    await expect(hosted.engine.describe({ workItemId: hosted.item.id })).resolves.toMatchObject({
+      state: 'needs_attention',
+      failure: 'run_failed',
+      attempts: 5,
+    });
+    return hosted;
+  }
+
+  it('starts a fresh run at attempt 1 that resumes the work, and the board retries it again', async () => {
+    const { dispatcher, executed, engine, item, storage, runFailed, kickoff, latestKickoff, retry } = await givenUp();
+    const gaveUp = await kickoff();
+
+    await expect(retry('retry-1')).resolves.toMatchObject({ status: 'accepted' });
+    const reset = await engine.describe({ workItemId: item.id });
+    expect(reset).toMatchObject({ state: 'running', phase: 'execute' });
+    expect(reset).not.toHaveProperty('attempts');
+    expect(reset).not.toHaveProperty('failure');
+    expect(reset).not.toHaveProperty('reason');
+
+    await dispatcher.runOnce(later());
+    await dispatcher.runOnce(later());
+    expect(executed).toHaveLength(6);
+    const fresh = await latestKickoff();
+    expect(fresh.kickoffKey).not.toBe(gaveUp.kickoffKey);
+    // The decision behind the new kickoff is the re-entry, which resumes the session's work.
+    const [queued] = (await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id })).filter(
+      decision => decision.idempotencyKey === fresh.kickoffKey,
+    );
+    expect(queued?.decision).toMatchObject({ type: 'invokeSkill', resume: true });
+    expect(executed[5]).toMatchObject({ record: { kickoffKey: fresh.kickoffKey, attempts: 1 }, resume: true });
+
+    // The run the board gave up on, told failed late, is not the new run's.
+    await runFailed(gaveUp, 5);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
+
+    // The new run fails: the board's retries apply again, from the start.
+    await runFailed(fresh);
+    expect(await latestKickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+    await dispatcher.runOnce(later());
+    expect(executed[6]).toMatchObject({ record: { kickoffKey: fresh.kickoffKey, attempts: 2 }, resume: true });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+  });
+
+  it('lets a person retry a run that failed in a way the board never retries', async () => {
+    const { dispatcher, executed, engine, item, runFailed, kickoff, latestKickoff, retry } = await hostedCard();
+    await dispatcher.runOnce(later());
+    await dispatcher.runOnce(later());
+    await runFailed(await kickoff(), 1, 'repository_git_missing');
+    await dispatcher.runOnce(later());
+    expect(executed).toHaveLength(1);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+      state: 'needs_attention',
+      failure: 'repository_git_missing',
+      attempts: 1,
+    });
+
+    await expect(retry('retry-after-fix')).resolves.toMatchObject({ status: 'accepted' });
+    await dispatcher.runOnce(later());
+    await dispatcher.runOnce(later());
+    expect(executed).toHaveLength(2);
+    expect(executed[1]).toMatchObject({ record: { attempts: 1 }, resume: true });
+
+    // Failing in an ordinary way now, the run gets the board's retries.
+    await runFailed(await latestKickoff());
+    expect(await latestKickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+  });
+
+  it('starts one run when a person presses Retry twice', async () => {
+    const { dispatcher, executed, engine, item, storage, retry } = await givenUp();
+    const { revision } = (await storage.get({ orgId: ORG, id: item.id }))!;
+    const runsBefore = (await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id })).length;
+
+    await expect(retry('retry-click-1', revision)).resolves.toMatchObject({ status: 'accepted' });
+    await expect(retry('retry-click-2', revision)).resolves.not.toMatchObject({ status: 'accepted' });
+    await dispatcher.runOnce(later());
+    await dispatcher.runOnce(later());
+
+    const runsAfter = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+    expect(runsAfter.filter(decision => decision.decision.type === 'invokeSkill')).toHaveLength(runsBefore + 1);
+    expect(executed).toHaveLength(6);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
   });
 });
 
