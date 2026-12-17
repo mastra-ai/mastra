@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { MASTRA_USER_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
-import { dispatchRoute } from '../server-adapter';
+import { dispatchRoute, normalizeQueryParams } from '../server-adapter';
 import type { ServerRoute } from '../server-adapter/routes';
 import { OBSERVABILITY_ROUTES } from '../server-adapter/routes/observability';
 import { createRoute } from '../server-adapter/routes/route-builder';
@@ -32,6 +32,7 @@ import {
   GET_TRACE_QUERY_FIELDS,
   GET_TRACE_QUERY_VALUES,
   LIST_FEEDBACK,
+  LIST_LOGS,
   LIST_SCORES,
   QUERY_SPANS,
   QUERY_THREADS,
@@ -207,7 +208,7 @@ function send(
     abortSignal,
   }: {
     path?: Record<string, string>;
-    query?: Record<string, string>;
+    query?: Record<string, string | string[]>;
     body?: unknown;
     headers?: Record<string, string>;
     abortSignal?: AbortSignal;
@@ -220,7 +221,9 @@ function send(
   const filled = route.path.replace(/:([A-Za-z0-9_]+)\??/g, (_match: string, name: string) =>
     encodeURIComponent(pathParams[name]!),
   );
-  const search = new URLSearchParams(query).toString();
+  const search = new URLSearchParams(
+    Object.entries(query).flatMap(([key, value]) => [value].flat().map(item => [key, item])),
+  ).toString();
   const request = new Request(`http://localhost/api${filled}${search ? `?${search}` : ''}`, {
     method: route.method,
     headers,
@@ -253,6 +256,16 @@ function callHandler(route: ServerRoute<any, any, any>, s: Setup) {
     routePrefix: '/api',
     abortSignal: new AbortController().signal,
   } as never);
+}
+
+// How a Mastra server reads the reader's query: repeated keys as an array, then the route's query schema.
+function parsedBack(route: ServerRoute<any, any, any>, call: ReaderCall) {
+  const { searchParams } = call.url;
+  return route.queryParamSchema!.parseAsync(
+    normalizeQueryParams(
+      Object.fromEntries([...new Set(searchParams.keys())].map(key => [key, searchParams.getAll(key)])),
+    ),
+  );
 }
 
 async function refusal(promise: Promise<unknown>) {
@@ -660,7 +673,29 @@ describe('observability reader', () => {
       const schema = LIST_TRACES_ROUTE.queryParamSchema!;
       const expected = await schema.parseAsync(query);
       expect(expected).toMatchObject({ startedAt: { start: expect.any(Date) }, tags: ['a', 'b'], page: 2 });
-      expect(await schema.parseAsync(forwarded(s.calls[0]!))).toEqual(expected);
+      expect(await parsedBack(LIST_TRACES_ROUTE, s.calls[0]!)).toEqual(expected);
+    });
+
+    it.each([
+      ['scorerId', LIST_SCORES, { scorerId: ['a', 'b'] }],
+      ['feedbackType', LIST_FEEDBACK, { feedbackType: ['thumbs', 'rating'] }],
+      ['level', LIST_LOGS, { level: ['error', 'warn'] }],
+      ['two tags', LIST_TRACES_ROUTE, { tags: ['a', 'b'] }],
+      ['one tag', LIST_TRACES_ROUTE, { tags: JSON.stringify(['a']) }],
+    ] as const)('round-trips a filter with several values (%s)', async (_name, route, query) => {
+      const s = setup();
+      await send(s, route, { query: query as Record<string, string | string[]> });
+
+      const expected = await route.queryParamSchema!.parseAsync(query);
+      expect(Object.values(expected).some(Array.isArray)).toBe(true);
+      expect(await parsedBack(route, s.calls[0]!)).toEqual(expected);
+    });
+
+    it('sends the reader each value of a filter as its own query param', async () => {
+      const s = setup();
+      await send(s, LIST_SCORES, { query: { scorerId: ['a', 'b'] } });
+
+      expect(s.calls[0]!.url.searchParams.getAll('scorerId')).toEqual(['a', 'b']);
     });
 
     it('sends only the delta cursor in delta mode', async () => {
@@ -905,9 +940,8 @@ describe('observability reader', () => {
       expect(call!.url.pathname).toBe('/api/observability/traces');
       expect(call!.url.searchParams.has('readonly')).toBe(false);
       expect(call!.headers.has('authorization')).toBe(false);
-      const schema = LIST_TRACES_ROUTE.queryParamSchema!;
-      expect(await schema.parseAsync(Object.fromEntries(call!.url.searchParams))).toEqual(
-        await schema.parseAsync(query),
+      expect(await parsedBack(LIST_TRACES_ROUTE, call!)).toEqual(
+        await LIST_TRACES_ROUTE.queryParamSchema!.parseAsync(query),
       );
       expect(call!.body).toBe('');
     });

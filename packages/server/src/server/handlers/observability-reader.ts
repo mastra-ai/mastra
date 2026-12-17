@@ -235,7 +235,13 @@ function toReaderRequest(
 
   const bodyFields: [string, unknown][] = [];
   for (const [key, value] of fields) {
-    if (queryKeys?.has(key)) url.searchParams.append(key, toQueryValue(value));
+    if (queryKeys?.has(key)) {
+      // Several values as repeated keys, which servers read as an array whether the filter takes one
+      // value or several. JSON would be read as one literal string by a `string | string[]` filter.
+      if (Array.isArray(value) && value.length > 1 && value.every(isPrimitive)) {
+        for (const item of value) url.searchParams.append(key, String(item));
+      } else url.searchParams.append(key, toQueryValue(value));
+    }
     // Every read route with a body has a query schema, so the params hold no raw query: a key that isn't
     // a declared query param is a validated body field (a passthrough body's extras included).
     else if (declaredBody?.keys.has(key) || declaredBody?.open) bodyFields.push([key, value]);
@@ -250,6 +256,10 @@ function toReaderRequest(
   const body = sendsBody && bodyFields.length > 0 ? JSON.stringify(Object.fromEntries(bodyFields)) : undefined;
   if (body) headers.set('content-type', 'application/json');
   return new Request(url, { method: route.method, headers, body, signal: params.abortSignal });
+}
+
+function isPrimitive(value: unknown): value is string | number | boolean {
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
 
 // The form the routes' query schemas parse: complex values as JSON (`wrapSchemaForQueryParams`).

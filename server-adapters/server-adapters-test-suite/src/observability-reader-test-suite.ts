@@ -338,4 +338,11 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     const response = await fetch(`${url}/api/observability/scores`);
     expect(response.status).toBe(502);
   });
+
+  it('sends each value of a filter as its own query param', async () => {
+    const { url, calls } = await start();
+    const response = await fetch(`${url}/api/observability/scores?scorerId=a&scorerId=b`);
+    expect(response.status).toBe(200);
+    expect(new URL(calls[0]!.url).searchParams.getAll('scorerId')).toEqual(['a', 'b']);
+  });
 }
