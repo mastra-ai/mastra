@@ -1330,7 +1330,7 @@ The step that reaches an event waits for its hooks. A hook that throws or takes 
     type: '(event: RunErrorEvent) => void | Promise<void>',
     isOptional: true,
     description:
-      "Called when the run fails. Receives `error` as `{ name, message, id? }` and `totalUsage`, the usage of the steps before the failure. On durable engines, `totalUsage` is the total as of the last step the reporting process ran. It's empty when that process ran none of them, for example when other workers ran every step of an evented run. On Inngest, a run that exceeds its deadline can be reported twice with the same `eventId`, by the worker and by the calling process, each with the total as of the last step it ran.",
+      "Called when the run fails. Receives `error` as `{ name, message, id? }` and `totalUsage`, the usage of the run's steps, including what the step that failed reported. On durable engines, a failure outside a model step, such as the run's deadline, reports the total as of the last step the reporting process ran. It's empty when that process ran none of them, for example when other workers ran every step of an evented run. On Inngest, a run that exceeds its deadline can be reported twice with the same `eventId`, by the worker and by the calling process, each with the total as of the last step it ran.",
   },
   {
     name: 'onSuspend',
@@ -1395,7 +1395,7 @@ Every event also includes these fields:
 ]}
 />
 
-Token counts in `usage` and `totalUsage` are `inputTokens`, `outputTokens`, `totalTokens`, `cachedInputTokens`, `cacheCreationInputTokens`, `cacheCreationInputTokens5m`, `cacheCreationInputTokens1h`, and `reasoningTokens`. A count is absent when the provider didn't report it.
+Token counts in `usage` and `totalUsage` are `inputTokens`, `outputTokens`, `totalTokens`, `cachedInputTokens`, `cacheCreationInputTokens`, and `reasoningTokens`. A count is absent when the provider didn't report it.
 
 ## Editor overrides
 

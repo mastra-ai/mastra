@@ -14,10 +14,6 @@ export type RunHookUsage = {
   totalTokens?: number;
   cachedInputTokens?: number;
   cacheCreationInputTokens?: number;
-  /** Cache writes kept for 5 minutes, when the provider prices them separately. */
-  cacheCreationInputTokens5m?: number;
-  /** Cache writes kept for 1 hour, when the provider prices them separately. */
-  cacheCreationInputTokens1h?: number;
   reasoningTokens?: number;
 };
 
@@ -112,13 +108,7 @@ const ATTEMPTS = 3;
 const ATTEMPT_TIMEOUT_MS = 30_000;
 const RETRY_DELAYS_MS = [100, 400];
 const PRIMARY_USAGE_KEYS = ['inputTokens', 'outputTokens', 'totalTokens'] as const;
-const DETAIL_USAGE_KEYS = [
-  'cachedInputTokens',
-  'cacheCreationInputTokens',
-  'cacheCreationInputTokens5m',
-  'cacheCreationInputTokens1h',
-  'reasoningTokens',
-] as const;
+const DETAIL_USAGE_KEYS = ['cachedInputTokens', 'cacheCreationInputTokens', 'reasoningTokens'] as const;
 const USAGE_KEYS = [...PRIMARY_USAGE_KEYS, ...DETAIL_USAGE_KEYS] as const;
 
 export type RunHookName = keyof RunHooks;

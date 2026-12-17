@@ -208,7 +208,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
               toolCalls: runHookToolCalls(props.toolCalls),
               toolResults: runHookToolResults(props.toolResults),
               usage,
-              totalUsage: runUsage,
+              totalUsage: { ...runUsage },
               ...(props.model && { model: { provider: props.model.provider, modelId: props.model.modelId } }),
             },
             capabilities.logger,

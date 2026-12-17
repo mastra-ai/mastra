@@ -232,6 +232,6 @@ function runHookToolResultsFromStep(step: StepRecord | undefined): RunHookToolRe
       record.result !== undefined;
     if (!emitted) return [];
     const { toolCallId, toolName } = record;
-    return [{ toolCallId, toolName, result: 'emittedResult' in record ? record.emittedResult : record.result }];
+    return [{ toolCallId, toolName, result: record.emittedResult ? record.emittedResult.value : record.result }];
   });
 }
