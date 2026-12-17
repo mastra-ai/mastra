@@ -71,7 +71,11 @@ import type { StructuredOutputFinalization } from '../../../../stream/base/outpu
 import type { ChunkType, MastraFinishReason, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
-import { findProviderToolByName, inferProviderExecuted } from '../../../../tools/provider-tool-utils';
+import {
+  findProviderToolByName,
+  inferProviderExecuted,
+  withInferredProviderExecuted,
+} from '../../../../tools/provider-tool-utils';
 import type { ToolToConvert } from '../../../../tools/tool-builder/builder';
 import { isMastraTool } from '../../../../tools/toolchecks';
 import type { CoreTool } from '../../../../tools/types';
@@ -1201,15 +1205,38 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             });
             const recordProcessedChunk = (chunk: ChunkType) => {
               try {
-                modelSpanTracker?.recordChunk?.(chunk);
+                // A provider tool's stream can leave the flag off its call or its result, and a
+                // deferred result arrives in a later step invocation than its call.
+                modelSpanTracker?.recordChunk?.(withInferredProviderExecuted(chunk, resolveToolDef));
               } catch {
                 // Optional tracing must not prevent accepted output from reaching the caller.
               }
             };
-            failInference = error => modelSpanTracker?.failInference?.(error);
+            // A processor can still reject the response, so its step-finish is recorded after
+            // that decision. A response that a processor rejects or fails on records no content.
+            let heldStepFinish: Extract<ChunkType, { type: 'step-finish' }> | undefined;
+            const recordStepFinish = (reason?: 'tripwire' | 'retry') => {
+              const chunk = heldStepFinish;
+              heldStepFinish = undefined;
+              if (!chunk) return;
+              recordProcessedChunk(
+                reason
+                  ? {
+                      ...chunk,
+                      payload: { ...chunk.payload, stepResult: { ...chunk.payload.stepResult, reason: reason as any } },
+                    }
+                  : chunk,
+              );
+            };
+            failInference = error => {
+              heldStepFinish = undefined;
+              modelSpanTracker?.failInference?.(error);
+            };
             // Older observability releases expose only the step snapshot API.
             // Preserve their cleanup path without requiring a package upgrade.
             const endAttempt = (termination: SpanTermination) => {
+              // Cancellation can end the attempt before a processor approves the response.
+              heldStepFinish = undefined;
               if (modelSpanTracker?.endAttempt) {
                 modelSpanTracker.endAttempt(termination);
               } else {
@@ -2785,7 +2812,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // A pending client tool call makes this step's text narration, not the answer.
                 if (rawChunk.type === 'tool-call') objectAccumulator?.observe(rawChunk);
                 if (rawChunk.type === 'step-finish') {
-                  recordProcessedChunk(rawChunk);
+                  heldStepFinish = rawChunk;
+                  if (effectiveOutputProcessors.length === 0 && !requestStepRunner) recordStepFinish();
                   registryEntry?.runScope?.set(LOCAL_MODEL_REQUEST_KEY, request);
                 }
                 if (pubsub && rawChunk.type !== 'error' && rawChunk.type !== 'response-metadata') {
@@ -3771,8 +3799,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // relying on messageList, which may contain response messages from
             // previous iterations after deserialization. The stream reader reads a
             // rejected step's tripwire from the chunk payload, like the main loop's.
+            const rejectionReason = processOutputStepTripwire ? (shouldRetry ? 'retry' : 'tripwire') : undefined;
+            recordStepFinish(rejectionReason);
             prepareDeferredStepFinishChunk({
-              reason: processOutputStepTripwire ? (shouldRetry ? 'retry' : 'tripwire') : undefined,
+              reason: rejectionReason,
               isContinued: shouldRetry || (!processOutputStepTripwire && isContinued),
               tripwire: stepTripwire,
             });
