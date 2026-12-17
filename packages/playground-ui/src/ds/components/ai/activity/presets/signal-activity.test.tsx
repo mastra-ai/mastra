@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TooltipProvider } from '../../../Tooltip';
+import { ActivityWorkingDirectory } from '../activity';
 import { SignalActivity } from './signal-activity';
 
 afterEach(cleanup);
@@ -13,6 +14,18 @@ describe('SignalActivity', () => {
     const message = screen.getByText('1 repository at /workspace');
     expect(message.classList).not.toContain('truncate');
     expect(message.classList).toContain('break-words');
+  });
+
+  it('reads a message in the line as written, while its detail reads relative to the working directory', () => {
+    render(
+      <ActivityWorkingDirectory path="/workspace">
+        <SignalActivity kind="state" label="factory-environment" message="1 repository at /workspace" />
+        <SignalActivity kind="reminder" label="system-reminder" detail="/workspace/AGENTS.md" message="" />
+      </ActivityWorkingDirectory>,
+    );
+
+    expect(screen.getByText('1 repository at /workspace')).toBeTruthy();
+    expect(screen.getByText('AGENTS.md')).toBeTruthy();
   });
 
   it('stays a plain line when the message is empty, with its detail read whole in the line', () => {

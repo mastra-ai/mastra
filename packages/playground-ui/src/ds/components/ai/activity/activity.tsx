@@ -206,12 +206,22 @@ export interface ActivityDetailProps extends Omit<ComponentProps<typeof Txt>, 'f
   /** Never shrinks nor ends in an ellipsis, for a line whose own box clips and fades the words it hides. By default
    * the detail shrinks first and is cut with an ellipsis. */
   clip?: boolean;
+  /** Shows the text as given. By default a path under the working directory reads relative to it, which suits a path
+   * or a command but not a message that names a directory on purpose. */
+  verbatim?: boolean;
 }
 
 /** The detail takes the room the label leaves it, down to 6rem, before the label gives up any of its own. */
 const YIELDS = 'max-w-fit shrink-0 grow basis-24';
 
-export const ActivityDetail = ({ wrap = false, clip = false, className, children, ...props }: ActivityDetailProps) => {
+export const ActivityDetail = ({
+  wrap = false,
+  clip = false,
+  verbatim = false,
+  className,
+  children,
+  ...props
+}: ActivityDetailProps) => {
   const arriving = useArriving();
   const prominent = useContext(ActivityContext)?.prominent ?? false;
   const relative = useRelativePaths();
@@ -229,7 +239,7 @@ export const ActivityDetail = ({ wrap = false, clip = false, className, children
       )}
       {...props}
     >
-      {typeof children === 'string' ? relative(children) : children}
+      {typeof children === 'string' && !verbatim ? relative(children) : children}
     </Txt>
   );
 };
@@ -288,6 +298,8 @@ export interface ActivityHeadlineProps extends Omit<ComponentProps<typeof Activi
   detail?: string;
   description?: string;
   wrapDetail?: boolean;
+  /** Shows the detail as given rather than relative to the working directory: see `ActivityDetail`'s `verbatim`. */
+  verbatimDetail?: boolean;
   badges?: ReactNode;
 }
 
@@ -298,6 +310,7 @@ export const ActivityHeadline = ({
   detail,
   description,
   wrapDetail,
+  verbatimDetail,
   badges,
   ...props
 }: ActivityHeadlineProps) => {
@@ -313,7 +326,7 @@ export const ActivityHeadline = ({
         {badges}
         {/* Beside badges the detail moves under them rather than squeezing below 10rem. */}
         {!description && detail && (
-          <ActivityDetail wrap={wrapDetail} className={cn(hasBadges && 'shrink basis-40')}>
+          <ActivityDetail wrap={wrapDetail} verbatim={verbatimDetail} className={cn(hasBadges && 'shrink basis-40')}>
             {detail}
           </ActivityDetail>
         )}
@@ -368,6 +381,8 @@ export interface ActivityItemProps extends Omit<ActivityProps, 'children' | 'ope
   icon: ReactNode;
   label: string;
   detail?: string;
+  /** Shows the detail as given rather than relative to the working directory: see `ActivityDetail`'s `verbatim`. */
+  verbatimDetail?: boolean;
   badges?: ReactNode;
   collapsible?: boolean;
   children?: ReactNode;
@@ -378,6 +393,7 @@ export function ActivityItem({
   icon,
   label,
   detail,
+  verbatimDetail,
   badges,
   collapsible = true,
   children,
@@ -388,7 +404,14 @@ export function ActivityItem({
   return (
     <Activity {...props} foldable={folds} open={collapsible ? undefined : true}>
       <ActivityTrigger>
-        <ActivityHeadline icon={icon} label={label} detail={detail} wrapDetail={!folds} badges={badges} />
+        <ActivityHeadline
+          icon={icon}
+          label={label}
+          detail={detail}
+          wrapDetail={!folds}
+          verbatimDetail={verbatimDetail}
+          badges={badges}
+        />
       </ActivityTrigger>
       {children && <ActivityContent>{children}</ActivityContent>}
     </Activity>

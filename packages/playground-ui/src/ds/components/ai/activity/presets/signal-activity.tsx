@@ -39,6 +39,8 @@ export function SignalActivity({ kind, label, message, detail, mode, defaultOpen
       label={name}
       notes={mode ? [mode] : undefined}
       detail={lineHoldsMessage ? (hasMessage ? message : undefined) : detail}
+      // A message keeps its paths as written; only an explicit detail reads relative to the working directory.
+      verbatimDetail={lineHoldsMessage}
       defaultOpen={defaultOpen}
       data-signal-kind={kind}
       aria-label={`Signal: ${name}`}

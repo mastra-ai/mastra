@@ -8,6 +8,7 @@ Build your own signal-style line with `SignalLine`:
 
 ```tsx
 import { SignalLine } from '@mastra/playground-ui/components/ai/activity';
+import { IconPin } from '@mastra/playground-ui/icons/central/IconPin';
 
 <SignalLine
   icon={<IconPin aria-hidden />}
@@ -16,6 +17,6 @@ import { SignalLine } from '@mastra/playground-ui/components/ai/activity';
   detail="+1 ~1"
   aria-label="Signal: Pinned knowledge updated"
 >
-  <PinnedPages pages={pages} />
+  <p>Security review lens was added and Dispatch rules changed.</p>
 </SignalLine>;
 ```
