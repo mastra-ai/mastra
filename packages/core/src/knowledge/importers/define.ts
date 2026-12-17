@@ -47,10 +47,11 @@ export interface KnowledgeImporterItems {
 export interface KnowledgeImporterStateStore {
   get(key: string): Promise<string | undefined>;
   /**
-   * Flushes the buffered items together with this value, so a saved cursor never covers items that
-   * didn't land. Refused once the run is canceled.
+   * By default a flush can save state even when individual items are refused. With `strict: true`,
+   * flush items first and fail the run instead of saving if any item was refused in this run.
+   * Use strict mode for every checkpoint. Accepted writes remain committed and may replay.
    */
-  set(key: string, value: string): Promise<void>;
+  set(key: string, value: string, options?: { strict?: boolean }): Promise<void>;
 }
 
 /** @experimental */

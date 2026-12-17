@@ -238,13 +238,19 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   const refused: KnowledgeImportRefusal[] = [];
   let flushing: Promise<void> = Promise.resolve();
   /** `settle` sends an empty flush, which only runs the host's next settle slice. */
-  function flush(staged?: KnowledgeImporterState, settle = false): Promise<void> {
+  function flush(staged?: KnowledgeImporterState, settle = false, strict = false): Promise<void> {
     disarm();
     const ops = buffer;
     buffer = [];
     bufferBytes = 0;
     const next = flushing.then(async () => {
       if (stop) throw stop;
+      // Check inside the queue: a timed or size-triggered flush may still have been in flight.
+      if (strict && refused.length) {
+        flushFailure = { code: 'importer_error', retryable: false };
+        halt('flush');
+        throw stop;
+      }
       if (ops.length === 0 && !staged && !settle) return;
       const body = { ops, ...(staged ? { state: staged } : {}) };
       const seq = lastSeq + 1;
@@ -434,9 +440,11 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       }),
     state: {
       get: async key => state[key],
-      set: async (key, value) => {
+      set: async (key, value, { strict = false } = {}) => {
         if (stop) throw stop;
         const staged = { [key]: value };
+        // Queue both calls synchronously so later writes cannot slip into the checkpoint.
+        if (strict && buffer.length) void flush().catch(() => {});
         if (maxFlushBytes !== Infinity) {
           // State values are strings, so the state needs no copy.
           const { bytes } = measure(staged, stateBytes => shortestEnvelopeBytes() + 9 + stateBytes);
@@ -444,7 +452,7 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
           // only once they have.
           if (requestBytes(0, 0, bytes) > maxFlushBytes) void flush().catch(() => {});
         }
-        await flush(staged);
+        await flush(staged, false, strict);
       },
     },
     items: {
