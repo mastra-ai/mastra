@@ -35,6 +35,7 @@ import type {
   MarkKnowledgeSequenceInput,
   UpsertKnowledgeSequenceItemInput,
 } from './sequences';
+import type { KnowledgeWithdrawalLedger } from './withdrawal-ledger';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
@@ -431,6 +432,11 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
       } while (cursor);
     }
     return ids;
+  }
+
+  /** @internal The optional withdrawal ledger, on this transaction only. */
+  get withdrawals(): KnowledgeWithdrawalLedger | undefined {
+    return undefined;
   }
 
   /**

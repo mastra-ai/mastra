@@ -1,0 +1,114 @@
+import type { KnowledgeImporterOp } from '../../../knowledge/importers/types';
+import type { KnowledgeStorage } from './base';
+import type { KnowledgePageWrite } from './pages';
+import { requireLedger } from './withdrawal-ledger';
+
+type Resolver = (sourceId: string, externalId?: string) => string;
+const resolvers = new WeakMap<KnowledgeStorage, Resolver>();
+const page = (id: string) => ({ kind: 'page' as const, id });
+const note = (id: string) => ({ kind: 'note' as const, id });
+const item = (id: string, externalId: string) => ({ kind: 'item' as const, id, externalId });
+type Entity = ReturnType<typeof page | typeof note | typeof item>;
+
+export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImporterOp[]) {
+  const resolve = resolvers.get(tx);
+  if (!resolve) return;
+  const keys = new Set<string>();
+  for (const op of ops) {
+    if ('sequence' in op) {
+      keys.add(resolve(op.sequence));
+      keys.add(resolve(op.sequence, op.op === 'sequenceItem' ? op.sequenceItem.externalId : op.externalId));
+    } else keys.add(resolve(op.op === 'remove' ? op.sourceId : op.item.sourceId));
+  }
+  await requireLedger(tx).check([], [...keys]);
+}
+
+function batch(write: KnowledgePageWrite): Entity[] {
+  switch (write.op) {
+    case 'add-note':
+    case 'remove-note':
+      return [note(write.id), page(write.pageId)];
+    case 'replace-links':
+      return [page(write.pageId)];
+    case 'create':
+    case 'move':
+      return [page(write.id), page(write.parentId)];
+    default:
+      return [page(write.id)];
+  }
+}
+
+/** Internal conformance seam. No public config can enable withdrawal. */
+export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Resolver): Promise<KnowledgeStorage> {
+  await requireLedger(store).requireReady();
+  function view(raw: KnowledgeStorage, inside: boolean): KnowledgeStorage {
+    const transaction: KnowledgeStorage['transaction'] = (fn, options) =>
+      raw.transaction(async tx => {
+        await tx.lockStructure();
+        return fn(view(tx, true));
+      }, options);
+    const run = <T>(entities: Entity[], write: (tx: KnowledgeStorage) => Promise<T>) => {
+      const apply = async (tx: KnowledgeStorage) => {
+        await requireLedger(tx).check(entities);
+        return write(tx);
+      };
+      return inside
+        ? apply(raw)
+        : raw.transaction(async tx => {
+            await tx.lockStructure();
+            return apply(tx);
+          });
+    };
+    const writes: Partial<KnowledgeStorage> = {
+      transaction,
+      createPage: input =>
+        run([page(input.parentId), ...(input.id ? [page(input.id)] : [])], tx => tx.createPage(input)),
+      updatePage: input => run([page(input.id)], tx => tx.updatePage(input)),
+      movePage: input => run([page(input.id), page(input.parentId)], tx => tx.movePage(input)),
+      deletePage: input => run([page(input.id)], tx => tx.deletePage(input)),
+      addNote: input => run([page(input.pageId), ...(input.id ? [note(input.id)] : [])], tx => tx.addNote(input)),
+      restampNote: input => run([note(input.id)], tx => tx.restampNote(input)),
+      restoreNote: input => run([note(input.id)], tx => tx.restoreNote(input)),
+      removeNote: input => run([note(input.id)], tx => tx.removeNote(input)),
+      createSequencePage: input =>
+        run([page(input.page.parentId), ...(input.page.id ? [page(input.page.id)] : [])], tx =>
+          tx.createSequencePage(input),
+        ),
+      writeSequenceItems: input =>
+        run([page(input.pageId), ...input.write.items.map(i => item(input.pageId, i.externalId))], tx =>
+          tx.writeSequenceItems(input),
+        ),
+    };
+    if (raw.applyPageWrites)
+      writes.applyPageWrites = input => run(input.writes.flatMap(batch), tx => tx.applyPageWrites!(input));
+    const sequences =
+      raw.sequences &&
+      new Proxy(raw.sequences, {
+        get(target, key) {
+          const method = Reflect.get(target, key);
+          if (key === 'markSequence')
+            return (input: { pageId: string }) => run([page(input.pageId)], tx => tx.sequences!.markSequence(input));
+          if (key === 'upsertItem' || key === 'removeItem' || key === 'upsertItems' || key === 'removeItems') {
+            return (input: { sequenceId: string } & ({ externalId: string } | { items: { externalId: string }[] })) => {
+              const ids = 'items' in input ? input.items : [input];
+              return run([page(input.sequenceId), ...ids.map(i => item(input.sequenceId, i.externalId))], tx =>
+                Reflect.apply(tx.sequences![key], tx.sequences, [input]),
+              );
+            };
+          }
+          return typeof method === 'function' ? method.bind(target) : method;
+        },
+      });
+    const checked = new Proxy(raw, {
+      get(target, key) {
+        if (key === 'sequences') return sequences;
+        if (Object.hasOwn(writes, key)) return Reflect.get(writes, key);
+        const value = Reflect.get(target, key);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    resolvers.set(checked, resolve);
+    return checked;
+  }
+  return view(store, false);
+}

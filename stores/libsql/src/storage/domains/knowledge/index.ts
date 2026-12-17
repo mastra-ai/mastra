@@ -10,7 +10,7 @@ import {
   TABLE_KNOWLEDGE_PAGES_STATE,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
+import { KnowledgeSchemaResetRequiredError, KnowledgeStorage, KnowledgeWithdrawalLedger } from '@mastra/core/storage';
 import type { KnowledgePage, KnowledgePageStore } from '@mastra/core/storage';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
@@ -116,6 +116,38 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
   static getImportersExportDDL(): string[] {
     return KNOWLEDGE_IMPORTER_DDL.map(statement => `${statement};`);
+  }
+
+  override get withdrawals() {
+    const db = this.#inTransaction ?? this.#client;
+    return new KnowledgeWithdrawalLedger({
+      init: async () => {
+        await this.#transaction(async tx => {
+          await tx.execute(
+            'CREATE TABLE IF NOT EXISTS mastra_knowledge_withdrawals (kind TEXT NOT NULL, subject TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,subject,value))',
+          );
+        });
+      },
+      ready: async () =>
+        (await db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mastra_knowledge_withdrawals'"))
+          .rows.length > 0,
+      lock: async () => {
+        if (!this.#inTransaction) throw new Error('Withdrawal requires a transaction');
+      },
+      values: async (kind, key) =>
+        (
+          await db.execute({
+            sql: 'SELECT value FROM mastra_knowledge_withdrawals WHERE kind=? AND subject=?',
+            args: [kind, key],
+          })
+        ).rows.map(row => String(row.value)),
+      append: async (kind, key, value) => {
+        await db.execute({
+          sql: 'INSERT INTO mastra_knowledge_withdrawals (kind,subject,value) VALUES (?,?,?) ON CONFLICT DO NOTHING',
+          args: [kind, key, value],
+        });
+      },
+    });
   }
 
   constructor(config: LibSQLDomainConfig & { [IN_TRANSACTION]?: Transaction }) {

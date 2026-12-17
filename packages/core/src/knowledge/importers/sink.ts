@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-
 import { estimateTokenCount } from 'tokenx';
 
 import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
+
 import type { KnowledgeStorage } from '../../storage/domains/knowledge/base';
 import type {
   KnowledgeImporterBindingRecord,
@@ -18,6 +18,7 @@ import {
   MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
+import { checkImportSources } from '../../storage/domains/knowledge/withdrawal';
 import type { KnowledgeItemLinkTargets } from '../links';
 import {
   KnowledgeLinkRefreshIncompleteError,
@@ -436,6 +437,7 @@ export interface KnowledgeImportSinkInput {
 }
 
 export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+  await checkImportSources(input.storage, input.ops);
   const { binding, scope, provenance } = input;
   // The flush's stores. A batched flush swaps in its working copy while it decides (overlay.ts).
   let { storage, importers } = input;

@@ -11,3 +11,5 @@ export type {
   KnowledgeIndexRead,
   KnowledgeIndexRecord,
 } from '@internal/core/knowledge-compat';
+
+export { KnowledgeWithdrawalLedger, KnowledgeWithdrawnError } from './withdrawal-ledger';
