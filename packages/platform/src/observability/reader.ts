@@ -70,10 +70,10 @@ export function createObservabilityReader(options: ObservabilityReaderOptions): 
 }
 
 /**
- * The observability origin `MastraPlatformExporter` sends to, resolved the same way
+ * The observability origin, from the same environment variables `MastraPlatformExporter` reads
  * (`observability/mastra/src/exporters/mastra-platform.ts`): the legacy `MASTRA_CLOUD_TRACES_ENDPOINT`,
- * then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, else the US region. `undefined` when the variable
- * isn't a valid URL.
+ * then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, else the US region. An `endpoint` passed to the
+ * exporter's constructor isn't used. `undefined` when the variable isn't a valid URL.
  */
 export function observabilityUrl(): string | undefined {
   const configured = process.env.MASTRA_CLOUD_TRACES_ENDPOINT || process.env.MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT;

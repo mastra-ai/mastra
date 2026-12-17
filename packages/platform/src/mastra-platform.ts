@@ -429,8 +429,9 @@ export class MastraProject {
    * (`observability:read`). Without a signed-in user it only answers the Studio that `mastra dev`
    * serves, not a standalone `mastra studio` on another port; a built app answers 403. It's for
    * self-hosted apps; apps deployed on Mastra Platform already show the project's observability in
-   * Studio. Requests go to the same host the exporter sends
-   * to, with the same `MASTRA_PLATFORM_ACCESS_TOKEN` API key and this project's ID, and default to the
+   * Studio. Requests go to `MASTRA_CLOUD_TRACES_ENDPOINT`, then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`,
+   * else `https://observability.mastra.ai` (an `endpoint` passed to `new MastraPlatformExporter()` isn't
+   * used), with the `MASTRA_PLATFORM_ACCESS_TOKEN` API key and this project's ID, and default to the
    * app's environment; that is a default filter, not a boundary, so anyone who may read observability
    * can read every environment in the project.
    *
