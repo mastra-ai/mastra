@@ -463,6 +463,8 @@ export class Vault implements Pick<VaultBroker, 'startSession' | 'endSession' | 
       out.delete('host');
       for (const [k, v] of Object.entries(headers)) out.set(k, v);
       out.delete('content-length');
+      // Negotiate only codings decoded by fetch across supported runtimes.
+      out.set('accept-encoding', 'gzip, deflate, br');
       const init: RequestInit = {
         signal: request.signal,
         method: request.method,
@@ -534,7 +536,9 @@ export class Vault implements Pick<VaultBroker, 'startSession' | 'endSession' | 
     }
     const headers = new Headers(upstream.headers);
     stripTransportHeaders(headers);
-    if (upstream.body && headers.has('content-encoding')) {
+    // An unknown coding causes fetch to pass the entire encoded body through.
+    const codings = headers.get('content-encoding')?.toLowerCase().split(',');
+    if (upstream.body && codings?.every(coding => ['gzip', 'x-gzip', 'deflate', 'br'].includes(coding.trim()))) {
       headers.delete('content-encoding');
       headers.delete('content-length');
     }

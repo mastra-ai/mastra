@@ -107,72 +107,96 @@ it('stops dispatch when policy changes during audit and omits sensitive data', a
   expect(events.map(e => e.phase)).toEqual(['forward', 'result']);
   expect(JSON.stringify(events)).not.toMatch(/sensitive|private-/);
 });
-it('replays a capped upload with one refreshed credential and filters headers both ways', async () => {
-  const refreshes: boolean[] = [];
-  const { engine, token, request, events } = await setup(false, async ({ request, forceRefresh }) => {
-    request.url.hostname = 'other.example.com';
-    refreshes.push(forceRefresh);
-    if (refreshes.length > 1 && !forceRefresh) throw new Error('stale');
-    return { headers: { authorization: `private-${refreshes.length}` } };
-  });
-  const received: unknown[] = [];
-  const server = createServer(async (req, res) => {
-    let data = '';
-    for await (const chunk of req) data += chunk;
-    received.push([
-      req.method,
-      req.url,
-      req.headers.authorization,
-      req.headers.cookie,
-      req.headers['x-mastra-vault-token'],
-      data,
-    ]);
-    res.writeHead(received.length === 1 ? 401 : 200, {
-      'content-encoding': 'gzip',
-      'content-length': gzipSync('done').length,
-      'set-cookie': 'secret',
-      authorization: 'secret',
+it.each(['gzip', 'x-custom', 'gzip, x-custom'])(
+  'replays a capped upload and preserves response semantics for %s',
+  async encoding => {
+    const refreshes: boolean[] = [];
+    const { engine, token, request, events } = await setup(false, async ({ request, forceRefresh }) => {
+      request.url.hostname = 'other.example.com';
+      refreshes.push(forceRefresh);
+      if (refreshes.length > 1 && !forceRefresh) throw new Error('stale');
+      return { headers: { authorization: `private-${refreshes.length}` } };
     });
+    const received: unknown[] = [];
+    const server = createServer(async (req, res) => {
+      let data = '';
+      for await (const chunk of req) data += chunk;
+      received.push([
+        req.method,
+        req.url,
+        req.headers.authorization,
+        req.headers.cookie,
+        req.headers['accept-encoding'],
+        req.headers['x-mastra-vault-token'],
+        data,
+      ]);
+      res.writeHead(received.length === 1 ? 401 : 200, {
+        'content-encoding': encoding,
+        'content-length': gzipSync('done').length,
+        'set-cookie': 'secret',
+        authorization: 'secret',
+      });
 
-    res.end(gzipSync('done'));
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('Missing port');
-  // Route the approved default-port URL to the ephemeral test listener only at the transport boundary.
-  const transport = globalThis.fetch;
-  const route = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
-    const url = new URL(String(input));
-    if (url.origin !== request.url.origin) throw new Error('Unexpected origin');
-    return transport(`http://127.0.0.1:${address.port}${url.pathname}${url.search}`, init);
-  });
-  try {
-    const result = await engine.fetch({
-      token,
-      request: new Request(request.url, {
-        method: 'POST',
-        headers: { cookie: 'private', authorization: 'caller', 'x-mastra-vault-token': token },
-        body: 'upload',
-      }),
+      res.end(gzipSync('done'));
     });
-    expect(result.status).toBe(200);
-    expect(refreshes).toEqual([false, true]);
-    expect(result.headers.has('content-encoding')).toBe(false);
-    expect(result.headers.has('content-length')).toBe(false);
-    expect(await result.text()).toBe('done');
-    expect(result.headers.has('set-cookie')).toBe(false);
-    expect(result.headers.has('authorization')).toBe(false);
-    expect(received).toEqual(
-      ['private-1', 'private-2'].map(value => ['POST', '/user?code=sensitive', value, undefined, undefined, 'upload']),
-    );
-    expect(events.filter(e => e.phase === 'result').map(e => e.status)).toEqual([401, 200]);
-  } finally {
-    route.mockRestore();
-    server.close();
-    server.closeAllConnections();
-  }
-});
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing port');
+    // Route the approved default-port URL to the ephemeral test listener only at the transport boundary.
+    const transport = globalThis.fetch;
+    const route = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = new URL(String(input));
+      if (url.origin !== request.url.origin) throw new Error('Unexpected origin');
+      return transport(`http://127.0.0.1:${address.port}${url.pathname}${url.search}`, init);
+    });
+    try {
+      const result = await engine.fetch({
+        token,
+        request: new Request(request.url, {
+          method: 'POST',
+          headers: {
+            'accept-encoding': 'zstd, x-custom',
+            cookie: 'private',
+            authorization: 'caller',
+            'x-mastra-vault-token': token,
+          },
+          body: 'upload',
+        }),
+      });
+      expect(result.status).toBe(200);
+      expect(refreshes).toEqual([false, true]);
+      if (encoding === 'gzip') {
+        expect(result.headers.has('content-encoding')).toBe(false);
+        expect(result.headers.has('content-length')).toBe(false);
+        expect(await result.text()).toBe('done');
+      } else {
+        const encoded = gzipSync('done');
+        expect(result.headers.get('content-encoding')).toBe(encoding);
+        expect(result.headers.get('content-length')).toBe(String(encoded.length));
+        expect(Buffer.from(await result.arrayBuffer())).toEqual(encoded);
+      }
+      expect(result.headers.has('set-cookie')).toBe(false);
+      expect(result.headers.has('authorization')).toBe(false);
+      expect(received).toEqual(
+        ['private-1', 'private-2'].map(value => [
+          'POST',
+          '/user?code=sensitive',
+          value,
+          undefined,
+          'gzip, deflate, br',
+          undefined,
+          'upload',
+        ]),
+      );
+      expect(events.filter(e => e.phase === 'result').map(e => e.status)).toEqual([401, 200]);
+    } finally {
+      route.mockRestore();
+      server.close();
+      server.closeAllConnections();
+    }
+  },
+);
 
 it.each([
   'https://other.example.com',
