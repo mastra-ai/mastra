@@ -2,4 +2,4 @@
 'mastra': patch
 ---
 
-Fixed `mastra api` so the Factory parked approval schema lists `proposalId` as a UUID for branch rewrites.
+Fixed `mastra api` discovery for parked branch rewrites. To approve or decline a rewrite, send the `toolCallId` and `proposalId` from the prompt you reviewed along with your decision.
