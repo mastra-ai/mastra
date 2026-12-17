@@ -314,7 +314,7 @@ export const ActivityHeadline = ({
         <ActivityLabel className={cn(labelShrinks && 'min-w-0 shrink')}>{description || label}</ActivityLabel>
         {badges}
         {!description && detail && (
-          <ActivityDetail wrap={wrapDetail} className={cn(hasBadges && 'grow basis-40')}>
+          <ActivityDetail wrap={wrapDetail} className={cn(hasBadges && 'max-w-fit grow basis-40')}>
             {detail}
           </ActivityDetail>
         )}
