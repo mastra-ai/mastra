@@ -1236,7 +1236,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               }
             };
             endAttemptSpans = () => {
-              recordStepFinish();
               modelSpanTracker?.interruptInference?.(interruptionOutcome);
               endAttempt(interruptionOutcome);
             };

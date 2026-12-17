@@ -713,6 +713,28 @@ describe('convertMastraMessagesToGenAIMessages', () => {
     ]);
   });
 
+  it('marks a provider tool result that failed', () => {
+    const [message] = convert({
+      text: '',
+      toolCalls: [
+        { toolCallId: 'wf-1', toolName: 'web_fetch', args: { url: 'https://example.com' }, providerExecuted: true },
+      ],
+      toolResults: [
+        { toolCallId: 'wf-1', toolName: 'web_fetch', result: { errorCode: 'url_not_allowed' }, isError: true },
+      ],
+    });
+
+    expect(message.parts[1]).toEqual({
+      type: 'server_tool_call_response',
+      id: 'wf-1',
+      server_tool_call_response: {
+        type: 'web_fetch',
+        response: JSON.stringify({ errorCode: 'url_not_allowed' }),
+        is_error: true,
+      },
+    });
+  });
+
   it('keeps a provider tool result that arrives in a later call than its tool call', () => {
     expect(
       convert({

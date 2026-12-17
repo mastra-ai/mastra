@@ -38,7 +38,7 @@ type GenAIMessagePart =
   | {
       type: 'server_tool_call_response';
       id: string;
-      server_tool_call_response: { type: string; response: string };
+      server_tool_call_response: { type: string; response: string; is_error?: true };
     };
 
 /**
@@ -149,11 +149,15 @@ const toGenAIOutputMessage = (output: MastraModelOutput, finishReason?: string):
   );
   const text = typeof output.text === 'string' ? output.text : undefined;
   const responses = (Array.isArray(output.toolResults) ? output.toolResults : []).map(result => {
-    const r = (result ?? {}) as { toolCallId?: unknown; toolName?: unknown; result?: unknown };
+    const r = (result ?? {}) as { toolCallId?: unknown; toolName?: unknown; result?: unknown; isError?: unknown };
     return {
       type: 'server_tool_call_response' as const,
       id: String(r.toolCallId ?? ''),
-      server_tool_call_response: { type: String(r.toolName ?? ''), response: JSON.stringify(r.result) },
+      server_tool_call_response: {
+        type: String(r.toolName ?? ''),
+        response: JSON.stringify(r.result),
+        ...(r.isError === true && { is_error: true as const }),
+      },
     };
   });
   // A result the provider delivers in a later call than its tool call opens that response.

@@ -767,11 +767,13 @@ export class ModelSpanTracker {
     const { usage: _usage, ...stepOutput } = payload.output ?? {};
     // An output processor rejected this response, so its content is not recorded.
     const reason: string | undefined = payload.stepResult?.reason;
-    if (reason === 'tripwire' || reason === 'retry') {
+    const rejected = reason === 'tripwire' || reason === 'retry';
+    if (rejected) {
       this.#inferenceContent = { text: '', toolCalls: [] };
       this.#inferenceParts = {};
     }
-    const output = 'text' in stepOutput || 'toolCalls' in stepOutput ? stepOutput : this.#inferenceContent;
+    const output =
+      !rejected && ('text' in stepOutput || 'toolCalls' in stepOutput) ? stepOutput : this.#inferenceContent;
     this.#closeInference(pending?.payload ?? payload, {
       output,
       endTime: pending?.endTime,

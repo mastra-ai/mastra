@@ -15,6 +15,7 @@ import type { AgentConfig } from '@mastra/core/agent';
 import { createDurableAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
 import { SpanType } from '@mastra/core/observability';
+import type { OutputProcessor } from '@mastra/core/processors';
 import { MockStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { describe, it, expect } from 'vitest';
@@ -377,11 +378,9 @@ describe('MODEL_INFERENCE output', () => {
     });
   });
 
+  const rejectStep: OutputProcessor = { id: 'reject-step', processOutputStep: async ({ abort }) => abort('rejected') };
   const rejections: [string, AgentOverrides][] = [
-    [
-      'an output processor rejects',
-      { outputProcessors: [{ id: 'reject-step', processOutputStep: async ({ abort }) => abort('rejected') }] },
-    ],
+    ['an output processor rejects', { outputProcessors: [rejectStep] }],
     [
       'a response processor rejects',
       { inputProcessors: [{ id: 'reject-response', processLLMResponse: async ({ abort }) => abort('rejected') }] },
@@ -426,6 +425,21 @@ describe('MODEL_INFERENCE output', () => {
       expect(spans[0]?.output?.toolCalls ?? []).toEqual([]);
     });
 
+    it('keeps the outcome of a rejected step and drops its text from the model call', async () => {
+      const { agent, testExporter } = build(sameStepProviderToolModel(), { outputProcessors: [rejectStep] });
+      await runToCompletion(agent, testExporter);
+
+      expect(inferenceOutputs(testExporter)).toEqual([{ text: '', toolCalls: [] }]);
+      expect(testExporter.getSpansByType(SpanType.MODEL_STEP)).toMatchObject([
+        {
+          outcome: 'blocked',
+          stopReason: 'guardrail',
+          stopReasonContext: { processorId: 'reject-step' },
+          attributes: { finishReason: 'tripwire' },
+        },
+      ]);
+    });
+
     it.each(rejections)('drops the content of a response %s', async (_case, overrides) => {
       const { agent, testExporter } = build(reasoningProviderToolModel(), overrides);
       await runToCompletion(agent, testExporter);
@@ -435,6 +449,19 @@ describe('MODEL_INFERENCE output', () => {
       expect(first?.toolResults).toBeUndefined();
       expect(first?.toolCalls ?? []).toEqual([]);
     });
+  });
+
+  it('drops the content of a response the caller cancels before a processor approves it in the durable agent loop', async () => {
+    const controller = new AbortController();
+    const { agent, testExporter } = buildDurableAgent(reasoningProviderToolModel(), {
+      outputProcessors: [{ id: 'cancel-in-check', processOutputStep: async () => controller.abort() }],
+    });
+    await runToCompletion(agent, testExporter, controller.signal);
+
+    const spans = testExporter.getSpansByType(SpanType.MODEL_INFERENCE);
+    expect(spans).toHaveLength(1);
+    expect(spans[0]?.attributes?.usage).toMatchObject({ outputTokens: testUsage.outputTokens });
+    expect(spans[0]?.output).toBeUndefined();
   });
 
   it.each(loops)(
