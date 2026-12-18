@@ -442,7 +442,7 @@ export function createOpenAISuite(layer: SchemaCompatLayer) {
       const processed = layer.processToCompatSchema(schema);
 
       const result = processed['~standard'].validate({ name: 'John', value: null }) as SuccessResult;
-      expect(result.value).toEqual({ name: 'John', value: undefined });
+      expect(result.value).toEqual({ name: 'John', value: null });
     });
 
     it('should handle .nullable().optional()', () => {
@@ -454,7 +454,7 @@ export function createOpenAISuite(layer: SchemaCompatLayer) {
       const processed = layer.processToCompatSchema(schema);
 
       const result = processed['~standard'].validate({ name: 'John', value: null }) as SuccessResult;
-      expect(result.value).toEqual({ name: 'John', value: undefined });
+      expect(result.value).toEqual({ name: 'John', value: null });
     });
 
     it('should handle unions with optional', () => {
@@ -575,7 +575,7 @@ export function createOpenAISuite(layer: SchemaCompatLayer) {
       const data = result.value as Record<string, any>;
       expect(data.request.City).toBeUndefined();
       expect(data.request.Slug).toBeUndefined();
-      expect(data.eventImageFile).toBeUndefined();
+      expect(data.eventImageFile).toBeNull();
     });
 
     it('should convert null to undefined via transform for optional properties', () => {

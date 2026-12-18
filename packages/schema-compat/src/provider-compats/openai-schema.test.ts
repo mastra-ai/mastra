@@ -14,6 +14,22 @@ type Expected = JSONSchema7 | boolean | typeof SAME;
 const layer = (strict: boolean, modelId = 'gpt-6-luna', provider = 'openai.responses') =>
   new OpenAISchemaCompatLayer({ provider, modelId, supportsStructuredOutputs: false }, { strict });
 
+it.each([true, false])('preserves explicit nulls and only clears omission sentinels (strict: %s)', async strict => {
+  const schema = z.object({
+    a: z.string().nullish(),
+    b: z.string().nullable(),
+    c: z.string().optional(),
+    d: z.union([z.number(), z.null()]).optional(),
+    e: z.any().optional(),
+  });
+  const input = { a: null, b: null, c: null, d: null, e: null };
+  const expected = { ...input, c: undefined };
+  const compat = layer(strict).processToCompatSchema(schema);
+  expect(await compat['~standard'].validate({ ...input })).toEqual({ value: expected });
+  const ai = layer(strict).processToAISDKSchema(schema);
+  expect(await ai.validate!({ ...input })).toEqual({ success: true, value: expected });
+});
+
 // What Mastra sends for a schema when no compat layer applies.
 const asConverted = (schema: unknown) =>
   standardSchemaToJSONSchema(toStandardSchema(schema as any), { target: 'draft-07', io: 'input' }) as any;
