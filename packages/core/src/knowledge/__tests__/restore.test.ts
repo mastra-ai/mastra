@@ -221,4 +221,31 @@ describe('protected ordinary deletion groups', () => {
     await expect(restore.confirm('admin', preview, 'request')).rejects.toThrow();
     for (const id of [page.id, child.id]) expect((await store.getPage({ id, read: 'all' }))?.deletedAt).toBeTruthy();
   });
+  it('rejects an unfenced purge coordinator after recovery has been provisioned', async ctx => {
+    if (!control) return ctx.skip();
+    const { deleted, host, group } = await recovery();
+    await deleted();
+    const purge = new Erasure(host);
+    const preview = await purge.preview('admin', group);
+    const legacy = { ...host, withRecoveryFence: undefined };
+    await expect(new Erasure(legacy).accept('admin', preview)).rejects.toThrow();
+  });
+  it('rejects crossing an instance boundary with an otherwise valid preview', async ctx => {
+    if (!control) return ctx.skip();
+    const { restore, deleted, host } = await recovery();
+    const preview = await deleted();
+    host.instance = 'other';
+    await expect(restore.confirm('admin', preview, 'retry')).rejects.toThrow();
+  });
+  it('rolls back the entire group when reauthorization fails before commit', async ctx => {
+    if (!control) return ctx.skip();
+    const { restore, deleted, host, page, child } = await recovery();
+    const preview = await deleted();
+    let calls = 0;
+    host.authorize = async () => ++calls === 1;
+    await expect(restore.confirm('admin', preview, 'retry')).rejects.toThrow();
+    for (const id of [page.id, child.id]) expect((await store.getPage({ id, read: 'all' }))?.deletedAt).toBeTruthy();
+    host.authorize = async () => true;
+    await restore.confirm('admin', preview, 'retry');
+  });
 });
