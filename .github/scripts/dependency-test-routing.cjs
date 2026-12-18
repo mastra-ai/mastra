@@ -1,5 +1,5 @@
 const { posix } = require('node:path');
-const { parse } = require('yaml');
+const { parseAllDocuments } = require('yaml');
 
 // The import graph only follows source files, so it never selects tests for a dependency
 // bump or for a test that reads its package's directory instead of importing from it.
@@ -19,8 +19,24 @@ function snapshotKey(name, version) {
  * Maps each workspace importer to every resolved package it can load, following workspace
  * links into the linked package's own dependencies.
  */
+/**
+ * pnpm 12 writes the lockfile as two YAML documents: one for the package manager itself, then
+ * the workspace. Both have an `importers` map, so pick the one that isn't the package manager's.
+ */
+function workspaceLockfile(lockfileText) {
+  if (!lockfileText) return {};
+  const docs = parseAllDocuments(lockfileText);
+  if (!Array.isArray(docs)) return {};
+  const parsed = docs.map(doc => doc.toJS()).filter(Boolean);
+  const isPackageManagerDoc = doc =>
+    Object.values(doc.importers || {}).some(
+      entry => entry && ('packageManagerDependencies' in entry || 'configDependencies' in entry),
+    );
+  return parsed.find(doc => !isPackageManagerDoc(doc)) || {};
+}
+
 function resolvedClosures(lockfileText) {
-  const lockfile = (lockfileText && parse(lockfileText)) || {};
+  const lockfile = workspaceLockfile(lockfileText);
   const importers = lockfile.importers || {};
   const snapshots = lockfile.snapshots || {};
 
