@@ -3949,6 +3949,34 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(await storage.importers!.listRuns('b1')).toHaveLength(0);
     });
 
+    it('keeps a refused declaration through a plain page update until replay applies the declaration', async () => {
+      const page = { sourceId: 'general', title: 'General', body: '' };
+      let plain = false;
+      class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          await ctx.items.upsert(plain ? { ...page, body: 'updated' } : { ...page, sequence: { itemSchema: 'nope' } });
+        }
+        async replay(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          await ctx.items.upsert({ ...page, sequence: {} });
+        }
+      }
+      const knowledge = new Knowledge({
+        scopes: { 'docs:$orgId': {} },
+        storage: fixture.storage,
+        importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+      });
+      const importers = knowledge.importers!;
+      await importers.run('b1');
+      const original = await importers.refusals('b1');
+      expect(original.items).toMatchObject([{ sourceId: 'general', externalId: null }]);
+      plain = true;
+      expect(await importers.run('b1')).toMatchObject({ counts: { updated: 1 } });
+      const listed = await importers.refusals('b1');
+      expect(listed.items).toEqual(original.items);
+      expect(await importers.run('b1', { replay: listed.items })).toMatchObject({ outcome: 'succeeded', refused: [] });
+      expect((await importers.refusals('b1')).items).toEqual([]);
+    });
+
     it('lists a refused sequence declaration once, ahead of its refused items, across page boundaries', async () => {
       class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
         async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
