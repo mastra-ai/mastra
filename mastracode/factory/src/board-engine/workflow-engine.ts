@@ -61,6 +61,8 @@ const RUNNING_DEADLINE_MS = 6 * 60 * 60_000;
  * claims a due run within a poll, and a host's kickoff is opened again as the failure is told.
  */
 const RETRY_START_GRACE_MS = 60_000;
+/** A kickoff waiting for, or held by, the dispatcher that starts it. */
+const REOPENED: ReadonlySet<string> = new Set(['pending', 'retry', 'leased']);
 const PROBING_DEADLINE_MS = 30 * 60_000;
 /** A phase run the dispatcher still has to start, start again, or see end. */
 const UNSETTLED_DECISIONS = ['pending', 'leased', 'retry'] as const;
@@ -1211,13 +1213,15 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     // A deadline the engine set to see a host's kickoff it opened again start (see `#stateAfterRunFailure`).
     if (previous.retryAt !== undefined && previous.deadlineAt === previous.retryAt + RETRY_START_GRACE_MS) {
       const { retryAt: _due, ...rest } = previous;
-      // The failed run's next attempt started (or is the dispatcher's to start): it gets a run's time.
       const attempts = previous.attempts ?? 0;
-      if (inFlight || queuedRun || open || starts?.some(start => start.attempts > attempts)) {
+      // Only the failed run's own kickoff tells whether it was opened again: another session or
+      // decision on the card is another run.
+      const kickoff = starts?.find(start => start.kickoffKey === previous.runKey);
+      if (kickoff && (kickoff.attempts > attempts || REOPENED.has(kickoff.status))) {
+        // Its next attempt started, or is the dispatcher's to start: it gets a run's time.
         return { ...rest, deadlineAt: now + this.#deadlines.running };
       }
-      // Nothing started it: a host's kickoff the failure was to open again wasn't. Open it now.
-      const kickoff = starts?.find(start => start.kickoffKey === previous.runKey);
+      // Not opened again: the host's failure report was heard, but opening its kickoff was lost.
       if (kickoff && (await this.#startAgain(kickoff, attempts, new Date(now)))) {
         return { ...previous, retryAt: now, deadlineAt: now + RETRY_START_GRACE_MS };
       }

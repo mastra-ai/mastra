@@ -1150,7 +1150,10 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       await sweeper.sweep(verdict.retryAt.getTime(), sweeper);
       expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
 
+      // Another session's run on the card is no sign the failed run started again.
+      going.inFlight = true;
       await sweeper.sweep(verdict.retryAt.getTime() + 2 * 60_000, sweeper);
+      going.inFlight = false;
       expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
       await expect(sweeper.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
 
