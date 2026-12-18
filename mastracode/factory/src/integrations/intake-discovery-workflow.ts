@@ -31,7 +31,7 @@ export function discoveryWorkflow(requests: DiscoveryRequests, sources: Map<stri
     inputSchema: input,
     outputSchema: z.array(target),
     retries: 2,
-    execute: async ({ inputData: { integration, periodic }, runId }) => {
+    execute: async ({ inputData: { integration, periodic }, runId, retryCount }) => {
       const source = sources.get(integration);
       if (!source) return [];
       const clock = await requests.acquire(integration, runId);
@@ -54,7 +54,14 @@ export function discoveryWorkflow(requests: DiscoveryRequests, sources: Map<stri
         if (!targets.length) await requests.release(integration, runId);
         return targets;
       } catch {
-        await requests.release(integration, runId);
+        // Advance only after native retries, not between attempts.
+        if (periodic && retryCount === 2) {
+          const now = Date.now();
+          for (const [operation, interval] of Object.entries(source.intervals)) {
+            if ((clock.next[operation] ?? 0) <= now) clock.next[operation] = now + interval;
+          }
+        }
+        await requests.release(integration, runId, clock.next);
         throw Error('Could not resolve intake sources');
       }
     },
