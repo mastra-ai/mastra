@@ -164,6 +164,19 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
       'manage projects, groups, issues, merge requests, branches, files, commits, and releases, and run, cancel, and retry pipelines and jobs',
     emit: true,
   },
+  gong: {
+    name: 'Gong',
+    logo: { src: 'https://app.nango.dev/images/template-logos/gong.svg' },
+    canonicalPage: 'other/gong.mdx',
+    ownership: 'generated-page',
+    category: 'Other providers',
+    summary:
+      'read calls, transcripts, and activity stats, manage Engage flows and tasks, upload calls and CRM data, and handle data-privacy requests',
+    emit: true,
+    warning:
+      'The data-privacy tools permanently erase everything Gong holds for an email address or phone number, and uploaded calls and CRM records have no delete endpoint. The example below requires approval for every Gong tool so a person confirms each call before it runs. To let reads run without approval, list only the write tools by key in `requireApproval`. See [MCP providers](/reference/connect/tools#mcp-providers).',
+    requireApproval: true,
+  },
   'google-analytics': {
     name: 'Google Analytics',
     logo: { slug: 'googleanalytics' },
@@ -337,6 +350,19 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
       'capture events, run queries, and manage feature flags, experiments, insights, dashboards, cohorts, and surveys',
     emit: true,
   },
+  quickbooks: {
+    name: 'QuickBooks',
+    logo: { slug: 'quickbooks' },
+    canonicalPage: 'other/quickbooks.mdx',
+    ownership: 'generated-page',
+    category: 'Other providers',
+    summary:
+      'manage customers, vendors, invoices, estimates, bills, payments, credit memos, deposits, and journal entries, and query company data',
+    warning:
+      'QuickBooks tools can create and update records in your company ledger, and `quickbooks_send_invoice` emails the invoice to its recipient. The example below requires approval for every QuickBooks tool so a person confirms each call before it runs. To let reads run without approval, list only the write tools by key in `requireApproval`. See [Per-provider options](/reference/connect/tools#per-provider-options).',
+    requireApproval: true,
+    emit: true,
+  },
   resend: {
     name: 'Resend',
     logo: { slug: 'resend', mono: true },
@@ -345,6 +371,16 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     category: 'Other providers',
     summary: 'send email and broadcasts, and manage contacts, segments, domains, templates, and webhooks',
     note: "Connect Resend with an API key that has **Full access** permission. A **Sending access** key fails to connect because Mastra checks a new key by listing your domains, which sending access keys can't do.",
+    emit: true,
+  },
+  salesforce: {
+    name: 'Salesforce',
+    logo: { slug: 'salesforce' },
+    canonicalPage: 'crm/salesforce.mdx',
+    ownership: 'generated-page',
+    category: 'CRM',
+    summary:
+      'query records with SOQL and SOSL, manage records and record collections, run composite requests, and describe objects and org limits',
     emit: true,
   },
   sendgrid: {
@@ -364,6 +400,18 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     ownership: 'generated-page',
     category: 'Documents',
     summary: 'search sites and files, manage lists, list items, and site pages, and share drive items',
+    emit: true,
+  },
+  shopify: {
+    name: 'Shopify',
+    logo: { slug: 'shopify' },
+    canonicalPage: 'other/shopify.mdx',
+    ownership: 'generated-page',
+    category: 'Other providers',
+    summary:
+      'manage products, inventory, collections, customers, orders, discounts, gift cards, metafields, files, redirects, webhooks, and markets',
+    warning:
+      'These tools write to a live store: activating a discount makes it apply to carts immediately, publishing a product makes it visible on the sales channel, and refund, order, and gift card tools move real money. Review which write tools the agent gets, or require approval for them. See [Tools](/reference/connect/tools).',
     emit: true,
   },
   slack: {
@@ -389,6 +437,24 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     canonicalPage: 'auth/supabase.mdx',
     ownership: 'handwritten-with-partial',
     summary: 'query and change table rows, call database functions, and manage storage buckets, files, and auth users',
+    emit: true,
+  },
+  workday: {
+    name: 'Workday',
+    logo: { src: 'https://app.nango.dev/images/template-logos/workday.svg' },
+    canonicalPage: 'other/workday.mdx',
+    ownership: 'generated-page',
+    category: 'Other providers',
+    summary:
+      'read workers, organizations, job requisitions, compensation, and time-off data, run WQL queries, and submit time-off requests',
+    warning:
+      'The `workday_submit_time_off_request` tool files a real time-off request that enters your Workday business process flow. The example below requires approval for every Workday tool so a person confirms each call before it runs. To let reads run without approval, list only `workday_submit_time_off_request` by key in `requireApproval`.',
+    requireApproval: true,
+    note: [
+      'Workday OAuth requires an administrator to register an API client for each customer tenant and configure its credentials and redirect URI with the integration operator. Users in that tenant then authorize access by signing in to Workday, without registering their own API clients. API client registration and per-customer credential configuration happen outside this toolset.',
+      'The Mastra provider key is `workday`, backed by Nango’s `workday-oauth` integration. Supply `authorizationDomain`, `tokenDomain`, and `tenant` in the connection config. Use the hostnames from your tenant’s authorization and token endpoints, without `https://` or paths. The API client scopes and the signed-in user’s Workday permissions must allow the requested operations. WQL queries require the WQL service to be enabled in the tenant.',
+      "Existing `workday-cc` connections also work with `providers: ['workday']` and the same `workday_*` tool keys. If both connection types exist, select a specific `connectionId`. Every tool reads `tenant` from the connection config first and falls back to metadata.",
+    ].join('\n\n'),
     emit: true,
   },
   workos: {
