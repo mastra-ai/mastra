@@ -197,14 +197,19 @@ export function resolveSuspendedToolRunId(value: unknown): string | undefined {
 
 /**
  * Tool-approval state the agent controller keeps on thread metadata: per-tool rules, "Always allow" grants, and each
- * session's saved Auto-approve and smart editing (`sessionPreferences_<hash>`). A run's
- * `memory.thread.metadata` comes from the caller, so it must not set them.
+ * session's saved Auto-approve and smart editing (`sessionPreferences_<hash>`), and the Knowledge scopes host code
+ * adds to a thread (`mastra__knowledgeScopes`). A run's `memory.thread.metadata` comes from the caller, so it must not
+ * set them.
  */
 export function withoutApprovalMetadata<T extends { metadata?: Record<string, unknown> }>(thread: T): T {
   if (!thread.metadata) return thread;
   const metadata = Object.fromEntries(
     Object.entries(thread.metadata).filter(
-      ([key]) => key !== 'permissionRules' && key !== 'toolGrants' && !key.startsWith('sessionPreferences'),
+      ([key]) =>
+        key !== 'permissionRules' &&
+        key !== 'toolGrants' &&
+        key !== 'mastra__knowledgeScopes' &&
+        !key.startsWith('sessionPreferences'),
     ),
   );
   return { ...thread, metadata };

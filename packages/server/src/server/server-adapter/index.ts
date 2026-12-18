@@ -524,6 +524,8 @@ export function normalizeQueryParams(rawQuery: Record<string, unknown>): Record<
 export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServerBase<TApp> {
   /** Request bodies cannot set agent scopes: handlers strip `scopes`, and `mastra__scopes` is a reserved key. */
   readonly reservesAgentScopes = true;
+  /** Thread metadata routes and agent run bodies cannot set `mastra__knowledgeScopes`. */
+  readonly reservesThreadKnowledgeScopes = true;
 
   protected mastra: Mastra;
   protected bodyLimitOptions?: BodyLimitOptions;

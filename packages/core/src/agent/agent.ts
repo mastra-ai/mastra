@@ -343,6 +343,7 @@ import type { AgentScopesConfig, AgentScopesSnapshot, DurableRunScopeGrant, Reso
 import {
   applyAgentScopesConfig,
   applyResolvedAgentScopes,
+  withThreadMetadataScopes,
   incomingAgentScopes,
   parseAgentScope,
   readPersistedRunScopes,
@@ -9214,9 +9215,11 @@ export class Agent<
           }
         : undefined);
     // A resumed run keeps its suspended scopes, so the Agent's configuration is not consulted.
-    const incomingScopes = resumeSnapshot?.scopes
+    const callerScopes = resumeSnapshot?.scopes
       ? undefined
       : incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra: this.#mastra });
+    const incomingScopes =
+      callerScopes && (await this.#withThreadMetadataScopes(callerScopes, options, requestContext));
     const agentScopes = incomingScopes ? await this.getScopes({ requestContext, scopes: incomingScopes }) : undefined;
     const resolved = resolveAgentScopes({
       requestContext,
@@ -9229,6 +9232,23 @@ export class Agent<
     });
 
     return { options: applyResolvedAgentScopes(options, resolved, requestContext), resolved };
+  }
+
+  /** {@link withThreadMetadataScopes} for this Agent's Knowledge and Memory. */
+  #withThreadMetadataScopes(
+    incoming: string[],
+    options: { memory?: AgentMemoryOption },
+    requestContext: RequestContext,
+  ): Promise<string[]> {
+    return withThreadMetadataScopes({
+      incoming,
+      knowledge: this.getKnowledge(),
+      getMemory: () => this.getMemory({ requestContext }),
+      memory: options.memory,
+      requestContext,
+      mastra: this.#mastra,
+      logger: this.logger,
+    });
   }
 
   #getAgentExecutionResourceId({
@@ -14403,7 +14423,11 @@ export class Agent<
     // A resumed run keeps its suspended scopes, so the Agent's configuration is not consulted.
     const incomingScopes = snapshot?.scopes
       ? undefined
-      : incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra: this.#mastra });
+      : await this.#withThreadMetadataScopes(
+          incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra: this.#mastra }),
+          options,
+          requestContext,
+        );
     const agentScopes = incomingScopes ? await this.getScopes({ requestContext, scopes: incomingScopes }) : undefined;
     if (!agentScopes?.length && !callScopes?.length && !requestContext.has(MASTRA_SCOPES_KEY) && !snapshot?.scopes) {
       return options;

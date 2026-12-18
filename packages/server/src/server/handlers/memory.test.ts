@@ -3505,6 +3505,38 @@ describe('Memory Handlers', () => {
         expect(result.metadata).toEqual({});
       });
 
+      it('drops client knowledge scopes on update and keeps the stored ones', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({
+          threadId: 'scope-thread',
+          resourceId: 'user-1',
+          metadata: { mastra__knowledgeScopes: ['kb:docs'] },
+        });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'scope-thread',
+          metadata: { tag: 'x', mastra__knowledgeScopes: ['kb:docs', 'kb:secrets'] },
+        });
+
+        expect(result.metadata).toEqual({ tag: 'x', mastra__knowledgeScopes: ['kb:docs'] });
+      });
+
+      it('drops client knowledge scopes when the thread has none stored', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({ threadId: 'scope-thread-2', resourceId: 'user-1' });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'scope-thread-2',
+          metadata: { mastra__knowledgeScopes: ['kb:secrets'] },
+        });
+
+        expect(result.metadata).toEqual({});
+      });
+
       it('drops client permissionRules when the thread has none stored', async () => {
         const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
         await mockMemory.createThread({ threadId: 'perm-thread-2', resourceId: 'user-1' });
