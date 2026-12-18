@@ -39,6 +39,46 @@ describe('withdrawal transactions', () => {
     scopeId = scope.id;
     pageId = (await store.createPage({ parentId: scopeId, key: 'docs', name: 'Docs', provenance })).id;
   });
+  it.each(['declaration', 'item'])('checks a source-only marker at the direct sequence sink: %s', async mode => {
+    const { applyKnowledgeImportSequenceOps } = await import('../importers/sequence-sink');
+    await store.transaction(async tx => {
+      const declaration = mode === 'declaration';
+      await tx.withdrawals!.mark({
+        groupId: 'g',
+        entities: [],
+        sources: [source('seq', declaration ? undefined : 'i')],
+      });
+      await expect(
+        applyKnowledgeImportSequenceOps({
+          storage: tx,
+          importers: tx.importers!,
+          bindingId: 'new-binding',
+          importer: 'notes',
+          writtenBy: 'importer:new-binding',
+          schema: async () => null,
+          declarations: declaration ? [{ sourceId: 'seq', title: 'Timeline', sequence: { orderBy: 'position' } }] : [],
+          ops: declaration
+            ? []
+            : [{ op: 'sequenceItem', sequence: 'seq', sequenceItem: { externalId: 'i', body: 'text' } }],
+        }),
+      ).rejects.toMatchObject(denied);
+    });
+  });
+  it('refuses maintenance, pin and schema writes before delegation', async () => {
+    const unsupported = { name: 'KnowledgeUnsupportedCapabilityError' };
+    const blocked = [
+      () => store.addPinAudience({ pageId, audience: [scopeId], createdBy: provenance.author }),
+      () => store.removePinAudience({ pageId, audience: [scopeId], removedBy: provenance.author }),
+      () => store.saveImporterSchemas({ importer: 'notes', propertySchemas: {} }),
+      () => store.sequences!.saveImporterSchemas({ importer: 'notes', plan: () => ({}) }),
+      () => store.commitIndexRecords({ namespace: 'docs', changes: [{ key: 'x', expected: null, value: 'text' }] }),
+      () => store.dangerouslyReset(),
+      () => store.dangerouslyClearAll(),
+    ];
+    for (const write of blocked) await expect(write()).rejects.toMatchObject(unsupported);
+    const rebase = Reflect.get(store, 'rebaseActivityFeed');
+    if (rebase) await expect(rebase()).rejects.toMatchObject(unsupported);
+  });
   it('binds a group to exactly one canonical membership', async () => {
     const mark = (sources: string[]) =>
       store.transaction(tx => tx.withdrawals!.mark({ groupId: 'g', entities: [], sources }));
