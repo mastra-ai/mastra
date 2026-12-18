@@ -278,31 +278,34 @@ describe('PlatformConnectEventPoller', () => {
     expect(recovered.handled.map(event => event.id)).toEqual(['2000-0', '2000-1']);
   });
 
-  it('retries a failing handler, then skips the event and asks its integration to reconcile', async () => {
-    const platform = await platformWith([{ id: 'conn-1', integrationId: 'gitlab' }]);
-    platform.connectionEvents.set('conn-1', [logEvent('2000-0'), logEvent('2000-1')]);
-    const settings = settingsStorage({ version: 1, connections: { 'conn-1': { afterEventId: '1-0' } } });
-    const attempts: string[] = [];
-    const gitlab = route(platform, 'gitlab', async event => {
-      attempts.push(event.id);
-      if (event.id === '2000-0') throw new Error('rules unavailable');
-    });
-    const poller = new PlatformConnectEventPoller({
-      storage: settings.storage,
-      routes: [gitlab.route],
-      retryDelayMs: 1,
-    });
-    const workerDeps = await start(poller);
+  it.each([Error('rules unavailable'), TypeError('invalid event')])(
+    'reconciles permanent rejection and continues: %s',
+    async error => {
+      const platform = await platformWith([{ id: 'conn-1', integrationId: 'gitlab' }]);
+      platform.connectionEvents.set('conn-1', [logEvent('2000-0'), logEvent('2000-1')]);
+      const settings = settingsStorage({ version: 1, connections: { 'conn-1': { afterEventId: '1-0' } } });
+      const attempts: string[] = [];
+      const gitlab = route(platform, 'gitlab', async event => {
+        attempts.push(event.id);
+        if (event.id === '2000-0') throw error;
+      });
+      const poller = new PlatformConnectEventPoller({
+        storage: settings.storage,
+        routes: [gitlab.route],
+        retryDelayMs: 1,
+      });
+      const workerDeps = await start(poller);
 
-    await vi.waitFor(() => expect(gitlab.handled.map(event => event.id)).toEqual(['2000-1']));
-    expect(attempts).toEqual(['2000-0', '2000-0', '2000-0', '2000-1']);
-    expect(gitlab.reconcile).toHaveBeenCalledOnce();
-    expect(poller.diagnostics()).toEqual(expect.objectContaining({ handlerFailures: 1 }));
-    expect(workerDeps.logger.error).toHaveBeenCalledWith(
-      'Platform Connect events: giving up on an event; reconciling to repair it',
-      expect.objectContaining({ connectionId: 'conn-1', eventId: '2000-0', attempts: 3 }),
-    );
-  });
+      await vi.waitFor(() => expect(gitlab.handled.map(event => event.id)).toEqual(['2000-1']));
+      expect(attempts).toEqual(['2000-0', '2000-0', '2000-0', '2000-1']);
+      expect(gitlab.reconcile).toHaveBeenCalledOnce();
+      expect(poller.diagnostics()).toEqual(expect.objectContaining({ handlerFailures: 1 }));
+      expect(workerDeps.logger.error).toHaveBeenCalledWith(
+        'Platform Connect events: giving up on an event; reconciling to repair it',
+        expect.objectContaining({ connectionId: 'conn-1', eventId: '2000-0', attempts: 3 }),
+      );
+    },
+  );
 
   it('hands over to the next connection after ten pages and resumes the busy one next cycle', async () => {
     const platform = await platformWith([

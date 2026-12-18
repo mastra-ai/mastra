@@ -94,7 +94,7 @@ export function boundIntake<T extends { id: string; updatedAt: string; sourceId?
   const evaluate: IntakeEvaluator = async (event, previous) => {
     const { orgId, projectId, linkId, connectionId } = event.targets[0]!;
     const project = await projects.get({ orgId, id: projectId });
-    const missing = { status: 'missing' as const, revision: previous };
+    const missing = { status: 'missing' as const, revision: previous, rediscover: true };
     if (!project) return missing;
     if (event.trackedCardId) {
       const card = await workItems.get({ orgId, id: linkId });
@@ -129,7 +129,7 @@ export function boundIntake<T extends { id: string; updatedAt: string; sourceId?
     });
     if (binding?.createdAt.toISOString() !== linkId) return missing;
     const status = await options.apply(event, config.sourceIds ?? []);
-    return { status, revision: Date.parse(issue.updatedAt) };
+    return status === 'missing' ? missing : { status, revision: Date.parse(issue.updatedAt) };
   };
   return { source, evaluate };
 }

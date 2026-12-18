@@ -29,7 +29,7 @@ export function gitlabIntake(
     integration: 'gitlab',
     intervals: { issues: gitlabReconciliationInterval() ?? DEFAULT_ISSUE_RECONCILE_INTERVAL_MS },
     targets: async () => (await cards.projects()).map(key),
-    async scan(_, id, check, runId) {
+    async scan(_, id, check) {
       const project = (await cards.projects()).find(row => key(row) === id);
       if (!project) return;
       const scope = { orgId: project.orgId, projectId: project.id };
@@ -50,7 +50,7 @@ export function gitlabIntake(
           trackedCardId: item.id,
           targets: [target],
           item: {},
-          deliveryId: `reconcile:${runId}:${item.id}`,
+          deliveryId: `reconcile:${item.id}`,
         });
       }
       const list = attachGitLabDiscovery(gitlab, context, {
@@ -90,7 +90,7 @@ export function gitlabIntake(
     const repair = event.kind === 'issue' ? attachGitLabIssueReconciler : attachGitLabMergeRequestReconciler;
     const result = await repair(gitlab, context, source, parsed => rules.ingest(parsed, event.targets))?.();
     if (!result || result.failed) throw Error('GitLab repair failed');
-    return { status: result.updated || result.closed ? 'committed' : 'ignored', revision: previous };
+    return { status: result.updated || result.closed ? 'committed' : 'ignored', revision: previous, rediscover: true };
   };
   return { discovery, evaluate };
 }
