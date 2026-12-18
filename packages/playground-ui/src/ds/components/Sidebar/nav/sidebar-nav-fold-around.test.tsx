@@ -4,13 +4,14 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { SidebarNavFoldAround } from './sidebar-nav-fold-around';
+import type { SidebarNavFoldAroundProps, SidebarNavFoldRow } from './sidebar-nav-fold-around';
 import { SidebarNavLink } from './sidebar-nav-link';
 
 afterEach(() => cleanup());
 
 const agents = ['Researcher', 'Planner', 'Writer'];
 
-function Agents({ open, current }: { open: boolean; current?: string }) {
+function Agents({ open, current }: Pick<SidebarNavFoldAroundProps, 'open'> & { current?: SidebarNavFoldRow['key'] }) {
   return (
     <SidebarNavFoldAround
       open={open}

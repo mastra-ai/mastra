@@ -12,7 +12,7 @@ export type SidebarNavGroupProps = {
   icon?: ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** One of its pages is the current one. Closed, the row lights up in its place. */
+  /** One of its pages is the current one. Closed, or on the collapsed rail, the row lights up in its place. */
   isActive?: boolean;
   state?: SidebarState;
   /** Its pages, as `Sidebar.NavLink`s. */
@@ -42,18 +42,28 @@ export function SidebarNavGroup({
 }: SidebarNavGroupProps) {
   const context = useMaybeSidebarState();
   const state = stateProp ?? context?.state ?? 'default';
+  const isCollapsed = state === 'collapsed';
   const id = useId();
+  // On the collapsed rail the pages have no room, so the row opens the sidebar with its group unfolded.
+  const toggle = () => {
+    if (isCollapsed && context) {
+      context.expand();
+      onOpenChange(true);
+      return;
+    }
+    onOpenChange(!open);
+  };
 
   return (
     <SidebarNavLink
       link={{ name: title, url: '', opensView: false }}
-      isActive={isActive && !open}
+      isActive={isActive && (!open || isCollapsed)}
       state={state}
       render={
-        <button type="button" aria-expanded={open} aria-controls={id} onClick={() => onOpenChange(!open)}>
+        <button type="button" aria-expanded={open} aria-controls={id} onClick={toggle}>
           {icon}
           <SidebarNavLabel state={state}>{title}</SidebarNavLabel>
-          {state === 'collapsed' ? null : (
+          {isCollapsed ? null : (
             // Turns with the same timing as the pages folding under it.
             <DisclosureChevron
               direction="right"

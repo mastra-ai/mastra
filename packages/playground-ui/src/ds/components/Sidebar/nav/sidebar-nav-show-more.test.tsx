@@ -6,10 +6,11 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { SidebarNavShowMore } from './sidebar-nav-show-more';
+import type { SidebarNavShowMoreProps } from './sidebar-nav-show-more';
 
 afterEach(() => cleanup());
 
-function FoldedList({ foldedCount, variant }: { foldedCount: number; variant?: 'inline' | 'row' }) {
+function FoldedList({ foldedCount, variant }: Pick<SidebarNavShowMoreProps, 'foldedCount' | 'variant'>) {
   const [expanded, setExpanded] = useState(false);
   return (
     <SidebarNavShowMore

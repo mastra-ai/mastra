@@ -3,13 +3,35 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { useSidebar } from '../root/sidebar-context';
+import { SidebarProvider } from '../root/sidebar-provider';
 import { SidebarNavGroup } from './sidebar-nav-group';
 import { SidebarNavLink } from './sidebar-nav-link';
 import { SidebarNavList } from './sidebar-nav-list';
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+Object.defineProperty(window, 'matchMedia', {
+  writable: true,
+  configurable: true,
+  value: vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  })),
+});
+
+function SidebarState() {
+  return <output aria-label="Sidebar">{useSidebar().state}</output>;
+}
 
 function Observability({ initiallyOpen = false }: { initiallyOpen?: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
@@ -70,5 +92,33 @@ describe('SidebarNavGroup', () => {
     await user.click(trigger());
     expect(trigger().getAttribute('aria-current')).toBeNull();
     expect(screen.getByRole('link', { name: 'Logs' }).getAttribute('aria-current')).toBe('page');
+  });
+
+  describe('on the collapsed rail', () => {
+    function CollapsedObservability({ initiallyOpen = false }: { initiallyOpen?: boolean }) {
+      return (
+        <SidebarProvider defaultState="collapsed">
+          <SidebarState />
+          <Observability initiallyOpen={initiallyOpen} />
+        </SidebarProvider>
+      );
+    }
+
+    it('opens the sidebar with its group unfolded', async () => {
+      const user = userEvent.setup();
+      render(<CollapsedObservability />);
+
+      expect(screen.getByLabelText('Sidebar').textContent).toBe('collapsed');
+      await user.click(trigger());
+      expect(screen.getByLabelText('Sidebar').textContent).toBe('default');
+      expect(trigger().getAttribute('aria-expanded')).toBe('true');
+      expect(page().closest('[inert]')).toBeNull();
+    });
+
+    it('stands in for its current page even while open, since its pages have no room', () => {
+      render(<CollapsedObservability initiallyOpen />);
+
+      expect(trigger().getAttribute('aria-current')).toBe('page');
+    });
   });
 });

@@ -35,7 +35,7 @@ export function SidebarNavFoldAround({ open, rows, id }: SidebarNavFoldAroundPro
       ) : (
         <>
           {fold(rows.slice(0, at))}
-          <SidebarNavList>{current.row}</SidebarNavList>
+          <SidebarNavList key={current.key}>{current.row}</SidebarNavList>
           {fold(rows.slice(at + 1))}
         </>
       )}

@@ -446,7 +446,8 @@ function CollapsibleSectionStory() {
   const id = useId();
   // The agent you're on stays listed when it's past the first five, and in sight while the section is closed.
   const current = 'Analyst';
-  const shown = all ? AGENTS : AGENTS.filter((name, index) => index < SHOWN_AGENTS || name === current);
+  const folded = AGENTS.filter((name, index) => index < SHOWN_AGENTS || name === current);
+  const shown = all ? AGENTS : folded;
   return (
     <div className="flex h-screen">
       <Sidebar>
@@ -484,7 +485,7 @@ function CollapsibleSectionStory() {
               <Sidebar.NavShowMore
                 variant="row"
                 controls={id}
-                foldedCount={AGENTS.length - SHOWN_AGENTS}
+                foldedCount={AGENTS.length - folded.length}
                 expanded={all}
                 onExpandedChange={setAll}
               />

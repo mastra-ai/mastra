@@ -1,6 +1,17 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 
 const storageKey = (key: string) => `mastra:sidebar:open:${key}`;
+
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  window.addEventListener('storage', listener);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener('storage', listener);
+  };
+}
 
 function readStored(key: string): boolean | undefined {
   try {
@@ -20,20 +31,30 @@ export type SidebarSectionOpenOptions = {
 
 /**
  * Whether a sidebar section or group is open, kept in this browser per `key`. Only a person's own toggles are kept:
- * `openOnMount` opens it for this visit without overwriting what they chose.
+ * `openOnMount` opens it for this visit without overwriting what they chose. Server rendering and hydration use the
+ * defaults, and the kept choice applies once in the browser.
  */
 export function useSidebarSectionOpen(
   key: string,
   { defaultOpen = false, openOnMount = false }: SidebarSectionOpenOptions = {},
 ) {
-  const [open, setOpenState] = useState(() => openOnMount || (readStored(key) ?? defaultOpen));
+  const stored = useSyncExternalStore(
+    subscribe,
+    () => readStored(key),
+    () => undefined,
+  );
+  const [openedOnMount, setOpenedOnMount] = useState(openOnMount);
+  const open = openedOnMount || (stored ?? defaultOpen);
+
   const setOpen = (next: boolean) => {
+    setOpenedOnMount(false);
     try {
       localStorage.setItem(storageKey(key), next ? 'open' : 'closed');
     } catch {
-      // Unavailable storage keeps the choice for this visit only.
+      // Unavailable storage keeps nothing; the section follows its default.
     }
-    setOpenState(next);
+    listeners.forEach(listener => listener());
   };
+
   return [open, setOpen] as const;
 }
