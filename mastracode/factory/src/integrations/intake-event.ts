@@ -13,8 +13,21 @@ export const intakeTarget = z.object({
 
 export const intakeEvent = z
   .object({
-    integrationId: z.literal('github'),
-    reconciliation: z.enum(['issues','open','merge_close']).optional(),
+    integrationId: z.enum(['github', 'gitlab']),
+    trackedCardId: identity.optional(),
+    gitlab: z
+      .object({
+        projectPath: identity,
+
+        actorId: z.number().optional(),
+        authorId: z.number().optional(),
+        labelColors: z.record(z.string(), z.string()),
+        headUpdate: z.boolean(),
+        labels: z.object({ previous: z.array(identity), current: z.array(identity) }).optional(),
+        assignees: z.object({ previous: z.array(identity), current: z.array(identity) }).optional(),
+      })
+      .optional(),
+    reconciliation: z.enum(['issues', 'open', 'merge_close']).optional(),
     installationId: identity,
     sourceId: identity,
     kind: z.enum(['issue', 'pull-request']),
@@ -72,8 +85,19 @@ export const intakeEvent = z
       })
       .optional(),
   })
-  .refine(event => (event.kind === 'pull-request') === Boolean(event.pullRequest))
+  .refine(event =>
+    event.trackedCardId
+      ? event.integrationId === 'gitlab' && !event.gitlab && !event.change && event.targets.length === 1
+      : (event.integrationId === 'gitlab') === Boolean(event.gitlab),
+  )
+  .refine(event => (event.kind === 'pull-request' && !event.trackedCardId) === Boolean(event.pullRequest))
   .refine(event => Buffer.byteLength(JSON.stringify(event)) <= 256 * 1024, 'Intake observation too large');
 
 export type IntakeEvent = z.infer<typeof intakeEvent>;
 export type IntakeTarget = z.infer<typeof intakeTarget>;
+
+export class IntakeAcceptanceError extends Error {
+  constructor() {
+    super('Intake acceptance unavailable');
+  }
+}

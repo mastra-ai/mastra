@@ -12,6 +12,8 @@ import { reviewBoard } from '../../boards/review.js';
 import { autoStartingBoards, selfReviewWorkBoard } from '../../boards/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } from '../../storage/test-utils.js';
 import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
@@ -214,6 +216,42 @@ async function setup(
 }
 
 describe('GitLabRules', () => {
+  it.each([issueOpened(), mergeRequestOpened()])(
+    'durably projects $event without storing the description',
+    async event => {
+      const { seeded, project, service } = await setup();
+      const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+      const input = {
+        ...event,
+        payload: {
+          ...event.payload,
+          object_attributes: {
+            ...event.payload.object_attributes,
+            description: 'private-body. Closes #15',
+            updated_at: '2030-01-02 00:00:00 UTC',
+          },
+        },
+      };
+      await service.accept(receipts, input);
+      await service.accept(receipts, input);
+      expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toHaveLength(0);
+      const ids = await receipts.claim(4);
+      expect(ids).toHaveLength(1);
+      const pending = await receipts.resolve(ids[0]!);
+      if (!pending) throw Error('missing receipt');
+      expect(JSON.stringify(pending)).not.toContain('private-body');
+      if (event.event === 'Merge Request Hook') expect(pending.event.pullRequest?.closingIssues).toEqual([15]);
+      expect(await service.evaluate(pending.event)).toMatchObject({ status: 'committed' });
+      expect(await service.evaluate(pending.event)).toMatchObject({ status: 'replayed' });
+      const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]).toMatchObject({
+        actor: { trusted: true },
+        decision: { type: 'upsertLinkedWorkItem', title: event.payload.object_attributes.title },
+      });
+    },
+  );
+
   it('commits a selected linked issue once and replays the same delivery', async () => {
     const { seeded, project, service } = await setup();
     await expect(service.ingest(issueOpened())).resolves.toMatchObject({ status: 'committed' });
@@ -1573,12 +1611,15 @@ describe('GitLab board events', () => {
     const record = (context: FactoryGitLabRuleContext) => {
       seen.push({ event: context.event, boardEvent: context.boardEvent });
     };
-    gitlab.rules = { ...defaultGitLabRules, ...{
-      issueOpened: record,
-      issueClosed: record,
-      issueReopened: record,
-      issueUpdated: record,
-    } };
+    gitlab.rules = {
+      ...defaultGitLabRules,
+      ...{
+        issueOpened: record,
+        issueClosed: record,
+        issueReopened: record,
+        issueUpdated: record,
+      },
+    };
     for (const action of ['open', 'close', 'reopen', 'update'] as const) {
       await service.ingest(issueHook(`board-event-${action}`, action));
     }

@@ -48,6 +48,7 @@ import type { NotRoutedLookup } from '../../rules/event-rules.js';
 import { assertFactoryDecisionTarget, validateFactoryRuleDecisions } from '../../rules/validation.js';
 import type { StoredBoardScope } from '../../storage/domains/boards/base.js';
 import type { IntakeStorage } from '../../storage/domains/intake/base.js';
+import type { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type {
   ExternalRepositoryProjectTarget,
@@ -60,6 +61,8 @@ import {
 import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import type { IntegrationContext } from '../base.js';
 import { closingIssueNumbers } from '../closing-references.js';
+import { IntakeAcceptanceError } from '../intake-event.js';
+import type { IntakeEvent, IntakeTarget } from '../intake-event.js';
 import { recordPullRequestHead } from '../pull-request-head.js';
 import type { GitLabEventRules } from './default-rules.js';
 import {
@@ -301,6 +304,7 @@ async function withRuleTimeout<T>(promise: Promise<T>): Promise<T> {
 const MAX_STALE_RULE_ATTEMPTS = 3;
 
 export interface GitLabRulesIntegration {
+  eventIntake?: (event: ParsedGitLabWebhook) => Promise<GitLabIngressResult>;
   readonly rules: GitLabEventRules;
   resolveActiveConnectionForHost?(storedConnectionId: string, host: string): Promise<string>;
   getProjectMemberAccessLevel(connectionId: string, projectId: string, username: string): Promise<number | undefined>;
@@ -381,7 +385,183 @@ export class GitLabRules {
     return toBoardSource(this.options.boards).forProject(scope);
   }
 
-  async ingest(parsed: ParsedGitLabWebhook): Promise<GitLabIngressResult> {
+  async targetForCard(
+    orgId: string,
+    projectId: string,
+    host: string,
+    repositoryId: number,
+  ): Promise<IntakeTarget | undefined> {
+    const match = (await this.#targets(String(repositoryId), host)).find(
+      ({ target }) => target.orgId === orgId && target.factoryProjectId === projectId,
+    );
+    if (!match) return;
+    const link = match.target.projectRepository;
+    return { orgId, projectId, linkId: link.id, connectionId: link.connectionId };
+  }
+
+  async accept(
+    deliveries: IntakeDeliveries,
+    parsed: ParsedGitLabWebhook,
+    scope?: { orgId: string; projectId?: string; linkId?: string; generation?: string },
+  ): Promise<GitLabIngressResult> {
+    const { payload } = parsed;
+    const host = hostFromPayload(parsed);
+    const project = object(payload.project);
+    const projectId = number(project?.id);
+    const projectPath = string(project?.path_with_namespace);
+    const attrs = object(payload.object_attributes);
+    const iid = number(attrs?.iid);
+    const actor = string(payload.user_username) ?? string(object(payload.user)?.username);
+    if (!host || !projectId || !projectPath || !attrs || !iid || !actor || !eventName(parsed))
+      return { status: 'ignored' };
+    const mr = parsed.event === 'Merge Request Hook';
+    const snapshot =
+      Boolean(scope) || parsed.deliveryId.startsWith('poll:') || parsed.deliveryId.startsWith('reconcile:');
+    const changes = object(payload.changes);
+    const delta = (key: string, list: (value: unknown) => string[]) => {
+      const diff = object(changes?.[key]);
+      return diff ? { previous: list(diff.previous), current: list(diff.current) } : undefined;
+    };
+    const updated = timestamp(attrs.updated_at);
+    const revision = updated === undefined ? undefined : new Date(updated).toISOString();
+    const groups = new Map<string, IntakeTarget[]>();
+    for (const { target } of await this.#targets(String(projectId), host)) {
+      const { orgId, factoryProjectId, projectRepository: link } = target;
+      if (
+        scope &&
+        (scope.orgId !== orgId ||
+          (scope.linkId && scope.linkId !== link.id) ||
+          (scope.projectId && scope.projectId !== factoryProjectId))
+      )
+        continue;
+      const rows = groups.get(orgId) ?? [];
+      rows.push({ orgId, projectId: factoryProjectId, linkId: link.id, connectionId: link.connectionId });
+      groups.set(orgId, rows);
+    }
+    for (const targets of groups.values()) {
+      const labels = attrs.labels ?? payload.labels;
+      const merged = attrs.state === 'merged' || attrs.action === 'merge';
+      const closed = merged || attrs.state === 'closed' || attrs.action === 'close';
+      await deliveries.accept({
+        integrationId: 'gitlab',
+        installationId: host,
+        sourceId: String(projectId),
+        externalId: String(iid),
+        targets,
+        deliveryId: scope?.generation
+          ? `${parsed.deliveryId}:${revision ?? ''}:${scope.generation}`
+          : parsed.deliveryId,
+        kind: mr ? 'pull-request' : 'issue',
+        revision,
+        item: {
+          title: string(attrs.title),
+          url: string(attrs.url) ?? string(attrs.web_url),
+          createdAt: string(attrs.created_at),
+          state: closed ? 'closed' : 'open',
+          author: string(object(attrs.author)?.username),
+          labels: labelNames(labels),
+          assignees: usernames(payload.assignees ?? attrs.assignees),
+        },
+        pullRequest: mr
+          ? {
+              merged,
+              draft: boolean(attrs.draft) ?? boolean(attrs.work_in_progress) ?? false,
+              headBranch: string(attrs.source_branch) ?? '',
+              baseBranch: string(attrs.target_branch) ?? '',
+              headRepositoryId: number(attrs.source_project_id),
+              headSha: string(object(attrs.last_commit)?.id),
+              requestedReviewers: usernames(payload.reviewers ?? attrs.reviewers),
+              closingIssues: closingIssueNumbers(string(attrs.description), {
+                provider: 'gitlab',
+                repository: projectPath,
+              }),
+            }
+          : undefined,
+        change: snapshot
+          ? undefined
+          : {
+              actor: { login: actor },
+              action: closed
+                ? 'closed'
+                : attrs.action === 'open'
+                  ? 'opened'
+                  : attrs.action === 'reopen'
+                    ? 'reopened'
+                    : 'edited',
+              titleChanged: Boolean(changes?.title),
+              bodyChanged: Boolean(changes?.description),
+            },
+        gitlab: {
+          projectPath,
+
+          actorId: snapshot ? undefined : (number(object(payload.user)?.id) ?? number(payload.user_id)),
+          authorId: number(attrs.author_id),
+          labelColors: labelColors(labels),
+          headUpdate: parsed.deliveryId.startsWith('poll:merge-request-head:'),
+          labels: delta('labels', labelNames),
+          assignees: delta('assignees', usernames),
+        },
+      });
+    }
+    return { status: groups.size ? 'committed' : 'ignored', settled: false };
+  }
+
+  async evaluate(event: IntakeEvent) {
+    const { item, change, gitlab, pullRequest: mr } = event;
+    if (!gitlab) throw Error('Missing GitLab facts');
+    const users = (names?: string[]) => names?.map(username => ({ username }));
+    const action = mr?.merged
+      ? 'merge'
+      : item.state === 'closed'
+        ? 'close'
+        : gitlab.headUpdate || change?.action === 'edited'
+          ? 'update'
+          : change?.action === 'reopened'
+            ? 'reopen'
+            : 'open';
+    const parsed: ParsedGitLabWebhook = {
+      event: mr ? 'Merge Request Hook' : 'Issue Hook',
+      deliveryId: event.deliveryId,
+      instanceHost: event.installationId,
+      payload: {
+        user_username: change?.actor.login ?? '__factory_poll__',
+        user_id: gitlab.actorId,
+        project: { id: Number(event.sourceId), path_with_namespace: gitlab.projectPath },
+        object_attributes: {
+          iid: Number(event.externalId),
+          action,
+          state: mr?.merged ? 'merged' : item.state === 'closed' ? 'closed' : 'opened',
+          title: item.title,
+          url: item.url,
+          created_at: item.createdAt,
+          updated_at: event.revision,
+          author: { username: item.author },
+          author_id: gitlab.authorId,
+          labels: item.labels?.map(title => ({ title, color: gitlab.labelColors[title] })),
+          assignees: users(item.assignees),
+          reviewers: users(mr?.requestedReviewers),
+          source_branch: mr?.headBranch,
+          target_branch: mr?.baseBranch,
+          source_project_id: mr?.headRepositoryId,
+          draft: mr?.draft,
+          last_commit: { id: mr?.headSha },
+          description: mr?.closingIssues.map(n => `Closes #${n}`).join('\n'),
+        },
+        changes: {
+          title: change?.titleChanged ? {} : undefined,
+          description: change?.bodyChanged ? {} : undefined,
+          labels: gitlab.labels,
+          assignees: gitlab.assignees
+            ? { previous: users(gitlab.assignees.previous), current: users(gitlab.assignees.current) }
+            : undefined,
+        },
+      },
+    };
+    const result = await this.ingest(parsed, event.targets);
+    return { status: result.status, revision: event.revision ? Date.parse(event.revision) : null };
+  }
+
+  async ingest(parsed: ParsedGitLabWebhook, scope?: IntakeTarget[]): Promise<GitLabIngressResult> {
     const event = eventName(parsed);
     const project = object(parsed.payload.project);
     const projectId = number(project?.id);
@@ -394,6 +574,17 @@ export class GitLabRules {
     if (targets.length === 0) return { status: 'ignored' };
     const results: GitLabIngressResult[] = [];
     for (const target of targets) {
+      if (
+        scope &&
+        !scope.some(
+          row =>
+            row.orgId === target.target.orgId &&
+            row.projectId === target.target.factoryProjectId &&
+            row.linkId === target.target.projectRepository.id &&
+            row.connectionId === target.target.projectRepository.connectionId,
+        )
+      )
+        continue;
       await this.loadBoards(target.target);
       results.push(await this.#ingestProject(parsed, event, projectId, projectPath, host, username, target));
     }
@@ -571,7 +762,8 @@ export class GitLabRules {
       !cardInOtherGitLabProject(item, host, projectId) &&
       Object.values(item.sessions).some(session => session.branch === headBranch);
     const authoringItem = headBranch && fromThisProject ? own(items.find(buildsOnBranch)) : undefined;
-    const actorTrusted = await this.#trusted(connectionIds, String(projectId), username);
+    const actorTrusted =
+      username !== '__factory_poll__' && (await this.#trusted(connectionIds, String(projectId), username));
     const eventUserId = number(object(parsed.payload.user)?.id) ?? number(parsed.payload.user_id);
     const resolveAuthor = async (
       item: Record<string, unknown> | undefined,
@@ -613,7 +805,7 @@ export class GitLabRules {
       type: 'gitlab',
       username,
       trusted: actorTrusted,
-      factoryAuthored: await this.#isFactoryUser(connectionIds, username),
+      factoryAuthored: username !== '__factory_poll__' && (await this.#isFactoryUser(connectionIds, username)),
     };
     // A merge request seen for the first time is filed on the card whose branch it comes from,
     // when its board reviews merge requests. Otherwise, whoever opened it, it links to the card of
@@ -1216,12 +1408,9 @@ function currentLists(item: Card, payload: Record<string, unknown>): Record<stri
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
-export function attachGitLabRules(
-  gitlab: GitLabRulesIntegration,
-  context: IntegrationContext,
-): ((event: ParsedGitLabWebhook) => Promise<GitLabIngressResult>) | undefined {
+export function gitlabRules(gitlab: GitLabRulesIntegration, context: IntegrationContext) {
   if (!context.runtime) return undefined;
-  const rules = new GitLabRules({
+  return new GitLabRules({
     gitlab,
     sourceControl: context.storage.sourceControl,
     projects: context.storage.projects,
@@ -1231,5 +1420,15 @@ export function attachGitLabRules(
     boards: context.runtime.boards,
     ...(context.runtime.notRouted ? { notRouted: context.runtime.notRouted } : {}),
   });
-  return event => rules.ingest(event);
+}
+
+export function attachGitLabRules(gitlab: GitLabRulesIntegration, context: IntegrationContext) {
+  const rules = gitlabRules(gitlab, context);
+  if (!rules) return undefined;
+  return (event: ParsedGitLabWebhook) =>
+    gitlab.eventIntake && (event.event === 'Issue Hook' || event.event === 'Merge Request Hook')
+      ? gitlab.eventIntake(event).catch(() => {
+          throw new IntakeAcceptanceError();
+        })
+      : rules.ingest(event);
 }

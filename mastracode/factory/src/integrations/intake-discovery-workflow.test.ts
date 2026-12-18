@@ -165,3 +165,14 @@ it.each(['disabled', 'filtered', 'no-store', 'api'])(
     }
   },
 );
+
+it('retains a Connect repair request arriving during a scan without changing cadence afterwards', async () => {
+  const { source, launch, right } = await pair();
+  source.targets = async () => ['repo'];
+  let calls = 0;
+  source.scan = async () => {
+    if (++calls === 1) await right.requestScan('github');
+  };
+  for (let n = 0; n < 3; n++) expect((await launch(true)).status).toBe('success');
+  expect(calls).toBe(2);
+});

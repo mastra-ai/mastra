@@ -2,6 +2,7 @@ import type { LeaseProvider } from '@mastra/core/events';
 import type { WorkerDeps } from '@mastra/core/worker';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { IntakeAcceptanceError } from '../../intake-event.js';
 import { PlatformConnectBinding } from './connect-binding.js';
 import { PlatformConnectEventPoller } from './connect-event-poller.js';
 import type { PlatformConnectEventPollerStorage } from './connect-event-poller.js';
@@ -253,6 +254,28 @@ describe('PlatformConnectEventPoller', () => {
     await vi.waitFor(() => expect(settings.read()?.connections['conn-1']?.afterEventId).toBe('2000-0'));
     expect(gitlab.handled.map(event => event.id)).toEqual(['2000-0', '2000-0']);
     expect(eventReads(platform, 'conn-1').slice(0, 2)).toEqual(['1-0', '1-0']);
+  });
+
+  it('holds the cursor through exhausted intake acceptance retries and replays after restart', async () => {
+    const platform = await platformWith([{ id: 'conn-1', integrationId: 'gitlab' }]);
+    platform.connectionEvents.set('conn-1', [logEvent('2000-0'), logEvent('2000-1')]);
+    const settings = settingsStorage({ version: 1, connections: { 'conn-1': { afterEventId: '1-0' } } });
+    const failed = route(platform, 'gitlab', async () => {
+      throw new IntakeAcceptanceError();
+    });
+    const first = new PlatformConnectEventPoller({
+      storage: settings.storage,
+      routes: [failed.route],
+      retryDelayMs: 1,
+    });
+    await start(first);
+    await vi.waitFor(() => expect(first.diagnostics().handlerFailures).toBeGreaterThan(0));
+    await first.stop();
+    expect(settings.read()?.connections['conn-1']?.afterEventId).toBe('1-0');
+    const recovered = route(platform, 'gitlab');
+    await start(new PlatformConnectEventPoller({ storage: settings.storage, routes: [recovered.route] }));
+    await vi.waitFor(() => expect(settings.read()?.connections['conn-1']?.afterEventId).toBe('2000-1'));
+    expect(recovered.handled.map(event => event.id)).toEqual(['2000-0', '2000-1']);
   });
 
   it('retries a failing handler, then skips the event and asks its integration to reconcile', async () => {

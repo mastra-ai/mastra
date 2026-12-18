@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../boards/index.js';
 import { fakeRouteAuth } from '../../routes/test-utils.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import type { IntegrationContext } from '../base.js';
 import { PlatformGitLabIntegration } from '../platform/gitlab/integration.js';
 import { encodeSourceId, GitLabIntegration } from './integration.js';
-import { attachGitLabReconciler } from './reconciler.js';
+import { attachGitLabReconciler, gitlabIntake } from './reconciler.js';
+import { gitlabRules } from './rules.js';
 
 // Platform reports every connection on gitlab.com, so both modes share the host.
 const HOST = 'gitlab.com';
@@ -175,9 +178,59 @@ describe('GitLab sweep discovery', () => {
   it('keeps sweeping on a server that still sets the old off switch', async () => {
     vi.stubEnv('MASTRACODE_GITLAB_RECONCILE_ENABLED', 'false');
     vi.stubEnv('MASTRACODE_GITLAB_ISSUE_RECONCILE_ENABLED', 'false');
-    const { gitlab, context } = await linkedFactory(() => Response.json([]));
+    const { gitlab, context, seeded, filed } = await linkedFactory(() => Response.json([]));
+    const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const adapter = gitlabIntake(gitlab, context, gitlabRules(gitlab, context)!, receipts);
+    expect(adapter.discovery.intervals.issues).toBe(300000);
+    const [id] = await adapter.discovery.targets();
+    await adapter.discovery.scan('issues', id!, async () => {}, 'test');
+    expect(await filed()).toEqual([]);
+    const ids = await receipts.claim(5);
+    expect(ids).toHaveLength(1);
+    const pending = await receipts.resolve(ids[0]!);
+    expect(pending!.event.change).toBeUndefined();
+    await adapter.evaluate(pending!.event, null);
+    expect(await filed()).toEqual([expect.objectContaining({ title: 'Unannounced issue' })]);
+  });
 
-    expect(gitlab.workers(context).map(worker => worker.name)).toEqual(['gitlab-issue-reconcile']);
+  it.each(['direct', 'platform'] as const)('refreshes an MR without a URL only during intake (%s)', async mode => {
+    const { gitlab, context, seeded, project, memberLookups } = await linkedFactory(
+      () => json([openMergeRequest]),
+      mode,
+    );
+    await seeded.workItems.upsert({
+      orgId: project.orgId,
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: {
+          integrationId: 'gitlab',
+          type: 'pull-request',
+          externalId: `gitlab-pr:${Buffer.from(
+            JSON.stringify({ version: 1, host: HOST, projectId: 101, mergeRequestIid: 5 }),
+            'utf8',
+          ).toString('base64url')}`,
+        },
+        title: 'Unannounced MR',
+        board: 'work',
+        stages: ['pr-review'],
+        sessions: {},
+        metadata: { authorTrusted: false },
+      },
+    });
+
+    const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const adapter = gitlabIntake(gitlab, context, gitlabRules(gitlab, context)!, receipts);
+    const [id] = await adapter.discovery.targets();
+    await adapter.discovery.scan('issues', id!, async () => {}, 'test');
+    expect(memberLookups()).toBe(0);
+    const claims = await receipts.claim(5);
+    const records = await Promise.all(claims.map(key => receipts.resolve(key)));
+    const tracked = records.find(row => row?.event.trackedCardId)?.event;
+    expect(tracked).toMatchObject({ kind: 'pull-request', externalId: '5', item: {} });
+    await adapter.evaluate(tracked!, null);
+    const stored = await seeded.workItems.get({ orgId: project.orgId, id: tracked!.trackedCardId! });
+    expect(stored?.metadata?.authorTrusted).toBe(true);
   });
 
   describe('when GitLab sent no webhook for a new merge request and a new issue', () => {

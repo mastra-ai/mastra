@@ -39,6 +39,7 @@ export function discoveryWorkflow(requests: DiscoveryRequests, sources: Map<stri
       try {
         const targets: z.infer<typeof target>[] = [];
         if (periodic) {
+          if (clock.requested && (await requests.consumeRequest(integration, runId))) clock.next = {};
           const due = Object.keys(source.intervals).filter(op => (clock.next[op] ?? 0) <= Date.now());
           if (due.length) {
             const ids = await source.targets();
@@ -249,7 +250,7 @@ export class DiscoveryWorker extends MastraWorker {
       }
     };
     if ((await this.requests.due(integration)).length) await launch(false);
-    if ((!managed || !clock || !Object.keys(clock.next).length) && next() <= Date.now()) {
+    if (clock?.requested || ((!managed || !clock || !Object.keys(clock.next).length) && next() <= Date.now())) {
       await launch(true);
       return 25;
     }
