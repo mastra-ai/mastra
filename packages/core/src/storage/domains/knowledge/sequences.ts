@@ -221,7 +221,8 @@ export type KnowledgeSequenceItemUpsertResult =
  * call sees the store as if it had never been sent.
  */
 export type KnowledgeSequenceItemBatchResult =
-  KnowledgeSequenceItemUpsertResult | { status: 'refused'; error: KnowledgeSequenceItemRefusal };
+  | KnowledgeSequenceItemUpsertResult
+  | { status: 'refused'; error: KnowledgeSequenceItemRefusal };
 
 /** An item whose body links a page, as {@link KnowledgeSequencesStorage.listItemLinkSources} lists it. */
 export interface KnowledgeSequenceItemLinkSource {
@@ -1007,7 +1008,8 @@ export function encodeKnowledgeSequenceCursor(item: {
 }
 
 export type KnowledgeSequenceCursor =
-  { orderBy: 'timeline'; occurredAt: number; id: string } | { orderBy: 'position'; position: string; id: string };
+  | { orderBy: 'timeline'; occurredAt: number; id: string }
+  | { orderBy: 'position'; position: string; id: string };
 
 /** Refuses (TypeError) a malformed cursor or one of the other order mode. */
 export function decodeKnowledgeSequenceCursor(
