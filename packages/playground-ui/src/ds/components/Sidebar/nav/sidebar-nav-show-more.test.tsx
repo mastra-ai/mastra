@@ -5,15 +5,13 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// From the entry point, so a change to the public type breaks this file's types.
+import type { SidebarNavShowMoreProps } from '../index';
 import { SidebarNavShowMore } from './sidebar-nav-show-more';
-import type { SidebarNavShowMoreProps } from './sidebar-nav-show-more';
 
 afterEach(() => cleanup());
 
-function FoldedList({
-  foldedCount,
-  variant,
-}: Pick<Extract<SidebarNavShowMoreProps, { foldedCount: number }>, 'foldedCount' | 'variant'>) {
+function FoldedList({ foldedCount, variant }: Pick<SidebarNavShowMoreProps, 'foldedCount' | 'variant'>) {
   const [expanded, setExpanded] = useState(false);
   return (
     <SidebarNavShowMore

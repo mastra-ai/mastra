@@ -13,7 +13,7 @@ type ShowMoreButtonProps = Omit<ComponentProps<'button'>, 'children' | 'onClick'
 };
 
 /** Folds a list the page already holds to its first rows, and unfolds it. */
-type FoldProps = ShowMoreButtonProps & {
+export type SidebarNavShowMoreProps = ShowMoreButtonProps & {
   foldedCount: number;
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
@@ -27,7 +27,7 @@ type FoldProps = ShowMoreButtonProps & {
 };
 
 /** Loads the next page of a list whose length isn't known yet. Always a `row`. */
-type LoadMoreProps = ShowMoreButtonProps & {
+export type SidebarNavLoadMoreProps = ShowMoreButtonProps & {
   variant: 'row';
   /** What loads, e.g. "Show older threads". */
   label: string;
@@ -36,9 +36,7 @@ type LoadMoreProps = ShowMoreButtonProps & {
   loading?: boolean;
 };
 
-export type SidebarNavShowMoreProps = FoldProps | LoadMoreProps;
-
-export function SidebarNavShowMore(props: SidebarNavShowMoreProps) {
+export function SidebarNavShowMore(props: SidebarNavShowMoreProps | SidebarNavLoadMoreProps) {
   const context = useMaybeSidebarState();
   const state = props.state ?? context?.state ?? 'default';
   if (state === 'collapsed') return null;
