@@ -863,6 +863,11 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
     expect(sentProperty({ ...map, additionalProperties: false }, true)).toEqual(entries(S, { ...S, pattern: '^x' }));
   });
 
+  it.each([true, false])('refuses invalid local reference encoding (strict: %s)', strict => {
+    const schema = { type: 'object', properties: { field: { $ref: '#/definitions/invalid%' } } } as JSONSchema7;
+    expect(() => layer(strict).processToJSONSchema(schema)).toThrow(OpenAISchemaLimitError);
+  });
+
   it('sends a z.record() field as entries in strict mode, and as written without it', () => {
     const schema = z.object({ tags: z.record(z.string(), z.string()) });
     const sent = sentRoot(schema, true);
