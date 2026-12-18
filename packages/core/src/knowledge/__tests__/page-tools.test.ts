@@ -120,6 +120,48 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('Refunds over $500 need approval.');
   });
 
+  it('editing a page ignores a scope naming its own home, by address or id, and refuses any other', async () => {
+    await admin().page({ op: 'write', page: 'policy:acme#refund-policy', body: 'v0' });
+    const home = (await admin().read('policy:acme')).page;
+    for (const [i, scope] of ['policy:acme', home.id].entries()) {
+      await admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope, body: `v${i + 1}` });
+      expect((await admin().read('policy:acme#refund-policy')).page.body).toBe(`v${i + 1}`);
+    }
+    await admin().page({ op: 'write', page: 'policy:acme', scope: 'policy:acme', body: 'scope body' });
+    expect((await admin().read('policy:acme')).page.body).toBe('scope body');
+
+    for (const scope of ['kb-internal:acme', 'team-public:acme:made-up', 'policy:acme#refund-policy', 'nonsense']) {
+      await expect(
+        admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope, body: 'moved?' }),
+      ).rejects.toThrow('lives in scope "policy:acme"; editing it takes that scope or none. Use op "move"');
+    }
+    expect(await store.getScopesByAddress(['team-public:acme:made-up'])).toEqual([]);
+    for (const extra of [{ parent: 'policy:acme' }, { key: 'other' }]) {
+      await expect(
+        admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', ...extra, body: 'x' }),
+      ).rejects.toThrow('Editing a page takes no parent or key; use op "move" to relocate it.');
+    }
+    // Naming its own scope grants nothing: a viewer is still refused.
+    await expect(
+      support().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', body: 'x' }),
+    ).rejects.toThrow(/needs editor on "policy:acme"; this run has viewer/);
+    expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('v2');
+  });
+
+  it('a first edit of a declared page naming its uncreated scope creates it, as without scope; another scope creates nothing', async () => {
+    expect(await store.getScopesByAddress(['policy:acme'])).toEqual([]);
+    await expect(
+      admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'kb-internal:acme', body: 'x' }),
+    ).rejects.toThrow('lives in scope "policy:acme"; editing it takes that scope or none.');
+    expect(await store.getScopesByAddress(['policy:acme'])).toEqual([]);
+    await expect(
+      support().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', body: 'x' }),
+    ).rejects.toThrow(/not found|needs editor/);
+
+    await admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', body: 'First.' });
+    expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('First.');
+  });
+
   it('reading a scope that was never created is not found and creates nothing', async () => {
     const eng = as('eng', ['org:acme', 'team:acme:eng']);
     const before = await store.getScopesByAddress(['team-public:acme:made-up', 'policy:acme']);

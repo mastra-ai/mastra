@@ -46,17 +46,14 @@ export function SidebarNavShowMore({
         onClick={() => onExpandedChange(!expanded)}
         className={cn(
           navItemLayoutClasses({}),
-          // A step quieter than the rows it adds to, brightening on hover like them.
-          'group/show-more rounded-lg text-subtle-foreground hover:bg-fill-subtle hover:text-foreground',
+          // A step quieter than the rows it adds to, brightening on hover like them. Its glyph takes the label's tone.
+          'rounded-lg text-subtle-foreground hover:bg-fill-subtle hover:text-foreground',
           className,
         )}
         {...props}
       >
         {/* A small glyph centred in the row icon's box, so the label starts where the rows' labels do. */}
-        <span
-          aria-hidden="true"
-          className="flex size-icon-md shrink-0 items-center justify-center text-hint-icon group-hover/show-more:text-icon"
-        >
+        <span aria-hidden="true" className="flex size-icon-md shrink-0 items-center justify-center">
           <IconDotGrid1x3Horizontal className="!size-icon-xs" />
         </span>
         <span className="truncate">{label}</span>
