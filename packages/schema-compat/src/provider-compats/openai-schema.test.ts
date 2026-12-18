@@ -880,6 +880,20 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
     });
   });
 
+  it('distinguishes lists from maps and rejects ambiguous inputs', () => {
+    const list = z.array(z.object({ key: z.string(), value: z.string() }));
+    const map = z.record(z.string(), z.number());
+    for (const branch of [z.union([map, list]), z.union([list, map])]) {
+      const schema = z.object({ v: branch });
+      for (const strict of [true, false])
+        expect(read(strict, schema, { v: [{ key: 'a', value: 'x' }] }).value).toEqual({
+          v: [{ key: 'a', value: 'x' }],
+        });
+      expect(read(true, schema, { v: [{ key: 'a', value: 1 }] }).value).toEqual({ v: { a: 1 } });
+      expect(read(true, schema, { v: [] }).issues?.[0].message).toMatch(/ambiguous/i);
+    }
+  });
+
   it('sends a z.record() field as entries in strict mode, and as written without it', () => {
     const schema = z.object({ tags: z.record(z.string(), z.string()) });
     const sent = sentRoot(schema, true);
