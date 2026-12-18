@@ -17,6 +17,12 @@ describe('withdrawal transactions', () => {
   let sibling: KnowledgeStorage;
   let pageId: string;
   let scopeId: string;
+  const uncertain = { name: 'KnowledgeWithdrawalReadError', code: 'KNOWLEDGE_WITHDRAWAL_UNVERIFIED' };
+  const provision = () =>
+    store.transaction(async tx => {
+      await tx.withdrawals!.provision('tenant');
+      for (const id of [scopeId, pageId]) await tx.withdrawals!.capture(ref(id).entity);
+    });
   beforeEach(async () => {
     const raw = (await new InMemoryStore().getStore('knowledge'))!;
     sibling = raw;
@@ -38,6 +44,85 @@ describe('withdrawal transactions', () => {
     });
     scopeId = scope.id;
     pageId = (await store.createPage({ parentId: scopeId, key: 'docs', name: 'Docs', provenance })).id;
+  });
+  it.each(['lookup', 'search', 'children', 'notes', 'item', 'export'] as const)(
+    'refuses uncaptured %s before the first marker',
+    async kind => {
+      await provision();
+      const raw = await sibling.createPage({ parentId: scopeId, name: 'Sentinel', provenance });
+      const read = async () => {
+        switch (kind) {
+          case 'lookup':
+            return store.getPage({ id: raw.id, read: 'all' });
+          case 'search':
+            return store.searchPages({ query: 'Sentinel', read: 'all' });
+          case 'children':
+            return store.listChildPages({ parentId: scopeId, read: 'all' });
+          case 'notes':
+            return store.listNotes({ pageId: raw.id, read: 'all' });
+          case 'item':
+            await sibling.sequences!.markSequence({ pageId: raw.id, orderBy: 'position' });
+            return store.sequences!.listItems({ sequenceId: raw.id, read: 'all', limit: 2 });
+          case 'export':
+            return store.listPages({ read: 'all' });
+        }
+      };
+      await expect(read()).rejects.toMatchObject(uncertain);
+    },
+  );
+  it.each(['history', 'bindings', 'index', 'links'] as const)(
+    'refuses unverifiable %s instead of returning partial data',
+    async kind => {
+      await provision();
+      const reads = {
+        history: () => store.listPageActivity({ read: 'all' }),
+        bindings: () => store.importers!.listBindings(),
+        index: () => store.readIndexRecords({ namespace: 'docs', keys: ['doc'] }),
+        links: () => store.listPageBodyLinkSources({ toPageIds: [pageId] }),
+      };
+      await expect(reads[kind]()).rejects.toMatchObject(uncertain);
+    },
+  );
+  it.each(['home', 'target'] as const)('refuses a suppressed item body link %s', async kind => {
+    await provision();
+    const { knowledgeItemBodyLinks } = await import('../links');
+    const home = await store.createPage({ parentId: scopeId, name: 'Home', provenance });
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({
+        groupId: 'deny',
+        entities: [ref(kind === 'home' ? home.id : pageId).entity],
+        sources: [],
+      }),
+    );
+    await expect(knowledgeItemBodyLinks(store, home, [`[[${pageId}]]`])).rejects.toMatchObject(denied);
+  });
+  it('rejects a stale cursor without silently restarting after withdrawal', async () => {
+    await provision();
+    await store.createPage({ parentId: scopeId, name: 'Neighbor', provenance });
+    const input = { parentId: scopeId, read: 'all' as const, limit: 1 };
+    const first = await store.listChildPages(input);
+    expect(first.nextCursor).toBeTruthy();
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'deny', entities: [ref(pageId).entity], sources: [] }),
+    );
+    await expect(store.listChildPages({ ...input, cursor: first.nextCursor })).rejects.toMatchObject({
+      name: 'KnowledgeConflictError',
+    });
+    await expect(store.listChildPages({ ...input, parentId: pageId })).rejects.toMatchObject({
+      ...denied,
+      code: 'KNOWLEDGE_WITHDRAWN',
+    });
+  });
+  it('does not publish an edit below a withdrawn parent', async () => {
+    await provision();
+    const child = await store.createPage({ parentId: pageId, name: 'Child', provenance });
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'deny', entities: [ref(pageId).entity], sources: [] }),
+    );
+    await expect(
+      store.updatePage({ id: child.id, expectedVersion: child.version, body: 'edit', provenance }),
+    ).rejects.toMatchObject(denied);
+    expect((await sibling.getPage({ id: child.id, read: 'all' }))?.version).toBe(child.version);
   });
   it.each(['declaration', 'item'])('checks a source-only marker at the direct sequence sink: %s', async mode => {
     const { applyKnowledgeImportSequenceOps } = await import('../importers/sequence-sink');
@@ -109,7 +194,7 @@ describe('withdrawal transactions', () => {
       expect(await ledger.readReceipts({ stamp: current, refs: [c] })).toEqual([{ state: 'withdrawn' }]);
       await expect(ledger.check([c.entity])).rejects.toMatchObject(denied);
     });
-    expect(await store.getPage({ id: pageId, read: 'all' })).toBeNull();
+    await expect(store.getPage({ id: pageId, read: 'all' })).rejects.toMatchObject(denied);
   });
   it('does not certify missing, cyclic, stale or foreign derivations', async () => {
     await store.transaction(async tx => {
@@ -175,6 +260,7 @@ describe('withdrawal transactions', () => {
     });
   });
   it('rejects a changed subtree and keeps unrelated pages readable after an exact retry', async () => {
+    await provision();
     await store.transaction(async tx => {
       const ledger = tx.withdrawals!;
       await ledger.provision('tenant');
@@ -187,11 +273,12 @@ describe('withdrawal transactions', () => {
       await ledger.withdrawTree(confirmed);
       expect((await ledger.readStamp()).generation).toBe('1');
     });
-    expect(await store.getPageByPath({ scopeId, path: ['root', 'child'], read: 'all' })).toBeNull();
+    await expect(store.getPageByPath({ scopeId, path: ['root', 'child'], read: 'all' })).rejects.toMatchObject(denied);
     expect(await store.getPage({ id: pageId, read: 'all' })).toMatchObject({ id: pageId });
-    await expect(store.listPageActivity({ read: 'all' })).rejects.toMatchObject(denied);
+    await expect(store.listPageActivity({ read: 'all' })).rejects.toMatchObject(uncertain);
   });
   it('does not reuse a stale receipt after a direct edit or restore', async () => {
+    await provision();
     await store.transaction(async tx => {
       const ledger = tx.withdrawals!;
       await ledger.provision('tenant');
@@ -205,11 +292,12 @@ describe('withdrawal transactions', () => {
         { state: 'live' },
       ]);
       await ledger.mark({ groupId: 'note', entities: [n.entity], sources: [], expected: [n] });
-      expect(await tx.getNote({ id: note.id, read: 'all' })).toBeNull();
+      await expect(tx.getNote({ id: note.id, read: 'all' })).rejects.toMatchObject(denied);
       await expect(tx.restoreNote({ id: note.id, provenance })).rejects.toMatchObject(denied);
     });
   });
   it('filters page hydration, search, scope lookups and note dependencies without hiding neighbors', async () => {
+    await provision();
     const other = await store.createPage({ parentId: scopeId, name: 'Docs visible', provenance });
     const stamp = (
       await store.materializeScope({ address: 'org:second', declaration: 'org:$orgId', name: 'Second', provenance })
@@ -227,12 +315,14 @@ describe('withdrawal transactions', () => {
     expect((await store.searchPages({ query: 'Docs', read: 'all' })).map(hit => hit.page.id)).toEqual([other.id]);
     expect((await store.listChildPages({ parentId: scopeId, read: 'all' })).pages.map(p => p.id)).toEqual([other.id]);
     expect(await store.countChildPages({ parentIds: [scopeId], read: 'all' })).toEqual({ [scopeId]: 1 });
-    for (const n of [mentioned, stamped]) expect(await store.getNote({ id: n.id, read: 'all' })).toBeNull();
+    for (const n of [mentioned, stamped])
+      await expect(store.getNote({ id: n.id, read: 'all' })).rejects.toMatchObject(denied);
     expect((await store.listNotes({ pageId: other.id, read: 'all' })).notes.map(n => n.id)).toEqual([safe.id]);
     expect(await store.countNotes({ pageIds: [other.id], read: 'all' })).toEqual({ [other.id]: 1 });
     expect(await store.listPins({ read: 'all', audience: 'all' })).toMatchObject({ pins: [] });
   });
   it('omits a withdrawn child from sequence reads while retaining its sibling', async () => {
+    await provision();
     const items = store.sequences!;
     await items.markSequence({ pageId, orderBy: 'position' });
     const hidden = await store.createPage({ parentId: pageId, name: 'Meeting hidden', provenance });
@@ -250,14 +340,15 @@ describe('withdrawal transactions', () => {
       sequenceId: pageId,
       externalIds: before.map(row => row.externalId),
     });
+    await expect(items.getItem({ sequenceId: pageId, id: entry.id, read: 'all' })).rejects.toMatchObject(denied);
     expect({
-      single: await items.getItem({ sequenceId: pageId, id: entry.id, read: 'all' }),
       batch: [...batch.values()].map(row => row.pageId),
       list: (await list()).items.map(row => row.pageId),
       search: (await search()).map(row => row.pageId),
-    }).toEqual({ single: null, batch: [kept.id], list: [kept.id], search: [kept.id] });
+    }).toEqual({ batch: [kept.id], list: [kept.id], search: [kept.id] });
   });
   it('drops a withdrawn sequence hit during hydration but retains adjacent items', async () => {
+    await provision();
     const items = store.sequences!;
     await items.markSequence({ pageId, orderBy: 'position' });
     for (const externalId of ['one', 'two'])
@@ -294,6 +385,7 @@ describe('withdrawal transactions', () => {
     });
   });
   it('rejects adopted records and retains only visible node mappings', async () => {
+    await provision();
     const rows = store.importers!;
     await rows.registerBinding({ id: 'b', importer: 'notes', target: 'org:acme#docs' });
     const node = {
@@ -322,9 +414,10 @@ describe('withdrawal transactions', () => {
       tx.withdrawals!.mark({ groupId: 'hide', entities: [ref(pageId).entity], sources: [] }),
     );
     expect((await rows.listNodes('b')).items.map(n => n.pageId)).toEqual([other.id]);
-    expect(await rows.getNodeByPage(pageId)).toBeNull();
+    await expect(rows.getNodeByPage(pageId)).rejects.toMatchObject(denied);
   });
   it('hides descendants, preserves pagination, and refuses incomplete maintenance reads', async () => {
+    await provision();
     const child = await store.createPage({ parentId: pageId, name: 'Private', provenance });
     const visible = [];
     for (const name of ['First', 'Last'])
@@ -332,7 +425,7 @@ describe('withdrawal transactions', () => {
     await store.transaction(tx =>
       tx.withdrawals!.mark({ groupId: 'hide', entities: [ref(pageId).entity], sources: [] }),
     );
-    expect(await store.getPage({ id: child.id, read: 'all' })).toBeNull();
+    await expect(store.getPage({ id: child.id, read: 'all' })).rejects.toMatchObject(denied);
     const seen: string[] = [];
     let cursor: string | undefined;
     do {
@@ -343,8 +436,8 @@ describe('withdrawal transactions', () => {
       expect(seen.length).toBeLessThanOrEqual(2);
     } while (cursor);
     expect(seen.sort()).toEqual(visible.sort());
-    await expect(store.listPageBodyLinkSources({ toPageIds: [child.id] })).rejects.toMatchObject(denied);
-    await expect(store.importers!.listBindings()).rejects.toMatchObject(denied);
+    await expect(store.listPageBodyLinkSources({ toPageIds: [child.id] })).rejects.toMatchObject(uncertain);
+    await expect(store.importers!.listBindings()).rejects.toMatchObject(uncertain);
   });
   it('rejects shared anchor withdrawal without invalidating the stamp', async () => {
     await store.transaction(async tx => {
@@ -598,6 +691,7 @@ describe('withdrawal transactions', () => {
     expect(await result).toBe(rollback ? 'allowed' : 'KnowledgeWithdrawnError');
   });
   it('serializes restore after a marker and rolls back both marker and removal on failure', async () => {
+    await provision();
     const note = await store.addNote({ pageId, text: 'test', stampScopeIds: [scopeId], mentions: [], provenance });
     const id = note.id;
     const withdraw = async (tx: KnowledgeStorage) => {
@@ -647,6 +741,7 @@ describe('withdrawal transactions', () => {
     await items.upsertItem({ sequenceId: pageId, ...item, externalId: 'other' });
   });
   it('denies a marked page and its linked source after rollback of an unrelated write', async () => {
+    await provision();
     await store.transaction(async tx => {
       await tx.withdrawals!.link({ kind: 'page', id: pageId }, source('a'));
       await tx.withdrawals!.mark({ groupId: 'g', entities: [{ kind: 'page', id: pageId }], sources: [] });
