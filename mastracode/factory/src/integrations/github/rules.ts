@@ -545,6 +545,7 @@ function pullRequestProvenance(
 }
 
 export interface GithubRulesIntegration {
+  intakeRepositoryName?(installationId: number, repositoryId: number): Promise<string | undefined>;
   readonly rules: GithubEventRules;
   readonly slug?: string;
   /**
