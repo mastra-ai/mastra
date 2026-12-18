@@ -14,9 +14,12 @@ A binding gives a server or sandbox a Vault session tied to its target. Bindings
 ```text
 vault.bind(options: VaultBindingOptions): Promise<VaultBinding>
 vault.getBinding({ bindingId, ...options }): Promise<VaultBinding>
+vault.recoverBindingToken({ bindingId, ...options }): Promise<string | null>
 ```
 
-Both methods require `onAudit` on the `Vault` instance. `getBinding` recovers an existing binding by ID. Supply the same target, organization, principal, proxy URL, and delivery settings. The current binding must still be active. Bindings use compare-and-set persistence so concurrent hosts can't silently replace each other.
+All three methods require `onAudit` on the `Vault` instance. `getBinding` recovers an existing binding by ID. Supply the same target, organization, principal, proxy URL, and delivery settings. The current binding must still be active. Bindings use compare-and-set persistence so concurrent hosts can't silently replace each other.
+
+`recoverBindingToken()` is for trusted broker code only. Never expose it to sandbox or tool code. It reissues a token for the binding's current session without extending its lease or rotating the session. A recovered or leaked token stays valid until the lease expires, so revoke the binding to invalidate every token. It returns `null` after the session expires, so call `renew()` and deliver the replacement configuration instead. It throws when the persisted binding is unavailable or revoked, or when the stored session is invalid or doesn't match the binding.
 
 ## Options
 
@@ -111,13 +114,13 @@ interface VaultBinding {
 ```
 
 - A new binding starts with no grants, even when the user has personal grants.
-- `grants.add()` creates a grant owned by the binding. It doesn't inherit user or organization grants.
+- `grants.add()` creates a grant owned by the binding. It doesn't inherit grants from users or agents. `delegateAgentId` applies only to user-owned grants and is rejected on binding grants.
 - `grants.refresh()` rotates a source grant's revision so the next matching request asks the credential source again. The provider may return the same token.
 - `refreshAtMs` is the time before which the host should renew: one minute before expiry, capped at half the lease for short leases. Renew recovered bindings before using their config.
 - `renew()` creates a new session, persists the replacement binding state, retires the previous session, and returns the new config. Apply it before resuming work.
 - `taint({ reason })` ends the session, prevents renewal, revokes the binding's grants, and cleans up delivered secrets. `revoke()` performs the cleanup without a taint reason.
 - Always preserve `config.onDestroy` or call `revoke()` during teardown, including when sandbox creation fails.
-- If the binding handle is lost, creating another binding for the same target ID starts with no grants. Use `getBinding` to recover the existing binding.
+- If the binding handle is lost, creating another binding for the same target ID starts with no grants. Use `getBinding` to recover the existing binding and its delivery configuration. If the handle is still available but the delivered session token was lost, use `recoverBindingToken()`.
 
 ## Grant input
 
@@ -149,7 +152,8 @@ Use `passThroughHosts` only for hosts that must be reachable without Vault crede
 | `Vault token exceeds SOCKS5 password limit` | The token has to fit in 255 bytes when the binding uses `egressProxy` delivery. |
 | `Vault binding unavailable` | The persisted binding is absent or was created for different target, scope, principal, or delivery settings. |
 | `Vault binding changed` | Another writer updated the persisted binding during rotation or grant refresh. Recover with `getBinding` and retry from trusted host code. |
-| `Vault binding revoked` | The binding was revoked or tainted during an operation. |
+| `Vault binding revoked` | The binding was revoked or tainted during an operation, including token recovery. |
+| `Invalid Vault session` | The persisted session is missing, inactive, failed integrity verification, or doesn't match the binding during token recovery or renewal. |
 | `Renew recovered binding before delivery` | Read `binding.config` from `getBinding` before calling `renew()`. |
 | `Expected an active binding source grant` | `grants.refresh()` received a missing grant ID or a static grant. |
 | `Daytona recovery requires removeSecret` | Recovering a Daytona binding without a `removeSecret` callback. |

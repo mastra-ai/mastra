@@ -33,6 +33,8 @@ Vault stores sessions and grants, including encrypted static secrets and broker-
 ### Grants
 
 - `insertGrant(grant)` stores a signed grant and rejects duplicate IDs, including revoked grant IDs.
+- Each grant has exactly one owner. `ownerKind` is `user` or `agent` for broker-created grants, or the target type (`sandbox` or `server`) for binding grants. Grants don't have an organization owner.
+- Persist `delegateAgentId` as part of the signed grant and return `undefined` when absent. It's covered by the grant MAC, so adding, removing, or changing it causes Vault to reject the grant. The PostgreSQL and LibSQL adapters include this nullable field in their grant schema.
 - `listActiveGrants({ orgId, ownerKind, ownerId, projectId?, environmentId? })` returns active grants for one owner. Omitted scope fields aren't wildcards.
 - `listActiveGrantsForOwners({ orgId, owners, projectId?, environmentId? })` returns active grants in the exact scope, grouped in the supplied owner priority order.
 - `revokeGrant({ orgId, ownerKind, ownerId, projectId?, environmentId?, id, revokedAt, expectedMac, keyId, mac })` atomically marks the grant revoked only when the owner, scope, ID, and `expectedMac` match. It returns `false` without writing otherwise.
@@ -64,7 +66,7 @@ It's useful in development and tests. Data is lost on restart, and separate proc
 
 ## Encryption
 
-Vault encrypts static grant secrets before storage using AES-256-GCM, with a key derived through HKDF from `encryptionKey` or `MASTRA_VAULT_ENCRYPTION_KEY`. Ciphertext is bound to the grant ID, so moving a ciphertext to another grant fails authentication. Source grants store only the source ID and params.
+Vault encrypts static grant secrets before storage using AES-256-GCM, with a key derived through HKDF from `encryptionKey` or `MASTRA_VAULT_ENCRYPTION_KEY`. Ciphertext is bound to the grant ID, so moving a ciphertext to another grant fails authentication. Source grants store only the source ID, parameters, and resolved host list.
 
 If neither `encryptionKey` nor `MASTRA_VAULT_ENCRYPTION_KEY` is set, creating a static grant throws:
 

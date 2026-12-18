@@ -26,8 +26,8 @@ Vault requires a Mastra Enterprise Edition (EE) license in production.
 | `storage` | `VaultStorage` | Required. Stores grants, sessions, and bindings. |
 | `encryptionKey` | `string` | Encrypts static grant secrets. Defaults to `MASTRA_VAULT_ENCRYPTION_KEY`. Must be at least 32 characters. Static grants fail without an encryption key. |
 | `signer` | `GrantSigner` | Signs grant, session, and binding authority. Defaults to an HMAC signer keyed by `MASTRA_VAULT_KEY`. The constructor throws when neither is set. |
-| `sources` | `CredentialSource[]` | Request-time credential sources referenced by source grants. IDs must be unique. |
-| `authorization` | `VaultAuthorizationResolver` | Live policy check evaluated before credential resolution, including credential cache hits. |
+| `sources` | `CredentialSource[]` | Request-time credential sources referenced by source grants. Each source declares a unique `id`, its allowed `hosts`, and an `authorize()` check. |
+| `authorization` | `VaultAuthorizationResolver` | Live policy check evaluated before credential resolution, including credential cache hits. Returned grants must follow the same ownership, delegation, and host rules. |
 | `serverId` | `string` | Identifies this broker or deployment when deriving authority. |
 | `toolScope` | `{ projectId: string; environmentId: string }` | Restricts automatic tool sessions to a trusted project and environment. |
 | `allowedHosts` | `string[]` | Additional deployment-level host allowlist. Supports exact hosts and wildcard hosts. |
@@ -43,14 +43,16 @@ startSession(session): Promise<string>
 endSession({ sessionId, reason? }): Promise<void>
 mintToken({ sessionId }): Promise<string>
 
-grants.create({ orgId, userId, label, hosts, credential }): Promise<VaultGrant>
-grants.list({ orgId, userId }): Promise<VaultGrant[]>
-grants.revoke({ orgId, userId, grantId }): Promise<boolean>
+grants.create({ orgId, userId | agentId, label, hosts?, credential, delegateAgentId? }): Promise<VaultGrant>
+grants.list({ orgId, userId | agentId }): Promise<VaultGrant[]>
+grants.revoke({ orgId, userId | agentId, grantId }): Promise<boolean>
 ```
 
 - `startSession` stores a session and returns its signed token. Tokens carry only the session ID. Authorization loads the current session from storage.
 - `endSession` marks the session inactive. Its token can no longer authorize requests.
-- `grants.create`, `grants.list`, and `grants.revoke` operate on a user's personal grants in an organization. A source grant must reference a registered source ID.
+- `grants.create`, `grants.list`, and `grants.revoke` operate on grants owned by one user or agent in an organization. A grant has exactly one owner, set with `userId` or `agentId`. Grants don't have an organization owner.
+- A user-owned grant can name one `delegateAgentId`. That agent can use the grant only while acting for the owning user. Without a delegate, only the user can use it. Agent-owned grants are usable only by their agent and take precedence when both match a request. Create one grant for each agent that needs access.
+- Static grants require `hosts`. A source grant must reference a registered source ID, can omit `hosts` to inherit the source's list, and can only narrow that list. Vault calls the source's `authorize()` when creating the grant and refuses the grant unless it returns `true`.
 
 ### Request methods
 
@@ -59,9 +61,10 @@ check({ token, request, forceRefresh? }): Promise<VaultDecision>
 fetch({ token, request }): Promise<Response>
 bind(options: VaultBindingOptions): Promise<VaultBinding>
 getBinding({ bindingId, ...options }): Promise<VaultBinding>
+recoverBindingToken({ bindingId, ...options }): Promise<string | null>
 ```
 
-`check()` returns the resolved headers and grant when a request is allowed. Use it when you forward requests yourself. Set `forceRefresh: true` to skip a cached source credential and resolve it again from the credential source. `fetch()` performs the same authorization and forwards the request without returning the credential to the caller. For binding methods, see [Bindings](/reference/auth/vault/bindings).
+`check()` returns the resolved headers and grant when a request is allowed. Use it when you forward requests yourself. Set `forceRefresh: true` to skip a cached source credential and resolve it again from the credential source. `fetch()` performs the same authorization and forwards the request without returning the credential to the caller. `recoverBindingToken()` is for trusted broker code only: it reissues a token for the binding's current session without extending its lease and returns `null` after expiry. For binding methods, see [Bindings](/reference/auth/vault/bindings).
 
 ## Clients
 
@@ -106,9 +109,9 @@ Set `githubCli: true` only on a dedicated proxy whose egress injects the Vault t
 | `bad_signature` | The token signature didn't verify. |
 | `not_found` | The session doesn't exist. |
 | `inactive` | The session expired, ended, was revoked by its binding, or its stored session authority didn't verify. |
-| `host_not_allowed` | The URL isn't an allowed HTTPS host on its default port, or contains URL credentials. |
-| `no_credential` | No active grant matched the owner, organization, scope, and host. |
-| `policy_denied` | A configured authorization resolver denied the request. |
+| `host_not_allowed` | The URL isn't an allowed HTTPS host on its default port, contains URL credentials, or falls outside the credential source's declared hosts. |
+| `no_credential` | No active grant matched the owner or delegate, scope, and host. |
+| `policy_denied` | A configured authorization resolver denied the request, or a returned grant failed ownership or host checks. |
 | `source_failed` | The credential source threw or failed to resolve credentials. |
 
 `fetch()` doesn't return source errors or resolved credentials to callers. Denials are audit records and generic JSON errors.

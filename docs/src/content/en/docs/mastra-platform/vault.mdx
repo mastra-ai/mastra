@@ -28,7 +28,7 @@ You can add one grant for each built-in service and any number of **Any API** to
 | **Mastra platform** | Create environments and deploy in the project with the `mastra` CLI. | Choose the permissions for a project-limited platform key. The key always reads the project and its environments and deploys. It changes only environments the agent creates, never production or project settings, and those environments don't inherit the project's environment variables or databases. |
 | **Any API** | Send a token in a chosen header to selected hosts. | Enter a name, up to 20 comma-separated hostnames, a header name, an optional prefix, and the token. `Authorization` and `Bearer ` are the defaults. The token is encrypted and can't be viewed again. A host and header pair can hold one token. Revoke the existing grant before replacing it. |
 
-The **Mastra platform** credential can also grant permissions such as managed-agent or integration write access. An agent with those permissions can run or rewrite other managed agents in the project, including itself, and act through their GitHub and Google Cloud credentials. Grant only the access the agent needs.
+The **Mastra platform** credential can also grant permissions such as managed-agent or integration write access. An agent with those permissions can run or rewrite other managed agents in the project, including itself, and act through their GitHub and Google Cloud credentials. Grant only the access the agent needs. If your organization requires confirmation for admin actions, Platform asks you to confirm your identity before it creates a **Mastra platform** key.
 
 ### Revoke a credential
 

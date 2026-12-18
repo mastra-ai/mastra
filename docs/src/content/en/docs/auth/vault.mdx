@@ -121,7 +121,7 @@ For a signed-in user, authentication must populate `MASTRA_NORMALIZED_USER_KEY` 
 
 ## Manage grants
 
-A grant gives an owner access to one or more hosts. `vault.grants` manages a user's personal grants in an organization, and bindings manage grants owned by their server or sandbox target. Host entries match an exact hostname or a wildcard such as `*.googleapis.com`.
+A grant gives one owner access to one or more hosts. The owner is either a user or an agent. `vault.grants` manages grants owned by a user or agent in an organization, and bindings manage grants owned by their server or sandbox target. Host entries match an exact hostname or a wildcard such as `*.googleapis.com`.
 
 Grant a user access to a static token in trusted server code:
 
@@ -139,7 +139,28 @@ const grant = await vault.grants.create({
 })
 ```
 
-When a session has no binding, Vault looks for a grant owned by the agent, then the user, then the organization. A bound session uses only grants owned by that binding.
+A user-owned grant applies only to that user unless it names a `delegateAgentId`. That one agent can use the grant only while acting for the owning user. Without a delegate, agents can't use the user's grants. To give several agents access, create one grant for each agent. An agent-owned grant, created with `agentId` instead of `userId`, is usable only by that agent.
+
+A grant can set `delegateAgentId` only on a user-owned grant:
+
+```typescript
+const delegatedGrant = await vault.grants.create({
+  orgId: 'org_1',
+  userId: 'user_1',
+  delegateAgentId: 'agent_1',
+  label: 'GitHub',
+  hosts: ['api.github.com'],
+  credential: {
+    type: 'static',
+    secret: process.env.GITHUB_TOKEN!,
+    prefix: 'Bearer ',
+  },
+})
+```
+
+When a session has no binding, Vault checks grants owned by the agent, then grants owned by the user that delegate to that agent. A bound session uses only grants owned by that binding. Grants don't have an organization owner.
+
+Static grants require `hosts`. Source grants can omit `hosts` to use the credential source's host list, or set hosts that stay within that list. Vault rejects hosts outside the source's list.
 
 Don't create grants on every request. Create them in trusted setup or grant-management code. A grant stores policy and credential metadata; static secrets are encrypted at rest, and source grants store only source parameters.
 
@@ -167,24 +188,32 @@ WorkOS organization-owned connections are supported by setting the grant paramet
 
 ## Add a custom credential source
 
-A credential source implements `CredentialSource`: a unique `id` and a `resolve()` method returning headers and an optional expiry. Grants reference the source by ID. Vault resolves credentials only when a request matches an active grant.
+A credential source implements `CredentialSource`: a unique `id`, the `hosts` its credentials are meant for, an `authorize()` method, and a `resolve()` method returning headers and an optional expiry. Grants reference the source by ID. Vault resolves credentials only when a request matches an active grant.
 
 ```typescript
 import type { CredentialSource } from '@mastra/core/vault/ee'
 
 const internalApi: CredentialSource = {
   id: 'internal-api',
+  hosts: ['api.internal.example'],
+  async authorize({ owner, params }) {
+    return hasConnection(owner.id, String(params.connectionId))
+  },
   async resolve() {
     const token = await getServiceToken()
     return {
       headers: { authorization: `Bearer ${token}` },
-      expiresAt: new Date(Date.now() + 60_000),
+      expiresAt: new Date(Date.now() + 5 * 60_000),
     }
   },
 }
 ```
 
-If the source returns an expiry, Vault may cache the result until shortly before it expires. A matching request still rechecks session and grant authorization before using the cache. An upstream `401` forces a refresh retry when possible. If the source throws, Vault denies the request with `502` and `source_failed` without exposing the error to the caller.
+`hosts` declares the hosts the source's credentials can reach. A source grant can omit `hosts` to inherit this list. When the grant sets `hosts`, every pattern must stay within the source's list, and Vault refuses requests to any host outside it.
+
+Vault calls `authorize()` once when a grant is created, with the grant scope, owner, and parameters. Return `true` only when the owner controls the credential named by the parameters. Any other result or a thrown error refuses the grant.
+
+If the source returns an `expiresAt` at least one minute in the future, Vault caches the result for at most 60 seconds and stops using the cached credential one minute before it expires. Credentials without `expiresAt` aren't cached. A matching request still rechecks session and grant authorization before using the cache. An upstream `401` forces a refresh retry when possible. If the source throws, Vault denies the request with `502` and `source_failed` without exposing the error to the caller.
 
 `agentIdentitySource()` is a built-in source that requests the session agent's identity token. Use grant parameters `audience` and `scopes` to request the token for the target service. When the session includes a user, the source asks the identity provider to issue the token on behalf of that user.
 
@@ -204,7 +233,7 @@ const binding = await vault.bind({
 })
 ```
 
-Bindings require `onAudit` on the `Vault` instance and enforce their own grants. Pass the returned binding configuration to the sandbox. Bindings start with no grants, even when the user has personal grants. Manage a binding's grants from trusted host code:
+Bindings require `onAudit` on the `Vault` instance and enforce their own grants. Binding grants are owned by the binding and can't use user delegation. Pass the returned binding configuration to the sandbox. Bindings start with no grants, even when the user has personal grants. Manage a binding's grants from trusted host code:
 
 ```typescript
 const grant = await binding.grants.add(workos.github())
@@ -214,6 +243,8 @@ await binding.grants.revoke({ grantId: grant.id })
 ```
 
 Sessions default to a five-minute lease. Before `binding.refreshAtMs`, call `await binding.renew()` and apply the replacement configuration to the running sandbox. Renewal invalidates the previous session but keeps the binding's grants. If you lose the binding handle, creating a new binding for the same target ID starts with no grants.
+
+If you still have the binding handle but lost the delivered token, trusted broker code can call `await vault.recoverBindingToken({ ...bindingOptions, bindingId: binding.id })` to reissue a token for the current session without extending its lease. It returns `null` after the session expires, so call `renew()` instead. Never expose this method to sandbox or tool code.
 
 Delivery options differ by runtime:
 
