@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 
+import { tenantRows } from '../../storage/domains/knowledge/withdrawal-ledger';
 import { InMemoryStore } from '../../storage/mock';
 import { Erasure } from '../erasure';
 import type { PurgeHost, PurgeEvent } from '../erasure';
@@ -82,5 +83,24 @@ describe('protected ordinary deletion groups', () => {
     });
     await purge.accept('admin', preview);
     await expect(purge.assertRestorable([{ kind: 'page', id: page.id }])).rejects.toThrow();
+  });
+  it('rolls back a withdrawal marker when recovery invalidation fails', async () => {
+    const { page } = await fixture();
+    const entity = { kind: 'page' as const, id: page.id };
+    await expect(
+      store.transaction(async tx => {
+        const ledger = tx.withdrawals!.inTransaction(tx);
+        Object.assign(tenantRows.get(ledger)!, {
+          invalidateRecovery: async () => {
+            throw Error('recovery unavailable');
+          },
+        });
+        await ledger.mark({ groupId: 'withdraw', entities: [entity], sources: [] });
+      }),
+    ).rejects.toThrow('recovery unavailable');
+    await store.transaction(async tx => {
+      await tx.withdrawals!.check([entity]);
+      expect((await tx.withdrawals!.readStamp()).generation).toBe('0');
+    });
   });
 });
