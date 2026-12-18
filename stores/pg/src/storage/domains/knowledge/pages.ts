@@ -67,6 +67,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
+import { freshLinkIndexes } from './link-indexes';
 
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
@@ -98,7 +99,7 @@ export const PG_KNOWLEDGE_PAGES_TABLES = {
  * equality makes Postgres compare bytes, not locale rules, so address prefixes are case-sensitive and
  * names/positions sort in binary order regardless of the database's default collation.
  */
-export function pgKnowledgePagesDDL(schemaName?: string): string[] {
+export function pgKnowledgePagesDDL(schemaName?: string, fresh = true): string[] {
   const q = qualifier(schemaName);
   const t = PG_KNOWLEDGE_PAGES_TABLES;
   const index = (name: string, table: string, columns: string, where = '', unique = false) =>
@@ -179,7 +180,7 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
     )`,
     `CREATE TABLE IF NOT EXISTS ${q(t.state)} (
       "id" text PRIMARY KEY,
-      "schemaVersion" integer NOT NULL
+      "schemaVersion" integer NOT NULL, "linkLimits" text NOT NULL DEFAULT 'active'
     )`,
     index('mastra_knowledge_pages_address_uq', t.pages, '"address"', '"isScope"', true),
     // Earlier alpha schema-4 databases kept page keys unique per scope; keys are now unique among siblings.
@@ -215,14 +216,13 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
       "ref" text COLLATE "C" NOT NULL,
       "toPageId" text,
       "toItemId" text COLLATE "C",
-      "count" integer NOT NULL,
-      PRIMARY KEY ("fromPageId", "ref")
+      "count" integer NOT NULL
     )`,
     // Item targets arrived after body links: additive, idempotent; older rows name only their page.
     `ALTER TABLE ${q(t.links)} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,
     index('mastra_knowledge_page_links_to_idx', t.links, '"toPageId"', '"toPageId" IS NOT NULL'),
     index('mastra_knowledge_page_links_to_item_idx', t.links, '"toPageId","toItemId"', '"toItemId" IS NOT NULL'),
-    index('mastra_knowledge_page_links_ref_idx', t.links, '"ref"', '"toPageId" IS NULL'),
+    ...(fresh ? freshLinkIndexes('page', schemaName) : []),
     index('mastra_knowledge_activity_page_idx', t.activity, '"pageId","createdAt","id"'),
     index('mastra_knowledge_activity_created_idx', t.activity, '"createdAt","id"'),
     // Commit-safe feed positions arrived after schema 4 shipped: additive, idempotent, no version
@@ -629,6 +629,7 @@ export type PgPagePlaced = (
 ) => Promise<void>;
 
 export class PgKnowledgePages implements KnowledgePageStore {
+  pageDepth = 10;
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #bounds: () => Promise<PgKnowledgePagesBounds>;
@@ -1204,7 +1205,6 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
   /** One recursive query; each row passes the same scope join and read filter as {@link getPage}. */
   async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
-    const core = await loadPagesCore();
     const params = new Params();
     const id = params.add(input.parentId);
     const filter = new ReadFilter(input.read, params, this.#pages);
@@ -1216,7 +1216,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
          UNION ALL
          SELECT p.*, c."__depth" + 1 FROM chain c
          JOIN ${this.#pages} p ON p."id" = c."parentId" JOIN ${this.#pages} s ON s."id" = p."scopeId"
-         WHERE NOT c."isScope" AND c."__depth" <= ${core.MAX_KNOWLEDGE_PAGE_DEPTH} AND ${filter.readable('s')}
+         WHERE NOT c."isScope" AND c."__depth" <= ${this.pageDepth} AND ${filter.readable('s')}
        )
        SELECT * FROM chain ORDER BY "__depth"`,
       params.values,
@@ -1229,7 +1229,6 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const seeds = [...new Set(input.ids)];
     const chains: Record<string, KnowledgePage[]> = Object.fromEntries(seeds.map(id => [id, []]));
     if (!seeds.length) return chains;
-    const core = await loadPagesCore();
     const params = new Params();
     const ids = params.add(seeds);
     const filter = new ReadFilter(input.read, params, this.#pages);
@@ -1241,7 +1240,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
          UNION ALL
          SELECT p.*, c."__seed", c."__depth" + 1 FROM chain c
          JOIN ${this.#pages} p ON p."id" = c."parentId" JOIN ${this.#pages} s ON s."id" = p."scopeId"
-         WHERE NOT c."isScope" AND c."__depth" <= ${core.MAX_KNOWLEDGE_PAGE_DEPTH} AND ${filter.readable('s')}
+         WHERE NOT c."isScope" AND c."__depth" <= ${this.pageDepth} AND ${filter.readable('s')}
        )
        SELECT * FROM chain ORDER BY "__seed", "__depth"`,
       params.values,
@@ -1543,7 +1542,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const id = input.id ?? createKnowledgeUlid();
     const scopeId = input.parent.isScope ? input.parent.id : input.parent.scopeId;
     const depth = input.parent.isScope ? 1 : (await this.#depthOf(db, input.parent.id)) + 1;
-    if (depth > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(id);
+    if (depth > this.pageDepth) throw new core.KnowledgePageDepthError(id, this.pageDepth);
     const position = input.position ?? core.knowledgePositionBetween(await this.#lastPosition(db, input.parent.id));
     const times = await this.#hasPageTimes(db);
     try {
@@ -1667,8 +1666,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
       ) {
         throw new core.KnowledgePageKeyConflictError(input.key, parent.id);
       }
-      if (stats.maxDepth + delta > core.MAX_KNOWLEDGE_PAGE_DEPTH || newDepth > core.MAX_KNOWLEDGE_PAGE_DEPTH) {
-        throw new core.KnowledgePageDepthError(input.id);
+      if (stats.maxDepth + delta > this.pageDepth || newDepth > this.pageDepth) {
+        throw new core.KnowledgePageDepthError(input.id, this.pageDepth);
       }
       const position = input.position ?? core.knowledgePositionBetween(await this.#lastPosition(tx, parent.id));
       const now = new Date();
@@ -1734,8 +1733,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // Source's children become target's children, one level below the target.
       const delta = (await this.#depthOf(tx, target.id)) - (await this.#depthOf(tx, source.id));
       await this.#assertNoKeyConflicts(tx, { childrenOf: source.id }, target.id, source.id);
-      if (stats.maxDepth > 0 && stats.maxDepth + delta > core.MAX_KNOWLEDGE_PAGE_DEPTH) {
-        throw new core.KnowledgePageDepthError(source.id);
+      if (stats.maxDepth > 0 && stats.maxDepth + delta > this.pageDepth) {
+        throw new core.KnowledgePageDepthError(source.id, this.pageDepth);
       }
       const now = new Date();
       // Retire the source first: its key may equal a child's, which must be free under the target.
@@ -2289,6 +2288,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  #refMatch(param: string) {
+    const exact = `"ref" = ANY(${param}::text[])`;
+    return this.pageDepth === 10
+      ? exact
+      : `md5("ref") = ANY(ARRAY(SELECT md5(v) FROM unnest(${param}::text[]) AS refs(v))) AND ${exact}`;
+  }
   async listPageBodyLinkSources(input: { refs?: string[]; toPageIds?: string[] }): Promise<string[]> {
     const refs = [...new Set(input.refs ?? [])];
     const targets = [...new Set(input.toPageIds ?? [])];
@@ -2296,7 +2301,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const parts: string[] = [];
     const params = new Params();
     if (refs.length) {
-      parts.push(`("toPageId" IS NULL AND "ref" = ANY(${params.add(refs)}::text[]))`);
+      parts.push(`("toPageId" IS NULL AND ${this.#refMatch(params.add(refs))})`);
     }
     if (targets.length) {
       parts.push(`"toPageId" = ANY(${params.add(targets)}::text[])`);
@@ -2316,7 +2321,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const params = new Params();
     const rows = await this.#rows(
       this.#client,
-      `SELECT DISTINCT "fromPageId" FROM ${this.#links} WHERE "toPageId" = ANY(${params.add(targets)}::text[]) AND "ref" = ANY(${params.add(refs)}::text[])`,
+      `SELECT DISTINCT "fromPageId" FROM ${this.#links} WHERE "toPageId" = ANY(${params.add(targets)}::text[]) AND ${this.#refMatch(params.add(refs))}`,
       params.values,
     );
     return rows.map(row => String(row.fromPageId));

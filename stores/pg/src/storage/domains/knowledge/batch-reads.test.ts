@@ -197,3 +197,35 @@ it('reports verified limits and resolves 100-level paths', async () => {
     'more than 100 levels',
   );
 });
+
+it('keeps legacy limits until activation and refuses incomplete active indexes', async () => {
+  const schemaName = 'knowledge_batch_link_upgrade_test';
+  const config = { pool, schemaName };
+  await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE; CREATE SCHEMA ${schemaName}`);
+  try {
+    await new KnowledgePG(config).init();
+    await pool.query(`ALTER TABLE ${schemaName}.mastra_knowledge_access_state DROP COLUMN "linkLimits";
+      DROP INDEX ${schemaName}.mastra_knowledge_page_source_digest, ${schemaName}.mastra_knowledge_page_unresolved_digest,
+        ${schemaName}.mastra_knowledge_page_target_digest, ${schemaName}.mastra_knowledge_item_source_digest,
+        ${schemaName}.mastra_knowledge_item_ref_prefix;
+      ALTER TABLE ${schemaName}.mastra_knowledge_page_links ADD PRIMARY KEY ("fromPageId", ref);
+      ALTER TABLE ${schemaName}.mastra_knowledge_sequence_item_links ADD PRIMARY KEY ("sequenceId", "itemId", ref);
+      INSERT INTO ${schemaName}.mastra_knowledge_page_links ("fromPageId",ref,count) VALUES ('a','org:acme#b',1)`);
+    const legacy = new KnowledgePG(config);
+    await legacy.init();
+    expect(legacy.knowledgeLimits).toBeUndefined();
+    await KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: false });
+    const staged = new KnowledgePG(config);
+    await staged.verifyKnowledgeLimits();
+    expect(staged.knowledgeLimits).toBeUndefined();
+    await KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: true });
+    const active = new KnowledgePG(config);
+    await active.verifyKnowledgeLimits();
+    expect(active.knowledgeLimits?.pageDepth).toBe(100);
+    expect(await active.listPageBodyLinkSources({ refs: ['org:acme#b'] })).toEqual(['a']);
+    await pool.query(`DROP INDEX ${schemaName}.mastra_knowledge_item_ref_prefix`);
+    await expect(new KnowledgePG(config).verifyKnowledgeLimits()).rejects.toThrow('Missing or invalid');
+  } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+  }
+});

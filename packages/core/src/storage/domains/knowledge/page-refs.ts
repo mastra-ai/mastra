@@ -1,5 +1,5 @@
 import type { KnowledgeStorage } from './base';
-import { MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
+import { knowledgeLimits } from './pages';
 import type { KnowledgePage, KnowledgeReadScope } from './pages';
 
 export interface KnowledgePageRefs {
@@ -25,7 +25,7 @@ export async function knowledgePageRefs(
   const scopes = new Map<string, string>();
   if (pages.length === 0) return { refs, scopes };
   const known = new Map(pages.map(page => [page.id, page]));
-  for (let level = 0; level <= MAX_KNOWLEDGE_PAGE_DEPTH; level++) {
+  for (let level = 0; level <= knowledgeLimits(storage).pageDepth; level++) {
     const missing = new Set<string>();
     for (const page of known.values()) {
       if (!page.isScope && page.parentId && !known.has(page.parentId)) missing.add(page.parentId);
