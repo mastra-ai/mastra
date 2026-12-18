@@ -393,6 +393,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'sandboxes/sahara',
+          label: 'Sahara',
+        },
+        {
+          type: 'doc',
           id: 'sandboxes/sprites',
           label: 'Fly.io Sprites',
           customProps: {

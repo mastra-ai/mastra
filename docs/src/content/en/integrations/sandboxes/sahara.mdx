@@ -1,0 +1,273 @@
+---
+title: "Sahara | Sandbox"
+description: "Run Mastra workspace commands in Sahara microVMs that pause and resume with their processes kept, fork from checkpoints, mount buckets and serve ports at public addresses."
+packages:
+  - "@mastra/sahara"
+---
+
+import Tabs from "@theme/Tabs";
+import TabItem from "@theme/TabItem";
+
+# Sahara
+
+Executes commands in [Sahara](https://sahara.sh) sandboxes through the `@sahara-sh/client` SDK. Each sandbox is a Firecracker microVM on a Sahara install, with its own disk, network and processes. `SaharaSandbox` finds the sandbox of a logical `id` again, or makes one, so a new process reconnects to the same files and running processes. It brings its own process manager and a native filesystem. For interface details, see [WorkspaceSandbox interface](/reference/workspace/sandbox).
+
+## Installation
+
+```bash npm2yarn
+npm install @mastra/sahara
+```
+
+Name the install in one of three ways.
+
+<Tabs>
+  <TabItem value="shell-export" label="Shell export">
+    ```bash
+    export SAHARA_API=https://sandboxes.example.com
+    export SAHARA_API_TOKEN=your-token
+    ```
+  </TabItem>
+
+  <TabItem value="env-file" label=".env file">
+    ```bash
+    SAHARA_API=https://sandboxes.example.com
+    SAHARA_API_TOKEN=your-token
+    ```
+  </TabItem>
+
+  <TabItem value="constructor" label="Constructor">
+    ```typescript
+    new SaharaSandbox({ apiUrl: 'https://sandboxes.example.com', apiToken: 'your-token' })
+    ```
+  </TabItem>
+</Tabs>
+
+## Usage
+
+Add a `SaharaSandbox` to a workspace, with its filesystem, and assign it to an agent:
+
+```typescript title="src/mastra/agents/code-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { SaharaSandbox } from '@mastra/sahara'
+
+const sandbox = new SaharaSandbox({ id: 'project-42', workingDirectory: '/root/project' })
+const workspace = new Workspace({ sandbox, filesystem: sandbox.filesystem })
+
+const agent = new Agent({
+  id: 'code-agent',
+  name: 'Code Agent',
+  instructions: 'You write and run code in the workspace. Start servers as background processes.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  workspace,
+})
+
+const response = await agent.generate('Write a web server on port 3000 and start it.')
+console.log(response.text)
+
+// Keep what the session left, processes and all, then pause the sandbox.
+await sandbox.snapshot()
+await sandbox._stop()
+```
+
+The next session with the same `id` resumes the paused sandbox with the server still running. A new project can go on from the checkpoint of another with `seedCheckpointName`.
+
+### Pausing and resuming
+
+- `stop()` pauses the sandbox. Its memory, disk and processes are kept, the processes paused, and it uses no host. Nothing is killed.
+- The next `start()`, or any call that needs the sandbox, resumes it where it was. Handles of processes started before `stop()` follow their output again from where they stopped.
+- A sandbox that goes `pauseAfterMs` (10 minutes by default) with no command, file call or traffic to its ports is paused too. A command whose output the provider follows counts as use, and so does a request to a port's public address.
+- `destroy()` closes the sandbox for good.
+
+### Checkpoints and forks
+
+`snapshot()` stores the sandbox, memory and running processes included, as the checkpoint `checkpointName` (the `id` by default). The sandbox runs on. A sandbox started later with no running sandbox to reconnect to goes on from the newest checkpoint of `checkpointName`, then of `seedCheckpointName`:
+
+```typescript
+const fork = new SaharaSandbox({ id: 'project-42-experiment', seedCheckpointName: 'project-42' })
+await fork._start() // the same files and the same running processes as project-42's checkpoint
+```
+
+### Mounting buckets
+
+`mount()` mounts an `@mastra/s3` or `@mastra/gcs` filesystem at a path in the sandbox. The guest runs mountpoint-s3 or gcsfuse, and the credentials stay in the guest's memory. The mount is kept through a pause and a resume, and through a live move to another host.
+
+Install `@mastra/s3` for this example (or `@mastra/gcs` for a GCS bucket):
+
+```bash npm2yarn
+npm install @mastra/s3
+```
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+
+const bucket = new S3Filesystem({ bucket: 'my-bucket', region: 'us-east-1', prefix: 'project-42' })
+await sandbox.mount(bucket, '/mnt/data')
+```
+
+mountpoint-s3 writes a new file from its start to its end and replaces files whole. It appends to no file and renames none.
+
+### Public addresses
+
+`networking.getPortUrl(port)` opens a port at a public web address under the install's web domain. It returns `null` on an install that has no web domain.
+
+### Editor provider
+
+Register the provider with `MastraEditor` to hydrate stored sandbox configs into runtime instances. Install `@mastra/editor` first:
+
+```bash npm2yarn
+npm install @mastra/editor
+```
+
+```typescript title="src/mastra/editor.ts"
+import { MastraEditor } from '@mastra/editor'
+import { saharaSandboxProvider } from '@mastra/sahara'
+
+const editor = new MastraEditor({
+  sandboxes: { sahara: saharaSandboxProvider },
+})
+```
+
+See the [Sandbox provider reference](/reference/editor/sandbox-provider) for details on registering custom sandbox providers.
+
+## Verify the setup
+
+Run one command in a sandbox and remove the sandbox afterward:
+
+```typescript title="src/verify-sandbox.ts"
+import { SaharaSandbox } from '@mastra/sahara'
+
+const sandbox = new SaharaSandbox({ id: 'verify-setup' })
+await sandbox._start()
+try {
+  // SaharaSandbox always provides executeCommand, which the base type marks optional
+  const result = await sandbox.executeCommand!('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await sandbox._destroy()
+}
+```
+
+Run it with the variables from your `.env` file:
+
+```bash npm2yarn
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+If you exported the variables in your shell instead, leave out the flag:
+
+```bash npm2yarn
+npx tsx src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. The output comes from `echo` in the microVM, so it shows that the install is reachable and the token is accepted.
+
+## Constructor parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description:
+      'Logical name of the sandbox. A sandbox started with the same id reconnects to the one made for it, while that one runs or is paused, and goes on from its checkpoint otherwise.',
+    isOptional: true,
+    defaultValue: 'Auto-generated',
+  },
+  {
+    name: 'apiUrl',
+    type: 'string',
+    description: "The install's API address.",
+    isOptional: true,
+    defaultValue: 'SAHARA_API environment variable',
+  },
+  {
+    name: 'apiToken',
+    type: 'string',
+    description: 'An access token of the install.',
+    isOptional: true,
+    defaultValue: 'SAHARA_API_TOKEN environment variable',
+  },
+  {
+    name: 'sandboxId',
+    type: 'string',
+    description: 'A Sahara sandbox (sb_…) to attach to, such as one an earlier process made.',
+    isOptional: true,
+  },
+  {
+    name: 'reattach',
+    type: "'best-effort' | 'required'",
+    description:
+      'What start() does when sandboxId names a sandbox that is closed or gone: find or create one for the id, or throw.',
+    isOptional: true,
+    defaultValue: "'best-effort'",
+  },
+  {
+    name: 'image',
+    type: 'string',
+    description: "The base image. A sandbox started from a checkpoint has its checkpoint's.",
+    isOptional: true,
+    defaultValue: "The install's base image",
+  },
+  { name: 'labels', type: 'Record<string, string>', description: 'Labels to put on the sandbox.', isOptional: true },
+  {
+    name: 'pauseAfterMs',
+    type: 'number | null',
+    description: 'Pause the sandbox after this long unused. null pauses it only on stop().',
+    isOptional: true,
+    defaultValue: '600000',
+  },
+  { name: 'ttlMs', type: 'number', description: 'Close the sandbox this long after it is created.', isOptional: true },
+  {
+    name: 'commandTimeoutMs',
+    type: 'number',
+    description:
+      'How long a command may run when the call names no timeout of its own. The command then ends with exit code 124.',
+    isOptional: true,
+  },
+  {
+    name: 'readyTimeoutMs',
+    type: 'number',
+    description:
+      'How long `start()`, or a call that resumes a sandbox paused by `stop()`, may wait for the sandbox to run. A call (or a retry) sent while the sandbox was last seen running has no bound, even if the install pauses it meanwhile, for idleness say, and the call then waits for it to resume. The deadline bounds only the waits for a sandbox last seen starting or resuming. A call to a running sandbox that gets no answer is sent once more, and a long call to a running sandbox is not cut short.',
+    isOptional: true,
+  },
+  {
+    name: 'portsFrom',
+    type: 'string[]',
+    description: 'The networks that may reach a port opened by getPortUrl().',
+    isOptional: true,
+  },
+  {
+    name: 'checkpointName',
+    type: 'string',
+    description: 'The checkpoint snapshot() writes and a new sandbox goes on from.',
+    isOptional: true,
+    defaultValue: 'The id',
+  },
+  {
+    name: 'seedCheckpointName',
+    type: 'string',
+    description: 'The checkpoint a new sandbox goes on from when checkpointName has none yet.',
+    isOptional: true,
+  },
+  {
+    name: 'workingDirectory',
+    type: 'string',
+    description: 'Default working directory for commands. Made when the sandbox is created.',
+    isOptional: true,
+  },
+  {
+    name: 'env',
+    type: 'Record<string, string>',
+    description: 'Environment variables added to every command.',
+    isOptional: true,
+  },
+  {
+    name: 'instructions',
+    type: 'string | (opts) => string',
+    description: 'Override the default agent instructions.',
+    isOptional: true,
+  },
+]}
+/>
