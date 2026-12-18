@@ -79,12 +79,28 @@ export class VantaRules {
     return toBoardSource(this.options.boards).forProject(scope);
   }
 
+  async observe(input: Omit<VantaRulesIngress, 'vulnerabilities'>, id: string, active?: VantaVulnerabilityIngress) {
+    await toBoardSource(this.options.boards).load(input);
+    const items = await this.options.storage.listBySource({
+      orgId: input.orgId,
+      source: { integrationId: 'vanta', type: 'vulnerability', externalId: id },
+    });
+    const item = items.find(row => row.factoryProjectId === input.factoryProjectId);
+    if (!active && (!item || item.metadata?.state === 'resolved')) return 'missing';
+    const alert = active ?? (item && resolvedFromCard(id, item));
+    if (!alert) return 'missing';
+    return this.#ingestAlert(input, alert, item);
+  }
+
   async ingest(input: VantaRulesIngress): Promise<{ status: IngressStatus; ingested: number }> {
     const project = await this.options.projects.get({ orgId: input.orgId, id: input.factoryProjectId });
     if (!project) return { status: 'missing', ingested: 0 };
     await toBoardSource(this.options.boards).load(input);
 
-    const items = await this.options.storage.listShared({ orgId: input.orgId, factoryProjectId: input.factoryProjectId });
+    const items = await this.options.storage.listShared({
+      orgId: input.orgId,
+      factoryProjectId: input.factoryProjectId,
+    });
     const itemsBySourceKey = new Map(
       items
         .filter(item => item.externalSource?.integrationId === 'vanta' && item.externalSource.type === 'vulnerability')
@@ -106,7 +122,7 @@ export class VantaRules {
   }
 
   async #ingestAlert(
-    input: VantaRulesIngress,
+    input: Omit<VantaRulesIngress, 'vulnerabilities'>,
     alert: VantaVulnerabilityIngress,
     relatedItem: Card | undefined,
     attempt = 1,

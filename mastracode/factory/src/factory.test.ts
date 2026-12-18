@@ -4765,7 +4765,9 @@ describe('MastraFactory.prepare integrations', () => {
 
     const names = (args.workers ?? []).map(worker => worker.name);
     expect(names).not.toContain('platform-connect-event-poller');
-    expect(names).toContain('vanta-issue-reconcile');
+    expect(names).not.toContain('vanta-issue-reconcile');
+    expect(names.filter(name => name === 'factory-discovery-vanta')).toHaveLength(1);
+    expect(names.filter(name => name === 'factory-intake')).toHaveLength(1);
   });
 
   it('omits the workers option when no integration contributes workers', async () => {
