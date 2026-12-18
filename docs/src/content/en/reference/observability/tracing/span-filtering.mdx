@@ -48,21 +48,21 @@ export const mastra = new Mastra({
 
 <PropertiesTable
   content={[
-  {
-    name: 'excludeSpanTypes',
-    type: 'SpanType[]',
-    description:
-      'Drops spans by type before processors and spanFilter run. Use this for broad, low-overhead filtering.',
-    isOptional: true,
-  },
-  {
-    name: 'spanFilter',
-    type: '(span: AnyExportedSpan) => boolean',
-    description:
-      'Receives the exported span and returns true to keep it or false to drop it. Use this when filtering depends on attributes, metadata, timing, or entity identifiers.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'excludeSpanTypes',
+      type: 'SpanType[]',
+      description:
+        'Drops spans by type before processors and spanFilter run. Use this for broad, low-overhead filtering.',
+      isOptional: true,
+    },
+    {
+      name: 'spanFilter',
+      type: '(span: AnyExportedSpan) => boolean',
+      description:
+        'Receives the exported span and returns true to keep it or false to drop it. Use this when filtering depends on attributes, metadata, timing, or entity identifiers.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `excludeSpanTypes`
