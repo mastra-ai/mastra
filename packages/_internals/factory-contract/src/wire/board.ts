@@ -286,9 +286,9 @@ export const sessionActivityResponseSchema = z.object({
   sessionHeldCardIds: z.array(z.string()),
   /**
    * Each session's own status, by the id its row goes by, for the sessions the reader sees that are
-   * neither idle nor done. A card's row shows its most urgent session's status instead.
+   * neither idle nor done. A card's row shows its most urgent session's status instead. Absent from older servers.
    */
-  sessionStatuses: z.record(z.string(), z.enum(SESSION_ROW_STATUSES)),
+  sessionStatuses: z.record(z.string(), z.enum(SESSION_ROW_STATUSES)).optional(),
   /** Cards in `cardStatuses` working, and waiting on a person. */
   cards: z.object({ working: countSchema, waiting: countSchema }),
 });

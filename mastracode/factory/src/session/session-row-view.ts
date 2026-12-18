@@ -12,6 +12,7 @@ import type {
   SessionRowsQuery,
   SessionRowsResponse,
 } from '../routes/contracts.js';
+import type { Card } from '../storage/domains/work-items/base.js';
 import { isInFlight } from './session-rows.js';
 import type { CardSessionStatus, RowSession } from './session-rows.js';
 
@@ -155,14 +156,18 @@ function liveSessionCounts(statuses: Iterable<SessionRow['status']>): SessionAct
 export function sessionActivity(facts: {
   sessions: readonly RowSession[];
   /** The sessions the project's cards name, by the id their rows go by. */
-  cardSessionIds: Iterable<string>;
+  cardSessionIds?: Iterable<string>;
+  /** The project's cards, from a caller written before `cardSessionIds`. Their sessions go by session id. */
+  cards?: readonly Card[];
   runningSessionIds: ReadonlySet<string>;
   parkedSessionIds: ReadonlySet<string>;
   cardStatuses: ReadonlyMap<string, CardSessionStatus>;
-  /** Each session's own status, for the sessions neither idle nor done. */
-  sessionStatuses: ReadonlyMap<string, SessionActivityResponse['sessionStatuses'][string]>;
+  /** Each session's own status, for the sessions neither idle nor done. A caller written before it passes none. */
+  sessionStatuses?: ReadonlyMap<string, SessionActivityResponse['sessionStatuses'][string]>;
 }): SessionActivityResponse {
-  const known = new Set([...facts.sessions.map(session => session.sessionId), ...facts.cardSessionIds]);
+  const cardSessionIds =
+    facts.cardSessionIds ?? (facts.cards ?? []).flatMap(card => Object.values(card.sessions).map(ref => ref.sessionId));
+  const known = new Set([...facts.sessions.map(session => session.sessionId), ...cardSessionIds]);
   const sorted = (ids: Iterable<string>) => [...ids].toSorted((a, b) => a.localeCompare(b));
   const cards = [...facts.cardStatuses];
   const inFlight = cards.filter(([, { status }]) => isInFlight(status));
@@ -173,7 +178,7 @@ export function sessionActivity(facts: {
       inFlight.toSorted(([a], [b]) => a.localeCompare(b)).map(([id, { status }]) => [id, status]),
     ),
     sessionHeldCardIds: sorted(cards.flatMap(([id, { held }]) => (held ? [id] : []))),
-    sessionStatuses: Object.fromEntries([...facts.sessionStatuses].toSorted(([a], [b]) => a.localeCompare(b))),
+    sessionStatuses: Object.fromEntries([...(facts.sessionStatuses ?? [])].toSorted(([a], [b]) => a.localeCompare(b))),
     cards: liveSessionCounts(inFlight.map(([, { status }]) => status)),
   };
 }

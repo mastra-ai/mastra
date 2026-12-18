@@ -463,4 +463,24 @@ describe('sessionActivity', () => {
     expect(Object.keys(activity.cardStatuses)).toEqual(['coming', 'proposed', 'waiting', 'working']);
     expect(Object.keys(activity.sessionStatuses)).toEqual(['coming', 'listed']);
   });
+
+  it('answers a caller written before card session ids and session statuses', () => {
+    const run = { sessionId: 'card-run', branch: 'factory/card-run', threadId: 'card-run', startedBy: VIEWER };
+    const activity = sessionActivity({
+      sessions: [session('listed')],
+      cards: [testCard('working', { sessions: { work: run } })],
+      runningSessionIds: new Set(['listed', 'card-run', 'elsewhere']),
+      parkedSessionIds: new Set(),
+      cardStatuses: new Map(),
+    });
+
+    expect(activity).toEqual({
+      runningSessionIds: ['card-run', 'listed'],
+      parkedSessionIds: [],
+      cardStatuses: {},
+      sessionHeldCardIds: [],
+      sessionStatuses: {},
+      cards: { working: 0, waiting: 0 },
+    });
+  });
 });
