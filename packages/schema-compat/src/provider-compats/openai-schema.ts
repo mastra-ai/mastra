@@ -316,19 +316,33 @@ function acceptsNull(
   schema: JSONSchema7Definition,
   root: JSONSchema7,
   nullability: Map<JSONSchema7, boolean>,
+  walk = { active: new Set<JSONSchema7>(), cycles: 0, visits: 0 },
+  depth = 0,
 ): boolean {
   if (typeof schema === 'boolean') return schema;
-  const accepts = (branch: JSONSchema7Definition) => acceptsNull(branch, root, nullability);
+  if (depth >= 128 || ++walk.visits > 10000) {
+    throw new OpenAISchemaLimitError(
+      'Cannot determine whether this field allows null. Simplify its schema references.',
+    );
+  }
+  const accepts = (branch: JSONSchema7Definition) => acceptsNull(branch, root, nullability, walk, depth + 1);
   if (schema.$ref) {
     const target = localRefTarget(schema.$ref, root);
     if (typeof target === 'boolean') return target;
     if (!isSchemaObject(target)) return false;
     const cached = nullability.get(target);
     if (cached !== undefined) return cached;
-    // A reference back to an unfinished definition does not by itself allow null.
-    nullability.set(target, false);
+    // A back edge cannot prove nullability. Other branches can still allow null, so
+    // don't reuse a result that depended on an unfinished definition.
+    if (walk.active.has(target)) {
+      walk.cycles++;
+      return false;
+    }
+    const cycles = walk.cycles;
+    walk.active.add(target);
     const result = accepts(target);
-    nullability.set(target, result);
+    walk.active.delete(target);
+    if (cycles === walk.cycles) nullability.set(target, result);
     return result;
   }
   if (schema.type !== undefined && !hasType(schema, 'null')) return false;
