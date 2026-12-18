@@ -1,6 +1,5 @@
 // Export all icon components
 export * from './AgentIcon';
-export * from './AiIcon';
 export * from './ApiIcon';
 export * from './CheckIcon';
 export * from './BurstIcon';

@@ -36,7 +36,8 @@ import { ZaiIcon } from '@/ds/icons/ZaiIcon';
 import { cn } from '@/utils/cn';
 
 interface ProviderLogoProps {
-  providerId: string;
+  /** None (or empty) when the usage names no single provider: an empty tile keeps the name aligned. */
+  providerId: string | undefined;
   className?: string;
   size?: IconSize | number;
   style?: CSSProperties;
@@ -93,7 +94,7 @@ const fallbackProviderIcons = new Map<string, keyof typeof providerMapToIcon>([
   ['mastra', 'mastra'],
 ]);
 
-export const ProviderLogo = ({ providerId, className = '', size = 'lg', style }: ProviderLogoProps) => {
+export const ProviderLogo = ({ providerId = '', className = '', size = 'lg', style }: ProviderLogoProps) => {
   const [failedLogoSlug, setFailedLogoSlug] = useState<string>();
 
   const cleanedProviderId = cleanProviderIdUtil(providerId);
