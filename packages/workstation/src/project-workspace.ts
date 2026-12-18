@@ -43,6 +43,8 @@ const EDITOR_OPEN = 'Ctrl+E editor';
 const MASTRA_CODE_LEAVE = 'Ctrl+\\ navigation';
 /** Every footer ends with these, so they are where the eye expects them from any section. */
 const GLOBAL_KEYS = 'Ctrl+K go to · Ctrl+Q quit';
+/** Footer hints that never give way to a narrow terminal: the ways to leave where you are. */
+const KEPT_HINTS = [GLOBAL_KEYS, EDITOR_LEAVE, MASTRA_CODE_LEAVE, 'Esc close'];
 type Overlay = 'palette' | 'help' | undefined;
 
 const keyHelp = [
@@ -735,11 +737,28 @@ export class ProjectWorkspace extends Screen {
     return `${this.#mastraCode.startable ? 'Enter start Mastra Code · ' : ''}${EDITOR_OPEN} · Ctrl+D diff · Esc navigation · ${GLOBAL_KEYS}`;
   }
 
+  /**
+   * The hints that fit beside the notice in `width` columns. Hints drop from the end of the
+   * section's own keys first, so Go to, Quit and the way back from Mastra Code or Neovim always show.
+   */
+  #fittedHints(width: number): string {
+    const notice = this.notice || this.#localNotice;
+    const room = width - 2 - (notice ? visibleWidth(`${safeText(notice)} · `) : 0);
+    const parts = this.#hints().split(' · ');
+    const kept = (part: string) => KEPT_HINTS.some(hint => part === hint || hint.split(' · ').includes(part));
+    while (visibleWidth(parts.join(' · ')) > room) {
+      const drop = parts.findLastIndex(part => !kept(part));
+      if (drop < 0) break;
+      parts.splice(drop, 1);
+    }
+    return parts.join(' · ');
+  }
+
   /** A press on the footer's way into or back from Neovim; `col` is 1-based. */
-  #footerToggle(col: number): boolean {
+  #footerToggle(col: number, width: number): boolean {
     if (this.#domain !== 'mastra-code' || this.#focus !== 'content') return false;
     const label = this.#editing ? EDITOR_LEAVE : EDITOR_OPEN;
-    const hints = this.#hints();
+    const hints = this.#fittedHints(width);
     const at = hints.indexOf(label);
     if (at < 0) return false;
     const notice = this.notice || this.#localNotice;
@@ -752,7 +771,8 @@ export class ProjectWorkspace extends Screen {
   /** Routes a mouse event using the last render's geometry. Rows and columns are 1-based. */
   mouse(event: TerminalMouseEvent, width: number, height: number): void {
     if (this.#overlay || this.env.shell.confirming) return;
-    if (event.kind === 'press' && event.button === 0 && event.row === height && this.#footerToggle(event.col)) return;
+    if (event.kind === 'press' && event.button === 0 && event.row === height && this.#footerToggle(event.col, width))
+      return;
     const terminal = this.#domain === 'mastra-code' ? (this.#editing ? this.#editor : this.#mastraCode) : undefined;
     if (terminal && event.col > railWidth(width)) {
       // As below: the body starts after the 3-line header, the pane after the section's title and rule.
@@ -867,7 +887,7 @@ export class ProjectWorkspace extends Screen {
     return [
       ...header(theme, width, this.projectName, `${scopeLabel(this.#scope)}${environmentContext}`),
       ...body,
-      footer(theme, width, this.#hints(), this.notice || this.#localNotice),
+      footer(theme, width, this.#fittedHints(width), this.notice || this.#localNotice),
     ];
   }
 

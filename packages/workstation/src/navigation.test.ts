@@ -335,6 +335,25 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).toContain('Project: Local project');
   });
 
+  it('keeps Go to and Quit in the Mastra Code rail footer at 70 and 80 columns', async () => {
+    server = await startTestPlatform();
+    const app = track(renderApp({ platform: server.platform, resourceId }));
+    await press(app, '', "doesn't say how to start Mastra Code");
+    // Escape moves to the rail, whose footer has the most hints of the section.
+    await press(app, keys.escape, '↑↓ move');
+    for (const columns of [70, 80]) {
+      resize(app, columns, 30);
+      await vi.waitFor(() => {
+        const footer = frame(app).split('\n').at(-1)!;
+        expect(footer).toContain('Ctrl+K go to · Ctrl+Q quit');
+        expect(footer.trimEnd().length).toBeLessThanOrEqual(columns);
+      });
+    }
+    // With room, every hint shows again.
+    resize(app, 160, 30);
+    await vi.waitFor(() => expect(frame(app).split('\n').at(-1)).toContain('Ctrl+P projects · Ctrl+E editor'));
+  });
+
   it('collapses the rail when narrow and keeps the chat and draft through a too-small terminal', async () => {
     const { app } = await openProject();
     resize(app, 120, 40);
