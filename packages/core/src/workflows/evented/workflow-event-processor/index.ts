@@ -1899,7 +1899,12 @@ export class WorkflowEventProcessor extends EventProcessor {
     return store ? resolveRunFence(store, undefined, runId) : undefined;
   }
 
-  protected async processWorkflowEnd(args: ProcessorArgs & { deleteSnapshotAfterEnd?: boolean }) {
+  /**
+   * `runDeleted`: the end of a nested run that is no longer stored, whose state can't be rebuilt
+   * (see `#endedNestedRunDeleted`). It neither hands off nor publishes the finish, and only runs
+   * the cleanup that follows them.
+   */
+  protected async processWorkflowEnd(args: ProcessorArgs & { deleteSnapshotAfterEnd?: boolean }, runDeleted = false) {
     const internalWorkflow = this.mastra.__hasInternalWorkflow(args.workflowId, args.runId)
       ? this.mastra.__getInternalWorkflow(args.workflowId, args.runId)
       : undefined;
@@ -1963,7 +1968,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
 
     let loopFailure: RunFailure | undefined;
-    if (parentWorkflow) {
+    if (parentWorkflow && !runDeleted) {
       // The prune above awaited storage and the user hook; an execution that lost the run during
       // it had its checkpoint rejected by the store's fence, but nothing fences this publish.
       // Re-check, so a superseded execution can't continue the parent with its stale result: the
@@ -1990,20 +1995,22 @@ export class WorkflowEventProcessor extends EventProcessor {
 
     const publishesFinish = this.#publishesFinish(args.workflow, parentWorkflow);
     try {
-      await this.publishFinishEvent(
-        {
-          type: 'workflow.end',
-          runId,
-          data: {
-            ...finishArgs,
-            workflow: undefined,
-            state: finalState,
-            finishPendingCleanup: deleteSnapshotAfterEnd === true && !loopFailure,
+      if (!runDeleted) {
+        await this.publishFinishEvent(
+          {
+            type: 'workflow.end',
+            runId,
+            data: {
+              ...finishArgs,
+              workflow: undefined,
+              state: finalState,
+              finishPendingCleanup: deleteSnapshotAfterEnd === true && !loopFailure,
+            },
           },
-        },
-        !paused,
-        publishesFinish,
-      );
+          !paused,
+          publishesFinish,
+        );
+      }
 
       await this.#afterTerminalDelivery(!paused, async () => {
         await this.assertCurrentRunFence(runId);
@@ -6315,7 +6322,21 @@ export class WorkflowEventProcessor extends EventProcessor {
       () => this.#dispatchInScope(event, storageVersion, prefetched, dispatched),
       data => this.#pastLastEntry(data),
       data => this.#stampedStepIdOf(data),
+      data => this.#keepsEndState(data),
     );
+  }
+
+  /**
+   * Whether a nested run's end with `data` sends its state whole: a finish prune replaces the stored
+   * state a patch would apply to on a redelivery, and an unknown workflow may prune.
+   */
+  #keepsEndState(data: Record<string, any>): boolean {
+    try {
+      const workflow = this.#resolveLiveWorkflow(data as ProcessorArgs);
+      return !workflow || !!this.#pruneSnapshotOf(workflow, true);
+    } catch {
+      return true;
+    }
   }
 
   /** The step whose stamp a step message with `data` carries (see `#stampedStepId`), resolved here. */
@@ -6417,6 +6438,45 @@ export class WorkflowEventProcessor extends EventProcessor {
     );
   }
 
+  /**
+   * Whether a v2 nested run's `workflow.end` reached a run that is no longer stored, when the end
+   * carries its state only as a patch on that stored state (see `scopedPubSub`). The engine deletes
+   * a run whose end declined its snapshot only after handing the end to the parent and publishing
+   * its finish, so this is a late copy of a handled end: only its cleanup is left. Throws when the
+   * run's finish prune replaced the stored state, which the patch can't be applied to.
+   */
+  #endedNestedRunDeleted(type: string, data: Record<string, any>, stored: WorkflowRunState | null | undefined) {
+    if (type !== 'workflow.end' || !data.parentWorkflow) return false;
+    if (data.state !== undefined || data.stepResults?.__state !== undefined) return false;
+    const details = {
+      workflowId: data.workflowId,
+      runId: data.runId,
+      parentWorkflowId: data.parentWorkflow.workflowId,
+      parentRunId: data.parentWorkflow.runId,
+      parentStepId: data.parentWorkflow.stepId,
+    };
+    if (stored?.prunedAtSeq !== undefined) {
+      throw markNonRedeliverable(
+        new Error(
+          `Nested run ${data.runId} of ${data.workflowId} ended without its state, and its stored state was pruned`,
+        ),
+      );
+    }
+    if (stored) return false;
+    if (data.deleteSnapshotAfterEnd === true) {
+      this.mastra.getLogger()?.debug('Skipping a nested run end handled before its run was deleted', details);
+    } else {
+      // The engine keeps such a run: something else deleted it before its end was handled.
+      this.mastra
+        .getLogger()
+        ?.warn(
+          'Dropping a nested run end: the nested run was deleted before its end was handled, so its parent step does not continue',
+          details,
+        );
+    }
+    return true;
+  }
+
   async #dispatchInScope(event: Event, storageVersion: 1 | 2, prefetched?: PrefetchedRun, dispatched?: DispatchedData) {
     const { type } = event;
     let { data } = event;
@@ -6426,11 +6486,14 @@ export class WorkflowEventProcessor extends EventProcessor {
 
     const currentState = await (prefetched?.run ?? this.#loadRun(type, data, storageVersion));
     if (type === 'workflow.step.run') control.storedRun = currentState ?? null;
+    const runDeleted = storageVersion === 2 && this.#endedNestedRunDeleted(type, data, currentState);
     if (storageVersion === 2) {
       data = hydrateEventData(type, data, currentState);
       if (dispatched) dispatched.data = data;
     }
-    const { sentStartedBy, ...eventData } = data as Record<string, any>;
+    // `endWorkflow` publishes `workflow: undefined`. An in-process pubsub hands that key on, and it
+    // would override the resolved workflow in the processor's args.
+    const { sentStartedBy, workflow: _sentWorkflow, ...eventData } = data as Record<string, any>;
     const workflowData = { ...(eventData as Omit<ProcessorArgs, 'workflow'>), eventId: event.id };
 
     if (currentState?.status === 'canceled' && type !== 'workflow.end' && type !== 'workflow.cancel') {
@@ -6589,10 +6652,13 @@ export class WorkflowEventProcessor extends EventProcessor {
         });
         break;
       case 'workflow.end':
-        await this.processWorkflowEnd({
-          workflow: workflowArg,
-          ...workflowData,
-        });
+        await this.processWorkflowEnd(
+          {
+            workflow: workflowArg,
+            ...workflowData,
+          },
+          runDeleted,
+        );
         break;
       case 'workflow.step.end':
         await this.processWorkflowStepEnd({
