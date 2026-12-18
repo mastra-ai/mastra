@@ -512,6 +512,10 @@ export function setupAutocomplete(state: TUIState): void {
         ].filter(command => command.value.startsWith(argumentPrefix.toLowerCase())),
     },
     {
+      name: 'trust',
+      description: 'Forget the workspace trust choice and ask again on restart',
+    },
+    {
       name: 'schedules',
       description: 'Create and manage recurring prompts for this thread',
     },

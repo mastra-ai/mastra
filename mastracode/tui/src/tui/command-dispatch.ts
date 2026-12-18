@@ -2,6 +2,7 @@
  * Slash command dispatcher: routes command strings to extracted handlers.
  */
 import { processSlashCommand } from '@mastra/code-sdk/utils/slash-command-processor';
+import { resetWorkspaceTrust } from '../workspace-trust.js';
 import { insertChatComponentWithBoundarySpacing } from './chat-boundary-reconciliation.js';
 import { startGoalWithDefaults } from './commands/goal.js';
 import {
@@ -371,6 +372,17 @@ export async function dispatchSlashCommand(
       return true;
     case 'goal':
       await handleGoalCommand(buildCtx(), args);
+      return true;
+    case 'trust':
+      try {
+        resetWorkspaceTrust(state.projectInfo.rootPath);
+        showInfo(
+          state,
+          'Forgot this folder’s trust choice. Restart Mastra Code to choose again. This session is unchanged.',
+        );
+      } catch {
+        showError(state, 'Could not reset workspace trust. Check access to the app data directory.');
+      }
       return true;
     case 'schedules':
       await handleSchedulesCommand(buildCtx(), args);

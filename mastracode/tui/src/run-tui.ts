@@ -210,7 +210,8 @@ async function bootLocal(
 
   const initialState = resolveInitialStateFromEnv({ ignoreModelEnv: startupPackId !== undefined });
   const result = await createMastraCode({
-    trustWorkspace: askWorkspaceTrust,
+    trustWorkspace: (root, sources) =>
+      askWorkspaceTrust(root, sources, { configDir: launcherConfig.configDir, homeDir: launcherConfig.homeDir }),
     createInitialThread: false,
     coAuthor: TUI_CO_AUTHOR,
     unixSocketPubSub: !isTruthyEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB'),
