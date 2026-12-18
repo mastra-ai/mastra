@@ -1,0 +1,305 @@
+/**
+ * One server of a deployment sharing Postgres and Redis, for `thread-admission-cross-process.test.ts`. Every server
+ * registers the same durable agent `support` (ENGINE: `default-off`, `default-auto` or `evented`) on one thread.
+ *
+ * The test drives it with newline-delimited JSON commands on stdin and reads newline-delimited JSON events on stdout
+ * (`{ "type": ..., "at": <epoch ms>, ... }`):
+ *   {"cmd":"stream","text":...}           -> started {runId}, done {reply, types, error?}
+ *   {"cmd":"park","text":"pay: ..."}       -> parked {runId}            (the run waits on the `pay` approval)
+ *   {"cmd":"approve","runId":...}          -> approved {reply, error?}
+ *   {"cmd":"signal","text":...}            -> signal {accepted, error?}
+ *   {"cmd":"transient","text":...}         -> transient {accepted, error?}  (a signal that is never stored)
+ *   {"cmd":"queue","text":...}             -> queued {id, accepted, error?}
+ *   {"cmd":"cancel","ids":[...]}           -> cancelled {ids, error?}
+ *   {"cmd":"abort","resourceId","threadId"} -> abort {aborted, error?}  (the method the abort route calls)
+ * and reports model-open/model-close {who, ...}, pay-executed, thread-lease {method} (any PubSub lease call on the
+ * thread's key), and admission-refused (each time the store answers this process that another run holds the thread;
+ * the test uses it only to know a turn reached the gate). It exits when stdin closes.
+ *
+ * The model is scripted by the turn's own user message; a model call for `who` is held open while `hold-<who>` exists
+ * in DIR, until `release-<who>` exists or the call is aborted. Files are used because on evented any server's
+ * workers may run a step. With PORT, the server also serves the Mastra HTTP API.
+ */
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { Agent } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
+import { createTool } from '@mastra/core/tools';
+import { Memory } from '@mastra/memory';
+import { PostgresStore } from '@mastra/pg';
+import { z } from 'zod';
+import { RedisStreamsPubSub } from '../src/index.ts';
+
+const env = process.env;
+const engine = env.ENGINE as 'default-off' | 'default-auto' | 'evented';
+const dir = env.DIR!;
+const target = { resourceId: env.RESOURCE!, threadId: env.THREAD! };
+const memory = { thread: env.THREAD!, resource: env.RESOURCE! };
+
+const emit = (type: string, data: Record<string, unknown> = {}) =>
+  process.stdout.write(`${JSON.stringify({ type, at: Date.now(), ...data })}\n`);
+const file = (name: string) => join(dir, name);
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+/** What the runtime decided for a signal, without a woken run's output stream. */
+const decision = ({ action, runId, reason }: { action: string; runId?: string; reason?: string }) => ({
+  action,
+  runId,
+  reason,
+});
+const errorOf = (error: unknown) => {
+  const { id, message } = (error ?? {}) as { id?: string; message?: string };
+  return { id, message };
+};
+
+type Prompt = Array<{ role: string; content: unknown }>;
+const textOf = (content: unknown) =>
+  typeof content === 'string' ? content : (content as Array<{ text?: string }>).map(part => part.text ?? '').join('');
+
+/** The turn a model call belongs to, from the last user message the test wrote (signals carry no prefix). */
+type Turn = {
+  who: string;
+  reply?: string;
+  tool?: string;
+  signal: boolean;
+  transient: boolean;
+  arthur: boolean;
+  /** The prompt carries the `first` turn's stored reply. */
+  noted: boolean;
+};
+function turnOf(prompt: Prompt): Turn {
+  const all = JSON.stringify(prompt);
+  const said = (text: string) => all.includes(text);
+  const answered = (tool: string) =>
+    prompt.some(m => m.role === 'tool' && JSON.stringify(m.content).includes(`"toolName":"${tool}"`));
+  const called = (tool: string) => said(`"toolName":"${tool}"`);
+  const own = prompt
+    .filter(m => m.role === 'user')
+    .map(m => textOf(m.content))
+    .reverse()
+    .find(text => /^(name|ask|direct|pay|queued):/.test(text));
+  const flags = {
+    signal: said('SIGNAL_T'),
+    transient: said('TRANSIENT_S'),
+    arthur: said('my name is Arthur'),
+    noted: prompt.some(m => m.role === 'assistant' && textOf(m.content).includes('noted')),
+  };
+  switch (own?.split(':')[0]) {
+    case 'name':
+      return { who: 'first', reply: 'noted', ...flags };
+    case 'ask':
+      return { who: 'second', reply: `name-known:${flags.arthur}`, ...flags };
+    case 'direct':
+      return { who: 'B', reply: `B aPaid=${said('A paid')}`, ...flags };
+    case 'queued':
+      return { who: 'Q', reply: 'queued answered', ...flags };
+    case 'pay':
+      if (own!.startsWith('pay:signal') && !called('lookup')) return { who: 'A-first', tool: 'lookup', ...flags };
+      if (!called('pay')) return { who: 'A-ask', tool: 'pay', ...flags };
+      if (answered('pay')) return { who: 'A-resumed', reply: 'A paid', ...flags };
+  }
+  return { who: 'other', reply: 'other', ...flags };
+}
+
+const chunks = (parts: unknown[]) =>
+  new ReadableStream({
+    start(controller) {
+      for (const part of [{ type: 'stream-start', warnings: [] }, ...parts]) controller.enqueue(part);
+      controller.close();
+    },
+  });
+const finish = (finishReason: string) => ({
+  type: 'finish',
+  finishReason,
+  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+});
+
+const model = {
+  specificationVersion: 'v2',
+  provider: 'test',
+  modelId: 'thread-admission',
+  supportedUrls: {},
+  async doGenerate() {
+    throw new Error('stream only');
+  },
+  async doStream({ prompt, abortSignal }: { prompt: Prompt; abortSignal?: AbortSignal }) {
+    const turn = turnOf(prompt);
+    emit('model-open', { ...turn, tool: undefined, reply: undefined });
+    if (existsSync(file(`hold-${turn.who}`))) {
+      rmSync(file(`hold-${turn.who}`), { force: true });
+      while (!existsSync(file(`release-${turn.who}`)) && !abortSignal?.aborted) await sleep(20);
+    }
+    emit('model-close', { who: turn.who, aborted: !!abortSignal?.aborted });
+    if (abortSignal?.aborted) throw abortSignal.reason ?? new Error('aborted');
+    if (turn.tool) {
+      return {
+        stream: chunks([
+          { type: 'tool-call', toolCallId: `call-${turn.tool}`, toolName: turn.tool, input: '{}' },
+          finish('tool-calls'),
+        ]),
+      };
+    }
+    return {
+      stream: chunks([
+        { type: 'text-start', id: 't' },
+        { type: 'text-delta', id: 't', delta: turn.reply },
+        { type: 'text-end', id: 't' },
+        finish('stop'),
+      ]),
+    };
+  },
+};
+
+const pay = createTool({
+  id: 'pay',
+  description: 'Pays the invoice.',
+  inputSchema: z.object({}),
+  requireApproval: true,
+  execute: async () => {
+    emit('pay-executed');
+    return { paid: true };
+  },
+});
+const lookup = createTool({
+  id: 'lookup',
+  description: 'Looks the invoice up.',
+  inputSchema: z.object({}),
+  execute: async () => ({ found: true }),
+});
+
+// Reports every lease call on this thread's key (`resourceId NUL threadId`). Other keys, such as run claims and
+// `thread-claim:` session ownership, pass through unreported.
+const isThreadLease = (key: string) =>
+  !key.startsWith('thread-claim:') && key.includes(`${target.resourceId}\u0000${target.threadId}`);
+class ReportingPubSub extends RedisStreamsPubSub {
+  #report(method: string, key: string) {
+    if (isThreadLease(key)) emit('thread-lease', { method });
+  }
+  override async acquireLease(key: string, owner: string, ttlMs: number) {
+    this.#report('acquireLease', key);
+    return super.acquireLease(key, owner, ttlMs);
+  }
+  override async getLeaseOwner(key: string) {
+    this.#report('getLeaseOwner', key);
+    return super.getLeaseOwner(key);
+  }
+  override async releaseLease(key: string, owner: string) {
+    this.#report('releaseLease', key);
+    return super.releaseLease(key, owner);
+  }
+  override async renewLease(key: string, owner: string, ttlMs: number) {
+    this.#report('renewLease', key);
+    return super.renewLease(key, owner, ttlMs);
+  }
+  override async transferLease(key: string, fromOwner: string, toOwner: string, ttlMs: number) {
+    this.#report('transferLease', key);
+    return super.transferLease(key, fromOwner, toOwner, ttlMs);
+  }
+}
+
+const storage = new PostgresStore({ id: 'thread-admission', connectionString: env.POSTGRES!, schemaName: env.SCHEMA! });
+const agent = new Agent({
+  id: 'support',
+  name: 'support',
+  instructions: 'Help the customer.',
+  model: model as any,
+  tools: { pay, lookup },
+  memory: new Memory({ options: { lastMessages: 20, generateTitle: false } }),
+  durable: { executionEngine: engine === 'evented' ? 'evented' : 'default' },
+});
+const mastra = new Mastra({
+  logger: false,
+  agents: { support: agent },
+  storage,
+  pubsub: new ReportingPubSub({ url: env.REDIS_URL, keyPrefix: env.KEY_PREFIX }),
+  ...(engine === 'default-auto' ? { recovery: { durableAgents: 'auto' as const } } : {}),
+  ...(env.PORT ? { server: { port: Number(env.PORT) } } : {}),
+});
+await storage.init();
+
+// Each refusal of the thread to a turn of this server: how the test knows a turn is waiting, not merely slow.
+const memoryStore = (await storage.getStore('memory')) as unknown as Record<string, (...args: any[]) => Promise<any>>;
+const admit = memoryStore.tryAdmitSignalRun?.bind(memoryStore);
+if (admit) {
+  memoryStore.tryAdmitSignalRun = async (...args: any[]) => {
+    const result = await admit(...args);
+    if (!result?.acquired) emit('admission-refused', { holder: result?.holder ?? null });
+    return result;
+  };
+}
+
+await mastra.startWorkers();
+if (env.PORT) {
+  const { createNodeServer } = await import('@mastra/deployer/server');
+  await createNodeServer(mastra, { tools: {}, studio: false, isDev: false });
+}
+
+async function drain(output: { fullStream: AsyncIterable<any> }, untilApproval = false) {
+  let reply = '';
+  const types: string[] = [];
+  let error: ReturnType<typeof errorOf> | undefined;
+  for await (const chunk of output.fullStream) {
+    if (chunk.type === 'text-delta') reply += chunk.payload.text;
+    else types.push(chunk.type);
+    if (chunk.type === 'error') error = errorOf(chunk.payload?.error);
+    if (untilApproval && chunk.type === 'tool-call-approval') break;
+  }
+  return { reply, types, ...(error ? { error } : {}) };
+}
+
+const options = { memory, maxSteps: 4 };
+const commands: Record<string, (cmd: any) => Promise<void>> = {
+  async stream(cmd) {
+    const out = await agent.stream(cmd.text, options);
+    emit('started', { runId: out.runId });
+    emit('done', { runId: out.runId, ...(await drain(out)) });
+  },
+  async park(cmd) {
+    const out = await agent.stream(cmd.text, options);
+    emit('parked', { runId: out.runId, ...(await drain(out, true)) });
+  },
+  async transient(cmd) {
+    const sent = agent.sendSignal({ type: 'user', contents: cmd.text, transient: true }, target);
+    emit('transient', { accepted: decision(await sent.accepted) });
+  },
+  async approve(cmd) {
+    const out = await agent.approveToolCall({ runId: cmd.runId, toolCallId: 'call-pay', memory });
+    emit('approved', await drain(out));
+  },
+  async signal(cmd) {
+    emit('signal', {
+      accepted: decision(await agent.sendSignal({ type: 'user', contents: cmd.text }, target).accepted),
+    });
+  },
+  async queue(cmd) {
+    const queued = agent.queueMessage(cmd.text, target);
+    emit('queued', { id: queued.signal.id, accepted: decision(await queued.accepted) });
+  },
+  async cancel(cmd) {
+    const { cancelledSignalIds } = await agent.cancelQueuedMessages({ ...target, signalIds: cmd.ids });
+    emit('cancelled', { ids: cancelledSignalIds });
+  },
+  async abort(cmd) {
+    emit('abort', {
+      aborted: await agent.__abortThreadStreamAcrossProcesses({ resourceId: cmd.resourceId, threadId: cmd.threadId }),
+    });
+  },
+};
+
+// A failed command answers with the event its success would have used, carrying the error.
+const answerOf: Record<string, string> = {
+  stream: 'done',
+  park: 'parked',
+  approve: 'approved',
+  queue: 'queued',
+  cancel: 'cancelled',
+};
+createInterface({ input: process.stdin })
+  .on('line', line => {
+    if (!line.trim()) return;
+    const cmd = JSON.parse(line);
+    commands[cmd.cmd]!(cmd).catch(error => emit(answerOf[cmd.cmd] ?? cmd.cmd, { error: errorOf(error) }));
+  })
+  // stdin closes when the test process goes away, however it ends; the server must not outlive it.
+  .on('close', () => process.exit(0));
+emit('ready');

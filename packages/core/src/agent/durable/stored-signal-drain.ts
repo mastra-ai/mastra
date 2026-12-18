@@ -1,13 +1,16 @@
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
 import type { RequestContext } from '../../request-context';
+import { resolveRunFence } from '../../storage/run-fencing';
+import type { RunFence } from '../../storage/run-fencing';
 import type { MessageList } from '../message-list';
 import type { CreatedAgentSignal } from '../signals';
 import { pendingSignalsStoreOf, storedRowsToSignals } from '../stored-signals';
 import type { ThreadSignalsStore } from '../stored-signals';
 import { getRunRegistryEntry } from './run-registry';
+import { threadAdmissionStore } from './thread-admission';
 import type { DurableAgenticWorkflowInput } from './types';
-import { resolveRunMemory } from './utils/resolve-runtime';
+import { resolveRunAgent, resolveRunMemory } from './utils/resolve-runtime';
 
 /**
  * Workflow-state key of the ids of every signal a storage-backed run took into
@@ -33,8 +36,31 @@ export function inputSignalIds(messageList: MessageList): string[] {
 type DurableRunInput = Partial<
   Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored'>
 > & {
-  state?: Partial<Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'scopeGrant'>>;
+  state?: Partial<
+    Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'scopeGrant' | 'memoryConfig'>
+  >;
 };
+
+/**
+ * The thread store of a run its memory store admitted to its thread, or `undefined` when the run takes the thread
+ * lease. Decided as the run's start decided it, from the run's input and its agent's configuration: a writable run of
+ * an agent `threadAdmissionStore` names a store for. Every process must configure the agent the same way.
+ */
+async function admittedRunThreadStore({
+  mastra,
+  runId,
+  input,
+}: {
+  mastra: Mastra | undefined;
+  runId: string;
+  input: DurableRunInput | undefined;
+}): Promise<ThreadSignalsStore | undefined> {
+  const { threadId, resourceId, memoryConfig } = input?.state ?? {};
+  const agentId = input?.agentId;
+  if (!mastra || !threadId || !resourceId || !agentId || memoryConfig?.readOnly) return undefined;
+  const store = await threadAdmissionStore(await resolveRunAgent(mastra, agentId, runId, input?.agentVersionId));
+  return store ? { store, threadId, resourceId } : undefined;
+}
 
 const MAX_REPORTED_RUN_PROBLEMS = 1000;
 /** Run id and message of each problem already logged. */
@@ -126,6 +152,7 @@ export function closeStoredSignalRun({
   requestContext,
   state,
   deadline,
+  fence,
 }: {
   mastra: Mastra | undefined;
   runId: string;
@@ -135,8 +162,22 @@ export function closeStoredSignalRun({
   state: unknown | (() => unknown);
   /** Set by the close of the run's total deadline. */
   deadline?: boolean;
+  /** The closing execution's claim, for an admitted run. Defaults to the fence of the current run scope. */
+  fence?: RunFence;
 }): Promise<boolean> | undefined {
-  const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
+  const admitted =
+    input?.state?.threadId && input.state.resourceId
+      ? admittedRunThreadStore({ mastra, runId, input }).catch(error => {
+          mastra?.getLogger?.()?.warn?.('Could not resolve whether an ended run was admitted to its thread', {
+            runId,
+            error,
+          });
+          return undefined;
+        })
+      : undefined;
+  // An admitted run whose signals are not stored (default engine) still names itself as the thread's signal run, so
+  // its ending clears that the same way.
+  const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext }) ?? admitted;
   if (!resolving) return undefined;
   // A step the deadline cut off took signals its saved state doesn't list, and the deadline saves them to memory.
   // Only the deadline's close knows that set, so when this process's deadline is going to close the run, the run's
@@ -157,7 +198,15 @@ export function closeStoredSignalRun({
         return false;
       }
       const saved = typeof state === 'function' ? await state() : state;
-      await queue.store.closeSignalRun({ threadId: queue.threadId, runId, consumedIds: readConsumedSignalIds(saved) });
+      // An admitted run has no thread lease to stop a close that races a successor: the memory fence a successor
+      // raised refuses it.
+      const closeFence = (await admitted) ? resolveRunFence(queue.store, fence, runId) : undefined;
+      await queue.store.closeSignalRun({
+        threadId: queue.threadId,
+        runId,
+        consumedIds: readConsumedSignalIds(saved),
+        ...(closeFence ? { fence: closeFence } : {}),
+      });
       return true;
     } catch (error) {
       mastra?.getLogger?.()?.warn?.('Could not close the stored signals of an ended run', { runId, error });
@@ -184,13 +233,21 @@ export async function claimStoredSignals({
   runId,
   consumed,
   logger,
+  fence,
 }: {
   queue: ThreadSignalsStore;
   runId: string;
   consumed: readonly string[];
   logger?: IMastraLogger;
+  /** The claiming execution's fence, for an admitted run: a claim a successor's memory fence covers is refused. */
+  fence?: RunFence;
 }): Promise<StoredSignalDrain> {
-  const rows = await store.claimPendingSignals({ threadId, runId, consumedIds: [...consumed] });
+  const rows = await store.claimPendingSignals({
+    threadId,
+    runId,
+    consumedIds: [...consumed],
+    ...(fence ? { fence } : {}),
+  });
   const signals = storedRowsToSignals(rows, (id, error) =>
     logger?.warn?.('Skipped a stored agent signal this version cannot read', { runId, signalId: id, error }),
   );
@@ -226,15 +283,23 @@ export function storedSignalDrain({
   const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
   if (!resolving) return undefined;
   const logger = mastra?.getLogger?.();
+  let admitted: Promise<boolean> | undefined;
   return async () => {
     try {
       const queue = await resolving;
       if (!queue) return undefined;
+      // Resolved at the first drain, and again after one that failed.
+      admitted ??= admittedRunThreadStore({ mastra, runId, input }).then(store => store !== undefined);
+      const fenced = await admitted.catch(error => {
+        admitted = undefined;
+        throw error;
+      });
       return await claimStoredSignals({
         queue,
         runId,
         consumed: readConsumedSignalIds(await getState([CONSUMED_SIGNAL_IDS_KEY])),
         logger,
+        ...(fenced ? { fence: resolveRunFence(queue.store, undefined, runId) } : {}),
       });
     } catch (error) {
       logger?.warn?.('Could not read the stored signals of a run', { runId, error });

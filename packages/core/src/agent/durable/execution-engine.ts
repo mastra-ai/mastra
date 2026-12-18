@@ -46,7 +46,7 @@ import { withExecutionStreamProducer } from './execution-stream-publisher';
 import type { ExtendedRunRegistry } from './run-registry';
 import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
-import { closeStoredSignalRun } from './stored-signal-drain';
+import { closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
 import type {
   DurableAgentActiveRun,
@@ -87,6 +87,8 @@ export interface ExecutionStart {
   threadId: string | undefined;
   resourceId: string | undefined;
   sharedExecution: boolean;
+  /** The run's memory store admitted it to its thread, so it takes no thread lease. */
+  threadAdmitted?: boolean;
 }
 
 /**
@@ -717,6 +719,57 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return undefined;
   }
 
+  /**
+   * The latest committed workflow state of a parked run, or `undefined` when
+   * it can't be determined. Until the loop's snapshot is saved as suspended
+   * (or canceled from there), the suspended iteration's state may not have
+   * reached it. While the run parks inside an iteration, the state is that
+   * iteration's own run: the same run a resume continues.
+   */
+  async parkedRunState(
+    workflowsStore: WorkflowsStorage,
+    snapshot: WorkflowRunState,
+  ): Promise<{ state: unknown } | undefined> {
+    if (snapshot.status !== 'suspended' && snapshot.status !== 'canceled') return undefined;
+    const context = snapshot.context as Record<string, any>;
+    const suspended = Object.entries(context).find(
+      ([, result]) => result?.status === 'suspended' && result.suspendPayload?.__workflow_meta?.runId,
+    );
+    if (!suspended) return { state: context.__state ?? snapshot.value };
+    const [workflowName, result] = suspended;
+    const nested = await workflowsStore
+      .loadWorkflowSnapshot({ workflowName, runId: result.suspendPayload.__workflow_meta.runId })
+      .catch(() => null);
+    if (!nested) return undefined;
+    const nestedContext = nested.context as Record<string, any> | undefined;
+    return { state: nestedContext?.__state ?? nested.value };
+  }
+
+  /** A parked or canceled run's committed consumed signal ids, or `undefined` while they can't be determined. */
+  committedConsumedSignalIds = async (
+    workflowsStore: WorkflowsStorage,
+    snapshot: WorkflowRunState,
+  ): Promise<string[] | undefined> => {
+    const committed = await this.parkedRunState(workflowsStore, snapshot);
+    return committed ? readConsumedSignalIds(committed.state) : undefined;
+  };
+
+  /**
+   * Whether a run of this agent that stopped while `running` is ever continued without a caller. On this engine only
+   * automatic recovery does that. The run's own rows don't record the setting, so every process must agree on it.
+   */
+  crashedRunsRecover(): boolean {
+    return this.mastra?.recoveryConfig?.durableAgents === 'auto';
+  }
+
+  /**
+   * Whether a run that finds its thread held by a crashed `running` run of its agent starts that run's recovery (see
+   * `admitThreadRun`), as automatic recovery would at the next boot or re-check. Only where recovery is automatic.
+   */
+  recoversThreadHolderOnContact(): boolean {
+    return this.crashedRunsRecover();
+  }
+
   async isRunCanceledInStorage(runId: string): Promise<boolean> {
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
@@ -1332,6 +1385,16 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   // On version 1, an evented run publishes megabytes of workflow events (#30236).
   override readonly defaultStorageVersion: 1 | 2 = 2;
 
+  /** Evented workers continue a run that stopped while `running`, so such a run is never treated as abandoned. */
+  override crashedRunsRecover(): boolean {
+    return true;
+  }
+
+  /** Contact recovery covers default-engine runs only; an evented contender is refused as before. */
+  override recoversThreadHolderOnContact(): boolean {
+    return false;
+  }
+
   /** Evented workers may run in another process, which a `stopWhen` function cannot reach. */
   static override inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {
     const warnings = super.inheritedOptionWarnings(options);
@@ -1370,7 +1433,7 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     if (!snapshot) return false;
     const context = snapshot.context as Record<string, any> | undefined;
     if (!context?.input?.signalsStored) return true;
-    const committed = await this.#parkedRunState(workflowsStore!, snapshot);
+    const committed = await this.parkedRunState(workflowsStore!, snapshot);
     if (!committed) return false;
     // `undefined`: the run's deadline closes it, or its store can't be named; either way it is still open.
     return (
@@ -1381,32 +1444,6 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
         state: committed.state,
       })) ?? false
     );
-  }
-
-  /**
-   * The latest committed workflow state of a parked run, or `undefined` when
-   * it can't be determined. Until the loop's snapshot is saved as suspended
-   * (or canceled from there), the suspended iteration's state may not have
-   * reached it. While the run parks inside an iteration, the state is that
-   * iteration's own run: the same run a resume continues.
-   */
-  async #parkedRunState(
-    workflowsStore: WorkflowsStorage,
-    snapshot: WorkflowRunState,
-  ): Promise<{ state: unknown } | undefined> {
-    if (snapshot.status !== 'suspended' && snapshot.status !== 'canceled') return undefined;
-    const context = snapshot.context as Record<string, any>;
-    const suspended = Object.entries(context).find(
-      ([, result]) => result?.status === 'suspended' && result.suspendPayload?.__workflow_meta?.runId,
-    );
-    if (!suspended) return { state: context.__state ?? snapshot.value };
-    const [workflowName, result] = suspended;
-    const nested = await workflowsStore
-      .loadWorkflowSnapshot({ workflowName, runId: result.suspendPayload.__workflow_meta.runId })
-      .catch(() => null);
-    if (!nested) return undefined;
-    const nestedContext = nested.context as Record<string, any> | undefined;
-    return { state: nestedContext?.__state ?? nested.value };
   }
 
   // Workers elsewhere run the steps when this instance runs none (e.g. `MASTRA_WORKERS=false`).
@@ -1545,6 +1582,11 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     await this.ensureEngineWorkersStarted(logger);
     const { runId, pubsub, executionFence, requestContext, threadId, resourceId } = start;
     if (!start.sharedExecution || !pubsub || !requestContext || !executionFence || !threadId) return;
+    // An admitted run holds no thread lease, and its claim names no thread, so workers renew none for it.
+    if (start.threadAdmitted) {
+      await executionFence.verify();
+      return;
+    }
     await agentThreadStreamRuntime.claimDurableThreadLease(
       pubsub,
       runId,

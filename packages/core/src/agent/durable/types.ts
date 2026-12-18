@@ -1088,6 +1088,12 @@ export interface RunRegistryEntry {
    */
   pendingSignalsStore?: ThreadSignalsStore;
   /**
+   * The run's memory store admitted it to its thread (see `threadAdmissionStore`), so it holds no thread lease. Set
+   * by preparation, a resume or a recovery in the process that admitted it.
+   * @internal
+   */
+  threadAdmitted?: boolean;
+  /**
    * Thread title generation closure — mirrors the non-durable `#executeOnFinish`
    * title-generation branch, which was never ported to the durable finish step
    * (so `memory.options.generateTitle` never fired for durable/evented agents).
