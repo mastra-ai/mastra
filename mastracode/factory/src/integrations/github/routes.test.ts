@@ -559,6 +559,7 @@ const testAuth: RouteAuth = {
 };
 
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from './routes.js';
+import { normalizeGithubWebhookMetadata } from './webhook.js';
 
 // ── Fake table helpers ──────────────────────────────────────────────────
 function tableKind(table: any): keyof Tables {
@@ -766,24 +767,31 @@ describe('webhook route', () => {
   it('accepts a valid signed issues event without guessing a Factory project repository', async () => {
     seedMaterializedProject();
     const logSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-    const res = await buildApp(null).request(
-      signedGithubWebhookRequest('issues', {
-        action: 'opened',
-        repository: { full_name: 'octo/hello' },
-        issue: {
-          number: 12,
-          title: 'Fix flaky test',
-          html_url: 'https://github.com/octo/hello/issues/12',
-          labels: [{ name: 'bug' }],
-        },
-        sender: { login: 'ada' },
-        installation: { id: 7 },
-      }),
-    );
+    const request = signedGithubWebhookRequest('issues', {
+      action: 'opened',
+      repository: { full_name: 'octo/hello' },
+      issue: {
+        number: 12,
+        title: 'Fix flaky test',
+        html_url: 'https://github.com/octo/hello/issues/12',
+        labels: [{ name: 'bug' }],
+      },
+      sender: { login: 'ada' },
+      installation: { id: 7 },
+    });
+    const payload = await request.clone().json();
+    const res = await buildApp(null).request(request);
 
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ ok: true });
-    expect(logSpy).toHaveBeenCalledWith('[GitHub Webhook]', {
+    expect(logSpy.mock.calls).toEqual([['[GitHub Webhook]', { event: 'issues' }]]);
+    expect(
+      normalizeGithubWebhookMetadata({
+        event: 'issues',
+        deliveryId: request.headers.get('x-github-delivery')!,
+        payload,
+      }),
+    ).toEqual({
       event: 'issues',
       action: 'opened',
       deliveryId: 'delivery-1',

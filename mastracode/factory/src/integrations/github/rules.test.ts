@@ -28,6 +28,8 @@ import {
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryStartCoordinator } from '../../rules/start-coordinator.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
 import {
   asProjectWithDerivedIntakeOrder,
@@ -42,6 +44,7 @@ import { KeptCards } from '../kept-cards.js';
 import { GithubAppIdentity } from './app-identity.js';
 import { defaultGithubRules } from './default-rules.js';
 import type { GithubEventRules } from './default-rules.js';
+import { GithubIssueIntake } from './intake.js';
 import { linkedGithubProjectRepositoryIds, linkedGithubSlugsByOrg } from './issue-intake.js';
 import {
   createGithubPullRequestDiscovery,
@@ -826,6 +829,40 @@ describe('GithubRules', () => {
     expect(decisions).toHaveLength(1);
     expect(decisions[0]?.actor).toMatchObject({ type: 'github', login: 'maintainer', trusted: true });
     expect(decisions[0]?.decision).toMatchObject({ type: 'upsertLinkedWorkItem', source: 'github-issue' });
+  });
+
+  it('repairs issue metadata, retries failed authoritative reads and deduplicates a committed closure', async () => {
+    const env = await setup('write');
+    const card = await createLinkedIssue(env.workItems, env.project.id);
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const read = vi.fn<() => Promise<ReconcileIssueState>>();
+    const adapter = new GithubIssueIntake({
+      ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1',
+    }, receipts, read);
+    const state: ReconcileIssueState = {
+      title: 'Issue 42', url: 'https://github.com/acme/repo/issues/42', state: 'open',
+      assignees: ['one'], labels: ['bug'], author: 'maintainer', updatedAt: new Date().toISOString(),
+    };
+    await adapter.accept(issueOpened(), true);
+    const [id] = await receipts.claim(1);
+    const pending = await receipts.resolve(id!);
+    read.mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce(state);
+    await expect(adapter.evaluate(pending!.event, null)).rejects.toThrow('offline');
+    expect(await receipts.resolve(id!)).toBeTruthy();
+    const repaired = await adapter.evaluate(pending!.event, null);
+    expect(read).toHaveBeenLastCalledWith({ installationId: 7, repository: 'acme/repo', number: 42 });
+    await receipts.finish(id!, repaired.revision);
+    const updated = await env.workItems.get({ orgId: 'org-1', id: card.id });
+    expect(updated?.workItem.metadata).toMatchObject({ githubRepositoryId: 10, labels: ['bug'], assignees: ['one'] });
+    await adapter.accept(issueClosed('closed', 'completed'), true);
+    const [closeId] = await receipts.claim(1);
+    const closure = await receipts.resolve(closeId!);
+    read.mockResolvedValue({ ...state, state: 'closed', stateReason: 'completed' });
+    expect(await adapter.evaluate(closure!.event, repaired.revision)).toMatchObject({ status: 'committed' });
+    expect(await adapter.evaluate(closure!.event, repaired.revision)).toMatchObject({ status: 'replayed' });
+    expect(await env.workItems.listDeferredDecisions('org-1', env.project.id)).toMatchObject([
+      { actor: { trusted: false }, decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: 'completed' } } },
+    ]);
   });
 
   it('moves an issue-backed work card to done when its issue closes as completed', async () => {

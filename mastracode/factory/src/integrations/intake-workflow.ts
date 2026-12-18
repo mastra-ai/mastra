@@ -1,0 +1,149 @@
+import { MastraWorker } from '@mastra/core/worker';
+import { createStep, createWorkflow } from '@mastra/core/workflows';
+import { z } from 'zod';
+import { recordIntakeEvent } from '../metrics/intake.js';
+import type { IntakeDeliveries } from '../storage/domains/intake/deliveries.js';
+import type { IntakeEvent } from './intake-event.js';
+
+export const INTAKE_WORKFLOW_ID = 'factory-intake';
+const reference = z.object({ id: z.string().uuid() });
+const outcome = z.enum(['ignored', 'stale', 'committed', 'replayed', 'missing']);
+export type IntakeOutcome = z.infer<typeof outcome>;
+
+export function createIntakeWorkflow(
+  deliveries: IntakeDeliveries,
+  evaluate: (
+    event: IntakeEvent,
+    previousRevision: number | null,
+  ) => Promise<{ status: IntakeOutcome; revision: number | null }>,
+) {
+  const apply = createStep({
+    id: 'evaluate-and-commit',
+    inputSchema: reference,
+    outputSchema: outcome,
+    retries: 2,
+    execute: async ({ inputData, runId, retryCount }) => {
+      if (runId !== inputData.id) return 'ignored' as const;
+      try {
+        const pending = await deliveries.resolve(runId);
+        if (!pending) return 'replayed' as const;
+        const { event, previousRevision } = pending;
+        const revision = event.revision ? Date.parse(event.revision) : null;
+        if (previousRevision !== null && revision !== null && revision < previousRevision) {
+          await deliveries.finish(runId, previousRevision);
+          return 'stale' as const;
+        }
+        const result = await evaluate(event, previousRevision);
+        await deliveries.finish(
+          runId,
+          previousRevision === null ? result.revision : Math.max(previousRevision, result.revision ?? previousRevision),
+        );
+        recordIntakeEvent(event.integrationId, result.status);
+        return result.status;
+      } catch {
+        if (retryCount === 2) recordIntakeEvent('github', 'error');
+        // Provider errors can contain private issue data. Only persist a safe failure.
+        throw new Error('Intake evaluation failed');
+      }
+    },
+  });
+  return createWorkflow({
+    id: INTAKE_WORKFLOW_ID,
+    inputSchema: reference,
+    outputSchema: outcome,
+    retryConfig: { attempts: 0, delay: 100 },
+  })
+    .then(apply)
+    .commit();
+}
+
+const terminal = z.object({ status: z.enum(['success', 'failed', 'canceled', 'bailed', 'tripwire', 'skipped']) });
+
+export class IntakeWorker extends MastraWorker {
+  readonly name = 'factory-intake';
+  #nextCleanup = 0;
+  #timer?: ReturnType<typeof setInterval>;
+  #active?: Promise<void>;
+  constructor(
+    private readonly deliveries: IntakeDeliveries,
+    readonly workflow: ReturnType<typeof createIntakeWorkflow>,
+  ) {
+    super();
+  }
+  get isRunning() {
+    return !!this.#timer;
+  }
+  async start() {
+    if (this.isRunning) return;
+    const tick = () => {
+      if (this.#active) return;
+      this.#active = this.drain()
+        .catch(() => this.deps?.logger.warn('Failed to launch intake work'))
+        .finally(() => {
+          this.#active = undefined;
+        });
+    };
+    this.#timer = setInterval(tick, 1000);
+    this.#timer.unref();
+    tick();
+  }
+  async stop() {
+    clearInterval(this.#timer);
+    this.#timer = undefined;
+    await this.#active;
+  }
+  async prune() {
+    const store = await this.deps?.storage.getStore('workflows');
+    if (!store?.supportsGuardedRunDeletes()) return;
+    let retained = 0;
+    for (let page = 0; ; page++) {
+      const { runs, total } = await store.listWorkflowRuns({
+        workflowName: this.workflow.id,
+        page,
+        perPage: 64,
+        summary: true,
+      });
+      if (total <= 288 || !runs.length) return;
+      let removed = 0;
+      for (const run of runs) {
+        if (run.workflowName !== this.workflow.id) continue;
+        const state = terminal.safeParse(typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : run.snapshot);
+        if (!state.success || ++retained <= 288) continue;
+        if (state.data.status !== 'success' && (await this.deliveries.resolve(run.runId))) continue;
+        await store.deleteWorkflowRunById({
+          workflowName: this.workflow.id,
+          runId: run.runId,
+          expectedStatus: state.data.status,
+          storageVersion: run.storageVersion,
+        });
+        removed++;
+      }
+      if (removed || runs.length < 64) return;
+    }
+  }
+  async drain() {
+    const ids = await this.deliveries.claim(8);
+    const results = await Promise.allSettled(
+      ids.map(async id => {
+        const existing = await this.workflow.getWorkflowRunById(id, { withNestedWorkflows: false });
+        if (existing && ['failed', 'canceled'].includes(existing.status)) {
+          const store = await this.deps?.storage.getStore('workflows');
+          if (!store?.supportsGuardedRunDeletes()) return;
+          await store.deleteWorkflowRunById({
+            workflowName: this.workflow.id,
+            runId: id,
+            expectedStatus: existing.status,
+          });
+        } else if (existing && existing.status !== 'pending') return;
+        const run = await this.workflow.createRun({ runId: id });
+        await run.start({ inputData: { id } });
+      }),
+    );
+    if (ids.length || this.#nextCleanup <= Date.now()) {
+      await this.prune();
+      await this.deliveries.prune();
+      this.#nextCleanup = Date.now() + 60_000;
+    }
+    if (results.some(result => result.status === 'rejected')) throw Error('Intake launch failed');
+  }
+}
