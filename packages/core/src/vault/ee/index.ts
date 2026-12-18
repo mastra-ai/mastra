@@ -41,7 +41,12 @@ export interface VaultSession extends VaultScope, VaultAuthority {
 /** How a grant's credential is produced. Static secrets are encrypted by Vault; sources mint at request time. */
 export type VaultCredential =
   | { type: 'static'; header: string; prefix?: string }
-  | { type: 'source'; source: string; params: Record<string, unknown> };
+  | { type: 'source'; source: string; params: Record<string, unknown> }
+  /**
+   * Binding grants only: borrow the credential of `grantId`, a user- or agent-owned grant the binding's principal
+   * can use. Checked live on every request, so revoking the parent cuts the binding off immediately.
+   */
+  | { type: 'parent'; grantId: string };
 
 /** Policy record: `owner` may use this credential on `hosts`. Never contains the secret. */
 export interface VaultGrant extends VaultScope {
@@ -62,7 +67,15 @@ export interface VaultGrant extends VaultScope {
 
 export type NewVaultCredential =
   | { type: 'static'; secret: string; header?: string; prefix?: string }
-  | { type: 'source'; source: string; params?: Record<string, unknown> };
+  | {
+      type: 'source';
+      source: string;
+      params?: Record<string, unknown>;
+      /** Encrypted by Vault like a static secret and handed only to the source's `resolve`. */
+      secret?: string;
+    }
+  /** Binding grants only: borrow the credential of an active grant the binding's principal can use. */
+  | { type: 'parent'; grantId: string };
 
 export interface NewVaultGrant extends VaultScope {
   owner: VaultSubject;
@@ -93,6 +106,8 @@ export interface CredentialSourceRequest {
   grant: VaultGrant;
   session: VaultSession;
   request: { method: string; url: URL };
+  /** Decrypted secret stored with the grant, when it has one. */
+  secret?: string;
   /** True after upstream answered 401 with a previously resolved credential. */
   forceRefresh: boolean;
 }

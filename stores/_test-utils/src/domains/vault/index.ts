@@ -85,5 +85,40 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
       const agents = await vault.listActiveGrants({ orgId, ownerKind: 'agent', ownerId: 'agent-a' });
       expect(agents.map(g => g.id)).toEqual([agentOwned.id]);
     });
+
+    it('round-trips source secrets and parent links unchanged', async ctx => {
+      const vault = await storage.getStore('vault');
+      if (!vault) return ctx.skip();
+      const orgId = randomUUID();
+      const base = {
+        orgId,
+        label: 'gcp',
+        hosts: ['logging.googleapis.com'],
+        createdAt: new Date(),
+        keyId: 'key',
+        mac: 'mac',
+      };
+      const source = {
+        ...base,
+        id: randomUUID(),
+        ownerKind: 'user' as const,
+        ownerId: 'alice',
+        credential: { type: 'source' as const, source: 'gcp', params: { scopes: ['logging.write'], project: 'p' } },
+        secretCiphertext: 'sealed',
+      };
+      const link = {
+        ...base,
+        id: randomUUID(),
+        ownerKind: 'sandbox' as const,
+        ownerId: 'binding',
+        credential: { type: 'parent' as const, grantId: source.id },
+      };
+      for (const g of [source, link]) await vault.insertGrant(g);
+      const [user] = await vault.listActiveGrants({ orgId, ownerKind: 'user', ownerId: 'alice' });
+      expect(user).toMatchObject({ credential: source.credential, secretCiphertext: 'sealed' });
+      const [sandbox] = await vault.listActiveGrants({ orgId, ownerKind: 'sandbox', ownerId: 'binding' });
+      expect(sandbox!.credential).toEqual(link.credential);
+      expect(sandbox!.secretCiphertext).toBeUndefined();
+    });
   });
 }
