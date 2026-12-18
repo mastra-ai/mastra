@@ -12,7 +12,7 @@ packages:
 
 When you run more than one Mastra process, a signal may arrive at a different process from the one running the agent. The processes need to pass input to each other and agree on which one may run a [thread](/docs/memory/message-history#threads-and-resources).
 
-Mastra carries signals between processes over a shared [PubSub](/docs/server/pubsub) backend and keeps the conversation history in shared storage. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, tells the processes which one is responsible for a thread. [Some durable agents](#durable-agents-on-postgresql) record that in PostgreSQL storage instead.
+Mastra carries signals between processes over a shared [PubSub](/docs/server/pubsub) backend and keeps the conversation history in shared storage. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, tells the processes which one is responsible for a thread. [Some durable agents](#durable-agents-on-postgresql) record that in shared PostgreSQL or LibSQL storage instead.
 
 ## Why you need a shared backend
 
@@ -43,7 +43,7 @@ This table covers signal delivery and thread leases. Evented workflows and agent
 
 ## Thread ownership and leases
 
-A run on a thread takes the thread's lease, except for the runs described in [durable agents on PostgreSQL](#durable-agents-on-postgresql). Other processes route signals to the holder.
+A run on a thread takes the thread's lease, except for the runs described in [durable agents on shared storage](#durable-agents-on-postgresql). Other processes route signals to the holder.
 
 The lease doesn't prevent every overlap. A direct `stream()` or `generate()` call can start its run before it takes the lease, and the run can continue when another process holds the lease.
 
@@ -53,12 +53,12 @@ If renewal fails and the local deadline passes, the owner stops the run. It can 
 
 [Durable agents](/docs/harness/durable-agents#run-ownership) use the same lease when their workflows store doesn't support run fencing. Stores that support fencing record the claim and reject writes from an execution that lost it. The [`LeaseProvider` reference](/reference/pubsub/lease-provider) documents the contract.
 
-## Durable agents on PostgreSQL
+## Durable agents on shared storage {/* #durable-agents-on-postgresql */}
 
 A durable agent run takes no thread lease when all of these are true:
 
 - The agent is registered with Mastra, and its resolved execution engine is `'default'` or `'evented'`. The engine comes from the agent's own `durable.executionEngine` or from a Mastra `durable.executionEngine` default it inherits. Inngest agents aren't included.
-- The agent's `memory` is a `Memory` instance on `PostgresStore` from `@mastra/pg`, and Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership).
+- The agent's `memory` is a `Memory` instance on `PostgresStore` from `@mastra/pg`, or on `LibSQLStore` from `@mastra/libsql` with a database file or a remote database, and Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership). A LibSQL in-memory database, an embedded replica (`syncUrl`), and a local database passed in as `client` keep the thread lease.
 - The call has a `threadId` and a `resourceId`, and its memory isn't `readOnly`. A `readOnly` run runs beside the thread's run, as it does with the lease.
 
 Memory storage records which run holds the thread. Every process that shares the database checks that record before a run reads the thread's history, and before a resumed run continues an approval. A new run waits while the holder executes on any process, then reads its messages. The wait has no time limit. Pass an `abortSignal` to stop waiting. When the holder ends or parks on an approval, the next run of the same agent starts.
@@ -176,6 +176,6 @@ The lease settings are environment variables:
 - `MASTRA_AGENT_THREAD_LEASE_TTL_MS` sets the lease lifetime. The default is `15000` milliseconds.
 - `MASTRA_AGENT_THREAD_LEASE_RENEW_INTERVAL_MS` sets the renewal interval. The default is one third of the TTL, and a value that isn't shorter than the TTL falls back to it.
 
-Runs described in [durable agents on PostgreSQL](#durable-agents-on-postgresql) take no thread lease, but `MASTRA_AGENT_THREAD_LEASE_TTL_MS` still sets when their run claim lapses.
+Runs described in [durable agents on shared storage](#durable-agents-on-postgresql) take no thread lease, but `MASTRA_AGENT_THREAD_LEASE_TTL_MS` still sets when their run claim lapses.
 
 Keep both values consistent across instances. A shorter TTL frees a crashed owner's thread sooner but leaves less room for a slow renewal. A longer TTL does the opposite. Leave the defaults unless your deployment has a reason to change them. See the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams) for other backends.
