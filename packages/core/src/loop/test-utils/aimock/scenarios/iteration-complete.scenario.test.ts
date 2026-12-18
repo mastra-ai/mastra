@@ -1,7 +1,13 @@
 import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
 import { createTool } from '../../../../tools';
-import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import {
+  createSharedAgent,
+  runLoopScenario,
+  useLoopScenarioAimock,
+  describeForAllEngines,
+  isDurableEngineVariant,
+} from '../aimock-scenario';
 import type { IterationCompleteContext } from '../../../../agent';
 
 /**
@@ -19,7 +25,7 @@ describeForAllEngines('AIMock loop scenario: onIterationComplete hook', engine =
   const itFailsOnInngest = engine === 'inngest' ? it.fails : it;
   const getMock = useLoopScenarioAimock();
 
-  // Inngest's agentic loop has no isTaskComplete, goal, or onIterationComplete steps yet.
+  // Inngest's agentic loop doesn't call onIterationComplete: it was left out of the Inngest parity work (#28232).
   itFailsOnInngest('onIterationComplete receives iteration context with tool calls and results', async () => {
     const iterations: IterationCompleteContext[] = [];
 
@@ -84,7 +90,7 @@ describeForAllEngines('AIMock loop scenario: onIterationComplete hook', engine =
     expect(text).toContain('sum of 2 and 3 is 5');
   });
 
-  // Inngest's agentic loop has no isTaskComplete, goal, or onIterationComplete steps yet.
+  // Inngest's agentic loop doesn't call onIterationComplete: it was left out of the Inngest parity work (#28232).
   itFailsOnInngest('onIterationComplete can stop iteration early with continue: false', async () => {
     const iterations: IterationCompleteContext[] = [];
 
@@ -135,7 +141,7 @@ describeForAllEngines('AIMock loop scenario: onIterationComplete hook', engine =
     expect(text).toBe('Response 1');
   });
 
-  // Inngest's agentic loop has no isTaskComplete, goal, or onIterationComplete steps yet.
+  // Inngest's agentic loop doesn't call onIterationComplete: it was left out of the Inngest parity work (#28232).
   itFailsOnInngest('onIterationComplete can inject feedback (basic verification)', async () => {
     const iterations: IterationCompleteContext[] = [];
     let feedbackInjected = false;
@@ -190,5 +196,75 @@ describeForAllEngines('AIMock loop scenario: onIterationComplete hook', engine =
     expect(iterations).toHaveLength(2);
     expect(iterations[0].toolCalls[0].name).toBe('search');
     expect(iterations[1].isFinal).toBe(true);
+  });
+
+  async function streamWithHook(
+    options: {
+      tools?: Record<string, ReturnType<typeof createTool>>;
+      maxSteps?: number;
+      stopWhen?: () => boolean;
+    },
+    prompt: string,
+  ) {
+    const { agent } = await createSharedAgent(getMock(), { engine, tools: options.tools, errorProcessors: [] });
+    const iterations: IterationCompleteContext[] = [];
+    const result: any = await agent.stream(prompt, {
+      ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
+      ...(options.stopWhen ? { stopWhen: options.stopWhen } : {}),
+      onIterationComplete: async (context: IterationCompleteContext) => {
+        iterations.push(context);
+      },
+    });
+    await ('output' in result ? result.output : result).consumeStream();
+    return iterations;
+  }
+
+  itFailsOnInngest('tells the hook which tool failed and why', async () => {
+    getMock().on(
+      { endpoint: 'chat', sequenceIndex: 0 },
+      { toolCalls: [{ id: 'call_lookup_1', name: 'lookup', arguments: { orderId: 'A-1' } }] },
+    );
+    getMock().on(
+      { endpoint: 'chat', toolCallId: 'call_lookup_1', hasToolResult: true },
+      { content: 'The order service is down, try again later.' },
+    );
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look up an order',
+      inputSchema: z.object({ orderId: z.string() }),
+      execute: async () => {
+        throw new Error('order service down');
+      },
+    });
+
+    const iterations = await streamWithHook({ tools: { lookup } }, 'Where is order A-1?');
+
+    const [failed] = iterations[0].toolResults;
+    expect(failed).toMatchObject({ id: 'call_lookup_1', name: 'lookup', result: 'order service down' });
+    expect(failed.error).toBeInstanceOf(Error);
+    expect(failed.error?.message).toBe('order service down');
+  });
+
+  itFailsOnInngest.each([
+    { label: 'the default step limit', maxSteps: undefined, expected: 5 },
+    { label: 'the caller step limit', maxSteps: 3, expected: 3 },
+  ])('tells the hook $label', async ({ maxSteps, expected }) => {
+    getMock().on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Done.' });
+
+    const iterations = await streamWithHook({ maxSteps }, 'Say done.');
+
+    expect(iterations.map(iteration => iteration.maxIterations)).toEqual([expected]);
+  });
+
+  // With `stopWhen` and no `maxSteps`, a regular agent has no step limit, while durable agents still stop at 5.
+  itFailsOnInngest.each([
+    { label: 'no step limit', maxSteps: undefined, expected: isDurableEngineVariant(engine) ? 5 : undefined },
+    { label: 'the caller step limit', maxSteps: 3, expected: 3 },
+  ])('tells the hook the step limit with stopWhen and $label', async ({ maxSteps, expected }) => {
+    getMock().on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Done.' });
+
+    const iterations = await streamWithHook({ maxSteps, stopWhen: () => false }, 'Say done.');
+
+    expect(iterations.map(iteration => iteration.maxIterations)).toEqual([expected]);
   });
 });

@@ -6,6 +6,7 @@ import type { LoopContinuationPredicate } from '../../../loop/base-loop-builder'
 import type { LoopIterationState, LoopRuntime } from '../../../loop/loop-runtime';
 import { decideContinuation } from '../../../loop/shared/continuation-core';
 import { agentLoopTermination } from '../../../loop/shared/execution-outcome';
+import { buildIterationCompleteContext } from '../../../loop/shared/iteration-context';
 import { drainSignalsToTranscript } from '../../../loop/shared/steps/signal-drain-core';
 import { getAbortReason, isMastraTimeoutError } from '../../../loop/timeout';
 import { pruneAgentLoopSnapshot } from '../../../loop/workflows/prune-snapshot';
@@ -23,7 +24,6 @@ import { markFrameworkCondition } from '../../../workflows/framework-condition';
 import type { ShouldPersistSnapshotFn } from '../../../workflows/types';
 import { createStep } from '../../../workflows/workflow';
 import type { SerializedMessageListState } from '../../message-list/state';
-import { normalizeToolOutput } from '../../message-list/utils/unwrap-legacy-tool-output';
 import { readDurableRunScopeGrant } from '../../scopes';
 import type { CreatedAgentSignal } from '../../signals';
 import { diffResponseMessages } from '../../streams/response-messages';
@@ -1038,19 +1038,15 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         onIterationComplete: rt.onIterationComplete,
         buildIterationContext: isFinal => {
           const lastStep = steps[steps.length - 1];
-          return {
+          return buildIterationCompleteContext({
             iteration: steps.length,
             maxIterations: runMaxSteps,
             text: lastStep?.text ?? '',
-            toolCalls: (lastStep?.toolCalls ?? []).map((tc: any) => ({
-              id: tc.toolCallId || tc.id || '',
-              name: tc.toolName || tc.name || '',
-              args: (tc.args || {}) as Record<string, unknown>,
-            })),
+            toolCalls: lastStep?.toolCalls ?? [],
             toolResults: (lastStep?.toolResults ?? []).map((tr: any) => ({
               id: tr.toolCallId || tr.id || '',
               name: tr.toolName || tr.name || '',
-              result: normalizeToolOutput(tr.result).output,
+              output: tr.result,
               error: tr.error,
             })),
             isFinal,
@@ -1059,9 +1055,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             threadId: rt.threadId,
             resourceId: rt.resourceId,
             agentId: rt.agentId,
-            agentName: rt.agentName ?? rt.agentId,
+            agentName: rt.agentName,
             messages: callbackList().get.all.db(),
-          };
+          });
         },
         injectFeedback: feedback => {
           // Inject feedback as a synthetic assistant message so the LLM
