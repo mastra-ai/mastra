@@ -155,8 +155,9 @@ export class IntakeWorker extends MastraWorker {
       ids.map(async id => {
         const existing = await this.workflow.getWorkflowRunById(id, { withNestedWorkflows: false });
         if (existing && !['pending', 'failed', 'canceled'].includes(existing.status)) return;
-        if (!(await this.deliveries.reserveLaunch(id))) {
-          this.deps?.logger.warn('Intake launch limit reached', { runId: id });
+        const launch = await this.deliveries.reserveLaunch(id);
+        if (launch !== true) {
+          if (launch === 'exhausted') this.deps?.logger.warn('Intake launch limit reached', { runId: id });
           return;
         }
         if (existing && ['failed', 'canceled'].includes(existing.status)) {

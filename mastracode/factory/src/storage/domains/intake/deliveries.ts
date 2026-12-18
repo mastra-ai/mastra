@@ -131,7 +131,7 @@ export class IntakeDeliveries {
     if (!row) return false;
     if ((row.launches ?? 0) >= 3) {
       await this.finish(id, row.revision, false, true);
-      return false;
+      return 'exhausted' as const;
     }
     return !!(await this.storage.ops.updateMany(
       table,
