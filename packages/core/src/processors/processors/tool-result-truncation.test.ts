@@ -179,16 +179,52 @@ describe('ToolResultTruncationProcessor', () => {
     expect(await read({ pattern: '9007199254740993' })).toBe(`2   ${rows[0]},\nEnd of matches.`);
   });
 
-  it('keeps every page of dense text within budget', async () => {
-    // A CJK character costs about a token, so a line as wide as one of Latin text would be over budget alone.
-    const original = '界'.repeat(500);
+  // A CJK character costs about a token and a symbol such as ☀ more than one, so a line as wide
+  // as one of Latin text would be over budget alone.
+  it.each(['界', '☀'])('keeps every line and page of dense text (%s) within budget', async character => {
+    const original = character.repeat(500);
     const maxTokens = 100;
     const { output, read } = runStep({ maxTokens }, { type: 'text', value: original });
 
     expect(estimateTokenCount(output.value as string)).toBeLessThanOrEqual(maxTokens);
     const { pages, logical } = await pageThrough(read);
-    for (const page of pages) expect(estimateTokenCount(page)).toBeLessThanOrEqual(maxTokens);
+    for (const page of pages) {
+      expect(estimateTokenCount(page)).toBeLessThanOrEqual(maxTokens);
+      for (const line of page.split('\n').slice(0, -1)) {
+        expect(estimateTokenCount(lineText(line))).toBeLessThanOrEqual(maxTokens / 2);
+      }
+    }
     expect(logical).toEqual([original]);
+  });
+
+  it('reports a wrapped match only on the line where it starts, whatever lowercasing does to its length', async () => {
+    // "İ" lowercases to two characters, so the lowercased text is longer than the original.
+    const pattern = 'İ'.repeat(170);
+    const value = `${'x'.repeat(80)}${pattern}${'y'.repeat(400)}`;
+    const { read } = runStep({ maxTokens: 40 }, { type: 'text', value });
+
+    const matches = (await read({ pattern })).split('\n');
+    expect(matches.pop()).toBe('End of matches.');
+    expect(matches.map(lineNumber)).toEqual([2]);
+  });
+
+  it('pages search matches and says when more remain', async () => {
+    const value = Array.from({ length: 300 }, (_, i) => `row ${i}`).join('\n');
+    const { read } = runStep({ maxTokens: 50 }, { type: 'text', value });
+
+    expect(await read({ pattern: 'row 29', limit: 2 })).toBe('30   row 29\n291   row 290\nNext offset=292');
+    expect(await read({ pattern: 'row 29', offset: 299, limit: 2 })).toBe(
+      '299   row 298\n300   row 299\nEnd of matches.',
+    );
+  });
+
+  it('refuses a search pattern over 1000 characters', () => {
+    const { tools } = runStep({ maxTokens: 50 }, { type: 'text', value: 'row\n'.repeat(300) });
+    const schema = (tools!.readToolResult as { inputSchema: { safeParse: (input: unknown) => { success: boolean } } })
+      .inputSchema;
+
+    expect(schema.safeParse({ toolCallId: 'call_1', pattern: 'a'.repeat(1000) }).success).toBe(true);
+    expect(schema.safeParse({ toolCallId: 'call_1', pattern: 'a'.repeat(1001) }).success).toBe(false);
   });
 
   it('still returns one line a page when the budget is too small for any line', async () => {

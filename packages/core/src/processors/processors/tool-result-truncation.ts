@@ -11,6 +11,9 @@ export const READ_TOOL_RESULT_TOOL_NAME = 'readToolResult';
 /** Most lines a `readToolResult` page can ask for. A page is also capped by `maxTokens`. Without `limit` there is no cap. */
 const MAX_PAGE_LINES = 200;
 
+/** Longest `pattern` a search accepts. Bounds the work of one search over a large result. */
+const MAX_PATTERN_LENGTH = 1000;
+
 /** Tokens held back for the footer (`Next offset=…`, `End of matches.`) when filling a page. */
 const FOOTER_TOKEN_RESERVE = 12;
 
@@ -199,6 +202,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
       pattern: z
         .string()
         .min(1)
+        .max(MAX_PATTERN_LENGTH)
         .optional()
         .describe('Return only lines containing this text, case-insensitive. Not a regular expression'),
     });
@@ -251,27 +255,24 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
   private searchPage(lines: ResultLine[], offset: number, limit: number | undefined, pattern: string): string {
     const needle = pattern.toLowerCase();
     // A match may run across soft wraps, so a line is searched together with as much of its
-    // continuation lines as a match starting in it can reach. The match is reported on the line
-    // where it starts.
-    const matches = function* () {
-      for (let i = offset - 1; i < lines.length; i++) {
-        let text = lines[i]!.text;
-        const reach = text.length + needle.length - 1;
-        for (let j = i + 1; text.length < reach && lines[j]?.continued; j++) text += lines[j]!.text;
-        if (text.slice(0, reach).toLowerCase().includes(needle)) yield i;
+    // continuation lines as a match starting in it can reach. Everything is compared lowercased,
+    // and a match counts for the line it starts in.
+    const matchesFrom = function* (start: number) {
+      for (let i = start; i < lines.length; i++) {
+        const own = lines[i]!.text.toLowerCase();
+        let text = own;
+        for (let j = i + 1; text.length < own.length + needle.length - 1 && lines[j]?.continued; j++) {
+          text += lines[j]!.text.toLowerCase();
+        }
+        const at = text.indexOf(needle);
+        if (at !== -1 && at < own.length) yield i;
       }
     };
-    const indexes = this.fitPage(lines, matches(), limit, 0);
+    const indexes = this.fitPage(lines, matchesFrom(offset - 1), limit, 0);
     if (indexes.length === 0) return 'No matches.';
 
     const last = indexes[indexes.length - 1]!;
-    let more = false;
-    for (const i of matches()) {
-      if (i > last) {
-        more = true;
-        break;
-      }
-    }
+    const more = !matchesFrom(last + 1).next().done;
     return [...indexes.map(i => renderLine(lines, i)), more ? `Next offset=${last + 2}` : 'End of matches.'].join('\n');
   }
 
@@ -475,8 +476,8 @@ function wrap(line: string, width: number, tokens: number): string[] {
 
 /** Halves `piece` until each part is within `tokens` estimated tokens. */
 function fitTokens(piece: string, tokens: number): string[] {
-  // An estimated token is never shorter than one character, so a short piece needs no estimate.
-  if (piece.length <= tokens || estimateTokenCount(piece) <= tokens) return [piece];
+  // The estimate is at most two tokens a character, so a short piece needs no estimate.
+  if (piece.length * 2 <= tokens || estimateTokenCount(piece) <= tokens) return [piece];
   const middle = pairBoundary(piece, Math.ceil(piece.length / 2));
   // A lone surrogate pair cannot be split.
   if (middle === 0) return [piece];
