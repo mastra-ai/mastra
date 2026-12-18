@@ -13,3 +13,10 @@ const slack = new SlackProvider({
   dispatchAgent: async ({ threadId }) => ((await getThreadEngine(threadId)) === 'evented' ? eventedAgent : undefined),
 });
 ```
+
+These providers now require `@mastra/core` 1.92.0 or later. If your project pins an older core, update it alongside the provider:
+
+```diff
+- "@mastra/core": "1.91.0"
++ "@mastra/core": "^1.92.0"
+```
