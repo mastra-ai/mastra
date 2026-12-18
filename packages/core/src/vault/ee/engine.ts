@@ -17,6 +17,7 @@ import type {
   VaultDecision,
   VaultGrant,
   VaultPrincipal,
+  VaultScope,
   GrantSigner,
   ResolvedCredential,
 } from './index';
