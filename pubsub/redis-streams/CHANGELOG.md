@@ -1,5 +1,23 @@
 # @mastra/redis-streams
 
+## 0.11.1
+
+### Patch Changes
+
+- Unsubscribing an idle Redis Streams subscription no longer waits out the reader's blocking read. ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+  `RedisStreamsPubSub` used to close the reader with a graceful `QUIT`, which Redis only answers once the reader's in-flight `XREADGROUP ... BLOCK` returns, so each unsubscribe could take up to `blockMs` (1s by default). It now cancels that read with `CLIENT UNBLOCK` before closing, while entries an already-issued read returns are still delivered. The cancel attempt is skipped while a connection is reconnecting and is bounded, so an unsubscribe during a Redis outage is never held up by it. If `CLIENT UNBLOCK` is not permitted (for example by ACL rules), unsubscribe falls back to the previous wait.
+
+- Fixed `publishRetryBudgetMs: 0` rejecting every publish before it was sent. `0` now makes one attempt and never retries. ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+  Also:
+
+  - `new RedisStreamsPubSub()` now throws when `publishRetryBudgetMs` is `NaN`, `Infinity`, negative or above `2147483647`. Those values used to turn into a 1 ms budget, which rejected publishes that were about to succeed.
+  - A publish whose budget is shorter than the wait between attempts now rejects at the budget instead of up to 250 ms later.
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/core@1.91.0
+
 ## 0.11.1-alpha.0
 
 ### Patch Changes
