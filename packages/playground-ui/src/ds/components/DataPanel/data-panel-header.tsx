@@ -27,10 +27,9 @@ export function DataPanelHeader({
   return (
     <div
       className={cn(
-        // Same box as the app `Header`. Leading `CloseButton`, then the heading
-        // (+ inline metadata via `HeaderContent`), then `HeaderActions` pushed to the right edge.
+        // Same box as the app `Header`. The heading (+ inline metadata via `HeaderContent`), then
+        // `HeaderActions` pushed to the right edge, ending with `CloseButton`.
         // `flex-wrap` drops the actions onto a second row when the panel is too narrow for one.
-        // `gap-0.5` is the slight gap between the close arrow and the heading.
         // `py-1` keeps 28px controls + border within the 40px min height, so the divider
         // lines up with an adjacent app `Header` instead of sitting 1px lower.
         'flex w-full items-center gap-0.5 px-2',

@@ -18,7 +18,7 @@ export function McpEventDrawer({ serverId }: { serverId: string }) {
           <span className="truncate">{eventName}</span>
         </DataPanel.Heading>
         <DataPanel.HeaderActions>
-          <DataPanel.CloseButton icon="x" tooltip="Close event" onClick={close} />
+          <DataPanel.CloseButton tooltip="Close event" onClick={close} />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
       <DataPanel.Content blocks>

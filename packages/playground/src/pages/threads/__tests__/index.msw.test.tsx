@@ -326,13 +326,13 @@ describe('Threads page', () => {
     });
   });
 
-  describe('when the drawer Close button is clicked', () => {
+  describe('when the drawer Close thread button is clicked', () => {
     it('closes the drawer', async () => {
       setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
 
       renderPage('/threads?threadId=thread-1');
       const dialog = within(await screen.findByRole('dialog', { name: 'Thread thread-1' }));
-      fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
+      fireEvent.click(dialog.getByRole('button', { name: 'Close thread' }));
 
       await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/threads'));
     });

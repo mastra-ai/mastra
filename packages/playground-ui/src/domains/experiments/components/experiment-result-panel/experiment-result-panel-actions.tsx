@@ -10,7 +10,7 @@ export function ExperimentResultPanelActions({ children }: { children?: ReactNod
   return (
     <DataPanel.HeaderActions>
       {children}
-      <DataPanel.CloseButton icon="x" onClick={onClose} />
+      <DataPanel.CloseButton onClick={onClose} />
     </DataPanel.HeaderActions>
   );
 }

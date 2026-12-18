@@ -2,7 +2,7 @@ import * as React from 'react';
 import {
   Drawer,
   DrawerBackdrop,
-  DrawerClose,
+  DrawerCloseButton,
   DrawerDescription,
   DrawerInteractive,
   DrawerPopup,
@@ -10,9 +10,7 @@ import {
   DrawerTitle,
   DrawerViewport,
 } from '@/ds/components/Drawer';
-import { IconChevronDoubleRight } from '@/ds/icons/central/IconChevronDoubleRight';
 import { PortalContainerProvider } from '@/ds/primitives/portal-container';
-import { transitions } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
 export type SideDialogRootProps = {
@@ -73,23 +71,7 @@ export function SideDialogRoot({
             <DrawerTitle className="sr-only">{dialogTitle}</DrawerTitle>
             <DrawerDescription className="sr-only">{dialogDescription}</DrawerDescription>
 
-            {!isConfirmation && (
-              <DrawerClose
-                render={
-                  <button
-                    type="button"
-                    className={cn(
-                      'absolute top-0 -left-14 flex size-14 appearance-none items-center justify-center rounded-bl-lg border-b border-l border-border-strong bg-background text-muted-foreground',
-                      transitions.all,
-                      'hover:bg-fill-subtle hover:text-foreground',
-                    )}
-                    aria-label="Close"
-                  >
-                    <IconChevronDoubleRight />
-                  </button>
-                }
-              />
-            )}
+            {!isConfirmation && <DrawerCloseButton className="absolute top-2 right-2 z-10" />}
 
             {/* Swipe-exempt, out-of-flow mount point for nested popups. */}
             <DrawerInteractive render={<div ref={setPortalHost} className="absolute" />} />
@@ -97,7 +79,7 @@ export function SideDialogRoot({
             <PortalContainerProvider container={portalHost}>
               <div
                 className={cn('grid h-full', {
-                  'grid-rows-[auto_1fr]': !isConfirmation,
+                  'grid-rows-[auto_1fr] *:first:pr-12': !isConfirmation,
                 })}
               >
                 {children}
