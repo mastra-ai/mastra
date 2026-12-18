@@ -266,7 +266,7 @@ export class GithubIntake {
             continue;
           if (item.state !== 'closed') {
             const trusted = item.author
-              ? await sweepTrustLookup(this.options.github, repository)(item.author)
+              ? await sweepTrustLookup(this.options.github, repository)(item.author).catch(() => undefined)
               : undefined;
             const metadata = issueMetadata(card, repository.id, number, item, trusted);
             if (!metadata) continue;

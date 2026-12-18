@@ -277,6 +277,47 @@ describe('Vanta sync through the Factory project connections', () => {
     expect(reads).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['connection', 'selection'])('rediscovers active vulnerabilities after restoring %s', async mode => {
+    const platform = await startFakePlatform();
+    const connection = { id: 'conn-vanta', integrationId: 'vanta', status: 'active' as const };
+    platform.orgConnections = [connection];
+    platform.linked.add(connection.id);
+    platform.proxy = vulnerabilityPages([{ id: 'vuln-new' }, { id: 'vuln-filed' }]);
+    const { vanta, ctx, commits, seeded } = await setup(platform);
+    await vanta.binding.ensureBootLinked();
+    const deliveries = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const adapter = vantaIntake(vanta, ctx, deliveries)!;
+    const workflow = createIntakeWorkflow(deliveries, adapter.evaluate);
+    const [target] = await adapter.source.targets();
+    async function scan(runId: string) {
+      await adapter.source.scan('issues', target!, async () => {}, runId);
+      const ids = await deliveries.claim(5);
+      expect(ids).toHaveLength(2);
+      return ids;
+    }
+    const first = await scan('first');
+    if (mode === 'connection') {
+      platform.linked.add('conn-2');
+      platform.orgConnections = [connection, { ...connection, id: 'conn-2' }];
+    } else await seeded.intake.saveConfig({ orgId: 'org-1', config: { vanta: { enabled: false, sourceIds: [] } } });
+    for (const id of first) {
+      const run = await workflow.createRun({ runId: id });
+      expect(await run.start({ inputData: { id } })).toMatchObject({ result: 'missing' });
+    }
+    expect(commits).not.toHaveBeenCalled();
+    platform.orgConnections = [connection];
+    platform.linked.delete('conn-2');
+    await seeded.intake.saveConfig({
+      orgId: 'org-1',
+      config: { vanta: { enabled: true, sourceIds: [VANTA_VULNERABILITIES_SOURCE_ID] } },
+    });
+    for (const id of await scan('restored')) {
+      const run = await workflow.createRun({ runId: id });
+      expect((await run.start({ inputData: { id } })).status).toBe('success');
+    }
+    expect(commits.mock.calls.map(([input]) => input.ingress.identity)).toContain('vanta:vuln-new:open');
+  });
+
   it.each(['active', 'resolved', 'detached', 'partial'])(
     'checks the complete current snapshot before processing a delayed vulnerability: %s',
     async mode => {
