@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { describeFinishedOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/finished-occurrence-cases';
+import { describeNestedStateRedeliveryCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/nested-state-redelivery-cases';
 import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
@@ -27,4 +28,5 @@ describe('Postgres evented finished step deliveries', () => {
       return replica;
     },
   });
+  describeNestedStateRedeliveryCases({ getStorage: () => storage });
 });

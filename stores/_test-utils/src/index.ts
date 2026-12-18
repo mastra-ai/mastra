@@ -16,7 +16,7 @@ export * from './domains/workflows/runs-table-upgrade';
 export { createWorkflowsTests } from './domains/workflows';
 export { createMemoryTest } from './domains/memory';
 export { createNotificationsTests } from './domains/notifications';
-export { createDatasetsTests } from './domains/datasets';
+export { createDatasetsTests, createDatasetItemVersionTests } from './domains/datasets';
 export { createExperimentsTests } from './domains/experiments';
 export * from './vector-factory';
 export * from './config-validation';

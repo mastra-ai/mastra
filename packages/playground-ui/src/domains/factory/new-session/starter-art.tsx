@@ -31,7 +31,7 @@ export function StarterArt({ kind }: { kind: StarterKind }) {
       viewBox="0 0 120 120"
       fill="none"
       aria-hidden
-      className="starter-art pointer-events-none absolute top-1.5 right-1.5 line-art size-20 text-muted-foreground opacity-60 [--color-background:var(--color-card)] max-sm:hidden dark:[--color-background:var(--color-muted)]"
+      className="starter-art pointer-events-none absolute top-1.5 right-0 line-art size-20 text-muted-foreground opacity-60 [--color-background:var(--color-card)] max-sm:hidden dark:[--color-background:var(--color-muted)]"
     >
       <Art id={id} />
     </svg>

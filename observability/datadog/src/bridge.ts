@@ -20,7 +20,6 @@ import type {
   AnyExportedSpan,
   ModelGenerationAttributes,
   ModelInferenceAttributes,
-  ModelStepAttributes,
   ObservabilityBridge,
   CreateSpanOptions,
   ScoreEvent,
@@ -269,7 +268,12 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
         }
       }
 
-      if (!apmParentDdSpan) {
+      // A scorer run with no Mastra parent is its own trace. A live scorer starts after the
+      // scored run, still inside that run's async context, so the active scope would put it
+      // in the scored run's trace as a second root span. It links to the scored span instead.
+      const startsOwnTrace = options.type === SpanTypeEnum.SCORER_RUN && !options.parent;
+
+      if (!apmParentDdSpan && !startsOwnTrace) {
         apmParentDdSpan = tracer.scope().active() ?? undefined;
         if (apmParentDdSpan) {
           parentSource = 'active-scope';
@@ -281,13 +285,17 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
       }
 
       const links = toDatadogLinks(options.links);
+      const scored = startsOwnTrace ? scoredSpanLink(options.metadata) : undefined;
+      if (scored) links.push({ context: scored.context });
       const ddSpan = tracer.startSpan(options.name, {
         ...(apmParentDdSpan ? { childOf: apmParentDdSpan } : {}),
         ...(options.startTime ? { startTime: toDate(options.startTime).getTime() } : {}),
         ...(links.length > 0 ? { links } : {}),
       });
-      if (options.links?.length) {
-        this.startLinkKeys.set(ddSpan, new Set(options.links.map(link => `${link.traceId}:${link.spanId}`)));
+      if (options.links?.length || scored) {
+        const keys = new Set(options.links?.map(link => `${link.traceId}:${link.spanId}`));
+        if (scored) keys.add(scored.key);
+        this.startLinkKeys.set(ddSpan, keys);
       }
 
       const ddContext = ddSpan.context?.() as
@@ -652,8 +660,8 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
     // the feature is enabled, MODEL_STEP on legacy paired packages.
     const usageSpanType = isModelInferenceEnabled() ? SpanTypeEnum.MODEL_INFERENCE : SpanTypeEnum.MODEL_STEP;
     if (span.type === usageSpanType) {
-      const usage = (span.attributes as ModelStepAttributes | ModelInferenceAttributes | undefined)?.usage;
-      const metrics = formatUsageMetrics(usage);
+      const attrs = span.attributes as ModelInferenceAttributes | undefined;
+      const metrics = formatUsageMetrics(attrs?.usage, attrs?.costContext);
       if (metrics) {
         annotations.metrics = metrics;
       }
@@ -812,6 +820,16 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
 
     await super.shutdown();
   }
+}
+
+function scoredSpanLink(metadata: Record<string, unknown> | undefined) {
+  const { targetTraceId: traceId, targetSpanId: spanId } = metadata ?? {};
+  if (typeof traceId !== 'string' || !/^(?!0{32})[0-9a-f]{32}$/.test(traceId)) return;
+  if (typeof spanId !== 'string' || !/^(?!0{16})[0-9a-f]{16}$/.test(spanId)) return;
+
+  // These are local IDs. The log format works even when the app doesn't extract W3C headers.
+  const context = tracer.extract('log', { dd: { trace_id: traceId, span_id: toDatadogSpanId(spanId) } });
+  return context ? { context, key: `${traceId}:${spanId}` } : undefined;
 }
 
 function firstString(...values: Array<unknown>): string | undefined {

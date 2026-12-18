@@ -22,6 +22,7 @@ import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../stora
 import { setFactoryToolsRole } from './binding-context.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
 import { exitApproved, exitOutcome, exitRefused } from './exit-result.js';
+import { applyPhaseOutcome } from './phase-outcome-move.js';
 import { createFactoryPhaseStateProcessor } from './phase-processor.js';
 import { FactoryPhaseStateProcessor } from './processor.js';
 import { FactoryTransitionService } from './transition-service.js';
@@ -747,7 +748,7 @@ describe('FactoryPhaseStateProcessor', () => {
         { role: 'plan', message: approved(), released: true },
         { role: 'work', message: approved(), released: true },
         { role: 'triage', message: approved(), released: false },
-        { role: 'plan', message: toolMessage({ result: { content: 'Plan rejected.' } }), released: false },
+        { role: 'plan', message: toolMessage({ result: { submittedPlan: { action: 'rejected' } } }), released: false },
         { role: 'plan', message: toolMessage({ state: 'error', result: 'boom' }), released: false },
       ] as const;
       for (const c of cases) {
@@ -786,7 +787,7 @@ describe('FactoryPhaseStateProcessor', () => {
       }
     });
 
-    it('reads an approved plan from the in-run submit_plan result, whose plan fields may be undefined', async () => {
+    it('moves an approved plan to Building when its own hosted run ends, even without optional plan fields', async () => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const prepared = await prepare(storage, 'work');
       const boards = createTriageWorkRegistry();
@@ -803,6 +804,15 @@ describe('FactoryPhaseStateProcessor', () => {
       );
       const card = await storage.get({ orgId: 'org-1', id: prepared.item.id });
       expect(card?.metadata).toMatchObject({ phaseExit: { phase: 'planning', tool: 'submit_plan' } });
+
+      const transitionService = new FactoryTransitionService({ configVersion: 'rules-v1', boards, storage });
+      const boardEngine = new DispatcherBoardEngine({ transitionService, workItems: storage, boards });
+      const deps = { storage, boards, boardEngine };
+      const expected = { phase: 'planning' };
+      await applyPhaseOutcome(deps, { ...prepared.binding, id: 'another-binding' }, expected);
+      expect(await stageOf(storage, prepared.item.id)).toEqual(['planning']);
+      await applyPhaseOutcome(deps, prepared.binding, expected);
+      expect(await stageOf(storage, prepared.item.id)).toEqual(['execute']);
     });
 
     it('reads an approved plan from the latest message when a continued run’s steps carry no tool results', async () => {

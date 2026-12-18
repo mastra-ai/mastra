@@ -37,7 +37,7 @@ type Schema = NonNullable<NamespaceWriteParams['schema']>;
 export interface TurbopufferVectorOptions {
   /** The API key to authenticate with. */
   apiKey: string;
-  /** The base URL. Default is https://api.turbopuffer.com. */
+  /** The base URL. Takes precedence over TURBOPUFFER_REGION. Default is https://{region}.turbopuffer.com, with the region from TURBOPUFFER_REGION. */
   baseUrl?: string;
   /** The timeout to establish a connection, in ms. Default is 10_000. Only applicable in Node and Deno.*/
   connectTimeout?: number;
@@ -101,7 +101,13 @@ export class TurbopufferVector extends MastraVector<TurbopufferVectorFilter> {
     super({ id: opts.id });
     this.filterTranslator = new TurbopufferFilterTranslator();
     this.opts = opts;
-    this.client = new Turbopuffer(opts);
+    // The SDK reads `baseURL`, and rejects a fixed URL combined with a region (e.g. from TURBOPUFFER_REGION).
+    const { baseUrl, ...clientOptions } = opts;
+    this.client = new Turbopuffer({
+      ...clientOptions,
+      ...(baseUrl && { baseURL: baseUrl }),
+      ...(baseUrl && !baseUrl.includes('{region}') && { region: null }),
+    });
   }
 
   async createIndex({ indexName, dimension, metric }: CreateIndexParams): Promise<void> {

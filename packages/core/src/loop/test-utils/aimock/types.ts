@@ -427,6 +427,8 @@ export interface RunLoopScenarioOptions {
   cache?: MastraServerCache;
   /** Set to false to publish the agent's run events without a replay cache (`cache: false`). */
   streamReplay?: false;
+  /** Workflow storage version of the agent's new runs on durable engines. Unset takes the engine's default. */
+  storageVersion?: 1 | 2;
   /**
    * When set, {@link runLoopScenario} iterates `output.fullStream` itself
    * (instead of the default `consumeStream` drain) and returns every emitted
