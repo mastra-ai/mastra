@@ -60,6 +60,7 @@ export {
   type BackgroundProcessExitMeta,
   type ToolConfigContext,
   type ToolConfigWithArgsContext,
+  type ToolDescriptionContext,
   type DynamicToolConfigValue,
   type WorkspaceToolHookContext,
   type WorkspaceToolBeforeHookResult,

@@ -80,99 +80,99 @@ Direct credentials (`appId`/`appPassword`) and `tokenResolver` are mutually excl
 
 <PropertiesTable
   content={[
-  {
-    name: 'baseUrl',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Public HTTPS base URL used as the bot messaging endpoint ({baseUrl}/teams/events/{webhookId}). May be auto-detected from the Mastra server config. Required for delegated provisioning.',
-  },
-  {
-    name: 'appId',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Microsoft App (client) ID of an existing bot registration (self-managed mode). Mutually exclusive with tokenResolver.',
-  },
-  {
-    name: 'appPassword',
-    type: 'string',
-    isOptional: true,
-    description: 'Client secret for appId (self-managed mode). Mutually exclusive with tokenResolver.',
-  },
-  {
-    name: 'tokenResolver',
-    type: '(scope: string | string[], tenantId?: string) => Promise<string>',
-    isOptional: true,
-    description:
-      'Scope-aware manager credential resolver (delegated mode). Called with TEAMS_GRAPH_SCOPE or TEAMS_DEV_PORTAL_SCOPE during connect() and disconnect(). Mutually exclusive with appId/appPassword.',
-  },
-  {
-    name: 'appTenantId',
-    type: 'string',
-    isOptional: true,
-    description: 'Entra tenant ID for single-tenant bots.',
-  },
-  {
-    name: 'appType',
-    type: "'MultiTenant' | 'SingleTenant'",
-    isOptional: true,
-    description:
-      'Bot application audience. Delegated provisioning defaults to SingleTenant. Pre-registered bots default to SingleTenant when `appTenantId` is set and MultiTenant otherwise.',
-  },
-  {
-    name: 'storage',
-    type: 'ChannelsStorage',
-    isOptional: true,
-    description:
-      "Persistence for bot installations. Defaults to Mastra's channels storage when available, falling back to an in-memory store (dev/test only).",
-  },
-  {
-    name: 'encryptionKey',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Passphrase for encrypting the per-bot client secret at rest (AES-256-GCM). Defaults to the MASTRA_ENCRYPTION_KEY environment variable. Required in delegated mode: connect() refuses to provision a bot when no key is available.',
-  },
-  {
-    name: 'apiUrl',
-    type: 'string',
-    isOptional: true,
-    description: 'Override the Bot Framework service URL (for example, sovereign clouds). Forwarded to the adapter.',
-  },
-  {
-    name: 'botIconUrl',
-    type: 'string',
-    isOptional: true,
-    description: 'Icon URL recorded on provisioned bot registrations.',
-  },
-  {
-    name: 'streaming',
-    type: 'StreamingConfig',
-    isOptional: true,
-    defaultValue: 'true',
-    description: 'Stream agent text to Teams as it generates.',
-  },
-  {
-    name: 'typingStatus',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description: 'Keep a typing indicator alive during generation.',
-  },
-  {
-    name: 'waitUntil',
-    type: 'WaitUntilFn',
-    isOptional: true,
-    description: 'Keep the serverless invocation alive while the agent stream runs after the webhook returns 200.',
-  },
-  {
-    name: 'onInstall',
-    type: '(installation: TeamsInstallation) => void | Promise<void>',
-    isOptional: true,
-    description: 'Called after an agent successfully connects and the installation is persisted.',
-  },
-]}
+    {
+      name: 'baseUrl',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Public HTTPS base URL used as the bot messaging endpoint ({baseUrl}/teams/events/{webhookId}). May be auto-detected from the Mastra server config. Required for delegated provisioning.',
+    },
+    {
+      name: 'appId',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Microsoft App (client) ID of an existing bot registration (self-managed mode). Mutually exclusive with tokenResolver.',
+    },
+    {
+      name: 'appPassword',
+      type: 'string',
+      isOptional: true,
+      description: 'Client secret for appId (self-managed mode). Mutually exclusive with tokenResolver.',
+    },
+    {
+      name: 'tokenResolver',
+      type: '(scope: string | string[], tenantId?: string) => Promise<string>',
+      isOptional: true,
+      description:
+        'Scope-aware manager credential resolver (delegated mode). Called with TEAMS_GRAPH_SCOPE or TEAMS_DEV_PORTAL_SCOPE during connect() and disconnect(). Mutually exclusive with appId/appPassword.',
+    },
+    {
+      name: 'appTenantId',
+      type: 'string',
+      isOptional: true,
+      description: 'Entra tenant ID for single-tenant bots.',
+    },
+    {
+      name: 'appType',
+      type: "'MultiTenant' | 'SingleTenant'",
+      isOptional: true,
+      description:
+        'Bot application audience. Delegated provisioning defaults to SingleTenant. Pre-registered bots default to SingleTenant when `appTenantId` is set and MultiTenant otherwise.',
+    },
+    {
+      name: 'storage',
+      type: 'ChannelsStorage',
+      isOptional: true,
+      description:
+        "Persistence for bot installations. Defaults to Mastra's channels storage when available, falling back to an in-memory store (dev/test only).",
+    },
+    {
+      name: 'encryptionKey',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Passphrase for encrypting the per-bot client secret at rest (AES-256-GCM). Defaults to the MASTRA_ENCRYPTION_KEY environment variable. Required in delegated mode: connect() refuses to provision a bot when no key is available.',
+    },
+    {
+      name: 'apiUrl',
+      type: 'string',
+      isOptional: true,
+      description: 'Override the Bot Framework service URL (for example, sovereign clouds). Forwarded to the adapter.',
+    },
+    {
+      name: 'botIconUrl',
+      type: 'string',
+      isOptional: true,
+      description: 'Icon URL recorded on provisioned bot registrations.',
+    },
+    {
+      name: 'streaming',
+      type: 'StreamingConfig',
+      isOptional: true,
+      defaultValue: 'true',
+      description: 'Stream agent text to Teams as it generates.',
+    },
+    {
+      name: 'typingStatus',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description: 'Keep a typing indicator alive during generation.',
+    },
+    {
+      name: 'waitUntil',
+      type: 'WaitUntilFn',
+      isOptional: true,
+      description: 'Keep the serverless invocation alive while the agent stream runs after the webhook returns 200.',
+    },
+    {
+      name: 'onInstall',
+      type: '(installation: TeamsInstallation) => void | Promise<void>',
+      isOptional: true,
+      description: 'Called after an agent successfully connects and the installation is persisted.',
+    },
+  ]}
 />
 
 The config also forwards `handlers`, `inlineMedia`, `inlineLinks`, `state`, `threadContext`, `chatOptions`, `tools`, `resolveResourceId`, `resolveWaitUntil`, `cors`, `formatError`, `toolDisplay`, and `logger` to each connected agent's `AgentChannels`, matching [`SlackProvider`](/reference/channels/slack-provider) and [`TelegramProvider`](/reference/channels/telegram-provider).
@@ -191,31 +191,31 @@ Connect an agent to Microsoft Teams. Behavior depends on the credential mode:
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: true,
-    description: 'Display name for the bot. Defaults to the agent id.',
-  },
-  {
-    name: 'appId',
-    type: 'string',
-    isOptional: true,
-    description: 'Microsoft App (client) ID (self-managed mode). Rejected in delegated mode.',
-  },
-  {
-    name: 'appPassword',
-    type: 'string',
-    isOptional: true,
-    description: 'Client secret for appId (self-managed mode). Rejected in delegated mode.',
-  },
-  {
-    name: 'appTenantId',
-    type: 'string',
-    isOptional: true,
-    description: 'Entra tenant ID for single-tenant bots.',
-  },
-]}
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: true,
+      description: 'Display name for the bot. Defaults to the agent id.',
+    },
+    {
+      name: 'appId',
+      type: 'string',
+      isOptional: true,
+      description: 'Microsoft App (client) ID (self-managed mode). Rejected in delegated mode.',
+    },
+    {
+      name: 'appPassword',
+      type: 'string',
+      isOptional: true,
+      description: 'Client secret for appId (self-managed mode). Rejected in delegated mode.',
+    },
+    {
+      name: 'appTenantId',
+      type: 'string',
+      isOptional: true,
+      description: 'Entra tenant ID for single-tenant bots.',
+    },
+  ]}
 />
 
 Returns: `Promise<ChannelConnectResult>`

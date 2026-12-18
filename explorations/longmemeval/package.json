@@ -29,10 +29,9 @@
     "investigate": "tsx src/cli.ts investigate"
   },
   "dependencies": {
-    "@ai-sdk/google": "^2.0.106",
-    "@ai-sdk/openai": "^2.0.136",
-    "@ai-sdk/provider": "^2.0.5",
-    "@ai-sdk/provider-utils": "^3.0.46",
+    "@ai-sdk/google": "^3.0.140",
+    "@ai-sdk/openai": "^3.0.135",
+    "@ai-sdk/provider": "^3.0.19",
     "@huggingface/hub": "^0.15.2",
     "@mastra/core": "link:../../packages/core",
     "@mastra/fastembed": "link:../../packages/fastembed",
@@ -40,7 +39,7 @@
     "@mastra/memory": "link:../../packages/memory",
     "@mastra/rag": "link:../../packages/rag",
     "@node-rs/xxhash": "^1.7.8",
-    "ai": "^5.0.282",
+    "ai": "^6.0.332",
     "async-mutex": "^0.5.0",
     "chalk": "^5.6.2",
     "commander": "^12.1.0",

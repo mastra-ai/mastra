@@ -53,4 +53,37 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
       ).toBe(true);
     });
   });
+
+  describe('Vault grant delegation', () => {
+    it('persists delegateAgentId and agent owners through grant listing', async ctx => {
+      const vault = await storage.getStore('vault');
+      if (!vault) return ctx.skip();
+      const orgId = randomUUID();
+      const base = {
+        orgId,
+        label: 'github',
+        hosts: ['api.github.com'],
+        credential: { type: 'static' as const, header: 'authorization', prefix: 'Bearer ' },
+        createdAt: new Date(),
+        keyId: 'key',
+        mac: 'mac',
+      };
+      const delegated = {
+        ...base,
+        id: randomUUID(),
+        ownerKind: 'user' as const,
+        ownerId: 'alice',
+        delegateAgentId: 'agent-a',
+      };
+      const direct = { ...base, id: randomUUID(), ownerKind: 'user' as const, ownerId: 'alice' };
+      const agentOwned = { ...base, id: randomUUID(), ownerKind: 'agent' as const, ownerId: 'agent-a' };
+      for (const g of [delegated, direct, agentOwned]) await vault.insertGrant(g);
+
+      const users = await vault.listActiveGrants({ orgId, ownerKind: 'user', ownerId: 'alice' });
+      expect(users.find(g => g.id === delegated.id)?.delegateAgentId).toBe('agent-a');
+      expect(users.find(g => g.id === direct.id)?.delegateAgentId).toBeUndefined();
+      const agents = await vault.listActiveGrants({ orgId, ownerKind: 'agent', ownerId: 'agent-a' });
+      expect(agents.map(g => g.id)).toEqual([agentOwned.id]);
+    });
+  });
 }

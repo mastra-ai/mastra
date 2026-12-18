@@ -7,6 +7,7 @@ import type {
   ChannelProvider,
   StreamingConfig,
 } from '@mastra/core/channels';
+import { coreFeatures } from '@mastra/core/features';
 import type { Agent } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import type { ApiRoute, ApiRouteHandler } from '@mastra/core/server';
@@ -132,6 +133,11 @@ export class DiscordProvider implements ChannelProvider {
   #storeGeneration = 0;
 
   constructor(config: DiscordProviderConfig = {}) {
+    // The peer range admits cores that accept dispatchAgent and ignore it, which would
+    // silently run every thread on the default agent.
+    if (config.dispatchAgent && !coreFeatures.has('channel-dispatch-agent')) {
+      throw new Error('dispatchAgent requires a newer @mastra/core. Upgrade @mastra/core alongside @mastra/discord.');
+    }
     this.#config = config;
     // The app is "configured" as soon as credentials are resolvable (config/env),
     // even before the first connect persists them. A bot token alone counts —
@@ -933,6 +939,7 @@ export class DiscordProvider implements ChannelProvider {
       chatOptions: cfg.chatOptions ?? existingConfig?.chatOptions,
       tools: cfg.tools ?? existingConfig?.tools,
       resolveResourceId: cfg.resolveResourceId ?? existingConfig?.resolveResourceId,
+      dispatchAgent: cfg.dispatchAgent ?? existingConfig?.dispatchAgent,
       waitUntil: cfg.waitUntil ?? existingConfig?.waitUntil,
       resolveWaitUntil: cfg.resolveWaitUntil ?? existingConfig?.resolveWaitUntil,
     });

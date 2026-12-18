@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import {
+  KnowledgeUnsupportedCapabilityError,
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceNotFoundError,
   KnowledgeSequenceItemInvalidError,
@@ -52,6 +53,48 @@ const unknownOperation = { status: 404, body: { title: 'Not Found', detail: 'Kno
 const at = new Date('2025-11-15T09:30:00.000Z');
 
 describe('sequences through PlatformKnowledge', () => {
+  it('never falls back to an older service that would ignore item filters or repeat a page', async () => {
+    const { storage, calls } = await service(operation =>
+      operation === 'sequences.searchItems' ? { body: [{ id: 'unfiltered' }] } : unknownOperation,
+    );
+    const input = { query: 'release', read: 'all' as const, limit: 50 };
+    for (const options of [{ properties: { edition: 2 } }, { cursor: 'last' }]) {
+      await expect(storage.sequences!.searchItems({ ...input, ...options })).rejects.toMatchObject({
+        name: 'KnowledgeUnsupportedCapabilityError',
+      });
+    }
+    await expect(storage.sequences!.searchItems(input)).resolves.toEqual([{ id: 'unfiltered' }]);
+    expect(calls.map(call => call.operation)).toEqual(['searchSequenceItemsWithOptions', 'sequences.searchItems']);
+  });
+
+  it('preserves a typed refusal from a service whose adapter lacks filtered search', async () => {
+    const detail = 'This Knowledge storage adapter does not expose item search property filters and cursors.';
+    const { storage } = await service(() => ({
+      status: 400,
+      body: { name: 'KnowledgeUnsupportedCapabilityError', detail },
+    }));
+    const result = storage.sequences!.searchItems({ query: 'release', read: 'all', limit: 50, properties: {} });
+    await expect(result).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+    await expect(result).rejects.toMatchObject({ message: detail, status: 400 });
+  });
+
+  it('sends item properties and the anchor together on the guarded operation', async () => {
+    const { storage } = await service((operation, input) =>
+      operation === 'searchSequenceItemsWithOptions' && input.properties.edition === 2 && input.cursor === 'first'
+        ? { body: [{ id: 'second' }] }
+        : unknownOperation,
+    );
+    await expect(
+      storage.sequences!.searchItems({
+        query: 'release',
+        read: 'all',
+        limit: 1,
+        properties: { edition: 2 },
+        cursor: 'first',
+      }),
+    ).resolves.toEqual([{ id: 'second' }]);
+  });
+
   it('sends sequence page creation and item writes to the service as one operation each', async () => {
     const page = { id: 'p1', name: 'Log', scopeId: 's1', createdAt: at };
     const { storage, calls } = await service(operation =>
@@ -80,7 +123,7 @@ describe('sequences through PlatformKnowledge', () => {
     };
     const written = await storage.writeSequenceItems(write as never);
     expect(written.ref).toBe('org:acme#log');
-    expect(written.results[0]!.item!.occurredAt).toEqual(at);
+    expect(written.results[0]).toMatchObject({ item: { occurredAt: at } });
 
     // Dates cross the wire as dates, and nothing else is sent: no lock, no transaction.
     expect(calls).toEqual([

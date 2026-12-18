@@ -316,6 +316,18 @@ for await (const chunk of stream.textStream) {
     "outputCost": 0.9
   },
   {
+    "model": "deepinfra/inclusionAI/LingSante-3.1-air-VL",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 131072,
+    "maxOutput": 32768,
+    "inputCost": 0.12,
+    "outputCost": 0.36
+  },
+  {
     "model": "deepinfra/meta-llama/Llama-3.3-70B-Instruct-Turbo",
     "imageInput": false,
     "audioInput": false,
@@ -374,6 +386,18 @@ for await (const chunk of stream.textStream) {
     "maxOutput": 131072,
     "inputCost": 0.3,
     "outputCost": 1.2
+  },
+  {
+    "model": "deepinfra/microsoft/phi-4",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 16384,
+    "maxOutput": 16384,
+    "inputCost": 0.07,
+    "outputCost": 0.14
   },
   {
     "model": "deepinfra/MiniMaxAI/MiniMax-M3",
@@ -804,8 +828,8 @@ for await (const chunk of stream.textStream) {
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.15,
-    "outputCost": 1.875
+    "inputCost": 0.2,
+    "outputCost": 2.5
   },
   {
     "model": "deepinfra/tencent/Hy4",
@@ -852,8 +876,8 @@ for await (const chunk of stream.textStream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.27,
-    "outputCost": 0.9
+    "inputCost": 0.3,
+    "outputCost": 1
   },
   {
     "model": "deepinfra/thinkingmachines/Inkling-Small",

@@ -1,6 +1,7 @@
 import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
+  createKnowledgeImporterReadbackTests,
   createKnowledgeHeldScopeTests,
   createKnowledgeKeepApartTests,
   createKnowledgeItemTypeTests,
@@ -86,7 +87,8 @@ describe('KnowledgePG storage isolation', () => {
       await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
       // The previous export had no sequence tables.
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `ALTER TABLE "${schemaName}".mastra_knowledge_access_state DROP COLUMN "linkLimits";
+         DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       const store = new PostgresStore({ id: 'pre-sequence-export', pool, schemaName, disableInit: true });
       const knowledge = (await store.getStore('knowledge'))!;
@@ -146,11 +148,29 @@ describe('KnowledgePG storage isolation', () => {
         [...KnowledgePG.getExportDDL(schemaName), ...KnowledgePG.getImportersExportDDL(schemaName)].join('\n'),
       );
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `ALTER TABLE "${schemaName}".mastra_knowledge_access_state DROP COLUMN "linkLimits";
+         DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       await hostWritesWithoutSequenceTables(
         new PostgresStore({ id: 'pre-sequence-host', pool, schemaName, disableInit: true }),
       );
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
+  it('enables extended limits and link migration from exported DDL alone', async () => {
+    const schemaName = `knowledge_limits_export_${process.pid}`;
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
+      await pool.query(ddl);
+      const store = new PostgresStore({ id: 'limits-export', pool, schemaName, disableInit: true });
+      const knowledge = await store.getStore('knowledge');
+      expect.soft(knowledge!.knowledgeLimits).toEqual({ pageDepth: 100, linkRefLength: 8192 });
+      await expect(
+        KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: true }),
+      ).resolves.toBeUndefined();
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     }
@@ -497,6 +517,9 @@ createKnowledgeImportersStorageTests(async () => {
     },
     unprovisioned: {
       store: new KnowledgePG({ pool, schemaName: IMPORTERS_UNPROVISIONED_SCHEMA }),
+      dropRefusals: async () => {
+        await pool.query(`DROP TABLE "${IMPORTERS_UNPROVISIONED_SCHEMA}".mastra_knowledge_importer_refusals`);
+      },
       importerTablesExist: async () =>
         Number(
           (
@@ -505,7 +528,7 @@ createKnowledgeImportersStorageTests(async () => {
               [IMPORTERS_UNPROVISIONED_SCHEMA],
             )
           ).rows[0].n,
-        ) === 8,
+        ) === 9,
     },
     concurrentTransactions: true,
     cleanup: async () => {
@@ -564,6 +587,7 @@ const importerHostFixture = async () => {
 };
 createKnowledgeImporterHostTests(importerHostFixture);
 createKnowledgeHostedImporterHostTests(importerHostFixture);
+createKnowledgeImporterReadbackTests(importerHostFixture);
 
 createKnowledgeImporterExportDDLTests(async () => {
   const schemaName = `knowledge_importer_export_${process.pid}`;
