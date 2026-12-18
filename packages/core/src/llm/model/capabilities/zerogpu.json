@@ -40,10 +40,9 @@
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "glm-5.3-flash": [
+    "qwen3-30b-a3b-fp8": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
       }
     ],
     "deepseek-v4.1-flash": [
@@ -55,9 +54,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3-30b-a3b-fp8": [
+    "glm-5.3-flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }
