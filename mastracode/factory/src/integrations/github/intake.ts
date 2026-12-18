@@ -95,7 +95,7 @@ export class GithubIntake {
   async accept(
     parsed: ParsedGithubWebhook,
     snapshot = false,
-    scope?: { orgId: string; linkId: string; importId?: string },
+    scope?: { orgId: string; linkId: string; importId?: string } | { orgIds?: readonly string[] },
     reconciliation?: IntakeEvent['reconciliation'],
   ) {
     const result = payload.safeParse(parsed.payload);
@@ -112,12 +112,16 @@ export class GithubIntake {
     });
     if (!projects.length) return { status: 'ignored' as const };
     const byOrg = new Map<string, IntakeEvent['targets']>();
+    const link = scope && 'linkId' in scope ? scope : undefined;
+    const orgIds = scope && 'orgIds' in scope ? scope.orgIds : undefined;
     for (const project of projects) {
-      if (scope && (project.orgId !== scope.orgId || project.projectRepository.id !== scope.linkId)) continue;
+      if (orgIds && !orgIds.includes(project.orgId)) continue;
+      if (link && (project.orgId !== link.orgId || project.projectRepository.id !== link.linkId)) continue;
       const links = byOrg.get(project.orgId) ?? [];
       links.push(target(project));
       byOrg.set(project.orgId, links);
     }
+    if (!byOrg.size) return { status: 'ignored' as const };
     for (const targets of byOrg.values())
       await this.deliveries.accept({
         integrationId: 'github',
@@ -142,8 +146,8 @@ export class GithubIntake {
         sourceId,
         externalId: String(issue.number),
         reconciliation,
-        deliveryId: scope?.importId
-          ? `import:${scope.importId}:${sourceId}:${pr ? 'pr' : 'issue'}:${issue.number}:${issue.updated_at ?? createHash('sha256').update(JSON.stringify(issue)).digest('hex')}`
+        deliveryId: link?.importId
+          ? `import:${link.importId}:${sourceId}:${pr ? 'pr' : 'issue'}:${issue.number}:${issue.updated_at ?? createHash('sha256').update(JSON.stringify(issue)).digest('hex')}`
           : parsed.deliveryId,
         targets,
         revision: issue.updated_at,

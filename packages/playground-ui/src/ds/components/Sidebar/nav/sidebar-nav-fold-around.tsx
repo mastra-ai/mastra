@@ -2,6 +2,7 @@ import { Fragment } from 'react';
 import type { ReactNode } from 'react';
 import { SidebarNavFold } from './sidebar-nav-fold';
 import { SidebarNavList } from './sidebar-nav-list';
+import { cn } from '@/lib/utils';
 
 export type SidebarNavFoldRow = { key: string; isActive?: boolean; row: ReactNode };
 
@@ -29,7 +30,8 @@ export function SidebarNavFoldAround({ open, rows, id }: SidebarNavFoldAroundPro
     ) : null;
 
   return (
-    <div id={id}>
+    // The lists keep the rows' 1px gap between them while open; closed, the folds have no height and nothing to space.
+    <div id={id} className={cn('flex flex-col', open && 'gap-px')}>
       {!current ? (
         fold(rows)
       ) : (
