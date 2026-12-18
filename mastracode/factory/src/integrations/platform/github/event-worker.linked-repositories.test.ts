@@ -176,11 +176,6 @@ describe.each(databases)('PlatformGithubEventWorker linked repositories on $name
         baseUrl: 'https://platform.example.com',
         accessToken: 'platform-token',
         fetch: async input => {
-          const installationId = /\/installations\/(\d+)\/repositories$/.exec(String(input))?.[1];
-          if (installationId) {
-            const repositories = [...platformNames].map(([id, fullName]) => ({ id, fullName }));
-            return new Response(JSON.stringify({ repositories }), { headers: { 'content-type': 'application/json' } });
-          }
           const repositoryId = /\/repositories\/(\d+)\/events/.exec(String(input))?.[1];
           if (!repositoryId) throw new Error(`Unexpected request: ${String(input)}`);
           polled.push(repositoryId);
@@ -189,8 +184,10 @@ describe.each(databases)('PlatformGithubEventWorker linked repositories on $name
           });
         },
       }),
-      controller: {} as never,
-      github: {} as never,
+      handle: async () => {},
+      refreshRepositoryNames: async targets => {
+        for (const target of targets) target.fullName = platformNames.get(target.id) ?? target.fullName;
+      },
       storage: {
         integrationId: 'github',
         settings: {
