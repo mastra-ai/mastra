@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import type { Message } from 'chat';
@@ -9,6 +12,7 @@ import { z } from 'zod';
 import { Agent } from '../../agent';
 import { createDurableAgent, createEventedAgent, EventedAgent } from '../../agent/durable';
 import { DurableStepIds } from '../../agent/durable/constants';
+import { EventEmitterPubSub } from '../../events/event-emitter';
 import { ConsoleLogger } from '../../logger';
 import { useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
 import { Mastra } from '../../mastra';
@@ -16,6 +20,7 @@ import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
+import { LocalFilesystem, Workspace } from '../../workspace';
 import { AgentChannels } from '../agent-channels';
 import { ChatChannelGenerativeUIProcessor } from '../generative-ui';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
@@ -796,11 +801,31 @@ describe('per-thread dispatchAgent', () => {
         llm.on({ endpoint: 'chat' }, { content: 'Channel answer' });
       }
       const execute = vi.fn(async () => ({ sent: true }));
+      // Workers share storage and the pubsub backend, nothing else.
       const storage = new InMemoryStore();
+      const pubsub = new EventEmitterPubSub();
       const testId = randomUUID();
       const resourceId = 'channel-user';
       const threadFor = (chatThreadId: string) => `thread-${testId}-${chatThreadId.replace(':', '-')}`;
       const eventedThreadId = threadFor('C2:thread');
+      const hookFailures: Error[] = [];
+      // Platform's pin: chosen once per thread from the first event's context, saved on the thread, and
+      // read back by every later event on any worker. Alice's threads pin to evented in this test.
+      const pinnedEngine = async (threadId: string, requestContext: RequestContext) => {
+        const failure = hookFailures.shift();
+        if (failure) throw failure;
+        const memory = (await storage.getStore('memory'))!;
+        const thread = (await memory.getThreadById({ threadId }))!;
+        const saved = thread.metadata?.engine;
+        if (saved === 'default' || saved === 'evented') return saved;
+        const engine = requestContext.get('channel')?.userId === 'U1' ? 'evented' : 'default';
+        await memory.updateThread({
+          id: threadId,
+          title: thread.title ?? '',
+          metadata: { ...thread.metadata, engine },
+        });
+        return engine;
+      };
       const makeAdapter = () => {
         const adapter = createMockAdapter('slack');
         adapter.userName = 'TestBot';
@@ -810,9 +835,6 @@ describe('per-thread dispatchAgent', () => {
         adapter.editMessage = vi.fn(async () => {});
         return adapter;
       };
-      const ownerAdapter = makeAdapter();
-      const eventedAdapter = makeAdapter();
-      let evented: Agent | undefined;
       // Both variants come from one agent definition and share its id, as Platform's do.
       const build = (
         engine: 'default' | 'evented',
@@ -844,27 +866,63 @@ describe('per-thread dispatchAgent', () => {
             ...extra,
           },
         });
-      const owner = build('default', ownerAdapter, {
-        dispatchAgent: ({ threadId }) => (threadId === eventedThreadId ? evented : undefined),
+      const closers: (() => Promise<void>)[] = [];
+      // One worker process: its own inbound owner and its own cached evented agent, on shared storage.
+      const startWorker = async () => {
+        const ownerAdapter = makeAdapter();
+        const eventedAdapter = makeAdapter();
+        let evented: Agent | undefined;
+        const owner = build('default', ownerAdapter, {
+          dispatchAgent: async ({ threadId, requestContext }) =>
+            (await pinnedEngine(threadId, requestContext)) === 'evented' ? evented : undefined,
+        });
+        evented = build('evented', eventedAdapter, {});
+        const ownerChannels = owner.getChannels()!;
+        const eventedChannels = evented.getChannels()!;
+        const sendMessage = { owner: vi.spyOn(owner, 'sendMessage'), evented: vi.spyOn(evented, 'sendMessage') };
+        const sendToolApproval = {
+          owner: vi.spyOn(owner, 'sendToolApproval'),
+          evented: vi.spyOn(evented, 'sendToolApproval'),
+        };
+        const ownerMastra = new Mastra({ logger: false, storage, pubsub, agents: { owner } });
+        const eventedMastra = new Mastra({ logger: false, storage, pubsub, agents: { evented } });
+        await ownerMastra.startWorkers();
+        await eventedMastra.startWorkers();
+        await ownerChannels.initialize(ownerMastra);
+        await eventedChannels.initialize(eventedMastra);
+        closers.push(async () => {
+          await ownerChannels.close();
+          await eventedChannels.close();
+          await ownerMastra.stopWorkers();
+          await eventedMastra.stopWorkers();
+        });
+        const sdk = ownerChannels.sdk as unknown as {
+          processMessage(adapter: unknown, threadId: string, message: Message): Promise<void>;
+          processAction(event: unknown): Promise<void>;
+        };
+        return {
+          owner,
+          evented: evented!,
+          ownerAdapter,
+          ownerChannels,
+          eventedChannels,
+          sdk,
+          sendMessage,
+          sendToolApproval,
+          replies: () => answers(ownerAdapter) + answers(eventedAdapter),
+          cardPosted: () =>
+            JSON.stringify([ownerAdapter.postMessage.mock.calls, ownerAdapter.editMessage.mock.calls]).includes(
+              'tool_approve:approval-1',
+            ),
+        };
+      };
+      const author = (userId: string, userName: string) => ({
+        userId,
+        userName,
+        fullName: userName,
+        isBot: false,
+        isMe: false,
       });
-      evented = build('evented', eventedAdapter, {});
-      const ownerChannels = owner.getChannels()!;
-      const eventedChannels = evented.getChannels()!;
-      const sendMessage = { owner: vi.spyOn(owner, 'sendMessage'), evented: vi.spyOn(evented, 'sendMessage') };
-      const sendToolApproval = {
-        owner: vi.spyOn(owner, 'sendToolApproval'),
-        evented: vi.spyOn(evented, 'sendToolApproval'),
-      };
-      const ownerMastra = new Mastra({ logger: false, storage, agents: { owner } });
-      const eventedMastra = new Mastra({ logger: false, storage, agents: { evented } });
-      await ownerMastra.startWorkers();
-      await eventedMastra.startWorkers();
-      await ownerChannels.initialize(ownerMastra);
-      await eventedChannels.initialize(eventedMastra);
-      const sdk = ownerChannels.sdk as unknown as {
-        processMessage(adapter: unknown, threadId: string, message: Message): Promise<void>;
-        processAction(event: unknown): Promise<void>;
-      };
       const messageOn = (chatThreadId: string): Message => ({
         id: `inbound-${chatThreadId}`,
         threadId: chatThreadId,
@@ -872,28 +930,36 @@ describe('per-thread dispatchAgent', () => {
         formatted: { type: 'root', children: [] },
         raw: {},
         attachments: [],
-        author: { userId: 'U1', userName: 'alice', fullName: 'Alice', isBot: false, isMe: false },
+        author: author('U1', 'alice'),
         metadata: { dateSent: new Date(), edited: false },
       });
+      const clickOn = (
+        worker: Awaited<ReturnType<typeof startWorker>>,
+        chatThreadId: string,
+        user = author('U1', 'alice'),
+      ) =>
+        worker.sdk.processAction({
+          actionId: 'tool_approve:approval-1',
+          adapter: worker.ownerAdapter,
+          messageId: 'reply',
+          threadId: chatThreadId,
+          thread: { id: chatThreadId, channelId: chatThreadId.split(':')[0], isDM: false },
+          user,
+          raw: {},
+        });
+      const first = await startWorker();
       const close = async () => {
-        await ownerChannels.close();
-        await eventedChannels.close();
-        await ownerMastra.stopWorkers();
-        await eventedMastra.stopWorkers();
+        for (const closeWorker of closers) await closeWorker();
       };
       return {
+        ...first,
         llm,
         execute,
-        owner,
-        evented: evented!,
-        ownerAdapter,
-        ownerChannels,
-        eventedChannels,
-        sdk,
+        startWorker,
         messageOn,
-        replies: () => answers(ownerAdapter) + answers(eventedAdapter),
-        sendMessage,
-        sendToolApproval,
+        author,
+        clickOn,
+        hookFailures,
         eventedThreadId,
         resourceId,
         close,
@@ -930,24 +996,9 @@ describe('per-thread dispatchAgent', () => {
       const ctx = await setupPlain('approve');
       try {
         const delivery = ctx.sdk.processMessage(ctx.ownerAdapter, 'C2:thread', ctx.messageOn('C2:thread'));
-        await vi.waitFor(
-          () => {
-            expect(
-              JSON.stringify([ctx.ownerAdapter.postMessage.mock.calls, ctx.ownerAdapter.editMessage.mock.calls]),
-            ).toContain('tool_approve:approval-1');
-          },
-          { timeout: 5000 },
-        );
+        await vi.waitFor(() => expect(ctx.cardPosted()).toBe(true), { timeout: 5000 });
         expect(ctx.execute).not.toHaveBeenCalled();
-        await ctx.sdk.processAction({
-          actionId: 'tool_approve:approval-1',
-          adapter: ctx.ownerAdapter,
-          messageId: 'reply',
-          threadId: 'C2:thread',
-          thread: { id: 'C2:thread', channelId: 'C2', isDM: false },
-          user: ctx.messageOn('C2:thread').author,
-          raw: {},
-        });
+        await ctx.clickOn(ctx, 'C2:thread');
         await vi.waitFor(() => expect(ctx.replies()).toBe(1), { timeout: 5000 });
         await delivery;
 
@@ -956,6 +1007,54 @@ describe('per-thread dispatchAgent', () => {
         expect(ctx.sendMessage.owner).not.toHaveBeenCalled();
         expect(ctx.execute).toHaveBeenCalledTimes(1);
         expect(ctx.llm.getRequests()).toHaveLength(2);
+      } finally {
+        await ctx.close();
+      }
+    }, 20_000);
+
+    it('answers the original run from another worker through the persisted pin, whoever clicks', async () => {
+      const ctx = await setupPlain('approve');
+      try {
+        const delivery = ctx.sdk.processMessage(ctx.ownerAdapter, 'C2:thread', ctx.messageOn('C2:thread'));
+        await vi.waitFor(() => expect(ctx.cardPosted()).toBe(true), { timeout: 5000 });
+        const other = await ctx.startWorker();
+        // Bob's context alone would pick the default engine; the saved pin keeps the thread evented.
+        await ctx.clickOn(other, 'C2:thread', ctx.author('U2', 'bob'));
+        await vi.waitFor(() => expect(ctx.replies() + other.replies()).toBe(1), { timeout: 5000 });
+        await delivery;
+
+        expect(other.sendToolApproval.evented).toHaveBeenCalledTimes(1);
+        expect(other.sendToolApproval.evented.mock.calls[0]?.[0]).toMatchObject({
+          threadId: ctx.eventedThreadId,
+          toolCallId: 'approval-1',
+          approved: true,
+        });
+        expect(other.sendToolApproval.owner).not.toHaveBeenCalled();
+        expect(ctx.sendToolApproval.evented).not.toHaveBeenCalled();
+        expect(ctx.execute).toHaveBeenCalledTimes(1);
+        expect(ctx.llm.getRequests()).toHaveLength(2);
+      } finally {
+        await ctx.close();
+      }
+    }, 20_000);
+
+    it('leaves the approval answerable when the hook fails on a click', async () => {
+      const ctx = await setupPlain('approve');
+      try {
+        const delivery = ctx.sdk.processMessage(ctx.ownerAdapter, 'C2:thread', ctx.messageOn('C2:thread'));
+        await vi.waitFor(() => expect(ctx.cardPosted()).toBe(true), { timeout: 5000 });
+        // Worded like a resume error that means "already answered", which must not be read as one.
+        ctx.hookFailures.push(new Error('No snapshot found: pin lookup timed out'));
+        await ctx.clickOn(ctx, 'C2:thread');
+        expect(ctx.sendToolApproval.evented).not.toHaveBeenCalled();
+        expect(ctx.sendToolApproval.owner).not.toHaveBeenCalled();
+        expect(ctx.execute).not.toHaveBeenCalled();
+
+        await ctx.clickOn(ctx, 'C2:thread');
+        await vi.waitFor(() => expect(ctx.replies()).toBe(1), { timeout: 5000 });
+        await delivery;
+        expect(ctx.sendToolApproval.evented).toHaveBeenCalledTimes(1);
+        expect(ctx.execute).toHaveBeenCalledTimes(1);
       } finally {
         await ctx.close();
       }
@@ -1009,8 +1108,12 @@ describe('per-thread dispatchAgent', () => {
         ),
       ],
     });
+    // Only the selected agent has a writable workspace, so a saved file proves which agent saved it.
+    const dir = await mkdtemp(join(tmpdir(), 'channel-dispatch-attachments-'));
     const workspace = {
-      evented: vi.spyOn(ctx.evented, 'getWorkspace'),
+      evented: vi
+        .spyOn(ctx.evented, 'getWorkspace')
+        .mockResolvedValue(new Workspace({ filesystem: new LocalFilesystem({ basePath: dir }) })),
       durable: vi.spyOn(ctx.durable, 'getWorkspace'),
     };
     const memory = { evented: vi.spyOn(ctx.evented, 'getMemory'), durable: vi.spyOn(ctx.durable, 'getMemory') };
@@ -1026,9 +1129,19 @@ describe('per-thread dispatchAgent', () => {
       expect(workspace.evented).toHaveBeenCalled();
       expect(memory.durable).not.toHaveBeenCalled();
       expect(workspace.durable).not.toHaveBeenCalled();
-      expect(JSON.stringify(ctx.llm.getRequests().map(request => request.body))).toContain('Earlier question');
+      const prompt = JSON.stringify(ctx.llm.getRequests().map(request => request.body));
+      expect(prompt).toContain('Earlier question');
+      // The history row's file and the inbound file were each saved and referenced by path.
+      for (const id of ['prior', 'inbound']) {
+        const path = prompt.match(
+          new RegExp(`${id}\\.zip \\(application/zip\\) — saved in the workspace at ([^\\]\\\\]+)\\]`),
+        )?.[1];
+        expect(path).toMatch(new RegExp(`^channel-attachments/[0-9a-f]+/${id}\\.zip$`));
+        expect((await readFile(join(dir, path!))).toString()).toBe(id);
+      }
     } finally {
       await ctx.close();
+      await rm(dir, { recursive: true, force: true });
     }
   }, 20_000);
 

@@ -883,9 +883,9 @@ The `ResolveThreadIdContext` passed to the function:
 
 ## Per-thread dispatch agent
 
-By default every channel thread runs on the agent that owns the channels. Pass `dispatchAgent` to choose a different agent per thread, for example to run some threads on an evented agent and others on the default engine.
+By default every channel thread runs on the agent bound to the channels: the agent that owns them, or the durable or evented wrapper around it. Pass `dispatchAgent` to choose a different agent per thread, for example to run some threads on an evented agent and others on the default engine.
 
-The hook runs after the channel thread is mapped to a Mastra thread. Mastra calls the returned agent for inbound messages and for tool approval and decline clicks. An approval resumes on the same agent that started the run. The same agent also provides the workspace used to save attachments and the memory used to store thread history. Return `undefined` to use the default agent.
+The hook runs after the channel thread is mapped to a Mastra thread. Mastra calls the returned agent for inbound messages and for tool approval and decline clicks. When the hook returns a stable choice for the thread (see below), an approval resumes on an equivalent agent to the one that started the run. The chosen agent also provides the workspace used to save attachments and the memory used to store thread history. Return `undefined` to use the default agent. Agent controller channels don't support `dispatchAgent`. Their messages always run on the controller session.
 
 The hook doesn't change webhook routes, thread ids, or the stored thread owner, and Mastra never moves the returned agent's own channels. The returned agent needs channel processors equivalent to the default agent's. Either wrap the agent that owns the channels, or configure the returned agent with its own `channels` on the same adapters and storage. If the hook throws, Mastra logs the error and rethrows it instead of falling back to the default agent.
 
@@ -904,13 +904,17 @@ const agent = new Agent({
     adapters: {
       slack: createSlackAdapter(),
     },
-    // Run threads pinned to the evented engine on a separate agent
+    // Threads pinned to the evented engine run on `eventedSupportAgent`, a copy of this
+    // agent configured with `durable: { executionEngine: 'evented' }`. `getThreadEngine`
+    // is your own lookup of the pin saved with the thread.
     dispatchAgent: async ({ threadId }) => {
-      return (await isEventedThread(threadId)) ? eventedSupportAgent : undefined
+      return (await getThreadEngine(threadId)) === 'evented' ? eventedSupportAgent : undefined
     },
   },
 })
 ```
+
+Import the `ResolveDispatchAgent` and `ResolveDispatchAgentContext` types from `@mastra/core/channels` to declare the hook separately.
 
 The `ResolveDispatchAgentContext` passed to the function:
 

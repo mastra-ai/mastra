@@ -6,3 +6,10 @@
 ---
 
 Added the `dispatchAgent` option to the Slack, Discord, Teams, and Telegram providers. The option is forwarded to every connected agent so each channel thread can run on a different agent.
+
+```ts
+const slack = new SlackProvider({
+  // getThreadEngine reads the engine pin saved with the thread
+  dispatchAgent: async ({ threadId }) => ((await getThreadEngine(threadId)) === 'evented' ? eventedAgent : undefined),
+});
+```

@@ -43,7 +43,7 @@
     "vitest": "^5.1.2"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.22.0 <2.0.0"
+    "@mastra/core": ">=1.91.0-0 <2.0.0-0"
   },
   "publishConfig": {
     "access": "public"

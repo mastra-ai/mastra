@@ -256,7 +256,9 @@ export class AgentChannels {
   /** Optional hook to resolve the internal thread id for newly-created channel threads. */
   private resolveThreadId: ResolveThreadId | undefined;
   /** Optional hook to pick the execution target per mapped thread. */
-  private resolveDispatchAgent: ResolveDispatchAgent | undefined;
+  protected resolveDispatchAgent: ResolveDispatchAgent | undefined;
+  /** Errors thrown by `resolveDispatchAgent`, so approval handling never reads them as a resume outcome. */
+  private dispatchAgentHookErrors = new WeakSet<object>();
   /**
    * The original `ChannelConfig` passed to the constructor.
    *
@@ -383,6 +385,7 @@ export class AgentChannels {
       });
     } catch (err) {
       this.log('error', 'dispatchAgent hook failed', { threadId: memory.thread, error: err });
+      if (typeof err === 'object' && err !== null) this.dispatchAgentHookErrors.add(err);
       throw err;
     }
     return agent ?? this.getDispatchAgent();
@@ -1201,7 +1204,9 @@ export class AgentChannels {
                 });
                 return;
               }
-              const resumeError = classifyResumeError(err);
+              // A hook failure says nothing about the run: the card stays answerable.
+              const hookError = typeof err === 'object' && err !== null && this.dispatchAgentHookErrors.has(err);
+              const resumeError = hookError ? undefined : classifyResumeError(err);
               if (resumeError === 'answered') {
                 // Remember it, so later clicks on this card neither resume nor read history.
                 if (card) {
