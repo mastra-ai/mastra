@@ -27,7 +27,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "firebase-admin": "^14.5.0"
+    "firebase-admin": "^14.7.0"
   },
   "devDependencies": {
     "@internal/auth": "workspace:*",
@@ -54,6 +54,6 @@
     "url": "https://github.com/mastra-ai/mastra/issues"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=24.12.0"
   }
 }

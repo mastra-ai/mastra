@@ -100,42 +100,12 @@
     "z-ai/glm-5"
   ],
   "reasoning": {
-    "qwen3.5-397b-a17b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "doubao-seed-2.0-code": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "doubao-seed-2.0-pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "doubao-seed-1.6": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "doubao-seed-1.6-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "doubao-seed-2.0-lite": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "qwen3-30b-a3b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "doubao-seed-2.0-mini": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen-turbo": [
       {
         "type": "toggle"
       }
@@ -150,12 +120,42 @@
         "type": "toggle"
       }
     ],
-    "qwen3-235b-a22b": [
+    "doubao-seed-2.0-code": [
       {
         "type": "toggle"
       }
     ],
-    "qwen-turbo": [
+    "doubao-seed-2.0-lite": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen3-30b-a3b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "doubao-seed-1.6": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen3.5-397b-a17b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "doubao-seed-2.0-pro": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "doubao-seed-1.6-flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen3-235b-a22b": [
       {
         "type": "toggle"
       }

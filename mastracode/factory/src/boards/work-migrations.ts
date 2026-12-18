@@ -1,6 +1,7 @@
 import { CREATE_CHANGE_REQUEST_TOOL, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 import { ICON_HUES } from '@internal/icons';
 import type { IconAppearance, StoredIcon } from '@internal/icons';
+import { REVIEW_EXIT_OUTCOMES } from '../review-verdict.js';
 import type {
   BoardMigrationContext,
   StoredBoardInput,
@@ -14,7 +15,7 @@ import { MAX_OUTCOMES, RETIRED_PHASE_TOOLS, REVIEW_CONTEXT } from './define-boar
 import type { OutcomeCounts } from './phase-outcomes.js';
 import { boardDefinitionOf, storedNextPhases } from './stored-board.js';
 import { workSeedWithTriage } from './work-seeds.js';
-import { BUILD_OBJECTIVE, OWN_CARD_HAND_OFF, workBoard } from './work.js';
+import { BUILD_OBJECTIVE, OWN_CARD_HAND_OFF, REVIEW_CHANGE_REQUEST_TOOL, workBoard } from './work.js';
 
 const MIGRATED_FIELDS = ['runner', 'exitTool', 'tools', 'autoStart', 'autoStartWhen', 'nextPhases'] as const;
 type MigratedField = (typeof MIGRATED_FIELDS)[number];
@@ -119,7 +120,7 @@ export function workSeedWithSelfReview(): StoredBoardInput {
   const phases = seed.phases.flatMap((phase): StoredPhaseInput[] => {
     if (phase.key === 'pr-review') {
       // Pull request review still ended with the retired verdict tool, which it was granted.
-      const { outcomes: _outcomes, ...review } = phase;
+      const { outcomes: _outcomes, exitTool: _exitTool, ...review } = phase;
       return [{ ...review, tools: ['factory_record_review_verdict', 'factory_review_source'] }];
     }
     if (phase.key !== 'execute') return [phase];
@@ -716,6 +717,51 @@ export const WORK_PHASE_ICONS_MIGRATION: StoredBoardMigration = {
   migrate: board => migrateWorkPhaseIcons(board),
 };
 
+/** Skills Factory ships for Work's Review, which publish their verdict through its exit tool. */
+const REVIEW_EXIT_SKILLS = new Set(['factory-review', 'factory-gitlab-review']);
+
+/**
+ * Ends a stored Work board's Review with the published review, as Work's own does: its review
+ * tool becomes the exit tool, and requested changes on a pull request Factory didn't open keep the
+ * card in Review. Only a Review still as Factory wrote it changes: run by Factory's review skill,
+ * granted the review tool, with no exit tool and exactly its approve and request-changes outcomes.
+ */
+export function migrateWorkReviewExit(board: StoredBoardRecord): ReturnType<StoredBoardMigration['migrate']> {
+  const filled: string[] = [];
+  const phases = board.phases.map((record): StoredPhaseInput => {
+    const phase = toInput(record);
+    if (phase.key !== 'pr-review' || phase.kind !== 'working' || phase.exitTool) return phase;
+    if (phase.runner?.context !== REVIEW_CONTEXT || !REVIEW_EXIT_SKILLS.has(phase.runner.skill ?? '')) return phase;
+    if (!phase.tools?.includes(REVIEW_CHANGE_REQUEST_TOOL)) return phase;
+    const outcomes = phase.outcomes ?? [];
+    const as = (key: string, to: string) => outcomes.some(outcome => outcome.key === key && outcome.to === to);
+    if (
+      outcomes.length !== 2 ||
+      !as(REVIEW_EXIT_OUTCOMES.approve, phase.key) ||
+      !as(REVIEW_EXIT_OUTCOMES.requestChanges, 'execute')
+    ) {
+      return phase;
+    }
+    filled.push('pr-review.exitTool', 'pr-review.outcomes');
+    return {
+      ...phase,
+      exitTool: { id: REVIEW_CHANGE_REQUEST_TOOL },
+      outcomes: [
+        ...outcomes,
+        { key: REVIEW_EXIT_OUTCOMES.authorChanges, label: 'Changes requested from the author', to: phase.key },
+      ],
+    };
+  });
+  if (filled.length === 0) return undefined;
+  return { board: { name: board.name, description: board.description, icon: board.icon, phases }, filled };
+}
+
+export const WORK_REVIEW_EXIT_MIGRATION: StoredBoardMigration = {
+  key: 'work-review-exit-v1',
+  boardKey: workBoard.id,
+  migrate: board => migrateWorkReviewExit(board),
+};
+
 /** The board migrations each project gets once, in order. */
 export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   WORK_PHASE_RUNNERS_MIGRATION,
@@ -726,4 +772,5 @@ export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   WORK_REVIEW_TOOLS_MIGRATION,
   WORK_BUILD_HAND_OFF_MIGRATION,
   WORK_PHASE_ICONS_MIGRATION,
+  WORK_REVIEW_EXIT_MIGRATION,
 ];

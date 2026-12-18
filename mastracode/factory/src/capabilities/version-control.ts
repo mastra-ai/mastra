@@ -302,6 +302,11 @@ export interface VersionControl {
   getPullRequest(input: PullRequestRef): Promise<PullRequest | null>;
   /** Verified provider logins for CLI guidance; never infer accounts from display names. */
   getPullRequestAssigneeLogins?(userIds: string[]): Promise<string[]>;
+  /**
+   * Whether `login` is the account Factory's builder opens change requests as on this connection.
+   * Optional: a provider without it never counts a change request as Factory's.
+   */
+  isFactoryAuthor?(input: { connection: IntegrationConnection; login: string }): Promise<boolean>;
   createPullRequest(input: CreatePullRequestInput): Promise<PullRequest>;
   updatePullRequest(input: UpdatePullRequestInput): Promise<PullRequest>;
   closePullRequest(input: PullRequestRef): Promise<PullRequest>;

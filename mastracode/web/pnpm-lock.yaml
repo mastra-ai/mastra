@@ -61,7 +61,7 @@ importers:
         version: 6.1.1
     devDependencies:
       '@ai-sdk/openai':
-        specifier: ^3.0.135
+        specifier: ^3.0.149
         version: 3.0.149(zod@4.6.7)
       '@copilotkit/aimock':
         specifier: ^1.29.0

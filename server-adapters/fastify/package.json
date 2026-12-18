@@ -1,6 +1,6 @@
 {
   "name": "@mastra/fastify",
-  "version": "1.5.34-alpha.15",
+  "version": "1.5.35",
   "description": "Mastra Fastify adapter for the server",
   "type": "module",
   "main": "dist/index.js",
@@ -31,7 +31,7 @@
     "@mastra/server": "workspace:*"
   },
   "devDependencies": {
-    "@ai-sdk/openai": "^2.0.139",
+    "@ai-sdk/openai": "^2.0.146",
     "@copilotkit/aimock": "^1.46.0",
     "@fastify/cors": "^11.4.3",
     "@fastify/swagger": "^9.9.2",

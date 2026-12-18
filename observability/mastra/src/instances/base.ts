@@ -405,6 +405,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       span.restoreEntityLineage(cached);
       span.restoreErrorCount(cached);
       span.requestContext = cached.requestContext;
+      span.startExported = cached.startExported;
     }
 
     // Rebuilding an existing completed segment must not reopen its outcome.
@@ -921,6 +922,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    */
   protected emitSpanStarted(span: AnySpan): void {
     const exportedSpan = this.getSpanForExport(span);
+    if (span instanceof BaseSpan) span.startExported = Boolean(exportedSpan);
     if (exportedSpan) {
       const event: TracingEvent = { type: TracingEventType.SPAN_STARTED, exportedSpan };
       this.emitTracingEvent(event);
@@ -966,6 +968,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
         ? this.getProcessedSpanForExport(processedSpan)
         : undefined
       : this.getSpanForExport(span);
+    if (span instanceof BaseSpan) span.endExported = Boolean(exportedSpan);
     if (exportedSpan) {
       const event: TracingEvent = { type: TracingEventType.SPAN_ENDED, exportedSpan };
       this.emitTracingEvent(event);
@@ -975,6 +978,17 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     // The span ended but was filtered out, so no bridge will see its end event.
     // Tell the bridge directly so it can drop the state it created for this span.
     this.releaseBridgeSpan(span);
+    this.passOnInternalUsage(span);
+
+    // Exporters that opened the span on its start event still wait for its end.
+    if (span instanceof BaseSpan && span.startExported && span.endTime) {
+      this.observabilityBus.emitSpanFilteredEvent({
+        type: 'span_filtered',
+        traceId: span.traceId,
+        spanId: span.id,
+        endTime: span.endTime,
+      });
+    }
   }
 
   /**
@@ -1100,21 +1114,45 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   }
 
   /**
+   * `spanFilter` runs on exported data, so a rollup can land on a span that
+   * the filter then drops. When no event of that span reached exporters, move
+   * its `internalUsage` to the next ancestor so the trace keeps the tokens.
+   * An ancestor that is still open is preferred, because the end of an ended
+   * one was already exported. The token metrics were emitted at rollup time
+   * and are not emitted again.
+   */
+  private passOnInternalUsage(span: AnySpan): void {
+    if (!(span instanceof BaseSpan) || span.startExported !== false || this.isFilteredFromExport(span)) return;
+    const usage = (span.attributes as { internalUsage?: UsageStats } | undefined)?.internalUsage;
+    if (!usage) return;
+    const ancestor = this.findExportedAncestor(span, true);
+    if (!ancestor) return;
+    const attrs = ancestor.attributes as { internalUsage?: UsageStats };
+    attrs.internalUsage = addUsageStats(attrs.internalUsage, usage);
+  }
+
+  /**
    * Walk up the parent chain to find the closest ancestor that will actually
    * reach exporters. Skips both internal-filtered ancestors and ancestors
    * whose type matches `excludeSpanTypes`, so the rollup target is one whose
    * mutated `internalUsage` attribute is visible in exported traces.
    *
    * Note: this does not preemptively run `spanFilter` — that filter can be
-   * async and have side effects, so the rare case of a `spanFilter`-dropped
-   * ancestor falls through.
+   * async and have side effects. `passOnInternalUsage` handles an ancestor
+   * that the filter drops. An ancestor that already ended with no event
+   * exported is skipped when a later ancestor can take the usage. With
+   * `openOnly`, every ancestor that already ended is skipped.
    */
-  private findExportedAncestor(span: AnySpan): AnySpan | undefined {
-    let ancestor: AnySpan | undefined = span.parent;
-    while (ancestor && this.isFilteredFromExport(ancestor)) {
-      ancestor = ancestor.parent;
+  private findExportedAncestor(span: AnySpan, openOnly = false): AnySpan | undefined {
+    let nearest: AnySpan | undefined;
+    for (let ancestor = span.parent; ancestor; ancestor = ancestor.parent) {
+      if (this.isFilteredFromExport(ancestor)) continue;
+      nearest ??= ancestor;
+      const neverExported =
+        ancestor instanceof BaseSpan && ancestor.startExported === false && ancestor.endExported === false;
+      if (!(openOnly ? ancestor.endTime : neverExported)) return ancestor;
     }
-    return ancestor;
+    return nearest;
   }
 
   /**

@@ -38,7 +38,7 @@
     "ioredis": "^6.0.0"
   },
   "devDependencies": {
-    "@ai-sdk/openai": "^3.0.135",
+    "@ai-sdk/openai": "^3.0.149",
     "@copilotkit/aimock": "^1.29.0",
     "@mastra/client-js": "link:../../client-sdks/client-js",
     "@mastra/playground-ui": "link:../../packages/playground-ui",
