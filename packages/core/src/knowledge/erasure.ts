@@ -196,15 +196,23 @@ export class Erasure {
     return true;
   }
   private async assertSettled(ledger: Ledger, stamp: Stamp, last?: PurgeEvent) {
-    if (!last) {
-      check(stamp.generation === '0');
+    if (last) {
+      check(last.state === 'active_erased' && (await this.checkpoint(ledger, last, 'purge-removed')));
+    }
+    const settled = last?.stamp.generation ?? '0';
+    if (stamp.generation === settled) {
+      check(stamp.withdrawalWatermark === (last?.stamp.withdrawalWatermark ?? '0'));
       return;
     }
-    check(
-      last.state === 'active_erased' &&
-        canonical(stamp) === canonical(last.stamp) &&
-        (await this.checkpoint(ledger, last, 'purge-removed')),
-    );
+    // Withdrawals advance the shared generation without adding purge events. A matching
+    // watermark alone cannot explain a gap: require a withdrawal at every intervening step.
+    const rows = tenantRows.get(ledger);
+    check(rows && stamp.withdrawalWatermark === stamp.generation);
+    const withdrawals = new Set(await rows.values('withdrawal', 'log'));
+    const start = BigInt(settled);
+    const end = BigInt(stamp.generation);
+    check(end > start && end - start <= BigInt(withdrawals.size));
+    for (let generation = start + 1n; generation <= end; generation++) check(withdrawals.has(String(generation)));
   }
   private async inspect(tx: KnowledgeStorage, ledger: Ledger, groupId: string) {
     const group = await this.host.capture(tx, groupId);
