@@ -129,11 +129,11 @@ await mastra.groups.create({
 
 A message addresses a participant when it contains their `@handle`. Messages from people also address participants named without the `@`. `@everyone`, `@all`, and `@here` address every member. A message that addresses nobody goes to the agent who spoke last, or to the first member that isn't an observer.
 
-An agent's turn runs as many model steps as the agent allows, so a tool's result reaches the agent before it posts. Set `defaultOptions.maxSteps` on the agent to change the limit. By default a turn still makes one post, and an agent takes at most one conversation action (reply, branch, resolve, report, or ask) per turn.
+An agent's turn runs as many model steps as the agent allows. A tool's result goes back to the agent before it posts. Set `defaultOptions.maxSteps` on the agent to change the limit. By default a turn still makes one post, and an agent takes at most one conversation action (reply, branch, resolve, report, or ask) per turn.
 
 ### Post through a tool
 
-By default an agent's text output is its post. Set `reply: 'tool'` on a participant to have it post only by calling `group_reply`. Each call is one post, the agent can call it more than once in a turn, its text output isn't posted, and a turn without a call stays silent. Use it for agents that work through several tool steps and should only post what they choose to:
+By default an agent's text output is its post. Set `reply: 'tool'` on a participant to have it post only by calling `group_reply`. Each call is one post, the agent can call it more than once in a turn, its text output isn't posted, and a turn without a call posts nothing. Use it for agents that work through several tool steps and should only post what they choose to:
 
 ```typescript
 const group = new Group({
@@ -224,7 +224,11 @@ Observer agents can also open threads on their own, and an addressed agent opens
 
 Each conversation has a team board for work participants commit to. In a group turn, agents get `group_task_create`, `group_task_update`, and `group_task_check`. These work like the built-in task tools (same task records, readable IDs such as `task_research_competitors`, same result format) and add `assignee`, `brief`, and `result`. Assigning a task to a participant gives them a turn to work on it in its own thread.
 
-A task's `content` is its short title. Add a `brief` with the full instructions: the task's thread opens with the brief, or with the content when there is none. Set `briefing: 'private'` to give the brief only to the assignee, in the prompt of each of its turns, and open the thread with the content instead. After the assignee's first turn, its last message (or the task's result, if the task is already completed) is posted back to the parent conversation. The thread then stays open: people and agents can keep posting in it, and the router decides who answers. Completing the task closes the thread.
+A task's `content` is its short title. Add a `brief` with the full instructions: the task's thread opens with the brief, or with the content when there is none. Set `briefing: 'private'` to give the brief only to the assignee, in the prompt of each of its turns, and open the thread with the content instead. After the assignee's first turn, its last message (or the task's result, if the task is already completed) is posted back to the parent conversation. People and agents can keep posting in the thread afterwards, and the router decides who answers. Completing the task closes the thread.
+
+Set `backgroundTasks: true` on the group to run each assigned task in its thread in the background. The conversation takes new posts while assignees work, and tasks for the same assignee run in parallel. When a task completes, the agent that created it gets a turn in the main conversation to report the result. The task's thread remains open for follow-ups. Background work runs in the server's memory and doesn't continue after a restart.
+
+Agents also get `group_task_post`, which posts a message in another task's thread for that task's assignee to answer. A lead can use it to pass a reviewer's feedback to the agent that did the work.
 
 The team board is separate from an agent's own `task_write` checklist: the board lives in the conversation thread's `task` thread state, the checklist in the agent's thread. Both survive restarts. Use the client SDK to manage team tasks from your app:
 
@@ -263,7 +267,7 @@ The paused run is saved, so it survives restarts. The next human post answers it
 
 ## Resuming interrupted runs
 
-While agents are taking turns after a post, the conversation saves the run (who still needs to answer, the turn count, and tasks being worked) in its thread's `run` thread state. The saved state is cleared when the run finishes or is cancelled. If the process crashes or a turn fails, it stays, and you can continue from where the run stopped:
+The conversation saves the run (who still needs to answer, the turn count, and tasks being worked) in its thread's `run` thread state for as long as agents are taking turns after a post. The saved state is cleared when the run finishes or is cancelled. If the process crashes or a turn fails, it stays, and you can continue from where the run stopped:
 
 ```typescript
 const conversation = await group.getConversation(conversationId)
