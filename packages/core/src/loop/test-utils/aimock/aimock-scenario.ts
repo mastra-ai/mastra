@@ -144,12 +144,13 @@ export async function createSharedAgent(
 /**
  * The agent of `shared` as another process sees it: a second {@link Mastra} instance with the same agent id and
  * storage and its own pubsub, so it can resume the runs `shared` parked but holds none of their in-process state.
- * Pass the same `opts` that built `shared`.
+ * Pass the same `opts` that built `shared`, and optionally the other process's own pubsub.
  */
 export async function createSharedAgentInAnotherProcess(
   llm: LLMock,
   shared: { agent: Agent; mastra: any },
   opts: Omit<Parameters<typeof createSharedAgent>[1], 'pubsub'> = {},
+  pubsub: EventEmitterPubSub = new EventEmitterPubSub(),
 ): Promise<{ agent: Agent; mastra: any }> {
   return buildScenarioAgent({
     llm,
@@ -157,7 +158,7 @@ export async function createSharedAgentInAnotherProcess(
     inputProcessorsOnAgent: true,
     agentId: shared.agent.id,
     storage: shared.mastra.getStorage(),
-    pubsub: new EventEmitterPubSub(),
+    pubsub,
   });
 }
 

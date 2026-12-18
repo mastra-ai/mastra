@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { DurableStepIds } from '../../../../agent/durable/constants';
-import { enableThreadAdmission } from '../../../../agent/durable/thread-admission';
+import { enableThreadAdmission, isThreadAdmissionEnabled } from '../../../../agent/durable/thread-admission';
+import { agentThreadStreamRuntime } from '../../../../agent/thread-stream-runtime';
+import { EventEmitterPubSub } from '../../../../events/event-emitter';
+import { Mastra } from '../../../../mastra';
 import { MockMemory } from '../../../../memory/mock';
 import type { Processor } from '../../../../processors';
 import { createTool } from '../../../../tools';
@@ -37,15 +41,81 @@ async function drain(result: { fullStream: AsyncIterable<any> } | { output: { fu
   return { text, types };
 }
 
+/** A thread's lease key names its resource and thread; a claimed owner's lease key has a prefix of its own. */
+const isThreadLeaseKey = (key: string) => key.includes('\u0000') && !key.startsWith('thread-claim:');
+
+/**
+ * A process's pubsub whose thread lease is unavailable: every lease call for a thread rejects (or, with `reject`
+ * off, only records), as a lease backend that is down would. Other leases, a claimed owner's included, still work.
+ * Two of them on one `bus` deliver each other's events as one shared broker does for two processes, while each keeps
+ * its own thread runtime.
+ */
+class ThreadLeaseRejectingPubSub extends EventEmitterPubSub {
+  readonly threadLeaseCalls: string[] = [];
+  readonly #reject: boolean;
+
+  constructor(reject = true, bus?: EventEmitter) {
+    super(bus);
+    this.#reject = reject;
+  }
+
+  #use(method: string, key: string) {
+    if (!isThreadLeaseKey(key)) return;
+    this.threadLeaseCalls.push(method);
+    if (this.#reject) throw new Error(`The thread lease is unavailable (${method})`);
+  }
+
+  override async acquireLease(key: string, owner: string, ttlMs: number) {
+    this.#use('acquireLease', key);
+    return super.acquireLease(key, owner, ttlMs);
+  }
+
+  override async getLeaseOwner(key: string) {
+    this.#use('getLeaseOwner', key);
+    return super.getLeaseOwner(key);
+  }
+
+  override async releaseLease(key: string, owner: string) {
+    this.#use('releaseLease', key);
+    return super.releaseLease(key, owner);
+  }
+
+  override async renewLease(key: string, owner: string, ttlMs: number) {
+    this.#use('renewLease', key);
+    return super.renewLease(key, owner, ttlMs);
+  }
+
+  override async transferLease(key: string, fromOwner: string, toOwner: string, ttlMs: number) {
+    this.#use('transferLease', key);
+    return super.transferLease(key, fromOwner, toOwner, ttlMs);
+  }
+}
+
 // Storage thread admission is opt-in and off by default (COR-1713). These scenarios turn it on for two Mastra
 // instances that share storage but nothing else, as two servers of one deployment do. Neither instance sees the
-// other's in-process thread runtime or pubsub lease, so only storage can serialize their turns.
+// other's in-process thread runtime or pubsub, so only storage can serialize their turns. Their thread lease is
+// unavailable: an admitted run never uses it, so every scenario also checks that nothing asked for it.
 describeForAllEngines(
   'Two servers answering the same conversation take turns (#30069, COR-1713)',
   engine => {
     const getMock = useLoopScenarioAimock();
+    let pubsubs: ThreadLeaseRejectingPubSub[] = [];
+    const leaseFreePubSub = (bus?: EventEmitter) => {
+      const pubsub = new ThreadLeaseRejectingPubSub(true, bus);
+      pubsubs.push(pubsub);
+      return pubsub;
+    };
+    beforeEach(() => {
+      pubsubs = [];
+    });
+    afterEach(() => {
+      expect(pubsubs.flatMap(pubsub => pubsub.threadLeaseCalls)).toEqual([]);
+    });
 
-    async function twoServers(extra: { inputProcessors?: Processor[] } = {}) {
+    /** With `linked`, the servers share one broker, as processes of one deployment do, so each hears the other's runs. */
+    async function twoServers(extra: { inputProcessors?: Processor[]; linked?: boolean } = {}) {
+      const { linked, ...agentOptions } = extra;
+      const bus = linked ? new EventEmitter() : undefined;
       const llm = getMock();
       const log: string[] = [];
       const toolEntered = gate();
@@ -98,9 +168,9 @@ describeForAllEngines(
       );
 
       const memory = new MockMemory({ options: { lastMessages: 20 } });
-      const options = { engine, memory, tools: { lookup }, ...extra };
-      const serverA = await createSharedAgent(llm, options);
-      const serverB = await createSharedAgentInAnotherProcess(llm, serverA, options);
+      const options = { engine, memory, tools: { lookup }, ...agentOptions };
+      const serverA = await createSharedAgent(llm, { ...options, pubsub: leaseFreePubSub(bus) });
+      const serverB = await createSharedAgentInAnotherProcess(llm, serverA, options, leaseFreePubSub(bus));
       enableThreadAdmission(serverA.mastra);
       enableThreadAdmission(serverB.mastra);
       return { serverA, serverB, memory, log, requests, toolEntered, toolReleased };
@@ -319,8 +389,8 @@ describeForAllEngines(
       );
       const memory = new MockMemory({ options: { lastMessages: 20 } });
       const options = { engine, memory, tools: { ask } };
-      const serverA = await createSharedAgent(llm, options);
-      const serverB = await createSharedAgentInAnotherProcess(llm, serverA, options);
+      const serverA = await createSharedAgent(llm, { ...options, pubsub: leaseFreePubSub() });
+      const serverB = await createSharedAgentInAnotherProcess(llm, serverA, options, leaseFreePubSub());
       enableThreadAdmission(serverA.mastra);
       enableThreadAdmission(serverB.mastra);
       const thread = randomUUID();
@@ -419,7 +489,7 @@ describeForAllEngines(
         { toolCalls: [{ id: 'call_hang', name: 'hanging', arguments: {} }] },
       );
       const memory = new MockMemory({ options: { lastMessages: 20 } });
-      const server = await createSharedAgent(llm, { engine, memory, tools: { hanging } });
+      const server = await createSharedAgent(llm, { engine, memory, tools: { hanging }, pubsub: leaseFreePubSub() });
       enableThreadAdmission(server.mastra);
       const thread = randomUUID();
       const resource = randomUUID();
@@ -643,7 +713,7 @@ describeForAllEngines(
       expect(JSON.stringify(messages)).not.toContain('explode');
     }, 30_000);
 
-    it('without the opt-in, runs never record a thread execution', async () => {
+    it('without the opt-in, runs never record a thread execution and keep the thread lease', async () => {
       const llm = getMock();
       const entered = gate();
       const release = gate();
@@ -663,7 +733,8 @@ describeForAllEngines(
       );
       llm.on({ endpoint: 'chat' }, { content: 'done' });
       const memory = new MockMemory({ options: { lastMessages: 20 } });
-      const { agent } = await createSharedAgent(llm, { engine, memory, tools: { wait } });
+      const recording = new ThreadLeaseRejectingPubSub(false);
+      const { agent } = await createSharedAgent(llm, { engine, memory, tools: { wait }, pubsub: recording });
       const thread = randomUUID();
       const resource = randomUUID();
       const run = drain(await agent.stream('hello', { memory: { thread, resource }, maxSteps: 3 }));
@@ -672,11 +743,18 @@ describeForAllEngines(
         const store = (await memory.storage.getStore('memory'))!;
         const lookup = await store.getThreadExecution({ threadId: thread, resourceId: resource });
         expect(lookup.status === 'found' && lookup.current.kind).not.toBe('managed');
+        expect(recording.threadLeaseCalls).toContain('acquireLease');
       } finally {
         release.release();
         await run;
       }
     }, 30_000);
+
+    it('a deployment opts in through its config, and an instance without it keeps the lease', () => {
+      expect(isThreadAdmissionEnabled(new Mastra({ logger: false, threadCoordination: 'storage' }))).toBe(true);
+      expect(isThreadAdmissionEnabled(new Mastra({ logger: false, threadCoordination: 'lease' }))).toBe(false);
+      expect(isThreadAdmissionEnabled(new Mastra({ logger: false }))).toBe(false);
+    });
 
     it('a conversation whose server died before starting its reply is answered by another server', async () => {
       // Crash before dispatch: the dead server was admitted and saved nothing else. Its claim lapsed.
@@ -771,6 +849,355 @@ describeForAllEngines(
         await firstDone.catch(() => {});
       }
     }, 30_000);
+
+    it('a message queued behind a reply on the same server starts the next turn once the reply ends', async () => {
+      const { serverA, memory, log, toolEntered, toolReleased } = await twoServers();
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const firstDone = serverA.agent.stream('first: where is my order?', {
+        memory: { thread, resource },
+        maxSteps: 3,
+      });
+      const drained = firstDone.then(drain);
+      try {
+        await toolEntered.promise;
+        const queued = serverA.agent.queueMessage('second: thanks!', { resourceId: resource, threadId: thread });
+        toolReleased.release();
+        expect((await drained).text).toBe('Order A-1 has shipped.');
+        await queued.accepted;
+        await expect.poll(() => log.includes('model:second')).toBe(true);
+        const store = (await memory.storage.getStore('memory'))!;
+        await expect
+          .poll(() => store.getThreadExecution({ threadId: thread, resourceId: resource }))
+          .toEqual({ status: 'found', current: { kind: 'idle' } });
+        const { messages } = await store.listMessages({ threadId: thread, perPage: false });
+        expect(JSON.stringify(messages)).toContain('You are welcome.');
+      } finally {
+        toolReleased.release();
+        await drained.catch(() => {});
+      }
+    }, 30_000);
+
+    // Technical: the sender read an idle thread, and another server's reply took it before the wake was admitted. The
+    // wake gives the message back before it saved anything, and the router hands it to that reply.
+    it('a message that wakes a conversation another server just took reaches that reply instead', async () => {
+      const { serverA, serverB, memory, toolEntered, toolReleased } = await twoServers();
+      const llm = getMock();
+      const followUps: ChatRequest[] = [];
+      llm.on(
+        {
+          endpoint: 'chat',
+          predicate: body => {
+            const matched = lastUser(body as ChatRequest).includes('also:');
+            if (matched) followUps.push(body as ChatRequest);
+            return matched;
+          },
+        },
+        { content: 'Both orders have shipped.' },
+      );
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const store = (await memory.storage.getStore('memory'))!;
+      const firstDone = serverA.agent.stream('first: where is my order?', {
+        memory: { thread, resource },
+        maxSteps: 3,
+      });
+      const drained = firstDone.then(drain);
+      const lookup = vi.spyOn(store, 'getThreadExecution');
+      try {
+        await toolEntered.promise;
+        const running = await store.getThreadExecution({ threadId: thread, resourceId: resource });
+        const runId = (running as any).current.execution.runId as string;
+        // The sender's read happened before the reply took the conversation.
+        lookup.mockResolvedValueOnce({ status: 'found', current: { kind: 'idle' } });
+        const sent = serverB.agent.sendMessage('also: and order B-2?', { resourceId: resource, threadId: thread });
+        expect(await sent.accepted).toEqual({ action: 'deliver', runId });
+
+        toolReleased.release();
+        expect((await drained).text).toBe('Both orders have shipped.');
+        expect(JSON.stringify(followUps[0]!.messages)).toContain('and order B-2?');
+        const { messages } = await store.listMessages({ threadId: thread, perPage: false });
+        expect(messages.filter(message => JSON.stringify(message.content).includes('and order B-2?'))).toHaveLength(1);
+        expect(await store.listPendingSignals({ threadId: thread })).toEqual([]);
+      } finally {
+        lookup.mockRestore();
+        toolReleased.release();
+        await drained.catch(() => {});
+      }
+    }, 30_000);
+
+    // Technical: the subscribing server never saw the run, and its thread lease is unavailable; storage names the run
+    // holding the thread, and a stop from that server reaches it. (#30797, #31086)
+    it('a server that never saw the conversation shows the reply running elsewhere and can stop it', async () => {
+      const { serverA, serverB, memory, toolEntered, toolReleased } = await twoServers();
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const store = (await memory.storage.getStore('memory'))!;
+      const firstDone = serverA.agent.stream('first: where is my order?', {
+        memory: { thread, resource },
+        maxSteps: 3,
+      });
+      const drained = firstDone.then(drain);
+      try {
+        await toolEntered.promise;
+        const running = await store.getThreadExecution({ threadId: thread, resourceId: resource });
+        const runId = (running as any).current.execution.runId as string;
+
+        const subscription = await serverB.agent.subscribeToThread({
+          resourceId: resource,
+          threadId: thread,
+          withInitialHistory: true,
+        });
+        const reader = subscription.stream[Symbol.asyncIterator]();
+        const first = await reader.next();
+        expect(first.value).toMatchObject({ type: 'thread-history', payload: { activeRunId: runId } });
+        subscription.unsubscribe();
+
+        const requested = vi.spyOn(agentThreadStreamRuntime, 'requestThreadRunAbort');
+        try {
+          await expect(
+            serverB.agent.__abortThreadStreamAcrossProcesses({ resourceId: resource, threadId: thread }),
+          ).resolves.toBe(true);
+          expect(requested).toHaveBeenCalledWith(expect.anything(), expect.anything(), runId);
+        } finally {
+          requested.mockRestore();
+        }
+      } finally {
+        toolReleased.release();
+        await drained.catch(() => {});
+      }
+    }, 30_000);
+
+    // Technical: two senders reach server B together. The first read an idle thread and wakes it; the second joins
+    // that wake's reservation. The reply on server A took the thread first, so the wake gives its message back and
+    // the joined sender, whose queued copy went with the reservation, sends again: both reach that reply, once.
+    it('two messages racing to wake a conversation another server just took both reach that reply', async () => {
+      const { serverA, serverB, memory, toolEntered, toolReleased } = await twoServers();
+      const llm = getMock();
+      const followUps: ChatRequest[] = [];
+      llm.on(
+        {
+          endpoint: 'chat',
+          predicate: body => {
+            const matched = JSON.stringify((body as ChatRequest).messages).includes('also:');
+            if (matched) followUps.push(body as ChatRequest);
+            return matched;
+          },
+        },
+        { content: 'Both orders have shipped.' },
+      );
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const store = (await memory.storage.getStore('memory'))!;
+      const drained = serverA.agent
+        .stream('first: where is my order?', { memory: { thread, resource }, maxSteps: 3 })
+        .then(drain);
+      const read = store.getThreadExecution.bind(store);
+      const wakeAdmitting = gate();
+      const admissionHeld = gate();
+      let reads = 0;
+      const lookup = vi.spyOn(store, 'getThreadExecution').mockImplementation(async input => {
+        reads++;
+        // The first sender's read happened before the reply took the conversation.
+        if (reads === 1) return { status: 'found', current: { kind: 'idle' } };
+        // Its wake's admission waits until the second sender joined the reservation.
+        if (reads === 2) {
+          wakeAdmitting.release();
+          await admissionHeld.promise;
+        }
+        return read(input);
+      });
+      try {
+        await toolEntered.promise;
+        const running = await read({ threadId: thread, resourceId: resource });
+        const runId = (running as any).current.execution.runId as string;
+        const target = { resourceId: resource, threadId: thread };
+        const waking = serverB.agent.sendMessage('also: and order B-2?', target);
+        await wakeAdmitting.promise;
+        const joined = serverB.agent.sendMessage('also: and order C-3?', target);
+        admissionHeld.release();
+
+        expect(await waking.accepted).toEqual({ action: 'deliver', runId });
+        expect(await joined.accepted).toEqual({ action: 'deliver', runId });
+        toolReleased.release();
+        expect((await drained).text).toBe('Both orders have shipped.');
+        const sent = JSON.stringify(followUps.map(request => request.messages));
+        expect(sent).toContain('and order B-2?');
+        expect(sent).toContain('and order C-3?');
+        const { messages } = await store.listMessages({ threadId: thread, perPage: false });
+        for (const text of ['and order B-2?', 'and order C-3?']) {
+          expect(messages.filter(message => JSON.stringify(message.content).includes(text))).toHaveLength(1);
+        }
+      } finally {
+        lookup.mockRestore();
+        admissionHeld.release();
+        toolReleased.release();
+        await drained.catch(() => {});
+      }
+    }, 30_000);
+
+    // Technical: server B follows the thread, so it knows the reply server A runs. A turn that waits on B for that reply
+    // must not take its place there: a stop or a message sent through B still reaches the reply on A. Durable engine
+    // only: evented workers on one shared in-process bus would both take each step.
+    it.runIf(engine === 'durable')(
+      'a turn waiting on a server for a reply elsewhere leaves stops and messages to that reply',
+      async () => {
+        const { serverA, serverB, memory, toolEntered, toolReleased, log } = await twoServers({ linked: true });
+        const llm = getMock();
+        llm.on(
+          { endpoint: 'chat', predicate: body => JSON.stringify((body as ChatRequest).messages).includes('also:') },
+          { content: 'Noted.' },
+        );
+        const thread = randomUUID();
+        const resource = randomUUID();
+        const opts = { memory: { thread, resource }, maxSteps: 3 };
+        const store = (await memory.storage.getStore('memory'))!;
+        const subscription = await serverB.agent.subscribeToThread({ resourceId: resource, threadId: thread });
+        const first = await serverA.agent.stream('first: where is my order?', opts);
+        const drained = drain(first);
+        try {
+          await toolEntered.promise;
+          const runId = ('runId' in first ? first.runId : (first as any).output.runId) as string;
+          await vi.waitFor(() =>
+            expect(serverB.agent.getActiveThreadRunId?.({ resourceId: resource, threadId: thread })).toBe(runId),
+          );
+
+          const waiting = serverB.agent.stream('second: thanks!', opts);
+          await new Promise(resolve => setTimeout(resolve, 100));
+          expect(serverB.agent.getActiveThreadRunId?.({ resourceId: resource, threadId: thread })).toBe(runId);
+
+          const sent = serverB.agent.sendMessage('also: and order B-2?', { resourceId: resource, threadId: thread });
+          expect(await sent.accepted).toEqual({ action: 'deliver', runId });
+
+          // The stop goes to the reply on A, with its queued input; the waiting turn stays queued behind it.
+          expect(
+            serverB.agent.abortThreadStream({ resourceId: resource, threadId: thread, clearPendingSignals: true }),
+          ).toBe(true);
+          toolReleased.release();
+          expect((await drained).types).toContain('abort');
+          expect((await drain(await waiting)).text).toBe('You are welcome.');
+          expect(log).toContain('model:second');
+          await expect
+            .poll(() => store.getThreadExecution({ threadId: thread, resourceId: resource }))
+            .toEqual({ status: 'found', current: { kind: 'idle' } });
+        } finally {
+          subscription.unsubscribe();
+          toolReleased.release();
+          await drained.catch(() => {});
+        }
+      },
+      30_000,
+    );
+
+    it('a stop sent to a reply parked on a server that is gone cancels it and frees the conversation', async () => {
+      const { serverA, serverB, store, thread, resource, runId, held, loopSnapshot } = await parkedOnQuestion();
+      // The parking server stops: nothing there answers a stop any more.
+      await serverA.mastra.shutdown();
+      await expect(
+        serverB.agent.__abortThreadStreamAcrossProcesses({ resourceId: resource, threadId: thread }),
+      ).resolves.toBe(true);
+      await expect.poll(held).toBeUndefined();
+      expect(await store.getThreadExecution({ threadId: thread, resourceId: resource })).toEqual({
+        status: 'found',
+        current: { kind: 'idle' },
+      });
+      const snapshot = await loopSnapshot();
+      expect(snapshot === null || snapshot.status === 'canceled').toBe(true);
+      // A later answer finds nothing to resume.
+      await expect(serverB.agent.resume(runId, { name: 'Dero' }, { toolCallId: 'call_ask' } as any)).rejects.toThrow();
+    }, 30_000);
   },
   { skip: ['normal', 'fs', 'inngest'] },
+);
+
+// Legacy and mixed modes keep their thread lease in a deployment that opted in, and a run never continues under a
+// coordination it did not start with.
+describeForAllEngines(
+  'Thread coordination keeps the lease where storage does not hold the thread (COR-1713)',
+  engine => {
+    const getMock = useLoopScenarioAimock();
+
+    it.runIf(engine !== 'normal')(
+      'a run parked under the lease is not resumed once the deployment coordinates through storage',
+      async () => {
+        const llm = getMock();
+        const ask = createTool({
+          id: 'ask',
+          description: 'Ask the customer which user to find.',
+          inputSchema: z.object({}),
+          suspendSchema: z.object({ question: z.string() }),
+          resumeSchema: z.object({ name: z.string() }),
+          execute: async (_input, context) => {
+            if (!context?.agent?.resumeData) return context?.agent?.suspend({ question: 'Which user?' });
+            return { found: context.agent.resumeData.name };
+          },
+        });
+        llm.on(
+          { endpoint: 'chat', predicate: body => !(body as ChatRequest).messages?.some(m => m.role === 'tool') },
+          { toolCalls: [{ id: 'call_ask', name: 'ask', arguments: {} }] },
+        );
+        llm.on({ endpoint: 'chat' }, { content: 'Found Dero.' });
+        const memory = new MockMemory({ options: { lastMessages: 20 } });
+        const server = await createSharedAgent(llm, { engine, memory, tools: { ask } });
+        const thread = randomUUID();
+        const resource = randomUUID();
+        const started = await server.agent.stream('lookup: find a user', {
+          memory: { thread, resource },
+          maxSteps: 3,
+          closeOnSuspend: true,
+        });
+        const runId = ('runId' in started ? started.runId : (started as any).output.runId) as string;
+        expect((await drain(started)).types).toContain('tool-call-suspended');
+        const workflows = (await server.mastra.getStorage().getStore('workflows'))!;
+        await expect
+          .poll(
+            async () =>
+              (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId }))?.status,
+          )
+          .toBe('suspended');
+
+        // The deployment switched without finishing or canceling its parked runs.
+        enableThreadAdmission(server.mastra);
+        await expect(
+          server.agent.resume(runId, { name: 'Dero' }, { toolCallId: 'call_ask' } as any),
+        ).rejects.toMatchObject({ id: 'DURABLE_AGENT_THREAD_COORDINATION_CHANGED' });
+        // Nothing was written: the run is still parked and the thread records no execution.
+        expect(
+          (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId }))?.status,
+        ).toBe('suspended');
+        const lookup = await (await memory.storage.getStore('memory'))!.getThreadExecution({
+          threadId: thread,
+          resourceId: resource,
+        });
+        expect(lookup.status === 'found' && lookup.current.kind).not.toBe('managed');
+      },
+      30_000,
+    );
+
+    // A plain agent's runs, and a durable agent's whose memory is resolved per request, are never admitted.
+    it('an agent storage does not admit keeps the thread lease in a deployment that opted in', async () => {
+      const llm = getMock();
+      llm.on({ endpoint: 'chat' }, { content: 'hello' });
+      const memory = new MockMemory({ options: { lastMessages: 20 } });
+      const recording = new ThreadLeaseRejectingPubSub(false);
+      const { agent, mastra } = await createSharedAgent(llm, {
+        engine,
+        memory: (engine === 'normal' ? memory : () => memory) as any,
+        pubsub: recording,
+      });
+      enableThreadAdmission(mastra);
+      const thread = randomUUID();
+      const resource = randomUUID();
+      expect((await drain(await agent.stream('hello', { memory: { thread, resource }, maxSteps: 1 }))).text).toBe(
+        'hello',
+      );
+      expect(recording.threadLeaseCalls).toContain('acquireLease');
+      const lookup = await (await memory.storage.getStore('memory'))!.getThreadExecution({
+        threadId: thread,
+        resourceId: resource,
+      });
+      expect(lookup.status === 'found' && lookup.current.kind).not.toBe('managed');
+    }, 30_000);
+  },
+  { skip: ['fs', 'inngest'] },
 );

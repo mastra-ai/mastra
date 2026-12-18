@@ -352,7 +352,7 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
-import { isQueuedThreadTurn } from './queued-thread-turns';
+import { isIdleWakeTurn, isQueuedThreadTurn } from './queued-thread-turns';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
@@ -2283,22 +2283,37 @@ export class Agent<
     if (!mastra || !this.__admitsThreads() || !this.__hasFixedMemory()) return undefined;
     const memory = await this.getMemory();
     if (!memory) return undefined;
-    const store = await selectThreadAdmissionStore({
-      mastra,
-      memory,
-      logger: this.logger,
-      agentPubSub: this.getPubSub(),
+    // Decided from configuration alone, so the answer for this memory is kept; a selection that failed is not.
+    const cached = this.#threadAdmissionRoutingCache;
+    if (cached?.memory === memory) return cached.routing;
+    const routing = (async () => {
+      const store = await selectThreadAdmissionStore({
+        mastra,
+        memory,
+        logger: this.logger,
+        agentPubSub: this.getPubSub(),
+      });
+      if (!store) return undefined;
+      return {
+        store,
+        retireEnded: (
+          threadId: string,
+          resourceId: string,
+          held: Parameters<ThreadAdmissionRouting['isIdleTurn']>[0],
+        ) => retireEndedThreadExecution({ mastra, store, threadId, resourceId, held }),
+        whileIdle: (threadId: string, resourceId: string, work: () => Promise<void>) =>
+          runWhileThreadIdle({ mastra, store, threadId, resourceId, agentId: this.id, work }),
+        isIdleTurn: isIdleThreadTurn,
+      };
+    })();
+    this.#threadAdmissionRoutingCache = { memory, routing };
+    routing.catch(() => {
+      if (this.#threadAdmissionRoutingCache?.routing === routing) this.#threadAdmissionRoutingCache = undefined;
     });
-    if (!store) return undefined;
-    return {
-      store,
-      retireEnded: (threadId, resourceId, held) =>
-        retireEndedThreadExecution({ mastra, store, threadId, resourceId, held }),
-      whileIdle: (threadId, resourceId, work) =>
-        runWhileThreadIdle({ mastra, store, threadId, resourceId, agentId: this.id, work }),
-      isIdleTurn: isIdleThreadTurn,
-    };
+    return routing;
   }
+
+  #threadAdmissionRoutingCache?: { memory: object; routing: Promise<ThreadAdmissionRouting | undefined> };
 
   #runLog(): AgentRunLog {
     return { bus: this.__getStreamBus(), usesSharedRunLog: this.__usesSharedRunLog() };
@@ -11057,6 +11072,16 @@ export class Agent<
     }
   }
 
+  /** Whether the run's execution claim is live in storage. A missing record or a failed read counts as not live. */
+  async #storedRunClaimIsLive(runId: string): Promise<boolean> {
+    try {
+      const store = await this.#mastra?.getStorage()?.getStore('workflows');
+      return (await store?.getRunOwnership({ runId }))?.live === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Whether the run's stored status says it is still running. A failed read counts as not running. */
   async #storedRunIsRunning(runId: string): Promise<boolean> {
     try {
@@ -11103,9 +11128,32 @@ export class Agent<
     return this.#abortThreadLeaseOwner(options);
   }
 
-  /** Stop the lease owner even when this process has no thread subscription. */
+  /**
+   * Stop the thread's run even when this process has no thread subscription: the run storage records on the thread
+   * when this agent's runs are admitted to it, the thread lease's owner otherwise.
+   */
   async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
-    const runId = await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
+    // Only a deployment that admits this agent's runs through storage, and only for a thread with a resource, as for
+    // a start: the thread's store names the run, which holds no lease.
+    const routing = options.resourceId ? await this.__threadAdmissionRouting() : undefined;
+    let runId: string | undefined;
+    if (routing) {
+      const held = await agentThreadStreamRuntime.getStoredThreadRun(routing.store, options);
+      // A run of another agent, or of a writer without admission, is not this agent's to stop.
+      if (!held?.admitted || held.agentId !== this.id) return false;
+      if (options.expectedRunId !== undefined && options.expectedRunId !== held.runId) return false;
+      if (held.parked && !this.#producesThreadStream(false)) {
+        // The process holding a parked run may be gone, so the run is canceled in storage through the guarded parked
+        // cancellation, which takes it only while it is still parked and gives its thread back. A holder that stops it
+        // first, or a resume that took it first, leaves it alone.
+        return this.__abortRunAcknowledged(held.runId);
+      }
+      // An execution whose claim lapsed or is missing stopped with its process: nothing would act on a stop.
+      if (!held.parked && !(await this.#storedRunClaimIsLive(held.runId))) return false;
+      runId = held.runId;
+    } else {
+      runId = await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
+    }
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
@@ -11245,6 +11293,35 @@ export class Agent<
     }
     const previous = await resumeThreadExecution({ ...admitted, execution, logger: this.logger });
     return { ...admitted, execution, previous };
+  }
+
+  /**
+   * Refuse to continue a run whose thread coordination differs from the one this deployment uses for the agent now: a
+   * run started under the thread lease is invisible to runs admitted through storage, and the other way round, so the
+   * two would write to the thread at once. Runs are finished, or parked runs canceled, before a deployment switches.
+   * Runs that hold no thread (threadless or read-only) are not affected. Rejects before the run writes anything.
+   */
+  async #assertThreadCoordinationUnchanged(
+    runId: string,
+    input: DurableAgenticWorkflowInput | undefined,
+    method: 'resume' | 'recover',
+  ): Promise<void> {
+    if (!input) return;
+    const { threadId, resourceId } = readRunThread(input);
+    if (!threadId || !resourceId || input.state?.memoryConfig?.readOnly) return;
+    const started = input.threadAdmission === true;
+    const now = !!(await this.__threadAdmissionRouting());
+    if (started === now) return;
+    const mode = (admitted: boolean) => (admitted ? `'storage'` : `'lease'`);
+    throw new MastraError({
+      id: 'DURABLE_AGENT_THREAD_COORDINATION_CHANGED',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text:
+        `DurableAgent "${this.name}" ${method}(${runId}): the run started with thread coordination ${mode(started)}, ` +
+        `but the deployment now uses ${mode(now)}. Finish or cancel runs before switching thread coordination.`,
+      details: { agentName: this.name, runId, threadId },
+    });
   }
 
   /** Put the thread of a resume that failed before its segment ran back as the resume found it. */
@@ -13546,6 +13623,7 @@ export class Agent<
           // An owned deadline is lost but still owns the run. Only a takeover does not.
           ownershipLost: () => !executionFence.ownsRunTopics(),
           stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
+          leaseFree: workflowInput.threadAdmission === true,
           signalsStore: workflowInput.signalsStored
             ? await durableRunSignalsStore({ mastra: this.#mastra, runId, input: workflowInput, requestContext })
             : undefined,
@@ -14190,6 +14268,7 @@ export class Agent<
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       await this.#durableRuntime.coverMemory(executionFence, recoveryState.requestContext, true);
+      await this.#assertThreadCoordinationUnchanged(runId, workflowInput, 'recover');
       if (workflowInput.threadAdmission) {
         // The run's thread still records the generation that crashed. Move it to this claim, or refuse to recover a
         // run whose thread was given to another run.
@@ -14350,7 +14429,14 @@ export class Agent<
       const producedRecovery =
         threadRegistration !== undefined &&
         this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
-      this.#setClaimThreadStream(requestContext, runId, executionFence, threadRegistration, producedRecovery);
+      this.#setClaimThreadStream(
+        requestContext,
+        runId,
+        executionFence,
+        threadRegistration,
+        producedRecovery,
+        !!workflowInput.threadAdmission,
+      );
       if (producedRecovery) this.#detachProducedRunOnShutdown(registryEntry, executionFence);
       if (producedRecovery) {
         // A recovered stream is new to followers and has no `start` of its own; the relay used to open a resumed
@@ -14607,7 +14693,16 @@ export class Agent<
 
     const workflow = this.getWorkflow();
     await this.executionEngine.beforeStart(
-      { runId, pubsub, executionFence, requestContext: entry?.requestContext, threadId, resourceId, sharedExecution },
+      {
+        runId,
+        pubsub,
+        executionFence,
+        requestContext: entry?.requestContext,
+        threadId,
+        resourceId,
+        sharedExecution,
+        threadAdmitted: workflowInput.threadAdmission === true,
+      },
       this.logger,
     );
     // Evented workers publish on the host bus. A default-engine fallback must
@@ -14681,6 +14776,7 @@ export class Agent<
    * a fenced one names its thread on the claim itself as well, so workers renew the thread lease under the claim.
    * @param stream - The stream the registration (or the continued record) names, with the thread it resolved
    * @param produced - The stream's producers write it to the thread
+   * @param threadAdmitted - The run holds its thread through storage admission, so its workers have no thread lease
    */
   #setClaimThreadStream(
     requestContext: RequestContext | undefined,
@@ -14688,6 +14784,7 @@ export class Agent<
     executionFence: ExecutionFence,
     stream: { streamId: string; threadId: string; resourceId?: string } | undefined,
     produced = false,
+    threadAdmitted = false,
   ): void {
     if (!requestContext || stream === undefined) return;
     const { streamId } = stream;
@@ -14711,7 +14808,7 @@ export class Agent<
       // A fenced produced run is renewed by its workers under the claim, also after a resume or recovery whose
       // starting process may be gone, and settle releases the thread lease for it. A first start gets the same
       // fields in EventedAgentExecutionEngine.beforeStart.
-      ...(thread && claim.generation !== undefined
+      ...(thread && claim.generation !== undefined && !threadAdmitted
         ? { threadId: thread.threadId, ...(thread.resourceId ? { resourceId: thread.resourceId } : {}) }
         : {}),
     });
@@ -15061,7 +15158,10 @@ export class Agent<
 
     // Admission to the thread is taken under the run's claim, inside preparation, before the
     // conversation is read. Only a storage-fenced claim can be admitted.
-    const admissionExecution = isThreadAdmissionEnabled(this.#mastra) ? threadExecutionOf(executionFence) : undefined;
+    // Only an agent with fixed memory is admitted: every process then decides the mode from configuration alone, and
+    // never from a request's context.
+    const admissionExecution =
+      isThreadAdmissionEnabled(this.#mastra) && this.__hasFixedMemory() ? threadExecutionOf(executionFence) : undefined;
     // A wait for the thread ends when the caller aborts, the run is aborted by id, or the claim is lost (shutdown
     // abandons it, a takeover supersedes it).
     const claimLost = new AbortController();
@@ -15071,6 +15171,7 @@ export class Agent<
       parkedPolicy: {
         queuedTurn: isQueuedThreadTurn(runId),
         defaultAutoResume: (options as any)?.[RESOLVED_DEFAULT_OPTIONS]?.autoResumeSuspendedTools,
+        idleWake: isIdleWakeTurn(runId),
       },
       abortSignal: options?.abortSignal ? AbortSignal.any([options.abortSignal, claimLost.signal]) : claimLost.signal,
       isAborted: () =>
@@ -15284,6 +15385,8 @@ export class Agent<
           stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
           signalsStore: registryEntry.pendingSignalsStore,
           produced: producedThreadStream,
+          // Storage holds the thread for an admitted run: it takes no thread lease.
+          leaseFree: !!threadAdmission?.admitted,
         },
       );
 
@@ -15292,7 +15395,14 @@ export class Agent<
       const workflowExecution = executionFence.run(() =>
         Promise.all([ready, threadRegistration])
           .then(async ([, registered]) => {
-            this.#setClaimThreadStream(requestContext, runId, executionFence, registered, producedThreadStream);
+            this.#setClaimThreadStream(
+              requestContext,
+              runId,
+              executionFence,
+              registered,
+              producedThreadStream,
+              !!threadAdmission?.admitted,
+            );
             if (await this.#durableRuntime.redeliverDeadlineError(registryEntry, executionFence)) return;
             // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
             // Only initial generate()/stream() emits 'start'; resume() does not.
@@ -15972,6 +16082,7 @@ export class Agent<
       // An admitted run takes its thread back under this claim before it writes anything. A thread another run holds
       // refuses the resume and leaves the suspension answerable.
       const admittedInput = current?.context?.input as DurableAgenticWorkflowInput | undefined;
+      await this.#assertThreadCoordinationUnchanged(runId, admittedInput, 'resume');
       if (admittedInput?.threadAdmission) {
         resumedThread = await this.#resumeAdmittedThread(runId, admittedInput, resumeRequestContext, executionFence);
       }
@@ -15991,7 +16102,10 @@ export class Agent<
       // resume instead of running beside it, and the run stays parked.
       // The lease also moves to this resume's claim generation here, before the stream continues and the workflow is
       // dispatched, so the parked renewal is stopped before anything marks the run running again.
-      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub(), executionFence.generation);
+      // An admitted resume took its thread back in storage above, which serializes it with every other writer.
+      if (!resumedThread) {
+        await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub(), executionFence.generation);
+      }
 
       await this.#durableRuntime.loadRecalledMessages(runId, coldSnapshot, resumeRequestContext);
       // Publish a warm resume's tools only after setup succeeds, so a rejected attempt
@@ -16299,6 +16413,8 @@ export class Agent<
           generation: executionFence.generation,
           // This resume dispatches nothing without the registration, so a failed one leaves the run parked.
           discardIfUnregistered: true,
+          // An admitted resume took its thread back in storage: it takes no thread lease.
+          leaseFree: !!resumedThread,
           // An owned deadline is lost but still owns the run. Only a takeover does not.
           ownershipLost: () => !executionFence.ownsRunTopics(),
           stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
@@ -16324,7 +16440,14 @@ export class Agent<
       Promise.all([ready, threadRegistration])
         .then(async ([, threadStream]) => {
           // The claim was set before the stream existed; it now names the stream, still ahead of the dispatch.
-          this.#setClaimThreadStream(resumeRequestContext, runId, executionFence, threadStream, threadStream?.produced);
+          this.#setClaimThreadStream(
+            resumeRequestContext,
+            runId,
+            executionFence,
+            threadStream,
+            threadStream?.produced,
+            !!resumedThread,
+          );
           if (threadStream?.produced) this.#detachProducedRunOnShutdown(entry, executionFence);
           if (threadStream?.produced && !threadStream.continued) {
             // A resume emits no `start` of its own. The relay opens a resumed stream with a synthetic one so followers

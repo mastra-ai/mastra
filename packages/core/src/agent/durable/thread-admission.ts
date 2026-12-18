@@ -7,6 +7,7 @@ import type { IMastraLogger } from '../../logger';
 import { findLatestSuspendedAutoResume } from '../../loop/suspended-run-auto-resume';
 import type { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
+import { unwrapMastraTracingProxy } from '../../observability/context';
 import type { RequestContext } from '../../request-context';
 import type {
   MemoryStorage,
@@ -23,6 +24,11 @@ import { DurableStepIds } from './constants';
 import { ExecutionFence, getExecutionClaim, supportsRunFencing } from './execution-fence';
 import { getRunRegistryEntry } from './run-registry';
 import { readConsumedSignalIds } from './stored-signal-drain';
+import {
+  IDLE_TURN_RUN_ID_PREFIX,
+  THREAD_ADMISSION_BUSY_ERROR_ID,
+  THREAD_ADMISSION_PARKED_ERROR_ID,
+} from './thread-admission-ids';
 import { trackWaitingThreadAdmission } from './thread-admission-waits';
 import type { DurableAgenticWorkflowInput } from './types';
 import { resolveRunMemory } from './utils/resolve-runtime';
@@ -30,27 +36,34 @@ import { resolveRunMemory } from './utils/resolve-runtime';
 /*
  * Storage thread admission (COR-1713): the thread's memory storage records the one execution that
  * may write a turn to it, and a run is admitted by a compare-and-set against what it read. It is
- * selected per deployment and is off unless `enableThreadAdmission` was called for the Mastra
- * instance. The thread lease and the in-process thread runtime keep running beside it; removing
- * them for admitted runs is a later step.
+ * selected per deployment and is off unless the Mastra instance was configured with
+ * `threadCoordination: 'storage'`. An admitted run holds its thread through this record alone:
+ * it takes, renews, moves and releases no thread lease, and is never stopped for losing one.
+ * The in-process thread runtime still orders the turns of one process.
  */
 
 const enabledDeployments = new WeakSet<object>();
 
 /**
  * Turn storage thread admission on for every durable run this Mastra instance starts. Every
- * process writing to the same threads must make the same choice.
- * @internal Not public until the lease-free path is complete.
+ * process writing to the same threads must make the same choice. Set from the Mastra config's
+ * `threadCoordination: 'storage'`.
+ * @internal
  */
 export function enableThreadAdmission(mastra: Mastra): void {
-  enabledDeployments.add(mastra);
+  enabledDeployments.add(unwrapMastraTracingProxy(mastra));
 }
 
 export function isThreadAdmissionEnabled(mastra: Mastra | undefined): boolean {
-  return !!mastra && enabledDeployments.has(mastra);
+  return !!mastra && enabledDeployments.has(unwrapMastraTracingProxy(mastra));
 }
 
-export const THREAD_ADMISSION_PARKED_ERROR_ID = 'AGENT_THREAD_ADMISSION_PARKED';
+export {
+  isIdleThreadTurn,
+  isThreadAdmissionConflict,
+  THREAD_ADMISSION_BUSY_ERROR_ID,
+  THREAD_ADMISSION_PARKED_ERROR_ID,
+} from './thread-admission-ids';
 export const THREAD_ADMISSION_THREAD_NOT_FOUND_ERROR_ID = 'AGENT_THREAD_ADMISSION_THREAD_NOT_FOUND';
 export const THREAD_ADMISSION_RESOURCE_MISMATCH_ERROR_ID = 'AGENT_THREAD_ADMISSION_RESOURCE_MISMATCH';
 export const THREAD_ADMISSION_LOST_ERROR_ID = 'AGENT_THREAD_ADMISSION_LOST';
@@ -290,6 +303,8 @@ export interface ParkedRunPolicy {
   queuedTurn?: boolean;
   /** The agent's default `autoResumeSuspendedTools`, for a run that saved none. */
   defaultAutoResume?: boolean;
+  /** The start wakes an idle thread for a signal: a live run of its agent holding the thread gets the signal instead. */
+  idleWake?: boolean;
 }
 
 /**
@@ -405,12 +420,6 @@ export interface ThreadAdmissionRouting {
 export interface IdleThreadTurn {
   /** Settles with `work` once the turn gave the thread back; rejects when `work` failed or its write was fenced. */
   written: Promise<void>;
-}
-
-const IDLE_TURN_RUN_ID_PREFIX = 'mastra:idle-turn:';
-
-export function isIdleThreadTurn(held: ThreadExecution): boolean {
-  return held.runId.startsWith(IDLE_TURN_RUN_ID_PREFIX);
 }
 
 /**
@@ -699,7 +708,7 @@ export async function admitThreadExecution({
               throw admissionError(
                 THREAD_ADMISSION_PARKED_ERROR_ID,
                 `Thread "${threadId}" is held by run "${held.runId}", which is waiting for input. Resume or cancel it first.`,
-                { ...details, heldByRunId: held.runId },
+                { ...details, heldByRunId: held.runId, heldByAgentId: held.agentId },
               );
             }
             case 'blocked':
@@ -718,6 +727,16 @@ export async function admitThreadExecution({
               continue;
             }
             case 'live':
+              // A wake lost the thread to a run of its agent that started first. That run takes the signal, as it
+              // would have if the sender had seen it: the start gives the signal back before it wrote anything. A run
+              // of another agent is waited for, as by any start.
+              if (parkedPolicy?.idleWake && held.agentId === execution.agentId) {
+                throw admissionError(
+                  THREAD_ADMISSION_BUSY_ERROR_ID,
+                  `Thread "${threadId}" is held by run "${held.runId}", which takes this input instead.`,
+                  { ...details, heldByRunId: held.runId, heldByAgentId: held.agentId },
+                );
+              }
               unchanged = undefined;
               await wait();
               continue;

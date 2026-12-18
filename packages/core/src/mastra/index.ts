@@ -9,6 +9,7 @@ import {
   getExecutingInstances,
   isDurableAgentExecutionDetached,
 } from '../agent/durable/run-registry';
+import { enableThreadAdmission } from '../agent/durable/thread-admission';
 import { hasDurableExecution } from '../agent/streams/execution-capability';
 import type { ExecutionEngineDefaults } from '../agent/streams/execution-policy';
 import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
@@ -768,6 +769,22 @@ export interface Config<
    * @default { workflows: 'auto', workflowConcurrency: 5, workflowGraceMs: 2000, workflowScanIntervalMs: 60000, durableAgents: 'off' }
    */
   recovery?: MastraRecoveryConfig;
+
+  /**
+   * How durable agent runs keep a memory thread to one turn at a time across processes.
+   *
+   * - `'lease'` (default): a run holds its thread with a lease on the pubsub, renewed while it runs.
+   * - `'storage'`: memory storage records the one run that holds each thread, and a run is admitted by a
+   *   compare-and-set before it reads the conversation. Admitted runs take no thread lease. Applies to durable
+   *   agents with a fixed memory whose storage supports thread admission and run fencing, with a workflows store
+   *   that fences runs; other agents and stores keep using the lease.
+   *
+   * Every process that writes to the same threads must use the same setting. Before switching, in either direction,
+   * let running turns finish, resume or cancel parked runs, and restart every API and worker process: a run started
+   * under the other setting is refused on resume or recovery.
+   * @default 'lease'
+   */
+  threadCoordination?: 'lease' | 'storage';
 
   /**
    * Marks this instance as an internally-owned ephemeral Mastra — e.g. the
@@ -1937,6 +1954,7 @@ export class Mastra<
       durableAgents: config?.recovery?.durableAgents ?? 'off',
     };
     this.#recoveryRestarts = createConcurrencyLimiter(this.#recoveryConfig.workflowConcurrency);
+    if (config?.threadCoordination === 'storage') enableThreadAdmission(this);
 
     this.#editor = config?.editor;
     if (config?.identity) assertAgentIdentityLicensed();

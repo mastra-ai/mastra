@@ -426,6 +426,53 @@ Every replica can start with `recovery.durableAgents: 'auto'`. Replicas that boo
 
 Evented agents whose steps run on several processes have further requirements. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
 
+### Thread coordination
+
+A memory thread takes one turn at a time. By default, a run holds its thread with a lease on the [PubSub](/docs/server/pubsub) backend and renews it while it runs. Set `threadCoordination: 'storage'` to have memory storage record the run that holds each thread instead:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { PostgresStore } from '@mastra/pg'
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+
+export const mastra = new Mastra({
+  storage: new PostgresStore({ id: 'storage', connectionString: process.env.DATABASE_URL }),
+  pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL }),
+  threadCoordination: 'storage',
+})
+```
+
+With storage coordination, a run takes its thread with a conditional write before it reads the conversation. A `stream()` or `generate()` call made while another run holds the thread waits for that run to end, on any server, and its model request includes that run's messages. A signal or message sent to the thread goes to the run that holds it, as on a single server. Runs take, renew, and release no thread lease, and a run is never stopped because a lease lapsed. A run that stopped without giving its thread back keeps it until its claim lapses and the run can't continue. The next run then takes it over. A run that only recovery can continue keeps its thread until it's recovered or canceled.
+
+Storage coordination applies to durable and evented agents when all of these hold:
+
+- The agent's memory is a fixed `Memory` instance, not one resolved per request.
+- The thread has a resource ID.
+- The agent's memory storage supports thread admission: `InMemoryStore`, `@mastra/pg` without a read replica, or `@mastra/libsql` without an embedded replica.
+- The memory storage and the workflows store support [run fencing](#run-ownership).
+- The agent's memory creates threads without overwriting them, as `Memory` from `@mastra/memory` does.
+- When the PubSub backend reaches other processes, every process shares the memory storage.
+
+When an agent doesn't meet them, Mastra logs a warning when it checks the storage, and its runs use the thread lease. Plain agents and Inngest agents keep using leases too. Each run takes or skips the lease by its own mode, but a run of one mode doesn't wait for a run of the other, so don't let both kinds of agents write to the same thread. A `claimThreadOwnership()` claim keeps its own lease.
+
+Every process that writes to the same threads must use the same setting, including API servers and workers. To switch in either direction:
+
+1. Stop sending new messages, and let running turns finish.
+1. Resume or cancel every run that waits for a tool approval or answer. A run keeps the mode it started with, so `resume()`, an approval, or `recover()` of a run started in the other mode throws `DURABLE_AGENT_THREAD_COORDINATION_CHANGED` and leaves the run as it was.
+1. Stop every API server and worker, then start them all with the new setting.
+
+A thread still held by a run of the other mode blocks new runs on it. A run waiting for such a thread throws `AGENT_THREAD_ADMISSION_BLOCKED` after twice the lease TTL.
+
+Shutdown and recovery work as described above. `mastra.shutdown()` releases the claims of runs it stops, and a stopped run keeps its thread in storage until it's recovered, or until it's retired because it can't continue. With `recovery.durableAgents: 'auto'`, a new run waits up to twice the lease TTL for recovery to continue such a run. Otherwise it throws `AGENT_THREAD_ADMISSION_RECOVERY_REQUIRED`: call `mastra.recoverAllDurableAgents()` or `agent.recoverActiveRuns()`, or cancel the run, and send the message again. A stop sent from any server to a run parked on a server that has shut down cancels the run in storage and frees the thread.
+
+Storage coordination replaces lease renewals with storage reads where another process needs to know whether a run still holds its thread. A server following a thread whose run executes elsewhere, with `subscribeToThread()` or a waiting session, reads the thread's record and the run's claim once per lease TTL (15 seconds by default) for each such run, and once when a subscriber joins. A server that runs the turn itself reads nothing extra.
+
+A run that can't take its thread throws one of these errors and saves nothing:
+
+- `AGENT_THREAD_ADMISSION_PARKED`: a run of another agent, or a question or approval that the new message doesn't answer, holds the thread. Resume or cancel that run first.
+- `AGENT_THREAD_ADMISSION_RECOVERY_REQUIRED`: a run that stopped mid-turn holds the thread, and `recovery.durableAgents` isn't `'auto'` or recovery didn't come in time. Recover or cancel it.
+- `AGENT_THREAD_ADMISSION_BLOCKED`: the thread is in a state the run can't safely replace. `details.reason` says why.
+
 ## Database load
 
 Mastra doesn't publish a benchmarked hardware reference for durable agents, so size your database from your own workload. This section covers what drives the load and what to watch.

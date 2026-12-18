@@ -450,6 +450,14 @@ Visit the [Configuration reference](/reference/configuration) for detailed docum
       },
     ],
   },
+  {
+    name: 'threadCoordination',
+    type: "'lease' | 'storage'",
+    description:
+      "How durable agent runs keep a memory thread to one turn at a time across processes. `'lease'` holds each thread with a lease on the PubSub backend. `'storage'` records the run that holds each thread in memory storage instead, and runs take no thread lease. Applies to durable agents with a fixed memory whose storage supports it. Every process that writes to the same threads must use the same value, and runs started under the other value are refused on resume. See [Thread coordination](/docs/harness/durable-agents#thread-coordination).",
+    isOptional: true,
+    defaultValue: "'lease'",
+  },
 ]}
 />
 

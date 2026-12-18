@@ -88,6 +88,8 @@ export interface ExecutionStart {
   threadId: string | undefined;
   resourceId: string | undefined;
   sharedExecution: boolean;
+  /** The run was admitted to its thread in storage, which holds the thread for it instead of the thread lease. */
+  threadAdmitted?: boolean;
 }
 
 /**
@@ -648,6 +650,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   untrackedRunLiveness(runId: string, workflowInput: DurableAgenticWorkflowInput) {
+    // An admitted run was always claimed, so its claim alone says whether it is live; it holds no thread lease.
+    if (workflowInput.threadAdmission) return undefined;
     const { threadId, resourceId } = readRunThread(workflowInput);
     if (!threadId) return undefined;
     return {
@@ -1511,12 +1515,15 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
 
   /**
    * Starts this process's workers and, for a shared execution, claims the
-   * thread lease and records the execution claim.
+   * thread lease and records the execution claim. A run admitted to its thread
+   * holds the thread in storage: it takes no lease, and its claim names no
+   * thread, so its workers neither renew nor release one.
    */
   override async beforeStart(start: ExecutionStart, logger: IMastraLogger): Promise<void> {
     await this.ensureEngineWorkersStarted(logger);
     const { runId, pubsub, executionFence, requestContext, threadId, resourceId } = start;
     if (!start.sharedExecution || !pubsub || !requestContext || !executionFence || !threadId) return;
+    if (start.threadAdmitted) return;
     await agentThreadStreamRuntime.claimDurableThreadLease(
       pubsub,
       runId,
