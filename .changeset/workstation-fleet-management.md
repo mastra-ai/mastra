@@ -1,0 +1,5 @@
+---
+'@mastra/workstation': minor
+---
+
+The Workstation now manages a fleet of agents. Ctrl+N in the agent list creates a managed agent from a dialog (name, instructions, optional model) and opens a conversation with it; this replaces the `/create Name | Instructions` command. Operator delegates tasks to agents and sends notes into their threads after asking, and Ctrl+O opens the delegated thread. Ctrl+T in a conversation lists the agent's schedules: create one on a cron cadence, pause, resume, delete it, and read its fire history, each change confirmed first. Each run starts a new conversation for whoever made the schedule, or goes to the thread the agent pinned it to, and a repeating schedule ends after 30 days unless you set up to 90; the end is shown with the schedule. The new **Fleet** section shows up to 30 agents with each one's status, model, last activity, the signal requests it owes and its schedules (an agent slow to answer shows its last read while the rest keep updating), with Operator's coding runs, above a feed of recent activity across your threads with them; Enter opens the agent or the event's thread and `d` delegates.

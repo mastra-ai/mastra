@@ -54,13 +54,17 @@ export class PlatformSchedules {
     return scheduleId === undefined ? '/schedules' : `/schedules/${encodeURIComponent(scheduleId)}${suffix}`;
   }
 
-  /** Lists the project's schedules, optionally narrowed to one agent, thread, resource, name, or status. */
-  async list(params: PlatformScheduleListParams = {}): Promise<AnySchedule[]> {
+  /**
+   * Lists the project's schedules, optionally narrowed to one agent, thread, resource, name, or
+   * status. `signal` cancels the request.
+   */
+  async list(params: PlatformScheduleListParams = {}, options: { signal?: AbortSignal } = {}): Promise<AnySchedule[]> {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) if (value !== undefined) query.set(key, String(value));
     const search = query.toString();
     const { schedules } = await this.#client.request<{ schedules: AnySchedule[] }>(
       search ? `${this.#path()}?${search}` : this.#path(),
+      options.signal ? { signal: options.signal } : {},
     );
     return schedules;
   }
@@ -68,8 +72,10 @@ export class PlatformSchedules {
   /**
    * Creates an agent schedule: `cron` for a cadence or `runAt` for a one-off, and the `prompt` the
    * agent wakes to. The caller needs execute access to the agent — the scheduler runs it later.
+   * Each run starts a new conversation for the caller, so there is no `threadId` or `resourceId` to
+   * give; a repeating schedule ends after 30 days unless `endAt` asks for up to 90.
    */
-  async create(input: CreateAgentScheduleInput): Promise<AgentSchedule> {
+  async create(input: Omit<CreateAgentScheduleInput, 'threadId' | 'resourceId'>): Promise<AgentSchedule> {
     return this.#client.request<AgentSchedule>(this.#path(), { method: 'POST', body: input });
   }
 

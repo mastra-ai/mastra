@@ -4,6 +4,7 @@ import type { MastraPlatform } from '@mastra/platform';
 import { errorState, footer, header, stateView } from './components/chrome.js';
 import type { ViewState } from './components/chrome.js';
 import { Dialog } from './components/dialog.js';
+import type { DialogOptions } from './components/dialog.js';
 import { isKey } from './components/keys.js';
 import type { ProjectList } from './components/rail.js';
 import type { Env } from './components/screen.js';
@@ -210,6 +211,24 @@ export class Workstation implements Component {
     this.host.requestRender();
   }
 
+  /** A dialog a project asks for; the returned function closes it if it is still the open one. */
+  #openDialog = (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => {
+    const dialog = new Dialog({
+      ...options,
+      onCancel: () => {
+        if (this.#dialog === dialog) this.#dialog = undefined;
+      },
+      onChange: () => this.host.requestRender(),
+    });
+    this.#dialog = dialog;
+    this.host.requestRender();
+    return () => {
+      if (this.#dialog !== dialog) return;
+      this.#dialog = undefined;
+      this.host.requestRender();
+    };
+  };
+
   #newProject = () => {
     this.#dialog = new Dialog({
       title: 'New project',
@@ -312,6 +331,7 @@ export class Workstation implements Component {
         organization: () => this.#organization?.name,
         onSwitchOrganization: this.#switchOrganization,
         onNewProject: this.#newProject,
+        openDialog: this.#openDialog,
       },
       this.options.assistant,
     );

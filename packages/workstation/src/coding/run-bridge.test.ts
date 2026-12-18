@@ -248,6 +248,8 @@ describe.each(shells)('startCodingRun under %s', name => {
       exitCode: null,
       message: 'The sandbox is gone.',
     });
+    // Stopping goes through the exec that now says the sandbox is gone, so stop the runner here.
+    process.kill(-Number(readFileSync(join(root, 'runs', run.runId, 'pid'), 'utf8')), 'SIGKILL');
   });
 
   it('keeps following a run through a transport outage, and says so', async () => {

@@ -23,6 +23,10 @@ export const reply = 'The managed agent is connected.';
 /** Support replies in markdown after a lookup, so the transcript shows rendered emphasis and code. */
 export const lookupReply = 'Refunds take **five days**. See `refund-policy`.';
 export const resourceId = 'local-user';
+const DAY_MS = 86_400_000;
+/** How long the Platform keeps a repeating schedule unless asked otherwise, and the most it allows. */
+const SCHEDULE_DEFAULT_DAYS = 30;
+const SCHEDULE_MAX_DAYS = 90;
 export const projectId = 'local-project';
 export const secondProjectId = 'second-project';
 
@@ -232,6 +236,16 @@ export async function startTestPlatform({
     }),
   };
   const mastra = new Mastra({ agents, storage, logger: false });
+  const threadStore = (await storage.getStore('memory'))!;
+  const bindThread = async (threadId: string, resourceId: string, agentId: string) => {
+    if (await threadStore.getThreadById({ threadId })) return;
+    const now = new Date();
+    await threadStore.saveThread({
+      thread: { id: threadId, resourceId, title: '', metadata: { agentId }, createdAt: now, updatedAt: now },
+    });
+  };
+  // As a deployment does, so schedules created here get the scheduler and the worker that runs fires.
+  await mastra.startWorkers();
   await seedTeamThread(storage);
   const app = new Hono();
   const holds = new Map<string, { promise: Promise<void>; resume: () => void }>();
@@ -404,8 +418,146 @@ export async function startTestPlatform({
   });
   // The query service indexes a run under its run ID; remember the run each send started.
   const runsByThread = new Map<string, string>();
+  // Creating a managed agent: the Platform stores it and serves it like the code-defined ones.
+  const agentCreates: Array<{ name: string; instructions: unknown; model?: string }> = [];
+  let agentCreateFailure: number | undefined;
+  let agentCreateHold: Promise<void> | undefined;
+  let agentReadBackFailure = false;
+  app.use(`${prefix}/agents/:agentId`, async (c, next) => {
+    if (c.req.method !== 'GET' || !agentReadBackFailure || !c.req.param('agentId').startsWith('agent-')) return next();
+    agentReadBackFailure = false;
+    return c.json({ error: 'Agent not found' }, 404);
+  });
+  /** Agent-list reads, and a hold they wait on until released. */
+  let agentListReads = 0;
+  let agentListHold: Promise<void> | undefined;
+  // Agent and schedule lists being answered now; a list whose caller hung up stops counting.
+  const listsOpen = { agents: 0, schedules: 0 };
+  /** Waits on `hold`, or until the caller hangs up; true when it did. */
+  const holdList = async (signal: AbortSignal, kind: keyof typeof listsOpen, hold: Promise<void> | undefined) => {
+    listsOpen[kind]++;
+    const hungUp = new Promise<void>(resolve => {
+      if (signal.aborted) resolve();
+      else signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    try {
+      await Promise.race([hold, hungUp]);
+    } finally {
+      listsOpen[kind]--;
+    }
+    return signal.aborted;
+  };
+  app.use(`${prefix}/agents`, async (c, next) => {
+    if (c.req.method !== 'GET' || new URL(c.req.url).pathname !== `${prefix}/agents`) return next();
+    agentListReads++;
+    if (await holdList(c.req.raw.signal, 'agents', agentListHold)) return c.body(null, 499 as 400);
+    return next();
+  });
+  /** Message reads per thread. */
+  const messageReads = new Map<string, number>();
+  app.use(`${prefix}/memory/threads/:threadId/messages`, async (c, next) => {
+    if (c.req.method === 'GET') {
+      const threadId = c.req.param('threadId');
+      messageReads.set(threadId, (messageReads.get(threadId) ?? 0) + 1);
+    }
+    return next();
+  });
+  /** Agents whose thread lists fail, and how. */
+  const threadListFailures = new Map<string, number>();
+  /** Thread-list reads per agent, and the agents whose reads wait on a release. */
+  const threadListReads = new Map<string, number>();
+  const threadListHolds = new Map<string, Promise<void>>();
+  /** One-shot work run after an agent's next thread list is read, before it's returned. */
+  const afterThreadList = new Map<string, () => Promise<unknown>>();
+  // Thread lists being answered now, and the most at once; a list whose caller hung up stops counting.
+  let threadListsOpen = 0;
+  let threadListsPeak = 0;
+  app.use(`${prefix}/memory/threads`, async (c, next) => {
+    if (c.req.method !== 'GET') return next();
+    const agentId = c.req.query('agentId') ?? '';
+    threadListReads.set(agentId, (threadListReads.get(agentId) ?? 0) + 1);
+    threadListsPeak = Math.max(threadListsPeak, ++threadListsOpen);
+    const hungUp = new Promise<void>(resolve => {
+      if (c.req.raw.signal.aborted) resolve();
+      else c.req.raw.signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    try {
+      await Promise.race([threadListHolds.get(agentId), hungUp]);
+    } finally {
+      threadListsOpen--;
+    }
+    if (c.req.raw.signal.aborted) return c.body(null, 499 as 400);
+    const status = threadListFailures.get(agentId);
+    if (status) return c.json({ error: 'Memory is unavailable' }, status as 503);
+    await next();
+    const after = afterThreadList.get(agentId);
+    afterThreadList.delete(agentId);
+    await after?.();
+  });
+  // The Platform's rules on a schedule made over the API (`withScheduleLimits`, `createSchedule`):
+  // each run starts a new conversation, so no thread or resource; a five-field cron; and a repeating
+  // schedule ends within 90 days, 30 unless it asks otherwise.
+  let scheduleListFailure = false;
+  let scheduleListHold: Promise<void> | undefined;
+  app.use(`${prefix}/schedules`, async (c, next) => {
+    if (c.req.method === 'GET' && new URL(c.req.url).pathname === `${prefix}/schedules`)
+      if (await holdList(c.req.raw.signal, 'schedules', scheduleListHold)) return c.body(null, 499 as 400);
+    if (c.req.method === 'GET' && scheduleListFailure) return c.json({ error: 'Schedules are unavailable' }, 503);
+    if (c.req.method !== 'POST') return next();
+    const body = (await c.req.raw.clone().json()) as {
+      threadId?: unknown;
+      resourceId?: unknown;
+      cron?: string;
+      endAt?: number;
+    };
+    const refuse = (error: string) => c.json({ error }, 400);
+    if (body.threadId !== undefined || body.resourceId !== undefined)
+      return refuse('Schedules made here start a new conversation; leave out threadId and resourceId');
+    if (body.cron !== undefined) {
+      if (body.cron.trim().split(/\s+/).length !== 5)
+        return refuse('Use a five-field cron: minute hour day month weekday.');
+      const now = Date.now();
+      body.endAt ??= now + SCHEDULE_DEFAULT_DAYS * DAY_MS;
+      if (body.endAt <= now || body.endAt > now + SCHEDULE_MAX_DAYS * DAY_MS)
+        return refuse(`A schedule lasts 1 to ${SCHEDULE_MAX_DAYS} days.`);
+      c.req.raw = new Request(c.req.raw.url, {
+        method: 'POST',
+        headers: c.req.raw.headers,
+        body: JSON.stringify(body),
+      });
+    }
+    return next();
+  });
+  app.post(`${prefix}/agents`, async c => {
+    await agentCreateHold;
+    if (agentCreateFailure) {
+      const status = agentCreateFailure;
+      agentCreateFailure = undefined;
+      return c.json({ error: 'Agent limit reached' }, status as 403);
+    }
+    const body = (await c.req.json()) as { name: string; instructions: unknown; model?: { name?: string } };
+    const created = {
+      name: body.name,
+      instructions: body.instructions,
+      ...(body.model?.name ? { model: body.model.name } : {}),
+    };
+    agentCreates.push(created);
+    const id = `agent-${agentCreates.length}`;
+    const agent = new Agent({
+      id,
+      name: body.name,
+      instructions: typeof body.instructions === 'string' ? body.instructions : 'Help the user.',
+      model: model(false),
+      memory: new Memory({ storage }),
+    });
+    mastra.addAgent(agent, id);
+    (agents as Record<string, Agent>)[id] = agent;
+    return c.json({ id, name: body.name }, 201);
+  });
   app.use(`${prefix}/agents/:agentId/send-message`, async (c, next) => {
-    const body = (await c.req.raw.clone().json()) as { threadId?: string };
+    const body = (await c.req.raw.clone().json()) as { threadId?: string; resourceId?: string };
+    // The Platform binds a managed agent's new thread to it with `metadata.agentId`.
+    if (body.threadId && body.resourceId) await bindThread(body.threadId, body.resourceId, c.req.param('agentId'));
     await next();
     const result = (await c.res.clone().json()) as { runId?: string };
     if (body.threadId && result.runId) runsByThread.set(body.threadId, result.runId);
@@ -470,17 +622,21 @@ export async function startTestPlatform({
       const results = JSON.stringify(turnTools);
       turn = results.includes('declined')
         ? { text: 'Understood — I left it unchanged.' }
-        : results.includes('\\"started\\":true')
-          ? { text: 'Mastra Code is working on it in the coding sandbox.' }
-          : results.includes('\\"started\\":false')
-            ? { text: 'The coding run did not start; see the reason above.' }
-            : results.includes('\\"runs\\"')
-              ? { text: `Coding runs: ${/\\"reported\\":\\"([^"\\\\]*)/.exec(results)?.[1] ?? 'none'}` }
-              : results.includes('\\"stopped\\"')
-                ? { text: 'The coding run is stopped.' }
-                : results.includes('saved')
-                  ? { text: 'Done — I updated the Support agent description.' }
-                  : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+        : results.includes('\\"delegated\\":true')
+          ? { text: 'Delegated; the agent is working on it.' }
+          : results.includes('\\"signalled\\":true')
+            ? { text: 'Signal sent.' }
+            : results.includes('\\"started\\":true')
+              ? { text: 'Mastra Code is working on it in the coding sandbox.' }
+              : results.includes('\\"started\\":false')
+                ? { text: 'The coding run did not start; see the reason above.' }
+                : results.includes('\\"runs\\"')
+                  ? { text: `Coding runs: ${/\\"reported\\":\\"([^"\\\\]*)/.exec(results)?.[1] ?? 'none'}` }
+                  : results.includes('\\"stopped\\"')
+                    ? { text: 'The coding run is stopped.' }
+                    : results.includes('saved')
+                      ? { text: 'Done — I updated the Support agent description.' }
+                      : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
     } else if (/^code:/i.test(asked)) {
       // Operator hands coding to Mastra Code: `code: <task> [repo <url>] [autonomously]`.
       // A bare name is a repository this fixture serves.
@@ -494,6 +650,19 @@ export async function startTestPlatform({
           autonomous: /autonomously/i.test(asked),
         },
       };
+    } else if (/^delegate to (\w+):/i.test(asked)) {
+      // `delegate to <agentId>: <task> [in thread <id>]` hands a managed agent a task.
+      const [, agentId, rest] = /^delegate to (\w+):\s*(.*)$/is.exec(asked)!;
+      const threadId = /\s+in thread (\S+)$/.exec(rest!)?.[1];
+      turn = {
+        tool: 'delegate_task',
+        args: { agentId, task: rest!.replace(/\s+in thread \S+$/, ''), ...(threadId ? { threadId } : {}) },
+      };
+    } else if (/^signal (\w+) in (\S+):/i.test(asked)) {
+      // `signal <agentId> in <threadId>: <text> [and wake it]` sends a note into a thread.
+      const [, agentId, threadId, rest] = /^signal (\w+) in (\S+):\s*(.*)$/is.exec(asked)!;
+      const wake = /\s+and wake it$/i.test(rest!);
+      turn = { tool: 'signal_agent', args: { agentId, threadId, text: rest!.replace(/\s+and wake it$/i, ''), wake } };
     } else if (/how did the coding run go/i.test(asked)) {
       turn = { tool: 'list_coding_runs', args: {} };
     } else if (/stop the coding run/i.test(asked)) {
@@ -597,6 +766,129 @@ export async function startTestPlatform({
     },
     /** Every project created through the API, with the organization it was created in. */
     projectCreates,
+    /** Every managed agent created through the API, in order; the nth is served as `agent-n`. */
+    agentCreates,
+    /** Fails the next agent creation with `status`. */
+    failNextAgentCreate: (status: number) => {
+      agentCreateFailure = status;
+    },
+    /**
+     * Writes a thread of `agentId`'s with the signed-in person, bound to the agent as the Platform binds
+     * it, holding `messages` as stored (`role: 'signal'` for signals), one second apart from `at`.
+     */
+    seedThread: async (options: {
+      agentId: string;
+      threadId: string;
+      title?: string;
+      /** The schedule whose run started the thread, as the Platform marks those threads. */
+      scheduleId?: string;
+      at: Date;
+      messages: Array<{ role: 'user' | 'assistant' | 'signal'; text?: string; parts?: unknown[]; metadata?: unknown }>;
+    }) => {
+      const { agentId, threadId, at } = options;
+      const last = new Date(at.getTime() + options.messages.length * 1000);
+      await threadStore.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: options.title ?? '',
+          metadata: { agentId, ...(options.scheduleId ? { scheduleId: options.scheduleId } : {}) },
+          createdAt: at,
+          updatedAt: last,
+        },
+      });
+      await threadStore.saveMessages({
+        messages: options.messages.map((message, index) => ({
+          id: `${threadId}-${index + 1}`,
+          threadId,
+          resourceId,
+          role: message.role as 'user',
+          createdAt: new Date(at.getTime() + index * 1000),
+          content: {
+            format: 2 as const,
+            parts: (message.parts ?? [{ type: 'text', text: message.text ?? '' }]) as never,
+            ...(message.metadata ? { metadata: message.metadata as never } : {}),
+          },
+        })),
+      });
+    },
+    /** Fails every thread list for `agentId` with `status` until called with `undefined`. */
+    failThreadLists: (agentId: string, status: number | undefined) => {
+      if (status) threadListFailures.set(agentId, status);
+      else threadListFailures.delete(agentId);
+    },
+    /** Runs `work` once, after the agent's next thread list is read and before it's returned: a change between two pages. */
+    afterNextThreadList: (agentId: string, work: () => Promise<unknown>) => {
+      afterThreadList.set(agentId, work);
+    },
+    /** How many times an agent's thread list has been read. */
+    threadListReads: (agentId: string) => threadListReads.get(agentId) ?? 0,
+    /** Thread lists being answered now, and the most answered at once; a list whose caller hung up stops counting. */
+    threadListsOpen: () => ({ now: threadListsOpen, peak: threadListsPeak }),
+    /** Fails every read of the schedule list until turned off. */
+    failScheduleLists: (fail: boolean) => {
+      scheduleListFailure = fail;
+    },
+    /** Delays an agent's thread lists until the returned function is called. */
+    holdThreadLists: (agentId: string) => {
+      let release = () => {};
+      threadListHolds.set(agentId, new Promise<void>(resolve => (release = resolve)));
+      return () => {
+        threadListHolds.delete(agentId);
+        release();
+      };
+    },
+    /**
+     * A schedule made outside the Workstation, optionally pinned to a thread, cron or one-off. It
+     * skips the Platform's default end, as a core server's schedules (or older Platform ones) do.
+     */
+    seedAgentSchedule: (
+      input: { agentId: string; name: string; prompt: string; threadId?: string; resourceId?: string } & (
+        | { cron: string }
+        | { runAt: number }
+      ),
+    ) =>
+      // A pinned schedule runs in someone's thread; core takes a resourceId only with one.
+      mastra.schedules.create(input.threadId ? { resourceId, ...input } : input),
+    /** Fails the next read of a created agent, as when the Platform has stored it but can't serve it yet. */
+    failNextAgentReadBack: () => {
+      agentReadBackFailure = true;
+    },
+    /** How many times a thread's messages have been read. */
+    messageReads: (threadId: string) => messageReads.get(threadId) ?? 0,
+    /** How many times the agent list has been read. */
+    agentListReads: () => agentListReads,
+    /** Agent and schedule lists being answered now. */
+    listsOpen: () => ({ ...listsOpen }),
+    /** Delays schedule-list reads until the returned function is called. */
+    holdScheduleLists: () => {
+      let release = () => {};
+      scheduleListHold = new Promise<void>(resolve => (release = resolve));
+      return () => {
+        scheduleListHold = undefined;
+        release();
+      };
+    },
+    /** Delays agent-list reads until the returned function is called. */
+    holdAgentLists: () => {
+      let release = () => {};
+      agentListHold = new Promise<void>(resolve => (release = resolve));
+      return () => {
+        agentListHold = undefined;
+        release();
+      };
+    },
+    /** Delays agent creations until the returned function is called. */
+    holdAgentCreates: () => {
+      let resume = () => {};
+      agentCreateHold = new Promise<void>(resolve => {
+        resume = resolve;
+      });
+      return () => {
+        agentCreateHold = undefined;
+        resume();
+      };
+    },
     /** Fails the next project creation with `status`. */
     failNextProjectCreate: (status: number) => {
       projectCreateFailure = status;
@@ -676,6 +968,7 @@ export async function startTestPlatform({
     },
     close: async () => {
       release();
+      await mastra.stopWorkers();
       infrastructure.close();
       memory.close();
       knowledge.close();

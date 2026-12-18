@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { projectId, resourceId, startTestPlatform } from '../test-server.js';
+import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 
@@ -174,6 +174,75 @@ describe('Assistant', () => {
       expect(server.gatewayKeys.created).toHaveLength(0);
       expect(server.gatewayCalls).toHaveLength(0);
     }));
+
+  describe('delegating to managed agents', () => {
+    const messagesIn = async (server: Awaited<ReturnType<typeof startTestPlatform>>, threadId: string) => {
+      const agent = await server.platform.getProject(projectId).getAgent('support');
+      const { messages } = await agent.listMessages(threadId, { resourceId });
+      return JSON.stringify(messages);
+    };
+
+    it('hands an agent a task in a new thread of yours after asking, and Ctrl+O opens that thread', async () => {
+      const { app, server } = await openAssistant();
+      await ask(app, 'delegate to support: Summarize the refund backlog.', 'Allow?');
+      expect(frame(app)).toContain('delegate_task');
+      expect(frame(app)).toContain('Send agent "Support" (support) this task in a new thread');
+
+      await press(app, 'y', 'Delegated; the agent is working on it.');
+      const threadId = /Support has the task · Ctrl\+O opens thread (delegation-[\w-]+)/.exec(frame(app))?.[1];
+      expect(threadId).toBeDefined();
+      // The agent got the task, under the signed-in person's resource, and answered it.
+      await see(app, async () => {
+        const wire = await messagesIn(server, threadId!);
+        expect(wire).toContain('Summarize the refund backlog.');
+        expect(wire).toContain(reply);
+      });
+
+      await press(app, '\x0f', 'Summarize the refund backlog.');
+      expect(frame(app)).toContain('▸ Agents');
+      await see(app, () => expect(frame(app)).toContain(reply));
+    });
+
+    it("lists the delegated thread even when the agent's thread list was loaded before it", async () => {
+      const { app } = await openAssistant();
+      // Support is open, with its threads read before the delegation exists.
+      await press(app, '\x01', '▸ Support');
+      await press(app, '\r', '0 threads');
+      await press(app, '\x0b', 'Go to');
+      await press(app, 'Workstation', 'Workstation');
+      await press(app, '\r', 'Ask in plain language');
+
+      await ask(app, 'delegate to support: Triage the inbox.', 'Allow?');
+      await press(app, 'y', 'Delegated; the agent is working on it.');
+      await press(app, '\x0f', 'Triage the inbox.');
+      await see(app, () => expect(frame(app)).toContain('1 threads'));
+    });
+
+    it('continues a named thread, and declining sends nothing', async () => {
+      const { app, server } = await openAssistant();
+      await ask(app, 'delegate to support: Close out invoice 88. in thread refunds-1', 'Allow?');
+      expect(frame(app)).toContain('this task in thread refunds-1');
+
+      await press(app, 'n', 'Understood — I left it unchanged.');
+      expect(await messagesIn(server, 'refunds-1').catch(() => '')).not.toContain('Close out invoice 88.');
+      // No delegation went through, so there is no thread to open.
+      app.stdin.write('\x0f');
+      expect(frame(app)).toContain('▸ Workstation');
+    });
+
+    it('signals a thread the agent already has, keeping the note for its next turn', async () => {
+      const { app, server } = await openAssistant();
+      await ask(app, 'delegate to support: Watch the refund queue.', 'Allow?');
+      await press(app, 'y', 'Delegated; the agent is working on it.');
+      const threadId = /Support has the task · Ctrl\+O opens thread (delegation-[\w-]+)/.exec(frame(app))![1]!;
+      await see(app, async () => expect(await messagesIn(server, threadId)).toContain(reply));
+
+      await ask(app, `signal support in ${threadId}: The customer paid.`, 'Allow?');
+      expect(frame(app)).toContain('an idle thread keeps it for the next turn');
+      await press(app, 'y', 'Signal sent.');
+      await see(app, async () => expect(await messagesIn(server, threadId)).toContain('The customer paid.'));
+    });
+  });
 
   describe('coding tasks', { timeout: 60_000 }, () => {
     async function openWithRepo(scenario: string) {

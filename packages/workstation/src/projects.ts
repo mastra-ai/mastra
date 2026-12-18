@@ -22,16 +22,13 @@ export class Agents extends Screen {
     env: Env,
     private readonly project: MastraProject,
     private readonly onSelect: (id: string, options?: { configure?: boolean }) => void,
+    private readonly onNew: () => void,
   ) {
     super(env);
-    this.#picker = new Picker(
-      'Managed agents',
-      'Enter chat · Ctrl+E configure · /create Name | Instructions · /refresh',
-      {
-        onSelect: choice => onSelect(choice.id),
-        onCommand: value => void this.#command(value),
-      },
-    );
+    this.#picker = new Picker('Managed agents', 'Enter chat · Ctrl+N new agent · Ctrl+E configure · /refresh', {
+      onSelect: choice => onSelect(choice.id),
+      onCommand: value => void this.#command(value),
+    });
     this.#picker.state = { kind: 'loading', message: 'Loading agents…' };
     this.changed();
   }
@@ -62,9 +59,7 @@ export class Agents extends Screen {
             description: agent.description ?? id,
           }));
           picker.items = choices;
-          picker.state = choices.length
-            ? undefined
-            : { kind: 'empty', message: 'No agents yet. /create Name | Instructions' };
+          picker.state = choices.length ? undefined : { kind: 'empty', message: 'No agents yet. Ctrl+N creates one.' };
           this.changed();
         })
         .catch(error => {
@@ -101,15 +96,7 @@ export class Agents extends Screen {
         await this.project.setupAgents();
         this.#revision++;
         this.changed();
-      } else if (value.startsWith('/create ')) {
-        const separator = value.indexOf('|');
-        const name = value.slice(8, separator).trim();
-        const instructions = value.slice(separator + 1).trim();
-        if (separator < 0 || !name || !instructions) throw new Error('Usage: /create Name | Instructions');
-        notice('Creating agent…');
-        const agent = await this.project.createAgent({ name, instructions });
-        if (!this.disposed) this.onSelect(agent.id);
-      } else notice('/create Name | Instructions · /setup yes · /refresh');
+      } else notice('Ctrl+N new agent · /setup yes · /refresh');
     } catch (error) {
       notice(describeError(error));
     } finally {
@@ -122,6 +109,10 @@ export class Agents extends Screen {
   }
 
   handleKey(data: string): boolean {
+    if (isKey(data, 'ctrl+n')) {
+      this.onNew();
+      return true;
+    }
     if (isKey(data, 'ctrl+e')) {
       const choice = this.#picker.current;
       if (choice) this.onSelect(choice.id, { configure: true });

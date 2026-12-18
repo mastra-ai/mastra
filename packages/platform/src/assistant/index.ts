@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Agent } from '@mastra/core/agent';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -38,6 +39,12 @@ export interface WorkstationAssistantOptions {
    * `stop_coding_task`; starting and stopping ask through `confirm` like every other change.
    */
   coding?: WorkstationCodingHost;
+  /**
+   * The person's resource id, the one their own conversations with managed agents are kept under.
+   * With it the assistant gets `delegate_task` and `signal_agent`, which write to agents' threads
+   * under that resource after asking through `confirm`.
+   */
+  resourceId?: string;
 }
 
 /** A coding task as the person asked for it. */
@@ -123,6 +130,12 @@ const CODING_INSTRUCTIONS = `Coding: start_coding_task runs Mastra Code in this 
 the run starts; the run shows its own progress and asks the person before each edit or command.
 Pass repoUrl when the person names a repository. Set autonomous only when the person asked for the
 run to proceed without asking. Use list_coding_runs to report how a run went.`;
+
+const FLEET_INSTRUCTIONS = `Fleet: delegate_task hands a managed agent a task as a new turn in one of the person's threads
+with it (a new thread unless the person names one) and returns the thread id; the agent works on
+the Platform, so report the thread and don't wait for an answer. signal_agent sends a note into a
+thread the agent already has: it reaches a run in progress, or waits for the next turn unless the
+person asked to wake the agent.`;
 
 /**
  * A prompt-driven assistant over this project's SDK surface. Its model runs through the project's
@@ -633,7 +646,11 @@ export class WorkstationAssistant {
     this.agent = new Agent({
       id: 'workstation-assistant',
       name: 'Operator',
-      instructions: options.coding ? `${INSTRUCTIONS}\n\n${CODING_INSTRUCTIONS}` : INSTRUCTIONS,
+      instructions: [
+        INSTRUCTIONS,
+        ...(options.coding ? [CODING_INSTRUCTIONS] : []),
+        ...(options.resourceId ? [FLEET_INSTRUCTIONS] : []),
+      ].join('\n\n'),
       // Not 'mastra': with MASTRA_GATEWAY_API_KEY in the environment the model router would match
       // that id to its built-in Gateway and drop the provider prefix (`openai/gpt-5-mini` would be
       // sent as `gpt-5-mini`). The explicit URL and key already point at the Gateway.
@@ -643,18 +660,103 @@ export class WorkstationAssistant {
         url: `${gatewayUrl}/v1`,
         apiKey: gatewayApiKey,
       },
-      tools: options.coding ? { ...tools, ...codingTools(options.coding, guard) } : tools,
+      tools: {
+        ...tools,
+        ...(options.coding ? codingTools(options.coding, guard) : {}),
+        ...(options.resourceId ? fleetTools(project, options.resourceId, guard) : {}),
+      },
     });
   }
 }
 
-function codingTools(
-  host: WorkstationCodingHost,
-  guard: (
-    action: WorkstationAssistantAction,
-    run: () => Promise<Record<string, unknown>>,
-  ) => Promise<Record<string, unknown>>,
-) {
+type Guard = (
+  action: WorkstationAssistantAction,
+  run: () => Promise<Record<string, unknown>>,
+) => Promise<Record<string, unknown>>;
+
+/**
+ * Writes to managed agents' threads under the person's resource. Each looks the agent up first,
+ * so the approval names it and an unknown id fails before anything is asked.
+ */
+function fleetTools(project: MastraProject, resourceId: string, guard: Guard) {
+  return {
+    delegate_task: createTool({
+      id: 'delegate_task',
+      description:
+        "Hand a managed agent a task: posts it as a new turn in one of the person's threads with the agent (a new thread unless threadId is given) and returns the thread id. The agent runs on the Platform; this does not wait for its answer.",
+      inputSchema: z.object({
+        agentId: id,
+        task: z.string().trim().min(1).max(20000),
+        threadId: id.optional(),
+      }),
+      execute: async input => {
+        let agent;
+        try {
+          agent = await project.getAgent(input.agentId);
+        } catch (error) {
+          return failure(error);
+        }
+        const threadId = input.threadId ?? `delegation-${randomUUID()}`;
+        return guard(
+          {
+            tool: 'delegate_task',
+            summary: `Send agent "${agent.name}" (${agent.id}) this task in ${
+              input.threadId ? `thread ${input.threadId}` : 'a new thread'
+            }; it starts working on the Platform right away`,
+            details: redactForModel({ agentId: agent.id, threadId, task: input.task }) as Record<string, unknown>,
+          },
+          async () => {
+            const response = await agent.conversation.sendMessage({
+              resourceId,
+              threadId,
+              message: { contents: input.task },
+            });
+            return { delegated: true, agentId: agent.id, agentName: agent.name, threadId, runId: response.runId };
+          },
+        );
+      },
+    }),
+    signal_agent: createTool({
+      id: 'signal_agent',
+      description:
+        "Send a note into a thread a managed agent already has with the person: it reaches the run in progress; on an idle thread it waits for the agent's next turn, or starts one when wake is true.",
+      inputSchema: z.object({
+        agentId: id,
+        threadId: id,
+        text: z.string().trim().min(1).max(4000),
+        wake: z.boolean().default(false),
+      }),
+      execute: async input => {
+        let agent;
+        try {
+          agent = await project.getAgent(input.agentId);
+        } catch (error) {
+          return failure(error);
+        }
+        return guard(
+          {
+            tool: 'signal_agent',
+            summary: `Signal agent "${agent.name}" (${agent.id}) in thread ${input.threadId}; ${
+              input.wake ? 'an idle thread starts a turn' : 'an idle thread keeps it for the next turn'
+            }`,
+            details: redactForModel(input) as Record<string, unknown>,
+          },
+          async () => {
+            const response = await agent.conversation.sendSignal({
+              resourceId,
+              threadId: input.threadId,
+              signal: { type: 'user-message', contents: input.text },
+              ifIdle: { behavior: input.wake ? 'wake' : 'persist' },
+            });
+            return { signalled: true, agentId: agent.id, threadId: input.threadId, runId: response.runId };
+          },
+        );
+      },
+    }),
+  };
+}
+
+function codingTools(host: WorkstationCodingHost, guard: Guard) {
   const safely = async (run: () => Promise<Record<string, unknown>>) => {
     try {
       return redactForModel(await run()) as Record<string, unknown>;

@@ -113,6 +113,7 @@ export type {
   PlatformThreadChunk,
   PlatformThreadSubscription,
   PlatformSendMessageInput,
+  PlatformSendSignalInput,
   PlatformToolApprovalInput,
   PlatformAbortThreadInput,
 } from './agents/conversation';
