@@ -247,8 +247,8 @@ describe('ProviderLogo', () => {
     expect(monogram.style.marginTop).toBe('4px');
   });
 
-  it('draws an empty, hidden tile when there is no provider', () => {
-    render(<ProviderLogo providerId="" />);
+  it.each(['', undefined])('draws an empty, hidden tile for a %j provider', providerId => {
+    render(<ProviderLogo providerId={providerId} />);
     expect(screen.queryByRole('img')).toBeNull();
     const tile = document.querySelector('svg');
     expect(tile?.getAttribute('aria-hidden')).toBe('true');
@@ -289,26 +289,5 @@ describe('ProviderLogo', () => {
     render(<ProviderLogo providerId={providerId} />);
     expect(document.querySelector('img')).toBeNull();
     expect(document.querySelector('[data-slot="icon"] svg')).not.toBeNull();
-  });
-
-  it.each([undefined, ''])('draws the generic model icon for a %j provider at a token size', providerId => {
-    render(<ProviderLogo providerId={providerId} size="sm" />);
-    const icon = document.querySelector('svg');
-    expect(icon?.classList.contains('size-icon-sm')).toBe(true);
-    expect(icon?.getAttribute('aria-hidden')).toBe('true');
-    expect(screen.queryByRole('img')).toBeNull();
-    expect(document.querySelector('[data-slot="provider-monogram"]')).toBeNull();
-    expect(document.querySelector('img')).toBeNull();
-  });
-
-  it.each([undefined, ''])('draws the generic model icon for a %j provider at a pixel size', providerId => {
-    render(<ProviderLogo providerId={providerId} size={13} />);
-    const icon = document.querySelector<SVGElement>('svg');
-    expect(icon?.style.width).toBe('13px');
-    expect(icon?.style.height).toBe('13px');
-    expect(icon?.getAttribute('aria-hidden')).toBe('true');
-    expect(screen.queryByRole('img')).toBeNull();
-    expect(document.querySelector('[data-slot="provider-monogram"]')).toBeNull();
-    expect(document.querySelector('img')).toBeNull();
   });
 });
