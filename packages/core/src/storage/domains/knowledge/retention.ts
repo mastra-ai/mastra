@@ -4,7 +4,9 @@ import { requireLedger } from './withdrawal-ledger';
 import type { KnowledgeWithdrawalLedger } from './withdrawal-ledger';
 
 type Stamp = Awaited<ReturnType<KnowledgeWithdrawalLedger['readStamp']>>;
-type Member = Omit<Parameters<KnowledgeWithdrawalLedger['readReceipts']>[0]['refs'][number], 'namespaceId'>;
+type Member = Omit<Parameters<KnowledgeWithdrawalLedger['readReceipts']>[0]['refs'][number], 'namespaceId'> & {
+  deletedAt: number | null;
+};
 type Group = {
   id: string;
   category: 'trash' | 'evidence';
@@ -65,7 +67,9 @@ async function reason(tx: KnowledgeStorage, policy: RetentionSnapshot, group: Gr
   // A ledger 'deleted' result also covers absent rows. Require a positive match on
   // every stored tombstone, never infer eligibility from absence or a group timestamp alone.
   const seen = new Set<string>();
-  for (const { entity, version } of group.members) {
+  for (const { entity, version, deletedAt } of group.members) {
+    if (!timestamp(deletedAt)) return 'unknown';
+    if (deletedAt > eventAt) return 'stale';
     const { id } = entity;
     const identity = JSON.stringify([entity.kind, id, entity.kind === 'item' ? entity.externalId : null]);
     if (!id || seen.has(identity)) return 'unknown';
@@ -81,7 +85,7 @@ async function reason(tx: KnowledgeStorage, policy: RetentionSnapshot, group: Gr
               )
             : undefined;
     if (!row) return 'unknown';
-    if (!row.deletedAt || row.version !== version || row.deletedAt.getTime() !== eventAt) return 'stale';
+    if (!row.deletedAt || row.version !== version || row.deletedAt.getTime() !== deletedAt) return 'stale';
   }
   return 'candidate';
 }
