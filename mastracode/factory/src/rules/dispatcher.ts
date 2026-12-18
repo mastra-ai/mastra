@@ -646,8 +646,9 @@ export interface FactoryDecisionDispatcherOptions {
    * The kickoff settles as `sent` once this returns. The host reports its run's end to the board
    * engine (`runEnded`, `runFailed` with the kickoff's `record.attempts`, or `runStopped`), and the
    * board starts a failed run again by reopening this kickoff, so it requires a board engine with
-   * `ownsRunRetries`. `resume` is set on every attempt after the first: an earlier attempt may have
-   * done part of the phase, so the host should continue that work rather than start it over.
+   * `ownsRunRetries`. `resume` is set on every attempt after the first, and on the first attempt of a
+   * run that re-entered its phase (a person's Retry, say): an earlier run may have done part of the
+   * phase, so the host should continue that work rather than start it over.
    */
   executePhaseKickoff?: (input: {
     record: FactoryPendingStartRecord;
@@ -3847,6 +3848,18 @@ export class FactoryDecisionDispatcher {
     });
   }
 
+  /**
+   * Whether the decision that queued this kickoff re-entered its phase, so the run continues the
+   * session's work. A host keys its kickoff by the decision's id or by its idempotency key.
+   */
+  async #kickoffResumes(record: FactoryPendingStartRecord, workItemId: string): Promise<boolean> {
+    const decisions = await this.#storage.listDeferredDecisions(record.orgId, record.factoryProjectId, { workItemId });
+    const queued = decisions.find(
+      decision => decision.id === record.kickoffKey || decision.idempotencyKey === record.kickoffKey,
+    );
+    return (queued?.decision as { resume?: unknown } | undefined)?.resume === true;
+  }
+
   async #dispatchPendingStart(record: FactoryPendingStartRecord, now: Date): Promise<void> {
     let hosted = false;
     try {
@@ -3885,7 +3898,7 @@ export class FactoryDecisionDispatcher {
               binding,
               item,
               startedBy,
-              resume: record.attempts > 1,
+              resume: record.attempts > 1 || (await this.#kickoffResumes(record, binding.workItemId)),
             });
             hosted = true;
             if (!('runId' in receipt ? receipt.runId : receipt.notificationId)) {

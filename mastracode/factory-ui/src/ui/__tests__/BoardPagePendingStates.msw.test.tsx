@@ -562,7 +562,7 @@ describe('Board card pending states', () => {
     const user = userEvent.setup();
     const { client } = renderWorkBoard();
     expect(await screen.findByText('No-loop Triage')).toBeVisible();
-    const retry = await screen.findByRole('button', { name: 'Retry interrupted run' });
+    const retry = await screen.findByRole('button', { name: 'Run this phase again' });
     await user.click(retry);
     await waitFor(() => expect(requests).toEqual([expect.objectContaining({ stage: 'execute', reenter: true })]));
     await waitForMutationsIdle(client);
@@ -592,7 +592,7 @@ describe('Board card pending states', () => {
     const card = await screen.findByRole('article', { name: 'Fix login bug' });
     await waitFor(() => expect(reads).toBeGreaterThan(0));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(within(card).queryByRole('button', { name: 'Retry interrupted run' })).not.toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: 'Run this phase again' })).not.toBeInTheDocument();
   });
 
   it("keeps the generic failure until the card's board run records the failure the card shows", async () => {
@@ -661,7 +661,102 @@ describe('Board card pending states', () => {
     expect(
       await within(refused).findByText("A board rule refused the run's move: the board refused the move"),
     ).toBeVisible();
-    expect(within(refused).queryByRole('button', { name: 'Retry interrupted run' })).not.toBeInTheDocument();
+    expect(within(refused).queryByRole('button', { name: 'Run this phase again' })).not.toBeInTheDocument();
+  });
+
+  describe('a phase run the board stopped retrying', () => {
+    function stubGivenUpCard(decisions: unknown[], runState: Record<string, unknown>) {
+      stubBoardEndpoints();
+      const requests: Record<string, unknown>[] = [];
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/decisions`, () =>
+          HttpResponse.json({ decisions }),
+        ),
+        http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
+          HttpResponse.json({ runState }),
+        ),
+        http.post(
+          `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/transition`,
+          async ({ request }) => {
+            requests.push((await request.json()) as Record<string, unknown>);
+            await delay(50);
+            return HttpResponse.json({
+              result: {
+                status: 'accepted',
+                transitionId: 'retry',
+                itemId: ITEM_ID,
+                revision: 2,
+                stage: 'triage',
+                decisions: [],
+              },
+            });
+          },
+        ),
+      );
+      return requests;
+    }
+
+    const givenUp = { state: 'needs_attention', phase: 'triage', probes: 0, attempts: 5 };
+
+    it('says why the board gave up and runs the phase again once, however often Retry is clicked', async () => {
+      const requests = stubGivenUpCard([], { ...givenUp, failure: 'run_failed', reason: 'Agent run ended in error' });
+      const user = userEvent.setup();
+      const { client } = renderWorkBoard();
+      const card = await screen.findByRole('article', { name: 'Fix login bug' });
+      expect(await within(card).findByText('Agent run ended in error')).toBeVisible();
+
+      await user.dblClick(within(card).getByRole('button', { name: 'Run this phase again' }));
+      await waitForMutationsIdle(client);
+      expect(requests).toEqual([expect.objectContaining({ stage: 'triage', reenter: true, cause: 'card_action' })]);
+    });
+
+    it('says the board stopped retrying when its run records no reason', async () => {
+      stubGivenUpCard([], givenUp);
+      renderWorkBoard();
+      const card = await screen.findByRole('article', { name: 'Fix login bug' });
+      expect(await within(card).findByText('Factory stopped retrying this run')).toBeVisible();
+      expect(within(card).getByRole('button', { name: 'Run this phase again' })).toBeVisible();
+    });
+
+    const failedDecision = {
+      ...automationStartingRun,
+      status: 'failed',
+      attempts: 1,
+      failureOccurrence: 1,
+      lastError: 'git: command not found',
+    };
+
+    it('offers to run the phase again after a failure the board never retries', async () => {
+      const requests = stubGivenUpCard(
+        [{ ...failedDecision, failureCode: 'repository_git_missing', canRetry: false }],
+        { ...givenUp, attempts: 1, failure: 'repository_git_missing', reason: 'Git is unavailable in the workspace' },
+      );
+      const user = userEvent.setup();
+      const { client } = renderWorkBoard();
+      const card = await screen.findByRole('article', { name: 'Fix login bug' });
+      expect(await within(card).findByText('Git is unavailable in the workspace')).toBeVisible();
+      // One Retry: the run's failed decision offers none of its own.
+      expect(within(card).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+
+      await user.click(within(card).getByRole('button', { name: 'Run this phase again' }));
+      await waitForMutationsIdle(client);
+      expect(requests).toEqual([expect.objectContaining({ stage: 'triage', reenter: true, cause: 'card_action' })]);
+    });
+
+    it('keeps the failed run its own Retry when the run can be retried as it is', async () => {
+      stubGivenUpCard([{ ...failedDecision, failureCode: 'run_failed', canRetry: true }], {
+        ...givenUp,
+        attempts: 1,
+        failure: 'run_failed',
+        reason: 'Agent run ended in error',
+      });
+      const { client } = renderWorkBoard();
+      const card = await screen.findByRole('article', { name: 'Fix login bug' });
+      expect(await within(card).findByText('Agent run ended in error')).toBeVisible();
+      expect(within(card).getByRole('button', { name: 'Retry' })).toBeVisible();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(within(card).queryByRole('button', { name: 'Run this phase again' })).not.toBeInTheDocument();
+    });
   });
 
   it('opens the session a card shows from the card itself', async () => {
