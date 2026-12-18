@@ -20,6 +20,7 @@ import type { ThemeName } from './theme.js';
 export type { ThemeName } from './theme.js';
 
 export type { AssistantGatewayOptions } from './screens/assistant.js';
+export type { EditorConnect, EditorConnectRequest, EditorLaunch, NvimRelease } from './editor/editor-session.js';
 
 export interface WorkstationOptions {
   platform: MastraPlatform;
@@ -75,6 +76,10 @@ export class Workstation implements Component {
   readonly #slots = new Map<string, ProjectSlot>();
   #current?: ProjectSlot;
   #confirmation?: { key: string; message: string };
+  /** Set while quit waits for Neovim to say whether any buffer is unsaved; input meanwhile is dropped. */
+  #settlingQuit = false;
+  /** Counts quits that waited on Neovim, so one called off with Escape can't go ahead later. */
+  #quitAttempt = 0;
   readonly #dirty = new DirtyRegistry();
   readonly #shell: Shell;
   #tooSmall = false;
@@ -136,6 +141,8 @@ export class Workstation implements Component {
   }
 
   #switchOrganization = () => {
+    // Bring Neovim's unsaved mark up to date while the user picks; the dialog keeps keys from Neovim.
+    for (const slot of this.#slots.values()) void slot.workspace.settleUnsaved();
     const dialog = new Dialog({
       title: 'Switch organization',
       note: 'The workspace reloads with the organization you choose.',
@@ -314,13 +321,16 @@ export class Workstation implements Component {
   }
 
   #syncNotice() {
-    if (this.#current) this.#current.workspace.notice = this.#confirmation?.message;
+    if (this.#current)
+      this.#current.workspace.notice = this.#settlingQuit
+        ? 'Checking Neovim for unsaved buffers…'
+        : this.#confirmation?.message;
   }
 
   handleInput(data: string): void {
     const reports = data.match(/\x1b\[<\d+;\d+;\d+[Mm]/g);
     if (reports) {
-      if (!this.#tooSmall && !this.#confirmation)
+      if (!this.#tooSmall && !this.#confirmation && !this.#settlingQuit)
         for (const report of reports) {
           const event = parseSgrMouse(report);
           if (!event) continue;
@@ -330,8 +340,38 @@ export class Workstation implements Component {
       this.host.requestRender();
       return;
     }
-    if (isKey(data, 'ctrl+q')) this.#shell.guard('q', 'quit', () => this.host.exit());
-    else if (this.#dialog && !this.#tooSmall) this.#dialog.handleKey(data);
+    if (this.#settlingQuit) {
+      // Quit is waiting on Neovim's answer: keys now would reach Neovim after it was asked, and a second
+      // Ctrl+Q would confirm a question nobody has seen, so input is dropped. Escape calls the quit off.
+      if (isKey(data, 'escape')) {
+        this.#settlingQuit = false;
+        this.#quitAttempt++;
+        this.#syncNotice();
+      }
+    } else if (isKey(data, 'ctrl+q')) {
+      const quit = () => this.#shell.guard('q', 'quit', () => this.host.exit());
+      // Keys just sent to Neovim may have left a buffer unsaved that the guard doesn't know of yet.
+      const settling =
+        this.#confirmation?.key === 'q'
+          ? []
+          : [...this.#slots.values()].flatMap(slot => slot.workspace.settleUnsaved() ?? []);
+      if (!settling.length) quit();
+      else {
+        this.#settlingQuit = true;
+        const attempt = ++this.#quitAttempt;
+        this.#syncNotice();
+        void Promise.all(settling).then(() => {
+          if (attempt !== this.#quitAttempt) return;
+          this.#settlingQuit = false;
+          quit();
+          this.#syncNotice();
+          this.host.requestRender();
+        });
+      }
+    } else if (this.#dialog && !this.#tooSmall) this.#dialog.handleKey(data);
+    // The editor takes every key but quit, including the ones the shell would otherwise act on.
+    else if (this.#current?.workspace.capturesKeys && !this.#confirmation && !this.#tooSmall)
+      this.#current.workspace.handleKey(data);
     else if (isKey(data, 'ctrl+p')) {
       if (!this.#confirmation) this.#current?.workspace.focusProjects();
     } else if (isKey(data, 'ctrl+r')) {

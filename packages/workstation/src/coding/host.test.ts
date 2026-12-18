@@ -54,6 +54,19 @@ describe('coding host', () => {
     expect(coding.active).toBeUndefined();
   });
 
+  it('gives the editor and a run starting beside it one sandbox', async () => {
+    server.sandboxes.state.scenario = 'hang';
+    const { coding } = host();
+    const creates = server.sandboxes.state.creates.length;
+
+    const [workspace, started] = await Promise.all([
+      coding.workspace(),
+      coding.start({ task: 'one', repoUrl: `${apiUrl}/git/demo`, autonomous: false }),
+    ]);
+    expect(started).toMatchObject({ started: true, sandboxId: workspace?.sandboxId });
+    expect(server.sandboxes.state.creates.length).toBe(creates + 1);
+  });
+
   it('frees the slot when a start fails, so the next one can run', async () => {
     const { coding } = host();
     const failed = await coding.start({ task: 'one', repoUrl: `${apiUrl}/git/missing`, autonomous: false });
