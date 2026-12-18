@@ -204,15 +204,26 @@ export class Erasure {
       check(stamp.withdrawalWatermark === (last?.stamp.withdrawalWatermark ?? '0'));
       return;
     }
-    // Withdrawals advance the shared generation without adding purge events. A matching
-    // watermark alone cannot explain a gap: require a withdrawal at every intervening step.
+    // Both withdrawals and pinned resolver rotations advance the shared generation.
+    // Only withdrawals advance the watermark. Require exactly one cause for each step.
     const rows = tenantRows.get(ledger);
-    check(rows && stamp.withdrawalWatermark === stamp.generation);
+    check(rows);
     const withdrawals = new Set(await rows.values('withdrawal', 'log'));
+    const rotations = new Set(await rows.values('resolver', 'log'));
     const start = BigInt(settled);
     const end = BigInt(stamp.generation);
-    check(end > start && end - start <= BigInt(withdrawals.size));
-    for (let generation = start + 1n; generation <= end; generation++) check(withdrawals.has(String(generation)));
+    check(end > start && end - start <= BigInt(withdrawals.size + rotations.size));
+    let watermark = last?.stamp.withdrawalWatermark ?? '0';
+    for (let generation = start + 1n; generation <= end; generation++) {
+      const step = String(generation);
+      check(withdrawals.has(step) !== rotations.has(step));
+      if (withdrawals.has(step)) watermark = step;
+      else {
+        const pins = await rows.values('resolver', step);
+        check(pins.length === 1 && /^[a-f0-9]{64}$/.test(pins[0]!));
+      }
+    }
+    check(stamp.withdrawalWatermark === watermark);
   }
   private async inspect(tx: KnowledgeStorage, ledger: Ledger, groupId: string) {
     const group = await this.host.capture(tx, groupId);
