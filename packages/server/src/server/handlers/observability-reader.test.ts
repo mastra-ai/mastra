@@ -916,6 +916,57 @@ describe('observability reader', () => {
       });
       expect(await error.getResponse().json()).toEqual({ error: 'Slow down' });
     });
+
+    // Any other body would be served from the app's origin, e.g. an HTML error page from a proxy.
+    it("replaces an error body that isn't JSON with the app's own, keeping the status and retry-after", async () => {
+      const s = setup({
+        respond: () =>
+          new Response('<script>alert(1)</script>', {
+            status: 503,
+            headers: { 'content-type': 'text/html; charset=utf-8', 'retry-after': '30', 'set-cookie': 'platform=1' },
+          }),
+      });
+
+      const error = await refusal(callHandler(LIST_SCORES, s));
+
+      expect(error.status).toBe(503);
+      expect(Object.fromEntries(error.getResponse().headers)).toEqual({
+        'content-type': 'application/json',
+        'retry-after': '30',
+      });
+      expect(await error.getResponse().json()).toEqual({
+        error: 'The observability reader answered /scores with 503 (text/html; charset=utf-8)',
+      });
+    });
+
+    it('replaces an error body without a content type', async () => {
+      const s = setup({ respond: () => new Response(null, { status: 404 }) });
+
+      const error = await refusal(callHandler(LIST_SCORES, s));
+
+      expect(error.status).toBe(404);
+      expect(error.getResponse().headers.get('content-type')).toBe('application/json');
+      expect(await error.getResponse().json()).toEqual({
+        error: 'The observability reader answered /scores with 404 (no content type)',
+      });
+    });
+
+    it('passes a JSON-based error type such as problem+json through', async () => {
+      const problem = { type: 'about:blank', title: 'Not Found', status: 404, detail: 'No such trace' };
+      const s = setup({
+        respond: () =>
+          new Response(JSON.stringify(problem), {
+            status: 404,
+            headers: { 'content-type': 'application/problem+json; charset=utf-8' },
+          }),
+      });
+
+      const error = await refusal(callHandler(LIST_SCORES, s));
+
+      expect(error.status).toBe(404);
+      expect(error.getResponse().headers.get('content-type')).toBe('application/problem+json; charset=utf-8');
+      expect(await error.getResponse().json()).toEqual(problem);
+    });
   });
 
   // Feedback is being deprecated: the app adds nothing to the feedback the reader answers with.

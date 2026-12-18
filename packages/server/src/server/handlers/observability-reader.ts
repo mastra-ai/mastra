@@ -97,15 +97,24 @@ function readHandler(route: ServerRoute<any, any, any>) {
       });
     }
     if (!response.ok) {
-      // Status, body and the headers that describe them only: the reader's other headers (e.g. a
-      // `set-cookie` from its source) aren't for this app's domain.
+      // Keep the status, a JSON body and the headers that describe them only: the reader's other headers
+      // (e.g. a `set-cookie` from its source) aren't for this app's domain, and any other body (e.g. an HTML
+      // error page from a proxy in front of it) would be served from this app's origin, so it's replaced.
       const headers = new Headers();
-      for (const name of ['content-type', 'retry-after']) {
-        const value = response.headers.get(name);
-        if (value) headers.set(name, value);
+      const retryAfter = response.headers.get('retry-after');
+      if (retryAfter) headers.set('retry-after', retryAfter);
+      const contentType = response.headers.get('content-type');
+      if (isJson(contentType)) {
+        headers.set('content-type', contentType!);
+        throw new HTTPException(response.status as never, {
+          res: new Response(await response.arrayBuffer(), { status: response.status, headers }),
+        });
       }
+      await response.body?.cancel();
+      const error = `The observability reader answered ${path} with ${response.status} (${contentType ?? 'no content type'})`;
       throw new HTTPException(response.status as never, {
-        res: new Response(await response.arrayBuffer(), { status: response.status, headers }),
+        message: error,
+        res: Response.json({ error }, { status: response.status, headers }),
       });
     }
 
@@ -173,6 +182,12 @@ function declaredQuery(route: ServerRoute<any, any, any>): ReadonlyMap<string, Q
   }
   if (!schema.shape) throw new Error(`${route.method} ${route.path}: the reader needs an object query schema`);
   return new Map(Object.entries(schema.shape));
+}
+
+// `application/json`, or a JSON-based type such as `application/problem+json`, with or without parameters.
+function isJson(contentType: string | null): boolean {
+  const type = contentType?.split(';')[0]!.trim().toLowerCase();
+  return type === 'application/json' || /^application\/[^/]+\+json$/.test(type ?? '');
 }
 
 const WARNED = new WeakSet<Mastra>();

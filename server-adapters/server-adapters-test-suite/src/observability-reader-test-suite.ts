@@ -373,6 +373,19 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     expect(await response.json()).toEqual({ error: 'Not on the Platform' });
   });
 
+  it("replaces a reader error that isn't JSON with the app's own JSON error", async () => {
+    const { url, respondWith } = await start();
+    respondWith(
+      () => new Response('<script>alert(1)</script>', { status: 503, headers: { 'content-type': 'text/html' } }),
+    );
+    const response = await fetch(`${url}/api/observability/traces`);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('content-type')).toMatch(/^application\/json/);
+    const body = await response.text();
+    expect(body).not.toContain('<script>');
+    expect(JSON.parse(body)).toEqual({ error: 'The observability reader answered /traces with 503 (text/html)' });
+  });
+
   it("answers 502 when the reader's credentials are refused", async () => {
     const { url, respondWith } = await start();
     respondWith(() => Response.json({ error: 'Invalid token' }, { status: 401 }));
