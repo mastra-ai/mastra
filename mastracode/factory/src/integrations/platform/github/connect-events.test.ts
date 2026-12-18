@@ -326,7 +326,6 @@ describe('Connect GitHub events', () => {
         delivery: { controller: {} as never, github, ingestFactoryEvent, dispatch },
         repositories,
         modes,
-        now: () => clock.now,
       });
       await expect(modes.get('org-2')).resolves.toMatchObject({ mode: 'legacy' });
       const switchOrg2 = async () => {
@@ -454,19 +453,23 @@ describe('Connect GitHub events', () => {
       expect(orgsOf(0)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
     });
 
-    it('does not re-read an org for an event from before its last re-read', async () => {
-      const { handle, clock, orgsOf, org2Reads } = await lagging();
-      await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
-      const before = org2Reads();
-      clock.now += 10_000;
+    it.each([
+      ['the same millisecond as', 0],
+      ['a clock trailing', -20_000],
+    ])(
+      "delivers to an org that switched after its last re-read, though the event's producer stamped it %s that read",
+      async (_, skew) => {
+        const { handle, clock, switchOrg2, orgsOf } = await lagging();
+        await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
+        expect(orgsOf(0)).toEqual(['org-1']);
 
-      await handle(
-        connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 20_000 }),
-      );
+        // org-2 switches after that read; the next comment's producer clock reads no later than this replica's did.
+        await switchOrg2();
+        await handle(connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now + skew }));
 
-      expect(org2Reads()).toBe(before);
-      expect(orgsOf(1)).toEqual(['org-1']);
-    });
+        expect(orgsOf(1)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
+      },
+    );
   });
 
   it("re-reads links and modes before dropping an event another replica's switch made this one's", async () => {
@@ -501,7 +504,6 @@ describe('Connect GitHub events', () => {
       delivery: { controller: {} as never, github, ingestFactoryEvent: vi.fn(async () => ({}) as never), dispatch },
       repositories,
       modes,
-      now: () => now,
     });
     await expect(repositories.forRepository(101)).resolves.toHaveLength(1);
     await expect(modes.get('org-1')).resolves.toMatchObject({ mode: 'legacy' });

@@ -49,7 +49,7 @@ async function setup(
   };
   const addApp = (id: string, integrationId: string, token: string, app: AppInstall | null) => {
     if (!app) return;
-    platform.orgConnections.push({ id, integrationId, status: 'active' });
+    platform.orgConnections.push({ id, integrationId, status: 'active', accountLabel: app.account });
     platform.linked.add(id);
     platform.credentials.set(id, { type: 'oauth2', accessToken: token, expiresAt: FUTURE });
     platform.contexts.set(id, { connection_config: { installation_id: String(app.installationId) }, metadata: null });
@@ -569,7 +569,7 @@ describe('GitHub app switch', () => {
   });
 
   it("plans and switches with the org's own installations only, so another org's can't block or join it", async () => {
-    const { status, switchApps, install, apps, modes } = await setup();
+    const { status, switchApps, install, apps, modes, github } = await setup();
     await install(
       'conn-github-globex',
       FACTORY_GITHUB_PROVIDER_KEY,
@@ -594,6 +594,9 @@ describe('GitHub app switch', () => {
     expect((await switchApps()).status).toBe(200);
     expect((await modes.get('org-1')).installations?.map(installation => installation.installationId)).toEqual([900]);
     await expect(modes.orgsForInstallation(910)).resolves.toEqual([]);
+    // Neither of org-2's installations was read: their accounts aren't org-1's.
+    const scanned = new Set(github.calls('/installation/repositories', 'GET').map(call => call.token));
+    expect(scanned).toEqual(new Set(['tok-github']));
   });
 
   it('keeps an installation another replica recorded when it picks up a new one', async () => {

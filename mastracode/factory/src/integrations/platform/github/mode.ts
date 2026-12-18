@@ -49,6 +49,8 @@ const ownerUserId = (connectionId: string) => `__connect_connection__:${connecti
 const LEGACY: PlatformGithubModeRecord = { version: 1, mode: 'legacy' };
 /** How long a read record is trusted, so a switch made on another replica is seen. */
 const DEFAULT_CACHE_TTL_MS = 30_000;
+/** How many connection owners are read from storage at once. */
+const OWNER_READ_BATCH = 20;
 
 /**
  * Each Factory org's Platform GitHub mode, stored in the integration's
@@ -149,13 +151,22 @@ export class PlatformGithubModes {
     return ownerOf(await settings.get(INDEX_ORG_ID, key)) === orgId;
   }
 
-  /** Each of `connectionIds`' owning org, for the ones an org owns. */
+  /**
+   * Each of `connectionIds`' owning org, for the ones an org owns. The ids are
+   * every org's, so they're read a batch at a time, not all at once.
+   */
   async connectionOwners(connectionIds: readonly string[]): Promise<Map<string, string>> {
     const settings = this.#storage().settings;
-    const owners = await Promise.all(
-      connectionIds.map(async id => [id, ownerOf(await settings.get(INDEX_ORG_ID, ownerUserId(id)))] as const),
-    );
-    return new Map(owners.filter((entry): entry is readonly [string, string] => entry[1] !== null));
+    const owners = new Map<string, string>();
+    for (let start = 0; start < connectionIds.length; start += OWNER_READ_BATCH) {
+      const batch = connectionIds.slice(start, start + OWNER_READ_BATCH);
+      const read = await Promise.all(batch.map(id => settings.get(INDEX_ORG_ID, ownerUserId(id))));
+      batch.forEach((id, index) => {
+        const owner = ownerOf(read[index] ?? null);
+        if (owner !== null) owners.set(id, owner);
+      });
+    }
+    return owners;
   }
 
   /** Drops cached records, so the next read goes to storage. */

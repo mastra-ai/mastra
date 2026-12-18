@@ -166,6 +166,35 @@ export function ownedScans(input: {
 }
 
 /** The account a legacy installation row belongs to: its recorded name, else its repositories' owner. */
+/**
+ * The connections worth scanning for an org: each scan mints a token and lists
+ * the installation's repositories, so another org's connection on an account
+ * `ownedScans` couldn't keep isn't read. A connection with no account label
+ * is read, as its account is only known once scanned.
+ */
+function scannable(
+  connections: readonly PlatformConnection[],
+  input: {
+    claimed: ReadonlySet<string>;
+    legacy: readonly SourceControlInstallationLinks[];
+    recorded?: readonly PlatformGithubConnectInstallation[];
+  },
+): PlatformConnection[] {
+  const recorded = input.recorded ?? [];
+  const accounts = new Set([
+    ...input.legacy.map(row => legacyAccount(row).toLowerCase()),
+    ...recorded.map(installation => installation.accountLogin.toLowerCase()),
+  ]);
+  const recordedConnections = new Set(recorded.map(installation => installation.connectionId));
+  return connections.filter(
+    connection =>
+      input.claimed.has(connection.id) ||
+      recordedConnections.has(connection.id) ||
+      !connection.accountLabel ||
+      accounts.has(connection.accountLabel.toLowerCase()),
+  );
+}
+
 function legacyAccount(row: SourceControlInstallationLinks): string {
   if (row.installation.accountName) return row.installation.accountName;
   const owner = row.linkedRepositories[0]?.slug.split('/')[0];
@@ -257,7 +286,7 @@ export class PlatformGithubSwitch {
       integrationId: this.#options.integrationId,
       orgId,
     });
-    const scans = ownedScans({ scans: await this.#scan(connections), claimed, legacy });
+    const scans = ownedScans({ scans: await this.#scan(scannable(connections, { claimed, legacy })), claimed, legacy });
     return {
       ...base(scans.map(scan => scan.connectionId)),
       available,
@@ -269,10 +298,13 @@ export class PlatformGithubSwitch {
     const current = await this.#options.modes.get(input.orgId);
     if (current.mode === 'connect') return { status: 'already_switched', record: current };
     const connections = await this.#appConnections();
-    const [all, claimed] = await Promise.all([this.#scan(connections), this.#claimed(input.orgId, connections)]);
     const sourceControl = this.#sourceControl(storage);
     const scope = { integrationId: this.#options.integrationId, orgId: input.orgId };
-    const precheckLegacy = await sourceControl.installationsWithLinkedRepositories(storage.ops, scope);
+    const [claimed, precheckLegacy] = await Promise.all([
+      this.#claimed(input.orgId, connections),
+      sourceControl.installationsWithLinkedRepositories(storage.ops, scope),
+    ]);
+    const all = await this.#scan(scannable(connections, { claimed, legacy: precheckLegacy }));
     const precheck = planGithubSwitch({ scans: ownedScans({ scans: all, claimed, legacy: precheckLegacy }), legacy: precheckLegacy });
     if (!precheck.ready) return { status: 'blocked', plan: precheck };
 
@@ -336,7 +368,8 @@ export class PlatformGithubSwitch {
       return record;
     }
     const connections = await this.#appConnections();
-    const [all, claimed] = await Promise.all([this.#scan(connections), this.#claimed(orgId, connections)]);
+    const claimed = await this.#claimed(orgId, connections);
+    const all = await this.#scan(scannable(connections, { claimed, legacy: [], recorded: record.installations }));
     const integrations = storage.getDomain<IntegrationStorage>('integrations');
     const sourceControl = this.#sourceControl(storage);
     const scope = { integrationId: this.#options.integrationId, orgId };
