@@ -353,7 +353,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "maxOutput": 65536,
     "inputCost": 0.09,
     "outputCost": 0.18
   },
@@ -1195,7 +1195,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 1048576,
     "maxOutput": 1048576,
     "inputCost": 2,
-    "outputCost": 11.2
+    "outputCost": 10
   },
   {
     "model": "concentrate/kimi-k3-1-pro-highspeed",
@@ -1434,8 +1434,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 524288,
-    "inputCost": null,
-    "outputCost": null
+    "inputCost": 0.07,
+    "outputCost": 0.35
   },
   {
     "model": "concentrate/muse-spark-1.1",
@@ -2010,8 +2010,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.06,
-    "outputCost": 0.36
+    "inputCost": 0.057,
+    "outputCost": 0.339
   },
   {
     "model": "concentrate/qwen4-max",

@@ -68,39 +68,31 @@ const baseMessage = (over: Partial<MastraDBMessage>): MastraDBMessage => ({
 });
 
 describe('MessageRow chrome', () => {
-  describe('when a user message contains multiple text parts', () => {
-    it('copies the complete text without including footer content', async () => {
-      const writeText = vi.fn().mockResolvedValue(undefined);
-      Object.assign(navigator, { clipboard: { writeText } });
-
-      render(
+  it('offers no copy action on user or assistant messages', () => {
+    render(
+      <>
         <MessageRow
           message={baseMessage({
+            id: 'u',
             role: 'user',
-            content: {
-              format: 2,
-              parts: [
-                { type: 'text', text: 'First paragraph' },
-                { type: 'text', text: 'Second paragraph' },
-              ],
-            },
+            content: { format: 2, parts: [{ type: 'text', text: 'A question' }] },
           })}
-          footer={<button>Existing action</button>}
-        />,
-        { wrapper: Providers },
-      );
+        />
+        <MessageRow
+          message={baseMessage({ id: 'a', content: { format: 2, parts: [{ type: 'text', text: 'An answer' }] } })}
+          onReadAloud={() => {}}
+        />
+      </>,
+      { wrapper: ({ children }) => <Providers datasetEnabled>{children}</Providers> },
+    );
 
-      fireEvent.click(screen.getByRole('button', { name: 'Copy message' }));
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith('First paragraph\nSecond paragraph'));
-      expect(screen.getByRole('button', { name: 'Existing action' })).toBeTruthy();
-    });
+    expect(screen.getByRole('button', { name: /save to dataset/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Read aloud' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /copy/i })).toBeNull();
   });
 
   describe('when a user message contains text and an attachment', () => {
-    it('places attachments outside the bubble and copies only text parts', async () => {
-      const writeText = vi.fn().mockResolvedValue(undefined);
-      Object.assign(navigator, { clipboard: { writeText } });
-
+    it('places attachments outside the bubble', () => {
       render(
         <MessageRow
           message={baseMessage({
@@ -124,13 +116,11 @@ describe('MessageRow chrome', () => {
       if (!bubble) throw new Error('Expected a text bubble');
       expect(bubble.contains(attachments)).toBe(false);
       expect(attachments.compareDocumentPosition(bubble)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-      fireEvent.click(screen.getByRole('button', { name: 'Copy message' }));
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Please review this file.\nKeep the formatting.'));
     });
   });
 
   describe('when a read-only user message has a footer action', () => {
-    it('keeps the footer action operable alongside Copy', () => {
+    it('keeps the footer action operable', () => {
       const onHighlight = vi.fn();
       render(
         <MessageRow
@@ -146,28 +136,11 @@ describe('MessageRow chrome', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Highlight spans' }));
       expect(onHighlight).toHaveBeenCalledOnce();
-      expect(screen.getByRole('button', { name: 'Copy message' })).toBeTruthy();
-    });
-  });
-
-  describe('when a user message has no non-whitespace text', () => {
-    it.each(['', '  \n  '])('does not offer to copy empty text (%j)', text => {
-      render(
-        <MessageRow
-          message={baseMessage({
-            role: 'user',
-            content: { format: 2, parts: [{ type: 'text', text }] },
-          })}
-        />,
-        { wrapper: Providers },
-      );
-
-      expect(screen.queryByRole('button', { name: 'Copy message' })).toBeNull();
     });
   });
 
   describe('when a user message contains only an attachment', () => {
-    it('shows the attachment without an empty bubble or a text copy action', () => {
+    it('shows the attachment without an empty bubble', () => {
       render(
         <MessageRow
           message={baseMessage({
@@ -183,12 +156,11 @@ describe('MessageRow chrome', () => {
 
       const attachments = screen.getByRole('group', { name: 'Sent attachments' });
       expect(attachments.closest('[data-slot="message"]')?.querySelector('[data-slot="message-content"]')).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Copy message' })).toBeNull();
     });
   });
 
   describe('when an assistant message has model metadata and a trace action', () => {
-    it('keeps model details and the trace action beside the copy control', () => {
+    it('keeps model details beside the trace action', () => {
       const onHighlight = vi.fn();
       render(
         <MessageRow
@@ -209,55 +181,7 @@ describe('MessageRow chrome', () => {
       expect(screen.getByText('openai/gpt-5-mini')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Highlight spans' }));
       expect(onHighlight).toHaveBeenCalledOnce();
-      expect(screen.getByRole('button', { name: 'Copy message' })).toBeTruthy();
     });
-  });
-
-  it('shows a copy action on an assistant text message and copies the text', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.assign(navigator, { clipboard: { writeText } });
-
-    render(
-      <MessageRow
-        message={baseMessage({
-          role: 'assistant',
-          content: { format: 2, parts: [{ type: 'text', text: 'copy me please' }] },
-        })}
-      />,
-      { wrapper: Providers },
-    );
-
-    const copyButton = screen.getByRole('button', { name: /copy/i });
-    fireEvent.click(copyButton);
-    expect(writeText).toHaveBeenCalledWith('copy me please');
-    await screen.findByRole('button', { name: 'Copied!' });
-  });
-
-  it('falls back when the browser blocks async clipboard writes', async () => {
-    const writeText = vi.fn().mockRejectedValue(new DOMException('Write permission denied', 'NotAllowedError'));
-    const execCommand = vi.fn(() => true);
-    Object.assign(navigator, { clipboard: { writeText } });
-    Object.defineProperty(document, 'execCommand', {
-      configurable: true,
-      value: execCommand,
-    });
-
-    render(
-      <MessageRow
-        message={baseMessage({
-          role: 'assistant',
-          content: { format: 2, parts: [{ type: 'text', text: 'fallback copy text' }] },
-        })}
-      />,
-      { wrapper: Providers },
-    );
-
-    const copyButton = screen.getByRole('button', { name: /copy/i });
-    fireEvent.click(copyButton);
-
-    expect(writeText).toHaveBeenCalledWith('fallback copy text');
-    await waitFor(() => expect(execCommand).toHaveBeenCalledWith('copy'));
-    expect(document.querySelector('textarea')).toBeNull();
   });
 
   it('shows a read-aloud action that calls onReadAloud with the message text', () => {
@@ -313,11 +237,12 @@ describe('MessageRow chrome', () => {
             ],
           },
         })}
+        onReadAloud={() => {}}
       />,
       { wrapper: Providers },
     );
 
-    expect(screen.queryByRole('button', { name: /copy/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /read aloud/i })).toBeNull();
   });
 
   describe('when a stored signal row draws as a badge', () => {
@@ -338,7 +263,6 @@ describe('MessageRow chrome', () => {
       );
 
       expect(screen.getByText(/UTC: Wednesday, 3:35 PM/)).toBeTruthy();
-      expect(screen.queryByRole('button', { name: 'Copy message' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
     });
   });

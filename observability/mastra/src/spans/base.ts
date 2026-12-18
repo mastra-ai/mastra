@@ -73,6 +73,8 @@ type AnyBaseSpan = AnySpan & {
   getParentSpan(includeInternalSpans?: boolean): AnySpan | undefined;
   /** True when the span is dropped before export (excludeSpanTypes / internal / alwaysExcluded) */
   readonly isExcluded?: boolean;
+  /** False when the span's start event never reached exporters */
+  readonly startExported?: boolean;
 };
 
 /** Parent and root entity fields shared by exported spans and correlation context */
@@ -318,6 +320,14 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
    * getMetricsContext() (which hand it to a context that snapshots it).
    */
   public isExcluded: boolean;
+  /**
+   * False when this span's start event never reached exporters, because a
+   * `spanFilter` or a span output processor dropped it. Unset until the start
+   * is emitted, and on event spans and rebuilt spans.
+   */
+  public startExported?: boolean;
+  /** False when this span ended and its end event never reached exporters. Unset until the span ends. */
+  public endExported?: boolean;
   /** Cached canonical correlation context for this live span */
   protected correlationContext?: CorrelationContext;
   /**
@@ -661,6 +671,26 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
     return (this.parent as unknown as BaseSpan).getExportedExternalParentSpanId(includeInternalSpans);
   }
 
+  /**
+   * Parent id for export. Skips ancestors whose start never reached exporters,
+   * so the span does not reference a parent that exporters never received.
+   *
+   * A span whose own start was dropped keeps its parent: a filter that reads
+   * end data (errors, duration) drops every start, and each parent still
+   * reaches exporters when it ends. The parent also stays when no ancestor's
+   * start was exported.
+   */
+  private getExportedParentSpanId(includeInternalSpans?: boolean): string | undefined {
+    const parentSpanId = this.getParentSpanId(includeInternalSpans);
+    if (this.startExported === false) return parentSpanId;
+
+    let ancestor = this.getParentSpan(includeInternalSpans) as AnyBaseSpan | undefined;
+    while (ancestor?.startExported === false) {
+      ancestor = ancestor.getParentSpan(includeInternalSpans) as AnyBaseSpan | undefined;
+    }
+    return ancestor?.id ?? parentSpanId;
+  }
+
   /** Find the closest parent span of a specific type by walking up the parent chain */
   public findParent<T extends SpanType>(spanType: T): Span<T> | undefined {
     let current: AnySpan | undefined = this.parent;
@@ -827,7 +857,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
       ...(correlation.entityVersionId ? { entityVersionId: correlation.entityVersionId } : {}),
       ...(serviceName ? { serviceName } : {}),
       ...definedLineage(correlation),
-      parentSpanId: this.getParentSpanId(includeInternalSpans),
+      parentSpanId: this.getExportedParentSpanId(includeInternalSpans),
       externalParentSpanId: this.getExportedExternalParentSpanId(includeInternalSpans),
       ...(this.resumedFromSpanId !== undefined ? { resumedFromSpanId: this.resumedFromSpanId } : {}),
       ...modelPair(this.attributes),
@@ -857,6 +887,22 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
   }
 
   /**
+   * Span whose bridge context wraps code that runs inside this span. Skips
+   * spans that do not reach exporters, so spans the bridge's tracing system
+   * creates there do not get a parent that is never exported. An ancestor
+   * that already ended has no bridge context left, so it is skipped too.
+   * Stays on the nearest span when no open ancestor's start was exported.
+   */
+  private getBridgeContextSpanId(): string {
+    const nearest = (this.isInternal || this.isExcluded ? this.getParentSpan(false) : this) as AnyBaseSpan | undefined;
+    let span = nearest;
+    while (span && (span.startExported === false || (span !== this && span.endTime))) {
+      span = span.getParentSpan(false) as AnyBaseSpan | undefined;
+    }
+    return (span ?? nearest)?.id ?? this.id;
+  }
+
+  /**
    * Execute an async function within this span's tracing context.
    * Delegates to the bridge if available.
    */
@@ -864,8 +910,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
     const bridge = this.observabilityInstance.getBridge();
 
     if (bridge?.executeInContext) {
-      const bridgeContextSpan = this.isInternal || this.isExcluded ? this.getParentSpan(false) : this;
-      return bridge.executeInContext(bridgeContextSpan?.id ?? this.id, fn);
+      return bridge.executeInContext(this.getBridgeContextSpanId(), fn);
     }
 
     return fn();
@@ -879,8 +924,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
     const bridge = this.observabilityInstance.getBridge();
 
     if (bridge?.executeInContextSync) {
-      const bridgeContextSpan = this.isInternal || this.isExcluded ? this.getParentSpan(false) : this;
-      return bridge.executeInContextSync(bridgeContextSpan?.id ?? this.id, fn);
+      return bridge.executeInContextSync(this.getBridgeContextSpanId(), fn);
     }
 
     return fn();

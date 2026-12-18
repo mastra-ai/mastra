@@ -47,17 +47,12 @@
     "Qwen3.5-397B-A17B"
   ],
   "reasoning": {
+    "Hy3": [
+      {
+        "type": "toggle"
+      }
+    ],
     "DeepSeek-V4-Pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen3.5-27B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "GLM-5.1": [
       {
         "type": "toggle"
       }
@@ -67,12 +62,12 @@
         "type": "toggle"
       }
     ],
-    "Qwen3.5-35B-A3B": [
+    "GLM-5.1": [
       {
         "type": "toggle"
       }
     ],
-    "Kimi-K2.5": [
+    "GLM-5.2": [
       {
         "type": "toggle"
       }
@@ -87,12 +82,7 @@
         "type": "toggle"
       }
     ],
-    "GLM-5.2": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Hy3": [
+    "Qwen3.5-35B-A3B": [
       {
         "type": "toggle"
       }
@@ -103,6 +93,16 @@
       }
     ],
     "MiniMax-M3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Kimi-K2.5": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen3.5-27B": [
       {
         "type": "toggle"
       }

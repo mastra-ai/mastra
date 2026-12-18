@@ -152,6 +152,8 @@ Lists the page tree under a starting point, so an agent can see how a scope or s
 
 Returns `{ from?, entries, nextCursor?, more? }`. `from` is `{ ref, name }`. Each entry is `{ ref, name, depth, children, scope? }`, plus `description` when `descriptions` is `true`: `depth` is 1 for the starting point's children, `children` counts the readable child pages (and child scopes, for a scope), and `scope` is `true` for a scope. Held-scope entries also include `role?`, `can?` (`write`, `read` or `none`) and `empty?`. An `empty: true` entry has no page the run can read yet, and its `name` is the scope address.
 
+An entry also includes `links: { in, out }` when the store can count page links: `in` is how many other pages the run can read link to it, and `out` is how many such pages it links to, through bodies or notes the run can see. A page counts once however often it links, and pages the run can't read never count. `links` is left out when both counts are 0, on `empty` entries, and when the store can't count links or the count fails. In those cases the list still returns, and pinned listings never include link counts.
+
 A list shows only `depth` levels. At the last level it shows, an entry's `children` counts its readable child pages and child scopes that this result doesn't include. To see them, list again with `from` set to that entry's `ref`, or raise `depth`. For example, without `from` at `depth: 1`, each held scope shows with its `children` count and none of its pages.
 
 A result stops at `limit` entries or at the read cap (about 1,000 tokens of entries by default), whichever comes first, and always holds at least one entry. When it stops early, `more` says how many entries were left out and gives the cursor that continues where it stopped.

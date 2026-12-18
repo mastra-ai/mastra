@@ -188,6 +188,36 @@ describe.each([false, true])('DurableAgent signal drain (excluded: %s)', exclude
         expect(signalChunks.map(chunk => chunk.data.contents)).toEqual(excluded ? [] : ['echo one', 'echo two']);
       },
     );
+
+    it('echoes the input signal when the first step runs on a process that did not prepare the run', async () => {
+      const agent = new Agent({
+        id: 'signal-echo-claimer-agent',
+        name: 'signal-echo-claimer-agent',
+        instructions: 'You are helpful.',
+        model: makeSimpleTextModel() as LanguageModelV2,
+      });
+      const durableAgent = createDurableAgent({ agent, pubsub });
+      const kickoff = createTestSignal('start the next stage');
+
+      // A claiming process rebuilds its registry entry without the echoes preparation computed elsewhere.
+      const originalGet = globalRunRegistry.get.bind(globalRunRegistry);
+      vi.spyOn(globalRunRegistry, 'get').mockImplementation((runId: string) => {
+        const entry = originalGet(runId);
+        if (entry?.initialSignalEchoes?.length) delete entry.initialSignalEchoes;
+        return entry;
+      });
+
+      const { fullStream, cleanup } = await durableAgent.stream([kickoff.toDBMessage()], {
+        maxSteps: 3,
+        hideSignals: excluded ? ['user'] : undefined,
+      });
+      const chunks: any[] = [];
+      for await (const chunk of fullStream) chunks.push(chunk);
+      await cleanup?.();
+
+      const signalChunks = chunks.filter((c: any) => c.type === 'data-signal' || c.type === 'data-user-message');
+      expect(signalChunks.map(chunk => chunk.data.contents)).toEqual(excluded ? [] : ['start the next stage']);
+    });
   });
 
   describe('pre-run signal drain', () => {

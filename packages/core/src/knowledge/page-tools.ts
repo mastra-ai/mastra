@@ -5,6 +5,7 @@ import type {
   KnowledgeItemLinkEnd,
   KnowledgeNote,
   KnowledgePage,
+  KnowledgePageLinkCounts,
   KnowledgePageActivityEvent,
   KnowledgePinKind,
   KnowledgeStorage,
@@ -84,7 +85,7 @@ import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { fuse, readSemanticPageHit } from './search';
 import type { SearchHit } from './search';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
-import { knowledgeEmbedFailedWarning } from './semantic';
+import { knowledgeEmbedFailedWarning, itemDigest } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 /** What the page tools need from their Knowledge. @internal */
@@ -911,6 +912,8 @@ function searchTool(host: KnowledgePageToolHost) {
         words && !itemsOnly && !none
           ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
           : [];
+      let semanticTruncated = false;
+      let semanticWarning: string | undefined;
       let hits = lexical;
       let itemList = itemHits;
       if (host.semantic && !none) {
@@ -926,23 +929,32 @@ function searchTool(host: KnowledgePageToolHost) {
           knowledgeSequenceTypeMatches(typeFilter, item.type);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
         const semantic = await host.semantic
-          .search<SearchHit>(query, max, async candidate => {
-            if (candidate.kind === 'item') {
-              if (!sequences) return null;
-              const item = await sequences.getItem({
-                sequenceId: candidate.sequenceId,
-                id: candidate.id,
-                read: run.read,
-              });
-              if (!item || !itemPasses(item)) return null;
-              const page = await run.storage.getPage({ id: item.sequenceId, read: run.read });
-              return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
-            }
-            if (itemsOnly) return null;
-            return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
-          })
+          .search<SearchHit>(
+            query,
+            max,
+            async candidate => {
+              if (candidate.kind === 'item') {
+                if (!sequences) return null;
+                const item = await sequences.getItem({
+                  sequenceId: candidate.sequenceId,
+                  id: candidate.id,
+                  read: run.read,
+                });
+                if (!item || !itemPasses(item) || itemDigest(item) !== candidate.digest) return null;
+                const page = await run.storage.getPage({ id: item.sequenceId, read: run.read });
+                return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
+              }
+              if (itemsOnly) return null;
+              return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
+            },
+            () => {
+              semanticTruncated = true;
+            },
+          )
           // Keyword results still answer when the embedder or vector store is down.
           .catch(error => {
+            if (error instanceof Error && error.message.includes('knowledge.reembed()'))
+              semanticWarning = error.message;
             host.warn?.(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
             return [] as SearchHit[];
           });
@@ -1003,7 +1015,12 @@ function searchTool(host: KnowledgePageToolHost) {
             : []),
         ...readOn,
       ];
-      return { results, ...(more.length ? { more } : {}) };
+      return {
+        results,
+        ...(semanticTruncated ? { semanticTruncated } : {}),
+        ...(semanticWarning ? { semanticWarning } : {}),
+        ...(more.length ? { more } : {}),
+      };
     },
   });
 }
@@ -1638,7 +1655,19 @@ export interface ListEntry {
   can?: HeldScopeAccess;
   /** Held scopes only: no page there this run can read yet. */
   empty?: true;
+  /**
+   * How many other pages this run can read link to this page (`in`) and are linked from it (`out`),
+   * by body or visible note. Absent when both are 0 or the store can't count links.
+   */
+  links?: { in: number; out: number };
 }
+
+/**
+ * Tokens a `knowledge_list` result sets aside per countable entry before its link counts are known,
+ * enough for the largest counts a store can return, so adding them never pushes a result past its budget.
+ */
+export const KNOWLEDGE_LIST_LINKS_RESERVED_TOKENS =
+  estimateTokenCount(`,"links":${JSON.stringify({ in: Number.MAX_SAFE_INTEGER, out: Number.MAX_SAFE_INTEGER })}`) + 1;
 
 /** A child's ref built from its parent's: `<scope>#<key>` under a scope, `<parent ref>/<key>` deeper, else its id. */
 function childRef(parent: KnowledgePage, parentRef: string, child: KnowledgePage): string {
@@ -1652,6 +1681,8 @@ export interface KnowledgeTreeListing {
   /** The starting point's ref; absent when listing the run's own scopes. */
   originRef?: string;
   entries: ListEntry[];
+  /** With `pageIds`: each entry's page id, in entry order; undefined for a held scope with no readable page. */
+  pageIds?: Array<string | undefined>;
   /** More entries at depth 1, for the next call's `cursor` (`s<n>` or `p<store cursor>`). */
   nextCursor?: string;
   /** Deeper levels stopped at `limit` entries. */
@@ -1671,7 +1702,16 @@ export async function listKnowledgeTree(
     limit,
     cursor,
     descriptions,
-  }: { origin?: KnowledgePage; depth: number; limit: number; cursor?: string; descriptions?: boolean },
+    pageIds,
+  }: {
+    origin?: KnowledgePage;
+    depth: number;
+    limit: number;
+    cursor?: string;
+    descriptions?: boolean;
+    /** Also return each entry's page id, for callers that look more up per entry. */
+    pageIds?: boolean;
+  },
 ): Promise<KnowledgeTreeListing> {
   /**
    * Readable scopes directly under a scope page, up to `max`. The store leaves out unreadable
@@ -1797,9 +1837,11 @@ export async function listKnowledgeTree(
   }
 
   const entries: ListEntry[] = [];
+  const ids: Array<string | undefined> = [];
   const flatten = (nodes: Node[]) => {
     for (const node of nodes) {
       const { page, held } = node;
+      ids.push(page?.id);
       entries.push({
         ref: node.ref,
         name: page?.name ?? node.ref,
@@ -1816,7 +1858,41 @@ export async function listKnowledgeTree(
   };
   flatten(top);
 
-  return { ...(originRef ? { originRef } : {}), entries, ...(nextCursor ? { nextCursor } : {}), truncated };
+  return {
+    ...(originRef ? { originRef } : {}),
+    entries,
+    ...(pageIds ? { pageIds: ids } : {}),
+    ...(nextCursor ? { nextCursor } : {}),
+    truncated,
+  };
+}
+
+/**
+ * `entries` with the link counts of their pages (`ids`, in entry order), from one store call. A
+ * store that can't count links, or a count that fails, leaves the entries as they are: the listing
+ * never fails for want of counts.
+ */
+async function withLinkCounts(
+  host: KnowledgePageToolHost,
+  run: KnowledgeRun,
+  entries: ListEntry[],
+  ids: Array<string | undefined>,
+): Promise<ListEntry[]> {
+  const pageIds = [...new Set(ids.filter((id): id is string => id !== undefined))];
+  if (!pageIds.length) return entries;
+  let counts: Record<string, KnowledgePageLinkCounts>;
+  try {
+    counts = await run.storage.countPageLinks({ pageIds, read: run.read });
+  } catch (error) {
+    if (!(error instanceof KnowledgeUnsupportedCapabilityError)) {
+      host.warn?.(`Knowledge link counts failed; listing without them: ${String(error)}`);
+    }
+    return entries;
+  }
+  return entries.map((entry, index) => {
+    const count = ids[index] ? counts[ids[index]] : undefined;
+    return count && (count.in || count.out) ? { ...entry, links: { in: count.in, out: count.out } } : entry;
+  });
 }
 
 function listTool(host: KnowledgePageToolHost) {
@@ -1827,6 +1903,7 @@ function listTool(host: KnowledgePageToolHost) {
       'List the page tree under a starting point: each child with its ref (pass it to knowledge_read or knowledge_list), name and how many children it has. Pass `descriptions: true` to include page descriptions too. ' +
       'Without `from`, lists every scope this run holds, with its role and whether it can read or write there, including scopes with no page this run can read yet (`empty`). Use it to find your way around a scope before searching or reading. ' +
       "An entry's `children` counts its readable child pages and child scopes; at the last level listed they are not in the result, so list again with `from` set to its ref, or raise `depth`. That is separate from `more`, which means this result itself stopped early. " +
+      "An entry's `links` counts the other pages you can read that link to it (`in`) and that it links to (`out`), in bodies or notes you can see: a page counts once however often it links. It is a signal of how connected a page is; when it is absent, there are none or they can't be counted. " +
       `One result holds at most \`limit\` entries and about ${maxTokens.toLocaleString('en-US')} tokens of them; when it stops early, \`more\` says how many entries were left out and gives the \`cursor\` to list the rest (pass the same \`from\`).`,
     inputSchema: {
       type: 'object',
@@ -1888,12 +1965,13 @@ function listTool(host: KnowledgePageToolHost) {
       }
       const run = await start(host, context);
       const origin = from ? await run.pageOrCloseMatches(from) : undefined;
-      const { originRef, entries, nextCursor, truncated } = await listKnowledgeTree(run, {
+      const { originRef, entries, pageIds, nextCursor, truncated } = await listKnowledgeTree(run, {
         origin,
         depth,
         limit,
         cursor,
         descriptions,
+        pageIds: true,
       });
 
       const more: string[] = [];
@@ -1910,7 +1988,11 @@ function listTool(host: KnowledgePageToolHost) {
 
       // Stop once the entries reach the token budget (always at least one), and hand back a cursor
       // to the rest of this same listing.
-      const sizes = entries.map(entry => estimateTokenCount(JSON.stringify(entry)));
+      // Each entry with a page sets aside room for its link counts, which are looked up after the cut.
+      const sizes = entries.map(
+        (entry, index) =>
+          estimateTokenCount(JSON.stringify(entry)) + (pageIds![index] ? KNOWLEDGE_LIST_LINKS_RESERVED_TOKENS : 0),
+      );
       const begin = Math.min(skip, entries.length);
       let end = begin;
       let used = 0;
@@ -1921,7 +2003,7 @@ function listTool(host: KnowledgePageToolHost) {
         const tokenCursor = `t${depth}.${limit}.${end}.${cursor ?? ''}`;
         return {
           ...(origin ? { from: { ref: originRef!, name: origin.name } } : {}),
-          entries: entries.slice(begin, end),
+          entries: await withLinkCounts(host, run, entries.slice(begin, end), pageIds!.slice(begin, end)),
           nextCursor: tokenCursor,
           more: [
             `entries: stopped at about ${maxTokens.toLocaleString('en-US')} tokens; ${left} more ${left === 1 ? 'entry' : 'entries'} (about ${leftTokens.toLocaleString('en-US')} tokens) left out. List again with ${from ? `from: ${JSON.stringify(from)}, ` : ''}cursor: "${tokenCursor}".`,
@@ -1930,7 +2012,7 @@ function listTool(host: KnowledgePageToolHost) {
       }
       return {
         ...(origin ? { from: { ref: originRef!, name: origin.name } } : {}),
-        entries: entries.slice(begin),
+        entries: await withLinkCounts(host, run, entries.slice(begin), pageIds!.slice(begin)),
         ...(nextCursor ? { nextCursor } : {}),
         ...(more.length ? { more } : {}),
       };
