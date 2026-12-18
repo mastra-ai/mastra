@@ -156,6 +156,23 @@ describe('sequences through PlatformKnowledge', () => {
     expect(calls).toEqual([{ operation: 'upsertSequenceItems', input }]);
   });
 
+  it.each(['law', null])('preserves reported property errors for item type %s', async itemType => {
+    const original = new KnowledgeSequenceItemPropertiesError(itemType, 'edition', 'must be numeric');
+    const { storage } = await service(() => ({
+      body: [{ status: 'refused', error: { ...original, name: original.name, message: original.message } }],
+    }));
+    const [result] = await storage.sequences!.upsertItems({
+      sequenceId: 'p1',
+      items: [{ externalId: 'law', writtenBy: 'host', resolvedSchema: null }],
+      refusals: 'report',
+    });
+    expect(result).toMatchObject({
+      status: 'refused',
+      error: { field: 'properties', itemType, key: 'edition', message: original.message },
+    });
+    expect(result).toMatchObject({ error: expect.any(KnowledgeSequenceItemPropertiesError) });
+  });
+
   it.each([
     [400, new KnowledgeSchemaRequiredError()],
     [404, new KnowledgeSequenceNotFoundError('p1')],
