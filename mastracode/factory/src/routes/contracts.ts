@@ -3,6 +3,7 @@ import type {
   BoardPhasesResponse,
   CardChangeRequest,
   FactoryToolCatalog,
+  OMConfigInfo,
   PersonalModelDefaultsResponse,
   ProvidersResponse,
   RunQueueResponse,
@@ -50,6 +51,7 @@ export {
   workItemStartersResponseSchema,
 };
 export type { BoardPhasesResponse, RunQueueResponse, WorkItemFilterOptionsResponse };
+import { MIN_OBSERVATION_THRESHOLD } from '@mastra/code-sdk/constants';
 import { THINKING_LEVEL_VALUES } from '@mastra/code-sdk/thinking';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 
@@ -1509,6 +1511,81 @@ const modelListSchemaMatchesType: SameType<
 > = true;
 void modelListSchemaMatchesType;
 
+/** The project id a settings route takes to act on a Factory's shared settings instead of the caller's own. */
+const factoryIdSchema = (shared: string) =>
+  z
+    .string()
+    .optional()
+    .describe(
+      `Leave out for your own ${shared}. Pass this Factory's project id, from factory_project_get, for the ${shared} the Factory's sessions use.`,
+    );
+
+const omRoleConfigSchema = z.object({
+  model: z.string(),
+  effectiveModelId: z.string(),
+  effectiveModelSource: z.enum(['explicit', 'live-session', 'configured-default']),
+  providerStatus: z.enum(['available', 'unavailable']),
+});
+const omConfigSchema = z.object({
+  observer: omRoleConfigSchema,
+  reflector: omRoleConfigSchema,
+  observerModelId: z.string(),
+  reflectorModelId: z.string(),
+  observationThreshold: z.number(),
+  reflectionThreshold: z.number(),
+  observeAttachments: z.union([z.literal('auto'), z.boolean()]),
+});
+const omConfigSchemaMatchesType: SameType<z.infer<typeof omConfigSchema>, OMConfigInfo> = true;
+void omConfigSchemaMatchesType;
+const memorySettingsChangedSchema = z.object({ ok: z.literal(true), config: omConfigSchema });
+const memoryFactoryIdSchema = factoryIdSchema('memory settings');
+
+const intakeSelectionSchema = z.object({
+  enabled: z.boolean().describe('Whether the service brings issues in'),
+  sourceIds: z
+    .array(z.string().min(1).max(1024))
+    .max(200)
+    .nullable()
+    .describe('The source ids to sync, from factory_intake_source_list; null selects none'),
+  repositoryByLinearProject: z
+    .record(z.string(), z.string())
+    .optional()
+    .describe('Linear only: the repository (owner/name) each Linear project works in'),
+});
+const intakeConfigSchema = z.record(z.string(), intakeSelectionSchema);
+const intakeConfigResponseSchema = z.object({ config: intakeConfigSchema });
+const intakeConfigUpdateSchema = z.record(
+  z.string(),
+  intakeSelectionSchema.extend({
+    sourceIds: intakeSelectionSchema.shape.sourceIds
+      .optional()
+      .describe('The source ids to sync, from factory_intake_source_list; null or left out selects none'),
+  }),
+);
+
+const intakeFactoryProjectIdSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .describe("This Factory's project id, from factory_project_get");
+const intakeBindingSchema = z.object({
+  integrationId: z.string(),
+  sourceId: z.string(),
+  factoryProjectId: z.string(),
+  labels: z.array(z.string()).nullable(),
+  createdAt: z.string(),
+  approvedAt: z.string().nullable(),
+});
+const intakeBindingsResponseSchema = z.object({ bindings: z.array(intakeBindingSchema) });
+const intakeBindingSourceSchema = {
+  integrationId: z.string().min(1).max(256).describe('The service, such as linear, jira or github'),
+  sourceId: z.string().min(1).max(1024).describe('The source id, from factory_intake_source_list'),
+};
+
+const intakeFailuresSchema = z
+  .array(z.object({ integrationId: z.string(), message: z.string() }))
+  .describe("Services that couldn't be read; the rest still answered");
+
 export const FACTORY_ROUTE_CONTRACTS = {
   projectList: {
     method: 'GET',
@@ -2170,15 +2247,162 @@ export const FACTORY_ROUTE_CONTRACTS = {
     method: 'GET',
     path: '/web/config/models',
     description:
-      'List the models you can run, by the id a default model or model pack takes. Name a Factory project with factoryId to list what its sessions can run, or a session to get its model settings too',
+      "List the models you can run, by the id a default model or model pack takes. Pass this Factory's project id, from factory_project_get, as factoryId to list what its sessions can run instead",
     querySchema: z.object({
-      factoryId: z.string().optional(),
+      factoryId: z
+        .string()
+        .optional()
+        .describe(
+          "Leave out for the models your own credentials reach. Pass this Factory's project id, from factory_project_get, for the models its sessions run on.",
+        ),
       scope: z.enum(['org', 'user']).optional(),
       resourceId: z.string().optional(),
       threadId: z.string().optional(),
       sessionId: z.string().optional(),
     }),
     responseSchema: modelListResponseSchema,
+  },
+  memorySettingsGet: {
+    method: 'GET',
+    path: '/web/config/om',
+    description:
+      "Get memory settings: the observer and reflector models that note and condense long conversations, when they run, and whether they read attachments. Yours unless factoryId names this Factory's shared settings",
+    querySchema: z.object({ factoryId: memoryFactoryIdSchema }),
+    responseSchema: z.object({ config: omConfigSchema }),
+  },
+  memoryModelUpdate: {
+    method: 'PUT',
+    path: '/web/config/om/:role/model',
+    description:
+      "Set the observer or reflector memory model, or 'auto' to follow the session's model. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
+    pathSchema: z.object({ role: z.enum(['observer', 'reflector']) }),
+    bodySchema: z.object({
+      modelId: z.string().trim().min(1).describe("A model id from factory_model_list, or 'auto'."),
+      factoryId: memoryFactoryIdSchema,
+    }),
+    responseSchema: memorySettingsChangedSchema,
+  },
+  memoryThresholdsUpdate: {
+    method: 'PUT',
+    path: '/web/config/om/thresholds',
+    description:
+      "Set how many tokens of conversation memory observes and reflects after. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
+    bodySchema: z
+      .object({
+        observationThreshold: z.number().int().min(MIN_OBSERVATION_THRESHOLD).optional(),
+        reflectionThreshold: z.number().int().positive().optional(),
+        factoryId: memoryFactoryIdSchema,
+      })
+      .refine(body => body.observationThreshold !== undefined || body.reflectionThreshold !== undefined, {
+        message: 'Provide observationThreshold and/or reflectionThreshold',
+      }),
+    responseSchema: memorySettingsChangedSchema,
+  },
+  memoryAttachmentsUpdate: {
+    method: 'PUT',
+    path: '/web/config/om/observe-attachments',
+    description:
+      "Set whether memory reads files and images in a conversation: 'auto', true or false. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
+    bodySchema: z.object({ value: z.union([z.literal('auto'), z.boolean()]), factoryId: memoryFactoryIdSchema }),
+    responseSchema: memorySettingsChangedSchema,
+  },
+  intakeConfigGet: {
+    method: 'GET',
+    path: '/web/intake/config',
+    description:
+      "Get the organization's intake config: for each service, whether it brings issues in and which of its sources it syncs",
+    responseSchema: intakeConfigResponseSchema,
+  },
+  intakeConfigUpdate: {
+    method: 'PUT',
+    path: '/web/intake/config',
+    description:
+      'Choose which sources each named service syncs: a service you name syncs exactly the sources you list, and services you leave out keep theirs. Organization admins only',
+    bodySchema: intakeConfigUpdateSchema,
+    responseSchema: intakeConfigResponseSchema,
+  },
+  intakeBindingList: {
+    method: 'GET',
+    path: '/web/intake/bindings',
+    description: 'List which Factory project each synced source feeds, with the labels it takes',
+    responseSchema: intakeBindingsResponseSchema,
+  },
+  intakeBindingSet: {
+    method: 'PUT',
+    path: '/web/intake/bindings',
+    description:
+      'Make a synced source feed a Factory project. To stop it, pass factoryProjectId null, except for Jira and Mastra Alerts: they share a source between Factories by labels, so stop one with factory_intake_binding_delete. Organization admins only',
+    bodySchema: z.object({
+      ...intakeBindingSourceSchema,
+      factoryProjectId: intakeFactoryProjectIdSchema.nullable(),
+      labels: z
+        .array(z.string().max(255))
+        .max(50)
+        .nullable()
+        .optional()
+        .describe(
+          'Jira and Mastra Alerts only: the labels whose items this Factory takes; null takes all, leaving it out keeps the filter',
+        ),
+    }),
+    responseSchema: intakeBindingsResponseSchema,
+  },
+  intakeBindingDelete: {
+    method: 'DELETE',
+    path: '/web/intake/bindings',
+    description:
+      "Stop a source feeding one Factory project, leaving its other Factories' bindings. Organization admins only",
+    querySchema: z.object({ ...intakeBindingSourceSchema, factoryProjectId: intakeFactoryProjectIdSchema }),
+    responseSchema: intakeBindingsResponseSchema,
+  },
+  intakeSourceList: {
+    method: 'GET',
+    path: '/web/intake/sources',
+    description:
+      'List the sources each connected service offers, such as Linear teams or GitHub repositories, by the id intake config and bindings take',
+    querySchema: z.object({
+      integrationId: z.string().optional().describe('Only this service, such as linear'),
+    }),
+    responseSchema: z.object({
+      sources: z.array(
+        z.object({
+          integrationId: z.string(),
+          id: z.string(),
+          name: z.string(),
+          type: z.string(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
+        }),
+      ),
+      failures: intakeFailuresSchema,
+    }),
+  },
+  intakeItemList: {
+    method: 'GET',
+    path: '/web/intake/items',
+    description: 'List the issues in the synced sources, a page per call; pass nextCursor back for the next page',
+    querySchema: z.object({ cursor: z.string().optional().describe('nextCursor from the previous page') }),
+    responseSchema: z.object({
+      items: z.array(
+        z.object({
+          integrationId: z.string(),
+          sourceId: z.string(),
+          title: z.string(),
+          status: z.string().optional(),
+          labels: z.array(z.string()).optional(),
+          assignee: z.string().nullable().optional(),
+          createdAt: z.string().optional(),
+          updatedAt: z.string().optional(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
+          externalSource: z.object({
+            integrationId: z.string(),
+            type: z.string(),
+            externalId: z.string(),
+            url: z.string().optional(),
+          }),
+        }),
+      ),
+      nextCursor: z.string().nullable(),
+      failures: intakeFailuresSchema,
+    }),
   },
 } as const satisfies Record<string, FactoryRouteContract>;
 

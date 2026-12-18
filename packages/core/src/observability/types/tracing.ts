@@ -428,6 +428,8 @@ export interface ModelInferenceAttributes extends AIBaseAttributes {
   stepIndex?: number;
   /** Token usage statistics */
   usage?: UsageStats;
+  /** Cost of this call, when the provider reports it */
+  costContext?: CostContext;
   /** Reason this inference finished (stop, tool-calls, length, etc.) */
   finishReason?: string;
   /** Whether this was a streaming response */
@@ -1211,6 +1213,10 @@ export interface ModelStepResult {
   text?: string;
   /** Tool calls the model requested in this step */
   toolCalls?: unknown[];
+  /** Reasoning text the model generated, on `MODEL_INFERENCE` spans */
+  reasoningText?: string;
+  /** Results of provider-executed tools the model returned, on `MODEL_INFERENCE` spans */
+  toolResults?: unknown[];
   /** Accumulated step results, when the loop reports them */
   steps?: unknown[];
   /** Structured output generated in this step */
