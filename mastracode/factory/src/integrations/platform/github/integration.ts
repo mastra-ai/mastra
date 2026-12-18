@@ -1303,6 +1303,11 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return settleOrAbort(lookup, signal, undefined);
   }
 
+  async intakeRepositoryName(installationId: number, repositoryId: number) {
+    const repos = await this.listInstallationRepos(installationId);
+    return repos.find(repo => repo.id === repositoryId)?.fullName;
+  }
+
   async listInstallationRepos(installationId: number, options?: RepoListOptions): Promise<RepoSummary[]> {
     // A narrowed listing (the repo picker) asks the Platform to search or
     // trim, so accounts with hundreds of repositories never page them all.

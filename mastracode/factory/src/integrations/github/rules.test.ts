@@ -40,7 +40,9 @@ import {
 import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
 import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { KeptCards } from '../kept-cards.js';
+import { PlatformGithubIntegration } from '../platform/github/integration.js';
 import { GithubAppIdentity } from './app-identity.js';
 import { defaultGithubRules } from './default-rules.js';
 import type { GithubEventRules } from './default-rules.js';
@@ -832,6 +834,41 @@ describe('GithubRules', () => {
     expect(decisions[0]?.decision).toMatchObject({ type: 'upsertLinkedWorkItem', source: 'github-issue' });
   });
 
+  it('uses the linked Platform repository ID after a rename during discovery and durable replay', async () => {
+    const env = await setup('write');
+    vi.stubEnv('MASTRA_INTEGRATIONS_API_URL', 'https://platform.example.com');
+    vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', 'fixture');
+    const paths: string[] = [];
+    vi.stubGlobal('fetch', async (input: string) => {
+      const path = new URL(input).pathname;
+      paths.push(path);
+      if (path.endsWith('/installations/7/repositories')) return Response.json({ repositories: [{ id: 11, fullName: 'acme/repo' }, { id: 10, fullName: 'acme/renamed' }] });
+      if (path.endsWith('/acme/renamed/pulls/17')) return Response.json({ title: 'PR 17', state: 'open', head: { ref: 'feature' }, base: { ref: 'main' } });
+      return Response.json({ permission: 'write' });
+    });
+    try {
+      const github = new PlatformGithubIntegration();
+      github.versionControl.initialize({ storage: env.sourceControl });
+      const options = { ...env, github, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' };
+      const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+      const fetchPull = github.fetchPullRequestState.bind(github);
+      const intake = new GithubIntake(options, receipts, async () => undefined, fetchPull);
+      const list = vi.fn(async () => []);
+      const source = githubDiscovery(options, intake, { open: 300000 }, fetchPull, list, async () => undefined, async () => []);
+      await source.scan('open', (await source.targets())[0]!, async () => {});
+      expect(list).toHaveBeenCalledWith(expect.objectContaining({ repository: 'acme/renamed' }));
+      await intake.accept(pullRequest('opened', 'renamed'), true);
+      const [id] = await receipts.claim(1);
+      const workflow = createIntakeWorkflow(receipts, (event, previous) => intake.evaluate(event, previous));
+      const run = await workflow.createRun({ runId: id! });
+      expect(await run.start({ inputData: { id: id! } })).toMatchObject({ status: 'success' });
+      expect(paths).toContain('/v1/server/github/repos/acme/renamed/pulls/17');
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('resolves linked repositories once for discovery and skips vanished repositories', async () => {
     const env = await setup('read');
     const options = { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' };
@@ -898,6 +935,29 @@ describe('GithubRules', () => {
       ]);
     },
   );
+
+  it('finishes a permanently missing snapshot without closing or blocking its successor', async () => {
+    const env = await setup('write');
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const opened = issueOpened();
+    let missing = true;
+    const adapter = new GithubIntake(
+      { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
+      receipts,
+      async () => missing ? null : { state: 'open', title: 'Issue 42', url: opened.payload.issue.html_url, author: 'maintainer' },
+    );
+    const workflow = createIntakeWorkflow(receipts, (event, previous) => adapter.evaluate(event, previous));
+    await adapter.accept(opened, true);
+    await adapter.accept({ ...opened, deliveryId: 'later' }, true);
+    for (const result of ['ignored', 'committed']) {
+      const ids = await receipts.claim(2);
+      expect(ids).toHaveLength(1);
+      const id = ids[0]!;
+      const run = await workflow.createRun({ runId: id });
+      expect(await run.start({ inputData: { id } })).toMatchObject({ status: 'success', result });
+      missing = false;
+    }
+  });
 
   it.each(['maintainer', undefined])('verifies the snapshot author, not the sender (%s)', async author => {
     const seen: FactoryGithubRuleContext[] = [];
