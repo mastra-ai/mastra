@@ -1,5 +1,3 @@
-import { proxy } from 'hono/proxy';
-
 /** Where the Platform serves Mastra's observability API. EU projects set `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`. */
 export const DEFAULT_OBSERVABILITY_URL = 'https://observability.mastra.ai';
 
@@ -52,10 +50,12 @@ export function createObservabilityReader(options: ObservabilityReaderOptions): 
       }
 
       try {
-        return await proxy(`${url}/api/observability${path}${new URL(request.url).search}`, {
-          raw: request,
+        const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+        return await (options.fetch ?? fetch)(`${url}/api/observability${path}${new URL(request.url).search}`, {
+          method: request.method,
           headers,
-          customFetch: options.fetch,
+          body: hasBody ? await request.text() : undefined,
+          signal: request.signal,
         });
       } catch (error) {
         return Response.json(

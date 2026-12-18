@@ -200,6 +200,36 @@ describe('getObservabilityReader', () => {
     expect(upstream.received.map(r => r.path)).toEqual(['/api/observability/traces']);
   });
 
+  it('stops waiting for the Platform when the caller aborts', async () => {
+    const seen: string[] = [];
+    const hanging = new Hono();
+    hanging.all('*', c => {
+      seen.push(new URL(c.req.url).pathname);
+      return new Promise<Response>(() => {});
+    });
+    const server = await new Promise<ServerType>(resolve => {
+      const s = serve({ fetch: hanging.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(s));
+    });
+    vi.stubEnv('MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    const controller = new AbortController();
+
+    try {
+      const answer = project()
+        .getObservabilityReader()
+        .handle(new Request('http://app.local/api/observability/traces', { signal: controller.signal }), {
+          path: '/traces',
+        });
+      await vi.waitFor(() => expect(seen).toEqual(['/api/observability/traces']));
+      controller.abort();
+
+      const response = await answer;
+      expect(response.status).toBe(502);
+    } finally {
+      (server as { closeAllConnections?: () => void }).closeAllConnections?.();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }, 5_000);
+
   it("answers 502 naming the host when the Platform can't be reached", async () => {
     const down = await startUpstream();
     await down.close();
