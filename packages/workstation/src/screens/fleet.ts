@@ -91,7 +91,7 @@ interface AgentRead {
  */
 export interface FleetCarry {
   patience: AbortSignal;
-  pending: Map<string, { read: Promise<AgentRead>; abort: AbortController; tick: number }>;
+  pending: Map<string, { read: Promise<AgentRead>; abort: AbortController; tick: number; settled?: boolean }>;
   /** Held by every agent read until its requests settle, across fleet reads. */
   slots: ReadSlots;
   /** The poll tick this read started on. */
@@ -242,14 +242,22 @@ export async function readFleet(
     maxAge: Infinity,
   },
 ): Promise<Fleet> {
+  // Both lists take the read's signal, so a read given up on or left behind closes its requests.
   const [listed, schedules] = await Promise.all([
-    project.listAgents(),
-    project.schedules.list().then(
+    project.listAgents({ signal }),
+    project.schedules.list({}, { signal }).then(
       rows => ({ rows, error: undefined as string | undefined }),
       (error: unknown) => ({ rows: [], error: describeError(error) }),
     ),
   ]);
   const entries = Object.entries(listed);
+  // Reads carried for agents no longer shown are given up.
+  const shown = new Set(entries.slice(0, FLEET_AGENTS).map(([id]) => id));
+  for (const [id, entry] of carry.pending)
+    if (!shown.has(id)) {
+      entry.abort.abort();
+      carry.pending.delete(id);
+    }
   // A Memory instance shared by several agents lists one thread under each; it counts once.
   const claimed = new Set<string>();
   const patient = new Promise<'late'>(resolve => {
@@ -275,7 +283,7 @@ export async function readFleet(
       let pending = carry.pending.get(id);
       let note = 'hasn’t answered yet';
       let replaced: Promise<unknown> | undefined;
-      if (pending && carry.tick - pending.tick > carry.maxAge) {
+      if (pending && !pending.settled && carry.tick - pending.tick > carry.maxAge) {
         // Stuck for about a minute: given up (its request is cancelled) and asked again.
         pending.abort.abort();
         carry.pending.delete(id);
@@ -296,18 +304,19 @@ export async function readFleet(
           abort.signal,
           replaced,
         );
-        pending = { read, abort, tick: carry.tick };
+        const started: NonNullable<typeof pending> = { read, abort, tick: carry.tick };
+        void read.then(() => (started.settled = true));
+        pending = started;
         carry.pending.set(id, pending);
-        // Settled reads leave the carry, unless a newer read for the agent took their place.
-        const entry = pending;
-        void read.then(
-          () => carry.pending.get(id) === entry && carry.pending.delete(id),
-          () => carry.pending.get(id) === entry && carry.pending.delete(id),
-        );
       }
-      const outcome = await Promise.race([pending.read, patient]);
-      if (outcome !== 'late')
+      // A read that settled since the last fleet read stays carried until a fleet read shows it,
+      // so a slow agent's answer is never dropped between polls.
+      const entry = pending;
+      const outcome = await Promise.race([entry.read, patient]);
+      if (outcome !== 'late') {
+        if (!signal.aborted && carry.pending.get(id) === entry) carry.pending.delete(id);
         return { agent: { ...outcome.agent, schedules: agent.schedules }, events: outcome.events };
+      }
       const before = carry.previous?.agents.find(row => row.id === id);
       return {
         agent: {
