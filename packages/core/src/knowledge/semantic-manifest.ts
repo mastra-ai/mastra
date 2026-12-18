@@ -302,9 +302,13 @@ export class SemanticManifest {
     return this.commitFor(batch.indexName, [drop(row), add(row.key.replace(/^pending:/, 'watch:'), batch)]);
   }
 
-  private async detach(row: KnowledgeIndexRecord) {
+  private async detach(
+    row: KnowledgeIndexRecord,
+    inspected?: { indexName: string; isCurrent: () => Promise<boolean> },
+  ) {
     const batch: Batch = JSON.parse(row.value);
     const { source, indexName } = batch;
+    if (inspected && inspected.indexName !== indexName) return;
     // Without a transactional ownership check, preserve the immutable IDs
     // as unverified even after a successful best-effort physical deletion.
     const guarded = !!this.store.lockEmbeddingSource;
@@ -339,14 +343,14 @@ export class SemanticManifest {
       });
       const active = guards.find(r => r.key === 'active');
       const model = guards.find(r => r.key === 'state:' + this.identity);
-      if (
-        !active ||
-        JSON.parse(active.value) !== this.identity ||
-        !model ||
-        JSON.parse(model.value).indexName !== indexName ||
-        !JSON.parse(model.value).ready
-      )
+      const state: State | undefined = model && JSON.parse(model.value);
+      // A targeted job owns its inspected index even before activation. Sweeps never do.
+      const serving = state?.ready && active && JSON.parse(active.value) === this.identity;
+      if (state?.indexName !== indexName || (!serving && !(inspected && state?.ready === false))) {
+        if (inspected) return;
         throw new Error(MIGRATE);
+      }
+      if (inspected && !(await inspected.isCurrent())) return;
       const ok = await tx.commitIndexRecords({
         namespace: this.namespace,
         changes: [
@@ -355,6 +359,7 @@ export class SemanticManifest {
           add(key, batch),
         ],
       });
+      if (!ok && inspected) return;
       if (!ok) throw new Error('Embedding changed during cleanup');
       return key;
     };
@@ -484,15 +489,14 @@ export class SemanticManifest {
     }
     return remaining;
   }
-  async retire(source: Source, indexName: string, expected?: string, live?: () => Promise<boolean>) {
-    const { row, batch } = await this.active(source, indexName);
-    if (!row || !batch || (expected !== undefined && row.version !== expected)) return;
-    if (live && !(await live())) return;
-    const key = await this.detach(row);
-    if (key) {
-      const [record] = await this.read([key]);
-      if (record) await this.clean(record);
-    }
+  async retire(source: Source, indexName: string, inspected?: { version: string; isCurrent: () => Promise<boolean> }) {
+    const { row } = await this.active(source, indexName);
+    if (!row || (inspected && row.version !== inspected.version)) return false;
+    const key = await this.detach(row, inspected && { indexName, isCurrent: inspected.isCurrent });
+    if (!key) return false;
+    const [record] = await this.read([key]);
+    if (record) await this.clean(record);
+    return true;
   }
   async publish(
     revision: Revision,

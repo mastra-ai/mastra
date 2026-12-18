@@ -167,8 +167,11 @@ export class KnowledgeSemanticIndex {
     if (!input && !active?.row) return result('removed', 0);
     if (inspectOnly) return result('retry', offset);
     if (input) await input.write(offset);
-    else if (state && active?.row)
-      await manifest.retire(source, state.state.indexName, active.row.version, this.currentSource);
+    else if (state && active?.row) {
+      // detach checks ownership through its transaction; currentSource would reopen storage.
+      if (!(await manifest.retire(source, state.state.indexName, { version: active.row.version, isCurrent })))
+        return result('retry', 0);
+    }
     const end = await manifest.state();
     if (state && end?.state.generation !== state.state.generation) return result('retry', 0);
     const batch = end && (await manifest.active(source, end.state.indexName)).batch;

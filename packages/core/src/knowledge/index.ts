@@ -574,6 +574,8 @@ export class Knowledge extends MastraBase {
    * Retry the same reference after a pause. The manifest records the completed chunk prefix.
    * Check the caller's generation and revision in isCurrent, then compare-and-set them again
    * when acknowledging the result. This call does not activate a replacement index.
+   * Retirement calls isCurrent while holding source locks. Keep it nonblocking and independent
+   * of the storage pool and locked rows so it cannot wait on its own transaction.
    * @experimental
    */
   async reconcileSearchSource(options: {
