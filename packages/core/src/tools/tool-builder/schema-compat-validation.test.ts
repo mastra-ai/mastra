@@ -749,6 +749,32 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
     };
     const entries = { item: 7, tags: [{ key: 'color', value: 'red' }] };
 
+    it('does not decode a map twice when AI SDK v4 passes validated arguments to execute', async () => {
+      const execute = vi.fn(async (args: unknown) => args);
+      const tool = createTool({
+        id: 'label',
+        description: 'Labels an item',
+        inputSchema: z.object({ item: z.number(), tags: z.object({}).passthrough() }),
+        execute,
+      });
+      const built = buildCoreTool(tool, 'label', {
+        ...responsesModel,
+        provider: 'openai.chat',
+        specificationVersion: 'v1',
+        supportsStructuredOutputs: true,
+      });
+      const parameters = built.parameters as { validate?: (input: unknown) => unknown };
+      const parsed = await parameters.validate?.(entries);
+      expect(parsed).toEqual({ success: true, value: { item: 7, tags: { color: 'red' } } });
+      if (!parsed || typeof parsed !== 'object' || !('value' in parsed)) throw new Error('Missing parsed arguments');
+      await built.execute?.(parsed.value, {
+        abortSignal: new AbortController().signal,
+        toolCallId: 'label-1',
+        messages: [],
+      });
+      expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
+    });
+
     it('decodes entries only for a tool built strict', async () => {
       const { execute } = await runLabel(true, entries);
       expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
