@@ -1009,3 +1009,49 @@ describe('declarative builder input chaining', () => {
       .then(createStep(agent));
   });
 });
+
+describe('tools with a transforming output schema (issue #12426)', () => {
+  // `execute` returns the schema's input shape; output validation turns it into `{ count: number }`
+  const countTool = createTool({
+    id: 'count-tool',
+    description: 'tool',
+    inputSchema: z.object({ value: z.number() }),
+    outputSchema: z.object({ count: z.string().transform(v => Number.parseInt(v, 10)) }),
+    execute: async () => ({ count: '42' }),
+  });
+
+  type CountStep = Step<'count-tool', any, { value: number }, { count: number }, unknown, unknown, any>;
+
+  it('createStep(tool) accepts the tool and outputs the transformed type', () => {
+    expectTypeOf(createStep(countTool)).toExtend<CountStep>();
+  });
+
+  it('evented createStep(tool) accepts the tool and outputs the transformed type', () => {
+    expectTypeOf(createEventedStep(countTool)).toExtend<CountStep>();
+  });
+
+  it('.tool() accepts the tool and advances prev schema to the transformed type', () => {
+    createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
+      .tool(countTool)
+      .map(async ({ inputData }) => {
+        expectTypeOf(inputData.count).toBeNumber();
+        return inputData;
+      });
+  });
+
+  it('.then(createStep(tool)) advances prev schema to the transformed type', () => {
+    createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
+      .then(createStep(countTool))
+      .map(async ({ inputData }) => {
+        expectTypeOf(inputData.count).toBeNumber();
+        return inputData;
+      });
+  });
+
+  it('.tool() still rejects the tool after a step producing the wrong shape', () => {
+    createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
+      .map(async () => ({ nope: true }))
+      // @ts-expect-error - { nope: boolean } is not assignable to tool input { value: number }
+      .tool(countTool);
+  });
+});

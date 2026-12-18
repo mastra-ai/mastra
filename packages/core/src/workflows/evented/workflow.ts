@@ -312,8 +312,9 @@ export function createStep<
   TContext extends ToolExecutionContext<TSuspend, TResume, any>,
   TId extends string,
   TRequestContext extends Record<string, any> | unknown = unknown,
+  TRawOutput = TSchemaOut,
 >(
-  tool: Tool<TSchemaIn, TSchemaOut, TSuspend, TResume, TContext, TId, TRequestContext>,
+  tool: Tool<TSchemaIn, TSchemaOut, TSuspend, TResume, TContext, TId, TRequestContext, TRawOutput>,
   toolOptions?: {
     retries?: number;
     scorers?: DynamicArgument<MastraScorers>;

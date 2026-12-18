@@ -788,13 +788,20 @@ export interface ToolAction<
   TContext extends ToolExecutionContext<TSuspend, TResume, any> = ToolExecutionContext<TSuspend, TResume>,
   TId extends string = string,
   TRequestContext extends Record<string, any> | unknown = unknown,
+  /**
+   * The type an `execute` callback returns for the output schema — the schema's
+   * *input* (pre-transform) shape. Zod transforms run during validation, so
+   * `execute` returns raw values that `TSchemaOut` (the post-transform type) is
+   * derived from. Defaults to `TSchemaOut` for schemas without a transform.
+   */
+  TRawOutput = TSchemaOut,
 > {
   id: TId;
   /** Display name for UIs and MCP clients. Never sent to the model. */
   title?: string;
   description: string;
   inputSchema?: PublicSchema<TSchemaIn>;
-  outputSchema?: PublicSchema<TSchemaOut>;
+  outputSchema?: PublicSchema<TSchemaOut, TRawOutput>;
   suspendSchema?: PublicSchema<TSuspend>;
   resumeSchema?: PublicSchema<TResume>;
   /**
@@ -825,15 +832,16 @@ export interface ToolAction<
   // Execute signature with unified context type
   // First parameter: raw input data (validated against inputSchema)
   // Second parameter: unified execution context with all metadata
-  // Returns: The expected output, a validation error, or void when the tool
+  // Returns: The output schema's input shape (TRawOutput), a validation error, or void when the tool
   // suspends via `context.agent?.suspend?.(...)` / `context.workflow?.suspend?.(...)`.
   // When `suspend` has been called, the tool runtime skips output validation
   // (see `Tool.execute` in tool.ts), so returning `undefined` after `suspend`
   // is the supported idiom (e.g. `return await suspend(...)`).
+  // Note: Output validation applies the outputSchema's transforms, so callers and
+  // `toModelOutput`/`transform` receive the transformed TSchemaOut instead.
   // Note: When no outputSchema is provided, returns any to allow property access
-  // Note: For outputSchema, we use the input type because Zod transforms are applied during validation
   // Note: { error?: never } enables inline type narrowing with 'error' in result checks
-  execute?: (inputData: TSchemaIn, context: TContext) => Promise<TSchemaOut | ValidationError | void>;
+  execute?: (inputData: TSchemaIn, context: TContext) => Promise<TRawOutput | ValidationError | void>;
   /**
    * Display-only tool: stream the call to the client, return `{ acknowledged: true }`
    * from the server, and continue the model loop without waiting for a browser result.

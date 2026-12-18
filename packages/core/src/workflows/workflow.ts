@@ -571,8 +571,9 @@ export function createStep<
   TContext extends ToolExecutionContext<TSuspend, TResume, any>,
   TId extends string,
   TRequestContext extends Record<string, any> | unknown = unknown,
+  TRawOutput = TSchemaOut,
 >(
-  tool: Tool<TSchemaIn, TSchemaOut, TSuspend, TResume, TContext, TId, TRequestContext>,
+  tool: Tool<TSchemaIn, TSchemaOut, TSuspend, TResume, TContext, TId, TRequestContext, TRawOutput>,
   toolOptions?: {
     retries?: number;
     scorers?: DynamicArgument<MastraScorers>;
@@ -2628,6 +2629,7 @@ export class Workflow<
     TContext extends ToolExecutionContext<TSuspend, TResume, any>,
     TId extends string,
     TToolRC extends Record<string, any> | unknown = unknown,
+    TRawOutput = TSchemaOut,
   >(
     // The previous step output (TPrevSchema) must satisfy the tool's input (TSchemaIn).
     // On a mismatch the input slot resolves to TPrevSchema, making the passed tool
@@ -2639,7 +2641,8 @@ export class Workflow<
       TResume,
       TContext,
       TId,
-      TToolRC
+      TToolRC,
+      TRawOutput
     >,
     options?: { retries?: number; scorers?: DynamicArgument<MastraScorers>; metadata?: StepMetadata },
     stepOptions?: { id?: string },
