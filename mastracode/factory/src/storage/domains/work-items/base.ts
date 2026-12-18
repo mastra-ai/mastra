@@ -2704,12 +2704,13 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           }
           return { status: 'replayed' as const, result };
         }
+        // Read under the card's row lock, held to commit: a card write can't land between the
+        // revision check and the ingress (and claim) this records.
         const itemRow = input.workItemId
-          ? await this.#cards(ops, { transaction: true }).findOne({
-              id: input.workItemId,
-              org_id: input.orgId,
-              factory_project_id: input.factoryProjectId,
-            })
+          ? await this.#cards(ops, { transaction: true }).updateAtomic(
+              { id: input.workItemId, org_id: input.orgId, factory_project_id: input.factoryProjectId },
+              () => null,
+            )
           : null;
         if (input.workItemId !== null && !itemRow) return { status: 'missing' as const };
         const item = itemRow ? toRow(itemRow) : null;
@@ -2744,7 +2745,8 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           result,
           created_at: input.now,
         });
-        if (input.claim) {
+        // Only an evaluation that acts claims the event: one that decided nothing leaves it to another.
+        if (input.claim && decisions.length > 0) {
           await ops.insertOne<GovernanceDbRow>('factory_rule_ingress', {
             org_id: input.orgId,
             factory_project_id: input.factoryProjectId,

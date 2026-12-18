@@ -1058,9 +1058,13 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     ).filter(other => other.id !== binding.id && other.threadId === binding.threadId);
     for (const other of sharing) {
       const theirs = JSON.stringify([other.id, other.threadId, toolResult.assistantMessageId, toolResult.toolCallId]);
-      if (await this.options.storage.getTransitionResultByIngress(binding.orgId, binding.factoryProjectId, theirs)) {
-        return;
-      }
+      const recorded = await this.options.storage.getTransitionResultByIngress(
+        binding.orgId,
+        binding.factoryProjectId,
+        theirs,
+      );
+      // A binding that read the call and decided nothing leaves it to this one.
+      if (Array.isArray(recorded?.decisions) && recorded.decisions.length > 0) return;
     }
     const context: FactoryToolResultRuleContext = {
       tenant: { orgId: binding.orgId, projectId: binding.factoryProjectId },
