@@ -204,6 +204,6 @@ Update `MASTRA_WORKERS` before you restart. If another entry matches, Factory ca
 | `vanta-issue-reconcile` | `factory-discovery-vanta`, `factory-intake` |
 
 1. Pause incoming deliveries and configuration changes. Let any old imports finish, then stop the old workers. Don't run both versions against the same database.
-2. Back up storage and [run migrations](/configure/migrations). Replace provider intake reconciliation workers with the discovery workers above. Start workers before resuming incoming deliveries.
-3. Check that a matching issue reaches the expected board. A successful webhook response confirms acceptance, not card creation.
-4. Before rolling back, pause producers and managed schedules. Keep the new workers running until pending imports, intake deliveries and decisions drain. If they can't drain, keep the database and encryption keys intact and repair the worker deployment first. Older workers can't process pending observations. Stop the new workers before restoring the old version and worker settings.
+1. Back up storage and [run migrations](/configure/migrations). Replace provider intake reconciliation workers with the discovery workers above. Start workers before resuming incoming deliveries.
+1. Check that a matching issue reaches the expected board. A successful webhook response confirms acceptance, not card creation.
+1. Before rolling back, pause producers and managed schedules. Keep the new workers running until pending imports, intake deliveries and decisions drain. If they can't drain, keep the database and encryption keys intact and repair the worker deployment first. Older workers can't process pending observations. Stop the new workers before restoring the old version and worker settings.
