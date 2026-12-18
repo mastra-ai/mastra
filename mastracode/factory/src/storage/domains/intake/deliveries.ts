@@ -13,6 +13,7 @@ export const deliveries: CollectionSchema = {
     item: { type: 'text' },
     delivery: { type: 'text' },
     position: { type: 'bigint' },
+    launches: { type: 'bigint', nullable: true },
     available: { type: 'bigint' },
     payload: { type: 'text', nullable: true },
     revision: { type: 'bigint', nullable: true },
@@ -30,6 +31,7 @@ type Receipt = {
   delivery: string;
   item: string;
   position: number;
+  launches?: number | null;
   available: number;
   payload: string | null;
   revision: number | null;
@@ -63,8 +65,11 @@ export class IntakeDeliveries {
         return await this.storage.withTransaction(
           async ops => {
             const prior = await ops.findOne<Receipt>(table, { item, delivery });
-            if (prior) return prior.id;
+            if (prior && prior.status !== 'failed') return prior.id;
             const [last] = await ops.findMany<Receipt>(table, { item }, { orderBy: [['position', 'desc']], limit: 1 });
+            // A provider redelivery can recover a quarantined receipt. Append it
+            // behind newer work so it must pass the latest revision fence.
+            if (prior) await ops.deleteMany(table, { id: prior.id, status: 'failed' });
             const row = await ops.insertOne<Receipt>(table, {
               item,
               delivery,
@@ -72,7 +77,7 @@ export class IntakeDeliveries {
               available: Date.now(),
               payload,
               // Pending rows carry the preceding watermark independently of receipt retention.
-              revision: last?.status === 'done' ? last.revision : null,
+              revision: last?.status === 'done' || last?.status === 'failed' ? last.revision : null,
               status: !last || last.status === 'done' ? 'ready' : 'queued',
             });
             return row.id;
@@ -108,18 +113,34 @@ export class IntakeDeliveries {
   }
 
   async prune(now = Date.now()) {
-    const expired = await this.storage.ops.findMany<Receipt>(
-      table,
-      { status: 'done' },
-      { orderBy: [['available', 'asc']], limit: 64 },
-    );
-    for (const row of expired) {
-      if (row.available > now - 7 * 86400_000) break;
-      await this.storage.ops.deleteMany(table, { id: row.id, status: 'done' });
+    for (const status of ['done', 'failed']) {
+      const expired = await this.storage.ops.findMany<Receipt>(
+        table,
+        { status },
+        { orderBy: [['available', 'asc']], limit: 64 },
+      );
+      for (const row of expired) {
+        if (row.available > now - 7 * 86400_000) break;
+        await this.storage.ops.deleteMany(table, { id: row.id, status });
+      }
     }
   }
 
-  async finish(id: string, revision: number | null) {
+  async reserveLaunch(id: string) {
+    const row = await this.storage.ops.findOne<Receipt>(table, { id, status: 'ready' });
+    if (!row) return false;
+    if ((row.launches ?? 0) >= 3) {
+      await this.finish(id, row.revision, true);
+      return false;
+    }
+    return !!(await this.storage.ops.updateMany(
+      table,
+      { id, status: 'ready', available: row.available, launches: row.launches ?? null },
+      { launches: (row.launches ?? 0) + 1 },
+    ));
+  }
+
+  async finish(id: string, revision: number | null, failed = false) {
     return this.storage.withTransaction(
       async ops => {
         const row = await ops.findOne<Receipt>(table, { id, status: 'ready' });
@@ -127,7 +148,7 @@ export class IntakeDeliveries {
         const changed = await ops.updateMany(
           table,
           { id, status: 'ready' },
-          { status: 'done', payload: null, revision, available: Date.now() },
+          { status: failed ? 'failed' : 'done', payload: failed ? row.payload : null, revision, available: Date.now() },
         );
         if (!changed) return false;
         await ops.updateMany(

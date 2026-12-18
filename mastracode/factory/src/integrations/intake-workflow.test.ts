@@ -32,7 +32,7 @@ async function pair() {
     await db.init();
   }
   const [a, b] = clients.map(db => new IntakeDeliveries(db, createPlaintextFactorySecretEncryption()));
-  return { a, b, storage: clients[1].getMastraStorage() };
+  return { a, b, db: clients[1], storage: clients[1].getMastraStorage() };
 }
 
 it('arbitrates launch across replicas, preserving the next delivery and independent work after launcher death', async () => {
@@ -224,4 +224,35 @@ it('counts only committed discovery replays, once after a retry', async () => {
   }
   expect(attempts).toBe(4);
   expect(count).toHaveBeenCalledExactlyOnceWith('github', 'issues');
+});
+
+it('quarantines a failed delivery, advances its queue and permits a later redelivery', async () => {
+  const { a, b, db, storage } = await pair();
+  const id = await a.accept(opened);
+  const next = await a.accept({ ...opened, deliveryId: 'next' });
+  let attempts = 0;
+  const workflow = createIntakeWorkflow(b, async event => {
+    if (event.deliveryId === 'new') {
+      attempts++;
+      throw Error('private');
+    }
+    return { status: 'committed', revision: 42 };
+  });
+  const worker = new IntakeWorker(b, workflow);
+  const mastra = new Mastra({ storage, workflows: { [workflow.id]: workflow }, logger: false });
+  onTestFinished(async () => {
+    await mastra.stopWorkers();
+  });
+  await worker.init({ mastra, storage, logger: mastra.getLogger(), pubsub: new EventEmitterPubSub() });
+  for (let i = 0; i < 4; i++) {
+    await db.ops.updateMany('factory_intake_deliveries', { id }, { available: 0 });
+    await worker.drain();
+  }
+  expect(attempts).toBe(9);
+  expect(await a.resolve(next)).toBeTruthy();
+  await worker.drain();
+  expect(await a.resolve(next)).toBeUndefined();
+  const replay = await a.accept(opened);
+  expect(replay).not.toBe(id);
+  expect((await b.resolve(replay))?.previousRevision).toBe(42);
 });
