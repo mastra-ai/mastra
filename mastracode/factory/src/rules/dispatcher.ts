@@ -1580,10 +1580,6 @@ export class FactoryDecisionDispatcher {
   }
 
   /**
-   * Tells the board engine that an attempt at a phase kickoff failed, and answers whether the engine
-   * runs it again. The kickoff's key names the run, as it does for the card's board run.
-   */
-  /**
    * The ping for a phase run the board runs once more because the last one ended without the
    * phase's outcome (the card's board run is probing); none for any other run.
    */
@@ -1599,6 +1595,10 @@ export class FactoryDecisionDispatcher {
     return noOutcomePing(phase?.kind === 'working' ? phase.exitTool?.id : undefined);
   }
 
+  /**
+   * Tells the board engine that an attempt at a phase kickoff failed, and answers whether the engine
+   * runs it again. The kickoff's key names the run, as it does for the card's board run.
+   */
   async #reportKickoffFailed(
     seat: FactoryCardSeat,
     record: FactoryPendingStartRecord,

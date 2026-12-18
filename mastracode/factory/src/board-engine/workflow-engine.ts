@@ -418,7 +418,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       kickoff = await this.#hostedKickoff(binding, binding.startAgain.attempt);
       if (!kickoff) return false;
     }
-    const pending = { runEnded: binding, ...(kickoff ? { kickoff } : {}) } satisfies PendingInput as Extract<
+    // A host may name its run's ends its own way, or not at all; the kickoff and its attempt name
+    // the end the card counts, so a report told again counts once.
+    const ended = kickoff ? { ...binding, runEnd: `${kickoff.kickoffKey}:${kickoff.attempts}` } : binding;
+    const pending = { runEnded: ended, ...(kickoff ? { kickoff } : {}) } satisfies PendingInput as Extract<
       PendingInput,
       { runEnded: unknown }
     >;
@@ -530,14 +533,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const { startAgain } = failure;
     let kickoff: FactoryPendingStartRecord | undefined;
     if (startAgain) {
-      const starts = await this.#context.workItems.listPendingStarts?.(seat.orgId, seat.factoryProjectId);
-      kickoff = starts?.find(start => start.bindingId === startAgain.bindingId);
-      if (!kickoff) return undefined;
       // A late report of an attempt a later one took over from, or of a run whose seat was given up,
-      // isn't the card's run's: the kickoff's own attempt and an active binding say which is.
-      if (kickoff.attempts !== failure.attempt) return undefined;
-      const seats = await this.#context.workItems.listRunBindings?.(seat.orgId, seat.factoryProjectId, seat.workItemId);
-      if (!seats?.some(binding => binding.id === kickoff!.bindingId && binding.status === 'active')) return undefined;
+      // isn't the card's run's.
+      kickoff = await this.#hostedKickoff({ ...seat, id: startAgain.bindingId }, failure.attempt);
+      if (!kickoff) return undefined;
     }
     const pending = {
       runFailed: seat,
@@ -1259,9 +1258,6 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       return later;
     }
     const inFlight = await runs.inFlight(card);
-    // A probe is the phase run once more, and gets as long as any run of the phase, once.
-    if (inFlight && previous.state === 'probing' && !previous.probeExtended)
-      return { ...previous, probeExtended: true, deadlineAt: Date.now() + this.#deadlines.running };
     const decisions = await this.#context.workItems.listDeferredDecisions?.(card.orgId, card.factoryProjectId, {
       workItemId: card.workItemId,
       statuses: UNSETTLED_DECISIONS,
@@ -1294,6 +1290,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         return { ...previous, retryAt: now, deadlineAt: now + RETRY_START_GRACE_MS };
       }
     }
+    // A probe is the phase run once more, and gets as long as any run of the phase, once. Looked at
+    // after the repair above: extending first would hide a lost reopen behind another session's run.
+    if (inFlight && previous.state === 'probing' && !previous.probeExtended)
+      return { ...previous, probeExtended: true, deadlineAt: Date.now() + this.#deadlines.running };
     // A run the dispatcher still holds a decision for is its to start, watch, retry or give up: one
     // that started late is still within its own watch, and one whose watch died is taken over. So is
     // a kickoff queued to start again or being started again.

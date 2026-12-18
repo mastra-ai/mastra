@@ -999,7 +999,8 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         });
       // As a host tells of a run that ended without the phase's outcome: the kickoff's attempt it ran.
       const endedWithoutOutcome = (attempt: number) =>
-        engine.runEnded({ ...seat, id: binding.id, runEnd: `host-run-${attempt}`, startAgain: { attempt } }, engine);
+        // Named as a host following the README would: no `runEnd` of its own.
+        engine.runEnded({ ...seat, id: binding.id, startAgain: { attempt } }, engine);
       return {
         storage,
         engine,
@@ -1065,6 +1066,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       // Told again, the end is counted once and opens nothing more.
       await endedWithoutOutcome(1);
       expect(woken).toHaveLength(1);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
 
       await dispatcher.runOnce(new Date(Date.now() + 1));
       expect(started).toEqual([
@@ -1321,6 +1323,32 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       const repaired = await sweeper.describe({ workItemId: item.id });
       expect(repaired).toMatchObject({ state: 'running' });
       expect(repaired!.deadlineAt).toBeGreaterThan(due + 5 * 60 * 60_000);
+    });
+
+    it("opens a probe's kickoff from the sweep when opening it was lost, while another session's run is in flight", async () => {
+      const going = { inFlight: false };
+      const { runs } = sweptRuns(going);
+      const { storage, runsUrl, item, binding, seat, dispatcher, kickoff } = await hosted();
+      await dispatcher.runOnce(new Date());
+      // The process told of the end stops before it opens the kickoff again for the probe.
+      const lost = new Proxy(storage, {
+        get: (target, key) => {
+          if (key === 'reopenPendingStart') return async () => null;
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const crashed = replica(lost, runsUrl, undefined, runs).engine;
+      await crashed.runEnded({ ...seat, id: binding.id, startAgain: { attempt: 1 } }, crashed);
+      const probing = await crashed.describe({ workItemId: item.id });
+      expect(probing).toMatchObject({ state: 'probing', probes: 1 });
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
+
+      // Another session's run on the card neither extends the probe nor hides the lost reopen.
+      going.inFlight = true;
+      const sweeper = replica(storage, runsUrl, undefined, runs).engine;
+      await sweeper.sweep(probing!.deadlineAt! + 1, sweeper);
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
     });
   });
 
@@ -2037,6 +2065,42 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       const retrying = await kickoff();
       expect(retrying).toMatchObject({ status: 'retry', attempts: 1 });
       expect(retrying!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+    });
+
+    it('counts a failed kickoff attempt of a run a move started, under the run the move named', async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      // As a host's preparePhaseKickoff does: the move's run decision becomes a kickoff keyed by it.
+      const [decision] = await storage.claimDeferredDecisions({
+        ownerId: 'host',
+        now: new Date(),
+        leaseExpiresAt: new Date(Date.now() + 30_000),
+        limit: 10,
+      });
+      const { binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: { id: item.id, input: { title: item.title, stages: ['planning'], sessions: {} } },
+        role: 'work',
+        session: { sessionId: 'session-moved', branch: 'factory/moved', threadId: 'thread-moved' },
+        resourceId: 'resource-moved',
+        kickoffKey: decision!.idempotencyKey,
+        kickoffMessage: 'Plan this.',
+      });
+      await storage.completeDeferredDecision(
+        { id: decision!.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'host' },
+        new Date(),
+      );
+      const dispatcher = sessionless(storage, engine);
+
+      await dispatcher.runOnce(ahead(1));
+
+      const start = (await storage.listPendingStarts(ORG, PROJECT_ID)).find(row => row.bindingId === binding.id);
+      expect(start).toMatchObject({ status: 'retry', attempts: 1 });
+      // The card's verdict timed it, not the dispatcher's own clock a day ahead.
+      expect(start!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
       await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
     });
 
