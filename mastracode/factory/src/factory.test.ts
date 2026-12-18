@@ -14,6 +14,7 @@ import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { MastraBrowser } from '@mastra/core/browser';
 import { AgentControllerChannels } from '@mastra/core/channels';
+import { EventEmitterPubSub } from '@mastra/core/events';
 import { Knowledge } from '@mastra/core/knowledge';
 import { MastraGateway } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
@@ -989,14 +990,15 @@ describe('MastraFactory.prepare', () => {
       storage: fakeStorage(),
       sandbox: new PlainSandbox(),
     }).prepare();
-    expect(plain).not.toHaveProperty('workflows');
+    // The default board engine's `factory-board` workflow is registered either way.
+    expect(Object.keys(plain.workflows ?? {})).toEqual(['factory-board']);
 
     const building = await new MastraFactory({
       secretEncryption,
       storage: fakeStorage(),
       sandbox: new BuildingSandbox(),
     }).prepare();
-    expect(Object.keys(building.workflows ?? {})).toEqual(['factory-environment-build']);
+    expect(Object.keys(building.workflows ?? {}).sort()).toEqual(['factory-board', 'factory-environment-build']);
     expect(building.workflows?.['factory-environment-build']?.id).toBe('factory-environment-build');
   });
 
@@ -1488,6 +1490,61 @@ describe('MastraFactory.prepare', () => {
     const config = await prepareFactory({ storage: fakeStorage(), pubsub });
     expect(config.pubsub).toBe(pubsub);
     expect(config.crossProcessPubSub).toBe(true);
+  });
+
+  // A Factory sets agentEngine whatever MASTRACODE_EXPERIMENTAL_AGENT says; the code SDK's
+  // tests cover that the option wins over the environment.
+  it('mounts sessions on the evented agent engine', async () => {
+    const config = await prepareFactory({ storage: fakeStorage() });
+    expect(config.agentEngine).toBe('evented');
+  });
+
+  describe('startup warning about runs a stopped process held', () => {
+    const warnings = () =>
+      vi
+        .mocked(console.warn)
+        .mock.calls.map(call => String(call[0]))
+        .filter(message => message.includes('does not redeliver'));
+
+    beforeEach(() => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      vi.mocked(console.warn).mockRestore();
+    });
+
+    it('warns on the default in-process pubsub that runs fail when their process stops, and to run one process', async () => {
+      await prepareFactory({ storage: fakeStorage() });
+      expect(warnings()).toEqual([
+        expect.stringMatching(
+          /EventEmitterPubSub.*fails instead of continuing.*run a single Factory process.*@mastra\/redis-streams/,
+        ),
+      ]);
+    });
+
+    it('warns without the single-process advice on a cross-process pubsub that does not redeliver', async () => {
+      class CrossProcessPubSub extends EventEmitterPubSub {
+        override get deliversAcrossProcesses() {
+          return true;
+        }
+      }
+      await prepareFactory({ storage: fakeStorage(), pubsub: new CrossProcessPubSub() });
+      expect(warnings()).toEqual([expect.not.stringContaining('single Factory process')]);
+      expect(warnings()).toHaveLength(1);
+    });
+
+    it('does not warn on a pubsub that redelivers', async () => {
+      class RedeliveringPubSub extends EventEmitterPubSub {
+        override get deliversAcrossProcesses() {
+          return true;
+        }
+        override get redeliversUnacked() {
+          return true;
+        }
+      }
+      await prepareFactory({ storage: fakeStorage(), pubsub: new RedeliveringPubSub() });
+      expect(warnings()).toEqual([]);
+    });
   });
 
   it('calls provider.init once with the factory context', async () => {
@@ -4686,6 +4743,9 @@ describe('MastraFactory.prepare integrations', () => {
     expect(names).not.toContain('platform-gitlab-events');
     // Linear's events come through the shared poller; no Linear poller of its own.
     expect(names.filter(name => name.startsWith('platform-linear'))).toEqual([]);
+    // GitHub reads switched orgs' events from the events service, and polls legacy GitHub App events itself.
+    expect(names.filter(name => name === 'platform-github-events')).toHaveLength(1);
+    expect(names.filter(name => name === 'connect-events')).toHaveLength(1);
     const poller = args.workers!.find(worker => worker.name === 'platform-connect-event-poller') as unknown as {
       diagnostics(): { integrations: string[] };
     };

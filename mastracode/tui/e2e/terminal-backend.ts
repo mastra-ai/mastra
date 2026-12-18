@@ -475,6 +475,7 @@ async function startMastraCodeApp(
       ? { ...(envInitialState ?? {}), ...(configuredInitialState ?? {}) }
       : undefined;
   const result = await createMastraCode({
+    trustWorkspace: true,
     createInitialThread: false,
     unixSocketPubSub: !isTruthyEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB'),
     disableMcp: isTruthyEnv('MASTRACODE_DISABLE_MCP'),
@@ -495,6 +496,7 @@ async function startMastraCodeApp(
   const tui = new MastraTUI({
     controller: result.controller,
     session: result.session,
+    workspaceTrust: result.workspaceTrust,
     hookManager: result.hookManager,
     authStorage: result.authStorage,
     mcpManager: result.mcpManager,
