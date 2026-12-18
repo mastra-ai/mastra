@@ -749,13 +749,8 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
     };
     const entries = { item: 7, tags: [{ key: 'color', value: 'red' }] };
 
-    // A strict request sends the map as entries (a strict: true tool, or another tool making an AI SDK v5 request strict).
-    it.each([
-      ['a tool that does not set strict', undefined],
-      ['a strict: true tool', true],
-    ])('passes the map, not the entries, to execute for %s', async (_, strict) => {
-      const { execute, result } = await runLabel(strict, entries);
-      expect(result).not.toHaveProperty('error');
+    it('decodes entries only for a tool built strict', async () => {
+      const { execute } = await runLabel(true, entries);
       expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
     });
 
@@ -765,7 +760,7 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
     });
 
     it('rejects a key sent twice instead of keeping one value', async () => {
-      const { execute, result } = await runLabel(undefined, {
+      const { execute, result } = await runLabel(true, {
         item: 7,
         tags: [
           { key: 'color', value: 'red' },
@@ -812,13 +807,10 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       expect(execute).toHaveBeenCalledWith({ entries: [{ key: 'a', value: 'b' }] }, expect.any(Object));
     });
 
-    // A strict: false tool is sent as written, but an AI SDK v5 OpenAI request made strict by another tool still
-    // sends it strict, with its map as entries. Its schema may not be the user's to change, so entries are read back.
-    it('passes the map to execute for a strict: false tool too, and sends its schema as written', async () => {
-      const { execute, result } = await runLabel(false, entries);
-      expect(result).not.toHaveProperty('error');
-      expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
-
+    it.each([undefined, false])('rejects entries without a request rewrite (strict: %s)', async strict => {
+      const { execute, result } = await runLabel(strict, entries);
+      expect(result).toHaveProperty('error', true);
+      expect(execute).not.toHaveBeenCalled();
       const tool = createTool({
         id: 'label',
         description: 'Labels an item',

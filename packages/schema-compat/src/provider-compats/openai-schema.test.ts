@@ -949,11 +949,11 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
     });
   });
 
-  it('reads entries back for a tool built without strict mode, as a strict AI SDK v5 request sends it', () => {
+  it('rejects entries when no strict rewrite ran', () => {
     const result = read(false, z.object({ tags: z.record(z.string(), z.string()) }), {
       tags: [{ key: 'color', value: 'red' }],
     });
-    expect(result.value).toEqual({ tags: { color: 'red' } });
+    expect(result.issues).toBeDefined();
     expect(read(false, z.object({ tags: z.record(z.string(), z.string()) }), { tags: { color: 'red' } }).value).toEqual(
       {
         tags: { color: 'red' },

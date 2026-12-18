@@ -272,10 +272,10 @@ describe('AISDKV5LanguageModel', () => {
         { type: 'tool-call', toolCallId: 'c1', toolName: 'set_flags', input: wrapped },
         { type: 'tool-call', toolCallId: 'c2', toolName: 'lookup', input: JSON.stringify({ entries: [] }) },
       ];
-      const modelReturning = () => {
+      const modelReturning = (parts = calls) => {
         const model = Object.assign(createMockV2Model(), { provider: 'openai.responses', modelId: 'gpt-5.4-mini' });
         model.doGenerate.mockResolvedValue({
-          content: calls,
+          content: parts,
           warnings: [],
           usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
           finishReason: 'tool-calls',
@@ -285,7 +285,7 @@ describe('AISDKV5LanguageModel', () => {
         model.doStream.mockResolvedValue({
           stream: new ReadableStream({
             start(controller) {
-              for (const call of calls) controller.enqueue(call);
+              for (const call of parts) controller.enqueue(call);
               controller.close();
             },
           }),
@@ -300,6 +300,37 @@ describe('AISDKV5LanguageModel', () => {
         for (let next = await reader.read(); !next.done; next = await reader.read()) parts.push(next.value);
         return parts.filter(part => part.type === 'tool-call');
       };
+
+      it.each(['doGenerate', 'doStream'] as const)('decodes only rewritten nested maps in %s', async method => {
+        const schema = {
+          type: 'object',
+          properties: { tags: { type: 'array', items: { $ref: '#/$defs/map' } }, label: { $ref: '#/$defs/map' } },
+          $defs: { map: rootMapTool.inputSchema },
+        };
+        const tool = { ...rootMapTool, inputSchema: schema };
+        const entries = [{ key: 'color', value: 'red' }];
+        for (const provider of ['openai.responses', 'azure.responses']) {
+          for (const input of [
+            { tags: [entries], label: null },
+            { tags: [[...entries, ...entries]], label: null },
+            { tags: [[{ key: 'x' }]], label: null },
+          ]) {
+            const call = { ...calls[0]!, input: JSON.stringify(input) };
+            const model = Object.assign(modelReturning([call]), { provider });
+            const [part] = await readCalls(
+              await new AISDKV5LanguageModel(model)[method]({ prompt: [], tools: [tool, lookupTool] } as any),
+            );
+            if (input.tags[0] === entries)
+              expect(JSON.parse(part.input)).toEqual({ tags: [{ color: 'red' }], label: null });
+            else {
+              expect(part.input).toBe(call.input);
+              expect(part.providerMetadata.mastra.toolInputIssue.type).toBe(
+                input.tags[0]!.length === 2 ? 'repeatedMapKey' : 'invalidMapEntry',
+              );
+            }
+          }
+        }
+      });
 
       it.each(['doGenerate', 'doStream'] as const)(
         'rebuilds the map in %s calls of a tool whose whole input it sent as { entries }, and leaves other calls alone',

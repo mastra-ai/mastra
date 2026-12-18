@@ -114,6 +114,35 @@ function seenByModel(prompts: unknown[], toolCallId: string) {
 
 describe('a repeated key in a map sent as entries', () => {
   it.each(['generate', 'stream'] as const)(
+    'rejects ambiguous map/list arguments before %s execution and runs the corrected retry',
+    async method => {
+      const prompts: unknown[] = [];
+      const execute = vi.fn((input: unknown) => ({ ok: input }));
+      const inputSchema = z.object({
+        tags: z.union([z.record(z.string(), z.number()), z.array(z.object({ key: z.string(), value: z.string() }))]),
+      });
+      const agent = new Agent({
+        name: 'flags',
+        instructions: 'Set flags.',
+        model: scriptedOpenAIModel(
+          [
+            { toolName: 'set_flags', input: { tags: [] } },
+            { toolName: 'set_flags', input: { tags: [{ key: 'n', value: 1 }] } },
+            'text',
+          ],
+          prompts,
+        ),
+        tools: { set_flags: setFlagsTool(execute, { inputSchema }), lookup },
+      });
+      if (method === 'generate') await agent.generate('Set n.', { maxSteps: 3 });
+      else await (await agent.stream('Set n.', { maxSteps: 3 })).consumeStream();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute).toHaveBeenCalledWith({ tags: { n: 1 } });
+      expect(seenByModel(prompts, 'call-1').result).toMatch(/ambiguous/i);
+    },
+  );
+
+  it.each(['generate', 'stream'] as const)(
     'stops the call before execute with %s, keeps the call as sent, and runs the corrected retry',
     async method => {
       const prompts: unknown[] = [];
