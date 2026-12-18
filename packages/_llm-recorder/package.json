@@ -1,6 +1,6 @@
 {
   "name": "@internal/llm-recorder",
-  "version": "0.0.91",
+  "version": "0.0.93",
   "description": "LLM response recording and replay for tests",
   "type": "module",
   "private": true,

@@ -21,12 +21,6 @@
     "xiaomi/mimo-v2.6-pro"
   ],
   "reasoning": {
-    "tencent/hy4-preview": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
     "xiaomi/mimo-v2.6-pro": [
       {
         "type": "toggle"
@@ -53,6 +47,12 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "tencent/hy4-preview": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
       }
     ]
   }
