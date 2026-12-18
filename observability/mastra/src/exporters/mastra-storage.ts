@@ -129,6 +129,8 @@ export class MastraStorageExporter extends BaseExporter {
   #retryTimer?: NodeJS.Timeout;
   /** Storage writes (timer, size trigger, or flush()) that haven't finished yet */
   #inFlightFlushes = new Set<Promise<void>>();
+  /** Span updates and ends that running flushes took from the buffer, and when each flush has handled its updates */
+  #flushingUpdates = new Map<BufferedEvent[], Promise<void>>();
   #pendingAnnotations = new Set<Promise<void>>();
   #feedbackWrites = new KeyedQueue();
   #emitDropEvent?: (event: ObservabilityDropEvent) => void;
@@ -542,6 +544,21 @@ export class MastraStorageExporter extends BaseExporter {
   }
 
   /**
+   * Waits for the other flushes that still write an update of a span these ends close.
+   * A close-only end has no span data, and a store rejects an update of an ended span.
+   */
+  private async waitForUpdatesInFlight(ends: (TracingEvent & { closeOnly?: true })[]): Promise<void> {
+    const closed = ends.filter(end => end.closeOnly).map(end => end.exportedSpan);
+    if (closed.length === 0) return;
+    const isUpdateOfClosed = (event: BufferedEvent) =>
+      event.type === TracingEventType.SPAN_UPDATED &&
+      closed.some(span => span.id === event.exportedSpan.id && span.traceId === event.exportedSpan.traceId);
+    await Promise.all(
+      [...this.#flushingUpdates].filter(([batch]) => batch.some(isUpdateOfClosed)).map(([, handled]) => handled),
+    );
+  }
+
+  /**
    * Handles conditional span updates that storage didn't apply. The store can't say whether
    * the row is missing or already ended. A span this exporter created and still tracks, or
    * whose end it stored, can't be missing, so its update is dropped. Any other span may belong
@@ -662,6 +679,8 @@ export class MastraStorageExporter extends BaseExporter {
       throw new Error(message);
     }
     if (!this.#byteTracker) this.#eventBuffer.reset();
+    let updatesHandled!: () => void;
+    this.#flushingUpdates.set(updates, new Promise<void>(resolve => (updatesHandled = resolve)));
     try {
       const createFeedbackEvents: (FeedbackEvent & RetryCount)[] = [];
       const createLogEvents: (LogEvent & RetryCount)[] = [];
@@ -742,6 +761,9 @@ export class MastraStorageExporter extends BaseExporter {
       const deferredUpdates: BufferedEvent[] = [];
 
       flushResults.push(await this.flushSpanUpdates(updateSpanEvents, deferredUpdates, false));
+      this.#flushingUpdates.delete(updates);
+      updatesHandled();
+      await this.waitForUpdatesInFlight(endSpanEvents);
       flushResults.push(await this.flushSpanUpdates(endSpanEvents, deferredUpdates, true));
 
       let deferredDropCount = 0;
@@ -776,6 +798,8 @@ export class MastraStorageExporter extends BaseExporter {
         });
       }
     } finally {
+      this.#flushingUpdates.delete(updates);
+      updatesHandled();
       this.#eventBuffer.releaseByteBatch([...creates, ...updates]);
     }
   }

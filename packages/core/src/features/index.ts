@@ -38,6 +38,7 @@ export const coreFeatures = new Set<string>([
   'knowledge-v2',
   // Knowledge schema 4 (pages, notes, stamps, mentions, pins) and its shared bound helpers.
   'knowledge-pages',
+  'knowledge-page-limits',
   // KnowledgeStorage.importers: importer bookkeeping beside the pages, and its error classes.
   'knowledge-importers',
   'knowledge-sequences',
@@ -66,4 +67,8 @@ export const coreFeatures = new Set<string>([
   // on the request context (`carrySegmentSpans`), and every durable step ends
   // that pair instead of the run's first one (`segmentSpanData`).
   'durable-segment-spans',
+  // Channels accept a `dispatchAgent` hook that picks the agent for each
+  // thread. Older cores accept the option and ignore it, so channel providers
+  // must refuse it unless this flag is present.
+  'channel-dispatch-agent',
 ]);
