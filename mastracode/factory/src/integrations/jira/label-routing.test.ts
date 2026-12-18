@@ -12,12 +12,15 @@ import { ProjectRoutes } from '../../routes/projects.js';
 import { fakeRouteAuth, mountApiRoutes } from '../../routes/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../../storage/test-utils.js';
 import type { IntegrationContext } from '../base.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { encodeIssueReference, encodeSourceId, PlatformJiraIntegration } from '../platform/jira/integration.js';
 import { JiraIntegration } from './integration.js';
-import { attachJiraIssueReconciler } from './issue-reconciler.js';
+import { attachJiraIssueReconciler, jiraIntake } from './issue-reconciler.js';
 import { jiraIssuePayload, matchesJql } from './test-utils.js';
 import type { FakeJiraIssue } from './test-utils.js';
 
@@ -138,6 +141,7 @@ describe.each(paths)('Jira project shared by label — $name', path => {
   let seed: FactoryStorageTestSeed;
   let app: Hono;
   /** The 5-minute reconcile sweep, the only thing that files a card for a Jira issue. */
+  let discover: () => Promise<() => Promise<void>>;
   let sweep: () => Promise<unknown>;
   let factories: Record<'platform' | 'payments' | 'mobile', string>;
 
@@ -154,6 +158,20 @@ describe.each(paths)('Jira project shared by label — $name', path => {
     } as unknown as IntegrationContext;
     const reconcile = attachJiraIssueReconciler(jira, context);
     sweep = async () => expect(await reconcile?.()).toMatchObject({ failed: 0 });
+    discover = async () => {
+      const deliveries = new IntakeDeliveries(seed.storage, createPlaintextFactorySecretEncryption());
+      const adapter = jiraIntake(jira, context, deliveries, 300000)!;
+      for (const id of await adapter.source.targets()) await adapter.source.scan('issues', id, async () => {}, 'test');
+      const workflow = createIntakeWorkflow(deliveries, adapter.evaluate);
+      return async () => {
+        const ids = await deliveries.claim(100);
+        expect(ids.length).toBeGreaterThan(0);
+        for (const id of ids) {
+          const run = await workflow.createRun({ runId: id });
+          expect((await run.start({ inputData: { id } })).status).toBe('success');
+        }
+      };
+    };
     app = new Hono();
     app.use('*', async (c, next) => {
       c.set('factoryAuthUser' as never, { workosId: 'u1', organizationId: 'org1' } as never);
@@ -235,6 +253,40 @@ describe.each(paths)('Jira project shared by label — $name', path => {
     Object.keys(expectedFactory)
       .filter(key => expectedFactory[key] === name)
       .sort();
+
+  it.each([false, true])('revalidates label ownership after acceptance (takeover: %s)', async takeover => {
+    const apply = await discover();
+    for (const name of names) expect(await filed(factories[name])).toEqual([]);
+    if (takeover)
+      await seed.intake.clearBinding({
+        orgId: 'org1',
+        integrationId: 'jira',
+        sourceId: path.sourceId,
+        factoryProjectId: factories.platform,
+      });
+    const growth = takeover ? await takeOverWithGrowth() : undefined;
+    await apply();
+    if (growth) expect(await filed(growth)).toEqual([]);
+    for (const name of names)
+      expect(await filed(factories[name])).toEqual(takeover && name === 'platform' ? [] : slice(name));
+  });
+
+  it('rejects a stale label slice without moving the observation to a new binding', async () => {
+    const apply = await discover();
+    nextMinute();
+    const triage = (await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'triage' } })).id;
+    await seed.intake.setSharedBinding({
+      orgId: 'org1',
+      integrationId: 'jira',
+      sourceId: path.sourceId,
+      factoryProjectId: triage,
+      labels: ['bug'],
+    });
+    await apply();
+    expect(await filed(factories.platform)).toEqual(['OPS-1']);
+    expect(await filed(triage)).toEqual([]);
+    expect(await filed(factories.mobile)).toEqual(slice('mobile'));
+  });
 
   it('files every issue in exactly one factory on a sweep', async () => {
     for (const name of names) expect(await filed(factories[name])).toEqual([]);
