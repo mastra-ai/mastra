@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
+import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
 
 it.each([
@@ -73,14 +74,15 @@ it('honors a longer finite sandbox lease across pause but checks policy and reti
       encryptionKey: 'e'.repeat(32),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
       sources: [
-        {
+        new CredentialSource({
+          runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
           id: 'example',
           hosts: ['example.com', '*.example.com'],
           authorize: async () => true,
           async resolve() {
             return { headers: { authorization: 'private' } };
           },
-        },
+        }),
       ],
       onAudit: () => {},
     });
@@ -145,14 +147,15 @@ it('refreshes cached source grants, serializes rotation and clears grants on rev
     signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
     onAudit: () => {},
     sources: [
-      {
+      new CredentialSource({
+        runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
         id: 'example',
         hosts: ['example.com', '*.example.com'],
         authorize: async () => true,
         async resolve() {
           return { headers: { authorization: String(++calls) }, expiresAt: new Date(Date.now() + 3600000) };
         },
-      },
+      }),
     ],
   });
   const options = {
