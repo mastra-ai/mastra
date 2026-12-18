@@ -133,6 +133,15 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     expect((await thread())?.body).toBe('Variant');
   });
 
+  it('an edit whose reference is ambiguous is refused without creating the held thread', async () => {
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Thread:t-1' });
+    await expect(
+      call('knowledge_page', { op: 'write', page: 'Thread:t-1', scope: 'thread:t-1', body: 'x' }),
+    ).rejects.toThrow('Knowledge page name "Thread:t-1" is ambiguous');
+    expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
+  });
+
   it('a path create into the thread that is refused before writing creates no thread or resource', async () => {
     await expect(
       call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: `Trips/${'x'.repeat(300)}` }),

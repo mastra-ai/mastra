@@ -2328,6 +2328,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
               .page(args.page, undefined, { createsNothing: true })
               .catch((error: unknown) => error as Error);
             if (existing instanceof Error) {
+              if (!(existing instanceof KnowledgeNotFoundError)) throw existing;
               // Not there yet: the lookup below may create its scope, so the scope must be the one the reference
               // points into. The lookup and the check after it still decide whether the edit is allowed.
               const addresses = run.addressesOf(args.page);
