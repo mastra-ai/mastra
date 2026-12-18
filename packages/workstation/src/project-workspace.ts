@@ -119,6 +119,11 @@ export interface ProjectWorkspaceHandlers {
 export class ProjectWorkspace extends Screen {
   /** Shown in the footer while a guarded action waits for confirmation. */
   notice?: string;
+  /**
+   * Set while `notice` asks for a key, such as a guarded action's confirmation. It then shows
+   * whole, since it names its own keys; any other notice is shortened before Go to and Quit drop.
+   */
+  prompting = false;
   #domain: DomainId = 'mastra-code';
   #focus: Focus = 'content';
   /** Index into `railEntries` the rail cursor sits on while the sections part has focus. */
@@ -738,31 +743,40 @@ export class ProjectWorkspace extends Screen {
   }
 
   /**
-   * The hints that fit beside the notice in `width` columns. Hints drop from the end of the
-   * section's own keys first, so Go to, Quit and the way back from Mastra Code or Neovim always show.
+   * The notice and hints that fit the footer in `width` columns. Hints drop from the end of the
+   * section's own keys first, so Go to, Quit and the way back from Mastra Code or Neovim always show;
+   * a notice too long for what is left is shortened rather than pushing those off the line, unless
+   * it is a prompt (`prompting`).
    */
-  #fittedHints(width: number): string {
-    const notice = this.notice || this.#localNotice;
-    const room = width - 2 - (notice ? visibleWidth(`${safeText(notice)} · `) : 0);
+  #fittedFooter(width: number): { notice?: string; hints: string } {
+    const room = width - 2;
+    const full = this.notice || this.#localNotice;
+    const notice = full ? safeText(full) : '';
+    const beside = (hints: string) => room - visibleWidth(hints) - visibleWidth(' · ');
     const parts = this.#hints().split(' · ');
     const kept = (part: string) => KEPT_HINTS.some(hint => part === hint || hint.split(' · ').includes(part));
-    while (visibleWidth(parts.join(' · ')) > room) {
+    while (visibleWidth(parts.join(' · ')) > room - (notice ? visibleWidth(`${notice} · `) : 0)) {
       const drop = parts.findLastIndex(part => !kept(part));
       if (drop < 0) break;
       parts.splice(drop, 1);
     }
-    return parts.join(' · ');
+    const hints = parts.join(' · ');
+    if (!notice || this.prompting) return { notice: notice || undefined, hints };
+    const left = beside(hints);
+    if (visibleWidth(notice) <= left) return { notice, hints };
+    // Too little room to say anything readable: the keys matter more than a cut-off notice.
+    if (left < 8) return { hints };
+    return { notice: fitLine(notice, left), hints };
   }
 
   /** A press on the footer's way into or back from Neovim; `col` is 1-based. */
   #footerToggle(col: number, width: number): boolean {
     if (this.#domain !== 'mastra-code' || this.#focus !== 'content') return false;
     const label = this.#editing ? EDITOR_LEAVE : EDITOR_OPEN;
-    const hints = this.#fittedHints(width);
+    const { notice, hints } = this.#fittedFooter(width);
     const at = hints.indexOf(label);
     if (at < 0) return false;
-    const notice = this.notice || this.#localNotice;
-    const start = 2 + (notice ? visibleWidth(`${safeText(notice)} · `) : 0) + visibleWidth(hints.slice(0, at));
+    const start = 2 + (notice ? visibleWidth(`${notice} · `) : 0) + visibleWidth(hints.slice(0, at));
     if (col < start || col >= start + visibleWidth(label)) return false;
     this.#showEditor(!this.#editing);
     return true;
@@ -884,10 +898,11 @@ export class ProjectWorkspace extends Screen {
       ],
       bodyHeight,
     );
+    const fitted = this.#fittedFooter(width);
     return [
       ...header(theme, width, this.projectName, `${scopeLabel(this.#scope)}${environmentContext}`),
       ...body,
-      footer(theme, width, this.#fittedHints(width), this.notice || this.#localNotice),
+      footer(theme, width, fitted.hints, fitted.notice),
     ];
   }
 

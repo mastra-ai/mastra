@@ -669,6 +669,26 @@ describe('Signing in again', () => {
     expect(frame(app)).toContain('half a thought');
   });
 
+  it('keeps Go to and Quit beside a long sign-in notice at 70 columns', async () => {
+    const { app, login, server } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    server.expireSession(false);
+    login.finish({ id: resourceId, name: 'Alexandria Montgomery-Fitzgerald' });
+    await vi.waitFor(() => expect(frame(app)).toContain('Signed in as Alexandria'));
+    resize(app, 70, 30);
+    await vi.waitFor(() => {
+      const footer = frame(app).split('\n').at(-1)!;
+      expect(footer).toContain('Signed in as');
+      expect(footer).toContain('Ctrl+K go to · Ctrl+Q quit');
+      expect(footer.trimEnd().length).toBeLessThanOrEqual(70);
+    });
+    // With room, the whole notice shows again.
+    resize(app, 160, 40);
+    await vi.waitFor(() =>
+      expect(frame(app).split('\n').at(-1)).toContain('Signed in as Alexandria Montgomery-Fitzgerald'),
+    );
+  });
+
   it('stops the sign-in on Escape, and finishes it from an address pasted from another machine', async () => {
     const { app, login, server } = await expiredSession();
     await jump(app, 'Sign in', 'Finish in your browser');
