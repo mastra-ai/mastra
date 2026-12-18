@@ -235,8 +235,11 @@ function platformAuth() {
     valid: new Set(['saved-token']),
     refreshToken: 'refresh-1',
     refreshes: 0,
+    refreshStarts: 0,
     /** While set, project requests wait on it before they are answered. */
     hold: undefined as Promise<void> | undefined,
+    /** While set, refresh requests wait on it before they are answered. */
+    refreshHold: undefined as Promise<void> | undefined,
     /** The authorization each project request carried, in order. */
     sent: [] as { method: string; authorization?: string; body: string }[],
   };
@@ -252,6 +255,8 @@ function platformAuth() {
       const token = req.headers.authorization?.replace(/^Bearer /, '') ?? '';
       if (req.url === '/v1/auth/verify') return reply(auth.valid.has(token) ? 200 : 401, {});
       if (req.url === '/v1/auth/refresh-token') {
+        auth.refreshStarts++;
+        await auth.refreshHold;
         if (JSON.parse(body).refreshToken !== auth.refreshToken) return reply(401, { error: 'Invalid refresh token' });
         auth.refreshes++;
         const accessToken = `refreshed-${auth.refreshes}`;
@@ -434,6 +439,30 @@ describe('mastra workstation, when the saved login expires mid-session', { timeo
     expect(auth.sent.slice(before).map(request => request.authorization)).toEqual(['Bearer saved-token']);
     expect(auth.refreshes).toBe(0);
     // Requests made after the switch carry the new session.
+    await launched.options!.platform.projects.list();
+    expect(auth.sent.at(-1)!.authorization).toBe('Bearer other-person');
+  });
+
+  it('drops a refresh still in flight when someone else signs in, keeping their login and session', async () => {
+    const auth = platformAuth();
+    await savedLogin();
+    await launch();
+    let release = () => {};
+    auth.refreshHold = new Promise<void>(resolve => (release = resolve));
+    auth.valid.clear();
+    const before = auth.sent.length;
+    const listed = launched.options!.platform.projects.list();
+    // Refused, and the saved login's refresh is on its way.
+    await vi.waitFor(() => expect(auth.refreshStarts).toBe(1));
+    await finishSignIn(auth, { id: 'user_other', email: 'other@example.test' }, 'other-person');
+    // The Platform answers the old refresh only after the switch.
+    auth.refreshHold = undefined;
+    release();
+    await expect(listed).rejects.toMatchObject({ status: 401 });
+    // The first account's request isn't replayed, with its refreshed token or the new session.
+    expect(auth.sent.slice(before).map(request => request.authorization)).toEqual(['Bearer saved-token']);
+    // The stopped refresh doesn't put the first account's login back over the new one.
+    expect(await readLogin()).toMatchObject({ token: 'other-person', user: { id: 'user_other' } });
     await launched.options!.platform.projects.list();
     expect(auth.sent.at(-1)!.authorization).toBe('Bearer other-person');
   });
