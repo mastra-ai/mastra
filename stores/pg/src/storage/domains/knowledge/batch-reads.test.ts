@@ -1,3 +1,4 @@
+import { coreFeatures } from '@mastra/core/features';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -214,6 +215,15 @@ it('keeps legacy limits until activation and refuses incomplete active indexes',
     const legacy = new KnowledgePG(config);
     await legacy.init();
     expect(legacy.knowledgeLimits).toBeUndefined();
+    const catalog = async () =>
+      (await pool.query(`SELECT indexdef FROM pg_indexes WHERE schemaname=$1 ORDER BY indexname`, [schemaName])).rows;
+    await pool.query(`CREATE INDEX custom_ref ON ${schemaName}.mastra_knowledge_page_links(ref)`);
+    const before = await catalog();
+    await expect(KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: false })).rejects.toThrow(
+      'Unexpected Knowledge ref index',
+    );
+    expect(await catalog()).toEqual(before);
+    await pool.query(`DROP INDEX ${schemaName}.custom_ref`);
     await KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: false });
     const staged = new KnowledgePG(config);
     await staged.verifyKnowledgeLimits();
@@ -226,6 +236,36 @@ it('keeps legacy limits until activation and refuses incomplete active indexes',
     await pool.query(`DROP INDEX ${schemaName}.mastra_knowledge_item_ref_prefix`);
     await expect(new KnowledgePG(config).verifyKnowledgeLimits()).rejects.toThrow('Missing or invalid');
   } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+  }
+});
+
+it('keeps fresh installs on legacy limits with older Core, including verification without init', async () => {
+  const schemaName = 'knowledge_batch_old_core_test';
+  const config = { pool, schemaName };
+  const has = coreFeatures.has.bind(coreFeatures);
+  const spy = vi.spyOn(coreFeatures, 'has').mockImplementation(flag => flag !== 'knowledge-page-limits' && has(flag));
+  try {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE; CREATE SCHEMA ${schemaName}`);
+    const old = new KnowledgePG(config);
+    await old.init();
+    expect(old.knowledgeLimits).toBeUndefined();
+    const disabled = new KnowledgePG(config);
+    await disabled.verifyKnowledgeLimits();
+    expect(disabled.knowledgeLimits).toBeUndefined();
+    await expect(
+      new KnowledgePG({ pool, schemaName: 'knowledge_batch_reads_test' }).verifyKnowledgeLimits(),
+    ).rejects.toThrow('Upgrade Core');
+    spy.mockRestore();
+    const upgraded = new KnowledgePG(config);
+    await upgraded.init();
+    expect(upgraded.knowledgeLimits).toBeUndefined();
+    await KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: true });
+    const current = new KnowledgePG(config);
+    await current.verifyKnowledgeLimits();
+    expect(current.knowledgeLimits?.pageDepth).toBe(100);
+  } finally {
+    spy.mockRestore();
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
   }
 });
