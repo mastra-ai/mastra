@@ -1,6 +1,6 @@
 import { KnowledgeConflictError } from './base';
 import type { KnowledgeStorage } from './base';
-import { requireLedger } from './withdrawal-ledger';
+import { KnowledgeWithdrawnError, requireLedger } from './withdrawal-ledger';
 import type { KnowledgeWithdrawalLedger } from './withdrawal-ledger';
 
 type Stamp = Awaited<ReturnType<KnowledgeWithdrawalLedger['readStamp']>>;
@@ -64,6 +64,13 @@ async function reason(tx: KnowledgeStorage, policy: RetentionSnapshot, group: Gr
   const deadline = Math.max(notBefore, eventAt + policy.days * 86400000);
   if (!timestamp(deadline)) return 'unknown';
   if (cutoff < deadline) return 'waiting';
+  // A current stamp may already include withdrawals. Raw transactions do not filter those rows.
+  try {
+    await requireLedger(tx).check(group.members.map(member => member.entity));
+  } catch (error) {
+    if (error instanceof KnowledgeWithdrawnError) return 'protected';
+    throw error;
+  }
   // A ledger 'deleted' result also covers absent rows. Require a positive match on
   // every stored tombstone, never infer eligibility from absence or a group timestamp alone.
   const seen = new Set<string>();
