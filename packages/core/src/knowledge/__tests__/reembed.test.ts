@@ -269,6 +269,17 @@ describe('Knowledge reembed()', () => {
     expect(result.nextCursor).toBeUndefined();
   });
 
+  it('reports a 429 as a rate-limited retry for a single search source', async () => {
+    const [page] = await pageIds('org:acme');
+    state.rateLimited = Infinity;
+    const result = await knowledge.reconcileSearchSource({
+      source: { kind: 'page', id: page!.id },
+      isCurrent: async () => true,
+    });
+    expect(result).toMatchObject({ status: 'retry', rateLimited: true, storedChunks: 0 });
+    expect(result.paused).toBeUndefined();
+  });
+
   it('resumes a rate-limited dimension check before sending page content', async () => {
     Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
     state.inputs = [];

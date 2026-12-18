@@ -6,6 +6,7 @@ import type { MastraEmbeddingModel } from '../../vector';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex } from '../semantic';
+import { SemanticManifest } from '../semantic-manifest';
 import { agentRunContext } from './agent-run-context';
 import type { EmbedderState } from './semantic-fixtures';
 import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
@@ -69,6 +70,33 @@ describe('Knowledge semantic search', () => {
     await expect(reconcile()).resolves.toMatchObject({ status: 'removed', eligible: false });
     expect(vector.ids()).toEqual([]);
     expect(embedder.calls).toBe(calls + 1);
+  });
+
+  it('keeps a source row republished between inspection and retirement', async () => {
+    const { page } = await knowledge.upsertPage({
+      scope: 'org:acme',
+      path: 'returns',
+      name: 'Returns',
+      body: 'refund',
+    });
+    await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+    const manifest = new SemanticManifest(store, vector, 'test');
+    const [row] = await manifest.list('source:', 1);
+    const ids = vector.ids();
+    expect(ids).toHaveLength(1);
+    // Refresh the same batch, so only the version distinguishes the newer publication.
+    const isCurrent = vi
+      .fn(async () => true)
+      .mockImplementationOnce(async () => {
+        expect(await manifest.commit([{ key: row!.key, expected: row!.version, value: row!.value }])).toBe(true);
+        return true;
+      });
+    const result = await knowledge.reconcileSearchSource({ source: { kind: 'page', id: page.id }, isCurrent });
+    expect(result.status).toBe('retry');
+    const [current] = await manifest.read([row!.key]);
+    expect(current?.value).toBe(row!.value);
+    expect(current?.version).not.toBe(row!.version);
+    expect(vector.ids()).toEqual(ids);
   });
 
   it('keeps the active batch when a deletion is superseded before retirement', async () => {
