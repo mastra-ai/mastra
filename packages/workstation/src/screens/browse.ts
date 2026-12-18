@@ -120,6 +120,11 @@ export abstract class BrowseScreen extends Screen {
   /** The line under the status: what this section reads and what it never does. */
   protected abstract note(): string;
 
+  /** What Esc does at the top level, where the section gives it back to the workspace. */
+  protected get rootEscape(): string {
+    return 'Esc navigation';
+  }
+
   protected override onRefresh(): void {
     if (this.#visible) this.#current().reloads++;
   }
@@ -368,7 +373,8 @@ export abstract class BrowseScreen extends Screen {
     // Nouns are regular plurals; exactly one drops the final s.
     const noun = (n: number, more = false) =>
       n === 1 && !more && current.spec.noun.endsWith('s') ? current.spec.noun.slice(0, -1) : current.spec.noun;
-    const count = data?.rows
+    // An empty list says so in its empty state, so no count of zero is shown beside it.
+    const count = data?.rows?.length
       ? data.total != null
         ? ` · ${data.total} ${noun(data.total)}`
         : ` · ${rows.length}${data.next ? '+' : ''} ${noun(rows.length, !!data.next)}`
@@ -459,8 +465,7 @@ export abstract class BrowseScreen extends Screen {
       data?.next ? 'n next page' : '',
       current.page > 0 ? 'p previous page' : '',
       'PgUp/PgDn scroll',
-      'r refresh',
-      this.#revealed || this.#stack.length > 1 ? 'Esc back' : 'Esc navigation',
+      this.#revealed || this.#stack.length > 1 ? 'Esc back' : this.rootEscape,
     ]
       .filter(Boolean)
       .join(' · ');

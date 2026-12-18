@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { localExec } from '../coding/run-bridge.js';
 import { EditorSession } from './editor-session.js';
+import { localExec } from './exec.js';
 import { loadPty } from './terminal-pane.js';
 
 const hasNvim = spawnSync('nvim', ['--version']).status === 0;
@@ -85,11 +85,11 @@ describe.skipIf(!hasNvim)('EditorSession', () => {
     expect(await session.diff(repo)).toEqual({ status: 'clean' });
     expect(await session.diff(home)).toEqual({
       status: 'unavailable',
-      message: `${home} isn't a git repository, so there's no base to diff against.`,
+      message: `No base to diff against: ${home} isn't a git repository.`,
     });
     expect(await session.diff(join(home, 'gone'))).toEqual({
       status: 'unavailable',
-      message: `${join(home, 'gone')} no longer exists in the sandbox.`,
+      message: `Nothing to diff: ${join(home, 'gone')} no longer exists in the sandbox.`,
     });
     for (let index = 0; index < 25; index++) writeFileSync(join(repo, `new-${index}.txt`), `${index}\n`);
     expect(await session.diff(repo)).toEqual({ status: 'opened', files: 25, shown: 20 });

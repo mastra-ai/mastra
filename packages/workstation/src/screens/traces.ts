@@ -96,7 +96,7 @@ function setupState(error: unknown): ViewState {
   if (error.problem === 'missing_endpoint' || error.problem === 'invalid_endpoint')
     return {
       kind: 'setup',
-      message: `${message}. Set MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS to a JSON map of region to query URL, such as {"us":"https://…","eu":"https://…"}, restart, or press r after fixing it. Nothing was sent to another region.`,
+      message: `${message}. Set MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS to a JSON map of region to query URL, such as {"us":"https://…","eu":"https://…"}, then restart or Ctrl+R. Nothing was sent to another region.`,
     };
   return { kind: 'setup', message: `${message}. Nothing was queried.` };
 }
@@ -292,7 +292,7 @@ export class Traces extends Screen {
           if (linked && result.items.length === 0) {
             this.#listState = {
               kind: 'pending',
-              message: `No trace is indexed for this conversation’s ${linked.runId ? 'latest run' : 'thread'} yet. Traces can take a minute to appear; press r to check again.`,
+              message: `No trace is indexed for this thread’s ${linked.runId ? 'latest run' : 'runs'} yet. Indexing can take a minute; Ctrl+R checks again.`,
             };
           } else if (linked && result.items.length === 1 && page === 0 && !result.hasMore) {
             this.#listState = undefined;
@@ -331,7 +331,7 @@ export class Traces extends Screen {
           this.#timeline = result;
           this.#traceState = result.spans.length
             ? undefined
-            : { kind: 'pending', message: `Trace ${traceId} has no spans yet. Press r to check again.` };
+            : { kind: 'pending', message: `Trace ${traceId} has no spans yet. Ctrl+R checks again.` };
           this.changed();
         })
         .catch(error => {
@@ -340,7 +340,7 @@ export class Traces extends Screen {
             statusOf(error) === 404
               ? {
                   kind: 'pending',
-                  message: `Trace ${traceId} is not indexed yet. Traces can take a minute to appear; press r to check again.`,
+                  message: `Trace ${traceId} is not indexed yet. Indexing can take a minute; Ctrl+R checks again.`,
                 }
               : errorState(error);
           this.changed();
@@ -580,14 +580,14 @@ export class Traces extends Screen {
             width,
             this.#setup ?? { kind: 'loading', message: 'Finding where this project’s traces are stored…' },
           ),
-          paint('r retry · Esc navigation', { color: theme.muted }),
+          paint('Ctrl+R retry · Esc navigation', { color: theme.muted }),
         ],
         height,
       );
     }
     const linked = this.#linked;
     const scopeText = linked
-      ? 'linked conversation · all environments'
+      ? 'this thread · all environments'
       : observability.environment
         ? `environment ${observability.environment.name}`
         : 'all environments';
@@ -600,8 +600,8 @@ export class Traces extends Screen {
       const tree = this.#tree();
       const total = this.#timeline?.spans.length ?? 0;
       const orphans = tree.some(item => item.orphan) ? ' · ? parent span not indexed' : '';
-      status = `trace ${this.#traceId ?? ''} · ${total} span${total === 1 ? '' : 's'}${orphans}${linked?.traceId ? ' · linked conversation' : ''}`;
-      hints = '↑↓ span · ←→ overview/input/output/attributes · PgUp/PgDn scroll · l logs · r refresh · Esc traces';
+      status = `trace ${this.#traceId ?? ''} · ${total} span${total === 1 ? '' : 's'}${orphans}${linked?.traceId ? ' · from this thread' : ''}`;
+      hints = '↑↓ span · ←→ overview/input/output/attributes · PgUp/PgDn scroll · l logs · Esc traces';
       const selected = this.#selected(tree);
       if (this.#timeline && tree.length) {
         // Mirrors traceView's geometry so a click lands on the span drawn under it.
@@ -634,7 +634,7 @@ export class Traces extends Screen {
       const info = this.#logInfo;
       const pages = info?.total != null ? Math.max(1, Math.ceil(info.total / perPage)) : undefined;
       status = `${this.#logsTrace ? `logs for trace ${this.#logsTrace}` : `logs · ${scopeText}`} · page ${this.#logPage + 1}${pages ? ` of ${pages}` : ''}${info?.total != null ? ` · ${info.total} logs` : ''}`;
-      hints = `↑↓ select${info?.hasMore ? ' · n next page' : ''}${this.#logPage > 0 ? ' · p previous page' : ''} · r refresh · Esc back`;
+      hints = `↑↓ select${info?.hasMore ? ' · n next page' : ''}${this.#logPage > 0 ? ' · p previous page' : ''} · Esc back`;
       body = logList(this.#logs, this.#logState, this.#logCursor, bodyHeight, width, theme);
     } else {
       const traces = this.#traces;
@@ -645,7 +645,7 @@ export class Traces extends Screen {
         : describeFilters(this.#filters);
       const pages = traces?.total != null ? Math.max(1, Math.ceil(traces.total / perPage)) : undefined;
       status = `${observability.region} region · ${scopeText} · ${described || 'no filters'} · page ${this.#page + 1}${pages ? ` of ${pages}` : ''}${traces?.total != null ? ` · ${traces.total} traces` : ''}`;
-      hints = `↑↓ select · Enter open · / filter${traces?.hasMore ? ' · n next page' : ''}${this.#page > 0 ? ' · p previous page' : ''} · l logs · c clear · r refresh · Esc ${linked ? 'all traces' : 'navigation'}`;
+      hints = `↑↓ select · Enter open · / filter${traces?.hasMore ? ' · n next page' : ''}${this.#page > 0 ? ' · p previous page' : ''} · l logs · c clear · Esc ${linked ? 'all traces' : 'navigation'}`;
       const editor = this.#editing
         ? [
             rule(width, theme.accent),
@@ -760,33 +760,34 @@ function errorSummary(error: unknown): string {
   return message.replace(/\s+/g, ' ').trim();
 }
 
+const labelWidth = 13;
+const label = (name: string) => name.padEnd(labelWidth);
+
 function overview(row: TreeRow, detail: PlatformSpanDetail | undefined): string[] {
   const span = row.span;
   const lines = [
-    `Name         ${span.name || span.spanId}`,
-    `Type         ${span.spanType || '—'}${span.isEvent ? ' (event)' : ''}`,
-    `Status       ${span.status}`,
-    ...(span.error != null ? [`Error        ${errorSummary(span.error)}`] : []),
-    `Started      ${formatTime(span.startedAt)}`,
-    `Ended        ${span.endedAt ? formatTime(span.endedAt) : span.status === 'running' ? 'still running' : '—'}`,
-    `Duration     ${span.durationMs === null ? (span.status === 'running' ? 'in progress' : 'unknown') : formatDuration(span.durationMs)}`,
-    `Entity       ${[span.entityType, span.entityName ?? span.entityId].filter(Boolean).join(' ') || '—'}`,
-    `Span         ${span.spanId}`,
-    `Parent       ${span.parentSpanId ? (row.orphan ? `${span.parentSpanId} (not in this trace)` : span.parentSpanId) : 'none (root)'}`,
+    `${label('Name')}${span.name || span.spanId}`,
+    `${label('Type')}${span.spanType || '—'}${span.isEvent ? ' (event)' : ''}`,
+    `${label('Status')}${span.status}`,
+    ...(span.error != null ? [`${label('Error')}${errorSummary(span.error)}`] : []),
+    `${label('Started')}${formatTime(span.startedAt)}`,
+    `${label('Ended')}${span.endedAt ? formatTime(span.endedAt) : span.status === 'running' ? 'still running' : '—'}`,
+    `${label('Duration')}${span.durationMs === null ? (span.status === 'running' ? 'in progress' : 'unknown') : formatDuration(span.durationMs)}`,
+    `${label('Entity')}${[span.entityType, span.entityName ?? span.entityId].filter(Boolean).join(' ') || '—'}`,
+    `${label('Span')}${span.spanId}`,
+    `${label('Parent')}${span.parentSpanId ? (row.orphan ? `${span.parentSpanId} (not in this trace)` : span.parentSpanId) : 'none (root)'}`,
   ];
   if (detail) {
     lines.push(
-      `Run          ${detail.runId ?? '—'}`,
-      `Thread       ${detail.threadId ?? '—'}`,
-      `Resource     ${detail.resourceId ?? '—'}`,
-      `Environment  ${detail.environment ?? 'none (project-wide)'}`,
+      `${label('Run')}${detail.runId ?? '—'}`,
+      `${label('Thread')}${detail.threadId ?? '—'}`,
+      `${label('Resource')}${detail.resourceId ?? '—'}`,
+      `${label('Environment')}${detail.environment ?? 'none (project-wide)'}`,
     );
   }
   if (span.error != null) lines.push('', 'Error details', ...payloadText(span.error).split('\n'));
   return lines.map(line => redactText(safeText(line)));
 }
-
-const labelWidth = 13;
 
 /** Wraps a `Label        value` line so continuation lines stay under the value. */
 function field(line: string, width: number): string[] {

@@ -90,7 +90,10 @@ export function stateView(theme: Theme, width: number, state: ViewState): string
           state.kind === 'scope'
         ? theme.warning
         : theme.muted;
-  const mark = state.kind === 'loading' ? '◌ ' : state.kind === 'empty' ? '○ ' : '● ';
+  // An empty result's message says what's missing; a label above it would only repeat it.
+  if (state.kind === 'empty')
+    return ['', ...wrap(paint(`○ ${safeText(state.message)}`, { color: theme.secondary }), width)];
+  const mark = state.kind === 'loading' ? '◌ ' : '● ';
   return [
     '',
     fitLine(paint(`${mark}${stateLabels[state.kind]}`, { color, bold: true }), width),

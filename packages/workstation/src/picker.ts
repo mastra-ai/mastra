@@ -27,6 +27,8 @@ export class Picker {
 
   constructor(
     private readonly title: string,
+    /** The keys this list answers to, shown under it. */
+    private readonly keys: string,
     notice: string,
     handlers: { onSelect: (choice: Choice) => void; onCommand: (value: string) => void },
   ) {
@@ -65,6 +67,11 @@ export class Picker {
 
   #selected(): number {
     return Math.min(this.#cursor, Math.max(0, this.#matches().length - 1));
+  }
+
+  /** True while something is typed in the filter. */
+  get filtering(): boolean {
+    return this.#field.value !== '';
   }
 
   handleKey(data: string): boolean {
@@ -139,7 +146,7 @@ export class Picker {
       '',
       ...block(body, listHeight),
       filter,
-      paint(fitLine('↑↓ select · Enter open · type to filter', width), { color: theme.muted }),
+      paint(fitLine(this.keys, width), { color: theme.muted }),
     ];
   }
 }

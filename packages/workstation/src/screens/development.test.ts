@@ -61,14 +61,14 @@ async function select(app: TestApp, text: string) {
 /** Opens the project, then Development, with focus in the section. */
 async function openDevelopment(
   prepare?: (started: Awaited<ReturnType<typeof startTestPlatform>>) => Promise<void> | void,
-  loaded: string | RegExp = /datasets · \d+ datasets/,
+  loaded: string | RegExp = /Datasets · \d+ datasets/,
 ) {
   server = await startTestPlatform();
   await prepare?.(server);
   const app = renderApp({ platform: server.platform, resourceId }, { columns: 120, rows: 40 });
   apps.push(app);
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, '\x01', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain('Support'));
   await press(app, keys.escape, '↑↓ move');
@@ -86,7 +86,9 @@ describe('Development', () => {
     const opened = datasetRequests(started).length;
     const start = app.frames.length;
     expect(frame(app)).toContain('Datasets and experiments are project-wide.');
-    expect(frame(app)).toContain('Deploy history and logs: Infrastructure › Deploys.');
+    expect(frame(app)).toContain(
+      'Read-only. Experiments run a dataset version; results hold each item and its scores.',
+    );
 
     await select(app, 'Empty dataset');
     await press(app, '\r', 'This dataset has no experiments.');
@@ -95,13 +97,13 @@ describe('Development', () => {
 
     await select(app, 'Refund questions');
     expect(detail(app)).toContain('DescriptionQuestionscustomersaskaboutrefunds');
-    await press(app, '\r', 'datasets › Refund questions · 2 experiments');
+    await press(app, '\r', 'Datasets › Refund questions · 2 experiments');
     await select(app, 'baseline');
     expect(frame(app)).toMatch(/baseline\s+completed\s+2✓ 1✗/);
     expect(detail(app)).toContain('Items3total·2succeeded·1failed·0skipped');
     expect(detail(app)).toContain('TargetSubmittedbythecaller');
 
-    await press(app, '\r', 'datasets › Refund questions › baseline · 3 results');
+    await press(app, '\r', 'Datasets › Refund questions › baseline · 3 results');
     expect(frame(app).match(/│ [▸ ]● ok /g)).toHaveLength(2);
     await select(app, 'error');
     expect(detail(app)).toContain('ErrorToollookupfailed:indexunavailable');
@@ -126,7 +128,7 @@ describe('Development', () => {
     expect(detail(app)).not.toContain('Applicationdata');
 
     await press(app, keys.escape, '2 experiments');
-    await press(app, keys.escape, /datasets · 2 datasets/);
+    await press(app, keys.escape, /Datasets · 2 datasets/);
     await press(app, keys.escape, '↑↓ move');
 
     for (const secret of ['sk-live-should-never-render', 'pwned']) expect(since(app, start)).not.toContain(secret);

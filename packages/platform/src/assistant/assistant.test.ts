@@ -7,6 +7,7 @@ import { MastraProject, PlatformAssistantSetupError, redactForModel } from '../i
 import type { WorkstationAssistantAction } from '../index';
 import type { FailureEvidence } from './diagnosis';
 import { errorText, findingFor } from './diagnosis';
+import { REDACTED } from './redact';
 
 const PROJECT_ID = 'proj_assist';
 const TOKEN = 'assist-token';
@@ -536,6 +537,7 @@ async function startPlatform() {
   const patches: Array<{ agentId: string; body: Record<string, unknown> }> = [];
   const reads: string[] = [];
   const sends: Array<{ route: 'send-message' | 'signals'; agentId: string; body: Record<string, unknown> }> = [];
+  const creates: Array<Record<string, unknown>> = [];
   const observed: Array<{ path: string; query: Record<string, string> }> = [];
   /** Every request's method and path, to prove a tool only read. */
   const requests: string[] = [];
@@ -579,6 +581,23 @@ async function startPlatform() {
     return c.json({ ok: true });
   });
 
+  app.post(`${PREFIX}/agents`, async c => {
+    const body = (await c.req.json()) as Record<string, unknown>;
+    creates.push(body);
+    const agentId = `agent_${String(body.name).toLowerCase().replace(/\W+/g, '_')}`;
+    const model = body.model as { name: string } | undefined;
+    (agents as Record<string, (typeof agents)['agent_support']>)[agentId] = {
+      name: String(body.name),
+      description: String(body.description ?? ''),
+      instructions: String(body.instructions),
+      storedInstructions: String(body.instructions),
+      provider: 'mastra',
+      modelId: model?.name ?? 'openai/gpt-5-mini',
+      metadata: {},
+    };
+    return c.json({ id: agentId, name: body.name });
+  });
+
   for (const route of ['send-message', 'signals'] as const) {
     app.post(`${PREFIX}/agents/:agentId/${route}`, async c => {
       const agentId = c.req.param('agentId');
@@ -597,6 +616,7 @@ async function startPlatform() {
     patches,
     reads,
     sends,
+    creates,
     observed,
     requests,
     seed() {
@@ -604,6 +624,7 @@ async function startPlatform() {
       patches.length = 0;
       reads.length = 0;
       sends.length = 0;
+      creates.length = 0;
       observed.length = 0;
       requests.length = 0;
     },
@@ -1009,7 +1030,9 @@ describe('workstation assistant', () => {
     script({ name: 'start_coding_task', arguments: { ...task, autonomous: true } });
     await run(who, 'Fix it, no need to ask');
     expect(started).toEqual([{ ...task, autonomous: true }]);
-    expect(asked[1]!.summary).toContain('approving every tool itself (inside the sandbox only)');
+    expect(asked[1]!.summary).toContain(
+      'approving every tool itself (inside the sandbox only; what it changes there persists for later runs)',
+    );
     expect(JSON.stringify(gateway.calls.at(-1)!.messages)).toContain('run-1');
 
     // Listing is a read: it doesn't ask. A credential field in what the host reports is masked.
@@ -1109,14 +1132,14 @@ describe('workstation assistant', () => {
       await run(fleet([true, true], asked), 'Let Support know the customer paid.');
       call(
         'signal_agent',
-        { agentId: 'agent_support', threadId: 'thread-7', text: 'Close it out now.', wake: true },
+        { agentId: 'agent_support', threadId: 'thread-7', text: 'Close it out now.', ifIdle: 'wake' },
         'Woken.',
       );
       await run(fleet([true], asked), 'Wake Support to close it.');
 
       expect(asked.map(action => action.summary)).toEqual([
-        'Signal agent "Support" (agent_support) in thread thread-7; an idle thread keeps it for the next turn',
-        'Signal agent "Support" (agent_support) in thread thread-7; an idle thread starts a turn',
+        'Send a user-message signal to agent "Support" (agent_support) in thread thread-7; an idle thread keeps it for the next turn',
+        'Send a user-message signal to agent "Support" (agent_support) in thread thread-7; an idle thread starts a turn',
       ]);
       expect(platform.sends.map(send => [send.route, send.body.ifIdle])).toEqual([
         ['signals', { behavior: 'persist' }],
@@ -1127,6 +1150,111 @@ describe('workstation assistant', () => {
         threadId: 'thread-7',
         signal: { type: 'user-message', contents: 'The customer paid.' },
       });
+    });
+
+    it('sends typed context into a run, with its tag and attributes, and no thread', async () => {
+      const asked: WorkstationAssistantAction[] = [];
+      call(
+        'signal_agent',
+        {
+          agentId: 'agent_publisher',
+          runId: 'run-42',
+          type: 'reactive',
+          tagName: 'ci-result',
+          attributes: { branch: 'main', failed: 3 },
+          text: 'CI failed on main: 3 tests failed.',
+          ifActive: 'persist',
+        },
+        'Told it.',
+      );
+      await run(fleet([true], asked), 'Tell the Publisher run that CI failed.');
+
+      expect(asked[0]!.summary).toBe('Send a reactive signal to agent "Publisher" (agent_publisher) in run run-42');
+      expect(platform.sends).toHaveLength(1);
+      expect(platform.sends[0]!.body).toEqual({
+        runId: 'run-42',
+        signal: {
+          type: 'reactive',
+          tagName: 'ci-result',
+          attributes: { branch: 'main', failed: 3 },
+          contents: 'CI failed on main: 3 tests failed.',
+        },
+        ifActive: { behavior: 'persist' },
+      });
+    });
+
+    it('refuses a signal that names both a thread and a run, or neither, before asking', async () => {
+      const asked: WorkstationAssistantAction[] = [];
+      for (const target of [{ threadId: 'thread-7', runId: 'run-42' }, {}]) {
+        call('signal_agent', { agentId: 'agent_support', text: 'Hello.', ...target }, 'Could not.');
+        await run(fleet([true], asked), 'Signal Support.');
+        expect(JSON.stringify(gateway.calls.find(sawToolResult)!.messages)).toContain(
+          'exactly one of threadId or runId',
+        );
+        gateway.calls.length = 0;
+      }
+      expect(asked).toHaveLength(0);
+      expect(platform.sends).toHaveLength(0);
+    });
+  });
+
+  describe('creating agents', () => {
+    const creator = (answers: boolean[], asked: WorkstationAssistantAction[]) =>
+      assistant(action => {
+        asked.push(action);
+        return Promise.resolve(answers.shift() ?? false);
+      });
+    const call = (args: Record<string, unknown>) =>
+      gateway.setScript(messages =>
+        messages.some(message => message.role === 'tool')
+          ? { text: 'Done.' }
+          : { toolCall: { name: 'create_agent', arguments: args } },
+      );
+    const triage = {
+      name: 'Triage',
+      instructions: 'Sort incoming tickets by urgency.',
+      description: 'Sorts tickets.',
+      model: 'anthropic/claude-sonnet-4-5',
+      builtinTools: ['list_agents'],
+    };
+
+    it('creates the agent once approved, and the new agent can be read back', async () => {
+      const asked: WorkstationAssistantAction[] = [];
+      call(triage);
+      await run(creator([true], asked), 'Make a triage agent.');
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toMatchObject({
+        tool: 'create_agent',
+        summary: 'Create agent "Triage" on anthropic/claude-sonnet-4-5 in this project',
+      });
+      expect(platform.creates).toEqual([
+        {
+          name: 'Triage',
+          instructions: 'Sort incoming tickets by urgency.',
+          description: 'Sorts tickets.',
+          model: { provider: 'mastra', name: 'anthropic/claude-sonnet-4-5' },
+          builtinTools: ['list_agents'],
+        },
+      ]);
+      expect(JSON.stringify(gateway.calls.find(sawToolResult)!.messages)).toContain('agent_triage');
+      const created = await project().getAgent('agent_triage');
+      expect(created.name).toBe('Triage');
+    });
+
+    it('creates nothing when declined, or when the instructions carry a masked secret', async () => {
+      const asked: WorkstationAssistantAction[] = [];
+      call(triage);
+      await run(creator([false], asked), 'Make a triage agent.');
+      expect(asked).toHaveLength(1);
+      expect(JSON.stringify(gateway.calls.find(sawToolResult)!.messages)).toContain('declined');
+
+      gateway.calls.length = 0;
+      call({ ...triage, instructions: `Use key ${REDACTED}.` });
+      await run(creator([true], asked), 'Copy Support into a new agent.');
+      expect(asked).toHaveLength(1);
+      expect(JSON.stringify(gateway.calls.find(sawToolResult)!.messages)).toContain('marker read tools leave');
+      expect(platform.creates).toHaveLength(0);
     });
   });
 

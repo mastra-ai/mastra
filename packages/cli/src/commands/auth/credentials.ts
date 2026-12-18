@@ -321,9 +321,32 @@ function listenForInput({ onSkip, onPaste }: { onSkip?: () => void; onPaste: (te
   return cleanup;
 }
 
-async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): Promise<Credentials> {
+/** A browser sign-in in progress: its callback server is listening, and `url` starts it. */
+export interface BrowserLogin {
+  /** Where the sign-in starts, for the browser. */
+  url: string;
+  /**
+   * Takes the address a browser on another machine ended on: it can't reach the callback server,
+   * but its address bar holds the callback. False when that isn't this sign-in's callback, and the
+   * sign-in keeps waiting.
+   */
+  paste(address: string): boolean;
+  /** Ends the sign-in with `reason`, unless it already ended. */
+  cancel(reason: Error): void;
+  /** Settles once: the saved credentials, or why the sign-in ended without them. */
+  credentials: Promise<Credentials>;
+}
+
+/**
+ * Starts a browser sign-in without using the terminal, so a full-screen app can run one: listens on
+ * loopback for the Platform's callback and saves the credentials it carries. Ends after `timeoutMs`
+ * (five minutes by default) or when `signal` aborts.
+ */
+export async function startBrowserLogin(
+  options: { signal?: AbortSignal; timeoutMs?: number; source?: LoginSource } = {},
+): Promise<BrowserLogin> {
+  const { signal } = options;
   signal?.throwIfAborted();
-  console.info('\n   Logging in to Mastra...\n');
 
   const server = createServer();
   const state = Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(16))).toString('hex');
@@ -337,38 +360,17 @@ async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): P
     });
   });
 
-  const loginUrl = `${MASTRA_PLATFORM_API_URL}/v1/auth/login?product=cli&cli_port=${port}&state=${state}&source=${options.source ?? 'mastra-cli'}`;
+  const url = `${MASTRA_PLATFORM_API_URL}/v1/auth/login?product=cli&cli_port=${port}&state=${state}&source=${options.source ?? 'mastra-cli'}`;
 
-  // Always print the link: the opened browser may not be the one the user sees (SSH, containers, dev boxes).
-  console.info(`   Opening browser. If it doesn't open, visit:\n   ${loginUrl}\n`);
-  try {
-    openBrowser(loginUrl);
-  } catch {
-    console.info(`   Could not open browser automatically. Open the URL above.\n`);
-    if (isWSL()) {
-      console.info(`   Note: If login times out, ensure localhost forwarding is enabled in your .wslconfig.\n`);
-    }
-  }
-  if (process.stdin.isTTY) {
-    console.info(
-      `   Signing in on another device? If the page fails to load after sign-in, paste its URL here and press Enter.\n`,
-    );
-  }
-  console.info(
-    options.skipOnInput
-      ? `   Waiting for browser sign-in. Press any key to skip this step.\n`
-      : `   Waiting for browser sign-in...\n`,
-  );
-
-  const result = await new Promise<CallbackResult>((resolve, reject) => {
+  let settle: (result: CallbackResult | CallbackError) => void = () => {};
+  let cancel: (reason: Error) => void = () => {};
+  const result = new Promise<CallbackResult>((resolve, reject) => {
     let settled = false;
-    let stopListeningForInput = () => {};
     const finish = (callback: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       signal?.removeEventListener('abort', handleAbort);
-      stopListeningForInput();
       server.close(callback);
       server.closeAllConnections();
     };
@@ -387,24 +389,11 @@ async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): P
       handleAbort();
       return;
     }
-    const settle = (result: CallbackResult | CallbackError) => {
+    settle = result => {
       if ('error' in result) finish(() => reject(new Error(`Sign-in failed: ${result.error}.`)));
       else finish(() => resolve(result));
     };
-
-    stopListeningForInput = listenForInput({
-      onSkip: options.skipOnInput ? () => finish(() => reject(new LoginCancelledError())) : undefined,
-      onPaste: text => {
-        const result = URL.canParse(text) ? parseCallback(new URL(text), state) : null;
-        if (!result) {
-          console.info(
-            `\n   That doesn't look like the sign-in address. Copy the full URL from the browser's address bar and paste it again.\n`,
-          );
-          return;
-        }
-        settle(result);
-      },
-    });
+    cancel = reason => finish(() => reject(reason));
 
     server.on('request', (req, res) => {
       const url = new URL(req.url!, `http://localhost:${port}`);
@@ -425,14 +414,67 @@ async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): P
     });
   });
 
-  const creds: Credentials = {
-    token: result.token,
-    ...(result.refreshToken ? { refreshToken: result.refreshToken } : {}),
-    user: result.user,
-    organizationId: result.organizationId,
-  };
+  const credentials = result.then(async result => {
+    const creds: Credentials = {
+      token: result.token,
+      ...(result.refreshToken ? { refreshToken: result.refreshToken } : {}),
+      user: result.user,
+      organizationId: result.organizationId,
+    };
+    await saveCredentials(creds);
+    return creds;
+  });
 
-  await saveCredentials(creds);
+  return {
+    url,
+    paste: address => {
+      const result = URL.canParse(address) ? parseCallback(new URL(address), state) : null;
+      if (!result) return false;
+      settle(result);
+      return true;
+    },
+    cancel: reason => cancel(reason),
+    credentials,
+  };
+}
+
+async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): Promise<Credentials> {
+  signal?.throwIfAborted();
+  console.info('\n   Logging in to Mastra...\n');
+
+  const login = await startBrowserLogin({ signal, timeoutMs: options.timeoutMs, source: options.source });
+
+  // Always print the link: the opened browser may not be the one the user sees (SSH, containers, dev boxes).
+  console.info(`   Opening browser. If it doesn't open, visit:\n   ${login.url}\n`);
+  try {
+    openBrowser(login.url);
+  } catch {
+    console.info(`   Could not open browser automatically. Open the URL above.\n`);
+    if (isWSL()) {
+      console.info(`   Note: If login times out, ensure localhost forwarding is enabled in your .wslconfig.\n`);
+    }
+  }
+  if (process.stdin.isTTY) {
+    console.info(
+      `   Signing in on another device? If the page fails to load after sign-in, paste its URL here and press Enter.\n`,
+    );
+  }
+  console.info(
+    options.skipOnInput
+      ? `   Waiting for browser sign-in. Press any key to skip this step.\n`
+      : `   Waiting for browser sign-in...\n`,
+  );
+
+  const stopListeningForInput = listenForInput({
+    onSkip: options.skipOnInput ? () => login.cancel(new LoginCancelledError()) : undefined,
+    onPaste: text => {
+      if (!login.paste(text))
+        console.info(
+          `\n   That doesn't look like the sign-in address. Copy the full URL from the browser's address bar and paste it again.\n`,
+        );
+    },
+  });
+  const creds = await login.credentials.finally(stopListeningForInput);
   console.info(`   Logged in as ${creds.user.email}\n`);
   return creds;
 }

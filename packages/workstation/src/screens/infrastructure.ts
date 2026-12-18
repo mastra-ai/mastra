@@ -9,8 +9,6 @@ import type {
   PlatformEnvironment,
   PlatformFilesystemInspector,
   PlatformFilesystemRecord,
-  PlatformKnowledgeInstance,
-  PlatformMemoryInstance,
   PlatformSandboxRecord,
 } from '@mastra/platform';
 import { errorState, stateView } from '../components/chrome.js';
@@ -24,15 +22,7 @@ import { fit, formatAgo, formatTime, formatWhen, maxPayloadCharacters, wrapLines
 import type { WorkspaceScope } from '../navigation.js';
 import type { Theme } from '../theme.js';
 
-export type CategoryId =
-  | 'environments'
-  | 'deploys'
-  | 'databases'
-  | 'filesystems'
-  | 'sandboxes'
-  | 'browsers'
-  | 'memory'
-  | 'knowledge';
+export type CategoryId = 'environments' | 'deploys' | 'databases' | 'filesystems' | 'sandboxes' | 'browsers';
 
 const categories: {
   id: CategoryId;
@@ -43,21 +33,17 @@ const categories: {
   header: string[];
 }[] = [
   // prettier-ignore
-  { id: 'environments', label: 'Environments', noun: 'environments', environment: false, columns: [16, 11, 7], header: ['name', 'type', 'region'] },
-  // prettier-ignore
   { id: 'deploys', label: 'Deploys', noun: 'deploys', environment: true, columns: [10, 8, 16, 12], header: ['status', 'id', 'branch', 'created'] },
   // prettier-ignore
-  { id: 'databases', label: 'Databases', noun: 'databases', environment: false, columns: [12, 7, 13, 14], header: ['name', 'kind', 'status', 'environment'] },
-  // prettier-ignore
-  { id: 'filesystems', label: 'Files', noun: 'file systems', environment: true, columns: [14, 13], header: ['name', 'status'] },
+  { id: 'filesystems', label: 'File systems', noun: 'file systems', environment: true, columns: [14, 13], header: ['name', 'status'] },
   // prettier-ignore
   { id: 'sandboxes', label: 'Sandboxes', noun: 'sandboxes', environment: true, columns: [12, 13, 12], header: ['id', 'status', 'created'] },
   // prettier-ignore
   { id: 'browsers', label: 'Browsers', noun: 'browser sessions', environment: true, columns: [10, 9, 12], header: ['id', 'status', 'started'] },
   // prettier-ignore
-  { id: 'memory', label: 'Memory', noun: 'memory instances', environment: false, columns: [14, 13, 12], header: ['name', 'status', 'environment'] },
+  { id: 'databases', label: 'Databases', noun: 'databases', environment: false, columns: [12, 7, 13, 14], header: ['name', 'kind', 'status', 'scope'] },
   // prettier-ignore
-  { id: 'knowledge', label: 'Knowledge', noun: 'knowledge instances', environment: false, columns: [12, 13, 6], header: ['id', 'status', 'region'] },
+  { id: 'environments', label: 'Environments', noun: 'environments', environment: false, columns: [16, 11, 7], header: ['name', 'type', 'region'] },
 ];
 
 /** Statuses that change on their own; while one is on screen the panel re-reads itself. */
@@ -300,14 +286,6 @@ export class Infrastructure extends Screen {
         const result = await project.browsers.listPage(environmentId!, { page: page + 1, signal });
         return { items: result.browserSessions.map(browserItem), hasMore: result.hasMore };
       }
-      case 'memory':
-        return all(
-          (await project.memoryInstances.list()).map(item =>
-            memoryItem(item, this.#environmentName(item.environmentId)),
-          ),
-        );
-      case 'knowledge':
-        return all((await project.knowledgeInstances.list()).map(knowledgeItem));
     }
   }
 
@@ -649,9 +627,9 @@ export class Infrastructure extends Screen {
     this.#tabsCompact = categories.map(item => item.label).join('  ').length + 2 > width;
     const scopeText = definition.environment
       ? environment
-        ? `environment ${clean(environment)}`
-        : 'needs an environment'
-      : 'project-wide';
+        ? `Environment ${clean(environment)}`
+        : ''
+      : 'Project-wide';
     const pages =
       listing && (listing.page > 0 || listing.hasMore)
         ? ` · page ${listing.page + 1}${listing.hasMore ? ', more' : ''}`
@@ -664,7 +642,10 @@ export class Infrastructure extends Screen {
           : '';
     const updated = listing?.loadedAt ? ` · updated ${formatAgo(listing.loadedAt)}` : '';
     const loading = listing && !listing.token && items.length ? ' · refreshing…' : '';
-    const status = fitLine(paint(`${scopeText}${count}${pages}${updated}${loading}`, { color: theme.muted }), width);
+    const status = fitLine(
+      paint(`${scopeText}${count}${pages}${updated}${loading}`.replace(/^ · /, ''), { color: theme.muted }),
+      width,
+    );
     const stale = listing?.staleReason
       ? wrapLines(`● Stale: refresh failed — ${listing.staleReason}`, width - 1)
           .slice(0, 2)
@@ -676,7 +657,7 @@ export class Infrastructure extends Screen {
     if (!key) {
       body = stateView(theme, width, {
         kind: 'scope',
-        message: `${definition.label} belong to an environment. Press Ctrl+K and choose one; nothing has been loaded.`,
+        message: `${definition.label} belong to an environment; Ctrl+K picks one.`,
       });
     } else if (listing?.state && !items.length) {
       body = stateView(theme, width, listing.state);
@@ -711,7 +692,6 @@ export class Infrastructure extends Screen {
       listing?.hasMore ? 'n next page' : '',
       listing && listing.page > 0 ? 'p previous page' : '',
       'PgUp/PgDn scroll',
-      'r refresh',
       this.#attached ? 'Esc close' : 'Esc navigation',
     ]
       .filter(Boolean)
@@ -789,7 +769,6 @@ export class Infrastructure extends Screen {
       files.page?.hasMore ? 'n next page' : '',
       pageNumber > 1 ? 'p previous page' : '',
       'PgUp/PgDn scroll',
-      'r refresh',
       'Esc close files',
     ]
       .filter(Boolean)
@@ -1066,40 +1045,6 @@ function browserItem(session: PlatformBrowserSession): Item {
       ['Started', formatWhen(session.startedAt)],
       ...(session.error ? [['Error', clean(session.error)] as [string, string]] : []),
       ['Live view', 'Not opened from here.'],
-    ],
-  };
-}
-
-function memoryItem(instance: PlatformMemoryInstance, environment: string): Item {
-  return {
-    id: instance.id,
-    status: instance.status,
-    cells: [clean(instance.name), clean(instance.status), environment],
-    details: [
-      ['ID', clean(instance.id)],
-      ['Status', clean(instance.status)],
-      ['Scope', instance.environmentId ? `environment ${environment}` : 'project'],
-      ['Region', orDash(instance.region)],
-      ['Created', formatWhen(instance.createdAt)],
-      ['Updated', formatWhen(instance.updatedAt)],
-      ...(instance.error ? [['Error', clean(instance.error)] as [string, string]] : []),
-    ],
-  };
-}
-
-function knowledgeItem(instance: PlatformKnowledgeInstance): Item {
-  return {
-    id: instance.id,
-    status: instance.status,
-    cells: [clean(instance.id), clean(instance.status), orDash(instance.region)],
-    details: [
-      ['ID', clean(instance.id)],
-      ['Status', clean(instance.status)],
-      ['Database', orDash(instance.projectDatabaseId)],
-      ['Region', orDash(instance.region)],
-      ['Created', formatWhen(instance.createdAt)],
-      ['Updated', formatWhen(instance.updatedAt)],
-      ...(instance.error ? [['Error', clean(instance.error)] as [string, string]] : []),
     ],
   };
 }

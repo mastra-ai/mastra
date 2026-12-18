@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { MastraProject, PlatformSignalEvent } from '@mastra/platform';
 import { signalActivityIn, signalRequestsIn } from '@mastra/platform';
-import type { CodingRunRecord } from '../coding/host.js';
 import { errorState, stateView } from '../components/chrome.js';
 import type { ViewState } from '../components/chrome.js';
 import type { DialogOptions } from '../components/dialog.js';
@@ -32,7 +31,6 @@ export const FLEET_THREAD_PAGES = 5;
 const FEED_LIMIT = 200;
 /** Activity this recent counts as the agent being active. */
 const ACTIVE_MS = 10 * 60_000;
-const OPERATOR = 'operator';
 /** Failed runs this recent mark an agent as failing. */
 export const FAILURE_WINDOW_MS = 24 * 60 * 60_000;
 /** Failed traces read per load to count each agent's failures. */
@@ -41,14 +39,10 @@ export const FAILURE_SCAN = 100;
 export interface FleetHandlers {
   onOpenAgent: (agentId: string) => void;
   onOpenThread: (agentId: string, threadId: string) => void;
-  /** The Operator row: the Workstation section, where coding runs report. */
-  onOpenOperator: () => void;
-  /** Hands an agent with recent failed runs to Operator to diagnose. */
-  /** `uncounted` when Fleet's capped scan found none of the agent's failures, so Operator looks past it. */
+  /** Hands an agent with recent failed runs to Mastra Code to diagnose. */
+  /** `uncounted` when Fleet's capped scan found none of the agent's failures, so Mastra Code looks past it. */
   onDiagnose: (agent: { id: string; name: string; uncounted?: boolean }) => void;
   openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
-  /** This session's coding runs, newest first. */
-  codingRuns: () => readonly CodingRunRecord[];
 }
 
 interface FleetAgent {
@@ -74,7 +68,7 @@ interface FleetEvent {
   agentId: string;
   agentName: string;
   threadId?: string;
-  kind: 'you' | 'agent' | 'signal' | 'run';
+  kind: 'you' | 'agent' | 'signal';
   text: string;
 }
 
@@ -481,27 +475,9 @@ async function readThreads(
   }
 }
 
-function runEvents(runs: readonly CodingRunRecord[]): FleetEvent[] {
-  return runs.flatMap(run => {
-    const task = firstLine(safeText(run.task));
-    const base = { agentId: OPERATOR, agentName: 'Operator', kind: 'run' as const };
-    const events: FleetEvent[] = [
-      { ...base, key: `${run.runId}:start`, at: run.startedAt, text: `started a coding run: ${task}` },
-    ];
-    if (run.endedAt !== undefined)
-      events.push({
-        ...base,
-        key: `${run.runId}:end`,
-        at: run.endedAt,
-        text: `coding run ${run.ended?.reason ?? 'ended'}${run.outcome ? ` · ${run.outcome.status}` : ''}: ${task}`,
-      });
-    return events;
-  });
-}
-
 /**
  * The fleet at a glance: one row per managed agent (status, model, last activity, the signal
- * requests it owes, its schedules) and Operator's coding runs, above a feed of recent activity
+ * requests it owes, its schedules), above a feed of recent activity
  * across them, newest first. Enter opens an agent or the event's thread; d delegates a task.
  */
 export class FleetView extends Screen {
@@ -631,37 +607,16 @@ export class FleetView extends Screen {
     return settle ? lost : undefined;
   }
 
-  #agents(): (FleetAgent & { operator?: CodingRunRecord })[] {
-    const agents = this.#fleet?.agents ?? [];
-    const runs = this.handlers.codingRuns();
-    if (!runs.length) return agents;
-    const latest = runs[0]!;
-    return [
-      ...agents,
-      {
-        id: OPERATOR,
-        name: 'Operator',
-        model: 'Mastra Code',
-        lastActivity: latest.endedAt ?? latest.startedAt,
-        open: 0,
-        due: 0,
-        schedules: { active: 0, paused: 0 },
-        operator: latest,
-      },
-    ];
+  #agents(): FleetAgent[] {
+    return this.#fleet?.agents ?? [];
   }
 
   #events(): FleetEvent[] {
-    const events = [...(this.#fleet?.events ?? []), ...runEvents(this.handlers.codingRuns())];
-    return events.sort((a, b) => b.at - a.at).slice(0, FEED_LIMIT);
+    return (this.#fleet?.events ?? []).slice(0, FEED_LIMIT);
   }
 
-  #status(agent: FleetAgent & { operator?: CodingRunRecord }, now: number): { text: string; color: string } {
+  #status(agent: FleetAgent, now: number): { text: string; color: string } {
     const { theme } = this.env;
-    if (agent.operator)
-      return agent.operator.status === 'running'
-        ? { text: 'running', color: theme.success }
-        : { text: 'idle', color: theme.muted };
     if (agent.error) return { text: 'read failed', color: theme.error };
     if (agent.failed)
       return { text: `${agent.failed}${this.#fleet?.failuresCapped ? '+' : ''} failed`, color: theme.error };
@@ -708,9 +663,9 @@ export class FleetView extends Screen {
     if (data === 'f') {
       const agentId = this.#pane === 'agents' ? agents[this.#agentCursor]?.id : events[this.#feedCursor]?.agentId;
       const agent = agents.find(row => row.id === agentId);
-      if (!agent || agent.id === OPERATOR) return true;
+      if (!agent) return true;
       if (agent.failed) this.handlers.onDiagnose({ id: agent.id, name: agent.name });
-      // The scan stopped at the project's newest failures; Operator reads this agent's own.
+      // The scan stopped at the project's newest failures; Mastra Code reads this agent's own.
       else if (agent.failed === 0 && this.#fleet?.failuresCapped)
         this.handlers.onDiagnose({ id: agent.id, name: agent.name, uncounted: true });
       else {
@@ -725,7 +680,7 @@ export class FleetView extends Screen {
     if (data === 'd') {
       const agentId = this.#pane === 'agents' ? agents[this.#agentCursor]?.id : events[this.#feedCursor]?.agentId;
       const agent = agents.find(row => row.id === agentId);
-      if (agent && agentId !== OPERATOR) this.#delegate(agent);
+      if (agent) this.#delegate(agent);
       return true;
     }
     return false;
@@ -750,14 +705,12 @@ export class FleetView extends Screen {
     if (pane === 'agents') {
       const agent = this.#agents()[index];
       if (!agent) return;
-      if (agent.id === OPERATOR) this.handlers.onOpenOperator();
-      else this.handlers.onOpenAgent(agent.id);
+      this.handlers.onOpenAgent(agent.id);
       return;
     }
     const event = this.#events()[index];
     if (!event) return;
-    if (event.agentId === OPERATOR) this.handlers.onOpenOperator();
-    else if (event.threadId) this.handlers.onOpenThread(event.agentId, event.threadId);
+    if (event.threadId) this.handlers.onOpenThread(event.agentId, event.threadId);
   }
 
   /** Sends `agent` a task as a new turn in a new thread of the person's, after they submit the form. */
@@ -818,7 +771,7 @@ export class FleetView extends Screen {
         paint(
           note
             ? safeText(note)
-            : `Requests and activity from your ${FLEET_THREADS} latest conversations with each agent and its newest scheduled run.`,
+            : `Requests and activity from your ${FLEET_THREADS} latest threads with each agent, plus its newest scheduled run.`,
           {
             color: this.#stale || fleet.schedulesError ? theme.warning : theme.muted,
           },
@@ -833,7 +786,7 @@ export class FleetView extends Screen {
     const status = 11;
     const last = 13;
     const requests = 14;
-    const header = `  ${fit('Agent', name)} ${fit('Status', status)} ${fit('Model', model)} ${fit('Last activity', last)} ${fit('Requests', requests)} Schedules`;
+    const header = `  ${fit('Agent', name)} ${fit('Status', status)} ${fit('Model', model)} ${fit('Last active', last)} ${fit('Requests', requests)} Schedules`;
     lines.push(fitLine(paint(header, { color: theme.muted }), width));
 
     const feedMin = 6;
@@ -848,21 +801,15 @@ export class FleetView extends Screen {
       const selected = index === this.#agentCursor;
       const active = selected && focused && this.#pane === 'agents';
       const state = this.#status(agent, now);
-      const sched = agent.operator
-        ? '—'
-        : fleet.schedulesError
-          ? '?'
-          : [
-              agent.schedules.active ? `${agent.schedules.active} active` : '',
-              agent.schedules.paused ? `${agent.schedules.paused} paused` : '',
-            ]
-              .filter(Boolean)
-              .join(', ') || '—';
-      const owed = agent.operator
-        ? '—'
-        : agent.open
-          ? `${agent.open} open${agent.due ? `, ${agent.due} due` : ''}`
-          : '—';
+      const sched = fleet.schedulesError
+        ? '?'
+        : [
+            agent.schedules.active ? `${agent.schedules.active} active` : '',
+            agent.schedules.paused ? `${agent.schedules.paused} paused` : '',
+          ]
+            .filter(Boolean)
+            .join(', ') || '—';
+      const owed = agent.open ? `${agent.open} open${agent.due ? `, ${agent.due} due` : ''}` : '—';
       const lastText = agent.lastActivity ? formatAgo(new Date(agent.lastActivity).toISOString(), now) : '—';
       const line =
         paint(selected ? '▸ ' : '  ', { color: theme.accent }) +
@@ -891,7 +838,7 @@ export class FleetView extends Screen {
     lines.push(
       fitLine(
         paint('Activity', { color: this.#pane === 'feed' && focused ? theme.accent : theme.text, bold: true }) +
-          paint(' · newest first · Tab moves here, Enter opens the thread', { color: theme.muted }),
+          paint(' · newest first', { color: theme.muted }),
         width,
       ),
     );

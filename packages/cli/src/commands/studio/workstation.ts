@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { getCurrentOrgId, getToken, loadCredentials, setCurrentOrgId } from '../auth/credentials.js';
+import { workstationSession } from './workstation-session.js';
 
 const KEYS_DIR = join(homedir(), '.mastra');
 const KEYS_FILE = join(KEYS_DIR, 'workstation-gateway-keys.json');
@@ -36,10 +37,10 @@ export const workstationGatewayKeyStore = {
 };
 
 /**
- * Each project's coding sandbox, by id, so a later session reconnects to it (Mastra Code and the
- * clones are already there) instead of creating another.
+ * Each project's sandbox for Neovim, by id, so a later session reconnects to it (and the files left
+ * there) instead of creating another.
  */
-export const workstationCodingSandboxStore = {
+export const workstationSandboxStore = {
   async load(projectId: string): Promise<string | undefined> {
     return (await readEntries<string>(SANDBOXES_FILE))[projectId];
   },
@@ -52,6 +53,8 @@ export async function workstationAction(options: { project?: string; resourceId?
   const envToken = process.env.MASTRA_PLATFORM_ACCESS_TOKEN || process.env.MASTRA_API_TOKEN;
   const accessToken = envToken || (await getToken());
   const credentials = envToken ? undefined : await loadCredentials();
+  // An environment token is the caller's to replace; the saved login can be refreshed and signed in again.
+  const session = credentials ? workstationSession({ ...credentials, token: accessToken }) : undefined;
   const resourceId = options.resourceId || process.env.MASTRA_RESOURCE_ID || credentials?.user.id;
   if (!resourceId)
     throw new Error(
@@ -60,22 +63,32 @@ export async function workstationAction(options: { project?: string; resourceId?
   // Imported one after the other: loading both at once lets a CommonJS dependency of the platform SDK
   // require() chalk while Workstation's ESM import of it is still loading, which Node rejects.
   const { MastraPlatform } = await import('@mastra/platform');
-  const { launchWorkstation } = await import('@mastra/workstation');
+  const { launchWorkstation, runMastraCode, takeMastraCodeLaunch } = await import('@mastra/workstation');
+  // The Workstation runs Mastra Code by starting this command again, with where to work in the environment.
+  const mastraCode = takeMastraCodeLaunch();
+  const platform = new MastraPlatform({
+    accessToken,
+    // An environment token isn't tied to the saved login, so its organization isn't either. Mastra Code
+    // works in the organization the Workstation has open.
+    organizationId:
+      mastraCode?.organizationId ??
+      (envToken ? process.env.MASTRA_ORG_ID || undefined : ((await getCurrentOrgId()) ?? undefined)),
+    apiUrl: options.apiUrl,
+    fetch: session?.fetch,
+  });
+  if (mastraCode) return runMastraCode({ platform, launch: mastraCode });
   await launchWorkstation({
-    platform: new MastraPlatform({
-      accessToken,
-      // An environment token isn't tied to the saved login, so its organization isn't either.
-      organizationId: envToken ? process.env.MASTRA_ORG_ID || undefined : ((await getCurrentOrgId()) ?? undefined),
-      apiUrl: options.apiUrl,
-    }),
+    platform,
     projectId: options.project || process.env.MASTRA_PROJECT_ID,
     resourceId,
-    assistant: {
+    mastraCode: {
+      launch: { command: process.execPath, args: [...process.execArgv, ...process.argv.slice(1)] },
       keyStore: workstationGatewayKeyStore,
-      coding: { sandboxStore: workstationCodingSandboxStore, editor: { sshDir: SSH_DIR } },
     },
+    editor: { sandboxStore: workstationSandboxStore, sshDir: SSH_DIR },
     // An environment token's organization comes from MASTRA_ORG_ID, not the saved login, so an
     // in-app switch is kept for the session only in that case.
     onOrganizationChange: envToken ? undefined : organizationId => setCurrentOrgId(organizationId),
+    auth: session?.auth,
   });
 }

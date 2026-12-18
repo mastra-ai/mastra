@@ -1,11 +1,20 @@
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
-import { renderApp } from '../test-terminal.js';
+import { fixtureMastraCode, renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 import { CONCURRENCY, FAILURE_SCAN, FLEET_AGENTS, FLEET_THREAD_PAGES, FLEET_THREADS, POLL_MS } from './fleet.js';
 
-const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b', ctrlR: '\x12' };
+const keys = {
+  escape: '\x1b',
+  tab: '\t',
+  down: '\x1b[B',
+  left: '\x1b[D',
+  right: '\x1b[C',
+  ctrlA: '\x01',
+  ctrlK: '\x0b',
+  ctrlR: '\x12',
+};
 
 const apps: TestApp[] = [];
 let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
@@ -89,7 +98,7 @@ async function seedFleet() {
 async function openFleet(options: { columns?: number } = {}) {
   const app = renderApp({ platform: server!.platform, resourceId }, { columns: options.columns ?? 140, rows: 40 });
   apps.push(app);
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, keys.ctrlK, 'Go to');
   await press(app, 'Fleet', 'Fleet');
   await press(app, '\r', /\d+ agents?\b/);
@@ -106,7 +115,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(support).toMatch(/owes 1/);
     expect(support).toMatch(/1 open, 1 due/);
     expect(support).toMatch(/mock-provider\/mock-model-id/);
-    expect(support).toMatch(/29m \d+s ago/);
+    expect(support).toMatch(/29m ago/);
     const publisher = line(app, '  Publisher');
     expect(publisher).toMatch(/active/);
     expect(publisher).toMatch(/1 active$/);
@@ -219,37 +228,21 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await press(app, '', `${FLEET_AGENTS + 2} agents · reading the first ${FLEET_AGENTS}`, 10_000);
   });
 
-  it("lists Operator's coding run while it runs and after, and its row opens the Workstation", async () => {
-    server = await startTestPlatform();
-    server.sandboxes.state.scenario = 'approval';
-    server.sandboxes.createRepo('demo', { 'src/sum.ts': 'export const sum = (a, b) => a - b;\n' });
-    const repo = `${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/demo`;
-    const app = renderApp(
-      { platform: server.platform, resourceId, assistant: { ...server.assistantGateway, coding: { pollMs: 50 } } },
-      { columns: 140, rows: 40 },
-    );
-    apps.push(app);
-    await press(app, '', 'Ask in plain language');
-    app.stdin.write(`code: write the fix repo ${repo}`);
-    await vi.waitFor(() => expect(frame(app)).toContain('code: write the fix'));
-    await press(app, '\r', 'Allow?');
-    await press(app, 'y', 'Mastra Code wants to run write_file', 20_000);
-
-    const toFleet = async (expected: RegExp) => {
-      await press(app, keys.ctrlK, 'Go to');
-      await press(app, 'Fleet', 'Fleet');
-      await press(app, '\r', expected);
-    };
-    await toFleet(/Operator\s+running\s+Mastra Code/);
-    expect(frame(app)).toMatch(/Operator\s+started a coding run: write the fix/);
-
-    // Operator's row is the Workstation section, where the run is waiting on its approval.
-    await press(app, keys.down + keys.down, /▸ Operator/);
-    await press(app, '\r', 'Mastra Code wants to run write_file');
-    await press(app, 'y', /Run \w{8} finished\./, 20_000);
-
-    await toFleet(/Operator\s+idle\s+Mastra Code/);
-    expect(frame(app)).toMatch(/Operator\s+coding run \w+ · \w+: write the fix/);
+  it('ages its times on every read, with nothing new to show', async () => {
+    await seedFleet();
+    // The clock is faked so the minutes can pass; reads are real requests to the stand-in.
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support.*29m ago/);
+      // Three minutes on; seconds past the minute may round it up by one.
+      vi.setSystemTime(Date.now() + 3 * 60_000);
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(line(app, '▸ Support')).toMatch(/3[23]m ago/));
+      expect(frame(app)).not.toContain('29m ago');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('says the fleet is empty of activity rather than showing nothing', async () => {
@@ -541,7 +534,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await press(app, keys.ctrlR, /Support\s+read failed/);
     await vi.waitFor(() => expect(frame(app)).not.toContain('Looking into the stuck refunds'));
     await press(app, '\r', 'The event you had selected is gone after a refresh; the cursor moved.');
-    expect(frame(app)).toContain('▸ Fleet');
+    expect(frame(app)).toContain('activity come from your threads with them');
     // The cursor now sits on a row that's there, and Enter acts on it.
     await press(app, '\r', '● Ready');
   });
@@ -723,7 +716,78 @@ describe('fleet overview', { timeout: 30_000 }, () => {
   });
 });
 
-describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () => {
+describe('Fleet as a tab of Agents', { timeout: 30_000 }, () => {
+  const FLEET_NOTE = 'activity come from your threads with them';
+
+  it('switches between the agent list and Fleet with ←→, unless a filter is being typed', async () => {
+    await seedFleet();
+    const app = renderApp({ platform: server!.platform, resourceId }, { columns: 140, rows: 40 });
+    apps.push(app);
+    await press(app, '', "doesn't say how to start Mastra Code");
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Agents', 'Agents');
+    await press(app, '\r', 'Managed agents · 2');
+    expect(frame(app)).toMatch(/│ {2}Agents {2}Fleet/);
+
+    await press(app, keys.right, FLEET_NOTE);
+    await press(app, '', 'owes 1');
+    expect(frame(app)).not.toContain('Managed agents · 2');
+    await press(app, keys.left, 'Managed agents · 2');
+    expect(frame(app)).not.toContain(FLEET_NOTE);
+
+    // With a filter typed, ←→ move in the filter and the tab stays.
+    await press(app, 'Pub', '1 of 2');
+    app.stdin.write(keys.right);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(frame(app)).toContain('1 of 2');
+    expect(frame(app)).not.toContain(FLEET_NOTE);
+
+    // A click on the tab opens it.
+    const rows = frame(app).split('\n');
+    const row = rows.findIndex(text => /│ {2}Agents {2}Fleet/.test(text));
+    const col = rows[row]!.lastIndexOf('Fleet') + 1;
+    app.stdin.write(`\x1b[<0;${col};${row + 1}M\x1b[<0;${col};${row + 1}m`);
+    await press(app, '', FLEET_NOTE);
+  });
+
+  it('stops reading while an agent it opened is shown, and Ctrl+A comes back to Fleet', async () => {
+    await seedFleet();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '\r', '● Ready');
+      const before = server!.threadListReads('publisher');
+      vi.advanceTimersByTime(POLL_MS * 3);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(server!.threadListReads('publisher')).toBe(before);
+
+      await press(app, keys.ctrlA, FLEET_NOTE);
+      await vi.waitFor(() => expect(server!.threadListReads('publisher')).toBeGreaterThan(before));
+      await press(app, '', /▸ Support\s+owes 1/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('diagnosing a failing agent from the fleet', { timeout: 60_000 }, () => {
+  /** Fleet with Mastra Code (the stand-in) beside it. */
+  async function openWithMastraCode() {
+    const mastraCode = fixtureMastraCode(server!.gateway);
+    const app = renderApp(
+      { platform: server!.platform, resourceId, mastraCode: mastraCode.options },
+      { columns: 140, rows: 40 },
+    );
+    apps.push(app);
+    await press(app, '', 'Fixture Mastra Code', 15_000);
+    // Mastra Code has the keys until Ctrl+\ hands them back.
+    await press(app, '\x1c', '↑↓ move');
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Fleet', 'Fleet');
+    return { app, sent: mastraCode.sent };
+  }
+
   it('says a count is incomplete rather than claiming no failures when more failed than it read', async () => {
     await seedFleet();
     // Publisher's failure is older than the newest FAILURE_SCAN, all Support's.
@@ -732,28 +796,20 @@ describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () =>
     for (let n = 0; n < FAILURE_SCAN; n++) {
       server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: `trace-support-fail-${n}` });
     }
-    const app = renderApp(
-      { platform: server!.platform, resourceId, assistant: server!.assistantGateway },
-      { columns: 140, rows: 40 },
-    );
-    apps.push(app);
-    await press(app, '', 'Ask in plain language');
-    await press(app, keys.ctrlK, 'Go to');
-    await press(app, 'Fleet', 'Fleet');
+    const { app, sent } = await openWithMastraCode();
     await press(app, '\r', '1 with failed runs in 24h');
     expect(line(app, 'Support')).toContain(`${FAILURE_SCAN}+ failed`);
 
-    // Fleet's scan stopped short of Publisher's failure; Operator reads Publisher's own runs and finds it.
+    // Fleet's scan stopped short of Publisher's failure; Mastra Code reads Publisher's own runs.
     await press(app, keys.down, '▸ Publisher');
     await press(app, 'f', `Publisher has none of the project's ${FAILURE_SCAN} newest failed runs`);
-    expect(frame(app)).toContain('Diagnose agent publisher: why have its runs failed in the last 24 hours?');
-    expect(server!.gatewayCalls).toHaveLength(0);
-    await press(app, '\r', /Diagnosis: .*Publisher failed at/);
-    expect(server!.gatewayCalls).toHaveLength(3);
-    expect(server!.gatewayCalls.at(-1)!.wire).toContain('trace-publisher-fail');
+    await press(app, '', 'Diagnose agent publisher: why have its runs failed in the last 24 hours?', 15_000);
+    expect(sent()).toEqual([]);
+    await press(app, '\r', 'sent "Diagnose agent publisher', 15_000);
+    expect(sent()).toEqual(['Diagnose agent publisher: why have its runs failed in the last 24 hours?']);
   });
 
-  it('marks an agent whose runs failed and hands it to Operator, which finds and reads the failure', async () => {
+  it('marks an agent whose runs failed and hands it to Mastra Code to diagnose', async () => {
     await seedFleet();
     server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: 'trace-support-fail' });
     // A failed workflow run that shares Publisher's id is not Publisher's failure.
@@ -763,14 +819,7 @@ describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () =>
       traceId: 'trace-workflow-fail',
       entityType: 'workflow_run',
     });
-    const app = renderApp(
-      { platform: server!.platform, resourceId, assistant: server!.assistantGateway },
-      { columns: 140, rows: 40 },
-    );
-    apps.push(app);
-    await press(app, '', 'Ask in plain language');
-    await press(app, keys.ctrlK, 'Go to');
-    await press(app, 'Fleet', 'Fleet');
+    const { app, sent } = await openWithMastraCode();
     await press(app, '\r', '2 agents · 1 with failed runs in 24h');
     expect(line(app, 'Support')).toContain('1 failed');
     expect(line(app, 'Publisher')).not.toContain('failed');
@@ -780,22 +829,12 @@ describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () =>
     // Publisher has nothing to diagnose.
     await press(app, keys.down, '▸ Publisher');
     await press(app, 'f', 'Publisher has no failed runs in the last 24 hours.');
-    expect(server!.gatewayCalls).toHaveLength(0);
 
     app.stdin.write('\x1b[A');
-    await press(app, 'f', 'Diagnose agent support: why have its runs failed in the last 24 hours?');
-    expect(frame(app)).toContain('Enter asks Operator to diagnose Support; its diagnosis tools only read.');
-    await press(app, '\r', /Diagnosis: /, 10_000);
-    const flat = frame(app).replace(/[\s│]+/g, '');
-    expect(flat).toContain('tool:lookup-order');
-    expect(flat).toContain('lookup-ordertimedoutafter30s');
-    expect(frame(app)).toContain('list_failing_runs');
-    expect(frame(app)).toContain('inspect_failure');
-    expect(frame(app)).not.toContain('Allow?');
-    expect(server!.gatewayCalls).toHaveLength(3);
-    for (const call of server!.gatewayCalls) expect(call.wire).not.toContain('sk-fixture-secret');
-    // Operator looks in the same 24 hours Fleet counted.
-    expect(server!.gatewayCalls.some(call => call.wire.includes('withinHours'))).toBe(true);
+    await press(app, 'f', 'Enter asks Mastra Code to diagnose Support; its diagnosis tools only read.');
+    await press(app, '', 'Diagnose agent support: why have its runs failed in the last 24 hours?', 15_000);
+    await press(app, '\r', 'sent "Diagnose agent support', 15_000);
+    expect(sent()).toEqual(['Diagnose agent support: why have its runs failed in the last 24 hours?']);
   });
 
   it('says why failures are not counted when traces cannot be read, and keeps the rest of the fleet', async () => {

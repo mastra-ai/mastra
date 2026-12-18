@@ -2,8 +2,9 @@ import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DirtyRegistry } from './navigation.js';
 import { projectId, reply, resourceId, secondProjectId, startTestPlatform } from './test-server.js';
-import { renderApp } from './test-terminal.js';
+import { renderApp, switchProject } from './test-terminal.js';
 import type { TestApp } from './test-terminal.js';
+import type { WorkstationAuth, WorkstationUser } from './index.js';
 
 const keys = {
   escape: '\x1b',
@@ -46,7 +47,7 @@ async function openProject(options: { hold?: string } = {}) {
   const resume = options.hold ? server.holdEnvironments(options.hold) : undefined;
   const app = track(renderApp({ platform: server.platform, resourceId }));
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, '\x01', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
   return { app, resume };
@@ -86,7 +87,7 @@ describe('Project workspace navigation', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
     expect(frame(app)).toContain('us region · all environments');
     await press(app, '3', '│ Infrastructure');
-    await vi.waitFor(() => expect(frame(app)).toContain('project-wide · 2 environments'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Project-wide · 2 environments'));
     await press(app, '4', '│ Knowledge');
     await vi.waitFor(() => expect(frame(app)).toMatch(/Knowledge · \d+ instances/));
     expect(frame(app)).toContain('Knowledge instances are project-wide.');
@@ -97,14 +98,14 @@ describe('Project workspace navigation', () => {
     await vi.waitFor(() => expect(frame(app)).toMatch(/Connect · 4 scopes/));
     expect(frame(app)).toContain('Project, personal and agent-owned; environments do not filter them.');
     await press(app, '7', '│ Datasets');
-    await vi.waitFor(() => expect(frame(app)).toMatch(/datasets · \d+ datasets/));
+    await vi.waitFor(() => expect(frame(app)).toMatch(/Datasets · \d+ datasets/));
     expect(frame(app)).toContain('Datasets and experiments are project-wide.');
     await press(app, '2', 'All project traces, including managed agents.');
     // The rail cursor browses without opening; Enter opens the entry, Deploys landing on its category.
     await press(app, keys.escape, '↑↓ move');
     app.stdin.write(keys.down);
     app.stdin.write(keys.down);
-    await press(app, '\r', 'Project resources; choose an environment for environment resources.');
+    await press(app, '\r', 'Project resources only.');
     expect(frame(app)).toContain('Project-wide');
 
     await jump(app, 'staging', 'Environment: staging');
@@ -126,12 +127,12 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('1 Agents');
     await press(app, keys.escape, '↑↓ move');
     // Down the rail to Databases.
-    for (let step = 0; step < 11; step++) app.stdin.write(keys.down);
+    for (let step = 0; step < 10; step++) app.stdin.write(keys.down);
     await press(app, '\r', /3 databases/);
     // The category arrows inside the section move the rail highlight with them.
-    await press(app, keys.right, /file systems/i);
+    await press(app, keys.right, /2 environments/);
     await press(app, keys.escape, '↑↓ move');
-    expect(frame(app)).toContain('▸ File systems');
+    expect(frame(app)).toContain('▸ Environments');
     expect(frame(app)).not.toContain('▸ Databases');
   });
 
@@ -141,7 +142,7 @@ describe('Project workspace navigation', () => {
     await press(app, 'half-written', 'half-written');
 
     await press(app, keys.ctrlK, 'Go to');
-    await press(app, keys.escape, 'Enter send');
+    await press(app, keys.escape, 'Tab threads · Ctrl+N new thread');
     expect(frame(app)).toMatch(/half-written\s/);
 
     await press(app, keys.escape, '↑↓ move');
@@ -149,28 +150,27 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('half-written');
     await press(app, '1', 'half-written');
     // Keys pressed while the rail has focus never reach the composer.
-    await press(app, '\r', 'Enter send');
+    await press(app, '\r', 'Tab threads · Ctrl+N new thread');
     expect(frame(app)).toMatch(/half-written\s/);
 
-    await press(app, keys.ctrlA, '1 unsent message in Local project will be discarded. Press Ctrl+A again');
+    await press(app, keys.ctrlA, '1 unsent message in Local project will be discarded. Ctrl+A again');
     expect(frame(app)).toContain('half-written');
     app.stdin.write(keys.escape);
     await gone(app, 'will be discarded');
-    expect(frame(app)).toContain('Enter send');
+    expect(frame(app)).toContain('Tab threads · Ctrl+N new thread');
     expect(frame(app)).toMatch(/half-written\s/);
 
-    await press(app, keys.ctrlQ, 'Press Ctrl+Q again to quit');
+    await press(app, keys.ctrlQ, 'Ctrl+Q again to quit');
     app.stdin.write(keys.escape);
     await gone(app, 'again to quit');
     // Switching projects keeps this one as it is, so Ctrl+P needs no confirmation.
-    await press(app, keys.ctrlP, 'Enter switch project');
+    await press(app, keys.ctrlP, 'Search projects');
     expect(frame(app)).not.toContain('will be discarded');
-    await press(app, keys.escape, '↑↓ move');
-    await press(app, '\r', 'Enter send');
+    await press(app, keys.escape, 'Tab threads · Ctrl+N new thread');
     expect(frame(app)).toContain('Local project');
     expect(frame(app)).toMatch(/half-written\s/);
 
-    await press(app, keys.ctrlA, 'Press Ctrl+A again');
+    await press(app, keys.ctrlA, 'Ctrl+A again');
     app.stdin.write(keys.ctrlA);
     await gone(app, 'half-written');
     expect(frame(app)).not.toContain('Threads');
@@ -191,10 +191,10 @@ describe('Project workspace navigation', () => {
     app.stdin.write(keys.tab);
     await new Promise(resolve => setTimeout(resolve, 50));
     app.stdin.write('zz');
-    await press(app, keys.down, /▸ (?!\+ New conversation)/);
+    await press(app, keys.down, /▸ (?!\+ New thread)/);
     expect(frame(app)).not.toContain('zz');
     await press(app, keys.tab, '↑↓ move');
-    await press(app, keys.tab, 'Enter send');
+    await press(app, keys.tab, 'Tab threads · Ctrl+N new thread');
     await press(app, 'q1', 'q1');
     app.stdin.write(keys.backspace);
     await gone(app, 'q1');
@@ -203,8 +203,8 @@ describe('Project workspace navigation', () => {
 
     await press(app, '/help', '/help');
     await press(app, '\r', '/approve toolCallId');
-    await press(app, keys.escape, 'Start a conversation');
-    expect(frame(app)).toContain('Enter send');
+    await press(app, keys.escape, 'Send a message to start the thread');
+    expect(frame(app)).toContain('Tab threads · Ctrl+N new thread');
     await press(app, keys.escape, '↑↓ move');
   });
 
@@ -212,10 +212,7 @@ describe('Project workspace navigation', () => {
     const { app, resume } = await openProject({ hold: projectId });
     await press(app, keys.ctrlK, 'Loading environments…');
     await press(app, keys.escape, 'Managed agents');
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
-    expect(frame(app)).toContain('▸ Second project');
+    await switchProject(app, 'Second project');
     await press(app, keys.ctrlK, 'Environment: preview-two');
     resume!();
     // Give the released response time to arrive; it must not reach the new project.
@@ -232,7 +229,7 @@ describe('Project workspace navigation', () => {
     wheelDown(app, 10, 40);
     await vi.waitFor(() => expect(frame(app)).toContain('▸ Publisher'));
     click(app, rowOf(app, '▸ Publisher'), 30);
-    await vi.waitFor(() => expect(frame(app)).toContain('Enter send'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Tab threads · Ctrl+N new thread'));
 
     // A click on a rail entry opens its section, straight from the conversation.
     click(app, rowOf(app, 'Traces', true), 4);
@@ -247,34 +244,42 @@ describe('Project workspace navigation', () => {
     click(app, rowOf(app, 'step: write-batch'), 26);
     await vi.waitFor(() => expect(app.isBold('step: write-batch')).toBe(true));
 
-    // Infrastructure categories open from their rail entries; the compact tab line pages categories.
+    // Infrastructure categories open from their rail entries; a click on a tab label opens that category.
     click(app, rowOf(app, 'Databases', true), 4);
     await vi.waitFor(() => expect(frame(app)).toContain('3 databases'));
-    click(app, rowOf(app, '‹'), 40);
-    await vi.waitFor(() => expect(frame(app)).toContain('‹ Files 4/8 ›'));
+    const tabs = frame(app).split('\n')[rowOf(app, 'File systems  Sandboxes') - 1]!;
+    click(app, rowOf(app, 'File systems  Sandboxes'), tabs.indexOf('Environments') + 2);
+    await vi.waitFor(() => expect(frame(app)).toContain('2 environments'));
+    // At the 70-column minimum the compact tab line pages categories: its left edge goes back.
+    app.resize(70, 40);
+    await vi.waitFor(() => expect(frame(app)).toContain('‹ Environments 6/6 ›'));
+    click(app, rowOf(app, '‹'), frame(app).split('\n')[rowOf(app, '‹') - 1]!.indexOf('‹') + 1);
+    await vi.waitFor(() => expect(frame(app)).toContain('‹ Databases 5/6 ›'));
+    app.resize(100, 40);
 
-    // A click on another project in the rail switches to it.
-    click(app, rowOf(app, 'Second project', true), 4);
-    await vi.waitFor(() => expect(frame(app)).toContain('▸ Second project'));
+    // A click on the rail's project searches the others.
+    click(app, rowOf(app, '▸ Local project', true), 4);
+    await vi.waitFor(() => expect(frame(app)).toContain('Search projects'));
+    await press(app, 'Second', '▸ Project: Second project');
+    await press(app, '\r', '▸ Second project');
   });
 
-  it('lists every project in the rail and finds each project as it was left', async () => {
+  it('shows only the open project in the rail, finds others by search, and each as it was left', async () => {
     const { app } = await openProject();
-    const lines = frame(app).split('\n');
-    // Both projects are listed above the sections without opening a picker.
-    expect(lines.findIndex(line => line.includes('▸ Local project'))).toBeLessThan(
-      lines.findIndex(line => line.includes('Second project')),
-    );
-    expect(lines.findIndex(line => line.includes('Second project'))).toBeLessThan(
-      lines.findIndex(line => line.includes('▸ Agents')),
-    );
+    // The rail names the open project above the sections; the others are a search away.
+    expect(rowOf(app, '▸ Local project', true)).toBeLessThan(rowOf(app, '▸ Agents', true));
+    expect(rowOf(app, 'Second project', true)).toBe(0);
+    await press(app, keys.ctrlP, 'Search projects');
+    expect(frame(app)).toContain('Project: Local project');
+    expect(frame(app)).toContain('Project: Second project');
+    expect(frame(app)).toContain('New project…');
+    // The search filters as you type; a name that matches nothing says so.
+    await press(app, 'zzz', 'Nothing matches.');
+    await press(app, keys.escape, 'Managed agents');
     await openSupport(app);
     await press(app, 'keep me', 'keep me');
 
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
-    expect(frame(app)).toContain('▸ Second project');
+    await switchProject(app, 'Second project');
     expect(frame(app)).not.toContain('keep me');
     // The other project's unsent draft still counts when quitting, and says where it is.
     await press(app, keys.ctrlQ, '1 unsent message in Local project will be discarded');
@@ -282,11 +287,9 @@ describe('Project workspace navigation', () => {
     await gone(app, 'will be discarded');
 
     // Back to the first project: the same agent, conversation and draft, with focus where it was.
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write('\x1b[A');
-    await press(app, '\r', 'keep me');
-    expect(frame(app)).toContain('▸ Local project');
-    expect(frame(app)).toContain('Enter send');
+    await switchProject(app, 'Local project');
+    expect(frame(app)).toContain('keep me');
+    expect(frame(app)).toContain('Tab threads · Ctrl+N new thread');
     await press(app, '!', 'keep me!');
   });
 
@@ -303,9 +306,7 @@ describe('Project workspace navigation', () => {
   it('refreshes and reads environments only for the shown project', async () => {
     const { app } = await openProject();
     await vi.waitFor(() => expect(server!.environmentReads(projectId)).toBe(1));
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
+    await switchProject(app, 'Second project');
     await vi.waitFor(() => expect(server!.environmentReads(secondProjectId)).toBe(1));
 
     app.stdin.write('\x12');
@@ -323,13 +324,34 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('No projects');
 
     server.failProjects(undefined);
-    await press(app, '\x12', 'Second project');
+    await press(app, '\x12', '▸ Local project');
+    await gone(app, 'Failed');
     server.failProjects(403);
     app.stdin.write('\x12');
-    // The rail marks the list as refused but keeps both projects and the open one.
+    // The rail marks the list as refused but keeps the open project, and search keeps both.
     await vi.waitFor(() => expect(frame(app)).toContain('Access denied'));
     expect(frame(app)).toContain('▸ Local project');
-    expect(frame(app)).toContain('Second project');
+    await press(app, keys.ctrlP, 'Project: Second project');
+    expect(frame(app)).toContain('Project: Local project');
+  });
+
+  it('keeps Go to and Quit in the Mastra Code rail footer at 70 and 80 columns', async () => {
+    server = await startTestPlatform();
+    const app = track(renderApp({ platform: server.platform, resourceId }));
+    await press(app, '', "doesn't say how to start Mastra Code");
+    // Escape moves to the rail, whose footer has the most hints of the section.
+    await press(app, keys.escape, '↑↓ move');
+    for (const columns of [70, 80]) {
+      resize(app, columns, 30);
+      await vi.waitFor(() => {
+        const footer = frame(app).split('\n').at(-1)!;
+        expect(footer).toContain('Ctrl+K go to · Ctrl+Q quit');
+        expect(footer.trimEnd().length).toBeLessThanOrEqual(columns);
+      });
+    }
+    // With room, every hint shows again.
+    resize(app, 160, 30);
+    await vi.waitFor(() => expect(frame(app).split('\n').at(-1)).toContain('Ctrl+P projects · Ctrl+E editor'));
   });
 
   it('collapses the rail when narrow and keeps the chat and draft through a too-small terminal', async () => {
@@ -370,6 +392,44 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).toContain('● Ready');
   });
 
+  it('opens Go to on the jump last made from the section, so Enter repeats it', async () => {
+    const { app } = await openProject();
+    await jump(app, 'Traces', /▸ Traces/);
+    await jump(app, 'Datasets', /Datasets · 2 datasets/);
+    await jump(app, 'Traces', /▸ Traces/);
+
+    // From Traces the last jump was to Datasets: Go to opens on it, and Enter makes it again.
+    await press(app, keys.ctrlK, /▸ Datasets\s+evaluation/);
+    await press(app, '\r', /Datasets · 2 datasets/);
+    // From Datasets it was Traces; from Agents, where the first jump was made, Traces too.
+    await press(app, keys.ctrlK, /▸ Traces\s+observability/);
+    await press(app, keys.escape, /▸ Datasets/);
+    await gone(app, 'Go to');
+    await press(app, keys.ctrlA, 'Managed agents');
+    await press(app, keys.ctrlK, /▸ Traces\s+observability/);
+    // Typing filters afresh from the top.
+    await press(app, 'Datas', /▸ Datasets/);
+  });
+
+  it('lists each managed agent in Go to and opens its thread from there', async () => {
+    const { app } = await openProject();
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'agent: ', /Agent: Support\s+agents[\s\S]*Agent: Publisher\s+agents/);
+    // Hints share a column, so a shorter label doesn't run into its hint.
+    const hintColumn = (label: string) => {
+      const line =
+        frame(app)
+          .split('\n')
+          .find(row => row.includes(label)) ?? '';
+      return line.indexOf('agents', line.indexOf(label));
+    };
+    expect(hintColumn('Agent: Support')).toBe(hintColumn('Agent: Publisher'));
+    await press(app, 'Pub', /▸ Agent: Publisher/);
+    await press(app, '\r', '● Ready');
+    expect(frame(app)).toContain('Publisher');
+    await press(app, keys.ctrlK, /Agent: Publisher\s+agents · open/);
+  });
+
   it('switches between the dark and light palettes', async () => {
     const { app } = await openProject();
     // The brand mark is drawn in the theme accent: Mastra Code mint in dark mode, brand green in light.
@@ -393,7 +453,7 @@ describe('Organizations and project creation', () => {
     const app = track(
       renderApp({ platform: server.platform, resourceId, onOrganizationChange: id => void changes.push(id) }),
     );
-    await press(app, '', 'Ask in plain language');
+    await press(app, '', "doesn't say how to start Mastra Code");
     // The rail names the organization once the list arrives.
     await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
 
@@ -439,17 +499,17 @@ describe('Organizations and project creation', () => {
   it('creates a project from a dialog and opens it; cancel and failure create nothing', async () => {
     server = await startTestPlatform();
     const app = track(renderApp({ platform: server.platform, resourceId }));
-    await press(app, '', 'Ask in plain language');
+    await press(app, '', "doesn't say how to start Mastra Code");
 
-    click(app, rowOf(app, '+ New project', true), 4);
-    await vi.waitFor(() => expect(frame(app)).toContain('[ Create ]'));
+    await press(app, keys.ctrlP, 'Search projects');
+    await press(app, 'New project', '▸ New project…');
+    await press(app, '\r', '[ Create ]');
     // Escape cancels: nothing was created.
     app.stdin.write(keys.escape);
     await gone(app, '[ Create ]');
     expect(server.projectCreates).toHaveLength(0);
 
-    click(app, rowOf(app, '+ New project', true), 4);
-    await vi.waitFor(() => expect(frame(app)).toContain('[ Create ]'));
+    await jump(app, 'New project', '[ Create ]');
     // A blank name is refused before any request.
     await press(app, '\r', 'Name is required.');
     expect(server.projectCreates).toHaveLength(0);
@@ -469,15 +529,18 @@ describe('Organizations and project creation', () => {
     app.stdin.write('\r');
     resume();
     await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
-    await vi.waitFor(() => expect(rowOf(app, 'growth-eu', true)).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(rowOf(app, '▸ growth-eu', true)).toBeGreaterThan(0));
     expect(server.projectCreates).toEqual([
       { organizationId: 'local-org', body: { name: 'growth-eu', region: 'eu-west' } },
     ]);
   });
 
-  it('creates a managed agent from a dialog and opens a conversation with it; cancel and failure create nothing', async () => {
+  it('creates a managed agent from a dialog and opens a thread with it; cancel and failure create nothing', async () => {
     const { app } = await openProject();
     await press(app, keys.ctrlN, 'New managed agent');
+    // Under the dialog, the footer names the dialog's keys, not the agent list's.
+    expect(frame(app).split('\n').at(-1)).toContain('Tab next · Shift+Tab back · Enter on a button · Esc cancel');
+    expect(frame(app)).not.toContain('Ctrl+R refresh');
     // Escape cancels: nothing was created.
     app.stdin.write(keys.escape);
     await gone(app, 'New managed agent');
@@ -532,5 +595,150 @@ describe('Organizations and project creation', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('triage'));
     expect(frame(app)).toContain('Managed agents');
     expect(server!.agentCreates).toHaveLength(1);
+  });
+});
+
+/**
+ * A launcher's sign-in, played by the test: it records each start and its abort signal, and the
+ * test decides when the browser finishes. The callback address is the one pasting accepts.
+ */
+function browserSignIn() {
+  const starts: AbortSignal[] = [];
+  let finish: (user: WorkstationUser) => void = () => {};
+  let fail: (error: Error) => void = () => {};
+  const callback = 'http://127.0.0.1:4555/callback?state=s&token=t';
+  const auth: WorkstationAuth = {
+    async signIn(signal) {
+      starts.push(signal);
+      const done = new Promise<WorkstationUser>((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+        signal.addEventListener('abort', () => reject(signal.reason));
+      });
+      return {
+        url: 'https://platform.test/v1/auth/login?state=s',
+        paste: address => {
+          if (address !== callback) return false;
+          finish({ id: resourceId, name: 'Ada' });
+          return true;
+        },
+        done,
+      };
+    },
+  };
+  return {
+    auth,
+    starts,
+    callback,
+    finish: (user: WorkstationUser) => finish(user),
+    fail: (error: Error) => fail(error),
+  };
+}
+
+describe('Signing in again', () => {
+  async function expiredSession() {
+    server = await startTestPlatform();
+    const login = browserSignIn();
+    const app = track(
+      renderApp({ platform: server.platform, resourceId, auth: login.auth }, { columns: 120, rows: 40 }),
+    );
+    await press(app, '', "doesn't say how to start Mastra Code");
+    await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
+    await press(app, keys.ctrlA, 'Managed agents · 2');
+    await openSupport(app);
+    await press(app, 'half a thought', 'half a thought');
+    server.expireSession(true);
+    await press(app, '\x12', 'Signed out');
+    return { app, login, server };
+  }
+
+  it('signs in from Go to without losing drafts, and reads what was refused again', async () => {
+    const { app, login, server } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    // The address is there for a browser that didn't open.
+    expect(frame(app)).toContain('platform.test');
+    expect(login.starts).toHaveLength(1);
+
+    server.expireSession(false);
+    login.finish({ id: resourceId, name: 'Ada' });
+    await vi.waitFor(() => expect(frame(app)).toContain('Signed in as Ada'));
+    await vi.waitFor(() => expect(frame(app)).toContain('● Ready'));
+    expect(frame(app)).not.toContain('Signed out');
+    expect(frame(app)).not.toContain('Finish in your browser');
+    // Same person, same workspace: the draft is where it was left.
+    expect(frame(app)).toContain('half a thought');
+  });
+
+  it('keeps Go to and Quit beside a long sign-in notice at 70 columns', async () => {
+    const { app, login, server } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    server.expireSession(false);
+    login.finish({ id: resourceId, name: 'Alexandria Montgomery-Fitzgerald' });
+    await vi.waitFor(() => expect(frame(app)).toContain('Signed in as Alexandria'));
+    resize(app, 70, 30);
+    await vi.waitFor(() => {
+      const footer = frame(app).split('\n').at(-1)!;
+      expect(footer).toContain('Signed in as');
+      expect(footer).toContain('Ctrl+K go to · Ctrl+Q quit');
+      expect(footer.trimEnd().length).toBeLessThanOrEqual(70);
+    });
+    // With room, the whole notice shows again.
+    resize(app, 160, 40);
+    await vi.waitFor(() =>
+      expect(frame(app).split('\n').at(-1)).toContain('Signed in as Alexandria Montgomery-Fitzgerald'),
+    );
+  });
+
+  it('stops the sign-in on Escape, and finishes it from an address pasted from another machine', async () => {
+    const { app, login, server } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    app.stdin.write(keys.escape);
+    await gone(app, 'Finish in your browser');
+    // Backing out ends the launcher's sign-in, which closes its callback server.
+    expect(login.starts[0]!.aborted).toBe(true);
+
+    await jump(app, 'Sign in', 'Finish in your browser');
+    await press(app, 'http://example.com/elsewhere', 'example.com');
+    await press(app, '\r', 'That isn’t this sign-in’s address');
+    expect(frame(app)).toContain('Finish in your browser');
+
+    app.stdin.write(keys.backspace.repeat('http://example.com/elsewhere'.length));
+    await gone(app, 'example.com');
+    server.expireSession(false);
+    app.stdin.write(login.callback);
+    await press(app, '\r', 'Signed in as Ada');
+    await vi.waitFor(() => expect(frame(app)).toContain('Support'));
+    expect(login.starts).toHaveLength(2);
+  });
+
+  it('says why a sign-in failed and tries again from there', async () => {
+    const { app, login } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    login.fail(new Error('Sign-in failed: email_domain_not_allowed.'));
+    await vi.waitFor(() => expect(frame(app)).toContain('email_domain_not_allowed'));
+    expect(frame(app)).toContain('[ Try again ]');
+    await press(app, '\r', 'Finish in your browser');
+    expect(login.starts).toHaveLength(2);
+  });
+
+  it('starts over in their organization when someone else signs in', async () => {
+    const { app, login, server } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    server.expireSession(false);
+    login.finish({ id: 'another-user', name: 'Bo', organizationId: 'second-org' });
+    await vi.waitFor(() => expect(frame(app)).toContain('EU rollout'));
+    await vi.waitFor(() => expect(frame(app)).toContain('⌂ Acme EU'));
+    // Threads and drafts were the other person's, so none of them carry over.
+    expect(frame(app)).not.toContain('Local project');
+    expect(frame(app)).not.toContain('half a thought');
+  });
+
+  it('explains how to sign in again when the launcher gave a fixed token', async () => {
+    server = await startTestPlatform();
+    const app = track(renderApp({ platform: server.platform, resourceId }, { columns: 120, rows: 40 }));
+    await press(app, '', "doesn't say how to start Mastra Code");
+    await jump(app, 'Sign in', 'access token given at launch');
+    await press(app, '\r', "doesn't say how to start Mastra Code");
+    expect(frame(app)).not.toContain('access token given at launch');
   });
 });

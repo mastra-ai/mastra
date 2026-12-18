@@ -73,22 +73,16 @@ async function openWorkstation(
     {
       platform: server.platform,
       resourceId,
-      assistant: {
-        ...server.assistantGateway,
-        coding: {
-          pollMs: 50,
-          editor: { connect: options.connect?.(login) ?? login, ...(options.nvim ? { nvim: options.nvim } : {}) },
-        },
-      },
+      editor: { connect: options.connect?.(login) ?? login, ...(options.nvim ? { nvim: options.nvim } : {}) },
     },
     { columns: 120, rows: 40 },
   );
   apps.push(app);
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', "doesn't say how to start Mastra Code");
   return { app, fixture, logins };
 }
 
-it('refuses a malformed Neovim pin before creating a coding sandbox', async () => {
+it('refuses a malformed Neovim pin before creating a sandbox', async () => {
   const { app, fixture } = await openWorkstation({ nvim: { version: 'v0.13.0', sha256: { x86_64: '', arm64: '' } } });
 
   await press(app, keys.ctrlE, "editor.nvim.sha256.x86_64 isn't a SHA-256 hex digest.");
@@ -96,16 +90,14 @@ it('refuses a malformed Neovim pin before creating a coding sandbox', async () =
 });
 
 describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
-  it('opens Neovim in the coding sandbox, and toggles with the thread keeping both as they were', async () => {
+  it('opens Neovim in a sandbox, and toggles with Mastra Code keeping Neovim as it was', async () => {
     const { app, fixture, logins } = await openWorkstation();
-    await type(app, ...'half a question');
-    await press(app, '', 'half a question');
     expect(frame(app)).toContain('Ctrl+E editor');
 
     await press(app, keys.ctrlE, /NVIM v\d/);
     // The sandbox's directory, its start cut short when the temp path is too long for the row.
     expect(frame(app)).toMatch(/Neovim · sbx-1 · (?:…\S*|\/\S*)\/sbx-1$/m);
-    expect(frame(app)).toContain('Ctrl+\\ back to thread');
+    expect(frame(app)).toContain('Ctrl+\\ back to Mastra Code');
     expect(fixture.ids()).toEqual(['sbx-1']);
 
     await type(app, ':', ...'e notes.txt', keys.enter, 'i', ...'written in the editor', keys.escape);
@@ -114,7 +106,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     const notes = join(fixture.home('sbx-1')!, 'notes.txt');
     await see(app, () => expect(existsSync(notes) && readFileSync(notes, 'utf8')).toBe('written in the editor\n'));
 
-    await press(app, keys.ctrlBackslash, 'half a question');
+    await press(app, keys.ctrlBackslash, "doesn't say how to start Mastra Code");
     expect(frame(app)).not.toContain('written in the editor');
     expect(frame(app)).toContain('Ctrl+E editor');
 
@@ -138,7 +130,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     await type(app, 'A', keys.ctrlK, 'a', ':', keys.escape);
     await press(app, '', 'one twoä');
     expect(frame(app)).not.toContain('Go to');
-    expect(frame(app)).toContain('Ctrl+\\ back to thread');
+    expect(frame(app)).toContain('Ctrl+\\ back to Mastra Code');
 
     // The toggle key itself never reaches Neovim.
     await press(app, keys.ctrlBackslash, 'Ctrl+E editor');
@@ -157,8 +149,8 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     };
     click('Ctrl+E editor');
     await press(app, '', /NVIM v\d/);
-    click('Ctrl+\\ back to thread');
-    await press(app, '', 'Ask in plain language');
+    click('Ctrl+\\ back to Mastra Code');
+    await press(app, '', "doesn't say how to start Mastra Code");
 
     await press(app, '\x01', 'Managed agents');
     await see(app, () => expect(frame(app)).toContain('Support'));
@@ -278,11 +270,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     await press(app, keys.ctrlE, /NVIM v\d/);
     await type(app, ':', ...'e draft.txt', keys.enter, 'i', ...'not yet saved', keys.escape);
     // Quit straight after typing, before the editor has asked Neovim on its own.
-    await press(
-      app,
-      keys.ctrlQ,
-      'an unsaved Neovim buffer in Local project will be discarded. Press Ctrl+Q again to quit',
-    );
+    await press(app, keys.ctrlQ, 'an unsaved Neovim buffer in Local project will be discarded. Ctrl+Q again to quit');
     expect(frame(app)).toContain('not yet saved');
     expect(frame(app)).toContain('Neovim · sbx-1 · 1 unsaved');
 
@@ -320,7 +308,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     app.stdin.write(keys.ctrlQ);
     app.stdin.write('x');
     release();
-    await press(app, '', 'an unsaved Neovim buffer in Local project will be discarded. Press Ctrl+Q again to quit');
+    await press(app, '', 'an unsaved Neovim buffer in Local project will be discarded. Ctrl+Q again to quit');
     let quit = false;
     void app.done.then(() => (quit = true));
     await type(app, keys.escape);
@@ -360,16 +348,20 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     await vi.waitFor(() => expect(existsSync(socket)).toBe(false), { timeout: 10_000 });
   });
 
-  it('shows what a coding run changed, diffed against HEAD, with Ctrl+D', async () => {
+  it("shows what changed in Neovim's directory, diffed against HEAD, with Ctrl+D", async () => {
     const { app, fixture } = await openWorkstation();
-    fixture.state.scenario = 'approval';
-    fixture.createRepo('demo', { 'src/sum.ts': 'export const sum = (a, b) => a - b;\n' });
-    const prompt = `code: write the fix repo ${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/demo`;
-    await type(app, ...prompt);
-    await press(app, keys.enter, 'Allow?');
-    await press(app, 'y', 'Mastra Code wants to run write_file', 20_000);
-    await press(app, 'y', /Run \w{8} finished\./, 20_000);
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    const repo = join(fixture.home('sbx-1')!, 'demo');
+    mkdirSync(repo);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+    git('init', '-q');
+    writeFileSync(join(repo, 'fix.txt'), 'broken\n');
+    git('add', '.');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base');
+    writeFileSync(join(repo, 'fix.txt'), 'fixed\n');
+    await type(app, ':', ...'silent cd demo', keys.enter);
 
+    await press(app, keys.ctrlBackslash, 'Ctrl+D diff');
     await press(app, keys.ctrlD, 'Diffing 1 changed file, one tab each.', 20_000);
     await press(app, '', 'fixed');
     expect(frame(app)).toMatch(/fix\.txt/);
@@ -377,65 +369,8 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     await press(app, '', /^.*2 1\s*$/m);
   });
 
-  describe('following a coding run', () => {
-    async function run(app: TestApp) {
-      await type(app, ...`code: write the fix repo ${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/demo`);
-      await press(app, keys.enter, 'Allow?');
-      await press(app, 'y', 'Mastra Code wants to run write_file', 20_000);
-      await press(app, 'y', /Run \w{8} finished\./, 20_000);
-    }
-
-    async function openWithRepo() {
-      const opened = await openWorkstation();
-      opened.fixture.state.scenario = 'approval';
-      opened.fixture.createRepo('demo', { 'src/sum.ts': 'export const sum = (a, b) => a - b;\n' });
-      await press(opened.app, keys.ctrlE, /NVIM v\d/);
-      expect(frame(opened.app)).toMatch(/^.*Follow on · Neovim/m);
-      return opened;
-    }
-
-    it('opens each file the run edits, and stops once Follow is switched off', async () => {
-      const { app } = await openWithRepo();
-      await press(app, keys.ctrlBackslash, 'Ask in plain language');
-      await run(app);
-
-      await press(app, keys.ctrlE, 'Mastra Code edited workspace/demo/fix.txt.');
-      expect(frame(app)).toMatch(/^.*│ fixed\s*$/m);
-      expect(frame(app)).toMatch(/fix\.txt/);
-
-      // A click on the label switches it off; the next run's edit leaves the editor where it is.
-      const rows = frame(app).split('\n');
-      const row = rows.findIndex(line => line.includes('Follow on · Neovim'));
-      const col = rows[row]!.indexOf('Follow on') + 2;
-      app.stdin.write(`\x1b[<0;${col};${row + 1}M\x1b[<0;${col};${row + 1}m`);
-      await press(app, '', 'Follow off · Neovim · sbx-1');
-      expect(frame(app)).toContain("Not following Mastra Code's edits.");
-      await type(app, ':', ...'e elsewhere.txt', keys.enter);
-      await press(app, '', 'elsewhere.txt');
-
-      await press(app, keys.ctrlBackslash, 'Ask Operator…');
-      await run(app);
-      await press(app, keys.ctrlE, 'Mastra Code edited workspace/demo/fix.txt; Follow is off.');
-      await type(app, ':', ...'echo "on " . expand("%:t")', keys.enter);
-      await press(app, '', /^.*on elsewhere\.txt\s*$/m);
-      expect(frame(app)).not.toMatch(/^.*│ fixed\s*$/m);
-    });
-
-    it('leaves a buffer with unsaved changes alone and says what the run edited', async () => {
-      const { app } = await openWithRepo();
-      await type(app, 'i', ...'my unsaved work', keys.escape);
-      await press(app, '', 'my unsaved work');
-      await press(app, keys.ctrlBackslash, 'Ask in plain language');
-      await run(app);
-
-      await press(app, keys.ctrlE, 'Mastra Code edited workspace/demo/fix.txt; your unsaved buffer stays open.');
-      expect(frame(app)).toContain('my unsaved work');
-      expect(frame(app)).not.toMatch(/^.*│ fixed\s*$/m);
-    });
-  });
-
-  it('says there is nothing to diff before a coding run', async () => {
+  it('says there is no base to diff against outside a git repository', async () => {
     const { app } = await openWorkstation();
-    await press(app, keys.ctrlD, 'No coding run yet; a diff shows what a run changed.');
+    await press(app, keys.ctrlD, 'No base to diff against: ');
   });
 });

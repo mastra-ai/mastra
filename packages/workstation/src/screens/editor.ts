@@ -1,5 +1,4 @@
 import { visibleWidth } from '@earendil-works/pi-tui';
-import type { CodingExec } from '../coding/run-bridge.js';
 import { stateView } from '../components/chrome.js';
 import type { ViewState } from '../components/chrome.js';
 import { isKey } from '../components/keys.js';
@@ -9,22 +8,18 @@ import { fitLine, fitStart, paint } from '../components/style.js';
 import { describeError, safeText } from '../conversation.js';
 import { checkNvimRelease, EditorSession } from '../editor/editor-session.js';
 import type { EditorConnect, NvimRelease } from '../editor/editor-session.js';
-import { followEdit } from '../editor/follow.js';
+import type { SandboxExec } from '../editor/exec.js';
 import { terminalInput } from '../editor/keys.js';
-import { loadPty } from '../editor/terminal-pane.js';
+import { forwardMouse, loadPty } from '../editor/terminal-pane.js';
 import type { TerminalMouseEvent } from '../mastracode/sgr.js';
 
-/** Where the editor runs: the project's coding sandbox. */
+/** Where the editor runs: the project's sandbox. */
 export interface EditorSource {
-  /** The coding sandbox and where to start in it, creating it when needed; undefined when the project can't have one. */
+  /** The sandbox and where to start in it, creating it when needed; undefined when the project can't have one. */
   workspace(onStep: (step: string) => void): Promise<{ sandboxId: string; cwd: string } | undefined>;
-  /** The directory the latest coding run worked in, if there was one. */
-  runDirectory(): string | undefined;
-  exec(sandboxId: string): CodingExec;
+  exec(sandboxId: string): SandboxExec;
   connect: EditorConnect;
   nvim?: NvimRelease;
-  /** Calls `listener` with each file a coding run edits; returns the unsubscribe. */
-  onFileEdited?: (listener: (path: string) => void) => () => void;
 }
 
 type EditorState =
@@ -33,18 +28,13 @@ type EditorState =
   | { kind: 'open'; session: EditorSession; unsubscribe: () => void }
   | { kind: 'ended'; state: ViewState };
 
-const FOLLOW_ON = 'Follow on';
-const FOLLOW_OFF = 'Follow off';
-
 /** How long the screen must be still before Neovim is asked whether a buffer has unsaved changes. */
 const MODIFIED_CHECK_MS = 400;
 /** The longest quit waits on that answer before going by the last one. */
 const MODIFIED_SETTLE_MS = 2_000;
 
-const MOUSE_BUTTONS: Record<string, number> = { wheelUp: 64, wheelDown: 65, wheelLeft: 66, wheelRight: 67 };
-
 /**
- * Neovim in the project's coding sandbox, shown in the content pane. While it has focus every key
+ * Neovim in the project's sandbox, shown in the content pane. While it has focus every key
  * goes to Neovim; the workspace keeps only the key that returns to the thread and the global quit.
  */
 export class EditorView extends Screen {
@@ -53,12 +43,6 @@ export class EditorView extends Screen {
   #size = { cols: 80, rows: 24 };
   /** A diff asked for while the editor was still opening. */
   #pendingDiff = false;
-  /** Whether the editor jumps to each file a coding run edits. */
-  #follow = true;
-  /** The latest edit not yet followed, and whether one is being followed now. */
-  #nextEdit?: string;
-  #following = false;
-  readonly #unfollow: () => void;
   #modifiedTimer?: ReturnType<typeof setTimeout>;
   #checkingModified?: Promise<void>;
   /** A fresh check queued behind a stale one by settleUnsaved, until it is done. */
@@ -71,64 +55,6 @@ export class EditorView extends Screen {
     private readonly source: EditorSource,
   ) {
     super(env);
-    this.#unfollow = source.onFileEdited?.(path => this.#edited(path)) ?? (() => {});
-  }
-
-  /** Whether the editor follows coding runs' edits. */
-  get following(): boolean {
-    return this.#follow;
-  }
-
-  /** Turns following coding runs' edits on or off. */
-  setFollowing(on: boolean): void {
-    this.#follow = on;
-    if (!on) this.#nextEdit = undefined;
-    this.#notice = on ? "Following Mastra Code's edits." : "Not following Mastra Code's edits.";
-    this.changed();
-  }
-
-  #edited(path: string) {
-    const state = this.#state;
-    if (state.kind !== 'open') return;
-    if (!this.#follow) {
-      this.#notice = `Mastra Code edited ${this.#shortPath(path, state.session.cwd)}; Follow is off.`;
-      this.changed();
-      return;
-    }
-    // Only the newest edit matters; ones that arrive while a jump is in flight replace each other.
-    this.#nextEdit = path;
-    if (!this.#following) void this.#followEdits();
-  }
-
-  async #followEdits() {
-    this.#following = true;
-    try {
-      for (let path = this.#nextEdit; path; path = this.#nextEdit) {
-        this.#nextEdit = undefined;
-        const state = this.#state;
-        if (!this.#follow || state.kind !== 'open') return;
-        const name = this.#shortPath(path, state.session.cwd);
-        try {
-          const result = await followEdit(expression => state.session.remote(expression), path);
-          this.#notice =
-            result === 'opened'
-              ? `Mastra Code edited ${name}.`
-              : result === 'modified'
-                ? `Mastra Code edited ${name}; your unsaved buffer stays open.`
-                : `Mastra Code edited ${name} while you typed; :e ${name} shows it.`;
-        } catch (error) {
-          this.#notice = `Couldn't follow Mastra Code to ${name}: ${describeError(error)}`;
-        }
-        this.changed();
-      }
-    } finally {
-      this.#following = false;
-    }
-  }
-
-  #shortPath(path: string, cwd: string) {
-    const base = cwd.endsWith('/') ? cwd : `${cwd}/`;
-    return path.startsWith(base) ? path.slice(base.length) : path;
   }
 
   /** Whether Neovim is running in the pane. */
@@ -140,7 +66,7 @@ export class EditorView extends Screen {
   open(): void {
     if (this.#state.kind === 'open' || this.#state.kind === 'opening') return;
     const abort = new AbortController();
-    this.#state = { kind: 'opening', step: 'Preparing the coding sandbox…', abort };
+    this.#state = { kind: 'opening', step: 'Preparing the sandbox…', abort };
     this.#notice = '';
     this.changed();
     const step = (text: string) => {
@@ -168,7 +94,7 @@ export class EditorView extends Screen {
     if (!workspace) {
       this.#state = {
         kind: 'ended',
-        state: { kind: 'setup', message: 'This project has no environment to create a coding sandbox in.' },
+        state: { kind: 'setup', message: 'This project has no environment to create a sandbox in.' },
       };
       this.changed();
       return;
@@ -285,14 +211,11 @@ export class EditorView extends Screen {
     );
   }
 
-  /** Opens a diff of what the latest coding run changed, starting Neovim first if needed. */
+  /**
+   * Opens a diff of what changed in Neovim's working directory since `HEAD`, one tab per file,
+   * starting Neovim first if needed.
+   */
   async diff(): Promise<void> {
-    const dir = this.source.runDirectory();
-    if (!dir) {
-      this.#notice = 'No coding run yet; a diff shows what a run changed.';
-      this.changed();
-      return;
-    }
     if (this.#state.kind !== 'open') {
       this.#pendingDiff = true;
       this.open();
@@ -302,10 +225,11 @@ export class EditorView extends Screen {
     this.#notice = 'Opening the diff…';
     this.changed();
     try {
+      const dir = (await session.remote('getcwd()')).trim() || session.cwd;
       const result = await session.diff(dir);
       this.#notice =
         result.status === 'clean'
-          ? `Nothing changed in ${dir} since HEAD.`
+          ? `Nothing changed since HEAD in ${dir}.`
           : result.status === 'unavailable'
             ? result.message
             : result.shown < result.files
@@ -320,21 +244,15 @@ export class EditorView extends Screen {
   render(width: number, height: number, focused: boolean): string[] {
     const { theme } = this.env;
     const state = this.#state;
-    // The row keeps, in order: the Follow toggle, the notice, which sandbox, and the directory (its end,
-    // which names the repository).
-    const follow = this.#follow ? FOLLOW_ON : FOLLOW_OFF;
+    // The row keeps, in order: which sandbox, the notice, and the directory (its end, which names the
+    // repository).
     const notice = this.#notice ? ` · ${safeText(this.#notice)}` : '';
     const unsaved = this.#modified ? ` · ${this.#modified} unsaved` : '';
-    let where =
-      state.kind === 'open' ? ` · Neovim · ${state.session.sandboxId}${unsaved}` : ' · Neovim · coding sandbox';
-    let room = width - visibleWidth(`${follow}${where}${notice}`);
-    if (room < 0 && notice) where = '';
-    room = width - visibleWidth(`${follow}${where} · ${notice}`);
-    if (where && state.kind === 'open' && room >= 16) where += ` · ${fitStart(state.session.cwd, room)}`;
+    let where = state.kind === 'open' ? `Neovim · ${state.session.sandboxId}${unsaved}` : 'Neovim · sandbox';
+    const room = width - visibleWidth(`${where}${notice} · `);
+    if (state.kind === 'open' && room >= 16) where += ` · ${fitStart(state.session.cwd, room)}`;
     const status = fitLine(
-      paint(follow, { color: this.#follow ? theme.accent : theme.muted, bold: this.#follow }) +
-        paint(where, { color: theme.muted }) +
-        (notice ? paint(notice, { color: theme.secondary }) : ''),
+      paint(where, { color: theme.muted }) + (notice ? paint(notice, { color: theme.secondary }) : ''),
       width,
     );
     const rows = Math.max(1, height - 1);
@@ -345,7 +263,7 @@ export class EditorView extends Screen {
         ? stateView(theme, width, { kind: 'loading', message: state.step })
         : state.kind === 'ended'
           ? stateView(theme, width, state.state)
-          : stateView(theme, width, { kind: 'empty', message: 'Enter starts Neovim in the coding sandbox.' });
+          : stateView(theme, width, { kind: 'empty', message: 'Enter starts Neovim in the sandbox.' });
     return [status, ...body].slice(0, height);
   }
 
@@ -365,23 +283,12 @@ export class EditorView extends Screen {
 
   /** Forwards a mouse report over the pane, when Neovim asked for them. Rows count from the status line. */
   mouse(event: TerminalMouseEvent, row: number, col: number): boolean {
-    const label = this.#follow ? FOLLOW_ON : FOLLOW_OFF;
-    if (row === 0 && event.kind === 'press' && event.button === 0 && col < visibleWidth(label)) {
-      this.setFollowing(!this.#follow);
-      return true;
-    }
     const state = this.#state;
-    if (state.kind !== 'open' || row < 1 || state.session.pane.mouseTracking === 'none') return false;
-    const button = MOUSE_BUTTONS[event.kind] ?? event.button;
-    if (button === undefined || event.kind === 'move') return false;
-    const code =
-      button + (event.kind === 'drag' ? 32 : 0) + (event.shift ? 4 : 0) + (event.alt ? 8 : 0) + (event.ctrl ? 16 : 0);
-    state.session.pane.write(`\x1b[<${code};${col + 1};${row}${event.kind === 'release' ? 'm' : 'M'}`);
-    return true;
+    if (state.kind !== 'open') return false;
+    return forwardMouse(state.session.pane, event, row - 1, col);
   }
 
   override dispose(): void {
-    this.#unfollow();
     clearTimeout(this.#modifiedTimer);
     this.#markModified(0);
     const state = this.#state;

@@ -58,8 +58,7 @@ export function statusOf(error: unknown): number | undefined {
   return undefined;
 }
 
-export const SIGN_IN_AGAIN =
-  'The Platform session is missing or expired. Run mastra auth login, then restart mastra workstation.';
+export const SIGN_IN_AGAIN = 'The Platform session is missing or expired; Ctrl+K › Sign in starts a new one.';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;

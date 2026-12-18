@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { promptSurface } from './mastracode/surface.js';
 import { surfaceShade } from './mastracode/theme.js';
-import { resourceId, startTestPlatform } from './test-server.js';
+import { projectId, resourceId, startTestPlatform } from './test-server.js';
 import { renderApp } from './test-terminal.js';
 import type { TestApp } from './test-terminal.js';
 
@@ -17,7 +17,7 @@ async function openSupport() {
   const app = renderApp({ platform: server.platform, resourceId });
   apps.push(app);
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ask in plain language'));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain("doesn't say how to start Mastra Code"));
   app.stdin.write('\x01');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Support'));
   app.stdin.write('Support');
@@ -75,9 +75,9 @@ it('renders tool runs, failures and markdown replies like Mastra Code, live and 
   app.stdin.write('\x0e'); // Ctrl+N
   await vi.waitFor(() => expect(app.lastFrame()).not.toContain('Refunds take'));
   app.stdin.write('\t');
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('▸ + New conversation'));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('▸ + New thread'));
   app.stdin.write('\x1b[B');
-  await vi.waitFor(() => expect(app.lastFrame()).not.toContain('▸ + New conversation'));
+  await vi.waitFor(() => expect(app.lastFrame()).not.toContain('▸ + New thread'));
   app.stdin.write('\r');
   await vi.waitFor(() => expect(transcript(app)).toBe(live));
 });
@@ -91,4 +91,22 @@ it('shows a working row with elapsed time and the interrupt hint only while a ru
   server!.release();
   await vi.waitFor(() => expect(app.lastFrame()).toContain('● Ready'));
   expect(app.lastFrame()).not.toContain('to interrupt');
+});
+
+it('sends a multi-line message: Shift+Enter starts a line, Enter sends it whole', async () => {
+  const app = await openSupport();
+  app.stdin.write('Please look up refunds');
+  app.stdin.write('\x1b[13;2u');
+  app.stdin.write('for the EU store');
+  // The prompt grows a row, aligned under the first.
+  await vi.waitFor(() =>
+    expect(app.lastFrame()).toMatch(/→ Please look up refunds[^\n]*\n[^\n]*│ {4}for the EU store/),
+  );
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('five days'));
+  // One message, both lines, stored as typed.
+  const agent = await server!.platform.getProject(projectId).getAgent('support');
+  const { threads } = await agent.listThreads({ resourceId });
+  const history = await agent.listMessages(threads[0]!.id, { resourceId });
+  expect(JSON.stringify(history)).toContain(JSON.stringify('Please look up refunds\nfor the EU store').slice(1, -1));
 });

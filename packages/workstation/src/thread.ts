@@ -5,7 +5,7 @@ import { isKey } from './components/keys.js';
 import { Screen } from './components/screen.js';
 import type { Env } from './components/screen.js';
 import { block, fitLine } from './components/style.js';
-import { TextField } from './components/text-field.js';
+import { TextArea } from './components/text-area.js';
 import { accumulate, describeError, emptyConversation, safeText, statusOf } from './conversation.js';
 import type { Conversation, Entry } from './conversation.js';
 import {
@@ -13,6 +13,7 @@ import {
   assistantMessage,
   errorCard,
   pendingUserMessage,
+  PROMPT_ROWS,
   promptPanel,
   statusLine,
   toolExecution,
@@ -50,10 +51,9 @@ export class Thread extends Screen {
   /** Last viewport size, so paging moves one screen. */
   #viewport = 1;
   #maxScroll = 0;
-  /** Tool output shows in full (Ctrl+E) instead of collapsing to 10 lines. */
   /** When the current run was first seen running here, for the Working row's elapsed time. */
   #runStartedAt?: number;
-  readonly #field: TextField;
+  readonly #field: TextArea;
 
   constructor(
     env: Env,
@@ -64,7 +64,7 @@ export class Thread extends Screen {
     private readonly handlers: ThreadHandlers,
   ) {
     super(env);
-    this.#field = new TextField({
+    this.#field = new TextArea({
       placeholder: 'Message or /help',
       onChange: value => handlers.onDraft(value),
       onSubmit: value => void this.#submit(value),
@@ -136,7 +136,10 @@ export class Thread extends Screen {
       })().catch(error => {
         if (disposed) return;
         this.#connected = false;
-        this.#notice = statusOf(error) === 401 ? describeError(error) : `${describeError(error)} · /reconnect to retry`;
+        this.#notice =
+          statusOf(error) === 401
+            ? `${describeError(error)} Then /reconnect.`
+            : `${describeError(error)} · /reconnect to retry`;
         this.changed();
       });
       return () => {
@@ -217,7 +220,7 @@ export class Thread extends Screen {
         this.#scroll = Number.MAX_SAFE_INTEGER;
       } else if (text === '/trace') {
         if (!conversation.traceId && !conversation.lastRunId && !conversation.entries.length)
-          this.#notice = 'This conversation has no runs to trace yet.';
+          this.#notice = 'This thread has no runs to trace yet.';
         else if (!handlers.onTrace) this.#notice = 'Traces are not available here.';
         else handlers.onTrace({ threadId, traceId: conversation.traceId, runId: conversation.lastRunId });
       } else if (text === '/config') {
@@ -318,7 +321,10 @@ export class Thread extends Screen {
     const lines = this.#detail
       ? wrap(this.#detail, inner - CHAT_INDENT_STR.length).map(text => CHAT_INDENT_STR + theme.fg('text', text))
       : transcript(conversation, inner);
-    const viewport = Math.max(1, height - 6);
+    const field = this.#busy
+      ? [theme.fg('muted', 'Sending…')]
+      : this.#field.render(inner - 4, PROMPT_ROWS, focused, this.env.theme);
+    const viewport = Math.max(1, height - 5 - field.length);
     const maxScroll = Math.max(0, lines.length - viewport);
     this.#viewport = viewport;
     this.#maxScroll = maxScroll;
@@ -351,7 +357,6 @@ export class Thread extends Screen {
       theme.fg('muted', hint),
       inner,
     );
-    const field = this.#busy ? theme.fg('muted', 'Sending…') : this.#field.render(inner - 4, focused, this.env.theme);
     const now = Date.now();
     const content = [
       ...block(lines.slice(Math.max(0, end - viewport), end), viewport),
@@ -416,9 +421,10 @@ function entryLines(entry: Entry, width: number): string[] {
 /** The conversation as Mastra Code lays out its chat: one blank row between messages and tool calls. */
 function transcript(conversation: Conversation, width: number): string[] {
   if (!conversation.entries.length && !conversation.approvals.length)
-    return wrap('Start a conversation. Runs continue when you switch sections, threads or exit.', width - 2).map(
-      text => CHAT_INDENT_STR + theme.fg('muted', text),
-    );
+    return wrap(
+      'Send a message to start the thread. Runs keep going when you switch sections, threads or quit.',
+      width - 2,
+    ).map(text => CHAT_INDENT_STR + theme.fg('muted', text));
   const waiting = new Set(conversation.approvals.map(call => `tool:${call.id}`));
   const lines: string[] = [];
   const add = (block: string[]) => {

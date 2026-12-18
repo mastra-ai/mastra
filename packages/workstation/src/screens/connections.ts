@@ -409,10 +409,10 @@ export class Connections extends BrowseScreen {
                 status === 'active'
                   ? 'Connected. Esc goes back to the accounts.'
                   : status === 'pending'
-                    ? 'Waiting for you to finish in the browser; this view checks again every few seconds, or press r.'
+                    ? 'Waiting for you to finish in the browser; checked every few seconds, or Ctrl+R now.'
                     : status
                       ? 'Not connected. Start again from the provider list if the link expired.'
-                      : 'The connection is not listed (yet). Press r after signing in.',
+                      : 'The connection is not listed yet. Ctrl+R checks again once you have signed in.',
                 { color: status === 'active' ? theme.success : theme.muted },
               ),
               width,
