@@ -10,7 +10,7 @@ import { Combobox } from '../Combobox';
 import { CopyButton } from '../CopyButton';
 import { Header } from '../Header';
 import { Txt } from '../Txt';
-import { Breadcrumb, Crumb, CrumbChevron } from './Breadcrumb';
+import { Breadcrumb, Crumb } from './Breadcrumb';
 import { crumbSwitcherTriggerProps } from './crumb-switcher';
 import { IconCircleCheck } from '@/ds/icons/central/IconCircleCheck';
 import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
@@ -252,9 +252,8 @@ export const AllAppUsages: Story = {
       </Usage>
 
       <Usage title="9. Name and chevron as one button — the whole crumb opens a menu (an organization switcher)">
-        <Crumb as="button">
+        <Crumb as="button" chevron>
           Acme Organization
-          <CrumbChevron />
         </Crumb>
         <Crumb as="span" isCurrent>
           Overview

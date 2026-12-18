@@ -53,23 +53,15 @@ export interface CrumbProps {
    * When the crumb doesn't navigate (current crumb, or no `to`), its hit area covers the whole crumb.
    */
   switcher?: React.ReactNode;
+  /**
+   * Ends the crumb with an up-down chevron, for a crumb whose name and chevron are one button: the whole
+   * crumb opens a menu (e.g. `as` a menu trigger). A separate control that opens it goes in `switcher`.
+   */
+  chevron?: boolean;
   /** For a crumb that navigates in place (`as="button"`) rather than through a route. */
   onClick?: React.MouseEventHandler;
   'data-testid'?: string;
 }
-
-/**
- * The up-down chevron for a crumb whose name and chevron are one button (it opens a menu on the whole crumb).
- * The glyph draws about 5px inside its box, so `Crumb` ends with less padding when it holds one: the chevron's
- * ink then ends as far from the crumb's edge as the name starts from the other one.
- */
-export const CrumbChevron = () => (
-  <IconChevronGrabberVertical
-    data-slot="crumb-chevron"
-    aria-hidden="true"
-    className="size-icon-sm shrink-0 text-muted-foreground"
-  />
-);
 
 /** A thin slash with the same space on both sides: its ink sits in the middle of its 16px box. */
 const CrumbSeparatorIcon = () => (
@@ -88,6 +80,7 @@ export const Crumb = ({
   isCurrent,
   action,
   switcher,
+  chevron,
   icon,
   isLoading,
   children,
@@ -107,7 +100,7 @@ export const Crumb = ({
           'group flex h-6 min-w-0 items-center [--crumb-radius:8px]',
           isCurrent ? 'shrink' : 'shrink-0',
           // The name and the chevron read as one button, with the same space at both ends: like
-          // `CrumbChevron`, the switcher's chevron draws inside its box, so the crumb ends with only 1px after it.
+          // `chevron`, the switcher's chevron draws inside its box, so the crumb ends with only 1px after it.
           switcherCoversCrumb &&
             'relative rounded-(--crumb-radius) pr-px has-[[data-slot=crumb-switcher]_[data-popup-open]]:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:hover:bg-fill-subtle has-[[data-slot=crumb-switcher]_button:enabled]:active:bg-fill',
         )}
@@ -115,8 +108,10 @@ export const Crumb = ({
         <Root
           aria-current={isCurrent ? 'page' : undefined}
           className={cn(
-            // A chevron at the end draws ~5px inside its box, so the crumb ends with less padding there.
-            'inline-flex h-6 min-w-0 items-center gap-2 overflow-hidden rounded-(--crumb-radius) px-2 text-label has-[[data-slot=crumb-chevron]]:pr-0.5',
+            'inline-flex h-6 min-w-0 items-center gap-2 overflow-hidden rounded-(--crumb-radius) px-2 text-label',
+            // The chevron draws ~5px inside its box, so the crumb ends with less padding after it: its ink then
+            // ends as far from the edge as the name starts from the other one.
+            chevron && 'pr-0.5',
             controlStateColorTransition,
             // Long labels truncate: the current crumb gets more room than nav crumbs.
             isCurrent
@@ -147,6 +142,11 @@ export const Crumb = ({
             // own box rather than on the flex Root. Works for plain strings and for
             // components that resolve to a string (route-header `Component` crumbs).
             <span className="min-w-0 flex-1 truncate">{children}</span>
+          )}
+          {chevron && (
+            <Icon size="sm" className="-ml-1 shrink-0 text-muted-foreground">
+              <IconChevronGrabberVertical aria-hidden="true" />
+            </Icon>
           )}
         </Root>
         {switcher && (
