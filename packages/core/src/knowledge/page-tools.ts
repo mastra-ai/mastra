@@ -2333,7 +2333,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
               const addresses = run.addressesOf(args.page);
               if (!addresses.length) throw existing;
               const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
-              const scope = named?.isScope ? named.address : args.scope;
+              const scope = (named?.isScope && named.address) || args.scope;
               if (!addresses.includes(scope)) throw notItsScope(addresses[0]!);
             } else {
               await checkScope(await run.scopeOf(existing));
