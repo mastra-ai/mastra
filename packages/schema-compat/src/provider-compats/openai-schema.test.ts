@@ -825,6 +825,19 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
   const read = (strict: boolean, schema: z.ZodTypeAny, value: unknown) =>
     layer(strict).processToCompatSchema(schema)['~standard'].validate(value) as any;
 
+  it.each(['definitions', '$defs'])('keeps %s on a root map', async keyword => {
+    const schema = {
+      type: 'object',
+      additionalProperties: { $ref: `#/${keyword}/value` },
+      [keyword]: { value: S },
+    } as JSONSchema7;
+    expect(sentRoot(schema, true)[keyword].value).toEqual(S);
+    const compat = layer(true).processToCompatSchema(schema);
+    expect(await compat['~standard'].validate({ entries: [{ key: 'color', value: 'red' }] })).toEqual({
+      value: { color: 'red' },
+    });
+  });
+
   it('sends a z.record() field as entries in strict mode, and as written without it', () => {
     const schema = z.object({ tags: z.record(z.string(), z.string()) });
     const sent = sentRoot(schema, true);
