@@ -7,6 +7,14 @@ description: Understand how issues and pull requests arrive in Factory and what 
 
 Intake is incoming work available for an agent to investigate or review. Issues become [Work items](/using/work-and-approvals), while pull requests become [Review items](/using/reviews).
 
+## How changes reach a board
+
+Factory accepts observations from webhooks, polling and imports. The `factory-intake-discovery` workflow checks linked sources for missed changes. A linked repository import can include older items. A periodic check doesn't repeat that import or reconstruct every intermediate change.
+
+The `factory-intake` workflow checks the current destination and evaluates your rules. A new item uses arrival rules. A change to an existing card uses the board's event rules. A listing doesn't identify who made a change. Factory doesn't delete a card because an item is absent from a page.
+
+A `committed` result means Factory recorded a decision. The dispatcher can still be applying it. Duplicate deliveries can produce no change. See [Run intake workers](/deployment#run-intake-workers) for split deployments.
+
 ## Choose your sources
 
 Connect the source, then select which issues you want to follow in **Settings → Work Intake**. Selections are organization-wide: every member reads the same sources. Each selected source routes to one Factory, and the Factory's board rules determine which board receives each card.
