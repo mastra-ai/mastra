@@ -2,7 +2,8 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 
-import { tenantRows } from '../../storage/domains/knowledge/withdrawal-ledger';
+import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
+import { KnowledgeWithdrawnError, tenantRows } from '../../storage/domains/knowledge/withdrawal-ledger';
 import { InMemoryStore } from '../../storage/mock';
 import { Erasure } from '../erasure';
 import type { PurgeHost, PurgeEvent } from '../erasure';
@@ -102,5 +103,115 @@ describe('protected ordinary deletion groups', () => {
       await tx.withdrawals!.check([entity]);
       expect((await tx.withdrawals!.readStamp()).generation).toBe('0');
     });
+  });
+  async function recovery() {
+    const { Restore } = await import('../restore');
+    const { host, page, scope, history } = await fixture();
+    const child = await store.createPage({ parentId: page.id, name: 'nested', body: 'secret', provenance });
+    const note = await store.addNote({
+      pageId: child.id,
+      text: 'private',
+      stampScopeIds: [scope.id],
+      mentions: [],
+      provenance,
+    });
+    const prior = await store.createPage({ parentId: page.id, name: 'prior', provenance });
+    await store.deletePage({ id: prior.id, expectedVersion: prior.version, deletedBy: 'admin' });
+    await store.sequences!.markSequence({ pageId: child.id, orderBy: 'position' });
+    const item = await store.sequences!.upsertItem({
+      sequenceId: child.id,
+      externalId: 'one',
+      writtenBy: 'host',
+      body: 'secret',
+      resolvedSchema: null,
+    });
+    await store.transaction(async tx => {
+      const ledger = tx.withdrawals!.inTransaction(tx);
+      for (const id of [page.id, scope.id, child.id]) await ledger.capture({ kind: 'page', id });
+      await ledger.capture({ kind: 'note', id: note.id });
+      await ledger.capture({ kind: 'item', id: child.id, externalId: 'one' });
+    });
+    const authority = Object.assign(host, {
+      withRecoveryFence: control!,
+      policy: async () => 'revision',
+      writerGuard: async () => {},
+      verifyMembers: async () => true,
+      allowPin: async () => false,
+    });
+    const restore = new Restore(authority);
+    await restore.init();
+    const group = await restore.plan('admin', page.id, page.version, Date.now() + 600000);
+    const deleted = async () => {
+      expect(await restore.remove('admin', group, 1)).toBe('pending');
+      await expect(restore.preview('admin', group)).rejects.toThrow();
+      expect(await restore.remove('admin', group, 1)).toBe('complete');
+      expect(await restore.remove('admin', group, 1)).toBe('complete');
+      return restore.preview('admin', group);
+    };
+    return { restore, group, deleted, host: authority, page, child, scope, note, prior, item, history };
+  }
+  it('requires a supported recovery store and restores only captured members exactly once', async () => {
+    if (!control) {
+      await expect(recovery()).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+      return;
+    }
+    const { restore, deleted, child, note, prior, item, host, group, history } = await recovery();
+    const preview = await deleted();
+    const purge = new Erasure(host);
+    const token = await purge.preview('admin', group);
+    const confirm = () => restore.confirm('admin', preview, 'request');
+    await expect(restore.confirm('other', preview, 'request')).rejects.toThrow();
+    host.verifyMembers = async () => {
+      await expect(purge.accept('admin', token)).rejects.toThrow('restore in progress');
+      return true;
+    };
+    const receipt = await confirm();
+    expect(history).toHaveLength(0);
+    expect(await confirm()).toEqual(receipt);
+    expect(JSON.stringify(receipt)).not.toMatch(/secret|private|admin|nested/);
+    expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({
+      deletedAt: null,
+      version: child.version + 2,
+    });
+    expect(await store.getNote({ id: note.id, read: 'all' })).toMatchObject({ text: 'private', version: note.version });
+    expect((await store.getPage({ id: prior.id, read: 'all' }))?.deletedAt).toBeTruthy();
+    expect(
+      (await store.sequences!.getItemsByExternalId({ sequenceId: child.id, externalIds: ['one'] })).get('one'),
+    ).toEqual(item);
+    await expect(purge.accept('admin', token)).rejects.toThrow();
+  });
+  it('withdrawal of a parent-hidden note invalidates an approved restore atomically', async ctx => {
+    if (!control) return ctx.skip();
+    const { restore, deleted, note, group } = await recovery();
+    const preview = await deleted();
+    await store.transaction(tx =>
+      tx
+        .withdrawals!.inTransaction(tx)
+        .mark({ groupId: 'withdraw', entities: [{ kind: 'note', id: note.id }], sources: [] }),
+    );
+    await expect(restore.confirm('admin', preview, 'request')).rejects.toBeInstanceOf(KnowledgeWithdrawnError);
+    await expect(restore.preview('admin', group)).rejects.toBeInstanceOf(KnowledgeWithdrawnError);
+  });
+  it('rejects an accepted and a completed purge without reviving removed content', async ctx => {
+    if (!control) return ctx.skip();
+    const { restore, deleted, page, group, host } = await recovery();
+    const preview = await deleted();
+    const purge = new Erasure(host);
+    const job = await purge.accept('admin', await purge.preview('admin', group));
+    await expect(restore.confirm('admin', preview, 'request')).rejects.toThrow();
+    await purge.resume(job);
+    await expect(restore.confirm('admin', preview, 'request')).rejects.toThrow();
+    expect(await store.getPage({ id: page.id, read: 'all' })).toBeNull();
+  });
+  it('rejects stale rights and path reuse without partial restoration', async ctx => {
+    if (!control) return ctx.skip();
+    const { restore, deleted, page, scope, host, child } = await recovery();
+    const preview = await deleted();
+    host.policy = async () => 'changed';
+    await expect(restore.confirm('admin', preview, 'request')).rejects.toThrow();
+    host.policy = async () => 'revision';
+    await store.createPage({ parentId: scope.id, name: page.name, key: page.key!, provenance });
+    await expect(restore.confirm('admin', preview, 'request')).rejects.toThrow();
+    for (const id of [page.id, child.id]) expect((await store.getPage({ id, read: 'all' }))?.deletedAt).toBeTruthy();
   });
 });
