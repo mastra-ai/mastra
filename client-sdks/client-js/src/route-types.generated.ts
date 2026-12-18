@@ -3391,12 +3391,12 @@ type Shared_Type_59 = {
 type Shared_Type_60 = {
   id: string;
   participation?: ('mention' | 'observe' | 'always') | undefined;
-  gate?:
+  shouldReply?:
     | {
         classifier: string;
-        instructions?: string | undefined;
-        threshold?: number | undefined;
-        window?: number | undefined;
+        criteria?: string | undefined;
+        minProbability?: number | undefined;
+        contextMessages?: number | undefined;
       }
     | undefined;
 };
@@ -3452,6 +3452,8 @@ type Shared_Type_64 = {
   createdBy: string;
   assignee?: string | undefined;
   result?: string | undefined;
+  brief?: string | undefined;
+  briefing?: ('thread' | 'private') | undefined;
   threadId?: string | undefined;
 };
 
@@ -9188,12 +9190,12 @@ export type PostGroups_Body = {
     [key: string]: {
       id: string;
       participation?: ('mention' | 'observe' | 'always') | undefined;
-      gate?:
+      shouldReply?:
         | {
             classifier: string;
-            instructions?: string | undefined;
-            threshold?: number | undefined;
-            window?: number | undefined;
+            criteria?: string | undefined;
+            minProbability?: number | undefined;
+            contextMessages?: number | undefined;
           }
         | undefined;
     };
@@ -9276,7 +9278,7 @@ export type PostGroupsGroupIdConversations_Body = {
 
 export type PostGroupsGroupIdConversations_Response = {
   id: string;
-  members: string[];
+  handles: string[];
   resolved: boolean;
   waiting?:
     | {
@@ -9520,36 +9522,36 @@ export interface PostGroupsGroupIdConversationsConversationIdMessagesStream_Rout
 }
 
 // ============================================================================
-// Route: POST /groups/:groupId/conversations/:conversationId/branches
+// Route: POST /groups/:groupId/conversations/:conversationId/threads
 // ============================================================================
-export type PostGroupsGroupIdConversationsConversationIdBranches_PathParams =
+export type PostGroupsGroupIdConversationsConversationIdThreads_PathParams =
   GetGroupsGroupIdConversationsConversationId_PathParams;
 
-export type PostGroupsGroupIdConversationsConversationIdBranches_Body = {
+export type PostGroupsGroupIdConversationsConversationIdThreads_Body = {
   messageId: string;
   title?: string | undefined;
 };
 
-export type PostGroupsGroupIdConversationsConversationIdBranches_Response = PostGroupsGroupIdConversations_Response;
+export type PostGroupsGroupIdConversationsConversationIdThreads_Response = PostGroupsGroupIdConversations_Response;
 
-export type PostGroupsGroupIdConversationsConversationIdBranches_Request = Simplify<
-  (PostGroupsGroupIdConversationsConversationIdBranches_PathParams extends never
+export type PostGroupsGroupIdConversationsConversationIdThreads_Request = Simplify<
+  (PostGroupsGroupIdConversationsConversationIdThreads_PathParams extends never
     ? {}
-    : { params: PostGroupsGroupIdConversationsConversationIdBranches_PathParams }) &
+    : { params: PostGroupsGroupIdConversationsConversationIdThreads_PathParams }) &
     (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
-    (PostGroupsGroupIdConversationsConversationIdBranches_Body extends never
+    (PostGroupsGroupIdConversationsConversationIdThreads_Body extends never
       ? {}
-      : {} extends PostGroupsGroupIdConversationsConversationIdBranches_Body
-        ? { body?: PostGroupsGroupIdConversationsConversationIdBranches_Body }
-        : { body: PostGroupsGroupIdConversationsConversationIdBranches_Body })
+      : {} extends PostGroupsGroupIdConversationsConversationIdThreads_Body
+        ? { body?: PostGroupsGroupIdConversationsConversationIdThreads_Body }
+        : { body: PostGroupsGroupIdConversationsConversationIdThreads_Body })
 >;
 
-export interface PostGroupsGroupIdConversationsConversationIdBranches_RouteContract {
-  pathParams: PostGroupsGroupIdConversationsConversationIdBranches_PathParams;
+export interface PostGroupsGroupIdConversationsConversationIdThreads_RouteContract {
+  pathParams: PostGroupsGroupIdConversationsConversationIdThreads_PathParams;
   queryParams: never;
-  body: PostGroupsGroupIdConversationsConversationIdBranches_Body;
-  request: PostGroupsGroupIdConversationsConversationIdBranches_Request;
-  response: PostGroupsGroupIdConversationsConversationIdBranches_Response;
+  body: PostGroupsGroupIdConversationsConversationIdThreads_Body;
+  request: PostGroupsGroupIdConversationsConversationIdThreads_Request;
+  response: PostGroupsGroupIdConversationsConversationIdThreads_Response;
   responseType: 'json';
 }
 
@@ -9586,6 +9588,8 @@ export type PostGroupsGroupIdConversationsConversationIdTasks_PathParams =
 
 export type PostGroupsGroupIdConversationsConversationIdTasks_Body = {
   content: string;
+  brief?: string | undefined;
+  briefing?: ('thread' | 'private') | undefined;
   activeForm?: string | undefined;
   assignee?: string | undefined;
 };
@@ -26688,7 +26692,7 @@ export interface RouteTypes {
   'POST /groups/:groupId/conversations/:conversationId/resume': PostGroupsGroupIdConversationsConversationIdResume_RouteContract;
   'GET /groups/:groupId/conversations/:conversationId/events': GetGroupsGroupIdConversationsConversationIdEvents_RouteContract;
   'POST /groups/:groupId/conversations/:conversationId/messages/stream': PostGroupsGroupIdConversationsConversationIdMessagesStream_RouteContract;
-  'POST /groups/:groupId/conversations/:conversationId/branches': PostGroupsGroupIdConversationsConversationIdBranches_RouteContract;
+  'POST /groups/:groupId/conversations/:conversationId/threads': PostGroupsGroupIdConversationsConversationIdThreads_RouteContract;
   'GET /groups/:groupId/conversations/:conversationId/tasks': GetGroupsGroupIdConversationsConversationIdTasks_RouteContract;
   'POST /groups/:groupId/conversations/:conversationId/tasks': PostGroupsGroupIdConversationsConversationIdTasks_RouteContract;
   'PATCH /groups/:groupId/conversations/:conversationId/tasks/:taskId': PatchGroupsGroupIdConversationsConversationIdTasksTaskId_RouteContract;
@@ -27566,9 +27570,6 @@ export interface Client {
   '/groups/:groupId/conversations/:conversationId': {
     GET: GetGroupsGroupIdConversationsConversationId_RouteContract;
   };
-  '/groups/:groupId/conversations/:conversationId/branches': {
-    POST: PostGroupsGroupIdConversationsConversationIdBranches_RouteContract;
-  };
   '/groups/:groupId/conversations/:conversationId/events': {
     GET: GetGroupsGroupIdConversationsConversationIdEvents_RouteContract;
   };
@@ -27590,6 +27591,9 @@ export interface Client {
   };
   '/groups/:groupId/conversations/:conversationId/tasks/:taskId': {
     PATCH: PatchGroupsGroupIdConversationsConversationIdTasksTaskId_RouteContract;
+  };
+  '/groups/:groupId/conversations/:conversationId/threads': {
+    POST: PostGroupsGroupIdConversationsConversationIdThreads_RouteContract;
   };
   '/knowledge': {
     GET: GetKnowledge_RouteContract;

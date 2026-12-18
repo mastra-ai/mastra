@@ -28,6 +28,8 @@ export type Participant = {
   participation?: Participation;
   /** Decides whether an observer replies, before its agent runs. Addressed observers always reply. */
   shouldReply?: ReplyCheck;
+  /** How the agent posts. `text` (default): its text output is the post. `tool`: only `group_reply` calls post, one post each; a turn without a call is silent. */
+  reply?: 'text' | 'tool';
 };
 export type Participants = Record<string, Agent | Participant>;
 export type Config = {
@@ -41,6 +43,8 @@ export type Config = {
   router?: Router;
   /** Ends the agent turns a post triggers. Any condition stops them. Defaults to `maxTurns(8)`. */
   stopWhen?: StopCondition | StopCondition[];
+  /** Run assigned tasks in their threads in the background, so the conversation takes new posts while assignees work. By default a post waits for the tasks it creates. */
+  backgroundTasks?: boolean;
 };
 export type State = { handles: Record<string, string>; policies?: Record<string, string>; resolved?: boolean };
 export type Turn = {

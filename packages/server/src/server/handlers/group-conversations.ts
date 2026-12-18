@@ -181,6 +181,11 @@ export const POST_GROUP_MESSAGE_ROUTE = createRoute({
       pending: 0,
       unsubscribe: room.subscribe(event => {
         for (const listener of channel.listeners) listener(event);
+        if (event.type !== 'message.created' || !room.parent) return;
+        const parent = channelFor({ ...ctx, conversationId: room.parent.threadId });
+        for (const listener of parent.channel.listeners)
+          listener({ type: 'thread.message.created', threadId: room.id, message: event.message });
+        parent.cleanup();
       }),
     });
     active.pending++;
@@ -198,8 +203,9 @@ export const POST_GROUP_MESSAGE_ROUTE = createRoute({
         requestContext: ctx.requestContext,
       });
       void done.then(() => {
-        release();
         for (const listener of channel.listeners) listener({ type: 'turn.completed', messageId: message.id });
+        // Task work left running in the background still reaches subscribers.
+        void active.room.settled().finally(release);
       }, release);
       return message;
     } catch (error) {
@@ -303,6 +309,11 @@ export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
   handler: async ctx => {
     const room = await load(ctx);
     if (room.resolved) throw new HTTPException(409, { message: 'Conversation resolved' });
+    // Subscribers follow this run, and the task work it leaves running in the background, until both are done.
+    const { channel, cleanup } = channelFor(ctx);
+    const unsubscribe = room.subscribe(event => {
+      for (const listener of channel.listeners) listener(event);
+    });
     return new ReadableStream({
       async start(controller) {
         try {
@@ -321,6 +332,10 @@ export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
           controller.enqueue({ type: 'error', message: error instanceof Error ? error.message : 'Send failed' });
         }
         controller.close();
+        void room.settled().finally(() => {
+          unsubscribe();
+          cleanup();
+        });
       },
     });
   },
@@ -370,6 +385,8 @@ const taskSchema = z.object({
   createdBy: id,
   assignee: id.optional(),
   result: z.string().optional(),
+  brief: z.string().optional(),
+  briefing: z.enum(['thread', 'private']).optional(),
   threadId: id.optional(),
 });
 async function changeTask(
@@ -409,12 +426,14 @@ export const CREATE_GROUP_TASK_ROUTE = createRoute({
   pathParamSchema,
   bodySchema: z.object({
     content: z.string().trim().min(1),
+    brief: z.string().trim().min(1).optional(),
+    briefing: z.enum(['thread', 'private']).optional(),
     activeForm: z.string().trim().min(1).optional(),
     assignee: id.optional(),
   }),
   responseSchema: taskSchema,
-  handler: async ({ content, activeForm, assignee, ...ctx }) =>
-    changeTask(ctx, room => room.createTask({ actor: 'You', content, activeForm, assignee })),
+  handler: async ({ content, brief, briefing, activeForm, assignee, ...ctx }) =>
+    changeTask(ctx, room => room.createTask({ actor: 'You', content, brief, briefing, activeForm, assignee })),
 });
 
 export const UPDATE_GROUP_TASK_ROUTE = createRoute({

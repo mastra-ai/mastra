@@ -7,12 +7,16 @@ export type ConversationTask = Readonly<
     createdBy: string;
     assignee?: string;
     result?: string;
+    /** Instructions for the assignee. The task's thread opens with them instead of `content`. */
+    brief?: string;
+    /** `thread` (default): the thread opens with the brief. `private`: only the assignee sees it, in its turn prompt. */
+    briefing?: 'thread' | 'private';
     /** Thread the assignee works the task in. */
     threadId?: string;
   }
 >;
 export type TaskChange =
-  | { content: string; activeForm?: string; assignee?: string }
+  | { content: string; brief?: string; briefing?: 'thread' | 'private'; activeForm?: string; assignee?: string }
   | {
       id: string;
       activeForm?: string;

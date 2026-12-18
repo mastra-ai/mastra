@@ -16,6 +16,7 @@ export class Group {
   #participants: Participants;
   #router?: Router;
   #stopWhen?: StopCondition | StopCondition[];
+  #backgroundTasks?: boolean;
   /** The stored form of the router, when it was given as a spec. */
   readonly routerSpec?: RouterSpec;
   constructor(
@@ -26,6 +27,7 @@ export class Group {
       channels,
       router,
       stopWhen,
+      backgroundTasks,
     }: {
       id?: string;
       name?: string;
@@ -34,6 +36,8 @@ export class Group {
       /** A router function, or a spec such as `{ type: 'roundRobin' }` that can be stored. */
       router?: Router | RouterSpec;
       stopWhen?: StopCondition | StopCondition[];
+      /** Run assigned tasks in the background, so the conversation takes new posts while assignees work. */
+      backgroundTasks?: boolean;
     },
     private readonly location?: Location & {
       resolveAgent?: (id: string) => Promise<Agent>;
@@ -45,6 +49,7 @@ export class Group {
     if (typeof router === 'object') this.routerSpec = router;
     this.#router = typeof router === 'object' ? routers.from(router, location?.resolveAgent) : router;
     this.#stopWhen = stopWhen;
+    this.#backgroundTasks = backgroundTasks;
     this.#channels = channels instanceof GroupChannels || !channels ? channels : new GroupChannels(channels);
     this.#participants = Object.fromEntries(
       Object.entries(participants).map(([key, value]) => [key, 'agent' in value ? { ...value } : value]),
@@ -60,6 +65,7 @@ export class Group {
         channels: this.channels,
         router: this.routerSpec ?? this.#router,
         stopWhen: this.#stopWhen,
+        backgroundTasks: this.#backgroundTasks,
       },
       location,
     );
@@ -102,6 +108,7 @@ export class Group {
       participants: this.#participants,
       router: this.#router,
       stopWhen: this.#stopWhen,
+      backgroundTasks: this.#backgroundTasks,
       groupId: this.id,
       resolveClassifier: this.location?.resolveClassifier,
       title,
@@ -116,6 +123,7 @@ export class Group {
       participants: this.#participants,
       router: this.#router,
       stopWhen: this.#stopWhen,
+      backgroundTasks: this.#backgroundTasks,
       id,
     });
     if (room.groupId !== this.id) throw new Error('Conversation not found');

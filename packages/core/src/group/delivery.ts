@@ -50,7 +50,6 @@ export async function deliver({
 }) {
   const options = {
     toolsets: tools ? { conversation: tools } : undefined,
-    maxSteps: 1,
     abortSignal: turn.signal,
     requestContext: turn.requestContext,
     tracingContext: turn.tracingContext,
@@ -73,6 +72,10 @@ export async function deliver({
   for await (const chunk of output.fullStream) {
     if (chunk.type === 'error') throw chunk.payload.error;
     if (chunk.type === 'abort') throw new Error('Agent aborted');
+    if (chunk.type === 'text-start' && reply) {
+      reply += '\n\n';
+      onText('\n\n');
+    }
     if (chunk.type === 'text-delta') {
       reply += chunk.payload.text;
       onText(chunk.payload.text);

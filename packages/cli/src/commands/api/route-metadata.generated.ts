@@ -1417,6 +1417,8 @@ export const API_ROUTE_METADATA = {
     "bodyParams": [
       "activeForm",
       "assignee",
+      "brief",
+      "briefing",
       "content"
     ],
     "hasQuery": false,
