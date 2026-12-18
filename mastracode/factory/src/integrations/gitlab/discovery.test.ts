@@ -1,12 +1,20 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Mastra } from '@mastra/core/mastra';
+import { afterEach, onTestFinished, describe, expect, it, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../boards/index.js';
+import * as metrics from '../../metrics/intake.js';
 import { fakeRouteAuth } from '../../routes/test-utils.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
+import { DiscoveryRequests } from '../../storage/domains/intake/discovery.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import type { IntegrationContext } from '../base.js';
+import { discoveryWorkflow } from '../intake-discovery-workflow.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { PlatformGitLabIntegration } from '../platform/gitlab/integration.js';
 import { encodeSourceId, GitLabIntegration } from './integration.js';
-import { attachGitLabReconciler } from './reconciler.js';
+import { gitlabIntake } from './reconciler.js';
+import { gitlabRules } from './rules.js';
 
 // Platform reports every connection on gitlab.com, so both modes share the host.
 const HOST = 'gitlab.com';
@@ -148,7 +156,68 @@ async function linkedFactory(mergeRequests: () => Response, mode: 'direct' | 'pl
     }));
   /** GitLab member lookups, which every rule evaluation of a listed event pays twice. */
   const memberLookups = () => fetchImpl.mock.calls.filter(([input]) => String(input).includes('/members/all')).length;
-  return { gitlab, context, sweep: attachGitLabReconciler(gitlab, context)!, filed, seeded, memberLookups, project };
+  const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+  const adapter = gitlabIntake(gitlab, context, gitlabRules(gitlab, context)!, receipts);
+  const requests = new DiscoveryRequests(seeded.storage.ops);
+  const discovery = discoveryWorkflow(
+    requests,
+    new Map([
+      [
+        'gitlab',
+        {
+          ...adapter.discovery,
+          backlog: async () => {
+            throw Error('Unexpected backlog');
+          },
+        },
+      ],
+    ]),
+  );
+  const intake = createIntakeWorkflow(receipts, adapter.evaluate);
+  const mastra = new Mastra({
+    workflows: { [discovery.id]: discovery, [intake.id]: intake },
+    storage: seeded.storage.getMastraStorage(),
+    logger: false,
+  });
+  onTestFinished(async () => {
+    await mastra.stopWorkers();
+  });
+  const scan = async (expected: 'success' | 'failed' = 'success') => {
+    await requests.requestScan('gitlab');
+    const before = await filed();
+    const lookups = memberLookups();
+    const result = await (await discovery.createRun()).start({ inputData: { integration: 'gitlab', periodic: true } });
+    expect(result.status).toBe(expected);
+    expect(JSON.stringify(result)).not.toContain('cards unreadable');
+    expect(await filed()).toEqual(before);
+    expect(memberLookups()).toBe(lookups);
+  };
+  const sweep = async (expected: 'success' | 'failed' = 'success') => {
+    await scan(expected);
+    const events = [];
+    for (let ids = await receipts.claim(8); ids.length; ids = await receipts.claim(8)) {
+      for (const id of ids) {
+        const { event } = (await receipts.resolve(id))!;
+        expect(event.change).toBeUndefined();
+        events.push(event);
+        const run = await intake.createRun({ runId: id });
+        expect((await run.start({ inputData: { id } })).status).toBe('success');
+        expect(await receipts.resolve(id)).toBeFalsy();
+      }
+    }
+    return events;
+  };
+  return {
+    scan,
+    receipts,
+    intake,
+    sweep,
+    filed,
+    seeded,
+    memberLookups,
+    project,
+    interval: adapter.discovery.intervals.issues,
+  };
 }
 
 const openMergeRequest = {
@@ -172,12 +241,53 @@ afterEach(() => {
 });
 
 describe('GitLab sweep discovery', () => {
-  it('keeps sweeping on a server that still sets the old off switch', async () => {
-    vi.stubEnv('MASTRACODE_GITLAB_RECONCILE_ENABLED', 'false');
-    vi.stubEnv('MASTRACODE_GITLAB_ISSUE_RECONCILE_ENABLED', 'false');
-    const { gitlab, context } = await linkedFactory(() => Response.json([]));
+  it.each(['direct', 'platform'] as const)('refreshes an MR without a URL only during intake (%s)', async mode => {
+    let offline = false;
+    const { scan, receipts, intake, sweep, seeded, project, memberLookups } = await linkedFactory(
+      () => (offline ? json({}, 500) : json([openMergeRequest])),
+      mode,
+    );
+    await seeded.workItems.upsert({
+      orgId: project.orgId,
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: {
+          integrationId: 'gitlab',
+          type: 'pull-request',
+          externalId: `gitlab-pr:${Buffer.from(
+            JSON.stringify({ version: 1, host: HOST, projectId: 101, mergeRequestIid: 5 }),
+            'utf8',
+          ).toString('base64url')}`,
+        },
+        title: 'Unannounced MR',
+        board: 'work',
+        stages: ['pr-review'],
+        sessions: {},
+        metadata: { authorTrusted: false },
+      },
+    });
 
-    expect(gitlab.workers(context).map(worker => worker.name)).toEqual(['gitlab-issue-reconcile']);
+    expect(memberLookups()).toBe(0);
+    await scan();
+    await scan();
+    const events = await sweep();
+    expect(events.filter(event => event.trackedCardId)).toHaveLength(1);
+    const tracked = events.find(event => event.trackedCardId);
+    expect(tracked).toMatchObject({ kind: 'pull-request', externalId: '5', item: {} });
+    const stored = await seeded.workItems.get({ orgId: project.orgId, id: tracked!.trackedCardId! });
+    expect(stored?.metadata?.authorTrusted).toBe(true);
+    await scan();
+    const [id] = await receipts.claim(8);
+    const before = await receipts.resolve(id!);
+    expect(before?.event.trackedCardId).toBe(tracked?.trackedCardId);
+    offline = true;
+    const metric = vi.spyOn(metrics, 'recordIntakeEvent');
+    const run = await intake.createRun({ runId: id! });
+    expect((await run.start({ inputData: { id: id! } })).status).toBe('failed');
+    expect(metric).toHaveBeenCalledWith('gitlab', 'error');
+    expect(await receipts.resolve(id!)).toEqual(before);
+    metric.mockRestore();
   });
 
   describe('when GitLab sent no webhook for a new merge request and a new issue', () => {
@@ -185,9 +295,12 @@ describe('GitLab sweep discovery', () => {
       ['a direct token', 'direct'],
       ['a stored Platform connection', 'platform'],
     ] as const)('files both cards on the next sweep through %s, with no board open', async (_, mode) => {
-      const { sweep, filed } = await linkedFactory(() => json([openMergeRequest]), mode);
+      vi.stubEnv('MASTRACODE_GITLAB_RECONCILE_ENABLED', 'false');
+      vi.stubEnv('MASTRACODE_GITLAB_ISSUE_RECONCILE_ENABLED', 'false');
+      const { sweep, filed, interval } = await linkedFactory(() => json([openMergeRequest]), mode);
+      expect(interval).toBe(300000);
 
-      await expect(sweep()).resolves.toMatchObject({ failed: 0, errors: [] });
+      expect((await sweep()).filter(event => event.kind === 'issue')).toHaveLength(1);
 
       const afterFirstSweep = await filed();
       expect(afterFirstSweep).toEqual([
@@ -232,7 +345,7 @@ describe('GitLab sweep discovery', () => {
 
       const mergeRequestCardRefreshLookups = 1;
       const lookupsBefore = memberLookups();
-      await expect(sweep()).resolves.toMatchObject({ failed: 0 });
+      await sweep();
       expect(memberLookups() - lookupsBefore).toBe(mergeRequestCardRefreshLookups);
       expect(commits).not.toHaveBeenCalled();
       expect(await filed()).toEqual(afterFirstSweep);
@@ -269,9 +382,8 @@ describe('GitLab sweep discovery', () => {
         return listShared(scope);
       });
 
-      const summary = await sweep();
-
-      expect(summary.errors).toContainEqual({ projectId: unreadable.id, error: 'cards unreadable' });
+      await sweep('failed');
+      expect(await seeded.workItems.listDeferredDecisions(unreadable.orgId, unreadable.id)).toEqual([]);
       expect(await filed()).toEqual([
         { id: expect.any(String), type: 'upsertLinkedWorkItem', title: 'Unannounced MR', author: 'rhys' },
         { id: expect.any(String), type: 'upsertLinkedWorkItem', title: 'Unannounced issue', author: 'grace' },
@@ -281,11 +393,10 @@ describe('GitLab sweep discovery', () => {
 
   describe('when the merge requests of a linked repository cannot be listed', () => {
     it('still files the routed issue and reports the failure', async () => {
-      const { sweep, filed } = await linkedFactory(() => json({ message: 'boom' }, 500));
-
-      const summary = await sweep();
-
-      expect(summary.failed).toBe(1);
+      const list = vi.fn(() => json({ message: 'boom' }, 500));
+      const { sweep, filed } = await linkedFactory(list);
+      await sweep('failed');
+      expect(list).toHaveBeenCalledTimes(3);
       expect(await filed()).toEqual([
         { id: expect.any(String), type: 'upsertLinkedWorkItem', title: 'Unannounced issue', author: 'grace' },
       ]);

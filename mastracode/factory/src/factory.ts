@@ -127,9 +127,13 @@ import {
   trustedCollaborator,
 } from './integrations/github/rules.js';
 import { dismissStaleFactoryReviews } from './integrations/github/stale-reviews.js';
-import type { GitLabIntegrationBase } from './integrations/gitlab/integration.js';
+import { GitLabIntegrationBase } from './integrations/gitlab/integration.js';
+import { gitlabIntake } from './integrations/gitlab/reconciler.js';
+import { ingestLinkedGitLabRepositoryBacklog } from './integrations/gitlab/routes.js';
+import { gitlabRules } from './integrations/gitlab/rules.js';
 import { DISCOVERY_ID, discoveryWorkflow, DiscoveryWorker } from './integrations/intake-discovery-workflow.js';
 import type { DiscoverySource } from './integrations/intake-discovery-workflow.js';
+import type { IntakeEvaluator } from './integrations/intake-workflow.js';
 import { createIntakeWorkflow, IntakeWorker, INTAKE_WORKFLOW_ID } from './integrations/intake-workflow.js';
 import { KeptCards } from './integrations/kept-cards.js';
 import {
@@ -2079,23 +2083,14 @@ export class MastraFactory {
             },
           }
         : {}),
-      ...(githubIntegration && intakeReady
+      ...((githubIntegration || gitlabIntegration) && intakeReady
         ? {
             persistLink: async (ops, { orgId, integrationId, projectRepository }) => {
-              if (integrationId === 'github') await requestImport(ops, integrationId, orgId, projectRepository);
-            },
-          }
-        : {}),
-      ...(gitlabIntegration
-        ? {
-            onProjectRepositoryLinked: ({ orgId, projectRepository }) => {
-              void (async () => {
-                const linked = await sourceControlStorage
-                  .forIntegration('gitlab')
-                  .projectRepositories.get({ orgId, id: projectRepository.id });
-                if (linked)
-                  await gitlabIntegration.ingestLinkedRepositoryBacklog({ orgId, projectRepositoryId: linked.id });
-              })().catch(error => console.warn('[factory] Failed to import a linked repository backlog:', error));
+              if (
+                (integrationId === 'github' && githubIntegration) ||
+                (integrationId === 'gitlab' && gitlabIntegration)
+              )
+                await requestImport(ops, integrationId, orgId, projectRepository);
             },
           }
         : {}),
@@ -3289,9 +3284,40 @@ export class MastraFactory {
     const requests = new DiscoveryRequests(storage.ops);
     const sources = new Map<string, DiscoverySource>();
     const discovery = discoveryWorkflow(requests, sources);
-    let intakeWorker: IntakeWorker | undefined;
+    const deliveries = new IntakeDeliveries(storage, secretEncryption);
+    const evaluators = new Map<string, IntakeEvaluator>();
     for (const { integration, context } of readyContexts) {
-      if (integration.id !== 'github' || !factoryReady || !intakeReady) continue;
+      if (!factoryReady || !intakeReady) continue;
+      if (integration instanceof GitLabIntegrationBase) {
+        const rules = gitlabRules(integration, context);
+        if (!rules) continue;
+        integration.eventIntake = event => rules.accept(deliveries, event);
+        const adapter = gitlabIntake(integration, context, rules, deliveries);
+        integration.requestDiscovery = () => requests.requestScan(integration.id);
+        evaluators.set(integration.id, adapter.evaluate);
+        sources.set(integration.id, {
+          ...adapter.discovery,
+          backlog: async (row, check) => {
+            const link = await context.storage.sourceControl.projectRepositories.get({ orgId: row.org, id: row.link });
+            if (!link || link.connectionId !== row.connection || link.repositoryId !== row.repository) return;
+            await ingestLinkedGitLabRepositoryBacklog({
+              gitlab: integration,
+              orgId: row.org,
+              projectRepositoryId: row.link,
+              ingestFactoryEvent: async event => {
+                await check();
+                return rules.accept(deliveries, event, {
+                  orgId: row.org,
+                  linkId: row.link,
+                  generation: row.generation,
+                });
+              },
+            });
+          },
+        });
+        continue;
+      }
+      if (integration.id !== 'github') continue;
       if (
         !(integration instanceof GithubIntegration) &&
         !(
@@ -3302,9 +3328,6 @@ export class MastraFactory {
         continue;
       const options = githubRulesOptions(integration, context);
       if (!options) continue;
-      const workflows = await storage.getMastraStorage().getStore('workflows');
-      if (!workflows?.supportsGuardedRunDeletes()) throw Error('Factory intake requires guarded workflow deletion');
-      const deliveries = new IntakeDeliveries(storage, secretEncryption);
       const intake = new GithubIntake(
         options,
         deliveries,
@@ -3334,9 +3357,19 @@ export class MastraFactory {
           });
         },
       });
+      evaluators.set(integration.id, (event, previous) => intake.evaluate(event, previous));
+    }
+    let intakeWorker: IntakeWorker | undefined;
+    if (evaluators.size) {
+      const workflows = await storage.getMastraStorage().getStore('workflows');
+      if (!workflows?.supportsGuardedRunDeletes()) throw Error('Factory intake requires guarded workflow deletion');
       intakeWorker = new IntakeWorker(
         deliveries,
-        createIntakeWorkflow(deliveries, (event, previous) => intake.evaluate(event, previous)),
+        createIntakeWorkflow(deliveries, (event, previous) => {
+          const evaluate = evaluators.get(event.integrationId);
+          if (!evaluate) throw Error('Intake adapter unavailable');
+          return evaluate(event, previous);
+        }),
       );
     }
     const integrationWorkers: MastraWorker[] = readyContexts.flatMap(({ integration, context }) =>
