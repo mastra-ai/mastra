@@ -2,4 +2,4 @@
 '@mastra/factory': patch
 ---
 
-Fixed Retry on a Factory phase run the board stopped retrying. The new run now continues the work already in the session for hosted runs too, instead of starting the phase over, and starts again with the full retry budget. A person can now retry a run that failed in a way the board never retries on its own, such as missing git in the workspace, once they have fixed the cause.
+A person's Retry on a Factory phase run that a host runs now continues the session's work. `executePhaseKickoff` gets `resume: true` on the first attempt of a run that re-entered its phase, such as a run started by Retry after the board stopped retrying, so the host continues the work instead of starting the phase over. Before, `resume` was set only from the second attempt.

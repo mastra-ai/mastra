@@ -49,9 +49,9 @@ The default GitHub rules allow an automatic run only for issues created after th
 
 ## When the board stops retrying
 
-When a phase's run fails, Factory runs it again, up to five times. It stops sooner when another attempt would fail the same way, for example when Git is unavailable in the workspace. A run that a person stopped, or that ended without finishing its phase, isn't run again either. The card then stays in its phase and shows why Factory stopped, or **Factory stopped retrying this run** when no reason was recorded.
+When a phase's run fails, Factory tries the phase again, up to five attempts in all. It stops sooner when another attempt would fail the same way, for example when Git is unavailable in the workspace. A run that a person stopped isn't run again, and a run that ended without finishing its phase is run once more to ask the agent how the phase ended. The card then stays in its phase and shows why Factory stopped, or **Factory stopped retrying this run** when no reason was recorded.
 
-Fix the cause if there is one, then select **Retry** on the card. Retry starts a new run of the phase that continues the work already in the card's session instead of starting over, and Factory retries that run again if it fails. Selecting **Retry** more than once still starts one run.
+Fix the cause if there is one, then select **Retry** on the card. Retry starts a new run of the phase in the card's session. For a phase that runs a skill, the run continues the work already in the session instead of starting over. Factory retries the new run again if it fails, with all five attempts. Selecting **Retry** more than once still starts one run.
 
 ## Understand source events
 
