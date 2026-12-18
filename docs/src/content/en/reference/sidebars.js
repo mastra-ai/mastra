@@ -209,6 +209,8 @@ const sidebars = {
       collapsed: true,
       items: [
         { type: 'doc', id: 'connect/channels', label: 'channels()' },
+        { type: 'doc', id: 'connect/connect-client', label: 'ConnectClient' },
+        { type: 'doc', id: 'connect/events', label: 'ConnectEvents' },
         { type: 'doc', id: 'connect/credential', label: 'credential()' },
         { type: 'doc', id: 'connect/event-fields', label: 'Event fields' },
         { type: 'doc', id: 'connect/providers', label: 'Provider toolsets' },
