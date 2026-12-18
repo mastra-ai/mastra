@@ -17,3 +17,9 @@ import { hueForName } from '@mastra/playground-ui/utils/colors';
 ```
 
 Agent chat takes a `welcomeAvatar` slot that replaces the avatar in an empty thread's greeting, so a host can show the agent's own tinted face there.
+
+```tsx
+<AgentChatFeaturesProvider value={{ slots: { welcomeAvatar: <Avatar name={agent.name} hue={hue} size="lg" /> } }}>
+  <AgentChat agentId={agent.id} threadId={threadId} />
+</AgentChatFeaturesProvider>
+```
