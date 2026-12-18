@@ -33,31 +33,10 @@
     "gpt-oss-120b"
   ],
   "reasoning": {
-    "DeepSeek-V4-pro": [
+    "DeepSeek-V4.1-flash": [
       {
         "type": "toggle"
       },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "DeepSeek-V4.1-flash-1017": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "GLM-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -69,13 +48,31 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
+    "DeepSeek-V4-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "Qwen3.8-Max": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "GLM-5.3-Flash": [
+    "DeepSeek-V4.1-flash-1017": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -87,22 +84,19 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "DeepSeek-V4.1-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
       }
     ],
-    "DeepSeek-V4-flash": [
+    "GLM-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "DeepSeek-V4-pro": [
       {
         "type": "toggle"
       },
@@ -115,6 +109,12 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "GLM-5.4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

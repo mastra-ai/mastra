@@ -109,6 +109,27 @@ describe('MastraAuthWorkos', () => {
       });
     });
 
+    it('should forward WorkOS client options', () => {
+      new MastraAuthWorkos({
+        apiKey: mockApiKey,
+        clientId: mockClientId,
+        clientOptions: {
+          timeout: 5_000,
+          maxRetries: 0,
+          apiHostname: 'api.example.com',
+        },
+        redirectUri: mockRedirectUri,
+        session: { cookiePassword: mockCookiePassword },
+      });
+
+      expect(mockWorkOSConstructor).toHaveBeenCalledWith(mockApiKey, {
+        timeout: 5_000,
+        maxRetries: 0,
+        apiHostname: 'api.example.com',
+        clientId: mockClientId,
+      });
+    });
+
     it('should initialize with environment variables', () => {
       process.env.WORKOS_API_KEY = mockApiKey;
       process.env.WORKOS_CLIENT_ID = mockClientId;

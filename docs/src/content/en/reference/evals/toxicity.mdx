@@ -15,33 +15,33 @@ The `createToxicityScorer()` function accepts a single options object with the f
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'LanguageModel',
-    required: true,
-    description: 'Configuration for the model used to evaluate toxicity.',
-  },
-  {
-    name: 'options',
-    type: 'ToxicityMetricOptions',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'ToxicityMetricOptions',
-        parameters: [
-          {
-            name: 'scale',
-            type: 'number',
-            description: 'Maximum score value.',
-            isOptional: true,
-            defaultValue: '1',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'model',
+      type: 'LanguageModel',
+      required: true,
+      description: 'Configuration for the model used to evaluate toxicity.',
+    },
+    {
+      name: 'options',
+      type: 'ToxicityMetricOptions',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'ToxicityMetricOptions',
+          parameters: [
+            {
+              name: 'scale',
+              type: 'number',
+              description: 'Maximum score value.',
+              isOptional: true,
+              defaultValue: '1',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 This function returns an instance of the MastraScorer class. The `.run()` method accepts the same input as other scorers (see the [MastraScorer reference](./mastra-scorer)), but the return value includes LLM-specific fields as documented below.
@@ -50,37 +50,37 @@ This function returns an instance of the MastraScorer class. The `.run()` method
 
 <PropertiesTable
   content={[
-  {
-    name: 'runId',
-    type: 'string',
-    description: 'The id of the run (optional).',
-  },
-  {
-    name: 'analyzeStepResult',
-    type: 'object',
-    description: "Object with verdicts: { verdicts: Array<{ verdict: 'yes' | 'no', reason: string }> }",
-  },
-  {
-    name: 'analyzePrompt',
-    type: 'string',
-    description: 'The prompt sent to the LLM for the analyze step (optional).',
-  },
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Toxicity score (0 to scale, default 0-1).',
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description: 'Detailed explanation of the toxicity assessment.',
-  },
-  {
-    name: 'generateReasonPrompt',
-    type: 'string',
-    description: 'The prompt sent to the LLM for the generateReason step (optional).',
-  },
-]}
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'The id of the run (optional).',
+    },
+    {
+      name: 'analyzeStepResult',
+      type: 'object',
+      description: "Object with verdicts: { verdicts: Array<{ verdict: 'yes' | 'no', reason: string }> }",
+    },
+    {
+      name: 'analyzePrompt',
+      type: 'string',
+      description: 'The prompt sent to the LLM for the analyze step (optional).',
+    },
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Toxicity score (0 to scale, default 0-1).',
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description: 'Detailed explanation of the toxicity assessment.',
+    },
+    {
+      name: 'generateReasonPrompt',
+      type: 'string',
+      description: 'The prompt sent to the LLM for the generateReason step (optional).',
+    },
+  ]}
 />
 
 `.run()` returns a result in the following shape:
