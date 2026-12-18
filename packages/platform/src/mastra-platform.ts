@@ -489,9 +489,11 @@ export class MastraProject {
     return new PlatformOwnedConnections({ api: this.#api, apiUrl: this.#apiUrl, projectId: this.projectId, agentId });
   }
 
-  /** The project's managed agents, keyed by agent ID. */
-  listAgents() {
-    return this.#services.client.listAgents();
+  /** The project's managed agents, keyed by agent ID. `signal` cancels the request. */
+  listAgents(options: { signal?: AbortSignal } = {}): Promise<Record<string, GetAgentResponse>> {
+    const { client } = this.#services;
+    if (!options.signal) return client.listAgents();
+    return client.request<Record<string, GetAgentResponse>>('/agents', { signal: options.signal });
   }
 
   /**

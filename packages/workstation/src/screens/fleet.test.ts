@@ -373,6 +373,66 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     }
   });
 
+  it('shows a slow read that finished between polls instead of asking again', async () => {
+    await seedFleet();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support\s+owes 1/);
+      let release = server!.holdThreadLists('support');
+      const before = server!.threadListReads('support');
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 1));
+      // The next poll stops waiting: Support is shown with its last read.
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(frame(app)).toContain('Support hasn’t answered yet · Showing its last read.'));
+
+      // Support answers between polls, then stays slow: any new request it gets would hang.
+      await server!.seedThread({
+        agentId: 'support',
+        threadId: 'support-2',
+        at: new Date(),
+        messages: [{ role: 'assistant', text: 'Refunds are flowing again.' }],
+      });
+      const messages = server!.messageReads('support-2');
+      release();
+      release = server!.holdThreadLists('support');
+      await vi.waitFor(() => expect(server!.messageReads('support-2')).toBeGreaterThan(messages));
+      await new Promise(resolve => setTimeout(resolve, 200));
+
+      // The next poll shows the answer it already has rather than asking again.
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(frame(app)).toContain('Refunds are flowing again.'));
+      expect(frame(app)).not.toContain('Showing its last read');
+      expect(server!.threadListReads('support')).toBe(before + 1);
+      release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels held agent and schedule list requests when Fleet is left', async () => {
+    await seedFleet();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support\s+owes 1/);
+      const releaseAgents = server!.holdAgentLists();
+      const releaseSchedules = server!.holdScheduleLists();
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.listsOpen()).toEqual({ agents: 1, schedules: 1 }));
+
+      await press(app, keys.ctrlK, 'Go to');
+      await press(app, 'Traces', 'Traces');
+      await press(app, '\r', /Traces/);
+      await vi.waitFor(() => expect(server!.listsOpen()).toEqual({ agents: 0, schedules: 0 }));
+      releaseAgents();
+      releaseSchedules();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops waiting on a hung agent when Fleet is left, and asks it afresh on return', async () => {
     await seedFleet();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -422,6 +482,8 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       // A read stuck for a minute is given up: the next tick starts over, and says so.
       vi.advanceTimersByTime(POLL_MS);
       await vi.waitFor(() => expect(server!.agentListReads()).toBe(before + 2));
+      // The abandoned list request is cancelled, so only its replacement stays open.
+      await vi.waitFor(() => expect(server!.listsOpen().agents).toBe(1));
       await vi.waitFor(() =>
         expect(frame(app)).toContain('The last read took about a minute without an answer · Reading again.'),
       );

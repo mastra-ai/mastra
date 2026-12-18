@@ -3,17 +3,34 @@
   "version": "0.1.0",
   "description": "Mastra Workstation: a full-screen terminal workspace for Mastra Platform projects",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mastra-ai/mastra.git",
+    "directory": "packages/workstation"
+  },
+  "homepage": "https://mastra.ai",
+  "bugs": {
+    "url": "https://github.com/mastra-ai/mastra/issues"
+  },
   "type": "module",
-  "main": "dist/index.js",
+  "main": "dist/index.cjs",
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    }
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
+    "!dist/**/*.d.*ts.map",
     "README.md"
   ],
   "scripts": {
@@ -50,5 +67,6 @@
   },
   "engines": {
     "node": ">=22.13.0"
-  }
+  },
+  "module": "dist/index.js"
 }
