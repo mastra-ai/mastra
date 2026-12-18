@@ -46,9 +46,11 @@ import type { ProcessorLateSignalSink } from './send-signal';
 import { resolveProcessorSpanAttributes, resolveProcessorSpanName } from './span-declaration';
 import {
   summarizeActiveToolsForSpan,
+  summarizeProcessorMessagesForSpan,
   summarizeProcessorModelForSpan,
   summarizeProcessorResultForSpan,
   summarizeProcessorToolsForSpan,
+  snapshotProcessorSystemMessages,
   summarizeToolChoiceForSpan,
 } from './span-payload';
 import type { ProcessorStepOutput } from './step-schema';
@@ -407,8 +409,7 @@ function buildProcessInputStepSpanInput(args: {
   const summarizedActiveTools = summarizeActiveToolsForSpan(args.activeTools, args.tools);
 
   return {
-    messages: args.messages,
-    systemMessages: args.systemMessages,
+    messageSummary: summarizeProcessorMessagesForSpan(args.messages, args.systemMessages),
     stepNumber: args.stepNumber,
     ...(args.messageId ? { messageId: args.messageId } : {}),
     retryCount: args.retryCount,
@@ -436,6 +437,7 @@ function buildProcessInputStepSpanOutput(args: {
 
   if (!areProcessorMessageArraysEqual(args.beforeSystemMessages, args.systemMessages)) {
     output.systemMessages = args.systemMessages;
+    output.previousSystemMessages = args.beforeSystemMessages;
   }
 
   if (args.afterStepInput.messageId !== args.beforeStepInput.messageId) {
@@ -979,7 +981,7 @@ export class ProcessorRunner {
       }
 
       const outputMessagesBefore = processableMessages;
-      const outputSystemMessagesBefore = messageList.getAllSystemMessages();
+      const outputSystemMessagesBefore = snapshotProcessorSystemMessages(messageList.getAllSystemMessages());
       const defaultResult: OutputResult = {
         text: '',
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
@@ -1001,7 +1003,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          messages: processableMessages,
+          messageSummary: summarizeProcessorMessagesForSpan(processableMessages),
           ...(summarizedResult ? { result: summarizedResult } : {}),
           retryCount,
         },
@@ -1069,7 +1071,10 @@ export class ProcessorRunner {
               ? { messages: processableMessages }
               : {}),
             ...(!areProcessorMessageArraysEqual(outputSystemMessagesBefore, messageList.getAllSystemMessages())
-              ? { systemMessages: messageList.getAllSystemMessages() }
+              ? {
+                  systemMessages: messageList.getAllSystemMessages(),
+                  previousSystemMessages: outputSystemMessagesBefore,
+                }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,
@@ -1759,7 +1764,8 @@ export class ProcessorRunner {
 
       const currentSystemMessages = messageList.getSystemMessages();
       const inputMessagesBefore = processableMessages;
-      const inputSystemMessagesBefore = currentSystemMessages;
+      // getSystemMessages() returns the live list; snapshot it so a hook that appends to it still reads as a change.
+      const inputSystemMessagesBefore = snapshotProcessorSystemMessages(currentSystemMessages);
       const currentSpan = observabilityContext?.tracingContext?.currentSpan;
       const parentSpan = currentSpan?.findParent(SpanType.AGENT_RUN) || currentSpan?.parent || currentSpan;
       const processorSpan = parentSpan?.createChildSpan({
@@ -1774,8 +1780,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          messages: processableMessages,
-          systemMessages: currentSystemMessages,
+          messageSummary: summarizeProcessorMessagesForSpan(processableMessages, currentSystemMessages),
         },
       });
 
@@ -1908,7 +1913,7 @@ export class ProcessorRunner {
               ? { messages: processableMessages }
               : {}),
             ...(!areProcessorMessageArraysEqual(inputSystemMessagesBefore, messageList.getSystemMessages())
-              ? { systemMessages: messageList.getSystemMessages() }
+              ? { systemMessages: messageList.getSystemMessages(), previousSystemMessages: inputSystemMessagesBefore }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,
@@ -2090,6 +2095,8 @@ export class ProcessorRunner {
       // Pass only the untagged system messages — tagged buckets belong to
       // their owning processors and are merged back in at final model assembly.
       const currentSystemMessages = messageList.getSystemMessages();
+      // A snapshot: the list above is live, so a hook that appends to it would leave nothing to compare against.
+      const systemMessagesBeforeHook = snapshotProcessorSystemMessages(currentSystemMessages);
 
       const inputData = {
         messages: processableMessages,
@@ -2277,7 +2284,7 @@ export class ProcessorRunner {
             beforeStepInput,
             afterStepInput: stepInput,
             beforeMessages: inputData.messages,
-            beforeSystemMessages: inputData.systemMessages,
+            beforeSystemMessages: systemMessagesBeforeHook,
             messages: messageList.get.all.db(),
             systemMessages: messageList.getSystemMessages(),
           }),
@@ -2410,7 +2417,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          prompt: currentPrompt,
+          promptSummary: summarizeProcessorMessagesForSpan(currentPrompt),
           stepNumber: args.stepNumber,
           retryCount: args.retryCount ?? 0,
         },
@@ -2705,6 +2712,7 @@ export class ProcessorRunner {
       };
 
       const currentSystemMessages = messageList.getSystemMessages();
+      const systemMessagesBeforeHook = snapshotProcessorSystemMessages(currentSystemMessages);
       const defaultUsage: LanguageModelUsage = {
         inputTokens: undefined,
         outputTokens: undefined,
@@ -2724,8 +2732,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          messages: processableMessages,
-          systemMessages: currentSystemMessages,
+          messageSummary: summarizeProcessorMessagesForSpan(processableMessages, currentSystemMessages),
           stepNumber,
           ...(finishReason !== undefined ? { finishReason } : {}),
           ...(toolCalls !== undefined ? { toolCalls } : {}),
@@ -2806,8 +2813,8 @@ export class ProcessorRunner {
             ...(!areProcessorMessageArraysEqual(processableMessages, messageList.get.all.db())
               ? { messages: messageList.get.all.db() }
               : {}),
-            ...(!areProcessorMessageArraysEqual(currentSystemMessages, messageList.getSystemMessages())
-              ? { systemMessages: messageList.getSystemMessages() }
+            ...(!areProcessorMessageArraysEqual(systemMessagesBeforeHook, messageList.getSystemMessages())
+              ? { systemMessages: messageList.getSystemMessages(), previousSystemMessages: systemMessagesBeforeHook }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,
@@ -2936,6 +2943,7 @@ export class ProcessorRunner {
       };
 
       const currentSystemMessages = messageList.getAllSystemMessages();
+      const systemMessagesBeforeHook = snapshotProcessorSystemMessages(currentSystemMessages);
       const currentSpan = observabilityContext.tracingContext?.currentSpan;
       const parentSpan = currentSpan?.findParent(SpanType.AGENT_RUN) || currentSpan?.parent || currentSpan;
       const processorSpan = parentSpan?.createChildSpan({
@@ -3015,8 +3023,8 @@ export class ProcessorRunner {
             ...(!areProcessorMessageArraysEqual(processableMessages, messageList.get.all.db())
               ? { messages: messageList.get.all.db() }
               : {}),
-            ...(!areProcessorMessageArraysEqual(currentSystemMessages, messageList.getAllSystemMessages())
-              ? { systemMessages: messageList.getAllSystemMessages() }
+            ...(!areProcessorMessageArraysEqual(systemMessagesBeforeHook, messageList.getAllSystemMessages())
+              ? { systemMessages: messageList.getAllSystemMessages(), previousSystemMessages: systemMessagesBeforeHook }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,
@@ -3100,7 +3108,7 @@ export class ProcessorRunner {
       };
 
       const processableMessages: MastraDBMessage[] = messageList.get.all.db();
-      const systemMessagesBefore = messageList.getAllSystemMessages();
+      const systemMessagesBefore = snapshotProcessorSystemMessages(messageList.getAllSystemMessages());
       const messageIdBefore = args.messageId;
       let messageIdAfter = args.messageId;
       const currentSpan = observabilityContext.tracingContext?.currentSpan;
@@ -3121,7 +3129,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          messages: processableMessages,
+          messageSummary: summarizeProcessorMessagesForSpan(processableMessages),
           error: error instanceof Error ? error.message : String(error),
           stepNumber,
           ...(args.messageId ? { messageId: args.messageId } : {}),
@@ -3182,6 +3190,7 @@ export class ProcessorRunner {
 
         if (!areProcessorMessageArraysEqual(systemMessagesBefore, systemMessagesAfter)) {
           output.systemMessages = systemMessagesAfter;
+          output.previousSystemMessages = systemMessagesBefore;
         }
 
         if (messageIdAfter !== messageIdBefore) {

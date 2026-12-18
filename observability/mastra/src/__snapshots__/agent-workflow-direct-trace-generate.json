@@ -272,21 +272,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You can execute workflows that exist in your config"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Execute the simpleWorkflow with test input"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Execute the simpleWorkflow with test input"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -317,21 +307,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You can execute workflows that exist in your config"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Execute the simpleWorkflow with test input"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Execute the simpleWorkflow with test input"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -411,10 +391,10 @@
                         }
                       },
                       "finishReason": "tool-calls",
+                      "responseId": "<responseId-2>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-2>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",
@@ -689,70 +669,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You can execute workflows that exist in your config"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Execute the simpleWorkflow with test input"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-workflow-1",
-                              "toolName": "workflow-simpleWorkflow",
-                              "input": {
-                                "inputData": {
-                                  "input": "test input"
-                                }
-                              },
-                              "providerOptions": {
-                                "mastra": {
-                                  "workflowTool": true
-                                }
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-workflow-1",
-                              "toolName": "workflow-simpleWorkflow",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "result": {
-                                    "output": "test input processed"
-                                  },
-                                  "runId": "<runId-2>"
-                                }
-                              },
-                              "providerOptions": {
-                                "mastra": {
-                                  "workflowTool": true
-                                }
-                              },
-                              "input": {
-                                "inputData": {
-                                  "input": "test input"
-                                }
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: workflow-simpleWorkflow]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -783,70 +704,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You can execute workflows that exist in your config"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Execute the simpleWorkflow with test input"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-workflow-1",
-                              "toolName": "workflow-simpleWorkflow",
-                              "input": {
-                                "inputData": {
-                                  "input": "test input"
-                                }
-                              },
-                              "providerOptions": {
-                                "mastra": {
-                                  "workflowTool": true
-                                }
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-workflow-1",
-                              "toolName": "workflow-simpleWorkflow",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "result": {
-                                    "output": "test input processed"
-                                  },
-                                  "runId": "<runId-2>"
-                                }
-                              },
-                              "providerOptions": {
-                                "mastra": {
-                                  "workflowTool": true
-                                }
-                              },
-                              "input": {
-                                "inputData": {
-                                  "input": "test input"
-                                }
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: workflow-simpleWorkflow]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -926,10 +788,10 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "<responseId-1>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-1>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",

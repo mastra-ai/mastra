@@ -331,21 +331,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a test agent"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Calculate 5 + 3"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Calculate 5 + 3"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -378,21 +368,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a test agent"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Calculate 5 + 3"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Calculate 5 + 3"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -523,10 +503,10 @@
                         }
                       },
                       "finishReason": "tool-calls",
+                      "responseId": "<responseId-2>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-2>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",
@@ -746,57 +726,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a test agent"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Calculate 5 + 3"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-calc-1",
-                              "toolName": "calculator",
-                              "input": {
-                                "a": 5,
-                                "b": 3,
-                                "operation": "add"
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-calc-1",
-                              "toolName": "calculator",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "result": 8
-                                }
-                              },
-                              "input": {
-                                "operation": "add",
-                                "a": 5,
-                                "b": 3
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: calculator]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -829,57 +763,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a test agent"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Calculate 5 + 3"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-calc-1",
-                              "toolName": "calculator",
-                              "input": {
-                                "a": 5,
-                                "b": 3,
-                                "operation": "add"
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-calc-1",
-                              "toolName": "calculator",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "result": 8
-                                }
-                              },
-                              "input": {
-                                "operation": "add",
-                                "a": 5,
-                                "b": 3
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: calculator]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -1010,10 +898,10 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "<responseId-1>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-1>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",

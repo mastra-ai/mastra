@@ -157,14 +157,28 @@ function unmatched(from: unknown[], against: unknown[]): unknown[] {
 }
 
 /**
+ * The system messages a pipeline span received, or `undefined` when it did not record them. Processor
+ * spans record them in the output next to a changed `systemMessages`, since their input only
+ * summarizes the conversation; spans stored before that carry the full list in their input.
+ */
+export function getSystemMessagesBefore(span: SpanRecord): unknown[] | undefined {
+  if (isRecord(span.input) && Array.isArray(span.input.systemMessages)) return span.input.systemMessages;
+  if (isRecord(span.output) && Array.isArray(span.output.previousSystemMessages)) {
+    return span.output.previousSystemMessages;
+  }
+  return undefined;
+}
+
+/**
  * The system messages a pipeline span added to or dropped from the prompt, found by comparing
  * the `systemMessages` it received with the ones it returned. A processor that rewrites the
  * system prompt directly records no message-list mutation, so this is the only trace of it.
  */
 export function getSystemPromptChanges(span: SpanRecord): SystemPromptChanges {
   const after = isRecord(span.output) ? span.output.systemMessages : undefined;
-  if (!Array.isArray(after)) return { added: [], removed: [] };
-  const before = isRecord(span.input) && Array.isArray(span.input.systemMessages) ? span.input.systemMessages : [];
+  const before = getSystemMessagesBefore(span);
+  // Without the list the span received there is nothing to diff: a returned prompt is not an edit by itself.
+  if (!Array.isArray(after) || !before) return { added: [], removed: [] };
   return { added: unmatched(after, before), removed: unmatched(before, after) };
 }
 
@@ -203,7 +217,8 @@ function changedKeys(input: unknown, output: unknown): string[] {
   if (!isRecord(output)) return [];
   const before = isRecord(input) ? input : {};
   return Object.keys(output).filter(key => {
-    if (key === 'shortCircuited') return false;
+    // `previousSystemMessages` is the "before" side of a changed system prompt, not a change itself.
+    if (key === 'shortCircuited' || key === 'previousSystemMessages') return false;
     return JSON.stringify(output[key]) !== JSON.stringify(before[key]);
   });
 }

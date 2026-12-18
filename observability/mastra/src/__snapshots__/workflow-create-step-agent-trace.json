@@ -287,21 +287,11 @@
                               "environment": "test"
                             },
                             "input": {
-                              "prompt": [
-                                {
-                                  "role": "system",
-                                  "content": "You are an agent in a workflow"
-                                },
-                                {
-                                  "role": "user",
-                                  "content": [
-                                    {
-                                      "type": "text",
-                                      "text": "test query"
-                                    }
-                                  ]
-                                }
-                              ],
+                              "promptSummary": {
+                                "count": 2,
+                                "roles": ["system", "user"],
+                                "latest": "test query"
+                              },
                               "stepNumber": 0,
                               "retryCount": 0
                             },
@@ -332,21 +322,11 @@
                               "environment": "test"
                             },
                             "input": {
-                              "prompt": [
-                                {
-                                  "role": "system",
-                                  "content": "You are an agent in a workflow"
-                                },
-                                {
-                                  "role": "user",
-                                  "content": [
-                                    {
-                                      "type": "text",
-                                      "text": "test query"
-                                    }
-                                  ]
-                                }
-                              ],
+                              "promptSummary": {
+                                "count": 2,
+                                "roles": ["system", "user"],
+                                "latest": "test query"
+                              },
                               "stepNumber": 0,
                               "retryCount": 0
                             },
@@ -388,9 +368,9 @@
                                 }
                               },
                               "finishReason": "stop",
+                              "responseId": "1",
                               "completionStartTime": "<date>",
-                              "timeToFirstTokenMs": "<ms>",
-                              "responseId": "1"
+                              "timeToFirstTokenMs": "<ms>"
                             },
                             "metadata": {
                               "runId": "<runId-2>",

@@ -798,6 +798,50 @@ describe('Platform uploads over HTTP', () => {
     expect(instance.getByteBatchingStats()).toMatchObject({ activeUploads: 0, pendingBytes: 0 });
   });
 
+  it.each([400, 413, 422])('sends a batch rejected with non-transient HTTP %i only once', async status => {
+    const receiver = await collector(false, res => res.writeHead(status).end());
+    const instance = exporter(receiver.endpoint, {
+      maxBatchSize: 1,
+      maxRetries: 2,
+      byteBatching: { maxBatchBytes: 1800, maxConcurrentUploads: 1, uploadTimeoutMs: 5000 },
+    });
+    const loggerError = vi.spyOn((instance as any).logger, 'error');
+    await instance.onLogEvent(log(1));
+    await instance.flush();
+    expect(receiver.bodies).toHaveLength(1);
+    expect(instance.getByteBatchingStats()).toMatchObject({ activeUploads: 0, pendingBytes: 0 });
+    expect(loggerError).toHaveBeenCalledWith(
+      `Byte batch upload was rejected with status ${status}, dropping batch`,
+      expect.any(Object),
+    );
+  });
+
+  it('says a count batch rejected with a non-transient status was sent once, not retried', async () => {
+    const receiver = await collector(false, res => res.writeHead(413).end());
+    const instance = exporter(receiver.endpoint, { maxBatchSize: 1, maxRetries: 2, byteBatching: undefined });
+    const loggerError = vi.spyOn((instance as any).logger, 'error');
+    await instance.onLogEvent(log(1));
+    await instance.flush();
+    expect(receiver.bodies).toHaveLength(1);
+    expect(loggerError).toHaveBeenCalledWith(
+      'Batch upload was rejected with status 413, dropping batch',
+      expect.any(Object),
+    );
+  });
+
+  it.each([408, 429])('retries a batch rejected with transient HTTP %i', async status => {
+    let attempts = 0;
+    const receiver = await collector(false, res => res.writeHead(++attempts === 1 ? status : 204).end());
+    const instance = exporter(receiver.endpoint, {
+      maxBatchSize: 1,
+      maxRetries: 2,
+      byteBatching: { maxBatchBytes: 1800, maxConcurrentUploads: 1, uploadTimeoutMs: 5000 },
+    });
+    await instance.onLogEvent(log(1));
+    await instance.flush();
+    expect(receiver.bodies).toHaveLength(2);
+  });
+
   it('preserves count batching when byte mode is omitted', async () => {
     const receiver = await collector();
     const instance = exporter(receiver.endpoint, { byteBatching: undefined });
