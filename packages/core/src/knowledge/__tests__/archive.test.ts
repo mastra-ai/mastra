@@ -1,13 +1,30 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
-import { verifyKnowledgeArchive } from '../index';
+import { Knowledge, verifyKnowledgeArchive } from '../index';
 import { archiveFixture, verifyPersistedCapture } from './archive-fixtures';
 
 const provenance = { author: 'host' };
 const fixture = () => archiveFixture(new InMemoryStore());
 
 describe('portable Knowledge snapshot', () => {
+  it('refuses unregistered access to a guarded store even when its raw snapshot is available', async () => {
+    const f = await fixture();
+    await expect(f.ordinary.captureArchive(f.options)).rejects.toThrow();
+    expect(f.parts.size).toBe(0);
+  });
+  it('keeps ordinary unguarded capture separate from required checked capture', async () => {
+    const f = await fixture();
+    const ordinary = new Knowledge({ storage: new InMemoryStore() });
+    const raw = await ordinary.getStorage();
+    await raw.withdrawals!.init();
+    await raw.transaction(tx => tx.withdrawals!.provision(f.identity.sourceNamespace));
+    Object.assign(f.identity, await raw.transaction(tx => tx.withdrawals!.readStamp()));
+    const checkedOnly = { ...f.options, requireChecked: true };
+    await expect(ordinary.captureArchive(checkedOnly)).rejects.toThrow();
+    const snapshot = await ordinary.captureArchive(f.options);
+    await snapshot.abort();
+  });
   it('exports the eligible graph and authenticates exact bytes independently', async () => {
     const f = await fixture();
     const receipt = await f.knowledge.exportArchive(f.options);

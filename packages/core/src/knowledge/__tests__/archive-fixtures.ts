@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import type { MastraCompositeStore } from '../../storage';
+import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { withWithdrawalChecks } from '../../storage/domains/knowledge/withdrawal';
 import { Knowledge, verifyKnowledgeArchive } from '../index';
 import type { KnowledgeArchiveOptions, KnowledgeArchiveIdentity } from '../index';
@@ -14,9 +15,25 @@ function openKnowledge(storage: MastraCompositeStore) {
   });
 }
 
+function checkedKnowledge(storage: MastraCompositeStore, domain: KnowledgeStorage) {
+  return openKnowledge(
+    new Proxy(storage, {
+      get(target, key) {
+        if (key === 'getStore')
+          return async (name: string) => {
+            expect(name).toBe('knowledge');
+            return domain;
+          };
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }),
+  );
+}
+
 export async function archiveFixture(storage: MastraCompositeStore) {
-  const knowledge = openKnowledge(storage);
-  const raw = await knowledge.getStorage();
+  const ordinary = openKnowledge(storage);
+  const raw = await ordinary.getStorage();
   const namespaceId = randomUUID();
   await raw.withdrawals!.init();
   await raw.transaction(tx => tx.withdrawals!.provision(namespaceId));
@@ -122,7 +139,8 @@ export async function archiveFixture(storage: MastraCompositeStore) {
   };
   return {
     raw,
-    knowledge,
+    ordinary,
+    knowledge: checkedKnowledge(storage, store),
     store,
     options,
     identity,
@@ -159,8 +177,38 @@ export async function verifyPersistedCapture(
     }),
   ).rejects.toThrow('rollback marker');
 
-  const knowledge = openKnowledge(await reopen());
-  const raw = await knowledge.getStorage();
+  let invoked = false;
+  await expect(
+    f.store.archiveSnapshot(
+      async () => {
+        invoked = true;
+      },
+      { deadlineAt: Date.now() + 10000 },
+    ),
+  ).rejects.toThrow();
+  expect(invoked).toBe(false);
+  await f.store.transaction(async tx => {
+    await expect(checkedKnowledge(storage, tx).captureArchive(f.options)).rejects.toThrow();
+  });
+  const initial = await f.knowledge.captureArchive(f.options);
+  await initial.abort();
+  const reopened = await reopen();
+  const raw = await openKnowledge(reopened).getStorage();
+  const checked = await withWithdrawalChecks(raw, () => {
+    throw Error('No imported sources');
+  });
+  const knowledge = checkedKnowledge(reopened, checked);
+  await expect(openKnowledge(reopened).captureArchive(f.options)).rejects.toThrow();
+  for (const callbacks of [f.options.authority, f.options.sink]) {
+    for (const [key, callback] of Object.entries(callbacks)) {
+      Object.defineProperty(callbacks, key, {
+        value: (...args: unknown[]) => {
+          for (const arg of args) if (arg && typeof arg === 'object') expect(arg).not.toHaveProperty('transaction');
+          return Reflect.apply(callback, callbacks, args);
+        },
+      });
+    }
+  }
   const put = f.options.sink.put;
   f.options.sink.put = async (...args) => {
     await put(...args);
