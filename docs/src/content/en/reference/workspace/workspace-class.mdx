@@ -121,6 +121,14 @@ await workspace.init()
     isOptional: true,
   },
   {
+    name: 'skillDescriptionOverflow',
+    type: "'error' | 'warn' | 'truncate'",
+    description:
+      "How to handle a SKILL.md whose `description` is longer than 1,024 characters. `'error'` skips the skill and logs why. `'warn'` loads the skill with its full description and logs a warning. `'truncate'` loads the skill with the description cut to 1,024 characters and logs a warning.",
+    isOptional: true,
+    defaultValue: "'error'",
+  },
+  {
     name: 'onMount',
     type: 'OnMountHook',
     description:

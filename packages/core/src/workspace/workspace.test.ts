@@ -852,6 +852,56 @@ Line 3 conclusion`;
       expect(skills1).toBe(skills2);
     });
 
+    describe('skillDescriptionOverflow', () => {
+      const longDescription = 'Handles long descriptions. '.repeat(60).trim();
+
+      beforeEach(async () => {
+        expect(longDescription.length).toBeGreaterThan(1024);
+        await fs.mkdir(path.join(tempDir, 'skills', 'verbose'), { recursive: true });
+        await fs.writeFile(
+          path.join(tempDir, 'skills', 'verbose', 'SKILL.md'),
+          skillContent('verbose', longDescription),
+        );
+      });
+
+      it('should skip a skill whose description is too long by default', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const workspace = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }), skills: ['skills'] });
+
+        expect(await workspace.skills!.list()).toEqual([]);
+        warn.mockRestore();
+      });
+
+      it("should load the full description and warn with 'warn'", async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const workspace = new Workspace({
+          filesystem: new LocalFilesystem({ basePath: tempDir }),
+          skills: ['skills'],
+          skillDescriptionOverflow: 'warn',
+        });
+
+        const skill = await workspace.skills!.get('verbose');
+        expect(skill?.description).toBe(longDescription);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('description'));
+        warn.mockRestore();
+      });
+
+      it("should load the skill with a truncated description and warn with 'truncate'", async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const workspace = new Workspace({
+          filesystem: new LocalFilesystem({ basePath: tempDir }),
+          skills: ['skills'],
+          skillDescriptionOverflow: 'truncate',
+        });
+
+        const skill = await workspace.skills!.get('verbose');
+        expect(skill?.description).toBe(longDescription.slice(0, 1024));
+        expect((await workspace.skills!.list()).map(s => s.description)).toEqual([longDescription.slice(0, 1024)]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('truncated'));
+        warn.mockRestore();
+      });
+    });
+
     describe('with a dynamic filesystem resolver', () => {
       let remoteDir: string;
       let hostDir: string;

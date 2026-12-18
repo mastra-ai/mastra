@@ -8,7 +8,8 @@
 import { isGlobPattern, resolvePathPattern } from '../glob';
 import type { ReaddirEntry } from '../glob';
 import type { IndexDocument, SearchResult } from '../search';
-import { extractSkillFrontmatter, validateSkillMetadata } from './schemas';
+import { extractSkillFrontmatter, SKILL_LIMITS, validateSkillMetadata } from './schemas';
+import type { SkillDescriptionOverflow } from './schemas';
 import type { SkillSource as SkillSourceInterface } from './skill-source';
 import type {
   ContentSource,
@@ -91,6 +92,11 @@ export interface WorkspaceSkillsImplConfig {
   searchEngine?: SkillSearchEngine;
   /** Validate skills on load (default: true) */
   validateOnLoad?: boolean;
+  /**
+   * How to handle a skill description longer than the 1024-character limit.
+   * Default: 'error' (the skill is not loaded)
+   */
+  skillDescriptionOverflow?: SkillDescriptionOverflow;
   /** Assert that the owning workspace can still serve skill operations. */
   assertAvailable?: () => void;
   /**
@@ -124,6 +130,7 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
   readonly #skillsResolver: SkillsResolver;
   readonly #searchEngine?: SkillSearchEngine;
   readonly #validateOnLoad: boolean;
+  readonly #skillDescriptionOverflow: SkillDescriptionOverflow;
   readonly #assertAvailable?: () => void;
   readonly #checkSkillFileMtime: boolean;
   readonly #searchNamespace?: string;
@@ -182,6 +189,7 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
     this.#skillsResolver = config.skills;
     this.#searchEngine = config.searchEngine;
     this.#validateOnLoad = config.validateOnLoad ?? true;
+    this.#skillDescriptionOverflow = config.skillDescriptionOverflow ?? 'error';
     this.#assertAvailable = config.assertAvailable;
     this.#checkSkillFileMtime = config.checkSkillFileMtime ?? false;
     this.#searchNamespace = config.searchNamespace;
@@ -298,6 +306,7 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
       skills: paths,
       searchEngine: this.#searchEngine,
       validateOnLoad: this.#validateOnLoad,
+      skillDescriptionOverflow: this.#skillDescriptionOverflow,
       assertAvailable: this.#assertAvailable,
       checkSkillFileMtime: this.#checkSkillFileMtime,
       // Nest under this instance's namespace so views built for different
@@ -1358,6 +1367,14 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
       }
     }
 
+    if (
+      this.#skillDescriptionOverflow === 'truncate' &&
+      typeof metadata.description === 'string' &&
+      metadata.description.length > SKILL_LIMITS.MAX_DESCRIPTION_LENGTH
+    ) {
+      metadata.description = metadata.description.slice(0, SKILL_LIMITS.MAX_DESCRIPTION_LENGTH);
+    }
+
     // Discover reference, script, and asset files (parallel — independent subdirs)
     const [references, scripts, assets] = await Promise.all([
       this.#discoverFilesInSubdir(skillPath, 'references'),
@@ -1387,7 +1404,12 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
     dirName: string,
     instructions?: string,
   ): { valid: boolean; errors: string[]; warnings: string[] } {
-    const result = validateSkillMetadata({ metadata, directoryName: dirName, instructions });
+    const result = validateSkillMetadata({
+      metadata,
+      directoryName: dirName,
+      instructions,
+      descriptionOverflow: this.#skillDescriptionOverflow,
+    });
 
     // Log warnings if any
     if (result.warnings.length > 0) {
