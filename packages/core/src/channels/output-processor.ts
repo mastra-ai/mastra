@@ -1,4 +1,5 @@
 import type { Adapter, Thread } from 'chat';
+import { z } from 'zod';
 
 import type { IMastraLogger } from '../logger/logger';
 import { parseMemoryRequestContext } from '../memory/types';
@@ -23,6 +24,9 @@ import type { ChannelAdapterBaseConfig, ToolDisplay, ToolDisplayFn } from './typ
  *
  * @internal
  */
+/** The requester a render context restored from a JSON snapshot still names. */
+const restoredRequester = z.object({ requesterId: z.string().optional() });
+
 export interface ChatChannelRenderContext {
   adapter: Adapter;
   chatThread: Thread;
@@ -48,6 +52,8 @@ export interface ChatChannelRenderContext {
   onAbort?: 'flush' | 'discard';
   /** Set on the run an Approve click resumes: the card, and who pressed Approve. */
   approvalContext?: { toolCallId: string; messageId: string; byUser?: string };
+  /** Who started the run, when a person did; tool messages may go to them alone. */
+  requesterId?: string;
 }
 
 /** Chunks that carry reply text, kept out of the channel by `textDisplay: 'hidden'`. */
@@ -264,7 +270,10 @@ export class ChatChannelOutputProcessor {
 
     const threadId = parseMemoryRequestContext(requestContext)?.thread?.id;
     if (this.#agentChannels && threadId) {
-      const rebuilt = await this.#agentChannels.buildRenderContextForThread(threadId);
+      // The husk keeps its data, so requester-only cards still go to the person who asked.
+      const { requesterId } =
+        restoredRequester.safeParse(requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY)).data ?? {};
+      const rebuilt = await this.#agentChannels.buildRenderContextForThread(threadId, { requesterId });
       // Cache `null` too, so a non-channel thread isn't re-resolved per chunk.
       state.render = rebuilt ?? null;
       return rebuilt ?? undefined;
@@ -317,6 +326,7 @@ export class ChatChannelOutputProcessor {
             typingGate: render.typingGate,
             formatError,
             textFormat: render.textFormat,
+            requesterId: render.requesterId,
           })
         : runStaticDriver({
             stream: wrapped,
@@ -332,6 +342,7 @@ export class ChatChannelOutputProcessor {
             formatError,
             textFormat: render.textFormat,
             onAbort: render.onAbort,
+            requesterId: render.requesterId,
           })
     ).catch(err => {
       // Prevent unhandled rejection if the driver fails before a terminal chunk

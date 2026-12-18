@@ -269,6 +269,13 @@ const agent = new Agent({
       "Who may approve or deny a pending tool call in this adapter's channel. By default, anyone who can see the card can respond. Set `'requester'` to let only the user who triggered the call respond when their identity was recorded; runs without a recorded requester (such as scheduled runs) still allow another channel member to respond. Pending-approval and thread-mapping checks always apply.",
   },
   {
+    name: 'approvalHold',
+    type: '{ ms: number }',
+    isOptional: true,
+    description:
+      "What a new message does while the thread's run waits on a tool approval. Unset, the message waits with the run until someone responds to the card. Set, a new message from the person who asked declines their pending approval and gets answered. Anyone else is told privately who the run waits on, until `ms` has passed since the card was posted; after that, their message declines the approval and gets answered too. Checked when a message arrives, not on a timer.",
+  },
+  {
     name: 'typingStatus',
     type: 'boolean | ((chunk: AgentChunkType, ctx: TypingStatusContext) => string | false | null | undefined | void)',
     isOptional: true,
@@ -431,6 +438,22 @@ const agent = new Agent({
   },
 })
 ```
+
+### Private tool messages
+
+Add `visibility: 'requester'` to a `post` result to show the message only to the person whose message started the run. On Slack, it posts as an ephemeral message. Because only the requester sees the buttons, nobody else in the channel can approve, deny, or open a link on their behalf.
+
+```typescript
+toolDisplay: event => {
+  if (event.kind !== 'approval') return undefined
+
+  return { kind: 'post', message: approvalCard(event), visibility: 'requester' }
+}
+```
+
+The message posts to everyone in a DM, when no person started the run (such as a scheduled run), and on platforms without ephemeral messages, where the buttons must stay in the thread to resume the run. A private message is always a new post, so it doesn't replace a card everyone already sees.
+
+After the requester selects a button, the `approved` and `denied` messages replace the private card for them only. A tool result replaces it too when `toolDisplay` returns a `post` for `result` events; the example above returns `undefined`, so it shows no result. Anything that replaces a private card stays private, even when the card can no longer be edited. If a server that didn't post the card handles the answer, Mastra no longer knows who asked, so the resumed run's private messages go to the person who answered. Slack removes ephemeral messages when the requester reloads or switches devices.
 
 ## Generative UI cards
 
