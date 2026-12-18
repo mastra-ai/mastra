@@ -839,11 +839,13 @@ describe('/trust', () => {
         workspaceTrust: { projectRoot, trusted: true, sources, setTrusted },
       },
     });
+    state.session.run.isRunning.mockReturnValue(true);
     await dispatchSlashCommand('/trust', state as any, () => ({}) as any);
-    return { screens, sequence, projectRoot };
+    return { screens, sequence, projectRoot, abort: state.session.abort };
   }
   it.each(['\r', '\x1b'])('opens the current choice and leaves it intact on cancel %s', async key => {
-    const { screens, sequence, projectRoot } = await open([[key]]);
+    const { screens, sequence, projectRoot, abort } = await open([[key]]);
+    expect(abort).not.toHaveBeenCalled();
     expect(sequence).toEqual(['dialog']);
     expect(screens[0]).toContain('Trusted');
     expect(screens[0]).toContain('Remove trust');
@@ -852,7 +854,8 @@ describe('/trust', () => {
     expect(await askWorkspaceTrust(projectRoot, ['hooks'], { prompt: async () => false })).toBe(true);
   });
   it('unloads before asking again when workspace entries exist', async () => {
-    const { screens, sequence, projectRoot } = await open([['\x1b[A', '\r'], ['\x1b']]);
+    const { screens, sequence, projectRoot, abort } = await open([['\x1b[A', '\r'], ['\x1b']]);
+    expect(abort).toHaveBeenCalledOnce();
     expect(sequence).toEqual(['dialog', 'false', 'dialog']);
     expect(screens[1]).toContain("Don't trust (skip these)");
     const prompt = vi.fn(async () => undefined);

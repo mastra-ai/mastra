@@ -266,6 +266,7 @@ async function bootLocal(
     analytics,
     authStorage,
     mcpManager,
+    workspaceTrust: result.workspaceTrust,
     pluginManager: result.pluginManager,
     storageMaintenance: result.storageMaintenance,
     processMemoryDiagnostics,

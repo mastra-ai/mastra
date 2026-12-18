@@ -59,7 +59,7 @@ export interface McpManager {
   /** Start init in the background. Returns a promise that resolves with status when done. */
   initInBackground(): Promise<McpInitResult>;
   /** Disconnect all servers, reload config from disk, reconnect. */
-  reload(): Promise<void>;
+  reload(trusted?: boolean): Promise<void>;
   /** Reconnect a single server by name. Returns updated status. */
   reconnectServer(name: string): Promise<McpServerStatus>;
   /**
@@ -245,7 +245,7 @@ export function createMcpManager(
     return { ...base, mcpServers: { ...base.mcpServers, ...extraServers } };
   };
 
-  const trustWorkspace = options?.trustWorkspace === true;
+  let trustWorkspace = options?.trustWorkspace === true;
   const readConfig = () =>
     applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery, trustWorkspace));
   let config = readConfig();
@@ -519,7 +519,10 @@ export function createMcpManager(
       });
     }
 
+    const attemptsAtStart = connectAttempts;
     const { MCPClient } = await loadMcpModule();
+    // A reload during the import retired this configuration before a client existed.
+    if (attemptsAtStart !== connectAttempts) return;
     serverDefs = buildServerDefs(servers);
     const attemptClient = new MCPClient({
       id: 'mastra-code-mcp',
@@ -681,8 +684,8 @@ export function createMcpManager(
 
   /** Tear down all connections and reconnect every enabled server. */
   async function rebuildConnections(): Promise<void> {
-    await disconnect();
     tools = {};
+    await disconnect();
     serverStatuses = new Map();
     stderrLogs = new Map();
     initialized = false;
@@ -744,7 +747,8 @@ export function createMcpManager(
       };
     },
 
-    async reload() {
+    async reload(trusted = trustWorkspace) {
+      trustWorkspace = trusted;
       config = readConfig();
       projectServerOverrides = new Map(Object.entries(loadProjectServerOverrides(projectDir)));
       globalDisableState = loadGlobalDisableState();

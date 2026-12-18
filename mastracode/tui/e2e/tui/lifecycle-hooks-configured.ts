@@ -136,6 +136,13 @@ console.log('HOOK_BLOCK_LOG=after:UserPromptSubmit:true');
     terminal.submit('!node .mastracode/assert-hook-log.cjs');
     await runtime.waitForScreenText(/HOOK_BLOCK_LOG=after:UserPromptSubmit:true/i, terminal);
 
+    terminal.submit('/trust');
+    await runtime.waitForScreenText(/Remove trust/, terminal);
+    terminal.write('\x1b[A');
+    terminal.write('\r');
+    await runtime.waitForScreenText(/Don't trust \(skip these\)/, terminal);
+    terminal.write('\r');
+    await terminal.flushInput?.();
     terminal.keyCtrlC();
     runtime.printScreen('after Ctrl-C', terminal);
   },

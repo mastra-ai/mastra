@@ -91,7 +91,12 @@ export class PluginManager {
     return () => this.githubUpdateListeners.delete(listener);
   }
 
-  async reload(): Promise<LoadedPlugin[]> {
+  async reload(trustWorkspace = this.trustWorkspace): Promise<LoadedPlugin[]> {
+    if (this.trustWorkspace !== trustWorkspace) {
+      this.trustWorkspace = trustWorkspace;
+      // An entry watcher may still be loading the previous registry. Never reuse that result.
+      if (this.reloadInFlight) await this.reloadInFlight.catch(() => undefined);
+    }
     if (this.reloadInFlight) return this.reloadInFlight;
 
     this.reloadInFlight = (async () => {

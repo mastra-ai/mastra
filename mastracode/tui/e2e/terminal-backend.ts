@@ -496,6 +496,7 @@ async function startMastraCodeApp(
   const tui = new MastraTUI({
     controller: result.controller,
     session: result.session,
+    workspaceTrust: result.workspaceTrust,
     hookManager: result.hookManager,
     authStorage: result.authStorage,
     mcpManager: result.mcpManager,

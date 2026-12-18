@@ -6,15 +6,12 @@ import { getClaudeSettingsPath, getProjectMcpPath, getRootMcpPath } from './mcp/
 import { getPluginRegistryPath } from './plugins/paths.js';
 import type { MastraCodeConfig } from './index.js';
 
-/** Resolve once before creating managers. A later reload uses the same decision. */
-export async function resolveWorkspaceTrust(
+export function workspaceSources(
   projectRoot: string,
   configDir: string,
   homeDir = homedir(),
   config?: MastraCodeConfig,
-): Promise<boolean> {
-  const choice = config?.trustWorkspace;
-  if (choice === true) return true;
+) {
   const isHome = resolve(homeDir) === resolve(projectRoot);
   const sources: string[] = [];
   if (!config?.disableHooks && !isHome && existsSync(getProjectHooksPath(projectRoot, configDir))) {
@@ -31,6 +28,18 @@ export async function resolveWorkspaceTrust(
   if (!config?.disablePlugins && !isHome && existsSync(getPluginRegistryPath('project', { projectRoot, configDir }))) {
     sources.push('plugins');
   }
+  return sources;
+}
+
+export async function resolveWorkspaceTrust(
+  projectRoot: string,
+  configDir: string,
+  homeDir = homedir(),
+  config?: MastraCodeConfig,
+): Promise<boolean> {
+  const choice = config?.trustWorkspace;
+  if (choice === true) return true;
+  const sources = workspaceSources(projectRoot, configDir, homeDir, config);
   if (!sources.length) return false;
   if (typeof choice === 'function') return (await choice(projectRoot, sources)) === true;
   process.stderr.write(

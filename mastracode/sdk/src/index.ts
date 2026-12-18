@@ -182,7 +182,7 @@ import { FOREIGN_THREAD, findWakeSession, sessionLeaseScopes } from './utils/wak
 import type { WakeSession } from './utils/wake-session.js';
 import { registerWorkflowBuilderPrimitives } from './workflows/register-primitives.js';
 
-import { resolveWorkspaceTrust } from './workspace-trust.js';
+import { resolveWorkspaceTrust, workspaceSources } from './workspace-trust.js';
 
 // Global retry policy for transient provider failures (e.g. dropped sockets and server errors).
 // Applied centrally to every model call via StreamErrorRetryProcessor, independent of model-pack
@@ -682,7 +682,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   }
 
   const project = detectProject(cwd);
-  const trustWorkspace = await resolveWorkspaceTrust(project.rootPath, configDir, homeDir, config);
+  let trustWorkspace = await resolveWorkspaceTrust(project.rootPath, configDir, homeDir, config);
 
   // Load .env file from cwd if present (for observability API keys, etc.)
   if (!config?.disableEnvFile) {
@@ -2190,6 +2190,22 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     memory,
     knowledge,
     knowledgeKey,
+    workspaceTrust: {
+      projectRoot: project.rootPath,
+      configDir,
+      homeDir,
+      get sources() {
+        return workspaceSources(project.rootPath, configDir, homeDir, config);
+      },
+      get trusted() {
+        return trustWorkspace;
+      },
+      async setTrusted(trusted: boolean) {
+        trustWorkspace = trusted;
+        hookManager?.reload(trusted);
+        await Promise.all([mcpManager?.reload(trusted), pluginManager?.reload(trusted)]);
+      },
+    },
     mcpManager,
     hookManager,
     pluginManager,

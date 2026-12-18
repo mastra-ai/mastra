@@ -23,14 +23,7 @@ function plain(text: string) {
 }
 
 export class WorkspaceTrustPrompt {
-  private choices = new SelectList(
-    [
-      { label: 'Trust this folder', value: 'trust' },
-      { label: "Don't trust (skip these)", value: 'skip' },
-    ],
-    2,
-    getSelectListTheme(),
-  );
+  private choices: SelectList;
   private offset = 0;
   private pageSize = 1;
   private finished = false;
@@ -40,7 +33,16 @@ export class WorkspaceTrustPrompt {
     private groups: TrustGroup[],
     private rows: () => number,
     private complete: (choice?: boolean) => void,
+    private status?: 'Trusted' | 'Not trusted' | 'Not decided',
   ) {
+    this.choices = new SelectList(
+      [
+        { label: status === 'Trusted' ? 'Remove trust' : 'Trust this folder', value: 'confirm' },
+        { label: status ? 'Cancel' : "Don't trust (skip these)", value: 'skip' },
+      ],
+      2,
+      getSelectListTheme(),
+    );
     this.choices.setSelectedIndex(1);
   }
 
@@ -60,7 +62,9 @@ export class WorkspaceTrustPrompt {
       return;
     }
     this.finished = true;
-    this.complete(matchesKey(data, 'enter') ? this.choices.getSelectedItem()?.value === 'trust' : undefined);
+    const confirm = this.choices.getSelectedItem()?.value === 'confirm';
+    if (!matchesKey(data, 'enter') || (this.status && !confirm)) return this.complete();
+    this.complete(this.status === 'Trusted' ? false : confirm);
   }
 
   render(width: number) {
@@ -68,9 +72,9 @@ export class WorkspaceTrustPrompt {
     const { fg, bold } = theme;
     const folder = plain(basename(this.root) || this.root);
     const title =
-      bold(fg('text', 'Trust ')) +
+      bold(fg('text', this.status ? `${this.status}  ·  ` : 'Trust ')) +
       bold(fg('accent', truncateToWidth(folder, Math.max(1, room - 28)))) +
-      bold(fg('text', '?'));
+      (this.status ? '' : bold(fg('text', '?')));
     const header = [title, fg('muted', 'This folder can load the following:')];
     const lines =
       room >= 60 && this.rows() >= 20
@@ -103,8 +107,13 @@ export class WorkspaceTrustPrompt {
       fg('dim', '─'.repeat(room)),
       ...this.choices.render(room),
       '',
-      fg('muted', 'Enter saves your choice. Run /trust to reset.'),
-      fg('dim', '↑↓ Select   Enter Confirm   Esc Skip once'),
+      fg(
+        'muted',
+        this.status
+          ? 'Changes apply immediately to this session.'
+          : 'Enter saves your choice. Run /trust to change it.',
+      ),
+      fg('dim', this.status ? '↑↓ Select   Enter Confirm   Esc Cancel' : '↑↓ Select   Enter Confirm   Esc Skip once'),
     );
     return lines.map(line => truncateToWidth('  ' + line, width));
   }
@@ -137,23 +146,33 @@ export async function askWorkspaceTrust(
   options: { configDir?: string; homeDir?: string; prompt?: typeof showPrompt } = {},
 ) {
   const root = realpathSync(projectRoot);
-  const file = decisionFile(root);
-  try {
-    const saved = JSON.parse(readFileSync(file, 'utf8'));
-    if (saved?.root === root && typeof saved.trusted === 'boolean') return saved.trusted;
-  } catch {
-    // Missing or unreadable choices require a new decision.
-  }
+  const saved = readWorkspaceTrust(root);
+  if (saved !== undefined) return saved;
   const choice = await (options.prompt ?? showPrompt)(
     root,
     workspacePreview({ projectRoot, configDir: options.configDir, homeDir: options.homeDir }, sources),
   );
   if (choice === undefined) return false;
+  saveWorkspaceTrust(root, choice);
+  return choice;
+}
+
+export function readWorkspaceTrust(root: string): boolean | undefined {
+  try {
+    const saved = JSON.parse(readFileSync(decisionFile(root), 'utf8'));
+    if (saved?.root === root && typeof saved.trusted === 'boolean') return saved.trusted;
+  } catch {
+    // Missing or unreadable choices require a new decision.
+  }
+  return undefined;
+}
+
+export function saveWorkspaceTrust(root: string, choice: boolean) {
+  const file = decisionFile(root);
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeFileSync(file, JSON.stringify({ root, trusted: choice }), { mode: 0o600 });
   } catch {
     process.stderr.write('Could not save workspace trust. This choice applies only to this session.\n');
   }
-  return choice;
 }

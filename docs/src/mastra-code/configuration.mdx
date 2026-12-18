@@ -335,7 +335,7 @@ PowerShell passthrough uses `-EncodedCommand` and preserves native command exit 
 
 ## Workspace trust
 
-When a workspace defines hooks, MCP servers, or plugins, Mastra Code asks before loading them. Choose **Trust** to allow them or **Don't trust** to continue without them. The TUI remembers your choice for this folder. Press **Esc** to skip once without saving. To change a saved choice, run `/trust` and restart Mastra Code. Your user-level configuration still loads.
+When a workspace defines hooks, MCP servers, or plugins, Mastra Code asks before loading them. Choose **Trust** to allow them or **Don't trust** to continue without them. The TUI remembers your choice for this folder. Press **Esc** to skip once without saving. Run `/trust` to review the current choice and the entries it covers. **Cancel** leaves the choice unchanged. **Remove trust** stops workspace MCP servers and unloads workspace hooks and plugins immediately. If the folder has entries, Mastra Code asks again. Your user-level configuration still loads.
 
 This choice covers `.mastracode/hooks.json`, `.mastracode/plugins/plugins.json`, and the project MCP files listed below. Headless runs and the SDK ignore saved TUI choices. Use `--trust-workspace` for a headless run or pass `trustWorkspace: true` to `createMastraCode()` to allow project configuration.
 

@@ -513,7 +513,7 @@ export function setupAutocomplete(state: TUIState): void {
     },
     {
       name: 'trust',
-      description: 'Forget the workspace trust choice and ask again on restart',
+      description: 'Review or change trust for this folder',
     },
     {
       name: 'schedules',

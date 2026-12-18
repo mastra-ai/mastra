@@ -2,7 +2,6 @@
  * Slash command dispatcher: routes command strings to extracted handlers.
  */
 import { processSlashCommand } from '@mastra/code-sdk/utils/slash-command-processor';
-import { resetWorkspaceTrust } from '../workspace-trust.js';
 import { insertChatComponentWithBoundarySpacing } from './chat-boundary-reconciliation.js';
 import { startGoalWithDefaults } from './commands/goal.js';
 import {
@@ -61,6 +60,7 @@ import {
   handleProfileCommand,
 } from './commands/index.js';
 import { isCurrentThreadActive, sendSlashCommandMessage } from './commands/send-slash-command-message.js';
+import { handleTrustCommand } from './commands/trust.js';
 import type { SlashCommandContext } from './commands/types.js';
 import { SlashCommandComponent } from './components/slash-command.js';
 import { showError, showInfo } from './display.js';
@@ -111,6 +111,7 @@ const MENU_COMMANDS = new Set([
   'api-keys',
   'mcp',
   'plugins',
+  'trust',
   'browser',
   'github',
   'knowledge',
@@ -374,15 +375,7 @@ export async function dispatchSlashCommand(
       await handleGoalCommand(buildCtx(), args);
       return true;
     case 'trust':
-      try {
-        resetWorkspaceTrust(state.projectInfo.rootPath);
-        showInfo(
-          state,
-          'Forgot this folder’s trust choice. Restart Mastra Code to choose again. This session is unchanged.',
-        );
-      } catch {
-        showError(state, 'Could not reset workspace trust. Check access to the app data directory.');
-      }
+      await handleTrustCommand(state);
       return true;
     case 'schedules':
       await handleSchedulesCommand(buildCtx(), args);
