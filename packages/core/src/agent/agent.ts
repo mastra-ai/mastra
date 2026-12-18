@@ -1159,7 +1159,7 @@ function countParentAssistantSteps(messages: ModelMessage[]): number {
  * memory, and voice capabilities.
  *
  * Configure resumable streams with `durable`. For checkpoint-backed durable
- * execution, explicitly wrap the agent with `createDurableAgent`.
+ * execution, set `durable.executionEngine` to `'default'` or `'evented'`.
  *
  * @example
  * `yourModel` is your configured model.
@@ -1521,7 +1521,7 @@ export class Agent<
       if (legacyKeys.length) {
         this.logger.warn(
           `Agent "${this.id}" ignores durable execution options: ${legacyKeys.join(', ')}. ` +
-            'Use createDurableAgent({ agent, ...executionOptions }) to configure wrapper-specific options. ' +
+            'Set id and name on the Agent config. ' +
             'On native Agent, durable configures resumable streams and the execution engine.',
         );
       }
@@ -13240,7 +13240,7 @@ export class Agent<
     const config = typeof durable === 'object' ? durable : undefined;
     return this.executionEngine.getWorkflow({
       maxSteps: config?.maxSteps,
-      storesRunsInJournal: config?.storageVersion === 2,
+      storageVersion: config?.storageVersion,
       shouldPersistSnapshot: config?.shouldPersistSnapshot,
       logger: this.logger,
       guardrailLogger: this.guardrailLogger,
@@ -15262,12 +15262,12 @@ export class Agent<
       id: 'AGENT_DURABLE_METHOD_NOT_AVAILABLE',
       domain: ErrorDomain.AGENT,
       category: ErrorCategory.USER,
-      text: `Agent.${method}() requires durable execution. Set durable.executionEngine to 'default' or 'evented', or use createDurableAgent({ agent }).`,
+      text: `Agent.${method}() requires durable execution. Set durable.executionEngine to 'default' or 'evented'.`,
       details: { agentId: this.id, method },
     });
   }
 
-  /** Resume a suspended durable run. Requires createDurableAgent() or DurableAgent. */
+  /** Resume a suspended durable run. Requires a durable execution engine. */
   /**
    * Resume a suspended workflow execution.
    */
@@ -17073,7 +17073,7 @@ export class Agent<
     };
   }
 
-  /** Prepare a durable execution without starting it. Requires createDurableAgent() or DurableAgent. */
+  /** Prepare a durable execution without starting it. Requires a durable execution engine. */
   async prepare(
     messages: MessageListInput,
     options?: AgentExecutionOptions<TOutput>,

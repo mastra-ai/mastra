@@ -59,10 +59,22 @@ export async function withdrawalRead(
     );
   const node = (n: KnowledgeImporterNodeRecord) => visible([n.pageId]);
   const pin = (p: KnowledgeListedPin) => visible([p.pageId]);
-  const read = (target: object = tx, params = args) => Reflect.apply(Reflect.get(target, key), target, params);
+  // Proxy arguments are opaque, but each method name determines its result type.
+  function read<T extends object, K extends keyof T>(
+    target: T,
+    method: K,
+    params?: unknown[],
+  ): ReturnType<Extract<T[K], (...args: never[]) => unknown>>;
+  function read(target: object, method: PropertyKey, params = args): unknown {
+    return Reflect.apply(Reflect.get(target, method), target, params);
+  }
   const single = async <T>(row: T | null, check: (value: T) => Promise<boolean>) =>
     row && (await check(row)) ? row : null;
-  const paged = async <T>(target: object, field: string, predicate: (row: T) => Promise<boolean>) => {
+  const checkedPage = async <T, F extends string>(
+    field: F,
+    predicate: (row: T) => Promise<boolean>,
+    load: (params: unknown[]) => Promise<Record<F, T[]> & { next?: string | null; nextCursor?: string | null }>,
+  ) => {
     const nodes = key === 'listNodes';
     const cursorKey = nodes ? 'after' : 'cursor';
     const nextKey = nodes ? 'next' : 'nextCursor';
@@ -75,8 +87,8 @@ export async function withdrawalRead(
     let cursorToken: string | undefined;
     for (;;) {
       const params = { ...input, [cursorKey]: cursor };
-      const result = await read(target, nodes ? [args[0], params] : [params]);
-      const raw: string | undefined = result[nextKey];
+      const result = await load(nodes ? [args[0], params] : [params]);
+      const raw = result[nextKey];
       if (raw && seen.has(raw)) return deny();
       const next = raw ? await token(String(key), [nodes ? args[0] : null, input], generation, raw) : result[nextKey];
       if (!requested || requested === cursorToken) {
@@ -86,42 +98,45 @@ export async function withdrawalRead(
       if (!raw) return deny();
       seen.add(raw);
       cursor = raw;
-      cursorToken = next;
+      cursorToken = next ?? undefined;
     }
   };
 
   switch (key) {
     case 'getPage':
     case 'getPageByPath':
-      return single(await read(), page);
+      return single(await read(tx, key), page);
     case 'getPages':
     case 'getPageParents':
     case 'getScopesByAddress':
     case 'findPagesByName':
-      return filter(await read(), page);
+      return filter(await read(tx, key), page);
     case 'getPagesByPaths':
     case 'getPagesAtPaths': {
       const results = [];
-      for (const row of await read()) results.push(await single(row, page));
+      for (const row of await read(tx, key)) results.push(await single(row, page));
       return results;
     }
     case 'getPageChains':
-    case 'findPagesByNames':
+    case 'findPagesByNames': {
+      const result = await read(tx, key);
+      for (const [id, rows] of Object.entries(result)) result[id] = await filter(rows, page);
+      return result;
+    }
     case 'listNotesByPages': {
-      const result = await read();
-      for (const id of Object.keys(result))
-        result[id] = key === 'listNotesByPages' ? await filter(result[id], note) : await filter(result[id], page);
+      const result = await read(tx, key);
+      for (const [id, rows] of Object.entries(result)) result[id] = await filter(rows, note);
       return result;
     }
     case 'listPages':
     case 'listChildPages':
     case 'listChildScopes':
-      return paged(tx, 'pages', page);
+      return checkedPage('pages', page, params => read(tx, key, params));
     case 'getNote':
-      return single(await read(), note);
+      return single(await read(tx, key), note);
     case 'listNotes':
     case 'listNotesMentioning':
-      return paged(tx, 'notes', note);
+      return checkedPage('notes', note, params => read(tx, key, params));
     case 'countNotes':
     case 'countChildScopes':
     case 'countChildPages': {
@@ -152,40 +167,40 @@ export async function withdrawalRead(
       return counts;
     }
     case 'searchPages':
-      return filter(await read(), (hit: KnowledgePageSearchHit) =>
+      return filter(await read(tx, key), (hit: KnowledgePageSearchHit) =>
         hit.type === 'note' ? note(hit.note) : page(hit.page),
       );
     case 'listPins':
       if ((args[0] as { count?: boolean }).count) return deny();
-      return paged(tx, 'pins', pin);
+      return checkedPage('pins', pin, params => read(tx, key, params));
     case 'listPinsByTier': {
-      const result = await read();
+      const result = await read(tx, key);
       if (result.total !== undefined) return deny();
       return { pins: await filter(result.pins, pin) };
     }
     case 'getSequence':
-      return single(await read(tx.sequences!), (s: { pageId: string }) => visible([s.pageId]));
+      return single(await read(tx.sequences!, key), (s: { pageId: string }) => visible([s.pageId]));
     case 'getItem':
-      return single(await read(tx.sequences!), item);
+      return single(await read(tx.sequences!, key), item);
     case 'getItemsByExternalId': {
-      const rows: Map<string, KnowledgeSequenceItemRecord> = await read(tx.sequences!);
+      const rows: Map<string, KnowledgeSequenceItemRecord> = await read(tx.sequences!, key);
       const kept = new Map<string, KnowledgeSequenceItemRecord>();
       for (const [id, row] of rows) if (await item(row)) kept.set(id, row);
       return kept;
     }
     case 'listItems':
-      return paged(tx.sequences!, 'items', item);
+      return checkedPage('items', item, params => read(tx.sequences!, key, params));
     case 'searchItems':
-      return filter(await read(tx.sequences!), item);
+      return filter(await read(tx.sequences!, key), item);
     case 'getNode':
     case 'getNodeByPage':
     case 'findNodeByAlias':
-      return single(await read(tx.importers!), node);
+      return single(await read(tx.importers!, key), node);
     case 'getNodes':
     case 'getNodesByPages':
-      return filter(await read(tx.importers!), node);
+      return filter(await read(tx.importers!, key), node);
     case 'listNodes':
-      return paged(tx.importers!, 'items', node);
+      return checkedPage('items', node, params => read(tx.importers!, key, params));
     // A partial link graph, index, history, schema or summary is not a valid repair input.
     default:
       return deny();

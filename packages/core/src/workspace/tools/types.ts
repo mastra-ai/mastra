@@ -24,6 +24,12 @@ export interface ToolConfigContext {
   workspace: object;
 }
 
+/** Context passed to a function-form `description` in a workspace tool config. */
+export interface ToolDescriptionContext extends ToolConfigContext {
+  /** The built-in description of the tool variant being registered. */
+  defaultDescription: string;
+}
+
 /**
  * Context available to dynamic tool config functions evaluated at execution time.
  * Includes `args` since the tool is being called with specific arguments.
@@ -126,6 +132,24 @@ export interface WorkspaceToolConfig {
    * ```
    */
   name?: string;
+
+  /**
+   * Description shown to the LLM in place of the built-in one.
+   * When a function, evaluated at tool-listing time with the built-in description
+   * (for the tool variant actually selected), requestContext, and workspace, so it
+   * can trim or extend the default rather than replace it.
+   *
+   * @example
+   * ```typescript
+   * tools: {
+   *   mastra_workspace_execute_command: { description: 'Run a shell command. The sandbox has no network.' },
+   *   mastra_workspace_list_files: {
+   *     description: ({ defaultDescription }) => defaultDescription.split('\n\n')[0],
+   *   },
+   * }
+   * ```
+   */
+  description?: string | ((context: ToolDescriptionContext) => string | Promise<string>);
 
   /**
    * For write tools only: require reading a file before writing to it.

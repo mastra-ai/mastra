@@ -10,7 +10,11 @@ import {
   TABLE_KNOWLEDGE_PAGES_STATE,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { KnowledgeSchemaResetRequiredError, KnowledgeStorage, KnowledgeWithdrawalLedger } from '@mastra/core/storage';
+import {
+  KnowledgeSchemaResetRequiredError,
+  KnowledgeStorage,
+  KnowledgeUnsupportedCapabilityError,
+} from '@mastra/core/storage';
 import type { KnowledgePage, KnowledgePageStore } from '@mastra/core/storage';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
@@ -97,10 +101,10 @@ export function libsqlKnowledgeTransaction(view: KnowledgeStorage): Transaction 
 }
 
 /** Per database client, so a store and its transaction views agree on whether sequence tables exist. */
-const provisionedByClient = new WeakMap<object, { sequences: boolean }>();
-function sequenceTables(client: object): { sequences: boolean } {
+const provisionedByClient = new WeakMap<object, { sequences: boolean; importerNodeColumns: boolean }>();
+function sequenceTables(client: object): { sequences: boolean; importerNodeColumns: boolean } {
   let state = provisionedByClient.get(client);
-  if (!state) provisionedByClient.set(client, (state = { sequences: false }));
+  if (!state) provisionedByClient.set(client, (state = { sequences: false, importerNodeColumns: false }));
   return state;
 }
 
@@ -118,9 +122,11 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return KNOWLEDGE_IMPORTER_DDL.map(statement => `${statement};`);
   }
 
-  override get withdrawals() {
+  get withdrawals() {
+    if (!('createWithdrawalLedger' in this) || typeof this.createWithdrawalLedger !== 'function')
+      throw new KnowledgeUnsupportedCapabilityError('withdrawals');
     const db = this.#inTransaction ?? this.#client;
-    return new KnowledgeWithdrawalLedger({
+    return this.createWithdrawalLedger({
       init: async () => {
         await this.#transaction(async tx => {
           await tx.execute(
@@ -134,14 +140,14 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       lock: async () => {
         if (!this.#inTransaction) throw new Error('Withdrawal requires a transaction');
       },
-      values: async (kind, key) =>
+      values: async (kind: string, key: string) =>
         (
           await db.execute({
             sql: 'SELECT value FROM mastra_knowledge_withdrawals WHERE kind=? AND subject=?',
             args: [kind, key],
           })
         ).rows.map(row => String(row.value)),
-      append: async (kind, key, value) => {
+      append: async (kind: string, key: string, value: string) => {
         await db.execute({
           sql: 'INSERT INTO mastra_knowledge_withdrawals (kind,subject,value) VALUES (?,?,?) ON CONFLICT DO NOTHING',
           args: [kind, key, value],
@@ -179,9 +185,20 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         : {}),
     });
     if (coreFeatures.has('knowledge-importers')) {
+      const shared = sequenceTables(this.#client);
       this.#importers = new LibSQLKnowledgeImporters({
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
+        // A view's schema changes commit only with the enclosing transaction, so a view reads the
+        // shared column flag but never sets it: an outer rollback would leave it claiming columns gone.
+        provisioned: this.#inTransaction
+          ? {
+              get importerNodeColumns() {
+                return shared.importerNodeColumns;
+              },
+              set importerNodeColumns(_value: boolean) {},
+            }
+          : shared,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {
