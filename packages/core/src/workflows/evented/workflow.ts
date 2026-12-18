@@ -109,8 +109,10 @@ import { EventedExecutionEngine } from './execution-engine';
 import {
   isTripwireChunk,
   createTripWireFromChunk,
+  endCanceledRunSpan,
   getTextDeltaFromChunk,
   markUndispatched,
+  startWorkflowRunSpan,
   withoutAuthToken,
 } from './helpers';
 import type { TripwireChunk } from './helpers';
@@ -2137,15 +2139,11 @@ export class EventedRun<
     // carry the non-serializable AISpan. Create the WORKFLOW_RUN span here and
     // hold it on Mastra keyed by runId; the event processor nests each step's
     // spans under it (see `WorkflowEventProcessor.resolveRunTracingContext`).
-    const workflowSpan = getOrCreateSpan({
-      type: SpanType.WORKFLOW_RUN,
-      outcome: null,
-      name: `workflow run: '${this.workflowId}'`,
-      entityType: EntityType.WORKFLOW_RUN,
-      entityId: this.workflowId,
-      entityName: this.workflowId,
+    const workflowSpan = startWorkflowRunSpan({
+      workflowId: this.workflowId,
+      runId: this.runId,
+      resourceId: this.resourceId,
       input: inputDataToUse,
-      metadata: { resourceId: this.resourceId, runId: this.runId },
       tracingPolicy: this.tracingPolicy,
       tracingContext,
       requestContext,
@@ -2341,6 +2339,7 @@ export class EventedRun<
 
     // Dispatch-only callers do not own execution spans; the worker may run in
     // another process, so no local span or tracing registry entry is created here.
+    // The worker that takes the start opens the run span (see `processWorkflowStart`).
     // execute() still waits for the worker's finish event in the background so the
     // workflow's onFinish/onError callbacks run, as they do for start(). (#29391)
     let markDispatched!: () => void;
@@ -3164,18 +3163,7 @@ export class EventedRun<
     await this.runStorage.updateHeader({ status: 'canceled' });
     this.markCanceled();
 
-    // End the whole span tree now: a step that ignores abortSignal keeps running, so the
-    // execution engine may never unwind and no span in the tree would otherwise be ended.
-    const span = this.workflowRunSpan;
-    // Older observability implementations may only support end({ endTree: true }).
-    const endTree = span?.endTree ?? span?.end;
-    endTree?.call(span, {
-      endTree: true,
-      outcome: 'abort',
-      stopReason: 'caller_cancelled',
-      stopReasonContext: null,
-      attributes: { status: 'canceled' },
-    });
+    endCanceledRunSpan(this.workflowRunSpan);
 
     await this.cancelSuspendedNestedRuns();
   }
