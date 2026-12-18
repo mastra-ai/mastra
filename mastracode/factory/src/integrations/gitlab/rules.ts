@@ -304,6 +304,8 @@ async function withRuleTimeout<T>(promise: Promise<T>): Promise<T> {
 
 const MAX_STALE_RULE_ATTEMPTS = 3;
 
+type CurrentProjection = { title: string; labels: string[]; assignees: string[]; updatedAt?: string };
+
 export interface GitLabRulesIntegration {
   readWorkItem?: GitLabIntegrationBase['readWorkItem'];
   eventIntake?: (event: ParsedGitLabWebhook) => Promise<GitLabIngressResult>;
@@ -509,8 +511,8 @@ export class GitLabRules {
   }
 
   async evaluate(event: IntakeEvent, previous: number | null = null) {
-    const item = { ...event.item };
-    let observedAt = event.revision;
+    const item = event.item;
+    let projection: CurrentProjection | undefined;
     const { change, gitlab, pullRequest: mr } = event;
     if (!gitlab) throw Error('Missing GitLab facts');
     if (!event.revision) {
@@ -545,10 +547,13 @@ export class GitLabRules {
       ) {
         return { status: 'stale' as const, revision: previous };
       }
-      item.title = current.title;
-      item.labels = current.labels ?? [];
-      item.assignees = usernames(current.assignees);
-      if (revision !== undefined) observedAt = new Date(revision).toISOString();
+      // Live state belongs to the card, not to the actor or revision of this edge.
+      projection = {
+        title: current.title,
+        labels: current.labels ?? [],
+        assignees: usernames(current.assignees),
+        updatedAt: current.updated_at,
+      };
     }
     const users = (names?: string[]) => names?.map(username => ({ username }));
     const action = mr?.merged
@@ -575,7 +580,7 @@ export class GitLabRules {
           title: item.title,
           url: item.url,
           created_at: item.createdAt,
-          updated_at: observedAt,
+          updated_at: event.revision,
           author: { username: item.author },
           author_id: gitlab.authorId,
           labels: item.labels?.map(title => ({ title, color: gitlab.labelColors[title] })),
@@ -598,11 +603,15 @@ export class GitLabRules {
         },
       },
     };
-    const result = await this.ingest(parsed, event.targets);
-    return { status: result.status, revision: observedAt ? Date.parse(observedAt) : null };
+    const result = await this.ingest(parsed, event.targets, projection);
+    return { status: result.status, revision: event.revision ? Date.parse(event.revision) : previous };
   }
 
-  async ingest(parsed: ParsedGitLabWebhook, scope?: IntakeTarget[]): Promise<GitLabIngressResult> {
+  async ingest(
+    parsed: ParsedGitLabWebhook,
+    scope?: IntakeTarget[],
+    projection?: CurrentProjection,
+  ): Promise<GitLabIngressResult> {
     const event = eventName(parsed);
     const project = object(parsed.payload.project);
     const projectId = number(project?.id);
@@ -627,7 +636,9 @@ export class GitLabRules {
       )
         continue;
       await this.loadBoards(target.target);
-      results.push(await this.#ingestProject(parsed, event, projectId, projectPath, host, username, target));
+      results.push(
+        await this.#ingestProject(parsed, event, projectId, projectPath, host, username, target, projection),
+      );
     }
     return combined(results);
   }
@@ -671,6 +682,7 @@ export class GitLabRules {
     host: string,
     username: string,
     target: ProjectTarget,
+    projection?: CurrentProjection,
   ): Promise<GitLabIngressResult> {
     const factoryProject = await this.options.projects.get({
       orgId: target.target.orgId,
@@ -992,6 +1004,7 @@ export class GitLabRules {
     for (const [index, item] of candidates.entries()) {
       results.push(
         await this.#evaluate({
+          projection,
           parsed,
           event,
           projectId,
@@ -1153,6 +1166,7 @@ export class GitLabRules {
 
   async #evaluate(
     input: {
+      projection?: CurrentProjection;
       parsed: ParsedGitLabWebhook;
       event: FactoryGitLabEventName;
       projectId: number;
@@ -1320,6 +1334,22 @@ export class GitLabRules {
       if (decision?.type === 'reject') {
         outcome = { status: 'rejected', code: decision.code, reason: decision.reason };
       } else if (decision) {
+        const live = input.projection;
+        if (live && decision.type === 'upsertLinkedWorkItem') {
+          const observed =
+            decision.source === 'gitlab-issue'
+              ? context.issue
+              : decision.source === 'gitlab-pr'
+                ? context.mergeRequest
+                : undefined;
+          if (observed && decision.sourceKey === observed.sourceKey) {
+            decision = {
+              ...decision,
+              title: decision.title === observed.title ? live.title : decision.title,
+              metadata: { ...decision.metadata, labels: live.labels, assignees: live.assignees },
+            };
+          }
+        }
         decisions = validateFactoryRuleDecisions([decision]).map(entry => {
           assertFactoryDecisionTarget(
             entry,
@@ -1387,7 +1417,7 @@ export class GitLabRules {
     // so routes reading `item.labels` or `item.assignees` see them; a redelivery writes nothing.
     const lists =
       update && input.item && (update.type === 'work_item.updated' || context.item?.source === 'gitlab-pr')
-        ? currentLists(input.item, input.parsed.payload)
+        ? currentLists(input.item, input.parsed.payload, input.projection)
         : undefined;
     const committed = await this.options.storage.commitRuleEvaluation({
       orgId: input.orgId,
@@ -1429,9 +1459,13 @@ export class GitLabRules {
  * The labels and assignees a hook reports as current, with when GitLab changed them. A list from a
  * hook older than the one that last wrote it is left out, so a late hook can't roll it back.
  */
-function currentLists(item: Card, payload: Record<string, unknown>): Record<string, unknown> | undefined {
+function currentLists(
+  item: Card,
+  payload: Record<string, unknown>,
+  live?: CurrentProjection,
+): Record<string, unknown> | undefined {
   const changes = object(payload.changes);
-  const updatedAt = string(object(payload.object_attributes)?.updated_at);
+  const updatedAt = live?.updatedAt ?? string(object(payload.object_attributes)?.updated_at);
   const at = updatedAt === undefined ? Number.NaN : Date.parse(updatedAt);
   const metadata: Record<string, unknown> = {};
   for (const [list, names, key] of [
@@ -1443,7 +1477,7 @@ function currentLists(item: Card, payload: Record<string, unknown>): Record<stri
     const stored = item.metadata?.[key] ?? item.workItem.metadata?.[key];
     const storedAt = typeof stored === 'string' ? Date.parse(stored) : Number.NaN;
     if (!Number.isNaN(at) && !Number.isNaN(storedAt) && at < storedAt) continue;
-    metadata[list] = names(change.current);
+    metadata[list] = live?.[list] ?? names(change.current);
     if (!Number.isNaN(at)) metadata[key] = updatedAt;
   }
   return Object.keys(metadata).length > 0 ? metadata : undefined;

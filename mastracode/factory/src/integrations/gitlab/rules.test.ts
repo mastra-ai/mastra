@@ -252,6 +252,51 @@ describe('GitLabRules', () => {
     },
   );
 
+  it('keeps an undated opening separate from a later edit by another actor', async () => {
+    const opened = vi.fn(defaultGitLabRules.issueOpened!);
+    const edited = vi.fn((_: FactoryGitLabRuleContext) => undefined);
+    const { seeded, project, service, gitlab } = await setup({ rules: { issueOpened: opened, issueUpdated: edited } });
+    const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const input = issueOpened();
+    const current = { ...input.payload.object_attributes, title: 'Edited', updated_at: '2030-01-03T00:00:00Z' };
+    gitlab.readWorkItem = vi
+      .fn()
+      .mockResolvedValue({ ...current, labels: ['approved'], assignees: [{ username: 'bob' }] });
+    await service.accept(receipts, input);
+    await service.accept(receipts, {
+      ...input,
+      deliveryId: 'edit',
+      payload: {
+        ...input.payload,
+        user_username: 'bob',
+        user: { username: 'bob' },
+        object_attributes: { ...current, action: 'update' },
+        labels: [{ title: 'approved' }],
+        assignees: [{ username: 'bob' }],
+        changes: { title: { previous: 'Issue 42', current: 'Edited' } },
+      },
+    });
+    for (let i = 0; i < 2; i++) {
+      const [id] = await receipts.claim(2);
+      const pending = await receipts.resolve(id!);
+      const result = await service.evaluate(pending!.event, pending!.previousRevision);
+      await receipts.finish(id!, result.revision);
+    }
+    expect(opened.mock.calls[0]?.[0]).toMatchObject({
+      actor: { username: 'maintainer' },
+      issue: { title: 'Issue 42', labels: ['bug'], assignees: ['grace'] },
+    });
+    expect(edited.mock.calls[0]?.[0]).toMatchObject({
+      actor: { username: 'bob' },
+      issue: { title: 'Edited', labels: ['approved'], assignees: ['bob'] },
+    });
+    const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
+    expect(decisions[0]?.decision).toMatchObject({
+      title: 'Edited',
+      metadata: { labels: ['approved'], assignees: ['bob'] },
+    });
+  });
+
   it('does not close a reopened issue from an undated delivery', async () => {
     const { seeded, project, service, gitlab } = await setup();
     const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
