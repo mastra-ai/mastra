@@ -189,7 +189,7 @@ describe('withdrawal transactions', () => {
     });
     expect(await store.getPageByPath({ scopeId, path: ['root', 'child'], read: 'all' })).toBeNull();
     expect(await store.getPage({ id: pageId, read: 'all' })).toMatchObject({ id: pageId });
-    expect(await store.listPageActivity({ read: 'all' })).toEqual({ events: [] });
+    await expect(store.listPageActivity({ read: 'all' })).rejects.toMatchObject(denied);
   });
   it('does not reuse a stale receipt after a direct edit or restore', async () => {
     await store.transaction(async tx => {
@@ -298,6 +298,86 @@ describe('withdrawal transactions', () => {
     );
     expect((await rows.listNodes('b')).items.map(n => n.pageId)).toEqual([other.id]);
     expect(await rows.getNodeByPage(pageId)).toBeNull();
+  });
+  it('hides descendants, preserves pagination, and refuses incomplete maintenance reads', async () => {
+    const child = await store.createPage({ parentId: pageId, name: 'Private', provenance });
+    const visible = [];
+    for (const name of ['First', 'Last'])
+      visible.push((await store.createPage({ parentId: scopeId, name, provenance })).id);
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'hide', entities: [ref(pageId).entity], sources: [] }),
+    );
+    expect(await store.getPage({ id: child.id, read: 'all' })).toBeNull();
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const batch = await store.listChildPages({ read: 'all', parentId: scopeId, limit: 1, cursor });
+      seen.push(...batch.pages.map(p => p.id));
+      cursor = batch.nextCursor;
+      if (cursor) expect(cursor).not.toContain(pageId);
+      expect(seen.length).toBeLessThanOrEqual(2);
+    } while (cursor);
+    expect(seen.sort()).toEqual(visible.sort());
+    await expect(store.listPageBodyLinkSources({ toPageIds: [child.id] })).rejects.toMatchObject(denied);
+    await expect(store.importers!.listBindings()).rejects.toMatchObject(denied);
+  });
+  it('rejects shared anchor withdrawal without invalidating the stamp', async () => {
+    await store.transaction(async tx => {
+      const rows = tx.importers!;
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      const stamp = await ledger.readStamp();
+      for (const id of ['a', 'b']) {
+        await rows.registerBinding({ id, importer: 'notes', target: 'org:acme#docs' });
+        await rows.setBindingAnchor({ bindingId: id, expected: null, pageId });
+      }
+      await expect(
+        ledger.mark({ groupId: 'shared', entities: [ref(pageId).entity], sources: [] }),
+      ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+      await ledger.assertCurrent(stamp);
+    });
+  });
+  it('does not attribute an unchanged item to a new importer', async () => {
+    const { applyKnowledgeImportSequenceOps } = await import('../importers/sequence-sink');
+    await store.transaction(async tx => {
+      const rows = tx.importers!;
+      await rows.registerBinding({ id: 'b', importer: 'notes', target: 'org:acme#docs' });
+      await rows.saveNode({
+        bindingId: 'b',
+        sourceId: 'seq',
+        pageId,
+        kind: null,
+        parentSourceId: null,
+        aliases: [],
+        unresolvedLinks: [],
+        links: [],
+        linkSection: null,
+        template: null,
+        stub: false,
+        adopted: false,
+        unsettled: false,
+      });
+      await tx.sequences!.markSequence({ pageId, orderBy: 'position' });
+      await tx.sequences!.upsertItem({
+        sequenceId: pageId,
+        externalId: 'i',
+        body: 'text',
+        writtenBy: 'importer:b',
+        resolvedSchema: null,
+      });
+      await expect(
+        applyKnowledgeImportSequenceOps({
+          storage: tx,
+          importers: rows,
+          bindingId: 'b',
+          importer: 'notes',
+          writtenBy: 'importer:b',
+          schema: async () => null,
+          declarations: [],
+          ops: [{ op: 'sequenceItem', sequence: 'seq', sequenceItem: { externalId: 'i', body: 'text' } }],
+        }),
+      ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    });
   });
   it('records scope versions on initial materialization and reparenting', async () => {
     await store.transaction(async tx => {
