@@ -140,11 +140,35 @@ function usableBy(
   principal: VaultPrincipal,
 ) {
   if (grant.ownerKind === 'agent') return grant.ownerId === principal.agentId;
+  // Scope equality is checked by the caller; the environment ID is the scope's.
+  if (grant.ownerKind === 'environment') return principal.agentId !== undefined;
   if (grant.ownerKind !== 'user' || grant.ownerId !== principal.userId) return false;
   return principal.agentId === undefined || grant.delegateAgentId === principal.agentId;
 }
-function ownerOf(input: { userId?: string; agentId?: string }): VaultSubject {
-  if (input.userId !== undefined && input.agentId !== undefined) throw new TypeError('A Vault grant has one owner');
+/** Owners whose grants `principal` may reach, in precedence order: own grants before environment defaults. */
+function ownersFor(scope: VaultScope, principal: VaultPrincipal): VaultSubject[] {
+  const owners: VaultSubject[] = [];
+  if (principal.agentId) owners.push({ kind: 'agent', id: principal.agentId });
+  if (principal.userId) owners.push({ kind: 'user', id: principal.userId });
+  if (principal.agentId && scope.environmentId) owners.push({ kind: 'environment', id: scope.environmentId });
+  return owners;
+}
+function ownerOf(input: {
+  userId?: string;
+  agentId?: string;
+  environmentId?: string;
+  environmentOwned?: boolean;
+}): VaultSubject {
+  if (
+    [input.userId !== undefined, input.agentId !== undefined, input.environmentOwned !== undefined].filter(Boolean)
+      .length > 1
+  )
+    throw new TypeError('A Vault grant has one owner');
+  if (input.environmentOwned !== undefined) {
+    if (input.environmentOwned !== true || !input.environmentId)
+      throw new TypeError('An environment-owned Vault grant needs an environmentId');
+    return { kind: 'environment', id: input.environmentId };
+  }
   if (input.userId) return { kind: 'user', id: input.userId };
   if (input.agentId) return { kind: 'agent', id: input.agentId };
   throw new TypeError('A Vault grant needs a userId or agentId owner');
@@ -201,7 +225,14 @@ export class Vault implements VaultBroker {
     }
   }
   async #activeGrants(
-    input: { orgId: string; projectId?: string; environmentId?: string; userId?: string; agentId?: string },
+    input: {
+      orgId: string;
+      projectId?: string;
+      environmentId?: string;
+      userId?: string;
+      agentId?: string;
+      environmentOwned?: boolean;
+    },
     bound?: VaultSubject,
   ) {
     const { orgId, projectId, environmentId } = input;
@@ -228,10 +259,7 @@ export class Vault implements VaultBroker {
   }
   /** The active, signed user- or agent-owned grant `grantId` that `principal` may use, or `undefined`. */
   async #parent(scope: VaultScope, principal: VaultPrincipal, grantId: string) {
-    const owners: VaultSubject[] = [];
-    if (principal.agentId) owners.push({ kind: 'agent', id: principal.agentId });
-    if (principal.userId) owners.push({ kind: 'user', id: principal.userId });
-    const rows = await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners });
+    const rows = await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners: ownersFor(scope, principal) });
     const row = rows.find(r => r.id === grantId);
     if (
       !row ||
@@ -508,10 +536,7 @@ export class Vault implements VaultBroker {
       if (record?.sessionId !== sessionId) return deny(401, 'inactive');
       revisions = record.revisions;
       owners.push({ kind: target.type, id: bindingId });
-    } else {
-      if (principal.agentId) owners.push({ kind: 'agent', id: principal.agentId });
-      if (principal.userId) owners.push({ kind: 'user', id: principal.userId });
-    }
+    } else owners.push(...ownersFor(scope, principal));
     const allowed = (grant: { ownerKind: VaultSubject['kind']; ownerId: string; delegateAgentId?: string }) =>
       bindingId !== undefined
         ? grant.ownerKind === target.type && grant.ownerId === bindingId
