@@ -125,6 +125,8 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * `captureExcludedModelUsage` can still build cost context.
    */
   #excludedModelMeta = new WeakMap<AnySpan, { provider?: string; model?: string }>();
+  /** What exporters were told about each rebuilt span, to tell them again when it gets a child. */
+  #rebuiltSpans = new WeakMap<AnySpan, AnyExportedSpan>();
 
   constructor(config: ObservabilityInstanceConfig) {
     super({ component: RegisteredLogger.OBSERVABILITY, name: config.serviceName });
@@ -249,6 +251,8 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
         return new NoOpSpan<TType>({ ...rest, metadata }, this);
       }
       // Parent is valid (sampled), so child will also be sampled - continue to create actual span
+      // An exporter can drop a rebuilt parent after an idle period: tell it again before the child starts.
+      if (this.#rebuiltSpans.has(options.parent)) this.notifySpanRebuilt(options.parent);
     } else if (!(options.samplingDecision ?? this.shouldSample(customSamplerOptions))) {
       // Root span: perform sampling check
 
@@ -428,8 +432,10 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   private notifySpanRebuilt(span: AnySpan): void {
     const exporters = this.exporters.filter(exporter => typeof exporter.onSpanRebuilt === 'function');
     // Durable agents rebuild spans at every step: export the span only when an exporter asks for it.
-    const exportedSpan = exporters.length > 0 ? this.getSpanForExport(span) : undefined;
+    if (exporters.length === 0) return;
+    const exportedSpan = this.#rebuiltSpans.get(span) ?? this.getSpanForExport(span);
     if (!exportedSpan) return;
+    this.#rebuiltSpans.set(span, exportedSpan);
     for (const exporter of exporters) {
       try {
         void Promise.resolve(exporter.onSpanRebuilt?.(exportedSpan)).catch(error => {

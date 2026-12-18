@@ -205,7 +205,8 @@ export class LaminarExporter extends BaseExporter {
    * here so the spans started under it in this process get the full lmnr.span.path / ids_path.
    */
   async onSpanRebuilt(span: AnyExportedSpan): Promise<void> {
-    if (this.isDisabled) {
+    // Called again before each child of the span: its path is usually still recorded.
+    if (this.isDisabled || this.traceMap.get(span.traceId)?.spanPathById.has(span.id)) {
       return;
     }
     const { exportedSpan } = await this.applySpanFormatter({ type: TracingEventType.SPAN_STARTED, exportedSpan: span });

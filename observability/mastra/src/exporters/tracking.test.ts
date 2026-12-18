@@ -1138,6 +1138,26 @@ describe('TrackingExporter', () => {
       // The other process ends the rebuilt span; shutting down here must not abort it.
       expect(exporter.abortedSpans.size).toBe(0);
     });
+
+    it('builds a child that starts after the idle cleanup forgot the rebuilt span', async () => {
+      exporter = new TestTrackingExporter({ traceCleanupDelayMs: 50 });
+      const otherProcess = new DefaultObservabilityInstance({ name: 'other', serviceName: 'test', exporters: [] });
+      const snapshot = otherProcess.startSpan({ name: 'workflow run', type: SpanType.WORKFLOW_RUN }).snapshot()!;
+      const instance = new DefaultObservabilityInstance({ name: 'this', serviceName: 'test', exporters: [exporter] });
+      try {
+        const parent = instance.rebuildSpan(snapshot);
+        parent.createChildSpan({ name: 'first step', type: SpanType.WORKFLOW_STEP }).end();
+        await instance.flush();
+        await vi.waitFor(() => expect(exporter.getTraceMapSize()).toBe(0));
+
+        const later = parent.createChildSpan({ name: 'later step', type: SpanType.WORKFLOW_STEP });
+        await instance.flush();
+        await vi.waitFor(() => expect(exporter.builtSpans.has(later.id)).toBe(true));
+        later.end();
+      } finally {
+        await instance.shutdown();
+      }
+    });
   });
 
   describe('Skip root task mode (like LangSmith)', () => {
