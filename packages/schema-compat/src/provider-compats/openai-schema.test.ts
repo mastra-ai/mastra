@@ -1007,6 +1007,22 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
     expect(read(true, schema, { entries: [{ key: 'a', value: 1 }] }).value).toEqual({ a: 1 });
   });
 
+  it('round trips explicit additionalProperties true maps at the root and nested', async () => {
+    const map: JSONSchema7 = { type: 'object', additionalProperties: true };
+    const input = [
+      { key: 'color', value: 'red' },
+      { key: 'size', value: 4 },
+    ];
+    const value = { color: 'red', size: 4 };
+    expect(sentRoot(map, true).properties.entries).toEqual(entries(true));
+    expect(sentProperty(map, true)).toEqual(entries(true));
+    expect(sentProperty(map, false)).toEqual(map);
+    const root = layer(true).processToCompatSchema(map);
+    const nested = layer(true).processToCompatSchema(rootFor(map));
+    expect(await root['~standard'].validate({ entries: input })).toEqual({ value });
+    expect(await nested['~standard'].validate({ v: input })).toEqual({ value: { v: value } });
+  });
+
   it('still closes an object that only allows extra keys, since it declares no map', () => {
     const passthrough = {
       type: 'object',
