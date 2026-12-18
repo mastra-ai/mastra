@@ -13,3 +13,4 @@ export type {
 } from '@internal/core/knowledge-compat';
 
 export { KnowledgeWithdrawalLedger, KnowledgeWithdrawnError } from './withdrawal-ledger';
+export { withWithdrawalChecks, withdrawalResolver } from './withdrawal';

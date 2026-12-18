@@ -167,7 +167,7 @@ function batch(write: KnowledgePageWrite): Entity[] {
   }
 }
 
-/** Internal conformance seam. No public config can enable withdrawal. */
+/** Wrap each opened store after ledger provisioning. Hosts must route all operations through the returned view. */
 export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Resolver): Promise<KnowledgeStorage> {
   await requireLedger(store).requireReady();
   if (typeof resolve !== 'function') return unsupported();
