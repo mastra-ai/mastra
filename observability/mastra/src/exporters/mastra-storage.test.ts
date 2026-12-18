@@ -2380,10 +2380,13 @@ describe('MastraStorageExporter span end dropped by spanFilter while a flush run
       tracing.startSpan({ type: SpanType.GENERIC, name: 'fills the first batch' });
       await vi.waitFor(() => expect(createSpans).toHaveBeenCalledTimes(1));
 
-      // The second flush carries the dropped end of the tool call. Let it run to its end.
+      // The next flush carries the dropped end of the tool call. More flushes follow
+      // than a held event has retries, while the first flush still runs.
       tool.end();
-      tracing.startSpan({ type: SpanType.GENERIC, name: 'fills the second batch' });
-      await new Promise(resolve => setTimeout(resolve));
+      for (let i = 0; i < 12; i++) {
+        tracing.startSpan({ type: SpanType.GENERIC, name: 'fills a later batch' });
+        await new Promise(resolve => setTimeout(resolve));
+      }
 
       finishCreate?.();
       await tracing.flush();
