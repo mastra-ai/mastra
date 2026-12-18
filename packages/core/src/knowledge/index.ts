@@ -552,6 +552,19 @@ export class Knowledge extends MastraBase {
   }
 
   /**
+   * Retry removal without calling the embedder. Pass nextCursor back as cursor until complete.
+   * Counts cover this page only. Sum remaining (retryable IDs), pending (possible late writes),
+   * unverified (no exact readback), unresolved (failed checks), and restores (notes needing reindex).
+   * generationWork marks index retirement or setup outside this sweep. Completion means the scan
+   * ended, not that all vectors are gone. Repeat after concurrent changes or outstanding work.
+   * @experimental
+   */
+  async cleanupEmbeddings(options: { limit?: number; cursor?: string } = {}) {
+    if (!this.#semantic) throw new Error('Knowledge cleanup needs a configured semantic index.');
+    return (await this.#semantic.manifest()).sweep(options);
+  }
+
+  /**
    * Embeds pages and notes that already exist, without changing them: content written before a
    * `vector` and `embedder` were configured, or before switching embedders. Each call handles up to
    * `limit` pages (default 50, at most 500) with their notes and returns `nextCursor`; pass it to the
