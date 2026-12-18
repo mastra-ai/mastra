@@ -81,6 +81,11 @@ export type {
   PlatformBrowserUrl,
   PlatformBrowserUsage,
 } from './browser/browsers';
-export { PlatformKnowledge } from './knowledge/index';
+export {
+  KnowledgeScopeDeclarationConflictError,
+  KnowledgeScopeDeclarationForbiddenError,
+  KnowledgeScopeDeclarationUnsupportedError,
+  PlatformKnowledge,
+} from './knowledge/index';
 export type { PlatformKnowledgeImporterClass, PlatformKnowledgeOptions } from './knowledge/index';
 export * from '@mastra/platform-workspace';

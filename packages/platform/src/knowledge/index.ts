@@ -45,6 +45,25 @@ export interface PlatformKnowledgeOptions extends Omit<
 > {
   /** A token, or a function called before every request so long-lived clients never hold an expired one. */
   accessToken?: PlatformAccessToken;
+  /**
+   * Scopes this app declares in code, with their access rules. They are stored on the Knowledge
+   * instance and shown there as managed in code. Sending the same declarations again, as every boot
+   * does, changes nothing. A key that already exists in Platform, or a code-managed scope whose rules
+   * changed, is refused with `KnowledgeScopeDeclarationConflictError`, and Knowledge calls fail until
+   * that is resolved. Scopes left out of this option are never deleted. Declaring new scopes needs an
+   * organization key with `org:settings:manage`.
+   *
+   * @experimental
+   */
+  scopes?: KnowledgeScopeDeclarations;
+  /**
+   * Applies changes to scopes this app already manages in code. Set `expectedVersion` to the config
+   * version a conflict reported; a stale version is refused, so two deploys can't overwrite each
+   * other. Remove it once the change is applied.
+   *
+   * @experimental
+   */
+  updateScopes?: { expectedVersion: number };
   projectId?: string;
   instanceId?: string;
   /**
@@ -259,6 +278,84 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   declare replaceItemLinks: KnowledgeSequencesStorage['replaceItemLinks'];
 }
 
+/**
+ * Scopes the app declares in code conflict with the instance's. Each conflict names the scope key and
+ * why: `changed` (the code changed a scope it declared earlier), `manual` (the scope was created in
+ * Platform, not in code), `not-code-owned` (the key is Platform's), or `stale-version` (the
+ * `updateScopes.expectedVersion` the app sent is no longer the instance's config version).
+ *
+ * @experimental
+ */
+export class KnowledgeScopeDeclarationConflictError extends Error {
+  override readonly name = 'KnowledgeScopeDeclarationConflictError';
+  constructor(
+    /** The instance's config version now; pass it as `updateScopes.expectedVersion` to change code-owned scopes. */
+    readonly configVersion: number | undefined,
+    readonly conflicts: ReadonlyArray<{ key: string; reason: string }>,
+    detail?: string,
+  ) {
+    super(scopeConflictMessage(configVersion, conflicts, detail));
+  }
+}
+
+/**
+ * The access token may not declare or change scopes: that takes an organization key with
+ * `org:settings:manage` and write access to the Knowledge instance.
+ *
+ * @experimental
+ */
+export class KnowledgeScopeDeclarationForbiddenError extends Error {
+  override readonly name = 'KnowledgeScopeDeclarationForbiddenError';
+  constructor(detail?: string) {
+    super(
+      `PlatformKnowledge could not declare its scopes${detail ? `: ${detail}` : ''}. Declaring new scopes or changing ` +
+        'code-managed ones needs an organization key with org:settings:manage and write access to the Knowledge instance.',
+    );
+  }
+}
+
+/**
+ * The Knowledge service can't store scopes declared in code yet. Declared scopes are never dropped
+ * silently: Knowledge calls fail until the service has the operation or the app stops declaring.
+ *
+ * @experimental
+ */
+export class KnowledgeScopeDeclarationUnsupportedError extends Error {
+  override readonly name = 'KnowledgeScopeDeclarationUnsupportedError';
+  constructor() {
+    super(
+      "This Knowledge service can't store scopes declared in code. Remove the PlatformKnowledge `scopes` option " +
+        'and manage these scopes in Platform, or wait for the service to support it.',
+    );
+  }
+}
+
+function scopeConflictMessage(
+  configVersion: number | undefined,
+  conflicts: ReadonlyArray<{ key: string; reason: string }>,
+  detail?: string,
+): string {
+  const lines = conflicts.map(({ key, reason }) => {
+    if (reason === 'changed') {
+      return `- "${key}" is managed in code and the app changed it. To apply the change, set \`updateScopes: { expectedVersion: ${configVersion} }\` in PlatformKnowledge for one deploy.`;
+    }
+    if (reason === 'stale-version') {
+      return `- "${key}": the instance config changed since the version the app sent; read it again and set \`updateScopes: { expectedVersion: ${configVersion} }\`.`;
+    }
+    if (reason === 'manual' || reason === 'not-code-owned') {
+      return `- "${key}" is managed in Platform, not in code. Declare it under another key, or remove it from Platform's Knowledge settings first.`;
+    }
+    return `- "${key}": ${reason}.`;
+  });
+  return [
+    `PlatformKnowledge scopes conflict with the Knowledge instance${configVersion === undefined ? '' : ` (config version ${configVersion})`}${detail ? `: ${detail}` : ''}.`,
+    ...lines,
+    'Nothing was changed, and Knowledge calls fail until the declared scopes match.',
+  ].join('\n');
+}
+
+type ScopeDeclaration = { scopes: KnowledgeScopeDeclarations; expectedVersion?: number };
+
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
@@ -269,11 +366,18 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   #noActivityRange = false;
   #noExpectedParent = false;
 
+  // Scopes declared in code go to the service before anything that depends on them. A refusal
+  // (conflict, no permission, a service without the operation) stays: every later call fails with it.
+  #declaration: ScopeDeclaration | undefined;
+  #declared: Promise<void> | undefined;
+
   constructor(
     private readonly endpoint: string,
     private readonly token: PlatformAccessToken,
+    declaration?: ScopeDeclaration,
   ) {
     super({ storageIsolationKey: endpoint });
+    this.#declaration = declaration;
     // Forwarded operations are set on the instance itself, so every method, including ones it inherits
     // from KnowledgeStorage, reaches the service when it calls them on `this`.
     for (const operation of operations) {
@@ -311,6 +415,35 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   private async request(operation: string, input?: unknown): Promise<unknown> {
+    if (this.#declaration) await this.#declare(this.#declaration);
+    return this.#send(operation, input);
+  }
+
+  #declare(declaration: ScopeDeclaration): Promise<void> {
+    this.#declared ??= this.#send('declareScopes', declaration).then(
+      () => {
+        this.#declaration = undefined;
+      },
+      (error: unknown) => {
+        const status = (error as { status?: unknown }).status;
+        let refusal: unknown;
+        if (isUnknownOperation(error)) refusal = new KnowledgeScopeDeclarationUnsupportedError();
+        else if (error instanceof KnowledgeScopeDeclarationConflictError) refusal = error;
+        else if (status === 403) refusal = new KnowledgeScopeDeclarationForbiddenError((error as Error).message);
+        if (refusal === undefined) {
+          // A failure that may pass (a timeout, a 5xx) is tried again on the next call.
+          this.#declared = undefined;
+          throw error;
+        }
+        this.#declared = Promise.reject(refusal);
+        this.#declared.catch(() => {});
+        throw refusal;
+      },
+    );
+    return this.#declared;
+  }
+
+  async #send(operation: string, input?: unknown): Promise<unknown> {
     const token = typeof this.token === 'function' ? await this.token() : this.token;
     const response = await fetch(`${this.endpoint}/operations/${operation}`, {
       method: 'POST',
@@ -336,6 +469,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         pageId?: unknown;
         pages?: unknown;
         address?: unknown;
+        configVersion?: unknown;
+        conflicts?: unknown;
       } = {};
       try {
         const parsed: unknown = JSON.parse(text);
@@ -351,6 +486,18 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
           ? `Knowledge request failed (${response.status}): ${text}`
           : `Knowledge request failed (${response.status})`);
       const name = body.name ?? body.error?.name;
+      if (name === 'KnowledgeScopeDeclarationConflictError') {
+        const conflicts = Array.isArray(body.conflicts)
+          ? body.conflicts.flatMap((conflict: unknown) => {
+              const { key, reason } = (conflict ?? {}) as { key?: unknown; reason?: unknown };
+              return typeof key === 'string' && typeof reason === 'string' ? [{ key, reason }] : [];
+            })
+          : [];
+        const configVersion = typeof body.configVersion === 'number' ? body.configVersion : undefined;
+        throw Object.assign(new KnowledgeScopeDeclarationConflictError(configVersion, conflicts, body.detail), {
+          status: response.status,
+        });
+      }
       if (name === 'KnowledgeNotFoundError') {
         const error = new KnowledgeNotFoundError('record', operation);
         error.message = message;
@@ -652,24 +799,43 @@ export class PlatformKnowledge extends Knowledge {
       projectId: _projectId,
       instanceId: _instanceId,
       apiUrl: _apiUrl,
+      scopes,
+      updateScopes,
       importers = [],
       deniedCredentialEnv = [],
       ...config
     } = options;
+    if (scopes !== undefined && (!scopes || typeof scopes !== 'object' || Array.isArray(scopes))) {
+      throw new TypeError('PlatformKnowledge `scopes` takes scope declarations keyed by scope pattern.');
+    }
+    if (updateScopes !== undefined) {
+      if (!scopes || Object.keys(scopes).length === 0) {
+        throw new TypeError('PlatformKnowledge `updateScopes` needs the `scopes` it updates.');
+      }
+      if (!Number.isInteger(updateScopes?.expectedVersion) || updateScopes.expectedVersion < 0) {
+        throw new TypeError(
+          'PlatformKnowledge `updateScopes.expectedVersion` takes the config version a conflict reported.',
+        );
+      }
+    }
+    const declaration =
+      scopes && Object.keys(scopes).length > 0
+        ? { scopes, ...(updateScopes && { expectedVersion: updateScopes.expectedVersion }) }
+        : undefined;
     const endpoint = `${apiUrl.replace(/\/$/, '')}/v1/knowledge/${encodeURIComponent(instanceId)}`;
     const storage = new MastraCompositeStore({
       id: `platform-knowledge-${instanceId}`,
-      domains: { knowledge: new RemoteKnowledgeStorage(endpoint, token) },
+      domains: { knowledge: new RemoteKnowledgeStorage(endpoint, token, declaration) },
     });
     super({
       ...config,
       // Hosts register Knowledge under its id, so it must be the same on every boot.
       id: config.id ?? `platform-knowledge-${instanceId}`,
       tools: config.tools ?? { read: true },
-      // Platform owns every scope declaration and access grant: the instance serves them all through
-      // `getScopeDeclarations`, so there is one place to change who reads what. Declaring scopes here
-      // too would conflict with the instance's (a key both declare silently takes the code's rules,
-      // and overlapping patterns break every call), so PlatformKnowledge takes no `scopes` option.
+      // The instance serves every scope declaration and access grant through `getScopeDeclarations`, so
+      // there is one place that says who reads what. Scopes from the `scopes` option are stored on the
+      // instance first (see RemoteKnowledgeStorage) and come back through it; giving them to Core here
+      // too would let code rules silently win over the instance's for a key both declare.
       scopes: {},
       storage,
     });
