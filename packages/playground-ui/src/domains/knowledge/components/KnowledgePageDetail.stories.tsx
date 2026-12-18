@@ -199,3 +199,23 @@ export const LongImportedRefs: Story = {
     ],
   },
 };
+
+/** A mention written by a user through an MCP client: the long author id stays inside the card. */
+export const LongMentionAuthor: Story = {
+  args: {
+    ...LongImportedRefs.args,
+    notes: [],
+    mentionedBy: [
+      {
+        ...note(
+          'm-user',
+          `See [[${LINEAR_SCOPE}#linear/${investigation.key}]] before the next deploy.`,
+          'user:user_01KQWPBYGGDW0C5GX22G1E5REP via mcp:Mozilla',
+          21,
+          ['mobs'],
+        ),
+        pageId: 'benchmarks',
+      },
+    ],
+  },
+};

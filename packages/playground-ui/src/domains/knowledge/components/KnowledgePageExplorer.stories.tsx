@@ -246,6 +246,18 @@ const notes: KnowledgeNotePayload[] = [
   },
 ];
 
+// A note a user wrote through an MCP client: its author id is one long unbreakable token.
+const USER_MENTION: KnowledgeNotePayload = {
+  id: 'n-user',
+  pageId: 'launch',
+  text: 'Deploys freeze during the launch week, see [[Roadmap]].',
+  stampScopeIds: [],
+  mentions: ['roadmap'],
+  provenance: { author: 'user:user_01KQWPBYGGDW0C5GX22G1E5REP via mcp:Mozilla' },
+  createdAt: HOURS_AGO(21),
+  updatedAt: HOURS_AGO(21),
+};
+
 /** A story host: holds the filters and cursors a real host keeps, and feeds the parts canned pages. */
 function StorySequence({ pageId, info, onOpenPage }: KnowledgeExplorerSequenceViewProps) {
   const [query, setQuery] = useState('');
@@ -319,6 +331,7 @@ function detail(target: KnowledgePagePayload): KnowledgeExplorerPageDetail {
   return {
     page: target,
     notes: target.id === 'launch' ? notes : [],
+    mentionedBy: target.id === 'roadmap' ? [USER_MENTION] : undefined,
     ancestors,
     related: pages,
     sequence: target.id === 'general' ? SEQUENCE : target.id === 'runbook' ? RUNBOOK : undefined,
@@ -436,3 +449,5 @@ export const PageError: Story = { args: { view: 'page', pageId: 'launch', state:
 export const Sequence: Story = { args: { view: 'page', pageId: 'general' } };
 
 export const PositionSequence: Story = { args: { view: 'page', pageId: 'runbook' } };
+
+export const MentionedByUser: Story = { args: { view: 'page', pageId: 'roadmap' } };

@@ -293,6 +293,14 @@ describe('KnowledgePageExplorer page view', () => {
       expect(within(pageView()).getByRole('heading', { name: 'Escalation Process' })).toBeTruthy();
     });
 
+    it('fits a mention’s byline in the narrow card: the author truncates, the time reads with its page', () => {
+      renderWithProviders(<Host initial="refund" initialView="page" />);
+      const mentioned = within(within(pageView()).getByRole('region', { name: 'Mentioned in' }));
+      expect(mentioned.getByText('support-agent').className).toContain('truncate');
+      const time = mentioned.getByRole('button', { name: 'Escalation Process' }).parentElement;
+      expect(time?.textContent).toMatch(/^.+ on Escalation Process$/);
+    });
+
     it('shows the page activity', () => {
       renderWithProviders(<Host initial="refund" initialView="page" />);
       const activity = within(within(pageView()).getByRole('region', { name: 'Activity' }));
