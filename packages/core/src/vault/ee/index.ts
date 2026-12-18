@@ -134,7 +134,14 @@ export type VaultRejection =
   | 'source_failed';
 
 export type VaultDecision =
-  | { ok: true; session: VaultSession; grant: VaultGrant; headers: Record<string, string> }
+  | {
+      ok: true;
+      session: VaultSession;
+      grant: VaultGrant;
+      headers: Record<string, string>;
+      /** When the source said the headers stop working. Absent: no known expiry. */
+      expiresAt?: Date;
+    }
   | {
       ok: false;
       status: 401 | 403 | 502;

@@ -148,3 +148,18 @@ it('re-checks the grant on cache hits so revocation takes effect immediately', a
     rejection: 'no_credential',
   });
 });
+
+it('reports when the source said its headers expire, fresh or cached', async () => {
+  const expiresAt = new Date(Date.now() + 3_600_000);
+  let resolved = 0;
+  const { create, vault, check, session } = await setup({
+    resolve: async () => ({ headers: { authorization: `token-${++resolved}` }, expiresAt }),
+  });
+  await create();
+  const token = await session(vault);
+  for (let i = 0; i < 2; i++) {
+    const decision = await check(vault, 'https://api.github.com/user', token);
+    expect(decision.ok && decision.expiresAt?.getTime()).toBe(expiresAt.getTime());
+  }
+  expect(resolved).toBe(1);
+});
