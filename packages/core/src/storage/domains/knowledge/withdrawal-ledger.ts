@@ -95,6 +95,8 @@ export class KnowledgeWithdrawnError extends Error {
 /** Append-only records. No foreign keys to transient importer bindings or nodes. */
 export interface KnowledgeWithdrawalRows {
   erasure?: ErasureRows;
+  recoverySql?: Parameters<typeof sqlErasureRows>;
+  invalidateRecovery?(keys: string[], reason: 'withdrawn' | 'purged'): Promise<void>;
   init(): Promise<void>;
   ready(): Promise<boolean>;
   lock(): Promise<void>;
@@ -218,12 +220,18 @@ export class KnowledgeWithdrawalLedger {
   }
   async suppressPurged(entities: Entity[], job: string) {
     await this.lock();
+    const affected: string[] = [];
     for (const entity of entities) {
       const key = await this.#canonical(entityKey(entity));
+      affected.push(key);
       await this.rows.append('purge-marker', key, job);
-      for (const source of await this.rows.values('link', key))
-        await this.rows.append('purge-marker', await this.#canonical(source), job);
+      for (const source of await this.rows.values('link', key)) {
+        const canonical = await this.#canonical(source);
+        affected.push(canonical);
+        await this.rows.append('purge-marker', canonical, job);
+      }
     }
+    await this.rows.invalidateRecovery?.(affected, 'purged');
   }
   async assertOwner(entity: Entity, source: string, existing = false) {
     await this.check([entity], [source]);
@@ -427,7 +435,13 @@ export class KnowledgeWithdrawalLedger {
     }
     for (const source of input.sources)
       await this.rows.append('sources', 'all', await this.#canonical(sourceKey(source)));
-    for (const key of keys) await this.rows.append('marker', await this.#canonical(key), input.groupId);
+    const affected: string[] = [];
+    for (const key of keys) {
+      const canonical = await this.#canonical(key);
+      affected.push(canonical);
+      await this.rows.append('marker', canonical, input.groupId);
+    }
+    await this.rows.invalidateRecovery?.(affected, 'withdrawn');
     const generation = String(BigInt(await this.#latest('generation')) + 1n);
     await this.rows.append('generation', 'log', generation);
     await this.rows.append('withdrawal', 'log', generation);
