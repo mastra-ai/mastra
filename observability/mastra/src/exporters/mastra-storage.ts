@@ -129,6 +129,8 @@ export class MastraStorageExporter extends BaseExporter {
   #retryTimer?: NodeJS.Timeout;
   /** Storage writes (timer, size trigger, or flush()) that haven't finished yet */
   #inFlightFlushes = new Set<Promise<void>>();
+  /** Span updates and ends that running flushes took from the buffer */
+  #flushingUpdates = new Set<BufferedEvent[]>();
   #pendingAnnotations = new Set<Promise<void>>();
   #feedbackWrites = new KeyedQueue();
   #emitDropEvent?: (event: ObservabilityDropEvent) => void;
@@ -484,8 +486,8 @@ export class MastraStorageExporter extends BaseExporter {
         ? !this.#eventBuffer.isAwaitingCreate(span)
         : this.#eventBuffer.spanExists(span);
       // A close-only end has no span data. Hold it behind the span's updates that
-      // wait for a retry, because a store rejects an update of an ended span.
-      const canSend = created && !(event.closeOnly && this.#eventBuffer.hasBufferedUpdate(span));
+      // are not stored yet, because a store rejects an update of an ended span.
+      const canSend = created && !(event.closeOnly && this.hasUnwrittenUpdate(span));
       if (canSend) {
         partials.push({
           traceId: span.traceId,
@@ -539,6 +541,15 @@ export class MastraStorageExporter extends BaseExporter {
       this.emitDrop('tracing', 'retry-exhausted', dropped.length, error);
       return { failed: true, retryAttempt };
     }
+  }
+
+  /** Whether an update of this span waits in the buffer or is in another flush that still runs. */
+  private hasUnwrittenUpdate(span: AnyExportedSpan): boolean {
+    const isUpdate = (event: BufferedEvent) =>
+      event.type === TracingEventType.SPAN_UPDATED &&
+      event.exportedSpan.id === span.id &&
+      event.exportedSpan.traceId === span.traceId;
+    return this.#eventBuffer.hasBufferedUpdate(span) || [...this.#flushingUpdates].some(batch => batch.some(isUpdate));
   }
 
   /**
@@ -662,6 +673,7 @@ export class MastraStorageExporter extends BaseExporter {
       throw new Error(message);
     }
     if (!this.#byteTracker) this.#eventBuffer.reset();
+    this.#flushingUpdates.add(updates);
     try {
       const createFeedbackEvents: (FeedbackEvent & RetryCount)[] = [];
       const createLogEvents: (LogEvent & RetryCount)[] = [];
@@ -742,6 +754,8 @@ export class MastraStorageExporter extends BaseExporter {
       const deferredUpdates: BufferedEvent[] = [];
 
       flushResults.push(await this.flushSpanUpdates(updateSpanEvents, deferredUpdates, false));
+      // The updates of this flush are handled now, so its own ends do not wait for them.
+      this.#flushingUpdates.delete(updates);
       flushResults.push(await this.flushSpanUpdates(endSpanEvents, deferredUpdates, true));
 
       let deferredDropCount = 0;
@@ -776,6 +790,7 @@ export class MastraStorageExporter extends BaseExporter {
         });
       }
     } finally {
+      this.#flushingUpdates.delete(updates);
       this.#eventBuffer.releaseByteBatch([...creates, ...updates]);
     }
   }

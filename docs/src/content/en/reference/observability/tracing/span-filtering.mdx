@@ -108,7 +108,7 @@ For a connected trace tree, filter on fields a span has from the start, such as 
 
 A filter can also keep a span at its start and drop it at its end, for example a filter that drops tool calls with `attributes.success` set. What you see depends on when the exporter writes a span:
 
-- Mastra storage with the `realtime` or `batch-with-updates` strategy, LangSmith, Braintrust, and Sentry write a span when it starts. They close the span at its end time. The span keeps the data from its start and gets no output or error.
+- Mastra storage with the `realtime` or `batch-with-updates` strategy, LangSmith, Braintrust, and Sentry write a span when it starts. They close the span at its end time. The span keeps the data that was exported before its end and gets no data from the end, such as its final output or error.
 - Exporters that write a span only when it ends don't export it. These include Langfuse, PostHog, the OpenTelemetry exporter, the Mastra platform exporter, and Mastra storage with the `insert-only` strategy.
 - Mastra storage with the `event-sourced` strategy, such as DuckDB, keeps the span open.
 
