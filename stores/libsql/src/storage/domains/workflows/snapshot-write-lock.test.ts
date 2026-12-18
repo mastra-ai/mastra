@@ -424,8 +424,7 @@ describe('WorkflowsLibSQL — returning a storage v2 run after updateWorkflowSta
       workflows.updateWorkflowState({
         workflowName,
         runId,
-        opts: { status: 'success' },
-        expectedStatus: header.status,
+        opts: { status: 'success', expectedStatus: header.status },
         storageVersion: 2,
       }),
     ).rejects.toMatchObject({ code: 'SQLITE_BUSY' });
