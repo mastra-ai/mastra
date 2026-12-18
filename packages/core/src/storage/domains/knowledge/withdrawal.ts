@@ -1,18 +1,27 @@
 import type { KnowledgeImporterOp } from '../../../knowledge/importers/types';
+import { KnowledgeUnsupportedCapabilityError } from './base';
 import type { KnowledgeStorage } from './base';
 import type { KnowledgePageWrite } from './pages';
 import { requireLedger } from './withdrawal-ledger';
 
 type Resolver = (sourceId: string, externalId?: string) => string;
-const resolvers = new WeakMap<KnowledgeStorage, Resolver>();
+const resolver = Symbol('withdrawal resolver');
+// Only the internal conformance seam registers namespaces. Ordinary hosts remain inactive.
+const guarded = new Set<unknown>();
+async function unsupported(): Promise<never> {
+  throw new KnowledgeUnsupportedCapabilityError('withdrawal-safe mutation');
+}
 const page = (id: string) => ({ kind: 'page' as const, id });
 const note = (id: string) => ({ kind: 'note' as const, id });
 const item = (id: string, externalId: string) => ({ kind: 'item' as const, id, externalId });
 type Entity = ReturnType<typeof page | typeof note | typeof item>;
 
 export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImporterOp[]) {
-  const resolve = resolvers.get(tx);
-  if (!resolve) return;
+  const resolve: Resolver | undefined = Reflect.get(tx, resolver);
+  if (!resolve) {
+    if (guarded.size && guarded.has(tx.getStorageIsolationKey())) return unsupported();
+    return;
+  }
   const keys = new Set<string>();
   for (const op of ops) {
     if ('sequence' in op) {
@@ -20,6 +29,7 @@ export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImp
       keys.add(resolve(op.sequence, op.op === 'sequenceItem' ? op.sequenceItem.externalId : op.externalId));
     } else keys.add(resolve(op.op === 'remove' ? op.sourceId : op.item.sourceId));
   }
+  if ([...keys].some(key => !key)) return unsupported();
   await requireLedger(tx).check([], [...keys]);
 }
 
@@ -41,6 +51,8 @@ function batch(write: KnowledgePageWrite): Entity[] {
 /** Internal conformance seam. No public config can enable withdrawal. */
 export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Resolver): Promise<KnowledgeStorage> {
   await requireLedger(store).requireReady();
+  if (typeof resolve !== 'function') return unsupported();
+  guarded.add(store.getStorageIsolationKey());
   function view(raw: KnowledgeStorage, inside: boolean): KnowledgeStorage {
     const transaction: KnowledgeStorage['transaction'] = (fn, options) =>
       raw.transaction(async tx => {
@@ -50,6 +62,11 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
     const run = <T>(entities: Entity[], write: (tx: KnowledgeStorage) => Promise<T>) => {
       const apply = async (tx: KnowledgeStorage) => {
         await requireLedger(tx).check(entities);
+        for (const entity of entities) {
+          if (entity.kind !== 'note') continue;
+          const record = await tx.getNote({ id: entity.id, read: 'all', includeDeleted: true });
+          if (record) await requireLedger(tx).check([page(record.pageId)]);
+        }
         return write(tx);
       };
       return inside
@@ -59,7 +76,26 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
             return apply(tx);
           });
     };
+    const rowLock = <T>(lock: () => Promise<T>) => {
+      if (!inside) return unsupported();
+      return requireLedger(raw).lock().then(lock);
+    };
     const writes: Partial<KnowledgeStorage> = {
+      lockPages: ids => rowLock(() => raw.lockPages(ids)),
+      lockSubtree: id => rowLock(() => raw.lockSubtree(id)),
+      lockScopeDeletion: input => rowLock(() => raw.lockScopeDeletion(input)),
+      mergePages: unsupported,
+      retireScope: unsupported,
+      deleteScopeChunk: unsupported,
+      renameScopeDeclaration: unsupported,
+      materializeScope: input =>
+        run(input.parentId ? [page(input.parentId)] : [], async tx => {
+          if (input.children?.length || input.pages?.length) return unsupported();
+          const existing = await tx.getScopesByAddress([input.address]);
+          await requireLedger(tx).check(existing.map(scope => page(scope.id)));
+          return tx.materializeScope(input);
+        }),
+      replacePageBodyLinks: input => run([page(input.pageId)], tx => tx.replacePageBodyLinks(input)),
       transaction,
       createPage: input =>
         run([page(input.parentId), ...(input.id ? [page(input.id)] : [])], tx => tx.createPage(input)),
@@ -86,6 +122,9 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
       new Proxy(raw.sequences, {
         get(target, key) {
           const method = Reflect.get(target, key);
+          if (key === 'replaceItemLinks' || key === 'purgeItems') return unsupported;
+          if (key === 'lockSequence')
+            return (input: { sequenceId: string }) => rowLock(() => target.lockSequence(input));
           if (key === 'markSequence')
             return (input: { pageId: string }) => run([page(input.pageId)], tx => tx.sequences!.markSequence(input));
           if (key === 'upsertItem' || key === 'removeItem' || key === 'upsertItems' || key === 'removeItems') {
@@ -101,13 +140,13 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
       });
     const checked = new Proxy(raw, {
       get(target, key) {
+        if (key === resolver) return resolve;
         if (key === 'sequences') return sequences;
         if (Object.hasOwn(writes, key)) return Reflect.get(writes, key);
         const value = Reflect.get(target, key);
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    resolvers.set(checked, resolve);
     return checked;
   }
   return view(store, false);

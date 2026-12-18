@@ -1,5 +1,5 @@
 import type { KnowledgeStorage } from './base';
-import { KnowledgeUnsupportedCapabilityError } from './base';
+import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 
 type Entity = { kind: 'page' | 'note'; id: string } | { kind: 'item'; id: string; externalId: string };
 const entityKey = (entity: Entity) =>
@@ -18,8 +18,8 @@ export interface KnowledgeWithdrawalRows {
   init(): Promise<void>;
   ready(): Promise<boolean>;
   lock(): Promise<void>;
-  values(kind: 'link' | 'marker', key: string): Promise<string[]>;
-  append(kind: 'link' | 'marker', key: string, value: string): Promise<void>;
+  values(kind: 'link' | 'marker' | 'group', key: string): Promise<string[]>;
+  append(kind: 'link' | 'marker' | 'group', key: string, value: string): Promise<void>;
 }
 
 /** @internal Use only inside a storage transaction, after the structure and writer fences. */
@@ -54,6 +54,14 @@ export class KnowledgeWithdrawalLedger {
     for (const entity of input.entities) {
       for (const linked of await this.rows.values('link', entityKey(entity))) keys.add(linked);
     }
+    const bytes = new TextEncoder().encode(JSON.stringify([...keys].sort()));
+    const digest = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes)), byte =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
+    const existing = await this.rows.values('group', input.groupId);
+    if (existing.length && (existing.length !== 1 || existing[0] !== digest))
+      throw new KnowledgeConflictError(input.groupId);
+    await this.rows.append('group', input.groupId, digest);
     for (const key of keys) await this.rows.append('marker', key, input.groupId);
   }
 }

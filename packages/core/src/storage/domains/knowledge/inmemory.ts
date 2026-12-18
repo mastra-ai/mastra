@@ -379,6 +379,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   #view(): KnowledgeStorage {
     return new Proxy(this, {
       get: (target, property, receiver) => {
+        if (property === 'getStorageIsolationKey') return target.getStorageIsolationKey.bind(target);
         if (property === 'withdrawals') return target.#withdrawals;
         if (property === 'transaction') {
           return <T>(operation: (tx: KnowledgeStorage) => Promise<T>) => target.#savepoint(() => operation(receiver));
