@@ -483,6 +483,7 @@ function CollapsibleSectionStory() {
             {open ? (
               <Sidebar.NavShowMore
                 variant="row"
+                controls={id}
                 foldedCount={AGENTS.length - SHOWN_AGENTS}
                 expanded={all}
                 onExpandedChange={setAll}

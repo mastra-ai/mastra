@@ -9,7 +9,7 @@ Added opt-in foldable sidebar sections, group rows that unfold their pages, and 
 - `Sidebar.NavFoldAround` folds a section's rows but keeps the current one in sight while closed.
 - `useSidebarSectionOpen(key, { defaultOpen, openOnMount })` keeps a section's or group's open state in this browser.
 - `Sidebar.NavGroup` is a row that unfolds its pages in place under it, along a thin line under its icon. Closed, it lights up when one of its pages is current.
-- `Sidebar.NavShowMore` takes `variant="row"`: a quiet nav row with a small ellipsis in the icon slot, so "Show N more" lines up with the labels above it.
+- `Sidebar.NavShowMore` takes `variant="row"`: a nav row a step quieter than the rows above it, with a small ellipsis in the icon slot, so "Show N more" lines up with the labels above it.
 
 ```tsx
 const [open, setOpen] = useState(true);

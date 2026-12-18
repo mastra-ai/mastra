@@ -17,6 +17,8 @@ export type SidebarNavShowMoreProps = Omit<ComponentProps<'button'>, 'children' 
    * icon slot, so its label lines up with the rows' labels above it.
    */
   variant?: 'inline' | 'row';
+  /** The id of the rows it shows and hides, for `aria-controls`. */
+  controls?: string;
 };
 
 export function SidebarNavShowMore({
@@ -25,6 +27,7 @@ export function SidebarNavShowMore({
   onExpandedChange,
   state: stateProp,
   variant = 'inline',
+  controls,
   className,
   ...props
 }: SidebarNavShowMoreProps) {
@@ -39,16 +42,21 @@ export function SidebarNavShowMore({
       <button
         type="button"
         aria-expanded={expanded}
+        aria-controls={controls}
         onClick={() => onExpandedChange(!expanded)}
         className={cn(
           navItemLayoutClasses({}),
-          'rounded-lg text-muted-foreground hover:bg-fill-subtle hover:text-foreground',
+          // A step quieter than the rows it adds to, brightening on hover like them.
+          'group/show-more rounded-lg text-subtle-foreground hover:bg-fill-subtle hover:text-foreground',
           className,
         )}
         {...props}
       >
         {/* A small glyph centred in the row icon's box, so the label starts where the rows' labels do. */}
-        <span aria-hidden="true" className="flex size-icon-md shrink-0 items-center justify-center text-muted-icon">
+        <span
+          aria-hidden="true"
+          className="flex size-icon-md shrink-0 items-center justify-center text-hint-icon group-hover/show-more:text-icon"
+        >
           <IconDotGrid1x3Horizontal className="!size-icon-xs" />
         </span>
         <span className="truncate">{label}</span>
@@ -60,6 +68,7 @@ export function SidebarNavShowMore({
     <button
       type="button"
       aria-expanded={expanded}
+      aria-controls={controls}
       onClick={() => onExpandedChange(!expanded)}
       className={cn(
         textStyle({ variant: 'caption', tone: 'muted' }),

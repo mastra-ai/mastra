@@ -47,4 +47,18 @@ describe('SidebarNavShowMore', () => {
 
     expect(screen.queryByRole('button')).toBeNull();
   });
+
+  it('names the rows it shows and hides', () => {
+    render(
+      <SidebarNavShowMore
+        variant="row"
+        foldedCount={3}
+        expanded={false}
+        onExpandedChange={() => {}}
+        controls="agents"
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Show 3 more' }).getAttribute('aria-controls')).toBe('agents');
+  });
 });
