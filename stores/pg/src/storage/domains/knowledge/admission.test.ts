@@ -89,6 +89,35 @@ describe('Knowledge compatibility admission', () => {
     await expect(store.initKnowledge()).rejects.toMatchObject(incompatible);
     expect(opens.mock.calls.length).toBe(queries.mock.calls.length);
   });
+  it('refuses incomplete legacy schemas even if both link primary keys survive', async () => {
+    oldCore();
+    const legacy = new KnowledgePG(config);
+    await legacy.init();
+    await pool.query(`DROP TABLE ${schemaName}.mastra_knowledge_notes CASCADE`);
+    await expect(legacy.init()).rejects.toMatchObject(incompatible);
+  });
+  it('preserves depth-eleven data and independent receipts when a legacy client tries to reset', async () => {
+    const current = new KnowledgePG(config);
+    await current.init();
+    const provenance = { author: 'demo' };
+    const { scope } = await current.materializeScope({
+      address: 'org:demo',
+      declaration: 'org:$id',
+      name: 'Demo',
+      provenance,
+    });
+    let parentId = scope.id;
+    for (let n = 1; n <= 11; n++)
+      parentId = (await current.createPage({ parentId, key: `p${n}`, name: `Page ${n}`, provenance })).id;
+    await pool.query(`CREATE TABLE ${schemaName}.receipt_fixture AS SELECT 1 AS generation`);
+    oldCore();
+    await expect(new KnowledgePG(config).dangerouslyReset()).rejects.toMatchObject(incompatible);
+    vi.restoreAllMocks();
+    expect(await current.transaction(tx => tx.getPage({ id: parentId, read: 'all' }))).toMatchObject({
+      name: 'Page 11',
+    });
+    expect((await pool.query(`SELECT * FROM ${schemaName}.receipt_fixture`)).rows).toEqual([{ generation: 1 }]);
+  });
   it('refuses an unreadable catalog instead of inferring a fresh schema', async () => {
     oldCore();
     const domain = new KnowledgePG(config);
