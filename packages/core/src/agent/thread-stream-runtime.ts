@@ -1342,8 +1342,6 @@ export class AgentThreadStreamRuntime {
   #stalledLeaseReads = new WeakMap<LeaseProvider, Map<string, number>>();
   /** Per run, the resolution of its signals store in flight (see `#signalsStoreOf`). */
   #storeResolutions = new WeakMap<object, Promise<ThreadSignalsStore | undefined>>();
-  /** Per agent, whether its memory store admits its runs, or the resolution in flight (see `#admitsThreadRuns`). */
-  #threadAdmissions = new WeakMap<object, boolean | Promise<boolean>>();
   /**
    * Parked storage-backed runs letting go of their thread for queued input, one release at a time per run. `again`
    * records a trigger that arrived meanwhile, which checks the run again unless the release let go of the thread.
@@ -1428,7 +1426,9 @@ export class AgentThreadStreamRuntime {
     runId: string,
     agent?: Agent<any, any, any, any>,
   ): Promise<boolean> {
-    const admitted = agent ? await this.#admittedHolderState(agent, key, runId) : undefined;
+    // Awaited only for an agent that may be admitted, so a lease read keeps its place among the thread's events.
+    const holderState = agent ? this.#admittedHolderState(agent, key, runId) : undefined;
+    const admitted = holderState && (await holderState);
     if (admitted !== undefined) return admitted !== 'gone';
     const { provider, isFallback } = this.#resolveLeaseProvider(pubsub);
     if (isFallback) return true;
@@ -2516,7 +2516,9 @@ export class AgentThreadStreamRuntime {
     starter?: { agent: Agent<any, any, any, any>; streamOptions?: AgentExecutionOptions<any> },
   ): Promise<{ acquired: boolean; owner?: string; admitted?: true }> {
     const resolved = this.#getPubSub(pubsub);
-    if (starter && (await this.#startsAdmittedRun(starter.agent, key, starter.streamOptions))) {
+    // Awaited only while the agent's admission is unresolved, so a drain that takes the lease keeps its timing.
+    const admits = starter ? this.#startsAdmittedRun(starter.agent, key, starter.streamOptions) : false;
+    if (typeof admits === 'boolean' ? admits : await admits) {
       if (fromRunId && this.#getState(resolved).leaseOwners.has(fromRunId)) {
         this.#releaseThreadLease(resolved, key, fromRunId);
       }
@@ -6321,21 +6323,23 @@ export class AgentThreadStreamRuntime {
 
   /**
    * Whether the runs `agent` starts are admitted by its memory store when they start, and so take no thread lease.
-   * Decided from the agent alone, for a caller with no record of the thread's run.
+   * Decided from the agent alone, for a caller with no record of the thread's run. Without a promise when
+   * `threadAdmissionStore` answers without one; rejects when the storages can't tell, so no lease is taken then.
    */
-  async #admitsThreadRuns(agent: Agent<any, any, any, any>): Promise<boolean> {
-    return (await threadAdmissionStore(agent).catch(() => undefined)) !== undefined;
+  #admitsThreadRuns(agent: Agent<any, any, any, any>): boolean | Promise<boolean> {
+    const store = threadAdmissionStore(agent);
+    return store instanceof Promise ? store.then(admitting => admitting !== undefined) : store !== undefined;
   }
 
   /**
    * Whether the run `agent` starts on the thread of `key` with `streamOptions` is admitted when it starts. Preparation
    * admits no run without a resource, and none that is read-only for the call; such a run takes the lease.
    */
-  async #startsAdmittedRun(
+  #startsAdmittedRun(
     agent: Agent<any, any, any, any>,
     key: string,
     streamOptions: AgentExecutionOptions<any> | undefined,
-  ): Promise<boolean> {
+  ): boolean | Promise<boolean> {
     const memory = streamOptions?.memory;
     if (!threadOfKey(key)) return false;
     if (memory && typeof memory === 'object' && 'options' in memory && memory.options?.readOnly) return false;
@@ -6345,11 +6349,14 @@ export class AgentThreadStreamRuntime {
   /**
    * The thread holder `agent`'s memory store records for `key`, for an agent whose store admits runs. `undefined`
    * when it admits none, or the read fails or outlasts a lease read: the thread lease answers then, as it does for
-   * every run that wasn't admitted.
+   * every run that wasn't admitted. Answers `undefined` without a promise for an agent known not to be admitted.
    */
-  async #readAdmittedHolder(agent: Agent<any, any, any, any>, key: string) {
+  #readAdmittedHolder(
+    agent: Agent<any, any, any, any>,
+    key: string,
+  ): Promise<Awaited<ReturnType<typeof readThreadHolder>>> | undefined {
     const thread = threadOfKey(key);
-    if (!thread) return undefined;
+    if (!thread || threadAdmissionStore(agent) === undefined) return undefined;
     return this.#withinGrace(
       readThreadHolder(agent, thread).catch(() => undefined),
       AGENT_THREAD_LEASE_RENEW_INTERVAL_MS,
@@ -6357,21 +6364,29 @@ export class AgentThreadStreamRuntime {
     );
   }
 
-  /** What the admitted holder says of `runId`; `undefined` when another run holds the thread or nothing answered. */
-  async #admittedHolderState(
+  /**
+   * What the admitted holder says of `runId`; `undefined` when another run holds the thread or nothing answered.
+   * No promise for an agent known not to be admitted.
+   */
+  #admittedHolderState(
     agent: Agent<any, any, any, any>,
     key: string,
     runId: string,
-  ): Promise<'live' | 'parked' | 'gone' | undefined> {
-    const holder = await this.#readAdmittedHolder(agent, key);
-    if (holder?.runId !== runId) return undefined;
-    return holder.live ? 'live' : holder.parked ? 'parked' : 'gone';
+  ): Promise<'live' | 'parked' | 'gone' | undefined> | undefined {
+    return this.#readAdmittedHolder(agent, key)?.then(holder => {
+      if (holder?.runId !== runId) return undefined;
+      return holder.live ? 'live' : holder.parked ? 'parked' : 'gone';
+    });
   }
 
-  /** The run holding the thread of `key`, live or parked, as the admitted holder says. */
-  async #admittedThreadRunId(agent: Agent<any, any, any, any>, key: string): Promise<string | undefined> {
-    const holder = await this.#readAdmittedHolder(agent, key);
-    return holder && (holder.live || holder.parked) ? holder.runId : undefined;
+  /**
+   * The run holding the thread of `key`, live or parked, as the admitted holder says. No promise for an agent known
+   * not to be admitted.
+   */
+  #admittedThreadRunId(agent: Agent<any, any, any, any>, key: string): Promise<string | undefined> | undefined {
+    return this.#readAdmittedHolder(agent, key)?.then(holder =>
+      holder && (holder.live || holder.parked) ? holder.runId : undefined,
+    );
   }
 
   /** Whether `run` keeps its signals in storage, resolved or not. */
@@ -7358,8 +7373,8 @@ export class AgentThreadStreamRuntime {
     }
 
     // Settled before the run ends, so the thread's later lease steps decide without yielding for an agent whose
-    // store admits nothing.
-    void this.#admitsThreadRuns(agent);
+    // store admits nothing. A failure here is asked again by the step that needs the answer.
+    void Promise.resolve(threadAdmissionStore(agent)).catch(() => {});
 
     if (registrationOptions?.strict) {
       return this.#registerRunStrict(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
@@ -9171,7 +9186,8 @@ export class AgentThreadStreamRuntime {
       if (settled) return;
       if (!owner || threadLeaseRunId(owner) !== runId || isRetakeLeaseOwner(owner)) {
         // An admitted run holds no lease: while the store's holder names it, it still holds the thread.
-        const admitted = agent ? await this.#admittedHolderState(agent, key, runId) : undefined;
+        const holderState = agent ? this.#admittedHolderState(agent, key, runId) : undefined;
+        const admitted = holderState && (await holderState);
         if (settled) return;
         if (admitted === 'parked' && untilSuspended) {
           outcome = 'suspended';
@@ -9576,7 +9592,8 @@ export class AgentThreadStreamRuntime {
           return;
         }
         // An admitted run holds no lease; the store's holder says whether it still runs or parked.
-        const admittedState = await this.#admittedHolderState(agent, key, runId);
+        const holderState = this.#admittedHolderState(agent, key, runId);
+        const admittedState = holderState && (await holderState);
         if (admittedState === 'live') {
           if (
             !done &&
@@ -10413,7 +10430,8 @@ export class AgentThreadStreamRuntime {
         const leaseRunId =
           leaseOwner && !hasFallbackLeaseProvider && !localOwner ? threadLeaseRunId(leaseOwner) : leaseOwner;
         // An admitted run holds no lease. For an agent whose memory store admits runs, the store's holder answers.
-        const ownerRunId = leaseRunId || localOwner ? leaseRunId : await this.#admittedThreadRunId(agent, key);
+        const admittedOwner = leaseRunId || localOwner ? undefined : this.#admittedThreadRunId(agent, key);
+        const ownerRunId = admittedOwner ? await admittedOwner : leaseRunId;
         const snapshotRunId = ownerRunId && !settledRunIds.has(ownerRunId) ? ownerRunId : null;
         historyChunk = {
           type: 'thread-history',
@@ -11629,8 +11647,14 @@ export class AgentThreadStreamRuntime {
         }
       }
 
+      // A run this agent starts is admitted by its memory store instead, and takes no lease. Awaited only while the
+      // agent's admission is unresolved: a wake of a run that isn't admitted asks for the lease as soon as it did
+      // before admission, ahead of a run ending meanwhile. Storages that can't tell start nothing.
+      let admitting: boolean;
       try {
         await this.#ensureThreadControlSubscription(state, resolvedPubSub, reservedKey).ready;
+        const admits = this.#startsAdmittedRun(agent, reservedKey, target.ifIdle?.streamOptions);
+        admitting = typeof admits === 'boolean' ? admits : await admits;
       } catch (error) {
         this.releaseThreadRunReservation(reservedRunId, resolvedPubSub);
         throw error;
@@ -11644,9 +11668,8 @@ export class AgentThreadStreamRuntime {
       // is the worse failure mode. Lease TTL + renewal still bound the duplicate
       // window to a single run, and the next clean acquireLease re-serializes callers.
       //
-      // A run this agent starts is admitted by its memory store instead, and takes no lease. The store's holder
-      // stands in for the lease owner; with none live or parked, the woken run starts and its admission decides.
-      const admitting = await this.#startsAdmittedRun(agent, reservedKey, target.ifIdle?.streamOptions);
+      // For an admitted run the store's holder stands in for the lease owner; with none live or parked, the woken
+      // run starts and its admission decides.
       const holder = admitting ? await this.#readAdmittedHolder(agent, reservedKey) : undefined;
       const heldBy = holder && (holder.live || holder.parked) ? holder : undefined;
       let lease: { acquired: boolean; owner?: string } = admitting
