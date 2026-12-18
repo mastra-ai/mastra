@@ -1033,6 +1033,10 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         }
       }
     }
+    // Roles can share a session thread, so a binding reads the results other roles' runs left there.
+    // While another role's phase works the card, the result is that role's binding's to act on.
+    const stage = item.stages[0]!;
+    if (definition?.phases[stage]?.kind === 'working' && !roleWorksPhase(definition, stage, binding.role)) return;
     const rule = resolveBoardToolRule(boards, board, toolResult.toolName);
     if (!rule) return;
     const ingressId = JSON.stringify([
