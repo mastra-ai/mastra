@@ -194,7 +194,7 @@ The client must come from `redis` 6, the version `@mastra/redis-streams` depends
     name: 'publishRetryBudgetMs',
     type: 'number',
     description:
-      'How long, in milliseconds, `publish` keeps retrying a write that failed with a transient connection error, such as a closed socket, `ECONNRESET`, or Redis answering `LOADING` after a restart. When the budget runs out, `publish` rejects with `PublishRetryBudgetExhaustedError` instead of hanging. `PublishRetryBudgetExhaustedError` is exported from `@mastra/redis-streams`.',
+      'How long, in milliseconds, `publish` keeps retrying a write that failed with a transient connection error, such as a closed socket, `ECONNRESET`, or Redis answering `LOADING` after a restart. When the budget runs out, `publish` rejects with `PublishRetryBudgetExhaustedError` instead of hanging. `PublishRetryBudgetExhaustedError` is exported from `@mastra/redis-streams`. `0` makes one attempt and never retries. The largest value is `2147483647`.',
     isOptional: true,
     defaultValue: '120000',
   },
@@ -366,7 +366,7 @@ A `group` that nothing reads anymore, for example one left by a deployment that 
 
 When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. The republish waits for a backoff that starts at `redeliveryDelayMs` and doubles with each attempt. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
 
-A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. A handler that runs longer than that calls `extend` to keep the event.
+A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. A handler that runs longer than that calls `extend` to keep the event. A group with a single consumer has nothing to reclaim the event from a hung handler: the event is delivered again only once another consumer joins the group or the process restarts.
 
 Only the consumer that holds an event can acknowledge it. Once another consumer has reclaimed the event, a late `ack` or `nack` from the consumer that lost it does nothing: the event isn't acknowledged, republished, or deleted, and stays with the consumer that holds it. If that consumer stops too, the event is reclaimed again. The check and the acknowledgement run in one Lua script.
 

@@ -54,6 +54,7 @@ import type {
 } from '../../../workflows/types';
 import type { Workflow } from '../../../workflows/workflow';
 import { workflowTermination, completeWorkflowSpan } from '../../execution-outcome';
+import { isLegacyStepResultRecord } from '../../legacy-stored-result';
 import { hydrateStepResults, isStepResultStub } from '../../run-journal';
 import { createRunStorage } from '../../run-storage';
 import type { HeaderPatchResult, RunStorage } from '../../run-storage';
@@ -1661,7 +1662,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       shouldPersist &&
       !(await this.#writeRunEnd('endWorkflow', args, runStorage, {
         status: finalStatus,
-        result: normalizedPrevResult,
+        // The stored result is the workflow output (as on the default engine), not the step record.
+        result:
+          finalStatus === 'success' && normalizedPrevResult.status === 'success'
+            ? normalizedPrevResult.output
+            : undefined,
+        resultFormat: 'output',
         activePaths: executionPath,
         activeStepsPath: activeStepsPath,
       }))
@@ -3975,10 +3981,24 @@ export class WorkflowEventProcessor extends EventProcessor {
           recordedParent?.runId === runId &&
           recordedParent.executionPath?.length === executionPath.length &&
           recordedParent.executionPath.every((index, depth) => index === executionPath[depth]);
-        const finishedResult =
-          snapshot.status === 'success' &&
-          (snapshot.result as StepResult<any, any, any, any> | undefined)?.status === 'success'
-            ? (snapshot.result as StepResult<any, any, any, any>)
+        // The stored result is the workflow output. Runs stored before #29759 hold the last
+        // step's result record instead, so hand those up as they are.
+        const storedResult = snapshot.result as any;
+        const isLegacyStepRecord = isLegacyStepResultRecord(snapshot);
+        // Rebuild the record's timing from this step's running record and the run's last write,
+        // as this record replaces the step's record in the parent.
+        const runningRecord = stepResults?.[leafId] as StepResult<any, any, any, any> | undefined;
+        const finishedResult: StepResult<any, any, any, any> | undefined =
+          snapshot.status === 'success'
+            ? isLegacyStepRecord
+              ? storedResult
+              : {
+                  status: 'success',
+                  output: storedResult,
+                  payload: runningRecord?.payload,
+                  startedAt: runningRecord?.startedAt ?? snapshot.timestamp ?? Date.now(),
+                  endedAt: snapshot.timestamp ?? Date.now(),
+                }
             : undefined;
         if (ranForThisStep && (finishedResult || snapshot.status === 'failed')) {
           const parentContext: ParentWorkflow = {
@@ -4771,7 +4791,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
         await runStorage.updateHeader({
           status: 'suspended',
-          result: { status: 'suspended' } as any,
+          result: undefined,
           suspendedPaths,
           resumeLabels,
           ...(suspendTracingContext ? { tracingContext: suspendTracingContext } : {}),
@@ -5360,7 +5380,7 @@ export class WorkflowEventProcessor extends EventProcessor {
               workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
             await runStorage.updateHeader({
               status: 'suspended',
-              result: foreachSuspendResult,
+              result: undefined,
               suspendedPaths,
               resumeLabels: collectedResumeLabels,
               activePaths: executionPath,
@@ -5668,7 +5688,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
         await runStorage.updateHeader({
           status: 'suspended',
-          result: prevResult,
+          result: undefined,
           suspendedPaths,
           resumeLabels,
           activePaths: executionPath,
