@@ -2,7 +2,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import type { MastraCompositeStore } from '../../storage';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
-import { withWithdrawalChecks } from '../../storage/domains/knowledge/withdrawal';
+import { withWithdrawalChecks, withdrawalResolver } from '../../storage/domains/knowledge/withdrawal';
 import { Knowledge, verifyKnowledgeArchive } from '../index';
 import type { KnowledgeArchiveOptions, KnowledgeArchiveIdentity } from '../index';
 
@@ -36,10 +36,12 @@ export async function archiveFixture(storage: MastraCompositeStore) {
   const raw = await ordinary.getStorage();
   const namespaceId = randomUUID();
   await raw.withdrawals!.init();
-  await raw.transaction(tx => tx.withdrawals!.provision(namespaceId));
-  const store = await withWithdrawalChecks(raw, () => {
-    throw Error('No imported sources in this fixture');
-  });
+  const resolve = withdrawalResolver(
+    await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
+    { tenant: namespaceId, provider: 'notes', namespace: 'fixture', keyVersion: '1' },
+  );
+  const store = await withWithdrawalChecks(raw, resolve);
+  await store.transaction(tx => tx.withdrawals!.provision(namespaceId));
   const { scope } = await store.materializeScope({
     address: 'org:one',
     declaration: 'org:$id',
@@ -74,7 +76,7 @@ export async function archiveFixture(storage: MastraCompositeStore) {
       sources: [],
     }),
   );
-  const stamp = await raw.transaction(tx => tx.withdrawals!.readStamp());
+  const stamp = await store.transaction(tx => tx.withdrawals!.readStamp());
   const identity: KnowledgeArchiveIdentity = {
     sourceNamespace: namespaceId,
     generation: stamp.generation,
@@ -99,7 +101,7 @@ export async function archiveFixture(storage: MastraCompositeStore) {
       async current() {
         return { ...identity };
       },
-      async lineage(_tx, entities) {
+      async lineage(entities) {
         return entities.map(({ version, ...entity }) => ({
           entity,
           version,
@@ -140,6 +142,7 @@ export async function archiveFixture(storage: MastraCompositeStore) {
   return {
     raw,
     ordinary,
+    resolve,
     knowledge: checkedKnowledge(storage, store),
     store,
     options,
@@ -171,7 +174,7 @@ export async function verifyPersistedCapture(
   const retired = await f.store.createPage({ parentId: f.scope.id, name: 'Retired', provenance });
   await f.store.deletePage({ id: retired.id, expectedVersion: retired.version, deletedBy: 'host' });
   await expect(
-    f.raw.transaction(async tx => {
+    f.store.transaction(async tx => {
       await tx.withdrawals!.mark({ groupId: 'rollback', entities: [{ kind: 'page', id: other.id }], sources: [] });
       throw Error('rollback marker');
     }),
@@ -194,9 +197,8 @@ export async function verifyPersistedCapture(
   await initial.abort();
   const reopened = await reopen();
   const raw = await openKnowledge(reopened).getStorage();
-  const checked = await withWithdrawalChecks(raw, () => {
-    throw Error('No imported sources');
-  });
+  const checked = await withWithdrawalChecks(raw, f.resolve);
+  f.options.requireChecked = true;
   const knowledge = checkedKnowledge(reopened, checked);
   await expect(openKnowledge(reopened).captureArchive(f.options)).rejects.toThrow();
   for (const callbacks of [f.options.authority, f.options.sink]) {
@@ -250,7 +252,7 @@ export async function verifyPersistedCapture(
 
   await raw.dangerouslyReset();
   expect(await raw.getPage({ id: f.page.id, read: 'all' })).toBeNull();
-  expect(await raw.transaction(tx => tx.withdrawals!.readStamp())).toMatchObject({
+  expect(await checked.transaction(tx => tx.withdrawals!.readStamp())).toMatchObject({
     namespaceId: f.identity.sourceNamespace,
     withdrawalWatermark: f.identity.withdrawalWatermark,
   });

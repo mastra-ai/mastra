@@ -15,11 +15,13 @@ describe('portable Knowledge snapshot', () => {
   });
   it('keeps ordinary unguarded capture separate from required checked capture', async () => {
     const f = await fixture();
-    const ordinary = new Knowledge({ storage: new InMemoryStore() });
+    const ordinary = new Knowledge({ storage: new InMemoryStore(), scopes: {} });
     const raw = await ordinary.getStorage();
     await raw.withdrawals!.init();
     await raw.transaction(tx => tx.withdrawals!.provision(f.identity.sourceNamespace));
-    Object.assign(f.identity, await raw.transaction(tx => tx.withdrawals!.readStamp()));
+    const stamp = await raw.transaction(tx => tx.withdrawals!.readStamp());
+    f.identity.generation = stamp.generation;
+    f.identity.withdrawalWatermark = stamp.withdrawalWatermark;
     const checkedOnly = { ...f.options, requireChecked: true };
     await expect(ordinary.captureArchive(checkedOnly)).rejects.toThrow();
     const snapshot = await ordinary.captureArchive(f.options);
@@ -130,7 +132,7 @@ describe('portable Knowledge snapshot', () => {
       await f.store.transaction(tx =>
         tx.withdrawals!.mark({ groupId: 'hidden', entities: [{ kind: 'page', id: p.id }], sources: [] }),
       );
-    const stamp = await f.raw.transaction(tx => tx.withdrawals!.readStamp());
+    const stamp = await f.store.transaction(tx => tx.withdrawals!.readStamp());
     for (const identity of [f.identity, f.trust.identity]) {
       identity.generation = stamp.generation;
       identity.withdrawalWatermark = stamp.withdrawalWatermark;
@@ -172,8 +174,8 @@ describe('portable Knowledge snapshot', () => {
     async reason => {
       const f = await fixture();
       const lineage = f.options.authority.lineage;
-      f.options.authority.lineage = async (tx, entities, stamp) =>
-        (await lineage(tx, entities, stamp)).map(receipt => ({
+      f.options.authority.lineage = async (entities, stamp) =>
+        (await lineage(entities, stamp)).map(receipt => ({
           ...receipt,
           ...(reason === 'missing-version'
             ? { version: Number.NaN }

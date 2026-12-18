@@ -1,3 +1,4 @@
+import { snapshotOperations } from '../../../knowledge/archive/evidence';
 import type { KnowledgeImporterOp } from '../../../knowledge/importers/types';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 import type { KnowledgeStorage } from './base';
@@ -112,6 +113,14 @@ export function checkedLinkRead<T>(
   return fn(storage, false);
 }
 const guarded = new Set<unknown>();
+const archives = new WeakMap<KnowledgeStorage, ReturnType<typeof snapshotOperations>>();
+export function archiveOperations(store: KnowledgeStorage, requireChecked = false) {
+  const operations = archives.get(store);
+  if (operations) return operations;
+  if (requireChecked || strictReaders.has(store) || guarded.has(store.getStorageIsolationKey()))
+    throw new KnowledgeWithdrawalReadError();
+  return snapshotOperations(store);
+}
 async function unsupported(): Promise<never> {
   throw new KnowledgeUnsupportedCapabilityError('withdrawal-safe mutation');
 }
@@ -382,5 +391,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
     strictReaders.set(checked, fn => run([], async tx => fn(view(tx, true, true))));
     return checked;
   }
-  return view(store, false);
+  const root = view(store, false);
+  archives.set(root, snapshotOperations(store, resolve));
+  return root;
 }

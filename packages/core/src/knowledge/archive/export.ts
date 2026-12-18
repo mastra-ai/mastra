@@ -1,36 +1,41 @@
 import type { KeyObject } from 'node:crypto';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
-import { collect } from './collect';
+import { archiveOperations } from '../../storage/domains/knowledge/withdrawal';
 import type { Ref, Stamp, Entity, Config } from './evidence';
-import { receiptReader } from './evidence';
 
 import { check, frame, sameIdentity, sha } from './v1';
 import type { KnowledgeArchiveIdentity, KnowledgeArchiveReceipt, Row } from './v1';
 export interface KnowledgeArchiveAuthority {
   /** Trusted host. Drain all writers and bind config, policy and tenant/store registration until release or automatic expiry. */
   acquire(
-    store: KnowledgeStorage,
     expiresAt: number,
   ): Promise<{ identity: KnowledgeArchiveIdentity; assertHeld(): Promise<void>; release(): Promise<void> }>;
-  authorize(store: KnowledgeStorage, identity: KnowledgeArchiveIdentity, config: Config): Promise<boolean>;
+  authorize(identity: KnowledgeArchiveIdentity, config: Config): Promise<boolean>;
   current(): Promise<KnowledgeArchiveIdentity>;
   /** Additional purge and lineage coverage, never a substitute for store receipts. */
   lineage(
-    tx: KnowledgeStorage,
-    entities: readonly Entity[],
-    stamp: Stamp,
+    entities: readonly Readonly<Entity>[],
+    stamp: Readonly<Stamp>,
   ): Promise<
     Array<Ref & { complete: boolean; keyCoverage: boolean; dependenciesComplete: boolean; purge: 'clear' | 'unknown' }>
   >;
   inspect(record: Row): Promise<'clear' | 'suspect'>;
 }
 export interface KnowledgeArchiveOptions {
+  /** Reject unguarded stores, including after reconnecting to an enrolled namespace. */
+  requireChecked?: boolean;
   keyId: string;
   privateKey: KeyObject;
   authority: KnowledgeArchiveAuthority;
   sink: {
     /** Conditional private write. Enforce the stamp and schedule orphan sweeping at expiry even if the host crashes. */
-    put(archiveId: string, ordinal: number, bytes: Uint8Array, stamp: Stamp, expiresAt: number): Promise<void>;
+    put(
+      archiveId: string,
+      ordinal: number,
+      bytes: Uint8Array,
+      stamp: Readonly<Stamp>,
+      expiresAt: number,
+    ): Promise<void>;
     checkpoint(checkpoint: {
       identity: KnowledgeArchiveIdentity;
       archiveId: string;
@@ -71,11 +76,11 @@ export async function captureArchive(
         sink?.publish,
         sink?.put,
         sink?.checkpoint,
-        store.archiveSnapshot,
       ].every(fn => typeof fn === 'function'),
   );
   const deadlineAt = Date.now() + 60000;
-  const lease = await authority.acquire(store, deadlineAt);
+  const operations = archiveOperations(store, options.requireChecked);
+  const lease = await authority.acquire(deadlineAt);
   try {
     const identity = structuredClone(lease.identity);
     const stamp = {
@@ -87,28 +92,11 @@ export async function captureArchive(
       check(Date.now() < deadlineAt);
       await lease.assertHeld();
       sameIdentity(identity, await authority.current());
-      check((await authority.authorize(store, structuredClone(identity), structuredClone(readConfig()))) === true);
-    }
-    async function checkStamp(tx: KnowledgeStorage) {
-      await tx.lockStructure();
-      const reader = receiptReader(tx);
-      const actual = await reader.readStamp();
-      check(
-        actual.namespaceId === stamp.namespaceId &&
-          actual.generation === stamp.generation &&
-          actual.withdrawalWatermark === stamp.withdrawalWatermark,
-      );
-      await reader.assertCurrent({ ...stamp });
+      check((await authority.authorize(structuredClone(identity), structuredClone(readConfig()))) === true);
     }
     await current();
     const capturedAt = new Date().toISOString();
-    const { rows, omissions } = await store.archiveSnapshot(
-      async tx => {
-        await checkStamp(tx);
-        return collect(tx, authority, stamp, structuredClone(readConfig()), deadlineAt);
-      },
-      { deadlineAt },
-    );
+    const { rows, omissions } = await operations.collect(stamp, authority, structuredClone(readConfig()), deadlineAt);
     await current();
     const { parsed, payloads, receipt, ends } = frame(rows, { capturedAt, identity, keyId, omissions }, privateKey);
     const manifestDigest = sha(receipt.manifest);
@@ -159,7 +147,7 @@ export async function captureArchive(
               throw new RetryUpload(error);
             }
           }
-          await store.archiveSnapshot(checkStamp, { deadlineAt });
+          await operations.verify(stamp, deadlineAt);
           await current();
           await sink.publish(structuredClone(identity), structuredClone(receipt));
           done = true;

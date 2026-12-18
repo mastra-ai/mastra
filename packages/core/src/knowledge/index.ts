@@ -18,7 +18,7 @@ import { knowledgeAccessGrants, knowledgeScopeDenials } from './access';
 import type { KnowledgeScopeDenial } from './access';
 import { captureArchive } from './archive/export';
 import type { KnowledgeArchiveOptions, KnowledgeArchiveSnapshot } from './archive/export';
-import { emitKnowledgeChanges } from './changes';
+import { emitKnowledgeChanges, unwrapKnowledgeStorage } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
 import { KnowledgeDeclarationError, knowledgeRoleAtLeast, strongerKnowledgeRole } from './declarations';
@@ -790,7 +790,7 @@ export class Knowledge extends MastraBase {
   /** Host-only: capture a bounded immutable snapshot under a trusted all-writer fence. @experimental */
   async captureArchive(options: KnowledgeArchiveOptions): Promise<KnowledgeArchiveSnapshot> {
     return captureArchive(
-      await this.getStorage(),
+      unwrapKnowledgeStorage(await this.getStorage()),
       () => ({ scopes: this.#runtime.archiveConfig(), schemas: this.#schemas.archiveConfig() }),
       options,
     );

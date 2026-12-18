@@ -1,20 +1,21 @@
 import type { KnowledgeStorage, KnowledgePage } from '../../storage/domains/knowledge';
-import type { Entity, Stamp } from './evidence';
-import { receiptReader } from './evidence';
+import type { Entity, Stamp, receiptReader } from './evidence';
 import type { KnowledgeArchiveAuthority } from './export';
 import type { Encoded, Row } from './v1';
 import { check } from './v1';
 async function eligible(
-  tx: KnowledgeStorage,
+  ledger: ReturnType<typeof receiptReader>,
   authority: KnowledgeArchiveAuthority,
   stamp: Stamp,
   entities: Entity[],
   omissions: Record<'withdrawn' | 'deleted', number>,
 ) {
-  const ledger = receiptReader(tx);
   const refs = entities.map(({ version, ...entity }) => ({ namespaceId: stamp.namespaceId, version, entity }));
   const status = await ledger.readReceipts({ stamp: { ...stamp }, refs });
-  const receipts = await authority.lineage(tx, entities, { ...stamp });
+  const receipts = await authority.lineage(
+    Object.freeze(entities.map(entity => Object.freeze({ ...entity }))),
+    Object.freeze({ ...stamp }),
+  );
   check(status.length === entities.length && receipts.length === entities.length);
   const result: boolean[] = [];
   for (const [i, entity] of entities.entries()) {
@@ -103,6 +104,7 @@ async function* pages<T extends { nextCursor?: string | null }>(read: (cursor?: 
 }
 export async function collect(
   tx: KnowledgeStorage,
+  ledger: ReturnType<typeof receiptReader>,
   authority: KnowledgeArchiveAuthority,
   stamp: Stamp,
   config: { scopes: Record<string, unknown>; schemas: Record<string, unknown> },
@@ -123,7 +125,7 @@ export async function collect(
     rows.push({ kind: row.kind, key: row.key, bytes });
   }
   // Even an empty store must attest that its ledger is initialized.
-  await eligible(tx, authority, stamp, [], omissions);
+  await eligible(ledger, authority, stamp, [], omissions);
   const metadata = await tx.getArchiveMetadata();
   check(Number.isSafeInteger(metadata.deleted) && metadata.deleted >= 0 && metadata.links.length <= 100000);
   omissions.deleted = metadata.deleted;
@@ -137,7 +139,7 @@ export async function collect(
   const parents = new Map<string, string | null>();
   async function visit(batch: KnowledgePage[]) {
     const allowed = await eligible(
-      tx,
+      ledger,
       authority,
       stamp,
       batch.map(p => ({ kind: 'page', id: p.id, version: p.version })),
@@ -207,7 +209,7 @@ export async function collect(
     check(parent === null || (parent && visible.has(parent)));
     for await (const batch of pages(cursor => tx.listNotes({ pageId: id, read, cursor, limit }))) {
       const allowed = await eligible(
-        tx,
+        ledger,
         authority,
         stamp,
         batch.notes.map(n => ({ kind: 'note', id: n.id, version: n.version })),
@@ -245,7 +247,7 @@ export async function collect(
     for await (const batch of pages(cursor => sequences.listItems({ sequenceId: id, read, limit, cursor }))) {
       const records = batch.items.filter(item => !item.deletedAt);
       const allowed = await eligible(
-        tx,
+        ledger,
         authority,
         stamp,
         records.map(it => ({ kind: 'item', id, externalId: it.externalId, version: it.version })),
