@@ -146,7 +146,7 @@ export function classifyOpenAIPattern(pattern: string): { pythonIncompatible: bo
 
 /**
  * Returns a copy of `schema` that OpenAI accepts, following {@link OpenAIJSONSchemaOptions}.
- * Strict output marks properties that were optional in `x-optional`, so a `null` sent for them can be read as "left out".
+ * Strict output marks optional properties that did not already allow null in `x-optional`, so a `null` sent for them can be read as "left out".
  * The marker is for validation only: remove it with {@link withoutMastraMarkers} before sending the schema.
  */
 export function toOpenAIJSONSchema(schema: JSONSchema7, options: OpenAIJSONSchemaOptions): JSONSchema7 {
@@ -157,7 +157,7 @@ export function toOpenAIJSONSchema(schema: JSONSchema7, options: OpenAIJSONSchem
     return copy;
   }
 
-  const result = toStrictNode(wrapRootMap(copy), 'root', options) as JSONSchema7;
+  const result = toStrictNode(wrapRootMap(copy), 'root', { ...options, root: schema }) as JSONSchema7;
   if (options.enforceLimits) {
     checkStrictLimits(result, options);
   }
@@ -284,11 +284,44 @@ function typeOfValue(value: JSONSchema7Type): JSONSchema7TypeName {
 
 type Position = 'root' | 'property' | 'other';
 
-function toStrictNode(
-  input: JSONSchema7Definition,
-  position: Position,
-  options: OpenAIJSONSchemaOptions,
-): JSONSchema7Definition {
+export function localRefTarget(ref: string, root: JSONSchema7): unknown {
+  let target: unknown = root;
+  // `#` is the root; after `#/`, every token counts, including an empty one (a definition named '').
+  const tokens = ref === '#' ? [] : ref.startsWith('#/') ? ref.slice(2).split('/') : null;
+  if (!tokens) return undefined;
+  for (const part of tokens) {
+    const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
+    target = target && typeof target === 'object' ? (target as Record<string, unknown>)[key] : undefined;
+  }
+  return target;
+}
+
+// Check the input schema before strict mode adds null as an omission sentinel.
+export function acceptsNull(schema: JSONSchema7Definition, root: JSONSchema7, refs: string[] = []): boolean {
+  if (typeof schema === 'boolean') return schema;
+  const accepts = (branch: JSONSchema7Definition) => acceptsNull(branch, root, refs);
+  if (schema.$ref) {
+    if (refs.includes(schema.$ref)) return false;
+    const target = localRefTarget(schema.$ref, root);
+    return (typeof target === 'boolean' || isSchemaObject(target)) && acceptsNull(target, root, [...refs, schema.$ref]);
+  }
+  if (schema.type !== undefined && !hasType(schema, 'null')) return false;
+  if (schema.const !== undefined && schema.const !== null) return false;
+  if (schema.enum && !schema.enum.includes(null)) return false;
+  if (schema.anyOf && !schema.anyOf.some(accepts)) return false;
+  if (schema.oneOf && schema.oneOf.filter(accepts).length !== 1) return false;
+  if (schema.allOf && !schema.allOf.every(accepts)) return false;
+  if (schema.not !== undefined && accepts(schema.not)) return false;
+  if (schema.if !== undefined) {
+    const branch = accepts(schema.if) ? schema.then : schema.else;
+    if (branch !== undefined) return accepts(branch);
+  }
+  return true;
+}
+
+type StrictOptions = OpenAIJSONSchemaOptions & { root: JSONSchema7 };
+
+function toStrictNode(input: JSONSchema7Definition, position: Position, options: StrictOptions): JSONSchema7Definition {
   if (typeof input === 'boolean') {
     // `true` (any value) is accepted as a property schema but not as array items or an `anyOf` branch.
     return input && position !== 'property' ? { ...ANY_VALUE_SCHEMA } : input;
@@ -398,11 +431,11 @@ function toStrictNode(
     const required = new Set(Array.isArray(node.required) ? node.required : []);
     const optional: string[] = [];
     for (const [key, value] of Object.entries(properties)) {
+      if (!required.has(key) && !acceptsNull(value, options.root)) optional.push(key);
       const strictValue = toStrictNode(value, 'property', options);
       if (required.has(key)) {
         properties[key] = strictValue;
       } else {
-        optional.push(key);
         properties[key] = withNull(strictValue);
       }
     }
@@ -413,7 +446,6 @@ function toStrictNode(
     }
     node.properties = properties;
     node.required = Object.keys(properties);
-    // Free-form objects (`z.record()`, `additionalProperties: {...}`) cannot be expressed in strict mode and are closed.
     node.additionalProperties = false;
     if (optional.length) {
       node['x-optional'] = optional;
@@ -562,7 +594,7 @@ export function rootMapEntriesSchema(node: JSONSchema7, value: unknown): JSONSch
   return (node.properties as Record<string, JSONSchema7>).entries;
 }
 
-function toEntriesNode(node: JSONSchema7, map: MapParts, options: OpenAIJSONSchemaOptions): JSONSchema7 {
+function toEntriesNode(node: JSONSchema7, map: MapParts, options: StrictOptions): JSONSchema7 {
   const entries: JSONSchema7 & Record<string, unknown> = {
     type: hasType(node, 'null') ? ['array', 'null'] : 'array',
     items: {

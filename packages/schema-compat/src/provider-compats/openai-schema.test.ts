@@ -30,6 +30,16 @@ it.each([true, false])('preserves explicit nulls and only clears omission sentin
   expect(await ai.validate!({ ...input })).toEqual({ success: true, value: expected });
 });
 
+it.each([true, false])('checks nullability behind local references (strict: %s)', async strict => {
+  const schema = {
+    type: 'object',
+    properties: { a: { $ref: '#/definitions/maybe' }, b: { $ref: '#/definitions/text' } },
+    definitions: { maybe: { anyOf: [{ $ref: '#/definitions/text' }, { type: 'null' }] }, text: { type: 'string' } },
+  } as JSONSchema7;
+  const compat = layer(strict).processToCompatSchema(schema);
+  expect(await compat['~standard'].validate({ a: null, b: null })).toEqual({ value: { a: null, b: undefined } });
+});
+
 // What Mastra sends for a schema when no compat layer applies.
 const asConverted = (schema: unknown) =>
   standardSchemaToJSONSchema(toStandardSchema(schema as any), { target: 'draft-07', io: 'input' }) as any;

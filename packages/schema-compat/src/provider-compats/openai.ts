@@ -10,7 +10,9 @@ import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
 import {
+  acceptsNull,
   entriesValueSchema,
+  localRefTarget,
   mapValueSchema,
   rootMapEntriesSchema,
   toOpenAIJSONSchema,
@@ -95,7 +97,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     return withoutMastraMarkers(this.#markedJSONSchema(schema, io));
   }
 
-  /** The schema sent to OpenAI, with `x-optional` markers for the properties strict mode made required. */
+  /** The schema sent to OpenAI, with `x-optional` markers for the properties for which strict mode added null. */
   #markedJSONSchema(schema: PublicSchema<any>, io: 'input' | 'output'): JSONSchema7 {
     const jsonSchema = standardSchemaToJSONSchema(toStandardSchema(schema), { target: 'draft-07', io });
     const model = this.getModel();
@@ -247,7 +249,11 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       this.strictMode ? (resolved['x-optional'] ?? []) : Object.keys(properties).filter(key => !required.includes(key))
     ) as string[];
     for (const key in obj) {
-      if (optionalProperties.includes(key) && obj[key] === null) {
+      if (
+        optionalProperties.includes(key) &&
+        obj[key] === null &&
+        (this.strictMode || !acceptsNull(properties[key]!, root))
+      ) {
         obj[key] = undefined;
       } else if (properties[key]) {
         obj[key] = this.#traverse(obj[key], properties[key], root, [...path, key]);
@@ -354,14 +360,7 @@ function derefLocal(schema: Record<string, unknown>, root: Record<string, unknow
     return derefLocal(merged, root, hops + 1);
   }
   if (typeof schema.$ref !== 'string' || !schema.$ref.startsWith('#')) return schema;
-  let target: unknown = root;
-  // `#` is the root; after `#/`, every token counts, including an empty one (a definition named '').
-  const tokens = schema.$ref === '#' ? [] : schema.$ref.startsWith('#/') ? schema.$ref.slice(2).split('/') : null;
-  if (!tokens) return schema;
-  for (const part of tokens) {
-    const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
-    target = target && typeof target === 'object' ? (target as Record<string, unknown>)[key] : undefined;
-  }
+  const target = localRefTarget(schema.$ref, root);
   if (!target || typeof target !== 'object') return schema;
   return derefLocal(target as Record<string, unknown>, root, hops + 1);
 }
