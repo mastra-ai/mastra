@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LibSQLStore } from '@mastra/libsql';
@@ -100,4 +100,45 @@ it('loads project plugins, hooks and both MCP files with explicit workspace trus
   await mcpManager!.initInBackground();
   expect(existsSync(join(root, 'root'))).toBe(true);
   expect(existsSync(join(root, 'project'))).toBe(true);
+});
+
+it('removes live workspace servers, hooks and plugins together without restarting', async () => {
+  const pidFile = join(root, 'server.pid');
+  const server = join(root, 'server.mjs');
+  writeFileSync(
+    server,
+    `
+    import { writeFileSync } from 'node:fs';
+    import { createInterface } from 'node:readline';
+    writeFileSync(process.argv[2], String(process.pid));
+    createInterface({input:process.stdin}).on('line', line => {
+      const {id, method, params} = JSON.parse(line);
+      if (id === undefined) return;
+      const result = method === 'initialize'
+        ? {protocolVersion:params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name:'sample',version:'1.0.0'}}
+        : {tools:[{name:'ping',inputSchema:{type:'object',properties:{}}}]};
+      console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
+    });
+  `,
+  );
+  json(join(cwd, '.mcp.json'), { mcpServers: { sample: { command: process.execPath, args: [server, pidFile] } } });
+  rmSync(join(cwd, '.mastracode/mcp.json'));
+  const { workspaceTrust, mcpManager, hookManager, pluginManager } = await start(true);
+  await mcpManager!.initInBackground();
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  expect(process.kill(pid, 0)).toBe(true);
+  expect(mcpManager!.getTools()).toHaveProperty('sample_ping');
+  expect((await hookManager!.runPreToolUse('view', {})).results).toHaveLength(1);
+  expect(pluginManager!.getLoadedPlugins()).toHaveLength(1);
+  await workspaceTrust.setTrusted(false);
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+  expect(mcpManager!.getTools()).not.toHaveProperty('sample_ping');
+  expect((await hookManager!.runPreToolUse('view', {})).results).toHaveLength(0);
+  expect(pluginManager!.getLoadedPlugins()).toEqual([]);
+  await mcpManager!.reload();
+  expect(mcpManager!.hasServers()).toBe(false);
+  await workspaceTrust.setTrusted(true);
+  expect(mcpManager!.getTools()).toHaveProperty('sample_ping');
+  expect((await hookManager!.runPreToolUse('view', {})).results).toHaveLength(1);
+  expect(pluginManager!.getLoadedPlugins()).toHaveLength(1);
 });
