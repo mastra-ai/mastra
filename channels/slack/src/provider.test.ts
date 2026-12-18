@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { coreFeatures } from '@mastra/core/features';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { ResolveResourceIdContext } from '@mastra/core/channels';
@@ -982,5 +983,24 @@ describe('resolveResourceId', () => {
     } finally {
       await new Promise(resolve => slackApi.close(resolve));
     }
+  });
+});
+
+describe('SlackProvider — dispatchAgent on a core without support', () => {
+  afterEach(() => {
+    coreFeatures.add('channel-dispatch-agent');
+  });
+
+  it('throws instead of letting the core ignore the hook', () => {
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new SlackProvider({ dispatchAgent: () => undefined })).toThrow(
+      'dispatchAgent requires a newer @mastra/core',
+    );
+  });
+
+  it('constructs when the core supports the hook, or when the hook is not set', () => {
+    expect(() => new SlackProvider({ dispatchAgent: () => undefined })).not.toThrow();
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new SlackProvider({})).not.toThrow();
   });
 });

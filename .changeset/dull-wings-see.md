@@ -14,9 +14,4 @@ const slack = new SlackProvider({
 });
 ```
 
-These providers now require `@mastra/core` 1.92.0 or later. If your project pins an older core, update it alongside the provider:
-
-```diff
-- "@mastra/core": "1.91.0"
-+ "@mastra/core": "^1.92.0"
-```
+The option needs a `@mastra/core` that supports it. With an older core, the provider throws when `dispatchAgent` is set instead of running every thread on the default agent.

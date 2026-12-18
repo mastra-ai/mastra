@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import { coreFeatures } from '@mastra/core/features';
 import type { Mastra } from '@mastra/core/mastra';
 import {
   type ChannelProvider,
@@ -209,6 +210,11 @@ export class SlackProvider implements ChannelProvider {
   #initPromise: Promise<void> | null = null;
 
   constructor(config: SlackProviderConfig = {}) {
+    // The peer range admits cores that accept dispatchAgent and ignore it, which would
+    // silently run every thread on the default agent.
+    if (config.dispatchAgent && !coreFeatures.has('channel-dispatch-agent')) {
+      throw new Error('dispatchAgent requires a newer @mastra/core. Upgrade @mastra/core alongside @mastra/slack.');
+    }
     this.#channelConfig = config;
     this.#baseUrl = config.baseUrl;
 
