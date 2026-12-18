@@ -4359,7 +4359,7 @@ export const RECOVER_ROUTE = createRoute({
   responseSchema: streamResponseSchema,
   summary: 'Recover an orphaned durable agent run',
   description:
-    'Re-drives an orphaned RUNNING durable-agent run after a process restart. Only supported on durable agents (createDurableAgent). Returns a stream that replays past chunks and continues the loop to completion.',
+    'Re-drives an orphaned RUNNING durable-agent run after a process restart. Only supported on agents with a durable execution engine (`durable.executionEngine`). Returns a stream that replays past chunks and continues the loop to completion.',
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,

@@ -21,7 +21,6 @@ export interface DefaultModelHydrationSession extends DefaultModelApplicableSess
   thread: {
     getId(): string | null | undefined;
     firstUserMessage(args: { threadId: string }): Promise<unknown>;
-    getSettingOn(args: { threadId: string; key: string }): Promise<unknown>;
   };
 }
 
@@ -40,7 +39,7 @@ export interface DefaultModelHydrationDependencies {
   modelDefaults: Pick<ModelDefaultsStorage, 'get'>;
 }
 
-/** Seed a new chat's scoped default model; a chat with a user message keeps its saved model. */
+/** Seed a new chat's scoped default model; a chat with a user message keeps its model. */
 export async function hydrateSessionDefaultModel(
   session: DefaultModelHydrationSession,
   { sourceControl, projects, workItems, modelDefaults }: DefaultModelHydrationDependencies,
@@ -87,6 +86,7 @@ export async function hydrateSessionDefaultModel(
     });
 
     if (binding) return;
+    if (threadId && (await session.thread.firstUserMessage({ threadId }))) return;
 
     const scopedModelId =
       (modelScope === 'factory'
@@ -101,20 +101,10 @@ export async function hydrateSessionDefaultModel(
         return undefined;
       }));
     if (!scopedModelId) return;
-    // A thread the session creates or binds later without a saved model (the
-    // UI binding its conventional thread after a thread-agnostic request
-    // opened the session, or another thread of a reopened session) starts
-    // from the session default, not from the mode's model.
+    // A thread the session creates later (the UI binding its conventional
+    // thread after a thread-agnostic request opened the session) starts from
+    // the session default, not from the thread hydrated here.
     session.model.setDefault({ modelId: scopedModelId });
-    // A chat keeps the model saved on its thread. One with a user message but
-    // no saved model would otherwise run on the mode's model.
-    if (
-      threadId &&
-      (await session.thread.firstUserMessage({ threadId })) &&
-      typeof (await session.thread.getSettingOn({ threadId, key: 'currentModelId' })) === 'string'
-    ) {
-      return;
-    }
     await applyDefaultModel(session, scopedModelId);
   } catch (error) {
     if (!identityResolved && !hadFactoryIdentity) {
