@@ -256,7 +256,7 @@ export interface PublishCommitCheckInput {
   headSha: string;
   /** Source branch of the change request; GitLab needs it to show the status on the merge request. */
   ref?: string;
-  /** Stable check name; publishing again with the same name updates the existing check. */
+  /** Stable check name. A provider shows the latest check published under a name for a commit (GitHub keeps each as a new run). */
   name: string;
   status: CommitCheckStatus;
   title: string;
@@ -300,8 +300,11 @@ export interface VersionControl {
   getRepositoriesAccess?(input: { orgId: string; repositoryIds: string[] }): Promise<RepositoriesAccess | undefined>;
   listPullRequests(input: ListPullRequestsInput): Promise<PullRequestPage>;
   getPullRequest(input: PullRequestRef): Promise<PullRequest | null>;
-  /** Verified provider logins for CLI guidance; never infer accounts from display names. */
-  getPullRequestAssigneeLogins?(userIds: string[]): Promise<string[]>;
+  /**
+   * Verified provider logins of an org's people, for CLI guidance; never infer
+   * accounts from display names.
+   */
+  getPullRequestAssigneeLogins?(input: { orgId: string; userIds: string[] }): Promise<string[]>;
   /**
    * Whether `login` is the account Factory's builder opens change requests as on this connection.
    * Optional: a provider without it never counts a change request as Factory's.

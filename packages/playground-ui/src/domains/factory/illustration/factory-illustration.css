@@ -1,5 +1,5 @@
 .onboarding-sketch {
-  --sketch-surface: var(--color-card, var(--color-background));
+  --sketch-surface: var(--card, var(--background));
   /* The opaque twin of the border color: where two translucent lines meet, they add up to a brighter spot. */
   --sketch-line: color-mix(in srgb, oklch(var(--fill-tint) 0 0) var(--border-alpha), var(--sketch-surface));
   fill: none;
@@ -22,7 +22,7 @@
 }
 .onboarding-illustration[data-scene='factory'],
 .onboarding-illustration[data-scene='codebase'] {
-  stroke: color-mix(in oklab, var(--color-muted-foreground) 45%, var(--color-background));
+  stroke: color-mix(in oklab, var(--muted-foreground) 45%, var(--background));
 }
 .onboarding-sketch-detail {
   stroke: var(--sketch-line);

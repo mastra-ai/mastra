@@ -279,7 +279,7 @@ export interface KnowledgePagesCore {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT: number;
   MAX_KNOWLEDGE_PAGE_LINKS: number;
   KnowledgeMoveTooLargeError: new (pageId: string, pages: number) => Error;
-  KnowledgePageDepthError: new (pageId: string) => Error;
+  KnowledgePageDepthError: new (pageId: string, limit?: number) => Error;
   KnowledgePageHasChildrenError: new (pageId: string) => Error;
   KnowledgePageKeyConflictError: new (key: string, parentId: string) => Error;
 }
