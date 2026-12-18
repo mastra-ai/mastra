@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import { OpenAISchemaCompatLayer } from './openai';
-import { OpenAISchemaLimitError } from './openai-schema';
+import { OpenAISchemaLimitError, toOpenAIJSONSchema } from './openai-schema';
 
 // Every row was sent live to OpenAI (Chat Completions and Responses; gpt-4.1-mini, gpt-5.4-mini, gpt-6-luna) with and
 // without strict mode. A row keeps a keyword unchanged when OpenAI accepted it, and changes it only when OpenAI
@@ -38,6 +38,31 @@ it.each([true, false])('checks nullability behind local references (strict: %s)'
   } as JSONSchema7;
   const compat = layer(strict).processToCompatSchema(schema);
   expect(await compat['~standard'].validate({ a: null, b: null })).toEqual({ value: { a: null, b: undefined } });
+});
+
+it('reuses shared definitions when checking optional oneOf fields for null', () => {
+  let reads = 0;
+  const definitions: Record<string, JSONSchema7> = {
+    text: {
+      get type() {
+        reads++;
+        return 'string' as const;
+      },
+    },
+    end: { type: 'null' },
+  };
+  let shared = { $ref: '#/definitions/end' };
+  for (let i = 0; i < 30; i++) {
+    definitions[`choice${i}`] = { oneOf: [shared, { $ref: '#/definitions/text' }] };
+    shared = { $ref: `#/definitions/choice${i}` };
+  }
+  const result = toOpenAIJSONSchema(
+    { type: 'object', definitions, properties: { a: shared, b: shared } },
+    { strict: true },
+  );
+  expect(result).not.toHaveProperty('x-optional', expect.arrayContaining(['a']));
+  // Count source reads instead of relying on machine-dependent wall time.
+  expect(reads).toBeLessThan(10);
 });
 
 // What Mastra sends for a schema when no compat layer applies.
