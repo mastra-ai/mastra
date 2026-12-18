@@ -818,6 +818,7 @@ describe('a host whose sessions are threads, with no controller', () => {
       readActivity(buildThreadHostApp('u1', live)),
     ]);
     expect(rows.groups.flatMap(group => group.rows.map(row => row.session.sessionId))).toEqual(['team-thread']);
-    expect(activity).toMatchObject({ runningSessionIds: ['their-card-run'], cardStatuses: {}, sessionStatuses: {} });
+    expect(activity).toMatchObject({ runningSessionIds: ['their-card-run'], cardStatuses: {} });
+    expect(activity.sessionStatuses).toEqual({});
   });
 });
