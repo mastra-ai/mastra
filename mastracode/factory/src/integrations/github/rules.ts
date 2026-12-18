@@ -1269,17 +1269,18 @@ export class GithubRules {
       );
     }
     const intake = intakeTarget(this.#boards(project));
-    const actor = snapshot
-      ? { type: 'github' as const, login, trusted: false, factoryAuthored: false, human: false }
-      : await githubActor(this.options.github, {
-          installationId,
-          repository: repositoryName,
-          login,
-          factoryAuthored: (!senderIsResponder && provenance !== null) || this.#isFactoryLogin(login),
-          // GitHub types every webhook sender. Only `User` is a person: an app or a
-          // review bot can hold write access too, so trust alone does not say who wrote it.
-          human: string(object(parsed.payload.sender)?.type) === 'User',
-        });
+    const actor =
+      snapshot && (login === '__unknown__' || event !== 'issueOpened')
+        ? { type: 'github' as const, login, trusted: false, factoryAuthored: false, human: false }
+        : await githubActor(this.options.github, {
+            installationId,
+            repository: repositoryName,
+            login,
+            factoryAuthored: !snapshot && ((!senderIsResponder && provenance !== null) || this.#isFactoryLogin(login)),
+            // GitHub types every webhook sender. Only `User` is a person: an app or a
+            // review bot can hold write access too, so trust alone does not say who wrote it.
+            human: string(object(parsed.payload.sender)?.type) === 'User',
+          });
     // A marked handoff comment is ignored only when Factory authored it: a
     // human may quote the marker to add an investigation lead, and a custom
     // comment rule must still see it. Recognising the author is therefore the
@@ -2084,7 +2085,7 @@ export type GithubIssueFetcher = (input: {
   installationId: number;
   repository: string;
   number: number;
-}) => Promise<ReconcileIssueState | undefined>;
+}) => Promise<ReconcileIssueState | undefined | null>;
 
 /** Lists a repository's open issues (pull requests excluded) for missed-open discovery. */
 export type GithubOpenIssueLister = (input: {

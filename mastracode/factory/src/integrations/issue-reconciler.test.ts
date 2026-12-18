@@ -1,15 +1,18 @@
 import { AUTO_TRIAGED_LABEL } from '@internal/factory-contract';
-
 import { describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
+
 import { autoStartingBoards, createTestBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
 import type { Intake, IntakeIssueDetail } from '../capabilities/intake.js';
 import { FactoryDecisionDispatcher } from '../rules/dispatcher.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
+import { createPlaintextFactorySecretEncryption } from '../secret-encryption.js';
+import { IntakeDeliveries } from '../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { defaultGithubRules } from './github/default-rules.js';
 import type { GithubEventRules } from './github/default-rules.js';
+import { GithubIssueIntake } from './github/intake.js';
 import { createGithubIssueReconciler } from './github/issue-reconciler.js';
 import { reconciledIssueRelabeledEvent } from './github/rules.js';
 import type { GithubIssueFetcher, GithubOpenIssueLister, ReconcileIssueState } from './github/rules.js';
@@ -50,6 +53,7 @@ async function githubSetup(
     url?: string;
     fetchIssue?: GithubIssueFetcher;
     listOpenIssues?: GithubOpenIssueLister;
+    durable?: boolean;
     permission?: string;
     rules?: Partial<GithubEventRules>;
     board?: string;
@@ -110,20 +114,36 @@ async function githubSetup(
     })
   ).item;
   const permissionLookup = vi.fn().mockResolvedValue(input.permission);
-  const reconciler = createGithubIssueReconciler(
-    {
-      github: { rules: { ...defaultGithubRules, ...input.rules }, getRepositoryCollaboratorPermission: permissionLookup },
-      sourceControl,
-      integrationStorage: seeded.integrations.forIntegration('github'),
-      projects: seeded.projects,
-      storage: seeded.workItems,
-      intake: seeded.intake,
-      configVersion: 'factory-config-v1',
-      boards: input.boards ?? createTriageWorkRegistry(),
-    },
-    input.fetchIssue ?? vi.fn(),
+  const options = {
+    github: { rules: { ...defaultGithubRules, ...input.rules }, getRepositoryCollaboratorPermission: permissionLookup },
+    sourceControl,
+    integrationStorage: seeded.integrations.forIntegration('github'),
+    projects: seeded.projects,
+    storage: seeded.workItems,
+    intake: seeded.intake,
+    configVersion: 'factory-config-v1',
+    boards: input.boards ?? createTriageWorkRegistry(),
+  };
+  const fetchIssue = input.fetchIssue ?? vi.fn();
+  const deliveries = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+  const adapter = new GithubIssueIntake(options, deliveries, fetchIssue);
+  const scan = createGithubIssueReconciler(
+    options,
+    fetchIssue,
     input.listOpenIssues,
+    input.durable ? adapter : undefined,
   );
+  const reconciler: typeof scan = async repos => {
+    const summary = await scan(repos);
+    if (input.durable)
+      for (const id of await deliveries.claim(8)) {
+        const pending = await deliveries.resolve(id);
+        if (!pending) throw Error('Missing receipt');
+        const result = await adapter.evaluate(pending.event, pending.previousRevision);
+        await deliveries.finish(id, result.revision);
+      }
+    return summary;
+  };
   return { ...seeded, project, sourceControl, workItem, reconciler, permissionLookup };
 }
 
@@ -326,11 +346,14 @@ describe('issue reconcilers', () => {
     expect(updated?.metadata).toMatchObject({ authorTrusted: true });
   });
 
-  it('downgrades a revoked issue author on the next sweep', async () => {
-    const fetchIssue = vi.fn().mockResolvedValue(githubState());
-    const setup = await githubSetup({ permission: 'write', fetchIssue });
+  it.each([false, true])('downgrades a revoked issue author on the next sweep (durable: %s)', async durable => {
+    const fetchIssue = vi.fn().mockResolvedValue(githubState({ updatedAt: '2026-03-01T10:00:00Z' }));
+    const setup = await githubSetup({ durable, permission: 'write', fetchIssue });
 
-    await setup.reconciler([repository]);
+    expect((await setup.reconciler([repository])).updated).toBe(1);
+    expect(
+      (await setup.workItems.list({ orgId: 'org-1', factoryProjectId: setup.project.id }))[0]?.metadata,
+    ).toMatchObject({ authorTrusted: true });
     setup.permissionLookup.mockResolvedValue(undefined);
     await setup.reconciler([repository]);
 
