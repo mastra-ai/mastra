@@ -120,7 +120,7 @@ export const mastra = new Mastra({
     name: 'defaultRetries',
     type: 'RetryConfig',
     isOptional: true,
-    description: 'Default retry policy applied to tasks that fail.',
+    description: 'Default retry policy applied to tasks whose tool throws an error.',
     properties: [
       {
         parameters: [
@@ -129,7 +129,8 @@ export const mastra = new Mastra({
             type: 'number',
             isOptional: true,
             defaultValue: '0',
-            description: 'Maximum retry attempts before the task is marked failed.',
+            description:
+              'Maximum times a task runs again after its tool throws an error before it is marked failed. A crashed worker or lapsed lease spends `maxDeliveryAttempts` instead.',
           },
           {
             name: 'retryDelayMs',
@@ -161,6 +162,14 @@ export const mastra = new Mastra({
         ],
       },
     ],
+  },
+  {
+    name: 'maxDeliveryAttempts',
+    type: 'number',
+    isOptional: true,
+    defaultValue: '5',
+    description:
+      "How many times a task attempt can be delivered to a worker. A delivery is lost when the worker running the task crashes or stops renewing its lease, and another worker then runs the attempt again. Lost deliveries don't spend `maxRetries`, a retry after a tool error starts with fresh deliveries, and a graceful shutdown spends neither. A tool's `background.maxDeliveryAttempts` overrides it. Set `1` to stop a lost attempt from running again. A task that must run at most once also needs `maxRetries: 0`, because a retry after a tool error runs the tool again. Must be an integer of at least `1`. See [Retries and deliveries](/docs/harness/background-tasks#retries-and-deliveries).",
   },
   {
     name: 'cleanup',
@@ -212,7 +221,7 @@ export const mastra = new Mastra({
     isOptional: true,
     defaultValue: '30000',
     description:
-      'Duration of the execution lease a manager holds on each task it runs, in milliseconds. The owner renews the lease every `leaseDurationMs / 3`. While the lease is live, no other manager recovers the task. Once it expires, the owner is treated as dead. Must be at least `3000`; the manager throws at construction for lower values.',
+      'Duration of the execution lease a manager holds on each task it runs, in milliseconds. The owner renews the lease every `leaseDurationMs / 3`. While the lease is live, no other manager recovers the task. Once it expires, the owner is treated as dead, and the task is taken over after a backoff of 1 second, doubling with each delivery it already lost, up to 30 seconds. Must be at least `3000`; the manager throws at construction for lower values.',
   },
   {
     name: 'waitTimeoutMs',

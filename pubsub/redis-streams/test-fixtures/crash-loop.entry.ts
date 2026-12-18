@@ -10,7 +10,7 @@ const crash = createTool({
   id: 'crash',
   description: 'Kills the worker that runs it',
   inputSchema: z.object({}),
-  background: { enabled: true, maxRetries: 1 },
+  background: { enabled: true, maxRetries: 1, maxDeliveryAttempts: 2 },
   execute: async () => {
     appendFileSync(process.env.ATTEMPTS_FILE!, `${process.pid}\n`);
     process.kill(process.pid, 'SIGKILL');
@@ -35,6 +35,7 @@ if (process.env.ENQUEUE) {
     agentId: 'agent',
     runId: 'run-1',
     maxRetries: 1,
+    maxDeliveryAttempts: 2,
   });
 }
 console.info('server-ready');

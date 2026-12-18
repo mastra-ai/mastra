@@ -29,6 +29,8 @@ function toDoc(task: BackgroundTask): Record<string, any> {
     suspend_payload: task.suspendPayload ?? null,
     retry_count: task.retryCount,
     max_retries: task.maxRetries,
+    delivery_attempts: task.deliveryAttempts ?? null,
+    max_delivery_attempts: task.maxDeliveryAttempts ?? null,
     timeout_ms: task.timeoutMs,
     createdAt: task.createdAt.toISOString(),
     startedAt: task.startedAt?.toISOString() ?? null,
@@ -57,6 +59,8 @@ function fromDoc(doc: Record<string, any>): BackgroundTask {
     suspendPayload: doc.suspend_payload ?? undefined,
     retryCount: Number(doc.retry_count ?? 0),
     maxRetries: Number(doc.max_retries ?? 0),
+    deliveryAttempts: doc.delivery_attempts != null ? Number(doc.delivery_attempts) : undefined,
+    maxDeliveryAttempts: doc.max_delivery_attempts != null ? Number(doc.max_delivery_attempts) : undefined,
     timeoutMs: Number(doc.timeout_ms ?? 300_000),
     createdAt: new Date(doc.createdAt),
     startedAt: doc.startedAt ? new Date(doc.startedAt) : undefined,
@@ -175,6 +179,8 @@ export class BackgroundTasksStorageMongoDB extends BackgroundTasksStorage {
     if ('error' in update) $set.error = update.error ?? null;
     if ('suspendPayload' in update) $set.suspend_payload = update.suspendPayload ?? null;
     if ('retryCount' in update) $set.retry_count = update.retryCount;
+    if ('deliveryAttempts' in update) $set.delivery_attempts = update.deliveryAttempts ?? null;
+    if ('maxDeliveryAttempts' in update) $set.max_delivery_attempts = update.maxDeliveryAttempts ?? null;
     if ('startedAt' in update) $set.startedAt = update.startedAt?.toISOString() ?? null;
     if ('suspendedAt' in update) $set.suspendedAt = update.suspendedAt?.toISOString() ?? null;
     if ('completedAt' in update) $set.completedAt = update.completedAt?.toISOString() ?? null;

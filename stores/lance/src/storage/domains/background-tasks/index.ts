@@ -43,6 +43,8 @@ function toRecord(task: BackgroundTask): Record<string, any> {
     suspend_payload: serializeJson(task.suspendPayload),
     retry_count: task.retryCount,
     max_retries: task.maxRetries,
+    delivery_attempts: task.deliveryAttempts ?? null,
+    max_delivery_attempts: task.maxDeliveryAttempts ?? null,
     timeout_ms: task.timeoutMs,
     createdAt: task.createdAt,
     startedAt: task.startedAt ?? new Date(0),
@@ -96,6 +98,8 @@ function fromRecord(row: Record<string, any>): BackgroundTask {
     suspendPayload: parseJson(row.suspend_payload),
     retryCount: Number(row.retry_count ?? 0),
     maxRetries: Number(row.max_retries ?? 0),
+    deliveryAttempts: row.delivery_attempts != null ? Number(row.delivery_attempts) : undefined,
+    maxDeliveryAttempts: row.max_delivery_attempts != null ? Number(row.max_delivery_attempts) : undefined,
     timeoutMs: Number(row.timeout_ms ?? 300_000),
     createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
     startedAt: startedAt && startedAt.getTime() > 0 ? startedAt : undefined,
@@ -132,7 +136,16 @@ export class StoreBackgroundTasksLance extends BackgroundTasksStorage {
     await this.#db.alterTable({
       tableName: TABLE_BACKGROUND_TASKS,
       schema: TABLE_SCHEMAS[TABLE_BACKGROUND_TASKS],
-      ifNotExists: ['suspend_payload', 'suspendedAt', 'ownerId', 'leaseExpiresAt', 'expiresAt', 'metadata'],
+      ifNotExists: [
+        'suspend_payload',
+        'suspendedAt',
+        'ownerId',
+        'leaseExpiresAt',
+        'expiresAt',
+        'metadata',
+        'delivery_attempts',
+        'max_delivery_attempts',
+      ],
     });
   }
 
@@ -156,6 +169,8 @@ export class StoreBackgroundTasksLance extends BackgroundTasksStorage {
     if ('error' in update) values.error = serializeJson(update.error) ?? null;
     if ('suspendPayload' in update) values.suspend_payload = serializeJson(update.suspendPayload) ?? null;
     if ('retryCount' in update) values.retry_count = update.retryCount!;
+    if ('deliveryAttempts' in update) values.delivery_attempts = update.deliveryAttempts ?? null;
+    if ('maxDeliveryAttempts' in update) values.max_delivery_attempts = update.maxDeliveryAttempts ?? null;
     if ('startedAt' in update) values.startedAt = update.startedAt?.getTime() ?? 0;
     if ('suspendedAt' in update) values.suspendedAt = update.suspendedAt?.getTime() ?? 0;
     if ('completedAt' in update) values.completedAt = update.completedAt?.getTime() ?? 0;

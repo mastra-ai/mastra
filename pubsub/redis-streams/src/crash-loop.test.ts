@@ -8,8 +8,9 @@ import { killProcess, makeStorageDir, PACKAGE_DIR, REDIS_URL, spawnFixture } fro
 const ENTRY = resolve(PACKAGE_DIR, 'test-fixtures/crash-loop.entry.ts');
 
 // A background task that crashes its worker must not be re-run by every server
-// that starts afterwards. Each crash spends a retry, so with `maxRetries: 1` the
-// task runs twice and then fails. (#30977)
+// that starts afterwards. Each crash spends a delivery, so with
+// `maxDeliveryAttempts: 2` the task runs twice and then fails. A crash isn't a
+// tool error, so it leaves the task's `maxRetries: 1` unspent. (#30977)
 describe('background task that crashes its worker', () => {
   let storage: Awaited<ReturnType<typeof makeStorageDir>>;
 
@@ -21,7 +22,7 @@ describe('background task that crashes its worker', () => {
     await storage?.cleanup();
   });
 
-  it('stops running once its retries are used', async () => {
+  it('stops running once its deliveries are used', async () => {
     const attemptsFile = join(storage.dir, 'attempts.log');
     const attempts = () =>
       existsSync(attemptsFile) ? readFileSync(attemptsFile, 'utf8').trim().split('\n').length : 0;
@@ -51,7 +52,12 @@ describe('background task that crashes its worker', () => {
 
     expect(attempts()).toBe(2);
     expect(tasks).toMatchObject([
-      { status: 'failed', retryCount: 1, error: { message: 'Worker process terminated before task completed' } },
+      {
+        status: 'failed',
+        retryCount: 0,
+        deliveryAttempts: 2,
+        error: { message: 'Worker process terminated before task completed' },
+      },
     ]);
   }, 90_000);
 });

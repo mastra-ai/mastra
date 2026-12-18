@@ -90,6 +90,8 @@ function foreignRunningRow(id = 'other-worker-task'): BackgroundTask {
     runId: id,
     retryCount: 0,
     maxRetries: 0,
+    deliveryAttempts: 1,
+    maxDeliveryAttempts: 5,
     timeoutMs: 60_000,
     createdAt: new Date(),
     startedAt: new Date(),
@@ -675,11 +677,12 @@ describe('BackgroundTaskManager: non-agent owners', () => {
     // Two workers on one store and one broker. A holds a single slot, so a
     // pinned task waits in A's local queue: the window in which a peer could
     // otherwise pick the pending row up and run it a second time.
-    async function pinnedOnBusyWorker(maxRetries: number, pubsub = new EventEmitterPubSub()) {
+    async function pinnedOnBusyWorker(maxDeliveryAttempts?: number, pubsub = new EventEmitterPubSub()) {
       const a = await makeManager({ globalConcurrency: 1, perAgentConcurrency: 1, leaseDurationMs: LEASE_MS }, pubsub);
       const busy = gate();
+      // A single delivery, so the blocker dies with A instead of also running on a peer.
       const { task: blocker } = await a.enqueue(
-        payload('mcp-server:ops', 'blocker'),
+        payload('mcp-server:ops', 'blocker', { maxDeliveryAttempts: 1 }),
         ctx(async () => {
           await busy.promise;
           return 'blocker';
@@ -688,7 +691,7 @@ describe('BackgroundTaskManager: non-agent owners', () => {
       await vi.waitFor(async () => expect((await a.getTask(blocker.id))?.status).toBe('running'));
 
       const onA = vi.fn(async () => 'from-a');
-      const { task } = await a.enqueue(payload('mcp-server:ops', 'pinned', { maxRetries }), ctx(onA), {
+      const { task } = await a.enqueue(payload('mcp-server:ops', 'pinned', { maxDeliveryAttempts }), ctx(onA), {
         pinToWorker: true,
       });
       return { pubsub, a, busy, onA, task };
@@ -714,7 +717,7 @@ describe('BackgroundTaskManager: non-agent owners', () => {
     }
 
     it('keeps a queued pinned row away from other workers until its owner runs it', async () => {
-      const { pubsub, a, busy, onA, task } = await pinnedOnBusyWorker(1);
+      const { pubsub, a, busy, onA, task } = await pinnedOnBusyWorker();
       expect(await a.getTask(task.id)).toMatchObject({ status: 'pending', ownerId: a.ownerId });
 
       // B starts up and recovers stale tasks, then is also handed a dispatch
@@ -742,7 +745,7 @@ describe('BackgroundTaskManager: non-agent owners', () => {
     }, 15_000);
 
     it('recovers a pinned row as a lost attempt once its owner dies, running it once on a peer', async () => {
-      const { pubsub, a, busy, onA, task } = await pinnedOnBusyWorker(1);
+      const { pubsub, a, busy, onA, task } = await pinnedOnBusyWorker();
       await crash(a, pubsub);
       const { b, onB } = await peer(pubsub);
 
@@ -751,15 +754,16 @@ describe('BackgroundTaskManager: non-agent owners', () => {
         interval: 100,
       });
       const done = await b.getTask(task.id);
-      expect(done).toMatchObject({ result: 'from-b', retryCount: 1 });
+      // Losing the pin spends a delivery, not one of the tool's error retries.
+      expect(done).toMatchObject({ result: 'from-b', deliveryAttempts: 2, retryCount: 0 });
       expect(done!.ownerId).toBeUndefined();
       expect(onB).toHaveBeenCalledTimes(1);
       expect(onA).not.toHaveBeenCalled();
       busy.release();
     }, 15_000);
 
-    it('fails a pinned row with no retries once its owner dies, without running it on a peer', async () => {
-      const { pubsub, a, busy, onA, task } = await pinnedOnBusyWorker(0);
+    it('fails a pinned row with a single delivery once its owner dies, without running it on a peer', async () => {
+      const { pubsub, a, busy, onA, task } = await pinnedOnBusyWorker(1);
       await crash(a, pubsub);
       const { b, onB } = await peer(pubsub);
 
@@ -782,14 +786,14 @@ describe('BackgroundTaskManager: non-agent owners', () => {
       // B's startup recovery pass finds nothing, so only a later sweep can see A's pin lapse.
       const pubsub = new EventEmitterPubSub();
       const { b, onB } = await peer(pubsub);
-      const { a, busy, onA, task } = await pinnedOnBusyWorker(1, pubsub);
+      const { a, busy, onA, task } = await pinnedOnBusyWorker(undefined, pubsub);
       await crash(a, pubsub);
 
       await vi.waitFor(async () => expect(await b.getTask(task.id)).toMatchObject({ status: 'completed' }), {
         timeout: 10_000,
         interval: 100,
       });
-      expect(await b.getTask(task.id)).toMatchObject({ result: 'from-b', retryCount: 1 });
+      expect(await b.getTask(task.id)).toMatchObject({ result: 'from-b', deliveryAttempts: 2, retryCount: 0 });
       expect(onB).toHaveBeenCalledTimes(1);
       expect(onA).not.toHaveBeenCalled();
       busy.release();
@@ -812,7 +816,6 @@ describe('BackgroundTaskManager: non-agent owners', () => {
         status: 'pending',
         toolName: 'tool',
         agentId: 'mcp-server:ops',
-        maxRetries: 1,
         ownerId: 'dead-worker',
         leaseExpiresAt: new Date(Date.now() - 1_000),
         createdAt: new Date(),
@@ -825,7 +828,7 @@ describe('BackgroundTaskManager: non-agent owners', () => {
       expect(onB).toHaveBeenCalledTimes(1);
     }, 15_000);
 
-    it('keeps a lapsed pin pinned until a slot is free, so its retry is not spent without a dispatch', async () => {
+    it('keeps a lapsed pin pinned until a slot is free, so its delivery is not spent without a dispatch', async () => {
       const pubsub = new EventEmitterPubSub();
       const b = await makeManager(
         { globalConcurrency: 1, perAgentConcurrency: 1, leaseDurationMs: LEASE_MS, recoverStaleTasksOnStart: true },
@@ -848,7 +851,6 @@ describe('BackgroundTaskManager: non-agent owners', () => {
         status: 'pending',
         toolName: 'tool',
         agentId: 'mcp-server:ops',
-        maxRetries: 1,
         ownerId: 'dead-worker',
         leaseExpiresAt: new Date(Date.now() - 1_000),
         createdAt: new Date(),
@@ -856,14 +858,16 @@ describe('BackgroundTaskManager: non-agent owners', () => {
 
       // Two sweeps (one per lease) run while B has no free slot.
       await new Promise(resolve => setTimeout(resolve, LEASE_MS * 2 + HEARTBEAT_MS));
-      expect(await b.getTask('lapsed-pin')).toMatchObject({ status: 'pending', ownerId: 'dead-worker', retryCount: 0 });
+      const waiting = await b.getTask('lapsed-pin');
+      expect(waiting).toMatchObject({ status: 'pending', ownerId: 'dead-worker' });
+      expect(waiting!.deliveryAttempts ?? 1).toBe(1);
 
       busy.release();
       await vi.waitFor(async () => expect(await b.getTask('lapsed-pin')).toMatchObject({ status: 'completed' }), {
         timeout: 5_000,
         interval: 100,
       });
-      expect(await b.getTask('lapsed-pin')).toMatchObject({ result: 'from-b', retryCount: 1 });
+      expect(await b.getTask('lapsed-pin')).toMatchObject({ result: 'from-b', deliveryAttempts: 2, retryCount: 0 });
     }, 20_000);
 
     it('retries the dispatch of a recovered pin when publishing it fails', async () => {
@@ -885,7 +889,6 @@ describe('BackgroundTaskManager: non-agent owners', () => {
         status: 'pending',
         toolName: 'tool',
         agentId: 'mcp-server:ops',
-        maxRetries: 1,
         ownerId: 'dead-worker',
         leaseExpiresAt: new Date(Date.now() - 1_000),
         createdAt: new Date(),
@@ -896,12 +899,12 @@ describe('BackgroundTaskManager: non-agent owners', () => {
         interval: 100,
       });
       expect(failNextDispatch).toBe(false);
-      expect(await b.getTask('lapsed-pin')).toMatchObject({ result: 'from-b', retryCount: 1 });
+      expect(await b.getTask('lapsed-pin')).toMatchObject({ result: 'from-b', deliveryAttempts: 2, retryCount: 0 });
       expect(onB).toHaveBeenCalledTimes(1);
     }, 15_000);
 
     it('hands a pinned row to peers as a lost attempt on graceful shutdown', async () => {
-      const { pubsub, a, busy, onA, task } = await pinnedOnBusyWorker(0);
+      const { pubsub, a, busy, onA, task } = await pinnedOnBusyWorker(1);
       // `shutdown()` stops dispatch synchronously, so the freed slot never runs the pinned row.
       busy.release();
       await a.shutdown();
@@ -957,6 +960,40 @@ describe('BackgroundTaskManager: non-agent owners', () => {
 });
 
 // A worker that has been up for a while has already run its startup recovery
+describe('BackgroundTaskManager: a running task on a worker that shuts down', () => {
+  // A clean shutdown isn't a failure, so even a task with no retries is handed
+  // back and finished elsewhere, without spending a delivery.
+  it('hands a task without retries back, and a peer completes it', async () => {
+    const pubsub = new EventEmitterPubSub();
+    const a = await makeManager({ leaseDurationMs: LEASE_MS }, pubsub);
+    const started = gate();
+    const onA = vi.fn(
+      (_args: unknown, { abortSignal }: { abortSignal?: AbortSignal } = {}) =>
+        new Promise((_, reject) => {
+          started.release();
+          abortSignal?.addEventListener('abort', () => reject(abortSignal.reason), { once: true });
+        }),
+    );
+    a.registerStaticExecutor('tool', { execute: onA });
+    const { task } = await a.enqueue(payload('agent-1', 'deploy', { maxRetries: 0 }));
+    await started.promise;
+
+    await a.shutdown();
+
+    const b = await makeManager({ leaseDurationMs: LEASE_MS, recoverStaleTasksOnStart: true }, pubsub);
+    const onB = vi.fn(async () => 'from-b');
+    b.registerStaticExecutor('tool', { execute: onB });
+
+    await vi.waitFor(async () => expect((await b.getTask(task.id))?.status).toBe('completed'), {
+      timeout: 5_000,
+      interval: 100,
+    });
+    expect(await b.getTask(task.id)).toMatchObject({ result: 'from-b', retryCount: 0, deliveryAttempts: 1 });
+    expect(onA).toHaveBeenCalledTimes(1);
+    expect(onB).toHaveBeenCalledTimes(1);
+  });
+});
+
 // scan, so only its periodic sweep can see a task whose worker died later.
 // (#31305)
 describe('BackgroundTaskManager: a running task whose worker dies after startup', () => {
@@ -984,23 +1021,23 @@ describe('BackgroundTaskManager: a running task whose worker dies after startup'
     });
   }
 
-  it('retries it without a restart, spending a retry, even when it held the only slot', async () => {
+  it('retries it without a restart, spending a delivery, even when it held the only slot', async () => {
     const { mgr, execute } = await worker(1);
-    await seedRunning({ maxRetries: 1 });
+    await seedRunning({});
 
     await vi.waitFor(async () => expect((await mgr.getTask('orphaned'))?.status).toBe('completed'), {
       timeout: 5_000,
       interval: 100,
     });
     const done = await mgr.getTask('orphaned');
-    expect(done).toMatchObject({ result: 'recovered', retryCount: 1 });
+    expect(done).toMatchObject({ result: 'recovered', deliveryAttempts: 2, retryCount: 0 });
     expect(done!.ownerId).toBeUndefined();
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
-  it('fails it without running it again once it has used its retries', async () => {
+  it('fails it without running it again once it has used its deliveries', async () => {
     const { mgr, execute } = await worker();
-    await seedRunning({ maxRetries: 0 });
+    await seedRunning({ maxDeliveryAttempts: 1 });
 
     await vi.waitFor(async () => expect((await mgr.getTask('orphaned'))?.status).toBe('failed'), {
       timeout: 5_000,
@@ -1024,7 +1061,7 @@ describe('BackgroundTaskManager: a running task whose worker dies after startup'
         createdAt: new Date(old + i),
       });
     }
-    await seedRunning({ maxRetries: 0 });
+    await seedRunning({ maxDeliveryAttempts: 1 });
 
     // One lease plus a little: the sweep that runs after the lease must already find it.
     await new Promise(resolve => setTimeout(resolve, LEASE_MS + HEARTBEAT_MS));
@@ -1043,7 +1080,7 @@ describe('BackgroundTaskManager: a running task whose worker dies after startup'
         createdAt: new Date(Date.now() - 60_000 + i),
       });
     }
-    await seedRunning({ maxRetries: 0, leaseExpiresAt: new Date(Date.now() + 60_000) });
+    await seedRunning({ maxDeliveryAttempts: 1, leaseExpiresAt: new Date(Date.now() + 60_000) });
     const sweepReads: number[] = [];
     const listTasks = store.listTasks.bind(store);
     vi.spyOn(store, 'listTasks').mockImplementation(async filter => {
@@ -1064,13 +1101,51 @@ describe('BackgroundTaskManager: a running task whose worker dies after startup'
     expect(execute).not.toHaveBeenCalled();
   });
 
+  // A task that takes down every worker it runs on would otherwise go through
+  // the fleet back to back, each worker dying as soon as the last one's lease
+  // lapsed. Past the lapse, each delivery the task already lost makes it wait
+  // longer: 1s, 2s, 4s… outside tests, `LEASE_MS / 3` doubling here.
+  it('waits longer past the lapse for each delivery the task already lost before taking it over', async () => {
+    const store = (await storage.getStore('backgroundTasks'))!;
+    const lapsedAt = Date.now() + LEASE_MS;
+    for (const lost of [1, 2, 3]) {
+      await store.createTask({
+        ...foreignRunningRow(`lost-${lost}`),
+        toolName: 'tool',
+        agentId: 'agent-1',
+        args: { lost },
+        ownerId: 'dead-worker',
+        leaseExpiresAt: new Date(lapsedAt),
+        deliveryAttempts: lost,
+      });
+    }
+    const takenOverAfter = new Map<unknown, number>();
+    const mgr = await makeManager({ leaseDurationMs: LEASE_MS, recoverStaleTasksOnStart: true });
+    mgr.registerStaticExecutor('tool', {
+      execute: async args => {
+        takenOverAfter.set(args.lost, Date.now() - lapsedAt);
+        return 'recovered';
+      },
+    });
+
+    await vi.waitFor(() => expect(takenOverAfter.size).toBe(3), { timeout: 5_000, interval: 20 });
+    expect(takenOverAfter.get(1)).toBeGreaterThanOrEqual(HEARTBEAT_MS);
+    expect(takenOverAfter.get(2)).toBeGreaterThanOrEqual(HEARTBEAT_MS * 2);
+    expect(takenOverAfter.get(3)).toBeGreaterThanOrEqual(HEARTBEAT_MS * 4);
+    for (const lost of [1, 2, 3]) {
+      await vi.waitFor(async () =>
+        expect(await mgr.getTask(`lost-${lost}`)).toMatchObject({ status: 'completed', deliveryAttempts: lost + 1 }),
+      );
+    }
+  });
+
   it('leaves it alone while its owner keeps the lease', async () => {
     const { mgr, execute } = await worker();
-    await seedRunning({ maxRetries: 1, ownerId: 'live-worker', leaseExpiresAt: new Date(Date.now() + 60_000) });
+    await seedRunning({ ownerId: 'live-worker', leaseExpiresAt: new Date(Date.now() + 60_000) });
 
     // Several sweeps, one per lease.
     await new Promise(resolve => setTimeout(resolve, LEASE_MS * 3));
-    expect(await mgr.getTask('orphaned')).toMatchObject({ status: 'running', ownerId: 'live-worker', retryCount: 0 });
+    expect(await mgr.getTask('orphaned')).toMatchObject({ status: 'running', ownerId: 'live-worker' });
     expect(execute).not.toHaveBeenCalled();
   });
 });
@@ -1089,6 +1164,7 @@ describe('BackgroundTaskManager: reporting a task it fails because its worker is
       agentId: 'agent-1',
       ownerId: 'dead-worker',
       leaseExpiresAt: new Date(Date.now() - 1_000),
+      maxDeliveryAttempts: 1,
       ...overrides,
     });
   }
@@ -1131,7 +1207,7 @@ describe('BackgroundTaskManager: reporting a task it fails because its worker is
     }
   });
 
-  it('reports a pinned task whose owner died once it is out of retries', async () => {
+  it('reports a pinned task whose owner died once it is out of deliveries', async () => {
     await seed('pinned', { status: 'pending', startedAt: undefined });
     const onTaskFailed = vi.fn();
     await recovering(onTaskFailed);

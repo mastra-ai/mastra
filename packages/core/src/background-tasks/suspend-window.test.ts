@@ -96,9 +96,11 @@ function crashOut(mastra: Mastra): void {
   clearInterval((mastra.backgroundTaskManager as unknown as { heartbeatInterval?: NodeJS.Timeout }).heartbeatInterval);
 }
 
-/** Lets the task's lease lapse, as it does a while after its owner died. */
+/** Lets the task's lease lapse and its takeover backoff pass, as they have a while after its owner died. */
 async function lapseLease(storage: InMemoryStore, taskId: string): Promise<void> {
-  await (await storage.getStore('backgroundTasks'))!.updateTask(taskId, { leaseExpiresAt: new Date(Date.now() - 1) });
+  await (await storage.getStore('backgroundTasks'))!.updateTask(taskId, {
+    leaseExpiresAt: new Date(Date.now() - 60_000),
+  });
 }
 
 afterEach(async () => {
@@ -939,21 +941,110 @@ describe('a background task that has just suspended (#30226)', () => {
     expect(tool.calls).toEqual([{ approved: true }]);
   });
 
-  it('does not ask an answered question again when the worker running the answer crashes', async () => {
-    // The answered run saves nothing until it suspends again or ends, so the
-    // stored run still holds the old suspension. Recovery must not restore it.
+  // The answer only reaches the tool through the resumed run, which saves
+  // nothing until it suspends again or ends, so a worker that dies running it
+  // takes the answer with it. Running the tool again, with deliveries left,
+  // would ask the question again as if it had never been answered.
+  const answerBudgets = [
+    { budget: 'one delivery', maxDeliveryAttempts: 1 },
+    { budget: 'the default deliveries', maxDeliveryAttempts: undefined },
+  ];
+
+  it.each(answerBudgets)(
+    'does not ask an answered question again when the worker running the answer crashes ($budget)',
+    async ({ maxDeliveryAttempts }) => {
+      // The stored run still holds the old suspension. Recovery must not restore it.
+      const storage = new InMemoryStore();
+      const answering: Approval = {
+        calls: [],
+        execute: async (_args, options) => {
+          answering.calls.push(options.resumeData);
+          if (options.resumeData !== undefined) return new Promise(() => {}); // dies while running the answer
+          await options.suspend?.({ question: 'Approve?' });
+        },
+      };
+      const crashed = start(storage, answering);
+      const manager = crashed.backgroundTaskManager!;
+      const { task } = await manager.enqueue({ ...payload('crash-while-answering'), maxDeliveryAttempts });
+      await vi.waitFor(async () => expect((await manager.getTask(task.id))?.status).toBe('suspended'), {
+        timeout: 5000,
+        interval: 20,
+      });
+      await manager.resume(task.id, { approved: true });
+      await vi.waitFor(() => expect(answering.calls).toEqual([undefined, { approved: true }]), {
+        timeout: 5000,
+        interval: 20,
+      });
+      crashOut(crashed);
+      await lapseLease(storage, task.id);
+
+      const tool = approvalTool();
+      const restarted = start(storage, tool).backgroundTaskManager!;
+      const recovered = await settled(restarted, task.id);
+
+      expect(recovered.status).toBe('failed');
+      expect(recovered.error?.message).toBe('Worker process terminated before task completed');
+      expect(tool.calls).toEqual([]);
+    },
+  );
+
+  it.each(answerBudgets)(
+    'does not ask an answered question again when the clock of the worker running the answer is behind ($budget)',
+    async ({ maxDeliveryAttempts }) => {
+      const storage = new InMemoryStore();
+      const tasks = (await storage.getStore('backgroundTasks'))!;
+      const answering: Approval = {
+        calls: [],
+        execute: async (_args, options) => {
+          answering.calls.push(options.resumeData);
+          if (options.resumeData !== undefined) return new Promise(() => {}); // dies while running the answer
+          await options.suspend?.({ question: 'Approve?' });
+        },
+      };
+      const crashed = start(storage, answering);
+      const manager = crashed.backgroundTaskManager!;
+      const { task } = await manager.enqueue({ ...payload('crash-while-answering-skewed'), maxDeliveryAttempts });
+      await vi.waitFor(async () => expect((await manager.getTask(task.id))?.status).toBe('suspended'), {
+        timeout: 5000,
+        interval: 20,
+      });
+      await manager.resume(task.id, { approved: true });
+      await vi.waitFor(() => expect(answering.calls).toEqual([undefined, { approved: true }]), {
+        timeout: 5000,
+        interval: 20,
+      });
+      // The answering worker's clock runs 5 s behind the one that saved the suspension.
+      const answered = await tasks.getTask(task.id);
+      await tasks.updateTask(task.id, { startedAt: new Date(answered!.startedAt!.getTime() - 5000) });
+      crashOut(crashed);
+      await lapseLease(storage, task.id);
+
+      const tool = approvalTool();
+      const restarted = start(storage, tool).backgroundTaskManager!;
+      const recovered = await settled(restarted, task.id);
+
+      expect(recovered.status).toBe('failed');
+      expect(tool.calls).toEqual([]);
+    },
+  );
+
+  it('fails a task whose worker shuts down while running its answer, instead of asking again', async () => {
+    // Shutdown hands a running task back for the next process to run, but
+    // that process couldn't give the tool the answer.
     const storage = new InMemoryStore();
     const answering: Approval = {
       calls: [],
       execute: async (_args, options) => {
         answering.calls.push(options.resumeData);
-        if (options.resumeData !== undefined) return new Promise(() => {}); // dies while running the answer
-        await options.suspend?.({ question: 'Approve?' });
+        if (options.resumeData === undefined) return options.suspend?.({ question: 'Approve?' });
+        return new Promise((_, reject) =>
+          options.abortSignal?.addEventListener('abort', () => reject(new Error('aborted'))),
+        );
       },
     };
-    const crashed = start(storage, answering);
-    const manager = crashed.backgroundTaskManager!;
-    const { task } = await manager.enqueue(payload('crash-while-answering'));
+    const stopped = start(storage, answering);
+    const manager = stopped.backgroundTaskManager!;
+    const { task } = await manager.enqueue(payload('shutdown-while-answering'));
     await vi.waitFor(async () => expect((await manager.getTask(task.id))?.status).toBe('suspended'), {
       timeout: 5000,
       interval: 20,
@@ -963,50 +1054,15 @@ describe('a background task that has just suspended (#30226)', () => {
       timeout: 5000,
       interval: 20,
     });
-    crashOut(crashed);
-    await lapseLease(storage, task.id);
+    await stopped.shutdown({ drainTimeout: 2000 });
 
-    const restarted = start(storage, approvalTool()).backgroundTaskManager!;
-    const recovered = await settled(restarted, task.id);
-
-    expect(recovered.status).toBe('failed');
-    expect(recovered.error?.message).toBe('Worker process terminated before task completed');
-  });
-
-  it('does not ask an answered question again when the clock of the worker running the answer is behind', async () => {
-    const storage = new InMemoryStore();
-    const tasks = (await storage.getStore('backgroundTasks'))!;
-    const answering: Approval = {
-      calls: [],
-      execute: async (_args, options) => {
-        answering.calls.push(options.resumeData);
-        if (options.resumeData !== undefined) return new Promise(() => {}); // dies while running the answer
-        await options.suspend?.({ question: 'Approve?' });
-      },
-    };
-    const crashed = start(storage, answering);
-    const manager = crashed.backgroundTaskManager!;
-    const { task } = await manager.enqueue(payload('crash-while-answering-skewed'));
-    await vi.waitFor(async () => expect((await manager.getTask(task.id))?.status).toBe('suspended'), {
-      timeout: 5000,
-      interval: 20,
+    expect(await restartedStorageTask(storage, task.id)).toMatchObject({
+      status: 'failed',
+      error: { message: 'Worker process terminated before task completed' },
     });
-    await manager.resume(task.id, { approved: true });
-    await vi.waitFor(() => expect(answering.calls).toEqual([undefined, { approved: true }]), {
-      timeout: 5000,
-      interval: 20,
-    });
-    // The answering worker's clock runs 5 s behind the one that saved the suspension.
-    const answered = await tasks.getTask(task.id);
-    await tasks.updateTask(task.id, { startedAt: new Date(answered!.startedAt!.getTime() - 5000) });
-    crashOut(crashed);
-    await lapseLease(storage, task.id);
-
     const tool = approvalTool();
-    const restarted = start(storage, tool).backgroundTaskManager!;
-    const recovered = await settled(restarted, task.id);
-
-    expect(recovered.status).toBe('failed');
+    start(storage, tool);
+    await new Promise(resolve => setTimeout(resolve, 200));
     expect(tool.calls).toEqual([]);
   });
 

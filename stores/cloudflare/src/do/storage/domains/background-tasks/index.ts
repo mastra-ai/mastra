@@ -65,6 +65,8 @@ function rowToTask(row: Record<string, unknown>): BackgroundTask {
     suspendPayload: parseJson(row.suspend_payload),
     retryCount: Number(row.retry_count ?? 0),
     maxRetries: Number(row.max_retries ?? 0),
+    deliveryAttempts: row.delivery_attempts != null ? Number(row.delivery_attempts) : undefined,
+    maxDeliveryAttempts: row.max_delivery_attempts != null ? Number(row.max_delivery_attempts) : undefined,
     timeoutMs: Number(row.timeout_ms ?? 300_000),
     createdAt: asDate(row.createdAt) ?? new Date(),
     startedAt: asDate(row.startedAt),
@@ -98,7 +100,16 @@ export class BackgroundTasksStorageDO extends BackgroundTasksStorage {
     await this.#db.alterTable({
       tableName: TABLE_BACKGROUND_TASKS,
       schema: TABLE_SCHEMAS[TABLE_BACKGROUND_TASKS],
-      ifNotExists: ['suspend_payload', 'suspendedAt', 'ownerId', 'leaseExpiresAt', 'expiresAt', 'metadata'],
+      ifNotExists: [
+        'suspend_payload',
+        'suspendedAt',
+        'ownerId',
+        'leaseExpiresAt',
+        'expiresAt',
+        'metadata',
+        'delivery_attempts',
+        'max_delivery_attempts',
+      ],
     });
   }
 
@@ -125,6 +136,8 @@ export class BackgroundTasksStorageDO extends BackgroundTasksStorage {
           suspend_payload: serializeJson(task.suspendPayload),
           retry_count: task.retryCount,
           max_retries: task.maxRetries,
+          delivery_attempts: task.deliveryAttempts ?? null,
+          max_delivery_attempts: task.maxDeliveryAttempts ?? null,
           timeout_ms: task.timeoutMs,
           createdAt: task.createdAt.toISOString(),
           startedAt: task.startedAt?.toISOString() ?? null,
@@ -175,6 +188,14 @@ export class BackgroundTasksStorageDO extends BackgroundTasksStorage {
     if ('retryCount' in update) {
       columns.push('retry_count');
       values.push(update.retryCount as number);
+    }
+    if ('deliveryAttempts' in update) {
+      columns.push('delivery_attempts');
+      values.push(update.deliveryAttempts ?? null);
+    }
+    if ('maxDeliveryAttempts' in update) {
+      columns.push('max_delivery_attempts');
+      values.push(update.maxDeliveryAttempts ?? null);
     }
     if ('startedAt' in update) {
       columns.push('startedAt');

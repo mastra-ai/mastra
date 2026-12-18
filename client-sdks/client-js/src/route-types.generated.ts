@@ -5092,6 +5092,8 @@ type Shared_Type_112 = {
   completedAt?: Date | undefined;
   retryCount: number;
   maxRetries: number;
+  deliveryAttempts?: number | undefined;
+  maxDeliveryAttempts?: number | undefined;
   timeoutMs: number;
   suspendPayload?: unknown | undefined;
   suspendedAt?: Date | undefined;

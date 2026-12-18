@@ -27,6 +27,8 @@ function toStorageRecord(task: BackgroundTask): Record<string, any> {
     suspend_payload: task.suspendPayload ?? null,
     retry_count: task.retryCount,
     max_retries: task.maxRetries,
+    delivery_attempts: task.deliveryAttempts ?? null,
+    max_delivery_attempts: task.maxDeliveryAttempts ?? null,
     timeout_ms: task.timeoutMs,
     createdAt: task.createdAt.toISOString(),
     startedAt: task.startedAt?.toISOString() ?? null,
@@ -55,6 +57,8 @@ function fromStorageRecord(record: Record<string, any>): BackgroundTask {
     suspendPayload: record.suspend_payload ?? undefined,
     retryCount: Number(record.retry_count ?? 0),
     maxRetries: Number(record.max_retries ?? 0),
+    deliveryAttempts: record.delivery_attempts != null ? Number(record.delivery_attempts) : undefined,
+    maxDeliveryAttempts: record.max_delivery_attempts != null ? Number(record.max_delivery_attempts) : undefined,
     timeoutMs: Number(record.timeout_ms ?? 300_000),
     createdAt: new Date(record.createdAt),
     startedAt: record.startedAt ? new Date(record.startedAt) : undefined,
@@ -100,6 +104,8 @@ export class BackgroundTasksUpstash extends BackgroundTasksStorage {
     if ('error' in update) patch.error = update.error ?? null;
     if ('suspendPayload' in update) patch.suspend_payload = update.suspendPayload ?? null;
     if ('retryCount' in update) patch.retry_count = update.retryCount;
+    if ('deliveryAttempts' in update) patch.delivery_attempts = update.deliveryAttempts ?? null;
+    if ('maxDeliveryAttempts' in update) patch.max_delivery_attempts = update.maxDeliveryAttempts ?? null;
     if ('startedAt' in update) patch.startedAt = update.startedAt?.toISOString() ?? null;
     if ('suspendedAt' in update) patch.suspendedAt = update.suspendedAt?.toISOString() ?? null;
     if ('completedAt' in update) patch.completedAt = update.completedAt?.toISOString() ?? null;

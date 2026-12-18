@@ -97,6 +97,14 @@ export const backgroundTaskEntity = new Entity({
       type: 'number',
       required: true,
     },
+    deliveryAttempts: {
+      type: 'number',
+      required: false,
+    },
+    maxDeliveryAttempts: {
+      type: 'number',
+      required: false,
+    },
     timeoutMs: {
       type: 'number',
       required: true,

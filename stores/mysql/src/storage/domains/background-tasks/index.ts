@@ -62,6 +62,8 @@ function rowToTask(row: Record<string, any>): BackgroundTask {
     suspendPayload: parseJson(row.suspend_payload),
     retryCount: Number(row.retry_count),
     maxRetries: Number(row.max_retries),
+    deliveryAttempts: row.delivery_attempts != null ? Number(row.delivery_attempts) : undefined,
+    maxDeliveryAttempts: row.max_delivery_attempts != null ? Number(row.max_delivery_attempts) : undefined,
     timeoutMs: Number(row.timeout_ms),
     createdAt: parseDateTime(row.createdAt)!,
     startedAt: parseDateTime(row.startedAt),
@@ -112,7 +114,16 @@ export class BackgroundTasksMySQL extends BackgroundTasksStorage {
     await this.operations.alterTable({
       tableName: TABLE_BACKGROUND_TASKS as any,
       schema: TABLE_SCHEMAS[TABLE_BACKGROUND_TASKS],
-      ifNotExists: ['suspend_payload', 'suspendedAt', 'ownerId', 'leaseExpiresAt', 'expiresAt', 'metadata'],
+      ifNotExists: [
+        'suspend_payload',
+        'suspendedAt',
+        'ownerId',
+        'leaseExpiresAt',
+        'expiresAt',
+        'metadata',
+        'delivery_attempts',
+        'max_delivery_attempts',
+      ],
     });
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
@@ -184,7 +195,7 @@ export class BackgroundTasksMySQL extends BackgroundTasksStorage {
 
   async createTask(task: BackgroundTask): Promise<void> {
     await this.pool.execute(
-      `INSERT INTO ${formatTableName(TABLE_BACKGROUND_TASKS)} (${quoteIdentifier('id', 'column name')}, ${quoteIdentifier('tool_call_id', 'column name')}, ${quoteIdentifier('tool_name', 'column name')}, ${quoteIdentifier('agent_id', 'column name')}, ${quoteIdentifier('thread_id', 'column name')}, ${quoteIdentifier('resource_id', 'column name')}, ${quoteIdentifier('run_id', 'column name')}, ${quoteIdentifier('status', 'column name')}, ${quoteIdentifier('args', 'column name')}, ${quoteIdentifier('result', 'column name')}, ${quoteIdentifier('error', 'column name')}, ${quoteIdentifier('suspend_payload', 'column name')}, ${quoteIdentifier('retry_count', 'column name')}, ${quoteIdentifier('max_retries', 'column name')}, ${quoteIdentifier('timeout_ms', 'column name')}, ${quoteIdentifier('createdAt', 'column name')}, ${quoteIdentifier('startedAt', 'column name')}, ${quoteIdentifier('suspendedAt', 'column name')}, ${quoteIdentifier('completedAt', 'column name')}, ${quoteIdentifier('ownerId', 'column name')}, ${quoteIdentifier('leaseExpiresAt', 'column name')}, ${quoteIdentifier('expiresAt', 'column name')}, ${quoteIdentifier('metadata', 'column name')}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO ${formatTableName(TABLE_BACKGROUND_TASKS)} (${quoteIdentifier('id', 'column name')}, ${quoteIdentifier('tool_call_id', 'column name')}, ${quoteIdentifier('tool_name', 'column name')}, ${quoteIdentifier('agent_id', 'column name')}, ${quoteIdentifier('thread_id', 'column name')}, ${quoteIdentifier('resource_id', 'column name')}, ${quoteIdentifier('run_id', 'column name')}, ${quoteIdentifier('status', 'column name')}, ${quoteIdentifier('args', 'column name')}, ${quoteIdentifier('result', 'column name')}, ${quoteIdentifier('error', 'column name')}, ${quoteIdentifier('suspend_payload', 'column name')}, ${quoteIdentifier('retry_count', 'column name')}, ${quoteIdentifier('max_retries', 'column name')}, ${quoteIdentifier('delivery_attempts', 'column name')}, ${quoteIdentifier('max_delivery_attempts', 'column name')}, ${quoteIdentifier('timeout_ms', 'column name')}, ${quoteIdentifier('createdAt', 'column name')}, ${quoteIdentifier('startedAt', 'column name')}, ${quoteIdentifier('suspendedAt', 'column name')}, ${quoteIdentifier('completedAt', 'column name')}, ${quoteIdentifier('ownerId', 'column name')}, ${quoteIdentifier('leaseExpiresAt', 'column name')}, ${quoteIdentifier('expiresAt', 'column name')}, ${quoteIdentifier('metadata', 'column name')}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         task.id,
         task.toolCallId,
@@ -200,6 +211,8 @@ export class BackgroundTasksMySQL extends BackgroundTasksStorage {
         serializeJson(task.suspendPayload),
         task.retryCount,
         task.maxRetries,
+        task.deliveryAttempts ?? null,
+        task.maxDeliveryAttempts ?? null,
         task.timeoutMs,
         transformToSqlValue(task.createdAt),
         transformToSqlValue(task.startedAt),
@@ -240,6 +253,14 @@ export class BackgroundTasksMySQL extends BackgroundTasksStorage {
     if ('retryCount' in update) {
       setClauses.push(`${quoteIdentifier('retry_count', 'column name')} = ?`);
       params.push(update.retryCount as number);
+    }
+    if ('deliveryAttempts' in update) {
+      setClauses.push(`${quoteIdentifier('delivery_attempts', 'column name')} = ?`);
+      params.push(update.deliveryAttempts ?? null);
+    }
+    if ('maxDeliveryAttempts' in update) {
+      setClauses.push(`${quoteIdentifier('max_delivery_attempts', 'column name')} = ?`);
+      params.push(update.maxDeliveryAttempts ?? null);
     }
     if ('startedAt' in update) {
       setClauses.push(`${quoteIdentifier('startedAt', 'column name')} = ?`);

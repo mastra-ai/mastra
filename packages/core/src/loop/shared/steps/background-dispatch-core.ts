@@ -188,6 +188,7 @@ export async function dispatchBackgroundTool(deps: {
       runId,
       timeoutMs: bgResolved.timeoutMs,
       maxRetries: bgResolved.maxRetries,
+      maxDeliveryAttempts: bgResolved.maxDeliveryAttempts,
       context,
     });
     const handle = bgTask;

@@ -1579,10 +1579,10 @@ describe('BackgroundTaskManager', () => {
     });
 
     // A task that takes its worker down (OOM, native crash) used to be re-pended
-    // by every server that started, without spending a retry, so it crashed each
-    // one in turn. Stale-running recovery must consume a retry like a lapsed pin
-    // does, and fail the task once retries are used up. (#30977)
-    it('spends a retry when it recovers a task whose worker crashed', async () => {
+    // by every server that started, so it crashed each one in turn. Stale-running
+    // recovery must spend a delivery like a lapsed pin does, and fail the task once
+    // its deliveries are used up. (#30977)
+    it('spends a delivery when it recovers a task whose worker crashed', async () => {
       const seedStorage = new MockStore();
       const local = new Mastra({
         logger: false,
@@ -1602,7 +1602,9 @@ describe('BackgroundTaskManager', () => {
         agentId: 'a',
         runId: 'r',
         retryCount: 0,
-        maxRetries: 1,
+        maxRetries: 0,
+        deliveryAttempts: 1,
+        maxDeliveryAttempts: 5,
         timeoutMs: 5000,
         createdAt: new Date(),
         startedAt: new Date(Date.now() - 60_000),
@@ -1620,14 +1622,16 @@ describe('BackgroundTaskManager', () => {
         const task = await local.backgroundTaskManager!.getTask('crashed-once');
         expect(task?.status).toBe('completed');
         expect(task?.result).toBe('recovered');
-        expect(task?.retryCount).toBe(1);
+        expect(task?.deliveryAttempts).toBe(2);
+        // The crash was not the tool's error, so its error retries are untouched.
+        expect(task?.retryCount).toBe(0);
       } finally {
         await local.backgroundTaskManager?.shutdown();
         await local.stopWorkers();
       }
     });
 
-    it('fails a task whose worker crashed once it has used its retries, instead of running it again (#30977)', async () => {
+    it('fails a task whose worker crashed once it has used its deliveries, instead of running it again (#30977)', async () => {
       const seedStorage = new MockStore();
       const local = new Mastra({
         logger: false,
@@ -1646,8 +1650,11 @@ describe('BackgroundTaskManager', () => {
         args: {},
         agentId: 'a',
         runId: 'r',
-        retryCount: 1,
+        // Error retries left over don't buy another delivery.
+        retryCount: 0,
         maxRetries: 1,
+        deliveryAttempts: 2,
+        maxDeliveryAttempts: 2,
         timeoutMs: 5000,
         createdAt: new Date(),
         startedAt: new Date(Date.now() - 60_000),
@@ -1663,8 +1670,220 @@ describe('BackgroundTaskManager', () => {
         const task = await local.backgroundTaskManager!.getTask('crashed-twice');
         expect(task?.status).toBe('failed');
         expect(task?.error?.message).toBe('Worker process terminated before task completed');
-        expect(task?.retryCount).toBe(1);
+        expect(task?.deliveryAttempts).toBe(2);
         expect(execute).not.toHaveBeenCalled();
+      } finally {
+        await local.backgroundTaskManager?.shutdown();
+        await local.stopWorkers();
+      }
+    });
+
+    // A row written before deliveries were counted had promised that a lost
+    // `maxRetries: 0` attempt never runs elsewhere. Upgrading while it is in
+    // flight must keep that promise.
+    it('fails a crashed task written before deliveries were counted when it had no retries', async () => {
+      const seedStorage = new MockStore();
+      const local = new Mastra({
+        logger: false,
+        storage: seedStorage,
+        backgroundTasks: { enabled: true },
+      });
+
+      const bgStore = await seedStorage.getStore('backgroundTasks');
+      await bgStore!.createTask({
+        id: 'legacy-row',
+        status: 'running',
+        ownerId: 'dead-worker',
+        leaseExpiresAt: new Date(Date.now() - 30_000),
+        toolName: 't',
+        toolCallId: 'c',
+        args: {},
+        agentId: 'a',
+        runId: 'r',
+        retryCount: 0,
+        maxRetries: 0,
+        timeoutMs: 5000,
+        createdAt: new Date(),
+        startedAt: new Date(Date.now() - 60_000),
+      });
+
+      const execute = vi.fn(async () => 'ran again');
+      local.backgroundTaskManager!.registerTaskContext('legacy-row', ctx(execute));
+      await local.startWorkers();
+
+      try {
+        await tick(200);
+
+        const task = await local.backgroundTaskManager!.getTask('legacy-row');
+        expect(task?.status).toBe('failed');
+        expect(task?.error?.message).toBe('Worker process terminated before task completed');
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        await local.backgroundTaskManager?.shutdown();
+        await local.stopWorkers();
+      }
+    });
+
+    // Under the old budget a lost attempt spent a retry, so a row written then
+    // with one retry ran at most twice, whether it crashed or threw. A crash
+    // recovered after upgrading must still use up that retry.
+    it('spends a retry on a crash of a task written before deliveries were counted, so it runs no more often', async () => {
+      const seedStorage = new MockStore();
+      const local = new Mastra({
+        logger: false,
+        storage: seedStorage,
+        backgroundTasks: { enabled: true },
+      });
+
+      const bgStore = await seedStorage.getStore('backgroundTasks');
+      await bgStore!.createTask({
+        id: 'legacy-row',
+        status: 'running',
+        ownerId: 'dead-worker',
+        leaseExpiresAt: new Date(Date.now() - 30_000),
+        toolName: 't',
+        toolCallId: 'c',
+        args: {},
+        agentId: 'a',
+        runId: 'r',
+        retryCount: 0,
+        maxRetries: 1,
+        timeoutMs: 5000,
+        createdAt: new Date(),
+        startedAt: new Date(Date.now() - 60_000),
+      });
+
+      const execute = vi.fn(async () => {
+        throw new Error('tool error');
+      });
+      local.backgroundTaskManager!.registerTaskContext('legacy-row', ctx(execute));
+      await local.startWorkers();
+
+      try {
+        await vi.waitFor(
+          async () => expect((await local.backgroundTaskManager!.getTask('legacy-row'))?.status).toBe('failed'),
+          { timeout: 5_000, interval: 50 },
+        );
+        expect(execute).toHaveBeenCalledTimes(1);
+        const task = await local.backgroundTaskManager!.getTask('legacy-row');
+        expect(task).toMatchObject({ retryCount: 1, error: { message: 'tool error' } });
+        expect(task?.deliveryAttempts).toBeUndefined();
+      } finally {
+        await local.backgroundTaskManager?.shutdown();
+        await local.stopWorkers();
+      }
+    });
+
+    // A durable step redelivered after its worker died restarts the task that
+    // worker left running. That replays a lost attempt, so it spends a delivery
+    // like any other takeover. Restarting a task whose owner still holds it is
+    // a deliberate takeover and spends nothing.
+    it.each([
+      { lease: 'lapsed', maxDeliveryAttempts: 1, settled: { status: 'failed', deliveryAttempts: 1 }, runs: 0 },
+      { lease: 'lapsed', maxDeliveryAttempts: 2, settled: { status: 'completed', deliveryAttempts: 2 }, runs: 1 },
+      { lease: 'live', maxDeliveryAttempts: 1, settled: { status: 'completed', deliveryAttempts: 1 }, runs: 1 },
+    ])(
+      'restarting a running task with a $lease lease and $maxDeliveryAttempts deliveries ends $settled.status',
+      async ({ lease, maxDeliveryAttempts, settled, runs }) => {
+        const seedStorage = new MockStore();
+        const local = new Mastra({
+          logger: false,
+          storage: seedStorage,
+          backgroundTasks: { enabled: true, recoverStaleTasksOnStart: false },
+        });
+
+        const bgStore = await seedStorage.getStore('backgroundTasks');
+        await bgStore!.createTask({
+          id: 'restarted-row',
+          status: 'running',
+          ownerId: 'other-worker',
+          leaseExpiresAt: new Date(Date.now() + (lease === 'lapsed' ? -30_000 : 30_000)),
+          toolName: 't',
+          toolCallId: 'c',
+          args: {},
+          agentId: 'a',
+          runId: 'r',
+          retryCount: 0,
+          maxRetries: 0,
+          deliveryAttempts: 1,
+          maxDeliveryAttempts,
+          timeoutMs: 5000,
+          createdAt: new Date(),
+          startedAt: new Date(Date.now() - 60_000),
+        });
+        await local.startWorkers();
+
+        const execute = vi.fn(async () => 'done');
+        const onResult = vi.fn();
+        try {
+          await local.backgroundTaskManager!.restart('restarted-row', { ...ctx(execute), onResult });
+          // The restarting caller (the durable step) hears how the task ended.
+          await vi.waitFor(
+            () => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ status: settled.status })),
+            {
+              timeout: 5_000,
+              interval: 50,
+            },
+          );
+          expect(execute).toHaveBeenCalledTimes(runs);
+          await expect(local.backgroundTaskManager!.getTask('restarted-row')).resolves.toMatchObject(settled);
+        } finally {
+          await local.backgroundTaskManager?.shutdown();
+          await local.stopWorkers();
+        }
+      },
+    );
+
+    // Crashes and tool errors are counted apart: deliveries lost to crashed
+    // workers don't use up the tool's error retries, and each error retry gets
+    // its own deliveries.
+    it('runs a task out of error retries after it survived crashes, and gives each retry fresh deliveries', async () => {
+      const seedStorage = new MockStore();
+      const local = new Mastra({
+        logger: false,
+        storage: seedStorage,
+        backgroundTasks: { enabled: true },
+      });
+
+      const bgStore = await seedStorage.getStore('backgroundTasks');
+      // Two workers already died running it: this is its third delivery.
+      await bgStore!.createTask({
+        id: 'crashed-then-throws',
+        status: 'running',
+        ownerId: 'dead-worker',
+        leaseExpiresAt: new Date(Date.now() - 30_000),
+        toolName: 't',
+        toolCallId: 'c',
+        args: {},
+        agentId: 'a',
+        runId: 'r',
+        retryCount: 0,
+        maxRetries: 3,
+        deliveryAttempts: 3,
+        maxDeliveryAttempts: 5,
+        timeoutMs: 5000,
+        createdAt: new Date(),
+        startedAt: new Date(Date.now() - 60_000),
+      });
+
+      let calls = 0;
+      const execute = vi.fn(async () => {
+        calls++;
+        if (calls <= 3) throw new Error(`tool error ${calls}`);
+        return 'done';
+      });
+      local.backgroundTaskManager!.registerTaskContext('crashed-then-throws', ctx(execute));
+      await local.startWorkers();
+
+      try {
+        await vi.waitFor(
+          async () =>
+            expect((await local.backgroundTaskManager!.getTask('crashed-then-throws'))?.status).toBe('completed'),
+          { timeout: 5_000, interval: 50 },
+        );
+        const task = await local.backgroundTaskManager!.getTask('crashed-then-throws');
+        expect(task).toMatchObject({ result: 'done', retryCount: 3, deliveryAttempts: 1 });
+        expect(execute).toHaveBeenCalledTimes(4);
       } finally {
         await local.backgroundTaskManager?.shutdown();
         await local.stopWorkers();

@@ -53,6 +53,8 @@ function toElectroRecord(task: BackgroundTask): Record<string, unknown> {
     suspendPayload: serializeJson(task.suspendPayload),
     retryCount: task.retryCount,
     maxRetries: task.maxRetries,
+    deliveryAttempts: task.deliveryAttempts,
+    maxDeliveryAttempts: task.maxDeliveryAttempts,
     timeoutMs: task.timeoutMs,
     createdAt: task.createdAt.toISOString(),
     startedAtIso: task.startedAt?.toISOString(),
@@ -101,6 +103,8 @@ function fromElectroRecord(data: Record<string, any>): BackgroundTask {
     suspendPayload: parseJson(data.suspendPayload),
     retryCount: Number(data.retryCount ?? 0),
     maxRetries: Number(data.maxRetries ?? 0),
+    deliveryAttempts: data.deliveryAttempts != null ? Number(data.deliveryAttempts) : undefined,
+    maxDeliveryAttempts: data.maxDeliveryAttempts != null ? Number(data.maxDeliveryAttempts) : undefined,
     timeoutMs: Number(data.timeoutMs ?? 300_000),
     createdAt: asDate(data.createdAt) ?? new Date(),
     startedAt: asDate(data.startedAtIso),
@@ -159,6 +163,20 @@ export class BackgroundTasksStorageDynamoDB extends BackgroundTasksStorage {
       }
       if ('retryCount' in update && update.retryCount !== undefined) {
         setFields.retryCount = update.retryCount;
+      }
+      if ('deliveryAttempts' in update) {
+        if (update.deliveryAttempts === undefined) {
+          removeFields.push('deliveryAttempts');
+        } else {
+          setFields.deliveryAttempts = update.deliveryAttempts;
+        }
+      }
+      if ('maxDeliveryAttempts' in update) {
+        if (update.maxDeliveryAttempts === undefined) {
+          removeFields.push('maxDeliveryAttempts');
+        } else {
+          setFields.maxDeliveryAttempts = update.maxDeliveryAttempts;
+        }
       }
       if ('result' in update) {
         if (update.result === undefined || update.result === null) {
