@@ -1,6 +1,8 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
+import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
+import { KnowledgeWithdrawalLedger, tenantRows } from '../../storage/domains/knowledge/withdrawal-ledger';
 import { InMemoryStore } from '../../storage/mock';
 import type { PurgeEvent, PurgeHost } from '../erasure';
 
@@ -102,6 +104,32 @@ describe('closed erasure gates', () => {
     ];
     return { open, host, group, page, keep, note, parts, history, refs };
   }
+  it('refuses a withdrawal-only ledger before accepting an erasure decision', async () => {
+    const { open, host, group, history, parts } = await seed();
+    const transaction = store.transaction.bind(store);
+    host.store = new Proxy(store, {
+      get(target, key) {
+        if (key !== 'transaction') return Reflect.get(target, key, target);
+        return (run: (tx: KnowledgeStorage) => Promise<unknown>) =>
+          transaction(async tx => {
+            const rows = tenantRows.get(tx.withdrawals!)!;
+            const legacy = new KnowledgeWithdrawalLedger({ ...rows, erasure: undefined });
+            return run(
+              new Proxy(tx, {
+                get(current, property) {
+                  if (property === 'withdrawals') return legacy;
+                  const value = Reflect.get(current, property, current);
+                  return typeof value === 'function' ? value.bind(current) : value;
+                },
+              }),
+            );
+          });
+      },
+    });
+    await expect(open().preview('admin', group.id)).rejects.toThrow(KnowledgeUnsupportedCapabilityError);
+    expect(history).toEqual([]);
+    expect(parts.size).toBe(1);
+  });
   it.each(['accepted', 'applied'] as const)(
     'resumes once after a crash at %s without opening restore or release',
     async boundary => {
