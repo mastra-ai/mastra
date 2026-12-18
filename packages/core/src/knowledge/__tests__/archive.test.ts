@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
-import type { Ref } from '../archive/evidence';
+import { withWithdrawalChecks } from '../../storage/domains/knowledge/withdrawal';
 import { Knowledge, verifyKnowledgeArchive } from '../index';
 import type { KnowledgeArchiveOptions, KnowledgeArchiveIdentity } from '../index';
 
@@ -13,7 +13,13 @@ async function fixture() {
     storage,
     scopes: { 'org:$id': { access: [{ principal: 'self', role: 'owner' }], exclusive: true } },
   });
-  const store = await knowledge.getStorage();
+  const raw = await knowledge.getStorage();
+  const namespaceId = randomUUID();
+  await raw.withdrawals!.init();
+  await raw.transaction(tx => tx.withdrawals!.provision(namespaceId));
+  const store = await withWithdrawalChecks(raw, () => {
+    throw Error('No imported sources in this fixture');
+  });
   const { scope } = await store.materializeScope({
     address: 'org:one',
     declaration: 'org:$id',
@@ -28,7 +34,7 @@ async function fixture() {
     stampScopeIds: [scope.id],
     provenance,
   });
-  await store.addPinAudience({ pageId: page.id, audience: ['org:one'], createdBy: 'host' });
+  await raw.addPinAudience({ pageId: page.id, audience: ['org:one'], createdBy: 'host' });
   await store.sequences!.markSequence({ pageId: page.id });
   for (const externalId of ['live', 'withdrawn'])
     await store.sequences!.upsertItem({
@@ -41,14 +47,6 @@ async function fixture() {
       properties: { edition: 'One', digest: 'abc' },
       resolvedSchema: null,
     });
-  const identity: KnowledgeArchiveIdentity = {
-    sourceNamespace: randomUUID(),
-    generation: '9',
-    withdrawalWatermark: '8',
-    configRevision: '1',
-    policyRevision: '2',
-  };
-  await store.withdrawals!.init();
   await store.transaction(async tx =>
     tx.withdrawals!.mark({
       groupId: 'removed',
@@ -56,32 +54,14 @@ async function fixture() {
       sources: [],
     }),
   );
-  // Only the stage-two reads are synthetic. Stage-one markers come from the actual adapter.
-  const proto = Object.getPrototypeOf(store.withdrawals!);
-  const stamp = {
-    namespaceId: identity.sourceNamespace,
-    generation: identity.generation,
-    withdrawalWatermark: identity.withdrawalWatermark,
+  const stamp = await raw.transaction(tx => tx.withdrawals!.readStamp());
+  const identity: KnowledgeArchiveIdentity = {
+    sourceNamespace: namespaceId,
+    generation: stamp.generation,
+    withdrawalWatermark: stamp.withdrawalWatermark,
+    configRevision: '1',
+    policyRevision: '2',
   };
-  const reader = {
-    async readStamp() {
-      return stamp;
-    },
-    async assertCurrent(value: typeof stamp) {
-      expect(value).toEqual(stamp);
-    },
-    async readReceipts({ refs }: { refs: Ref[] }) {
-      return refs.map(ref => ({ state: 'live', receipt: { ...ref, origin: 'native', sources: [], derivedFrom: [] } }));
-    },
-  };
-  const previous = Object.getOwnPropertyDescriptors(proto);
-  Object.assign(proto, reader);
-  onTestFinished(() => {
-    for (const name of Object.keys(reader)) {
-      if (previous[name]) Object.defineProperty(proto, name, previous[name]!);
-      else Reflect.deleteProperty(proto, name);
-    }
-  });
   const parts = new Map<number, Buffer>();
   const writes: number[] = [];
   let published = false;
@@ -138,7 +118,7 @@ async function fixture() {
     read: async (ordinal: number) => parts.get(ordinal)!,
   };
   return {
-    proto,
+    raw,
     knowledge,
     store,
     options,
@@ -182,8 +162,8 @@ describe('portable Knowledge snapshot', () => {
     async reason => {
       const f = await fixture();
       const a = f.options.authority;
-      if (reason === 'absent') Reflect.deleteProperty(f.proto, 'readStamp');
-      if (reason === 'unknown') f.proto.readReceipts = async () => [];
+      if (reason === 'absent') f.identity.sourceNamespace = randomUUID();
+      if (reason === 'unknown') await f.raw.createPage({ parentId: f.scope.id, name: 'Untracked', provenance });
       if (reason === 'legacy') a.lineage = async () => [];
       if (reason === 'suspect') a.inspect = async () => 'suspect';
       if (reason === 'secret')
@@ -259,6 +239,11 @@ describe('portable Knowledge snapshot', () => {
       await f.store.transaction(tx =>
         tx.withdrawals!.mark({ groupId: 'hidden', entities: [{ kind: 'page', id: p.id }], sources: [] }),
       );
+    const stamp = await f.raw.transaction(tx => tx.withdrawals!.readStamp());
+    for (const identity of [f.identity, f.trust.identity]) {
+      identity.generation = stamp.generation;
+      identity.withdrawalWatermark = stamp.withdrawalWatermark;
+    }
     const m = await verifyKnowledgeArchive(await f.knowledge.exportArchive(f.options), f.trust);
     expect(m.omissions).toMatchObject({
       deleted: reason === 'deleted' ? 1 : 0,
@@ -313,13 +298,13 @@ describe('portable Knowledge snapshot', () => {
   );
   it('preserves both raw page and item references without adding aggregate edges', async () => {
     const f = await fixture();
-    const seq = f.store.sequences!;
+    const seq = f.raw.sequences!;
     const { items } = await seq.listItems({ sequenceId: f.page.id, read: 'all', limit: 10 });
     const item = items.find(i => i.externalId === 'live')!;
     const other = await f.store.createPage({ parentId: f.scope.id, name: 'Other', key: 'other', provenance });
     const forward = { ref: `org:one#data@${item.id}`, toPageId: f.page.id, toItemId: item.id, count: 2 };
     const back = { ref: 'org:one#other', toPageId: other.id, count: 1 };
-    await f.store.replacePageBodyLinks({ pageId: other.id, links: [forward] });
+    await f.raw.replacePageBodyLinks({ pageId: other.id, links: [forward] });
     await seq.replaceItemLinks({ sequenceId: f.page.id, itemId: item.id, bodyLinks: [back] });
     const receipt = await f.knowledge.exportArchive(f.options);
     const manifest = await verifyKnowledgeArchive(receipt, f.trust);
@@ -346,7 +331,9 @@ describe('portable Knowledge snapshot', () => {
   it('invalidates unpublished parts on a subsequent withdrawal', async () => {
     const f = await fixture();
     f.options.sink.checkpoint = async () => {
-      f.identity.generation = '10';
+      await f.store.transaction(tx =>
+        tx.withdrawals!.mark({ groupId: 'later', entities: [{ kind: 'page', id: f.page.id }], sources: [] }),
+      );
     };
     await expect(f.knowledge.exportArchive(f.options)).rejects.toThrow();
     expect(f.writes.length).toBeGreaterThan(0);
