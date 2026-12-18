@@ -456,6 +456,7 @@ describe('withdrawal transactions', () => {
     });
   });
   it('does not attribute an unchanged item to a new importer', async () => {
+    await provision();
     const { applyKnowledgeImportSequenceOps } = await import('../importers/sequence-sink');
     await store.transaction(async tx => {
       const rows = tx.importers!;
@@ -776,6 +777,7 @@ describe('withdrawal transactions', () => {
     expect(await store.getPageByPath({ scopeId, path: ['other'], read: 'all' })).toBeNull();
   });
   it.each([source('seq'), source('seq', 'i')])('refuses a sequence-only flush for denied source %s', async key => {
+    await provision();
     const getStorage = async () => store;
     const warn = () => {};
     const host = createLocalKnowledgeImporterHost(

@@ -80,7 +80,15 @@ const versionKey = (ref: Ref) => JSON.stringify([ref.namespaceId, entityKey(ref.
 const unknown = (): never => {
   throw new KnowledgeUnsupportedCapabilityError('verified withdrawal lineage');
 };
+export class KnowledgeWithdrawalReadError extends Error {
+  readonly code = 'KNOWLEDGE_WITHDRAWAL_UNVERIFIED';
+  constructor() {
+    super('Knowledge read evidence could not be verified.');
+    this.name = 'KnowledgeWithdrawalReadError';
+  }
+}
 export class KnowledgeWithdrawnError extends Error {
+  readonly code = 'KNOWLEDGE_WITHDRAWN';
   constructor() {
     super('This Knowledge entity or source has been withdrawn.');
     this.name = 'KnowledgeWithdrawnError';
@@ -205,6 +213,12 @@ export class KnowledgeWithdrawalLedger {
       pending.push(...(await this.rows.values('link', key)), ...(await this.rows.values('dependency', key)));
     }
   }
+  async verifyNode(bindingId: string, pageId: string, sourceId: string) {
+    const binding = await this.store?.importers?.getBinding(bindingId);
+    if (!binding || !this.resolve) return unknown();
+    await this.requireBinding(bindingId, binding.importer);
+    await this.assertOwner({ kind: 'page', id: pageId }, await this.resolve(sourceId), true);
+  }
   async assertOwner(entity: Entity, source: string, existing = false) {
     await this.check([entity], [source]);
     const key = await this.#canonical(sourceKey(source));
@@ -314,6 +328,7 @@ export class KnowledgeWithdrawalLedger {
     if (!current || current.deletedAt) return { state: 'deleted' };
     if (current.version !== ref.version) return { state: 'stale' };
     if (!(await this.rows.values('version', key)).includes(String(ref.version))) return { state: 'unknown' };
+    if ((await this.rows.values('link', key)).length > 1) return { state: 'unknown' };
     const derivedFrom: Ref[] = [];
     const sources: Receipt['sources'] = [];
     for (const value of await this.rows.values('parent', key)) {
