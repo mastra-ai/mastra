@@ -13,7 +13,7 @@ import { z } from 'zod/v4';
 import { ProjectSessions } from '../routes/project-sessions.js';
 import type { SourceControlSession } from '../storage/domains/source-control/base.js';
 import { parkedRunSnapshot } from './__tests__/parked-run.js';
-import { migrateSessionResources } from './resource-migration.js';
+import { migrateSessionResources, sessionMemoryResource } from './resource-migration.js';
 import type { RowSession } from './session-rows.js';
 import { leasedThreadRuns, processSessionRuns, readSessionRuns } from './session-runs.js';
 import type { SessionRunSources, ThreadRun } from './session-runs.js';
@@ -235,6 +235,25 @@ describe('a Factory session on a real controller', () => {
     for (const [host, sources] of Object.entries(restarted)) {
       await expect(readSessionRuns(sources, query([row('chat')])), host).resolves.toEqual(facts([], []));
     }
+  });
+
+  it('shows a shared session waiting when the resource migration left its thread under its owner', async () => {
+    // The migration puts a session a person started under its owner, shared or not, and its next runs park there.
+    const started = { sessionId: 'chat', userId: 'u1', factoryProjectId: PROJECT, branch: 'user/session-chat' };
+    expect(
+      sessionMemoryResource({ ...started, visibility: 'org', originSessionId: null } as SourceControlSession, []),
+    ).toEqual({ owner: 'user', resourceId: 'u1' });
+    const { session, events, ask, hosts, storage } = await sessionAsking({ resourceId: 'u1' });
+    const shared = query([row('chat')]);
+    void session.sendMessage({ content: 'ship it' }).catch(() => {});
+    ask();
+    await vi.waitFor(() => expect(events.some(event => event.type === 'tool_approval_required')).toBe(true));
+
+    // Only memory says where the thread sits now, so only a host that reads it, as the deployed Factory does.
+    const host = hosts['a host whose runs go through this process']!;
+    await vi.waitFor(async () => expect(await readSessionRuns(host, shared)).toEqual(facts(['chat'], ['chat'])));
+    const restarted = processSessionRuns({ activeRuns: () => [], storage });
+    await expect(readSessionRuns(restarted, shared)).resolves.toEqual(facts([], ['chat']));
   });
 });
 

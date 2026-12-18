@@ -76,10 +76,11 @@ Factory reads each session's status from the agent runtime, not from an agent co
 - `runs` answers which threads have a run in progress. `leasedThreadRuns(pubsub)` reads each thread's lease, so it finds runs on other instances. A host whose runs all go through the current process can list them instead, which also finds threads a session opened after its first.
 - `workflows` returns the store where suspended runs are kept.
 - `sessionOfThread`, optional, names the session a later thread belongs to.
+- `threadResource`, optional, says which resource a thread sits under now, so a run parked under one it has left doesn't count.
 
-`processSessionRuns()` builds all four for a host that runs every session in the current process, as the deployed Factory does.
+`processSessionRuns()` builds all five for a host that runs every session in the current process, as the deployed Factory does.
 
-A session whose thread is suspended shows as waiting, as long as the run sits under the resource the session keeps its threads under. A run left under another resource, for example by a session its owner has shared since, can't be answered and doesn't count. Factory looks for suspended runs only under the project's resource, the reader's own and the resource each card's run binding in `workItems` records for its session: its own id for untrusted work, or its owner's for a private session a person put on a card. Suspended runs of other projects and people add no work to a read. A run reaching an approval gate sends a frame on the project's feed, and so does the gated call ending once someone answers it. A suspended run keeps its thread's lease for a while. Its session shows as waiting and stays listed in `runningSessionIds`, so a reader that watches for the end of a run doesn't mistake the wait for it.
+A session whose thread is suspended shows as waiting, as long as the run sits under the resource its thread sits under now. A run left under another resource, for example by a session its owner has shared since, can't be answered and doesn't count. Factory looks for suspended runs only under the project's resource, the reader's own and the resource each card's run binding in `workItems` records for its session: its own id for untrusted work, or its owner's for a private session a person put on a card. Suspended runs of other projects and people add no work to a read. A run reaching an approval gate sends a frame on the project's feed, and so does the gated call ending once someone answers it. A suspended run keeps its thread's lease for a while. Its session shows as waiting and stays listed in `runningSessionIds`, so a reader that watches for the end of a run doesn't mistake the wait for it.
 
 #### Migration and dry run
 

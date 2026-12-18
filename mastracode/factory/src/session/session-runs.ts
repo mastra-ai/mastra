@@ -65,6 +65,11 @@ export interface SessionRunSources {
    * the session opened later, which names it. Absent where each session has one thread.
    */
   sessionOfThread?(thread: RunThread): string | undefined | Promise<string | undefined>;
+  /**
+   * The resource a thread sits under now, as memory stores it. Absent where a session's threads never move:
+   * the resource the session keeps its threads under answers then.
+   */
+  threadResource?(threadId: string): string | undefined | Promise<string | undefined>;
 }
 
 /**
@@ -106,6 +111,7 @@ export function processSessionRuns({
   activeRuns: () => readonly { runId: string; threadId: string; resourceId?: string }[];
   storage: Pick<MastraCompositeStore, 'getStore'> | undefined;
 }): SessionRunSources {
+  const thread = async (threadId: string) => (await storage?.getStore('memory'))?.getThreadById({ threadId });
   return {
     sharedResource: factoryProjectId => factoryProjectId,
     runs: () =>
@@ -114,10 +120,11 @@ export function processSessionRuns({
       ),
     workflows: () => storage?.getStore('workflows'),
     sessionOfThread: async ({ threadId }) => {
-      const memory = await storage?.getStore('memory');
-      const stamp = (await memory?.getThreadById({ threadId }))?.metadata?.factorySessionId;
+      const stamp = (await thread(threadId))?.metadata?.factorySessionId;
       return typeof stamp === 'string' ? stamp : undefined;
     },
+    // The resource migration leaves a person's session, shared or not, under its owner.
+    threadResource: async threadId => (await thread(threadId))?.resourceId,
   };
 }
 
@@ -192,8 +199,10 @@ export async function readSessionRuns(sources: SessionRunSources, query: Session
     [...parked.entries()].map(async ([key, { thread }]) => {
       if (working.has(key)) return;
       const sessionId = await sessionOf(thread);
-      // A run left under the resource its session had before it was shared or made private waits on no one.
-      if (sessionId && thread.resourceId === ownResource(sessionId)) facts.parked.add(sessionId);
+      if (!sessionId) return;
+      // A run left under the resource its thread had before it moved (shared, made private, migrated) waits on no one.
+      const current = (await sources.threadResource?.(thread.threadId)) ?? ownResource(sessionId);
+      if (thread.resourceId === current) facts.parked.add(sessionId);
     }),
   );
   return facts;
