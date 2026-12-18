@@ -1,6 +1,9 @@
 import { knowledgePageKeyProblem, knowledgeSearchWords } from '@internal/core/knowledge-compat';
+import type { StandardSchemaV1 } from '@standard-schema/spec';
 import type { JSONSchema7 } from 'json-schema';
 import { estimateTokenCount } from 'tokenx';
+import { toStandardSchema } from '../schema';
+import type { StandardSchemaWithJSON } from '../schema';
 import type {
   KnowledgeItemLinkEnd,
   KnowledgeNote,
@@ -26,8 +29,12 @@ import {
   knowledgeSequenceTypeFilter,
   knowledgeSequenceTypeMatches,
   KnowledgeUnsupportedCapabilityError,
+  KNOWLEDGE_SEQUENCE_POSITION,
+  knowledgeSequenceTitleFits,
   knowledgeLimits,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
   MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
   parseKnowledgeSequenceTime,
@@ -3089,12 +3096,58 @@ const sequenceLinksSchema = {
   type: 'array',
   items: {
     type: 'object',
-    properties: { url: { type: 'string', minLength: 1 }, title: { type: 'string' } },
+    properties: {
+      url: { type: 'string', minLength: 1 },
+      title: {
+        type: 'string',
+        maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
+        description: `At most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units (an emoji counts as two).`,
+      },
+    },
     required: ['url'],
     additionalProperties: false,
   },
-  description: 'Append or edit: up to 10 http(s) links.',
+  maxItems: MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS,
+  description: `Append or edit: up to ${MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS} http(s) links; each title at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units (an emoji counts as two).`,
 } satisfies JSONSchema7;
+
+/**
+ * `maxLength` is only a hint: JSON Schema validators count code points, while storage counts UTF-16 code units, so
+ * this checks both title fields with storage's own measure and refuses as a tool validation error.
+ */
+function withSequenceTitleLimits(json: JSONSchema7): StandardSchemaWithJSON<unknown> {
+  const base = toStandardSchema(json);
+  const titleIssues = (value: unknown): StandardSchemaV1.Issue[] => {
+    const input = value as { title?: unknown; links?: unknown };
+    const issues: StandardSchemaV1.Issue[] = [];
+    const message = `must be at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units (an emoji counts as two)`;
+    if (typeof input.title === 'string' && !knowledgeSequenceTitleFits(input.title)) {
+      issues.push({ message: `title ${message}`, path: ['title'] });
+    }
+    if (Array.isArray(input.links)) {
+      input.links.forEach((link: { title?: unknown }, index) => {
+        if (typeof link?.title === 'string' && !knowledgeSequenceTitleFits(link.title)) {
+          issues.push({ message: `link title ${message}`, path: ['links', index, 'title'] });
+        }
+      });
+    }
+    return issues;
+  };
+  const check = (result: StandardSchemaV1.Result<unknown>): StandardSchemaV1.Result<unknown> => {
+    if (result.issues) return result;
+    const issues = titleIssues(result.value);
+    return issues.length ? { issues } : result;
+  };
+  return {
+    '~standard': {
+      ...base['~standard'],
+      validate: value => {
+        const result = base['~standard'].validate(value);
+        return result instanceof Promise ? result.then(check) : check(result);
+      },
+    },
+  };
+}
 
 function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
   return createTool({
@@ -3105,14 +3158,18 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       '`occurredAt` (any valid ISO date-time, past or future; defaults to now on a timeline), and on an ordered list `position`, `after` or `before` (an item ref). ' +
       'op "edit": replaces the content of your `item` (its ref) at `version`, the version you last read. op "remove": removes your `item` at `version`. ' +
       (canRead ? 'Read items and their refs with knowledge_read.' : 'Item refs come back from append.'),
-    inputSchema: {
+    inputSchema: withSequenceTitleLimits({
       type: 'object',
       properties: {
         op: { type: 'string', enum: ['append', 'edit', 'remove'] },
         in: { type: 'string', minLength: 1, description: `Append: the sequence page. ${pageRefDescription}` },
         item: { type: 'string', minLength: 1, description: 'Edit or remove: the item ref (`<page ref>@<id>`).' },
         version: { type: 'integer', minimum: 1, description: 'Edit or remove: the version you last read.' },
-        title: { type: 'string', description: 'One line.' },
+        title: {
+          type: 'string',
+          maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
+          description: `One line, at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units (an emoji counts as two); put detail in the body.`,
+        },
         body: { type: 'string', description: 'Markdown.' },
         links: sequenceLinksSchema,
         properties: { type: 'object', description: 'A JSON object of structured fields.' },
@@ -3122,13 +3179,17 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
           description: 'Append: when it happened, an ISO 8601 date-time with a zone.',
         },
-        position: { type: 'string', description: 'Append or edit, ordered lists: an explicit position key.' },
+        position: {
+          type: 'string',
+          pattern: KNOWLEDGE_SEQUENCE_POSITION.source,
+          description: 'Append or edit, ordered lists: an explicit position key ([0-9a-z], not ending in 0).',
+        },
         after: { type: 'string', description: 'Append or edit, ordered lists: place after this item ref.' },
         before: { type: 'string', description: 'Append or edit, ordered lists: place before this item ref.' },
       },
       required: ['op'],
       additionalProperties: false,
-    } satisfies JSONSchema7,
+    }),
     execute: async (input, context) => {
       const args = input as SequenceWriteInput;
       const agentId = (context as KnowledgeRunContext | undefined)?.agent?.agentId;
