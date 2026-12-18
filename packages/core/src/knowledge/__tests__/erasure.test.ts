@@ -152,6 +152,24 @@ describe('closed erasure gates', () => {
     await expect(open().accept('admin', preview)).rejects.toThrow();
     expect(history).toEqual([]);
   });
+  it('retains vector cleanup debt after false acknowledgement and verifies absence on restart', async () => {
+    const { host, open, page, refs } = await seed();
+    const { MemoryVector } = await import('./semantic-fixtures');
+    const { SemanticManifest } = await import('../semantic-manifest');
+    const vector = new MemoryVector();
+    const manifest = new SemanticManifest(store, vector, 'model', () => true);
+    await manifest.publish({ source: { kind: 'page', id: page.id }, digest: 'secret' }, [[1, 2]], async () => true);
+    host.manifests.push(manifest);
+    const remove = vector.deleteVectors.bind(vector);
+    vector.deleteVectors = async () => {};
+    const job = await open().accept('admin', await open().preview('admin', 'group'));
+    await expect(open().resume(job)).rejects.toThrow();
+    expect(vector.ids()).toHaveLength(1);
+    await expect(open().assertRestorable(refs)).rejects.toThrow();
+    vector.deleteVectors = remove;
+    expect((await open().resume(job)).state).toBe('active_erased');
+    expect(vector.ids()).toEqual([]);
+  });
   it('keeps the gate closed until late staged parts disappear', async () => {
     const { open, host, parts, refs } = await seed();
     const job = await open().accept('admin', await open().preview('admin', 'group'));
