@@ -527,6 +527,36 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect((await storage.repositories.get({ orgId: 'org-1', id: repository!.id }))?.installationId).toBe(replacement.id);
   });
 
+  it("moves a repository to the account's reinstalled app when the org's record no longer lists its old installation", async () => {
+    const { platform, integration, generic, storage } = await setup();
+    connection(platform, 'conn-github-new', FACTORY_GITHUB_PROVIDER_KEY);
+    platform.credentials.set('conn-github-new', { type: 'oauth2', accessToken: 'tok-github-new', expiresAt: FUTURE });
+    platform.contexts.set('conn-github-new', { connection_config: { installation_id: '910' }, metadata: null });
+    // A refresh replaced 900 with 910 in the record, but the repository still names 900.
+    await new PlatformGithubModes(() => generic as unknown as PlatformGithubModeStorage).saveConnect('org-1', {
+      switchedAt: Date.parse('2026-11-13T00:00:00.000Z'),
+      installations: [{ accountLogin: 'acme', installationId: 910, connectionId: 'conn-github-new' }],
+    });
+    const register = (externalId: string) =>
+      integration.versionControl.registerInstallation({
+        orgId: 'org-1',
+        userId: 'user-1',
+        installation: { externalId, accountName: 'acme', accountType: 'Organization' },
+      });
+    const stale = await register('900');
+    const [repository] = await integration.versionControl.registerRepositories({
+      orgId: 'org-1',
+      installationId: stale.id,
+      repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+    });
+    const replacement = await register('910');
+
+    const access = await integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId: repository!.id });
+
+    expect(access.authorization.token).toBe('tok-github-new@app');
+    expect((await storage.repositories.get({ orgId: 'org-1', id: repository!.id }))?.installationId).toBe(replacement.id);
+  });
+
   it('opens a pull request as the app, naming the acting user by their GitHub login, and has the app assign them', async () => {
     const { github, integration } = await setup({ users: { 'user-1': 'octocat' } });
     const created = await integration.versionControl.createPullRequest({
@@ -565,6 +595,38 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect(request?.token).toBe('tok-github');
     expect((request?.body as { body: string }).body).toMatch(/^> Opened by @user-1\n/);
     expect(github.calls('/repos/acme/app/issues/7/assignees', 'POST')).toEqual([]);
+  });
+
+  it("tells a switched org's session its people's logins from their own Mastra Factory app connections", async () => {
+    const { platform, integration } = await setup({ users: { 'user-1': 'octocat' } });
+
+    await expect(
+      integration.versionControl.getPullRequestAssigneeLogins?.({ orgId: 'org-1', userIds: ['user-1', 'user-2'] }),
+    ).resolves.toEqual(['octocat']);
+    expect(platform.requests.some(request => request.path.startsWith('/v1/server/github'))).toBe(false);
+  });
+
+  it("assigns the other participants when one person's GitHub credential is rejected", async () => {
+    const { platform, github, integration } = await setup({ users: { 'user-1': 'octocat' } });
+    // user-2's connection hands out a token GitHub refuses.
+    connection(platform, 'conn-user-user-2', FACTORY_GITHUB_PROVIDER_KEY, { resourceId: 'user-2' });
+    platform.credentials.set('conn-user-user-2', { type: 'oauth2', accessToken: 'tok-revoked', expiresAt: FUTURE });
+
+    const created = await integration.versionControl.createPullRequest({
+      connection: switchedConnection,
+      sourceId: 'acme/app',
+      headBranch: 'fix',
+      baseBranch: 'main',
+      title: 'Fix',
+      body: 'Body',
+      actingUserId: 'user-2',
+      additionalAssigneeUserIds: ['user-1'],
+    });
+
+    expect(github.calls('/repos/acme/app/issues/7/assignees', 'POST')).toEqual([
+      expect.objectContaining({ token: 'tok-github', body: { assignees: ['octocat'] } }),
+    ]);
+    expect(created.assignees).toEqual(['octocat']);
   });
 
   it('keeps two orgs switched to the same installation apart, and never routes a legacy installation to the app', async () => {
@@ -729,6 +791,20 @@ describe('PlatformGithubIntegration in connect mode', () => {
         connectionError: expect.any(String),
         pat: { configured: true, login: 'hubot' },
       });
+    });
+
+    it("doesn't report the user connected while their connection can't be looked up, as writes can't run as them", async () => {
+      const { platform, asUser } = await setup({ pats: { 'pat-good': 'hubot' } });
+      const ada = asUser('user-1');
+      await ada.request('/web/github/user-pat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'pat-good' }),
+      });
+      platform.nextListingReplies.push(problem(503, 'unavailable'));
+
+      const status = await (await ada.request('/web/github/status')).json();
+      expect(status).toMatchObject({ userConnected: false, userGithubUsername: null });
     });
 
     it('reports the identity writes run as: the active connection before the token', async () => {

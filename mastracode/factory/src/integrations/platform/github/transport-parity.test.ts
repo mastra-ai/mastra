@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { startFakePlatform } from '../foundation/test-utils.js';
+import type { FakePlatform } from '../foundation/test-utils.js';
 import { GithubConnectTokens } from './connect-tokens.js';
 import { ConnectGithubTransport } from './connect-transport.js';
 import { LegacyGithubTransport } from './legacy-transport.js';
 import { startFakeGithub } from './test-utils.js';
+import type { FakeGithub } from './test-utils.js';
 import type { GithubTransport } from './transport.js';
 
 /**
@@ -154,8 +156,9 @@ const alerts = [{ number: 1, state: 'open', html_url: 'https://github.com/acme/w
 interface Operation {
   name: keyof GithubTransport;
   run: (transport: GithubTransport) => Promise<unknown>;
-  legacy: { method: string; path: string; body?: unknown };
-  github: { method: string; path: string; body?: unknown };
+  /** `sends` is what the request must carry, for an operation whose meaning is in its body. */
+  legacy: { method: string; path: string; body?: unknown; sends?: Record<string, unknown> };
+  github: { method: string; path: string; body?: unknown; sends?: Record<string, unknown> };
 }
 
 const call = { repository: REPO };
@@ -187,8 +190,18 @@ const OPERATIONS: Operation[] = [
   {
     name: 'mergePullRequest',
     run: t => t.mergePullRequest(call, 7, { method: 'squash' }),
-    legacy: { method: 'PUT', path: `${LEGACY}/pulls/7/merge`, body: { merged: true, message: 'Merged', sha: 'm1' } },
-    github: { method: 'PUT', path: `${GITHUB}/pulls/7/merge`, body: { merged: true, message: 'Merged', sha: 'm1' } },
+    legacy: {
+      method: 'PUT',
+      path: `${LEGACY}/pulls/7/merge`,
+      body: { merged: true, message: 'Merged', sha: 'm1' },
+      sends: { method: 'squash' },
+    },
+    github: {
+      method: 'PUT',
+      path: `${GITHUB}/pulls/7/merge`,
+      body: { merged: true, message: 'Merged', sha: 'm1' },
+      sends: { merge_method: 'squash' },
+    },
   },
   {
     name: 'getIssue',
@@ -340,8 +353,18 @@ const OPERATIONS: Operation[] = [
         conclusion: 'success',
         output: { title: 'Done', summary: 'ok' },
       }),
-    legacy: { method: 'POST', path: `${LEGACY}/check-runs`, body: { id: 5, htmlUrl: 'https://github.com/c/5' } },
-    github: { method: 'POST', path: `${GITHUB}/check-runs`, body: { id: 5, html_url: 'https://github.com/c/5' } },
+    legacy: {
+      method: 'POST',
+      path: `${LEGACY}/check-runs`,
+      body: { id: 5, htmlUrl: 'https://github.com/c/5' },
+      sends: { status: 'completed', conclusion: 'success' },
+    },
+    github: {
+      method: 'POST',
+      path: `${GITHUB}/check-runs`,
+      body: { id: 5, html_url: 'https://github.com/c/5' },
+      sends: { status: 'completed', conclusion: 'success', head_sha: 'h1' },
+    },
   },
   {
     name: 'getCollaboratorPermission',
@@ -361,7 +384,12 @@ const OPERATIONS: Operation[] = [
   },
 ];
 
-async function transports(): Promise<{ legacy: LegacyGithubTransport; connect: ConnectGithubTransport }> {
+async function transports(): Promise<{
+  legacy: LegacyGithubTransport;
+  connect: ConnectGithubTransport;
+  platform: FakePlatform;
+  github: FakeGithub;
+}> {
   const platform = await startFakePlatform();
   const github = await startFakeGithub();
   platform.credentials.set('conn-github', { type: 'oauth2', accessToken: 'tok-github', expiresAt: FUTURE });
@@ -384,6 +412,8 @@ async function transports(): Promise<{ legacy: LegacyGithubTransport; connect: C
     return operation.github.body === undefined ? { status: 204 } : { status: 200, body: operation.github.body };
   };
   return {
+    platform,
+    github,
     legacy: new LegacyGithubTransport(platform.connect()),
     connect: new ConnectGithubTransport({
       orgId: 'org-1',
@@ -423,10 +453,22 @@ describe('GitHub transport parity', () => {
   it.each(OPERATIONS.map(operation => [operation.name, operation] as const))(
     '%s answers the same through both transports',
     async (_name, operation) => {
-      const { legacy, connect } = await transports();
+      const { legacy, connect, platform, github } = await transports();
       const fromLegacy = await operation.run(legacy);
       const fromConnect = await operation.run(connect);
       expect(fromConnect).toEqual(fromLegacy);
+      if (operation.legacy.sends) {
+        const sent = platform.requests.find(
+          request => request.method === operation.legacy.method && request.path === operation.legacy.path,
+        );
+        expect(sent?.body).toMatchObject(operation.legacy.sends);
+      }
+      if (operation.github.sends) {
+        const sent = github.requests.find(
+          request => request.method === operation.github.method && request.path === operation.github.path,
+        );
+        expect(sent?.body).toMatchObject(operation.github.sends);
+      }
     },
   );
 });

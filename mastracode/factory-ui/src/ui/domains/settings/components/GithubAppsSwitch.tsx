@@ -187,7 +187,23 @@ function SwitchWhenReadyRow({ status }: { status: GithubSwitchStatus }) {
       </IntegrationItem>
     );
   }
-  return null;
+  // With no app installed the app's row already says so; anything else holding the switch back is named here.
+  const plan = status.plan;
+  const blockers = plan && !plan.ready && !plan.missing.app ? describeMissing(plan.missing) : [];
+  if (blockers.length === 0) return null;
+  return (
+    <IntegrationItem
+      provider="github"
+      name="GitHub"
+      description={
+        <ul aria-label="Before you can switch" className="list-disc pl-4">
+          {blockers.map(blocker => (
+            <li key={blocker}>{blocker}</li>
+          ))}
+        </ul>
+      }
+    />
+  );
 }
 
 function GithubAppRow({ status }: { status: GithubSwitchStatus }) {

@@ -184,6 +184,8 @@ export interface IntegrationStorageHandle<
     get(orgId: string, userId: string): Promise<TSettings | null>;
     /** Upsert the `(org, user)` config (`created_at` preserved on update). */
     save(orgId: string, userId: string, config: TSettings): Promise<void>;
+    /** Saves the `(org, user)` config only if none is saved. Returns whether this call saved it. */
+    create(orgId: string, userId: string, config: TSettings): Promise<boolean>;
   };
 }
 
@@ -487,6 +489,23 @@ export class IntegrationStorage extends FactoryStorageDomain {
             }
           }
           throw lastError;
+        },
+        create: async (orgId, userId, config) => {
+          const now = new Date();
+          try {
+            await db().insertOne('integration_settings', {
+              ...scoped,
+              org_id: orgId,
+              user_id: userId,
+              config: await this.encryption.encrypt(config),
+              created_at: now,
+              updated_at: now,
+            });
+            return true;
+          } catch (error) {
+            if (error instanceof UniqueViolationError) return false;
+            throw error;
+          }
         },
       },
     };

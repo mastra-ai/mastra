@@ -151,10 +151,13 @@ describe('ConnectGithubTransport', () => {
         body: rawReview(11, 'mastra-factory[bot]', 'APPROVED'),
       }));
       answer(github, 'GET', `/repos/${REPO}/pulls/7/comments`, () => ({ status: 200, body: [] }));
-      answer(github, 'POST', `/repos/${REPO}/check-runs`, () => ({
-        status: 201,
-        body: { id: 5, html_url: 'https://github.com/check/5' },
-      }));
+      // GitHub refuses a completed run without its conclusion.
+      answer(github, 'POST', `/repos/${REPO}/check-runs`, request =>
+        (request.body as { status?: string; conclusion?: string }).status === 'completed' &&
+        !(request.body as { conclusion?: string }).conclusion
+          ? { status: 422, body: { message: 'conclusion is required' } }
+          : { status: 201, body: { id: 5, html_url: 'https://github.com/check/5' } },
+      );
 
       await transport.listReviews({ repository: REPO }, 7, { page: 1, perPage: 30 });
       await transport.createReview({ repository: REPO }, 7, { body: 'ok', event: 'APPROVE' });
@@ -162,7 +165,13 @@ describe('ConnectGithubTransport', () => {
       expect(
         await transport.createCheckRun(
           { repository: REPO },
-          { name: 'Factory review', headSha: 'abc', status: 'completed', output: { title: 't', summary: 's' } },
+          {
+            name: 'Factory review',
+            headSha: 'abc',
+            status: 'completed',
+            conclusion: 'success',
+            output: { title: 't', summary: 's' },
+          },
         ),
       ).toEqual({ id: 5, htmlUrl: 'https://github.com/check/5' });
 
@@ -620,6 +629,49 @@ describe('ConnectGithubTransport', () => {
       await tokens.repositoryToken('conn-github', scope);
       await tokens.installationToken('conn-github');
       expect(mints()).toHaveLength(5);
+    });
+
+    it('mints again a scoped token with less life left than its caller needs', async () => {
+      const { platform, tokens, now } = await harness();
+      platform.credentials.set('conn-github', {
+        type: 'oauth2',
+        accessToken: 'tok-github',
+        expiresAt: '2026-11-13T13:00:00.000Z',
+      });
+      const scope = { repositories: ['web'], permissions: { contents: 'write' } } as const;
+      const mints = () =>
+        platform.requests.filter(
+          request => request.path === '/v2/connections/conn-github/github/app/installations/900/access_tokens',
+        ).length;
+
+      now.value = Date.parse('2026-11-13T12:20:00Z');
+      expect(await tokens.repositoryGrant('conn-github', scope, { minLifetimeMs: 35 * 60_000 })).toMatchObject({
+        expiresAt: Date.parse('2026-11-13T13:00:00Z'),
+      });
+      // 40 minutes left is enough for a caller that needs 35, so the token is reused.
+      await tokens.repositoryGrant('conn-github', scope, { minLifetimeMs: 35 * 60_000 });
+      expect(mints()).toBe(1);
+
+      // 30 minutes left is not, though a caller with no such need still reuses it.
+      now.value = Date.parse('2026-11-13T12:30:00Z');
+      await tokens.repositoryGrant('conn-github', scope);
+      expect(mints()).toBe(1);
+      await tokens.repositoryGrant('conn-github', scope, { minLifetimeMs: 35 * 60_000 });
+      expect(mints()).toBe(2);
+    });
+
+    it('keeps at most a thousand tokens, dropping the oldest', async () => {
+      const { platform, tokens } = await harness();
+      const scope = (repository: string) => ({ repositories: [repository], permissions: { contents: 'read' } }) as const;
+      const mints = () => platform.requests.filter(request => request.method === 'POST').length;
+
+      for (let index = 0; index <= 1000; index++) await tokens.repositoryToken('conn-github', scope(`repo-${index}`));
+      expect(mints()).toBe(1001);
+      // The newest is still cached; the oldest was dropped to make room.
+      await tokens.repositoryToken('conn-github', scope('repo-1000'));
+      expect(mints()).toBe(1001);
+      await tokens.repositoryToken('conn-github', scope('repo-0'));
+      expect(mints()).toBe(1002);
     });
 
     it('drops a token GitHub rejects and retries once with a fresh one', async () => {

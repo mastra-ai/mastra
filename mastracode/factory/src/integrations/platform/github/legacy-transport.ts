@@ -121,18 +121,19 @@ export class LegacyGithubTransport implements GithubTransport {
     return this.#client.request('GET', `${LEGACY_API_PREFIX}/github-app/repositories/${repositoryId}/events?${query}`);
   }
 
-  /** A token for at most ten named repositories of one installation. */
+  /** A token for at most ten named repositories of one installation, and when it expires (epoch ms) if the platform says. */
   async mintRepositoryToken(
     installationId: number,
     repositories: string[],
     permissions: Record<string, string>,
-  ): Promise<string> {
-    const { token } = await this.#client.request<{ token: string }>(
+  ): Promise<{ token: string; expiresAt: number | undefined }> {
+    const { token, expiresAt } = await this.#client.request<{ token: string; expiresAt?: string | null }>(
       'POST',
       `${LEGACY_API_PREFIX}/github-app/installations/${installationId}/token`,
       { body: { repositories, permissions } },
     );
-    return token;
+    const expires = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+    return { token, expiresAt: Number.isFinite(expires) ? expires : undefined };
   }
 
   async installUrl(query: URLSearchParams): Promise<string> {
