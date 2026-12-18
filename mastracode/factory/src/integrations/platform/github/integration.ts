@@ -1506,15 +1506,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   }
 
   /**
-   * Reads live issue state through the Platform GitHub proxy for the
-   * reconciler. Returns undefined when the issue cannot be resolved (missing,
-   * is actually a PR, proxy error) so a sweep never fabricates a close.
+   * Returns undefined for an unparseable repository name and null for a
+   * missing issue (404/410) or a pull request. Other read failures throw.
    */
   async fetchIssueState(input: {
     installationId: number;
     repository: string;
     number: number;
-  }): Promise<ReconcileIssueState | undefined> {
+  }): Promise<ReconcileIssueState | undefined | null> {
     try {
       splitRepository(input.repository);
     } catch {
@@ -1523,7 +1522,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     try {
       const github = await this.#github(installationConnection(input.installationId), input.repository);
       const result = await github.getIssue({ repository: input.repository }, input.number);
-      if (result.pullRequest) return undefined;
+      if (result.pullRequest) return null;
       return {
         title: result.title,
         url: result.htmlUrl,
@@ -1535,8 +1534,10 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
         createdAt: result.createdAt,
         updatedAt: result.updatedAt,
       };
-    } catch {
-      return undefined;
+    } catch (error) {
+      const status = githubErrorStatus(error);
+      if (status === 404 || status === 410) return null;
+      throw error;
     }
   }
 

@@ -237,7 +237,10 @@ export function githubPullRequestWorking(
 /** Whether an issue card points at, or works on, the repository's pull request `number`. */
 function worksOnPullRequest(
   item: Parameters<typeof workingPullRequest>[0],
-  repositoryId: number, repositoryName: string, number: number): boolean {
+  repositoryId: number,
+  repositoryName: string,
+  number: number,
+): boolean {
   if (pointedPullRequest(item) === number) return true;
   const working = workingPullRequest(item);
   return working !== undefined && isRepositoryPullRequest(working, repositoryId, repositoryName, number);
@@ -1149,6 +1152,34 @@ export class GithubRules {
     }
   }
 
+  async ingestIssue(
+    parsed: ParsedGithubWebhook,
+    project: ExternalRepositoryProjectTarget,
+    repositoryId: number,
+    repositoryName: string,
+    installationId: number,
+    snapshot: boolean,
+    currentOpening?: ReconcileIssueState,
+  ) {
+    await this.loadBoards(project);
+    const event = eventName(parsed);
+    const sync = this.#cardSyncHandler(parsed);
+    if (sync) return sync(parsed, repositoryId, repositoryName, project);
+    if (!event) return { status: 'ignored' as const };
+    const login = string(object(parsed.payload.sender)?.login) ?? '__unknown__';
+    return this.#ingestProject(
+      parsed,
+      event,
+      installationId,
+      repositoryId,
+      repositoryName,
+      login,
+      project,
+      snapshot,
+      currentOpening,
+    );
+  }
+
   async #ingestProject(
     parsed: ParsedGithubWebhook,
     event: FactoryGithubEventName,
@@ -1157,6 +1188,8 @@ export class GithubRules {
     repositoryName: string,
     login: string,
     project: ExternalRepositoryProjectTarget,
+    snapshot = false,
+    currentOpening?: ReconcileIssueState,
   ): Promise<{ status: 'ignored' | 'committed' | 'replayed' | 'missing' }> {
     const factoryProject = await this.options.projects.get({
       orgId: project.orgId,
@@ -1220,6 +1253,8 @@ export class GithubRules {
       reReviewEvent ? null : provenance,
       senderIsResponder && !reviewEntryRequested,
     );
+    // A delayed opening must not re-file a card that already reflects later events.
+    if (currentOpening && resolvedItem) return { status: 'ignored' };
     if (
       event === 'issueOpened' &&
       !resolvedItem &&
@@ -1255,15 +1290,18 @@ export class GithubRules {
       );
     }
     const intake = intakeTarget(this.#boards(project));
-    const actor = await githubActor(this.options.github, {
-      installationId,
-      repository: repositoryName,
-      login,
-      factoryAuthored: (!senderIsResponder && provenance !== null) || this.#isFactoryLogin(login),
-      // GitHub types every webhook sender. Only `User` is a person: an app or a
-      // review bot can hold write access too, so trust alone does not say who wrote it.
-      human: string(object(parsed.payload.sender)?.type) === 'User',
-    });
+    const actor =
+      snapshot && (login === '__unknown__' || event !== 'issueOpened')
+        ? { type: 'github' as const, login, trusted: false, factoryAuthored: false, human: false }
+        : await githubActor(this.options.github, {
+            installationId,
+            repository: repositoryName,
+            login,
+            factoryAuthored: !snapshot && ((!senderIsResponder && provenance !== null) || this.#isFactoryLogin(login)),
+            // GitHub types every webhook sender. Only `User` is a person: an app or a
+            // review bot can hold write access too, so trust alone does not say who wrote it.
+            human: string(object(parsed.payload.sender)?.type) === 'User',
+          });
     // A marked handoff comment is ignored only when Factory authored it: a
     // human may quote the marker to add an investigation lead, and a custom
     // comment rule must still see it. Recognising the author is therefore the
@@ -1439,7 +1477,8 @@ export class GithubRules {
       const boardEvent = boardEventFor(context);
       if (boardEvent) context.boardEvent = boardEvent;
 
-      const ownedByDeployment = deploymentOwnsEvent(boardEventHandlers(this.#boards(project), eventBoardId(context), 'github'),
+      const ownedByDeployment = deploymentOwnsEvent(
+        boardEventHandlers(this.#boards(project), eventBoardId(context), 'github'),
         event,
       );
       const rule = selectEventRule(
@@ -1455,6 +1494,23 @@ export class GithubRules {
         if (decision?.type === 'reject') {
           outcome = { status: 'rejected', code: decision.code, reason: decision.reason };
         } else if (decision) {
+          if (
+            currentOpening &&
+            decision.type === 'upsertLinkedWorkItem' &&
+            decision.source === 'github-issue' &&
+            decision.sourceKey === `github:${repositoryId}:issue:${issueNumber}`
+          ) {
+            // Refresh only source-derived fields, preserving custom titles and routing.
+            decision = {
+              ...decision,
+              title: decision.title === context.issue?.title ? currentOpening.title : decision.title,
+              metadata: {
+                ...decision.metadata,
+                ...(currentOpening.labels && { labels: currentOpening.labels }),
+                ...(currentOpening.assignees && { assignees: currentOpening.assignees }),
+              },
+            };
+          }
           decisions = validateFactoryRuleDecisions([decision]).map(entry => {
             assertFactoryDecisionTarget(entry, this.#boards(project), item ? boardForWorkItem(item) : undefined);
             return { ...entry };
@@ -1889,7 +1945,16 @@ export class GithubRules {
       ],
     });
     if (provenance) await this.options.storage.getForProject(orgId, projectId, provenance.workItemId);
-    const items = await this.options.storage.listShared({ orgId, factoryProjectId: projectId });
+    const items =
+      issueNumber && !provenance
+        ? (
+            await Promise.all(
+              githubItemSources(repositoryId, 'issue', issueNumber).map(source =>
+                this.options.storage.getByProjectSource({ orgId, factoryProjectId: projectId, source }),
+              ),
+            )
+          ).filter((card): card is Card => card !== null)
+        : await this.options.storage.listShared({ orgId, factoryProjectId: projectId });
     const resolved = this.#resolveItem(
       items,
       repositoryId,
@@ -1994,6 +2059,36 @@ export type GithubPullRequestFetcher = (input: {
   number: number;
 }) => Promise<ReconcilePullRequestState | undefined>;
 
+export function issueMetadata(
+  item: Card,
+  repositoryId: number,
+  issueNumber: number,
+  state: Pick<ReconcileIssueState, 'author' | 'labels' | 'assignees'>,
+  authorTrusted: boolean | undefined,
+) {
+  // Metadata sync for open issues
+  const desiredMetadata = {
+    githubRepositoryId: repositoryId,
+    githubIssueNumber: issueNumber,
+    state: 'open' as const,
+    ...(state.author === undefined ? {} : { author: state.author }),
+    ...(state.assignees === undefined ? {} : { assignees: state.assignees }),
+    ...(state.labels === undefined ? {} : { labels: state.labels }),
+  };
+  const current = { ...item.workItem.metadata, ...item.metadata };
+  const trustStale = authorTrusted !== undefined && current.authorTrusted !== authorTrusted;
+  const metadataChanged =
+    trustStale ||
+    current.githubRepositoryId !== desiredMetadata.githubRepositoryId ||
+    current.githubIssueNumber !== desiredMetadata.githubIssueNumber ||
+    current.state !== desiredMetadata.state ||
+    (state.author !== undefined && current.author !== state.author) ||
+    (state.assignees !== undefined && !sameStrings(current.assignees, state.assignees)) ||
+    (state.labels !== undefined && !sameStrings(current.labels, state.labels));
+
+  return metadataChanged ? { ...desiredMetadata, ...(trustStale ? { authorTrusted } : {}) } : undefined;
+}
+
 export interface ReconcileIssueState {
   title: string;
   url: string;
@@ -2011,7 +2106,7 @@ export type GithubIssueFetcher = (input: {
   installationId: number;
   repository: string;
   number: number;
-}) => Promise<ReconcileIssueState | undefined>;
+}) => Promise<ReconcileIssueState | undefined | null>;
 
 /** Lists a repository's open issues (pull requests excluded) for missed-open discovery. */
 export type GithubOpenIssueLister = (input: {

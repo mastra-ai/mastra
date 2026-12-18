@@ -105,7 +105,8 @@ import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
 import type { FactoryIntegration, IntegrationPostToolContext, IntegrationTools } from './integrations/base.js';
 import { reconcileGithubAcceptanceLabels } from './integrations/github/acceptance-labels.js';
-import type { GithubIntegration } from './integrations/github/integration.js';
+import { GithubIssueIntake } from './integrations/github/intake.js';
+import { GithubIntegration } from './integrations/github/integration.js';
 import {
   SEED_GITHUB_ISSUE_SOURCES_MIGRATION,
   linkedGithubProjectRepositoryIds,
@@ -118,9 +119,10 @@ import {
   createGithubReviewStatusReporter,
   reviewStatusAnimationFromEnv,
 } from './integrations/github/review-status-reporter.js';
-import { isFactoryGithubLogin, trustedCollaborator } from './integrations/github/rules.js';
+import { githubRulesOptions, isFactoryGithubLogin, trustedCollaborator } from './integrations/github/rules.js';
 import { dismissStaleFactoryReviews } from './integrations/github/stale-reviews.js';
 import type { GitLabIntegrationBase } from './integrations/gitlab/integration.js';
+import { createIntakeWorkflow, IntakeWorker, INTAKE_WORKFLOW_ID } from './integrations/intake-workflow.js';
 import { KeptCards } from './integrations/kept-cards.js';
 import {
   buildConnectToolListRoute,
@@ -173,6 +175,7 @@ import {
   registerCustomProvidersSource,
 } from './routes/custom-provider-source.js';
 import { buildFeedEventsRoutes } from './routes/feed-events.js';
+import { intakeRunGuard } from './routes/intake-run-guard.js';
 import { ProjectRoutes } from './routes/projects.js';
 import { tenantOrgId } from './routes/provider-credentials.js';
 import { createRunStopMarker } from './routes/run-stop-marker.js';
@@ -269,6 +272,7 @@ import { ChannelIdentityStorage } from './storage/domains/channel-identity/base.
 import { ModelCredentialsStorage } from './storage/domains/credentials/base.js';
 import { CustomProvidersStorage } from './storage/domains/custom-providers/base.js';
 import { IntakeStorage } from './storage/domains/intake/base.js';
+import { IntakeDeliveries } from './storage/domains/intake/deliveries.js';
 import { IntegrationStorage } from './storage/domains/integrations/base.js';
 import { MemorySettingsStorage } from './storage/domains/memory-settings/base.js';
 import { ModelDefaultsStorage } from './storage/domains/model-defaults/base.js';
@@ -3039,7 +3043,7 @@ export class MastraFactory {
           const builtinMcp = {
             mcp: mcpEnabled
               ? { enabled: false }
-              : { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } },
+              : { exclude: { workflows: [...Object.keys(this.#boardEngineWorkflows ?? {}), INTAKE_WORKFLOW_ID] } },
           };
           if (!auth) {
             // Auth disabled: no gate. Still prime the sentinel-local custom
@@ -3049,6 +3053,7 @@ export class MastraFactory {
                 ...timing,
                 createReservedNotificationSourceGuard(),
                 boardRunGuard,
+                intakeRunGuard(Boolean(auth)),
                 sessionActivity,
                 runStopMarker,
                 createFactoryInteractiveMarker(),
@@ -3082,6 +3087,7 @@ export class MastraFactory {
               createUserProfileRecorder(userProfilesStorage),
               createReservedNotificationSourceGuard(),
               boardRunGuard,
+              intakeRunGuard(Boolean(auth)),
               createSessionAccessGuard({
                 auth: routeAuth,
                 sessions: sourceControlSessions,
@@ -3294,9 +3300,25 @@ export class MastraFactory {
           integration.id,
         ),
       }));
+    let intakeWorker: IntakeWorker | undefined;
+    for (const { integration, context } of readyContexts) {
+      if (!(integration instanceof GithubIntegration) || !factoryReady || !intakeReady) continue;
+      const options = githubRulesOptions(integration, context);
+      if (!options) continue;
+      const workflows = await storage.getMastraStorage().getStore('workflows');
+      if (!workflows?.supportsGuardedRunDeletes()) throw Error('Factory intake requires guarded workflow deletion');
+      const deliveries = new IntakeDeliveries(storage, secretEncryption);
+      const intake = new GithubIssueIntake(options, deliveries, input => integration.fetchIssueState(input));
+      integration.issueIntake = intake;
+      intakeWorker = new IntakeWorker(
+        deliveries,
+        createIntakeWorkflow(deliveries, (event, previous) => intake.evaluate(event, previous)),
+      );
+    }
     const integrationWorkers: MastraWorker[] = readyContexts.flatMap(({ integration, context }) =>
       integration.workers ? integration.workers(context) : [],
     );
+    if (intakeWorker) integrationWorkers.push(intakeWorker);
     // One event poller per deployment reads the platform event log of every
     // Platform integration's connections and routes each event to its
     // integration. Integrations without an event route add nothing.
@@ -3321,10 +3343,11 @@ export class MastraFactory {
       // requests (`x-mastra-client-type: studio` routes to `studio.auth`).
       ...(auth ? { studio: { auth } } : {}),
       ...(integrationWorkers.length > 0 ? { workers: integrationWorkers } : {}),
-      ...(environmentBuilds || this.#boardEngineWorkflows
+      ...(intakeWorker || environmentBuilds || this.#boardEngineWorkflows
         ? {
             workflows: {
               ...this.#boardEngineWorkflows,
+              ...(intakeWorker ? { [INTAKE_WORKFLOW_ID]: intakeWorker.workflow } : {}),
               ...(environmentBuilds ? { [ENVIRONMENT_BUILD_WORKFLOW_ID]: environmentBuilds.workflow } : {}),
             },
           }

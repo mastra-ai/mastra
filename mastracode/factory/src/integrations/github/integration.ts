@@ -53,6 +53,7 @@ import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '.
 import type { GithubEventRules } from './default-rules.js';
 import { defaultGithubRules } from './default-rules.js';
 import { githubIntakeLookup } from './intake-lookup.js';
+import type { GithubIssueIntake } from './intake.js';
 import { attachGithubIssueReconciler } from './issue-reconciler.js';
 import { GithubReconcileWorker } from './reconcile-worker.js';
 import { reconcileInterval, reconciliationEnabled } from './reconciliation-config.js';
@@ -199,7 +200,6 @@ export interface ListRepoOpenIssuesOptions {
 }
 
 export interface GithubIntegrationConfig {
-
   /** GitHub App id (the numeric id, as a string). */
   appId: string;
   /**
@@ -431,6 +431,7 @@ export class GithubIntegration implements FactoryIntegration {
   readonly #webhookSecret: string | undefined;
   readonly #authorizedBots: readonly string[];
   #storage: IntegrationContext['storage'] | undefined;
+  issueIntake?: GithubIssueIntake;
   #ingestFactoryEvent: ReturnType<typeof attachGithubRules>;
   #sourceControlStorage: IntegrationContext['storage']['sourceControl'] | undefined;
   /** `installationId:owner/repo:login` → cached collaborator permission (TTL-bounded). */
@@ -1352,7 +1353,12 @@ export class GithubIntegration implements FactoryIntegration {
   routes(ctx: IntegrationContext): ApiRoute[] {
     this.#storage = ctx.storage;
     const ingestFactoryEvent = attachGithubRules(this, ctx);
-    this.#ingestFactoryEvent = ingestFactoryEvent;
+    this.#ingestFactoryEvent =
+      ingestFactoryEvent &&
+      (event =>
+        event.event === 'issues' && this.issueIntake
+          ? this.issueIntake.accept(event, true)
+          : ingestFactoryEvent(event));
     return buildGithubRoutes({
       github: this,
       auth: ctx.auth,
@@ -1363,7 +1369,10 @@ export class GithubIntegration implements FactoryIntegration {
       controller: ctx.controller,
       emitAudit: ctx.hooks?.emitAudit,
       projects: ctx.storage.projects,
-      ingestFactoryEvent,
+      ingestFactoryEvent:
+        ingestFactoryEvent &&
+        (event =>
+          event.event === 'issues' && this.issueIntake ? this.issueIntake.accept(event) : ingestFactoryEvent(event)),
     });
   }
 
@@ -1402,6 +1411,7 @@ export class GithubIntegration implements FactoryIntegration {
           ctx,
           input => this.fetchIssueState(input),
           input => this.listOpenIssueStates(input),
+          this.issueIntake,
         )
       : undefined;
     if (!reconcile && !issues && !discover) return [];
@@ -1460,15 +1470,14 @@ export class GithubIntegration implements FactoryIntegration {
   }
 
   /**
-   * Reads live issue state for the reconciler. Returns undefined when the
-   * issue cannot be resolved (missing, is actually a PR, API error) so a
-   * sweep never fabricates a close.
+   * Returns undefined for an unparseable repository name and null for a
+   * missing issue (404/410) or a pull request. Other read failures throw.
    */
   async fetchIssueState(input: {
     installationId: number;
     repository: string;
     number: number;
-  }): Promise<ReconcileIssueState | undefined> {
+  }): Promise<ReconcileIssueState | undefined | null> {
     const parts = splitRepoFullName(input.repository);
     if (!parts) return undefined;
     try {
@@ -1478,7 +1487,7 @@ export class GithubIntegration implements FactoryIntegration {
         repo: parts.repo,
         issue_number: input.number,
       });
-      if (issue.pull_request) return undefined;
+      if (issue.pull_request) return null;
       return {
         title: issue.title,
         url: issue.html_url,
@@ -1492,8 +1501,10 @@ export class GithubIntegration implements FactoryIntegration {
         createdAt: issue.created_at,
         updatedAt: issue.updated_at,
       };
-    } catch {
-      return undefined;
+    } catch (error) {
+      const status = typeof error === 'object' && error && 'status' in error ? error.status : undefined;
+      if (status === 404 || status === 410) return null;
+      throw error;
     }
   }
 

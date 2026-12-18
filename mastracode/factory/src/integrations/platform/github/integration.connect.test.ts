@@ -337,7 +337,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
     });
     await expect(
       integration.fetchIssueState({ installationId: 900, repository: 'acme/app', number: 6 }),
-    ).resolves.toBeUndefined();
+    ).resolves.toBeNull();
   });
 
   it('keeps reading open issues past a page of only pull requests', async () => {
