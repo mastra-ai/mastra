@@ -132,7 +132,7 @@ The `channels` property accepts a `ChannelConfig` object with the following fiel
     type: '(ctx: ResolveDispatchAgentContext) => Agent | undefined | Promise<Agent | undefined>',
     isOptional: true,
     description:
-      'Pick which agent handles a channel thread. Runs after the thread is mapped, for inbound messages, tool approval and decline clicks, attachment saving, and thread history. Return `undefined` to use the default agent. Webhook routes and stored thread ownership do not change. Errors are logged and rethrown. See [Per-thread dispatch agent](#per-thread-dispatch-agent).',
+      'Pick which agent handles a channel thread. Runs after the thread is mapped, for inbound messages, tool approval and decline clicks, attachment saving, and thread history. Return `undefined` to use the agent bound to the channels. Webhook routes and stored thread ownership do not change. Errors are logged and rethrown. See [Per-thread dispatch agent](#per-thread-dispatch-agent).',
   },
   {
     name: 'waitUntil',
