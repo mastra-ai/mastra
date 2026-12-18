@@ -617,6 +617,7 @@ function jsonList(values: string[]): string {
 }
 
 export class LibSQLKnowledgePages implements KnowledgePageStore {
+  readonly #pageDepth: number;
   readonly #read: PageExecutor;
   readonly #transaction: PageTransaction;
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
@@ -626,12 +627,14 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   readonly #itemLinks?: { links: string; items: string; sequences: string };
 
   constructor(config: {
+    pageDepth?: number;
     read: PageExecutor;
     transaction: PageTransaction;
     placed?: PagePlaced;
     pagesPlaced?: PagesPlaced;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
+    this.#pageDepth = config.pageDepth ?? 10;
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#placed = config.placed;
@@ -1003,7 +1006,6 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
 
   /** One recursive query; each row passes the same read filter as {@link getPage}. */
   async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
-    const core = await loadPagesCore();
     const readable = pageReadable('p', input.read);
     const rows = await this.#query(
       this.#read,
@@ -1014,7 +1016,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
          WHERE c.isScope = 0 AND c.__depth <= ? AND ${readable.sql}
        )
        SELECT * FROM chain ORDER BY __depth`,
-      [input.parentId, ...readable.args, core.MAX_KNOWLEDGE_PAGE_DEPTH, ...readable.args],
+      [input.parentId, ...readable.args, this.#pageDepth, ...readable.args],
     );
     return rows.map(toPage);
   }
@@ -1036,7 +1038,6 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const seeds = [...new Set(input.ids)];
     const chains: Record<string, KnowledgePage[]> = Object.fromEntries(seeds.map(id => [id, []]));
     if (seeds.length === 0) return chains;
-    const core = await loadPagesCore();
     const readable = pageReadable('p', input.read);
     const rows = await this.#query(
       this.#read,
@@ -1048,7 +1049,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
          WHERE c.isScope = 0 AND c.__depth <= ? AND ${readable.sql}
        )
        SELECT * FROM chain ORDER BY __seed, __depth`,
-      [jsonList(seeds), ...readable.args, core.MAX_KNOWLEDGE_PAGE_DEPTH, ...readable.args],
+      [jsonList(seeds), ...readable.args, this.#pageDepth, ...readable.args],
     );
     for (const row of rows) chains[String(row.__seed)]!.push(toPage(row));
     return chains;
@@ -1074,7 +1075,6 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const found: (KnowledgePage | null)[] = input.lookups.map(() => null);
     if (!input.lookups.some(lookup => lookup.path.length)) return found;
     const readable = pageReadable('p', input.read);
-    // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
     const live = `p.isScope = 0 AND p.deletedAt IS NULL AND ${readable.sql}`;
     const rows = await this.#query(
       this.#read,
@@ -1164,21 +1164,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     path: string[];
     read: KnowledgeReadScope;
   }): Promise<KnowledgePage | null> {
-    const readable = pageReadable('p', input.read);
-    let parentId = input.scopeId;
-    let row: Row | undefined;
-    for (const key of input.path) {
-      row = (
-        await this.#query(
-          this.#read,
-          `SELECT p.* FROM "${T.pages}" p WHERE p.parentId = ? AND p.isScope = 0 AND p.key = ? AND p.deletedAt IS NULL AND ${readable.sql}`,
-          [parentId, key, ...readable.args],
-        )
-      )[0];
-      if (!row) return null;
-      parentId = String(row.id);
-    }
-    return row ? toPage(row) : null;
+    const [page] = await this.getPagesAtPaths({
+      lookups: [{ scopeId: input.scopeId, path: input.path }],
+      read: input.read,
+    });
+    return page ?? null;
   }
 
   async findPagesByName(input: {
@@ -1308,7 +1298,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const isScopeParent = Number(parent.isScope) === 1;
     const scopeId = isScopeParent ? String(parent.id) : String(parent.scopeId);
     const depth = isScopeParent ? 1 : Number(parent.depth) + 1;
-    if (depth > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(input.parentId);
+    if (depth > this.#pageDepth) throw new core.KnowledgePageDepthError(input.parentId, this.#pageDepth);
     const id = input.id ?? createKnowledgeUlid();
     if (await this.#pageRow(tx, id)) throw new KnowledgeConflictError(id);
     if (input.key !== undefined) {
@@ -1421,7 +1411,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       throw new core.KnowledgeMoveTooLargeError(options.countLimitId, live.length);
     const shift = newDepth - Number(root.depth);
     const deepest = Math.max(...live.map(row => Number(row.depth)));
-    if (deepest + shift > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(String(root.id));
+    if (deepest + shift > this.#pageDepth) throw new core.KnowledgePageDepthError(String(root.id), this.#pageDepth);
     const key = options.key ?? (root.key === null ? null : String(root.key));
     if (!root.deletedAt && key !== null) {
       const clash = await this.#query(

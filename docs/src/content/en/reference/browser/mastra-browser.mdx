@@ -40,102 +40,102 @@ export const browserAgent = new Agent({
 
 <PropertiesTable
   content={[
-  {
-    name: 'headless',
-    type: 'boolean',
-    description: 'Whether to run the browser in headless mode (no visible UI).',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'viewport',
-    type: "{ width: number; height: number } | 'window'",
-    description:
-      "Browser viewport dimensions. Controls the size of the browser window. Set to 'window' to match the real browser window instead of a fixed size, supported by the agent-browser provider and by Stagehand when connecting over CDP.",
-    isOptional: true,
-    defaultValue: '{ width: 1280, height: 720 }',
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description:
-      'Default timeout in milliseconds. Each provider defines its own semantics and default. See the provider reference for details.',
-    isOptional: true,
-  },
-  {
-    name: 'cdpUrl',
-    type: 'string | (() => string | Promise<string>)',
-    description:
-      "CDP WebSocket URL, HTTP endpoint, or sync/async provider function. When provided, connects to an existing browser instead of launching a new one. HTTP endpoints are resolved to WebSocket internally. Can't be used with scope: 'thread' (automatically uses shared scope).",
-    isOptional: true,
-  },
-  {
-    name: 'scope',
-    type: "'shared' | 'thread'",
-    description:
-      "Browser instance scope across threads. 'shared' means all threads share a single browser instance. 'thread' means each thread gets its own browser instance (full isolation).",
-    isOptional: true,
-    defaultValue: "'thread' (or 'shared' when cdpUrl is provided)",
-  },
-  {
-    name: 'onLaunch',
-    type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
-    description: "Callback invoked after the browser reaches 'ready' status.",
-    isOptional: true,
-  },
-  {
-    name: 'onClose',
-    type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
-    description: 'Callback invoked before the browser is closed.',
-    isOptional: true,
-  },
-  {
-    name: 'screencast',
-    type: 'ScreencastOptions',
-    description: 'Configuration for streaming browser frames.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'ScreencastOptions',
-        parameters: [
-          {
-            name: 'format',
-            type: "'jpeg' | 'png'",
-            description: 'Image format for screencast frames.',
-            isOptional: true,
-            defaultValue: "'jpeg'",
-          },
-          {
-            name: 'quality',
-            type: 'number',
-            description: 'Image quality (0-100). Only applies to JPEG format.',
-            isOptional: true,
-            defaultValue: '80',
-          },
-          {
-            name: 'maxWidth',
-            type: 'number',
-            description: 'Maximum width for screencast frames.',
-            isOptional: true,
-          },
-          {
-            name: 'maxHeight',
-            type: 'number',
-            description: 'Maximum height for screencast frames.',
-            isOptional: true,
-          },
-          {
-            name: 'everyNthFrame',
-            type: 'number',
-            description: 'Capture every Nth frame to reduce bandwidth.',
-            isOptional: true,
-            defaultValue: '1',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'headless',
+      type: 'boolean',
+      description: 'Whether to run the browser in headless mode (no visible UI).',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'viewport',
+      type: "{ width: number; height: number } | 'window'",
+      description:
+        "Browser viewport dimensions. Controls the size of the browser window. Set to 'window' to match the real browser window instead of a fixed size, supported by the agent-browser provider and by Stagehand when connecting over CDP.",
+      isOptional: true,
+      defaultValue: '{ width: 1280, height: 720 }',
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description:
+        'Default timeout in milliseconds. Each provider defines its own semantics and default. See the provider reference for details.',
+      isOptional: true,
+    },
+    {
+      name: 'cdpUrl',
+      type: 'string | (() => string | Promise<string>)',
+      description:
+        "CDP WebSocket URL, HTTP endpoint, or sync/async provider function. When provided, connects to an existing browser instead of launching a new one. HTTP endpoints are resolved to WebSocket internally. Can't be used with scope: 'thread' (automatically uses shared scope).",
+      isOptional: true,
+    },
+    {
+      name: 'scope',
+      type: "'shared' | 'thread'",
+      description:
+        "Browser instance scope across threads. 'shared' means all threads share a single browser instance. 'thread' means each thread gets its own browser instance (full isolation).",
+      isOptional: true,
+      defaultValue: "'thread' (or 'shared' when cdpUrl is provided)",
+    },
+    {
+      name: 'onLaunch',
+      type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
+      description: "Callback invoked after the browser reaches 'ready' status.",
+      isOptional: true,
+    },
+    {
+      name: 'onClose',
+      type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
+      description: 'Callback invoked before the browser is closed.',
+      isOptional: true,
+    },
+    {
+      name: 'screencast',
+      type: 'ScreencastOptions',
+      description: 'Configuration for streaming browser frames.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'ScreencastOptions',
+          parameters: [
+            {
+              name: 'format',
+              type: "'jpeg' | 'png'",
+              description: 'Image format for screencast frames.',
+              isOptional: true,
+              defaultValue: "'jpeg'",
+            },
+            {
+              name: 'quality',
+              type: 'number',
+              description: 'Image quality (0-100). Only applies to JPEG format.',
+              isOptional: true,
+              defaultValue: '80',
+            },
+            {
+              name: 'maxWidth',
+              type: 'number',
+              description: 'Maximum width for screencast frames.',
+              isOptional: true,
+            },
+            {
+              name: 'maxHeight',
+              type: 'number',
+              description: 'Maximum height for screencast frames.',
+              isOptional: true,
+            },
+            {
+              name: 'everyNthFrame',
+              type: 'number',
+              description: 'Capture every Nth frame to reduce bandwidth.',
+              isOptional: true,
+              defaultValue: '1',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Properties
@@ -144,34 +144,34 @@ The following properties (`id`, `name`, `provider`) are abstract and must be def
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this browser instance. Abstract - defined by provider.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description:
-      "Human-readable name of the browser provider (e.g., 'AgentBrowser', 'StagehandBrowser'). Abstract - defined by provider.",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description:
-      "Provider identifier (e.g., 'vercel-labs/agent-browser', 'browserbase/stagehand'). Abstract - defined by provider.",
-  },
-  {
-    name: 'headless',
-    type: 'boolean',
-    description: 'Whether the browser is running in headless mode.',
-  },
-  {
-    name: 'status',
-    type: 'BrowserStatus',
-    description: "Current browser status: 'pending', 'launching', 'ready', 'error', 'closing', or 'closed'.",
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this browser instance. Abstract - defined by provider.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description:
+        "Human-readable name of the browser provider (e.g., 'AgentBrowser', 'StagehandBrowser'). Abstract - defined by provider.",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description:
+        "Provider identifier (e.g., 'vercel-labs/agent-browser', 'browserbase/stagehand'). Abstract - defined by provider.",
+    },
+    {
+      name: 'headless',
+      type: 'boolean',
+      description: 'Whether the browser is running in headless mode.',
+    },
+    {
+      name: 'status',
+      type: 'BrowserStatus',
+      description: "Current browser status: 'pending', 'launching', 'ready', 'error', 'closing', or 'closed'.",
+    },
+  ]}
 />
 
 ## Methods

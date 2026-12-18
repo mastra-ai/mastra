@@ -50,6 +50,7 @@ const countCalls = (storage: KnowledgeStorage) => {
   for (const method of [
     'getPage',
     'getPages',
+    'getPageChains',
     'getPageByPath',
     'getScopesByAddress',
     'listPins',
@@ -72,15 +73,12 @@ describe('Knowledge pin delivery cost', () => {
     const pins = await knowledge.__deliveredPins(context as never);
 
     // One ranked listing over every pinnedContextPriority tier the run holds (role, thread, resource, org)
-    // with its count, one batched page fetch, one batched note count, and one batched fetch per tree level
+    // with its count, one batched page fetch, one batched note count, and one batched ancestor fetch
     // above the pins (here only their scope pages); never a page read per pin (run start may read scope
     // pages; that is checked below by comparing with a run that has few pins).
-    expect(calls.filter(call => ['listPins', 'listPinsByTier', 'getPages', 'countNotes'].includes(call))).toEqual([
-      'listPinsByTier',
-      'getPages',
-      'countNotes',
-      'getPages',
-    ]);
+    expect(
+      calls.filter(call => ['listPins', 'listPinsByTier', 'getPages', 'getPageChains', 'countNotes'].includes(call)),
+    ).toEqual(['listPinsByTier', 'getPages', 'countNotes', 'getPageChains']);
     // And the same store calls as a run with a handful of pins.
     const few = await seed(25);
     const fewCalls = countCalls(few.storage);

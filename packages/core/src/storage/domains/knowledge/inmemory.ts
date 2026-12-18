@@ -9,6 +9,7 @@ import type { InMemoryDB } from '../inmemory-db';
 import { KNOWLEDGE_STORAGE_CONTRACT_VERSION, KNOWLEDGE_STORAGE_SCHEMA_VERSION, KnowledgeStorage } from './base';
 import { memoryErasure } from './erasure-rows';
 import { InMemoryKnowledgeImportersStorage } from './importers-inmemory';
+import { EXTENDED_KNOWLEDGE_LIMITS } from './pages';
 import type { KnowledgePageStore } from './pages';
 import { InMemoryKnowledgePageStore } from './pages-inmemory';
 import { InMemoryKnowledgeSequencesStorage } from './sequences-inmemory';
@@ -56,6 +57,10 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       throw new Error('Withdrawal requires a transaction');
     },
   });
+
+  override get knowledgeLimits() {
+    return EXTENDED_KNOWLEDGE_LIMITS;
+  }
   #manifest = new Map<string, KnowledgeIndexRecord>();
   override async readIndexRecords(input: KnowledgeIndexRead) {
     checkIndexRequest(input);

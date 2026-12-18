@@ -1719,7 +1719,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         await expect(page(globex.id, 'two', { key: 'k' })).resolves.toMatchObject({ key: 'k' });
 
         let parent = acme.id;
-        for (let depth = 1; depth <= MAX_KNOWLEDGE_PAGE_DEPTH; depth++) parent = (await page(parent, `d${depth}`)).id;
+        for (let depth = 1; depth <= (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH); depth++)
+          parent = (await page(parent, `d${depth}`)).id;
         await rejectsNamed(page(parent, 'too deep'), 'KnowledgePageDepthError');
         await rejectsNamed(page(acme.id, 'long', { description: 'word '.repeat(200) }), /token limit/);
       });
@@ -1774,7 +1775,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         );
 
         let deep = globex.id;
-        for (let depth = 1; depth < MAX_KNOWLEDGE_PAGE_DEPTH; depth++) deep = (await page(deep, `d${depth}`)).id;
+        for (let depth = 1; depth < (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH); depth++)
+          deep = (await page(deep, `d${depth}`)).id;
         // parent+child is two levels; under a page at depth 9 it would reach 11.
         await rejectsNamed(
           store.movePage({ id: parent.id, expectedVersion: 1, parentId: deep, provenance: host }),
@@ -1842,7 +1844,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         await store.deletePage({ id: grandchild.id, expectedVersion: 1, deletedBy: 'agent:alex' });
 
         let deep = globex.id;
-        for (let depth = 1; depth <= MAX_KNOWLEDGE_PAGE_DEPTH - 2; depth++) deep = (await page(deep, `d${depth}`)).id;
+        for (let depth = 1; depth <= (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH) - 2; depth++)
+          deep = (await page(deep, `d${depth}`)).id;
         // Live parent+child land at depths 9 and 10; the deleted grandchild would be 11 and doesn't count.
         await store.movePage({ id: parent.id, expectedVersion: 1, parentId: deep, provenance: host });
         expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({ scopeId: globex.id });
@@ -1947,7 +1950,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const c1 = await page(source.id, 'c1');
         await page(c1.id, 'c2');
         let deep = globex.id;
-        for (let depth = 1; depth < MAX_KNOWLEDGE_PAGE_DEPTH; depth++) deep = (await page(deep, `d${depth}`)).id;
+        for (let depth = 1; depth < (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH); depth++)
+          deep = (await page(deep, `d${depth}`)).id;
         // The target sits at depth 9: c1 would land at 10, c2 at 11.
         await rejectsNamed(
           store.mergePages({ sourceId: source.id, sourceVersion: 1, targetId: deep, provenance: host }),

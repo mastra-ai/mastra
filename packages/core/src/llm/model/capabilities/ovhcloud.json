@@ -61,16 +61,10 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "gpt-oss-20b": [
+    "qwen3.6-35b-a3b": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "gemma-4-26b-a4b": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
+        "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
     "qwen3.5-9b": [
@@ -79,13 +73,13 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "qwen3.6-35b-a3b": [
+    "gpt-oss-20b": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
+        "values": ["low", "medium", "high"]
       }
     ],
-    "laguna-xs-2.1": [
+    "nemotron3-nano-30b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -97,16 +91,16 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "qwen3.5-397b-a17b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
     "gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "qwen3.5-397b-a17b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "qwen3.6-27b": [
@@ -115,7 +109,13 @@
         "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
-    "nemotron3-nano-30b": [
+    "gemma-4-26b-a4b": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "laguna-xs-2.1": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
