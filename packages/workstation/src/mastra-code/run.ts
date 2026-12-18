@@ -28,11 +28,45 @@ export async function runMastraCode(options: {
   // thread here is often open in a standalone Mastra Code already, and two sessions on one thread
   // would interleave. /threads resumes any of them.
   process.argv = [...process.argv.slice(0, 2), '--new'];
-  const { runTui } = await import('mastracode/run-tui');
+  const { runTui } = await loadMastraCode();
   await runTui({
     createMastraCode: {
       extraTools: tools,
       hostInstructions: `${HOST_INSTRUCTIONS}\n\n${instructions}`,
     },
   });
+}
+
+/** Raised when Mastra Code, an optional peer dependency of the Workstation, isn't installed. */
+export class MastraCodeMissingError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super(
+      'Mastra Code is not installed. Install it beside the Workstation with `npm install mastracode`, then start again.',
+      options,
+    );
+    this.name = 'MastraCodeMissingError';
+  }
+}
+
+/**
+ * Loads Mastra Code's TUI. It is an optional peer dependency, so projects that never open it don't
+ * install it; a missing install becomes a MastraCodeMissingError, and any other failure is rethrown.
+ */
+export async function loadMastraCode(
+  load: () => Promise<typeof import('mastracode/run-tui')> = () => import('mastracode/run-tui'),
+): Promise<typeof import('mastracode/run-tui')> {
+  try {
+    return await load();
+  } catch (error) {
+    if (isMissingMastraCode(error)) throw new MastraCodeMissingError({ cause: error });
+    throw error;
+  }
+}
+
+function isMissingMastraCode(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code !== 'ERR_MODULE_NOT_FOUND' && code !== 'MODULE_NOT_FOUND') return false;
+  // Only Mastra Code itself missing: a module missing inside an installed Mastra Code is a different fault.
+  return /['"]mastracode(\/[^'"]*)?['"]/.test(error.message);
 }

@@ -48,7 +48,6 @@
     "@mastra/platform": "workspace:*",
     "@xterm/headless": "6.0.0",
     "chalk": "^5.6.2",
-    "mastracode": "workspace:*",
     "wrap-ansi": "^9.0.2"
   },
   "devDependencies": {
@@ -60,10 +59,19 @@
     "@mastra/memory": "workspace:*",
     "@types/node": "22.20.1",
     "hono": "^4.13.13",
+    "mastracode": "workspace:*",
     "tsdown": "0.22.9",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "peerDependencies": {
+    "mastracode": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "mastracode": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=22.13.0"
