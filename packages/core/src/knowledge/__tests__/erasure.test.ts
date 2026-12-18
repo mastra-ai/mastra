@@ -2,7 +2,11 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
-import { KnowledgeWithdrawalLedger, tenantRows } from '../../storage/domains/knowledge/withdrawal-ledger';
+import {
+  KnowledgeWithdrawalLedger,
+  tenantRows,
+  withdrawalResolver,
+} from '../../storage/domains/knowledge/withdrawal-ledger';
 import { InMemoryStore } from '../../storage/mock';
 import type { PurgeEvent, PurgeHost } from '../erasure';
 
@@ -14,9 +18,9 @@ describe('closed erasure gates', () => {
     await raw.init();
     await raw.withdrawals!.init();
     store = raw;
-    await raw.transaction(tx => tx.withdrawals!.provision('tenant'));
   });
-  async function seed() {
+  async function seed(resolve?: PurgeHost['resolve']) {
+    await store.transaction(tx => tx.withdrawals!.inTransaction(tx, resolve).provision('tenant'));
     const { scope } = await store.materializeScope({
       address: 'org:demo',
       declaration: 'org:$id',
@@ -55,6 +59,7 @@ describe('closed erasure gates', () => {
     };
     const host: PurgeHost = {
       store,
+      resolve,
       namespaceId: 'tenant',
       instance: 'instance',
       org: 'org',
@@ -129,6 +134,38 @@ describe('closed erasure gates', () => {
     await store.transaction(tx => tenantRows.get(tx.withdrawals!)!.append('generation', 'log', '3'));
     await withdraw('another');
     await expect(open().verifyReceipt(receipt)).rejects.toThrow();
+  });
+  it('verifies an earlier receipt through pinned resolver rotations and withdrawals', async () => {
+    const resolver = async (keyVersion: string) =>
+      withdrawalResolver(await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), {
+        tenant: 'tenant',
+        provider: 'notes',
+        namespace: 'demo',
+        keyVersion,
+      });
+    const first = await resolver('1');
+    const second = await resolver('2');
+    const third = await resolver('3');
+    const { open, group, host, keep } = await seed(first);
+    const job = await open().accept('admin', await open().preview('admin', group.id));
+    const receipt = await open().resume(job);
+    const rotate = async (next: typeof first) =>
+      store.transaction(async tx => {
+        const ledger = tx.withdrawals!.inTransaction(tx, host.resolve);
+        await ledger.rotateResolver(await ledger.readStamp(), next, []);
+      });
+    await rotate(second);
+    await expect(open().verifyReceipt(receipt)).rejects.toThrow();
+    host.resolve = second;
+    await open().verifyReceipt(receipt);
+    await store.transaction(tx =>
+      tx
+        .withdrawals!.inTransaction(tx, second)
+        .mark({ groupId: 'other', entities: [{ kind: 'page', id: keep.id }], sources: [] }),
+    );
+    await rotate(third);
+    host.resolve = third;
+    await open().verifyReceipt(receipt);
   });
   it('refuses a withdrawal-only ledger before accepting an erasure decision', async () => {
     const { open, host, group, history, parts } = await seed();
