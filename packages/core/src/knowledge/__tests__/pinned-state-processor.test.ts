@@ -67,6 +67,62 @@ describe('PinnedStateProcessor', () => {
     expect(KNOWLEDGE_READ_INSTRUCTIONS).toContain('only when the answer depends on what its notes say');
   });
 
+  // #32656: a pinned listing carries only refs and names, yet the guidance called every entry a full
+  // current body and forbade reading it, so models answered from listed names or ignored relevance.
+  describe('pinned listing guidance', () => {
+    const preamble = (flags: { read?: boolean; write?: boolean }) => {
+      const processor = new PinnedStateProcessor({ principalsKey: () => 'k', readPins: async () => [], ...flags });
+      const result = processor.processInput({ messages: [], systemMessages: [] } as any) as any;
+      return result.systemMessages.at(-1).content as string;
+    };
+
+    it('describes listings as an index to read from, not full bodies, when the agent can read', () => {
+      for (const write of [true, false]) {
+        const text = preamble({ write });
+        expect(text).not.toContain('Each entry is');
+        expect(text).toContain("A pinned page's entry is the page's name");
+        expect(text).toContain('A pinned listing is different: its entry starts with "Pages under"');
+        expect(text).toContain('It is only an index: it holds no page bodies');
+        expect(text).toContain('read it with knowledge_read by the ref shown before relying on or citing it');
+        expect(text).toContain('do not open listed pages the request does not need');
+        expect(text).toContain(
+          'Use a pinned entry only when it bears on the request; one that does not needs no action.',
+        );
+        expect(text.includes('citing it or editing it')).toBe(write);
+      }
+    });
+
+    it('names no read tool for listings when the agent cannot read', () => {
+      for (const write of [true, false]) {
+        const text = preamble({ read: false, write });
+        const listing = text.slice(text.indexOf('A pinned listing is different'));
+        expect(listing).toContain('It is only an index: it holds no page bodies');
+        expect(listing).toContain('Do not answer from or cite a listed page as if you had read it');
+        expect(listing.includes('do not edit one from its listing')).toBe(write);
+        expect(listing).not.toMatch(/knowledge_(read|list|search)/);
+        expect(text).toContain('one that does not needs no action');
+      }
+    });
+
+    it('tells the read instructions that listings hold no bodies, with or without write tools', () => {
+      const knowledge = (write: boolean) =>
+        new Knowledge({
+          storage: new InMemoryStore({ id: 'listing-guidance' }),
+          scopes: knowledgeMemoryScopes(),
+          tools: write ? true : { read: true, write: false },
+          pinnedContext: true,
+        }).getInstructions();
+      for (const text of [KNOWLEDGE_READ_INSTRUCTIONS, knowledge(false)]) {
+        expect(text).toContain(
+          'A pinned listing, an entry starting with "Pages under", is only an index of refs and names without page bodies',
+        );
+        expect(text).toContain('read it with knowledge_read before relying on it, and leave the others unread');
+        expect(text).toContain('A pinned entry that does not bear on the request needs no action.');
+      }
+      expect(knowledge(false)).not.toContain('edit one straight from its body');
+    });
+  });
+
   it('drives the processor end to end: snapshot, delta on an edit, and lane clear on unpin', async () => {
     const { call, processor, args } = harness();
     await call('knowledge_page', { op: 'write', page: 'policy:acme#tone', body: 'Answer in French.' });
