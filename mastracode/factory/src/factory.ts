@@ -3289,6 +3289,28 @@ export class MastraFactory {
     for (const { integration, context } of readyContexts) {
       if (!factoryReady || !intakeReady) continue;
       if (
+        integration.id === 'incidentio' &&
+        (integration instanceof (await import('./integrations/incidentio/integration.js')).IncidentioIntegration ||
+          integration instanceof
+            (await import('./integrations/platform/incidentio/integration.js')).PlatformIncidentioIntegration)
+      ) {
+        const { incidentioIntake } = await import('./integrations/incidentio/issue-reconciler.js');
+        const { incidentioReconciliationInterval } = await import('./integrations/incidentio/reconciliation-config.js');
+        const adapter = incidentioIntake(
+          integration,
+          context,
+          deliveries,
+          'reconcileIntervalMs' in integration
+            ? integration.reconcileIntervalMs
+            : (incidentioReconciliationInterval() ?? 300000),
+        );
+        if (!adapter) continue;
+        integration.requestDiscovery = () => requests.requestScan(integration.id);
+        sources.set(integration.id, adapter.source);
+        evaluators.set(integration.id, adapter.evaluate);
+        continue;
+      }
+      if (
         integration.id === 'jira' &&
         (integration instanceof (await import('./integrations/jira/integration.js')).JiraIntegration ||
           integration instanceof (await import('./integrations/platform/jira/integration.js')).PlatformJiraIntegration)

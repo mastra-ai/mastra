@@ -1,15 +1,12 @@
-import { createHash } from 'node:crypto';
 import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { Intake, IntakeIssue } from '../../capabilities/intake.js';
 import type { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import type { IntegrationContext } from '../base.js';
-import type { DiscoverySource } from '../intake-discovery-workflow.js';
+import { boundIntake } from '../bound-intake.js';
 import { withIntakeDiscovery } from '../intake-discovery.js';
-import type { IntakeEvaluator } from '../intake-workflow.js';
 import { createIssueReconciler } from '../issue-reconciler.js';
 import type { IssueReconciler } from '../issue-reconciler.js';
-import { storageCards } from '../kept-cards.js';
 import { scopeJiraSourcesToProject } from './binding-scope.js';
 import type { JiraEventRules } from './default-rules.js';
 import type { JiraIntakeScope } from './intake-jql.js';
@@ -140,118 +137,27 @@ export function jiraIntake(
 ) {
   const parts = jiraParts(jira, context);
   if (!parts || !context.runtime) return;
-  const { projects, intake } = context.storage;
-  const { workItems, keptCards } = context.runtime;
-  const cards = keptCards ?? storageCards({ projects, workItems });
-  const key = (id: string) => createHash('sha256').update(id).digest('hex');
-  const source: DiscoverySource = {
-    integration: 'jira',
-    intervals: { issues: interval },
-    targets: async () => (await projects.listAll()).map(p => key(p.id)),
-    async scan(_, id, check, runId) {
-      const project = (await projects.listAll()).find(p => key(p.id) === id);
-      if (!project) return;
-      const { orgId, id: projectId } = project;
-      for (const card of await cards.cards({ orgId, factoryProjectId: projectId })) {
-        const external = card.externalSource;
-        if (external?.integrationId !== 'jira' || external.type !== 'issue') continue;
-        await check();
-        await deliveries.accept({
-          integrationId: 'jira',
-          kind: 'issue',
-          installationId: orgId,
-          sourceId: projectId,
-          externalId: external.externalId,
-          deliveryId: `repair:${runId}:${card.id}`,
-          trackedCardId: card.id,
-          item: {},
-          targets: [{ orgId, projectId, linkId: card.id, connectionId: orgId }],
-        });
-      }
-      const discover = withIntakeDiscovery(
-        async () => ({ projects: 1, checked: 0, updated: 0, closed: 0, missing: 0, failed: 0, errors: [] }),
-        {
-          ...parts.listing,
-          projects: { listAll: async () => [project] },
-          ingest: async ({ issues }) => {
-            for (const issue of issues) {
-              const { sourceId } = issue;
-              if (!sourceId) continue;
-              const binding = await intake.getBinding({
-                orgId,
-                integrationId: 'jira',
-                factoryProjectId: projectId,
-                sourceId,
-              });
-              if (!binding) continue;
-              await check();
-              const revision = new Date(issue.updatedAt).toISOString();
-              await deliveries.accept({
-                integrationId: 'jira',
-                kind: 'issue',
-                installationId: orgId,
-                sourceId: projectId,
-                externalId: issue.id,
-                deliveryId: `list:${issue.id}:${revision}`,
-                revision,
-                item: {},
-                jira: { ...issue, sourceId },
-                targets: [{ orgId, projectId, linkId: binding.createdAt.toISOString(), connectionId: sourceId }],
-              });
-            }
-          },
-        },
-      );
-      if ((await discover()).failed) throw Error('Jira listing failed');
+  return boundIntake('jira', context, deliveries, interval, {
+    listing: parts.listing,
+    repair: cards => jiraParts(jira, context, cards)?.reconcile,
+    observation: (issue, sourceId) => ({ jira: { ...issue, sourceId } }),
+    apply: async (event, selectedIds) => {
+      const { orgId, projectId, connectionId } = event.targets[0]!;
+      const issue = event.jira!;
+      const scope = await scopeJiraSourcesToProject({
+        intake: context.storage.intake,
+        orgId,
+        factoryProjectId: projectId,
+        selectedIds,
+      });
+      if (!scope.takes(connectionId, issue.labels)) return 'missing';
+      const result = await parts.rules.ingest({
+        orgId,
+        factoryProjectId: projectId,
+        userId: 'factory-rule-dispatcher',
+        issues: [issue],
+      });
+      return result.status;
     },
-    backlog: async () => {
-      throw Error('Unsupported Jira backlog');
-    },
-  };
-  const evaluate: IntakeEvaluator = async (event, previous) => {
-    const { orgId, projectId, linkId, connectionId } = event.targets[0]!;
-    const project = await projects.get({ orgId, id: projectId });
-    const missing = { status: 'missing' as const, revision: previous };
-    if (!project) return missing;
-    if (event.trackedCardId) {
-      const card = await workItems.get({ orgId, id: linkId });
-      if (
-        !card ||
-        card.factoryProjectId !== projectId ||
-        card.externalSource?.integrationId !== 'jira' ||
-        card.externalSource.type !== 'issue' ||
-        card.externalSource.externalId !== event.externalId
-      )
-        return missing;
-      const repair = jiraParts(jira, context, { projects: async () => [project], cards: async () => [card] });
-      const result = await repair?.reconcile();
-      if (!result || result.failed) throw Error('Jira refresh failed');
-      return { status: result.updated || result.closed ? 'committed' : 'ignored', revision: previous };
-    }
-    const issue = event.jira;
-    const config = (await intake.getConfig({ orgId, integrationIds: ['jira'] })).jira;
-    if (!issue || !config?.enabled || issue.sourceId !== connectionId) return missing;
-    const binding = await intake.getBinding({
-      orgId,
-      integrationId: 'jira',
-      factoryProjectId: projectId,
-      sourceId: connectionId,
-    });
-    if (binding?.createdAt.toISOString() !== linkId) return missing;
-    const scope = await scopeJiraSourcesToProject({
-      intake,
-      orgId,
-      factoryProjectId: projectId,
-      selectedIds: config.sourceIds ?? [],
-    });
-    if (!scope.takes(connectionId, issue.labels)) return missing;
-    const result = await parts.rules.ingest({
-      orgId,
-      factoryProjectId: projectId,
-      userId: 'factory-rule-dispatcher',
-      issues: [issue],
-    });
-    return { status: result.status, revision: Date.parse(issue.updatedAt) };
-  };
-  return { source, evaluate };
+  });
 }
