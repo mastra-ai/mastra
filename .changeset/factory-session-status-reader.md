@@ -12,4 +12,4 @@ Changes in the deployed Factory:
 - A run that a session parked before its memory resource migration does not show the session as waiting, because no one can answer that run after the migration. Sessions created since the migration are not affected.
 - A shared session that the migration left under its owner's resource shows as waiting on the runs it parks there.
 
-`sessionActivity()` from `@mastra/factory/session/session-row-view` takes `cardSessionIds` in place of `cards`.
+`sessionActivity()` from `@mastra/factory/session/session-row-view` takes `cardSessionIds`, the ids the cards' rows go by. A caller that passes `cards` keeps working.

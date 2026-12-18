@@ -464,17 +464,18 @@ describe('sessionActivity', () => {
     expect(Object.keys(activity.sessionStatuses)).toEqual(['coming', 'listed']);
   });
 
-  it('answers no session statuses to a caller written before them', () => {
+  it('answers a caller written before card session ids and session statuses', () => {
+    const run = { sessionId: 'card-run', branch: 'factory/card-run', threadId: 'card-run', startedBy: VIEWER };
     const activity = sessionActivity({
       sessions: [session('listed')],
-      cards: [],
-      runningSessionIds: new Set(['listed']),
+      cards: [testCard('working', { sessions: { work: run } })],
+      runningSessionIds: new Set(['listed', 'card-run', 'elsewhere']),
       parkedSessionIds: new Set(),
       cardStatuses: new Map(),
     });
 
     expect(activity).toEqual({
-      runningSessionIds: ['listed'],
+      runningSessionIds: ['card-run', 'listed'],
       parkedSessionIds: [],
       cardStatuses: {},
       sessionHeldCardIds: [],
