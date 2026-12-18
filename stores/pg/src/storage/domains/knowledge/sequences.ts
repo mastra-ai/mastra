@@ -1,4 +1,5 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
+import { coreFeatures } from '@mastra/core/features';
 import type {
   KnowledgeProvenance,
   KnowledgeReadScope,
@@ -107,7 +108,7 @@ export function pgKnowledgeSequencesDDL(schemaName?: string, fresh = true): stri
       "ref" text NOT NULL,
       "toPageId" text,
       "toItemId" text COLLATE "C",
-      "count" integer NOT NULL
+      "count" integer NOT NULL${coreFeatures.has('knowledge-page-limits') ? '' : ', PRIMARY KEY ("sequenceId", "itemId", ref)'}
     )`,
     // Item targets arrived after item links: additive, idempotent; older rows name only their page.
     `ALTER TABLE ${t.itemLinks} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,

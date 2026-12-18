@@ -180,7 +180,7 @@ export function pgKnowledgePagesDDL(schemaName?: string, fresh = true): string[]
     )`,
     `CREATE TABLE IF NOT EXISTS ${q(t.state)} (
       "id" text PRIMARY KEY,
-      "schemaVersion" integer NOT NULL, "linkLimits" text NOT NULL DEFAULT '${coreFeatures.has('knowledge-page-limits') ? 'active' : 'verified'}'
+      "schemaVersion" integer NOT NULL, "linkLimits" text NOT NULL DEFAULT '${coreFeatures.has('knowledge-page-limits') ? 'active' : 'legacy'}'
     )`,
     index('mastra_knowledge_pages_address_uq', t.pages, '"address"', '"isScope"', true),
     // Earlier alpha schema-4 databases kept page keys unique per scope; keys are now unique among siblings.
@@ -216,7 +216,7 @@ export function pgKnowledgePagesDDL(schemaName?: string, fresh = true): string[]
       "ref" text COLLATE "C" NOT NULL,
       "toPageId" text,
       "toItemId" text COLLATE "C",
-      "count" integer NOT NULL
+      "count" integer NOT NULL${coreFeatures.has('knowledge-page-limits') ? '' : ', PRIMARY KEY ("fromPageId", ref)'}
     )`,
     // Item targets arrived after body links: additive, idempotent; older rows name only their page.
     `ALTER TABLE ${q(t.links)} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,

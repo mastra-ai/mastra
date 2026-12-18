@@ -1,3 +1,5 @@
+import { KNOWLEDGE_PAGES_TABLE_NAMES, inspectKnowledgePagesSchema } from '@internal/core/knowledge-compat';
+import { coreFeatures } from '@mastra/core/features';
 import type { DbClient } from '../../client';
 
 const page = 'mastra_knowledge_page_links';
@@ -23,6 +25,7 @@ function definition(index: (typeof indexes)[number], schema?: string, concurrent
   return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${concurrent ? 'CONCURRENTLY ' : 'IF NOT EXISTS '}${quote(index.name)} ON ${qualify(schema, index.table)} (${index.keys})${index.predicate ? ` WHERE ${index.predicate}` : ''}`;
 }
 export function freshLinkIndexes(kind: 'page' | 'item', schema?: string) {
+  if (!coreFeatures.has('knowledge-page-limits')) return [];
   return indexes.filter(i => i.table === (kind === 'page' ? page : item)).map(i => definition(i, schema));
 }
 
@@ -152,4 +155,119 @@ export async function migrateLinkIndexes(db: DbClient, schema: string | undefine
     // Discard the dedicated session, releasing both advisory locks even after an interrupted build.
     client.release(true);
   }
+}
+
+export class KnowledgeCompatibilityError extends Error {
+  constructor(
+    readonly code: 'KNOWLEDGE_INCOMPATIBLE' | 'KNOWLEDGE_COMPATIBILITY_UNAVAILABLE' = 'KNOWLEDGE_INCOMPATIBLE',
+  ) {
+    super(
+      code === 'KNOWLEDGE_INCOMPATIBLE'
+        ? 'Upgrade Core before using this Knowledge schema.'
+        : 'Cannot verify Knowledge schema compatibility.',
+    );
+    this.name = 'KnowledgeCompatibilityError';
+  }
+}
+
+// Old Core can return a domain without calling init or verifyKnowledgeLimits. Never
+// reuse an earlier admission: a maintenance session can replace both primary keys.
+export async function checkLegacyLayout(db: Queryable, schema?: string, inspectOnly = false) {
+  if (coreFeatures.has('knowledge-page-limits')) return;
+  try {
+    const tables = await db.query(
+      `SELECT n.nspname, t.relname, t.relkind, n.nspname=coalesce($1,current_schema()) AS targeted FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+      WHERE (n.nspname=coalesce($1,current_schema()) OR ($1 IS NULL AND n.nspname=ANY(current_schemas(true)))) AND starts_with(t.relname,'mastra_knowledge_') AND t.relkind IN ('r','p','v','m','f') LIMIT 128`,
+      [schema ?? null],
+    );
+    if (!tables.rows.length) return;
+    const marker = tables.rows.find(row => row.relname === state && row.relkind === 'r');
+    const tableNames = tables.rows.map(row => row.relname);
+    const required = [
+      ...KNOWLEDGE_PAGES_TABLE_NAMES,
+      page,
+      item,
+      'mastra_knowledge_sequences',
+      'mastra_knowledge_sequence_items',
+    ];
+    if (
+      !marker ||
+      tables.rows.length === 128 ||
+      tables.rows.some(row => !row.targeted || row.relkind !== 'r') ||
+      !required.every(name => tableNames.includes(name))
+    )
+      throw new KnowledgeCompatibilityError();
+    const result = await db.query(
+      `SELECT "schemaVersion", to_jsonb(s)->>'linkLimits' AS phase FROM ${qualify(marker.nspname, state)} s WHERE id='knowledge' LIMIT 2`,
+    );
+    const row = result.rows[0];
+    if (
+      result.rows.length !== 1 ||
+      inspectKnowledgePagesSchema({ tableNames, schemaVersion: row?.schemaVersion }).status !== 'compatible'
+    )
+      throw new KnowledgeCompatibilityError();
+    if (inspectOnly && row.phase === 'verified') {
+      await verify(db, marker.nspname);
+      return;
+    }
+    if (row.phase !== null && row.phase !== 'legacy') throw new KnowledgeCompatibilityError();
+    const keys = await catalog(db, marker.nspname);
+    if (
+      ![page, item].every(source =>
+        keys.some(key => key.source === source && key.valid && key.pk && legacyIndex(key)),
+      ) ||
+      keys.some(key => indexes.some(index => index.name === key.name) || (/\bref\b/.test(key.ddl) && !legacyIndex(key)))
+    )
+      throw new KnowledgeCompatibilityError();
+  } catch (error) {
+    if (error instanceof KnowledgeCompatibilityError) throw error;
+    throw new KnowledgeCompatibilityError('KNOWLEDGE_COMPATIBILITY_UNAVAILABLE');
+  }
+}
+
+/** Only the legacy Knowledge domain pays for catalog checks; other PG domains share the original client. */
+export function knowledgeClient(client: DbClient, schema?: string): DbClient {
+  if (coreFeatures.has('knowledge-page-limits')) return client;
+  const check = () => checkLegacyLayout(client, schema);
+  return {
+    get $pool() {
+      return client.$pool;
+    },
+    async connect() {
+      await check();
+      return client.connect();
+    },
+    async tx(fn, options) {
+      await check();
+      return client.tx(fn, options);
+    },
+    async query(sql, args) {
+      await check();
+      return client.query(sql, args);
+    },
+    async none(sql, args) {
+      await check();
+      return client.none(sql, args);
+    },
+    async one(sql, args) {
+      await check();
+      return client.one(sql, args);
+    },
+    async oneOrNone(sql, args) {
+      await check();
+      return client.oneOrNone(sql, args);
+    },
+    async many(sql, args) {
+      await check();
+      return client.many(sql, args);
+    },
+    async any(sql, args) {
+      await check();
+      return client.any(sql, args);
+    },
+    async manyOrNone(sql, args) {
+      await check();
+      return client.manyOrNone(sql, args);
+    },
+  };
 }
