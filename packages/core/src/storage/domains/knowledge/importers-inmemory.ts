@@ -378,7 +378,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
         sourceId: r.sourceId,
         externalId: r.externalId,
         reason: r.reason,
-        field: r.field,
+        field: prior?.field === 'sequence' ? prior.field : r.field,
         firstRefusedAt: prior?.firstRefusedAt ?? at,
         refusedAt: at,
       });
@@ -406,7 +406,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
           (!after || compare(at(r), after) > 0),
       )
       .sort((a, b) => compare(at(a), at(b)));
-    const items = rows.slice(0, limit).map(r => ({ ...r }));
+    const items = rows.slice(0, limit).map(r => structuredClone(r));
     const last = items[limit - 1];
     return { items, next: rows.length > limit && last ? JSON.stringify(at(last)) : null };
   }

@@ -828,7 +828,8 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
         await tx.execute({
           sql: `INSERT INTO "${T.refusals}" (bindingId,sourceId,externalId,importer,runId,reason,field,firstRefusedAt,refusedAt)
         SELECT ?,json_extract(value,'$.sourceId'),coalesce(json_extract(value,'$.externalId'),''),?,?,json_extract(value,'$.reason'),json_extract(value,'$.field'),?,? FROM json_each(?) WHERE true
-        ON CONFLICT(bindingId,sourceId,externalId) DO UPDATE SET runId=excluded.runId, reason=excluded.reason, field=excluded.field, refusedAt=excluded.refusedAt`,
+        ON CONFLICT(bindingId,sourceId,externalId) DO UPDATE SET runId=excluded.runId, reason=excluded.reason,
+          field=CASE WHEN "${T.refusals}".field='sequence' THEN 'sequence' ELSE excluded.field END, refusedAt=excluded.refusedAt`,
           args: [bindingId, importer, runId, now, now, JSON.stringify([...open.values()])],
         });
     });

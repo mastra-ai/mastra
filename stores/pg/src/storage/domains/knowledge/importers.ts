@@ -703,7 +703,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
         await tx.none(
           `INSERT INTO ${this.#t.refusals} (binding_id,source_id,external_id,importer,run_id,reason,field)
         SELECT $1,"sourceId",coalesce("externalId",''),$2,$3,reason,field FROM jsonb_to_recordset($4::jsonb) AS r("sourceId" text,"externalId" text,reason text,field text)
-        ON CONFLICT(binding_id,source_id,external_id) DO UPDATE SET run_id=excluded.run_id, reason=excluded.reason, field=excluded.field, refused_at=now()`,
+        ON CONFLICT(binding_id,source_id,external_id) DO UPDATE SET run_id=excluded.run_id, reason=excluded.reason,
+          field=CASE WHEN ${this.#t.refusals}.field='sequence' THEN 'sequence' ELSE excluded.field END, refused_at=now()`,
           [bindingId, importer, runId, JSON.stringify([...open.values()])],
         );
     });
