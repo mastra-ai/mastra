@@ -2078,6 +2078,14 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect((await store.getNote({ id: note.id, read: 'all', includeDeleted: true }))?.version).toBe(2);
 
         const restored = await store.restoreNote({ id: note.id, provenance: host });
+        if (store.getCapabilities().supportsIndexRecords) {
+          const signals = await store.listIndexRecords({
+            namespace: 'knowledgerestores',
+            prefix: 'restore:',
+            limit: 100,
+          });
+          expect(signals.map(row => JSON.parse(row.value))).toContainEqual({ id: note.id, version: restored.version });
+        }
         expect(restored.version).toBe(3);
         expect(restored.deletedAt).toBeUndefined();
         const restamped = await store.restampNote({

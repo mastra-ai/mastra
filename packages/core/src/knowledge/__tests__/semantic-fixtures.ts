@@ -90,6 +90,9 @@ export class MemoryVector extends MastraVector {
     if (this.failDeletes) throw new Error('deleteVectors is not supported');
     for (const id of ids ?? []) this.indexes.get(indexName)?.rows.delete(id);
   }
+  async hasKnowledgeVectors({ indexName, ids }: { indexName: string; ids: string[] }) {
+    return ids.some(id => this.indexes.get(indexName)?.rows.has(id));
+  }
   ids(): string[] {
     return [...this.indexes.values()].flatMap(index => [...index.rows.keys()]);
   }
