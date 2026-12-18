@@ -136,6 +136,8 @@ export async function createSharedAgent(
     | 'model'
     | 'errorProcessors'
     | 'defaultOptions'
+    | 'runHooks'
+    | 'mastraRunHooks'
     | 'pubsub'
     | 'cache'
     | 'streamReplay'
@@ -195,6 +197,8 @@ async function buildScenarioAgent({
   model,
   errorProcessors,
   defaultOptions,
+  runHooks,
+  mastraRunHooks,
   pubsub,
   cache,
   streamReplay,
@@ -233,6 +237,8 @@ async function buildScenarioAgent({
   | 'model'
   | 'errorProcessors'
   | 'defaultOptions'
+  | 'runHooks'
+  | 'mastraRunHooks'
   | 'pubsub'
   | 'cache'
   | 'streamReplay'
@@ -302,6 +308,7 @@ async function buildScenarioAgent({
         ...(goal ? { goal } : {}),
         ...(errorProcessors ? { errorProcessors } : {}),
         ...(defaultOptions ? { defaultOptions } : {}),
+        ...(runHooks ? { runHooks } : {}),
         ...(maxRetries === undefined ? {} : { maxRetries }),
         ...(inputProcessorsOnAgent && inputProcessors ? { inputProcessors } : {}),
         ...(agentOutputProcessors ? { outputProcessors: agentOutputProcessors } : {}),
@@ -327,6 +334,7 @@ async function buildScenarioAgent({
       ...(goal ? { goal } : {}),
       ...(errorProcessors ? { errorProcessors } : {}),
       ...(defaultOptions ? { defaultOptions } : {}),
+      ...(runHooks ? { runHooks } : {}),
       ...(maxRetries === undefined ? {} : { maxRetries }),
       ...(agentOutputProcessors ? { outputProcessors: agentOutputProcessors } : {}),
       ...(durable ? { durable } : {}),
@@ -384,6 +392,7 @@ async function buildScenarioAgent({
     ...(cache ? { cache } : {}),
     ...(observability ? { observability } : {}),
     ...(server ? { server } : {}),
+    ...(mastraRunHooks ? { runHooks: mastraRunHooks } : {}),
   });
 
   if (isFs) {
@@ -469,6 +478,8 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     savePerStep,
     actor,
     defaultOptions,
+    runHooks,
+    mastraRunHooks,
     hooks,
     sharedAgent,
     pubsub,
@@ -532,6 +543,8 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       model,
       errorProcessors,
       defaultOptions,
+      runHooks,
+      mastraRunHooks,
       pubsub,
       cache,
       observability,
@@ -762,6 +775,9 @@ export async function runApprovalScenario({
   resourceId,
   resumeOptions,
   defaultOptions,
+  runHooks,
+  mastraRunHooks,
+  model,
 }: RunApprovalScenarioOptions): Promise<LoopScenarioResult & { chunks: ChunkType[]; approvals: string[] }> {
   fixtures(llm);
 
@@ -774,6 +790,9 @@ export async function runApprovalScenario({
     agentOutputProcessors,
     memory,
     defaultOptions,
+    runHooks,
+    mastraRunHooks,
+    model,
   });
   const isDurable = isDurableEngineVariant(engine);
   const memoryOption =
