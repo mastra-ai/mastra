@@ -1,10 +1,4 @@
-/**
- * Process-local scheduler behind `/schedules`.
- *
- * Schedules live only in this process: timers fire them and they die with it.
- * Nothing is written to shared storage, so other Mastra Code processes on the
- * same database never see — or fire — this session's schedules.
- */
+/** In-memory scheduler for standalone callers without a selected session. */
 import { randomUUID } from 'node:crypto';
 import { nextFireTime, validateInterval } from './interval.js';
 import type { ParsedInterval } from './interval.js';
@@ -40,6 +34,7 @@ export type ThreadSchedule = {
   status: 'active' | 'paused';
   /** Next boundary this schedule fires at; only meaningful while active. */
   nextFireAt: number;
+  blockedLocally?: boolean;
   createdAt: number;
 };
 
@@ -47,7 +42,7 @@ export type ThreadSchedulerOptions = {
   /** Build the prompt for one fire (runs scripts / reads files). */
   assemblePrompt: (schedule: ThreadSchedule) => Promise<AssembledPrompt>;
   /** Hand the prompt to the agent for the schedule's thread. */
-  deliver: (schedule: ThreadSchedule, assembled: AssembledPrompt) => Promise<void>;
+  deliver: (schedule: ThreadSchedule, assembled: AssembledPrompt, isCurrent?: () => boolean) => Promise<void>;
   /** A fire failed before reaching the agent. */
   onError?: (error: unknown, schedule: ThreadSchedule) => void;
   now?: () => number;
@@ -70,6 +65,34 @@ type FireOutcome = { kind: 'delivered' } | { kind: 'deleted' } | { kind: 'failed
 
 type Entry = { schedule: ThreadSchedule; timer?: ReturnType<typeof setTimeout>; inFlight: number };
 
+export function buildSchedule(
+  spec: ThreadScheduleSpec,
+  target: Pick<ThreadSchedule, 'threadId' | 'resourceId'>,
+  now: number,
+): ThreadSchedule {
+  const { interval } = spec.trigger;
+  const check = validateInterval(interval);
+  if ('error' in check) {
+    throw new Error(`Invalid schedule interval: ${check.error}${check.suggestion ? ` Try ${check.suggestion}.` : ''}`);
+  }
+  if ('prompt' in spec && !spec.prompt.trim()) throw new Error('Schedule prompt is empty.');
+
+  const schedule: ThreadSchedule = {
+    id: randomUUID(),
+    threadId: target.threadId,
+    resourceId: target.resourceId,
+    trigger: { kind: 'every', interval: { ...interval } },
+    ...('file' in spec
+      ? { file: { ...spec.file }, ...(spec.extraPrompt ? { extraPrompt: spec.extraPrompt } : {}) }
+      : { prompt: spec.prompt }),
+    createdBy: spec.createdBy ?? 'user',
+    status: 'active',
+    nextFireAt: nextFireTime(interval.ms, now),
+    createdAt: now,
+  };
+  return schedule;
+}
+
 export class ThreadScheduler {
   #entries = new Map<string, Entry>();
   #options: ThreadSchedulerOptions;
@@ -84,28 +107,7 @@ export class ThreadScheduler {
 
   /** Throws when the interval is not a supported wall-clock cadence (see `validateInterval`) or the prompt is empty. */
   create(spec: ThreadScheduleSpec, target: { threadId: string; resourceId: string }): ThreadSchedule {
-    const { interval } = spec.trigger;
-    const check = validateInterval(interval);
-    if ('error' in check) {
-      throw new Error(
-        `Invalid schedule interval: ${check.error}${check.suggestion ? ` Try ${check.suggestion}.` : ''}`,
-      );
-    }
-    if ('prompt' in spec && !spec.prompt.trim()) throw new Error('Schedule prompt is empty.');
-    const now = this.#now();
-    const schedule: ThreadSchedule = {
-      id: randomUUID(),
-      threadId: target.threadId,
-      resourceId: target.resourceId,
-      trigger: { kind: 'every', interval: { ...interval } },
-      ...('file' in spec
-        ? { file: { ...spec.file }, ...(spec.extraPrompt ? { extraPrompt: spec.extraPrompt } : {}) }
-        : { prompt: spec.prompt }),
-      createdBy: spec.createdBy ?? 'user',
-      status: 'active',
-      nextFireAt: nextFireTime(interval.ms, now),
-      createdAt: now,
-    };
+    const schedule = buildSchedule(spec, target, this.#now());
     const entry: Entry = { schedule, inFlight: 0 };
     this.#entries.set(schedule.id, entry);
     this.#arm(entry);

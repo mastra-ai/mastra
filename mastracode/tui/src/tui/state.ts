@@ -15,7 +15,7 @@ import type { McpManager } from '@mastra/code-sdk/mcp/manager';
 import { loadSettings } from '@mastra/code-sdk/onboarding/settings';
 import type { PluginManager } from '@mastra/code-sdk/plugins/manager';
 import type { ProcessMemoryDiagnostics } from '@mastra/code-sdk/process-memory-diagnostics';
-import type { ThreadScheduler } from '@mastra/code-sdk/schedules';
+import type { ScheduleManager } from '@mastra/code-sdk/schedules';
 import { detectProject } from '@mastra/code-sdk/utils/project';
 import type { ProjectInfo } from '@mastra/code-sdk/utils/project';
 import type { SlashCommandMetadata } from '@mastra/code-sdk/utils/slash-command-loader';
@@ -208,8 +208,8 @@ export interface MastraTUIBaseOptions {
   /** Why `knowledgeInspector` is absent, as reported by startup. */
   knowledgeInspectorUnavailableReason?: string;
 
-  /** Process-local scheduler behind /schedules. */
-  threadScheduler?: ThreadScheduler;
+  /** Scheduler behind /schedules; schedules persist across restarts. */
+  threadScheduler?: ScheduleManager;
 
   /** Optional terminal injection for in-process tests. Defaults to ProcessTerminal. */
   terminal?: Terminal;
@@ -472,6 +472,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     dialogMouseEnabled: mouseDialogs,
     inputMouseModeEnabled: mouseInput,
   });
+  let pendingNewThread = false;
   result = {
     // Core dependencies
     controller: options.controller,
@@ -521,7 +522,14 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     previewLines: 2,
 
     // Thread / conversation
-    pendingNewThread: false,
+    get pendingNewThread() {
+      return pendingNewThread;
+    },
+    set pendingNewThread(value: boolean) {
+      pendingNewThread = value;
+      const scheduler = options.threadScheduler;
+      if (scheduler && 'setPending' in scheduler) scheduler.setPending(value);
+    },
     currentThreadTitle: undefined,
     activeGithubPrSubscriptions: [],
     threadPreviewCache: new Map(),
