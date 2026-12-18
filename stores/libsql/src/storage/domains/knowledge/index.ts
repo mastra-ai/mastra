@@ -127,6 +127,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       throw new KnowledgeUnsupportedCapabilityError('withdrawals');
     const db = this.#inTransaction ?? this.#client;
     return this.createWithdrawalLedger({
+      erasureSql: ['sqlite', undefined, async (sql: string, args: string[]) => (await db.execute({ sql, args })).rows],
       init: async () => {
         await this.#transaction(async tx => {
           await tx.execute(

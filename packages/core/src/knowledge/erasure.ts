@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, sign, verify } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import type { KnowledgeStorage } from '../storage/domains/knowledge';
+import { KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge/base';
 import type { Inventory } from '../storage/domains/knowledge/erasure-rows';
 import { requireLedger, tenantRows } from '../storage/domains/knowledge/withdrawal-ledger';
 import type { SemanticManifest } from './semantic-manifest';
@@ -180,6 +181,7 @@ export class Erasure {
     return this.host.store.transaction(async tx => {
       await tx.lockStructure();
       const ledger = requireLedger(tx).inTransaction(tx, this.host.resolve);
+      if (!tenantRows.get(ledger)?.erasure) throw new KnowledgeUnsupportedCapabilityError('erasure');
       const stamp = await ledger.readStamp();
       check(stamp.namespaceId === this.host.namespaceId);
       return fn(tx, ledger, stamp);

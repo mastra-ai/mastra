@@ -192,6 +192,11 @@ export class KnowledgePG extends KnowledgeStorage {
       (this.#schemaName ? `"${this.#schemaName.replaceAll('"', '""')}".` : '') + '"mastra_knowledge_withdrawals"';
     const db = this.#client;
     return this.createWithdrawalLedger({
+      erasureSql: [
+        'pg',
+        this.#schemaName,
+        (sql: string, args: string[]) => db.manyOrNone<Record<string, unknown>>(sql, args),
+      ],
       init: async () => {
         await db.tx(async tx => {
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [table]);

@@ -439,8 +439,15 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
 
   /** @internal Adapters must check for this factory when running with an older Core peer. */
-  protected createWithdrawalLedger(rows: KnowledgeWithdrawalRows): KnowledgeWithdrawalLedger {
-    return new KnowledgeWithdrawalLedger(rows);
+  protected createWithdrawalLedger(
+    rows: KnowledgeWithdrawalRows & { erasureSql?: Parameters<typeof KnowledgeWithdrawalLedger.sqlErasureRows> },
+  ): KnowledgeWithdrawalLedger {
+    if (!rows.erasureSql) return new KnowledgeWithdrawalLedger(rows);
+    const { erasureSql, ...ledger } = rows;
+    return new KnowledgeWithdrawalLedger({
+      ...ledger,
+      erasure: KnowledgeWithdrawalLedger.sqlErasureRows(...erasureSql),
+    });
   }
 
   /** @internal The optional withdrawal ledger, on this transaction only. */
