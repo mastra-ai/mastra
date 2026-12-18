@@ -71,6 +71,7 @@ import {
   encodeSourceId,
   GITLAB_TRUSTED_ACCESS_LEVEL,
 } from './integration.js';
+import type { GitLabIntegrationBase } from './integration.js';
 import type { ParsedGitLabWebhook } from './webhook.js';
 
 const RULE_TIMEOUT_MS = 5_000;
@@ -304,6 +305,7 @@ async function withRuleTimeout<T>(promise: Promise<T>): Promise<T> {
 const MAX_STALE_RULE_ATTEMPTS = 3;
 
 export interface GitLabRulesIntegration {
+  readWorkItem?: GitLabIntegrationBase['readWorkItem'];
   eventIntake?: (event: ParsedGitLabWebhook) => Promise<GitLabIngressResult>;
   readonly rules: GitLabEventRules;
   resolveActiveConnectionForHost?(storedConnectionId: string, host: string): Promise<string>;
@@ -506,9 +508,48 @@ export class GitLabRules {
     return { status: groups.size ? 'committed' : 'ignored', settled: false };
   }
 
-  async evaluate(event: IntakeEvent) {
-    const { item, change, gitlab, pullRequest: mr } = event;
+  async evaluate(event: IntakeEvent, previous: number | null = null) {
+    const item = { ...event.item };
+    let observedAt = event.revision;
+    const { change, gitlab, pullRequest: mr } = event;
     if (!gitlab) throw Error('Missing GitLab facts');
+    if (!event.revision) {
+      const target = (await this.#targets(event.sourceId, event.installationId)).find(({ target }) =>
+        event.targets.some(
+          row =>
+            row.orgId === target.orgId &&
+            row.projectId === target.factoryProjectId &&
+            row.linkId === target.projectRepository.id &&
+            row.connectionId === target.projectRepository.connectionId,
+        ),
+      );
+      const stored = target?.connectionIds[0];
+      if (!stored) return { status: 'missing' as const, revision: previous };
+      const provider = this.options.gitlab;
+      if (!provider.readWorkItem) throw Error('GitLab refresh unavailable');
+      const connection = (await provider.resolveActiveConnectionForHost?.(stored, event.installationId)) ?? stored;
+      const current = await provider.readWorkItem(
+        connection,
+        event.sourceId,
+        mr ? 'merge_request' : 'issue',
+        Number(event.externalId),
+      );
+      const revision = timestamp(current.updated_at);
+      const closed = current.state === 'closed' || current.state === 'merged';
+      if (
+        closed !== (item.state === 'closed') ||
+        (mr &&
+          (mr.merged !== (current.state === 'merged') ||
+            (mr.headSha && 'sha' in current && mr.headSha !== current.sha))) ||
+        (previous !== null && revision !== undefined && revision < previous)
+      ) {
+        return { status: 'stale' as const, revision: previous };
+      }
+      item.title = current.title;
+      item.labels = current.labels ?? [];
+      item.assignees = usernames(current.assignees);
+      if (revision !== undefined) observedAt = new Date(revision).toISOString();
+    }
     const users = (names?: string[]) => names?.map(username => ({ username }));
     const action = mr?.merged
       ? 'merge'
@@ -534,7 +575,7 @@ export class GitLabRules {
           title: item.title,
           url: item.url,
           created_at: item.createdAt,
-          updated_at: event.revision,
+          updated_at: observedAt,
           author: { username: item.author },
           author_id: gitlab.authorId,
           labels: item.labels?.map(title => ({ title, color: gitlab.labelColors[title] })),
@@ -558,7 +599,7 @@ export class GitLabRules {
       },
     };
     const result = await this.ingest(parsed, event.targets);
-    return { status: result.status, revision: event.revision ? Date.parse(event.revision) : null };
+    return { status: result.status, revision: observedAt ? Date.parse(observedAt) : null };
   }
 
   async ingest(parsed: ParsedGitLabWebhook, scope?: IntakeTarget[]): Promise<GitLabIngressResult> {

@@ -252,6 +252,24 @@ describe('GitLabRules', () => {
     },
   );
 
+  it('does not close a reopened issue from an undated delivery', async () => {
+    const { seeded, project, service, gitlab } = await setup();
+    const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const input = issueOpened();
+    const attrs = input.payload.object_attributes;
+    await service.accept(receipts, {
+      ...input,
+      payload: { ...input.payload, object_attributes: { ...attrs, action: 'close', state: 'closed' } },
+    });
+    const pending = await receipts.resolve((await receipts.claim(1))[0]!);
+    if (!pending) throw Error('missing receipt');
+    const read = vi.fn().mockResolvedValue({ ...attrs, updated_at: '2030-01-03T00:00:00Z' });
+    gitlab.readWorkItem = read;
+    expect(await service.evaluate(pending.event)).toMatchObject({ status: 'stale' });
+    expect(read).toHaveBeenCalledWith(expect.any(String), PROJECT_ID, 'issue', 42);
+    expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toHaveLength(0);
+  });
+
   it('commits a selected linked issue once and replays the same delivery', async () => {
     const { seeded, project, service } = await setup();
     await expect(service.ingest(issueOpened())).resolves.toMatchObject({ status: 'committed' });

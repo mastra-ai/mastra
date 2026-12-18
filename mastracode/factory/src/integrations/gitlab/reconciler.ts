@@ -94,7 +94,7 @@ export function gitlabIntake(
   };
   const evaluate: IntakeEvaluator = async (event, previous) => {
     const id = event.trackedCardId;
-    if (!id) return rules.evaluate(event);
+    if (!id) return rules.evaluate(event, previous);
     const target = event.targets[0]!;
     const { orgId, projectId } = target;
     const project = await context.storage.projects.get({ orgId, id: projectId });
