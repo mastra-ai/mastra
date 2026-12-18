@@ -64,6 +64,8 @@ export type RestartExecutionParams = {
   isPreFirstStepRestart?: boolean;
   isParallelOrConditionalRestarted?: boolean;
   isForeachRestarted?: boolean;
+  /** Resume labels of steps that were still suspended when the run stopped. */
+  resumeLabels?: Record<string, WorkflowResumeLabel>;
 };
 
 export type TimeTravelExecutionParams = {

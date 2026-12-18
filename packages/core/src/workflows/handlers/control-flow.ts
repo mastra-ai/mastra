@@ -243,6 +243,10 @@ export async function executeParallel(
       const stepId = getSingleStepEntryId(step);
       const currStepResult = stepResults[stepId];
       if (currStepResult && currStepResult.status !== 'running') {
+        if (currStepResult.status === 'suspended') {
+          // An arm a restart skips is still suspended; record it as a resumed block does.
+          executionContext.suspendedPaths[stepId] = [...executionContext.executionPath, i];
+        }
         return currStepResult;
       }
       if (!currStepResult && (perStep || timeTravel)) {
@@ -1215,6 +1219,14 @@ export async function executeForeach(
   const nestedRunIds: string[] = [];
   const prevResumeLabels = prevPayload?.suspendPayload?.__workflow_meta?.resumeLabels || {};
   const resumeLabels = getResumeLabelsByStepId(prevResumeLabels, stepId);
+  // A completed iteration loses its label, including the copy a restart carried into the execution context.
+  const dropIterationLabel = (k: number) => {
+    for (const labels of [resumeLabels, executionContext.resumeLabels]) {
+      for (const [label, value] of Object.entries(labels)) {
+        if (value.stepId === stepId && value.foreachIndex === k) delete labels[label];
+      }
+    }
+  };
 
   const totalCount = prevOutput.length;
   let completedCount = 0;
@@ -1394,11 +1406,7 @@ export async function executeForeach(
   const handleSuccessResult = async (result: Extract<ForeachStepResult, { status: 'success' }>, k: number) => {
     completedCount++;
     await emitIterationProgress(k, 'success', result.output);
-
-    const indexResumeLabel = Object.keys(resumeLabels).find(key => resumeLabels[key]?.foreachIndex === k);
-    if (indexResumeLabel !== undefined) {
-      delete resumeLabels[indexResumeLabel];
-    }
+    dropIterationLabel(k);
   };
 
   const worker = async (task: ForeachTask, cb: DoneCallback) => {
@@ -1507,10 +1515,7 @@ export async function executeForeach(
     ) {
       if (prevItemResult?.status === 'success') {
         // Already succeeded in a previous run – clean up resume label
-        const indexResumeLabel = Object.keys(resumeLabels).find(key => resumeLabels[key]?.foreachIndex === k);
-        if (indexResumeLabel !== undefined) {
-          delete resumeLabels[indexResumeLabel];
-        }
+        dropIterationLabel(k);
       } else {
         // Still suspended from a previous run – track it for the suspend result
         foreachIndexObj[k] = {
