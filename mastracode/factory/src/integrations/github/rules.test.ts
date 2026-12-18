@@ -40,6 +40,7 @@ import {
 import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
 import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { KeptCards } from '../kept-cards.js';
 import { GithubAppIdentity } from './app-identity.js';
 import { defaultGithubRules } from './default-rules.js';
@@ -898,6 +899,29 @@ describe('GithubRules', () => {
       ]);
     },
   );
+
+  it('finishes a permanently missing snapshot without closing or blocking its successor', async () => {
+    const env = await setup('write');
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const opened = issueOpened();
+    let missing = true;
+    const adapter = new GithubIntake(
+      { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
+      receipts,
+      async () => missing ? null : { state: 'open', title: 'Issue 42', url: opened.payload.issue.html_url, author: 'maintainer' },
+    );
+    const workflow = createIntakeWorkflow(receipts, (event, previous) => adapter.evaluate(event, previous));
+    await adapter.accept(opened, true);
+    await adapter.accept({ ...opened, deliveryId: 'later' }, true);
+    for (const result of ['ignored', 'committed']) {
+      const ids = await receipts.claim(2);
+      expect(ids).toHaveLength(1);
+      const id = ids[0]!;
+      const run = await workflow.createRun({ runId: id });
+      expect(await run.start({ inputData: { id } })).toMatchObject({ status: 'success', result });
+      missing = false;
+    }
+  });
 
   it.each(['maintainer', undefined])('verifies the snapshot author, not the sender (%s)', async author => {
     const seen: FactoryGithubRuleContext[] = [];
