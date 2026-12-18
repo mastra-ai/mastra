@@ -16,7 +16,7 @@ function backend() {
   const storage = new InMemoryStore();
   return storage;
 }
-async function fixture() {
+async function fixture({ depth = 0, ref = 'one' } = {}) {
   const storage = backend();
   const knowledge = new Knowledge({
     storage,
@@ -35,6 +35,10 @@ async function fixture() {
     name: 'One',
     provenance,
   });
+  let parentId = scope.id;
+  for (let i = 0; i < depth; i++) {
+    parentId = (await store.createPage({ parentId, name: `Level ${i}`, key: `level-${i}`, provenance })).id;
+  }
   const page = await store.createPage({ parentId: scope.id, name: 'Data', key: 'data', body: 'Evidence', provenance });
   await store.addNote({
     pageId: page.id,
@@ -52,7 +56,7 @@ async function fixture() {
       occurredAt: new Date(0),
       writtenBy: 'host',
       body: externalId,
-      bodyLinks: [{ ref: 'one', toPageId: scope.id, count: 2 }],
+      bodyLinks: [{ ref, toPageId: scope.id, count: 2 }],
       links: [{ url: 'https://example.org' }],
       properties: { edition: 'One', digest: 'abc' },
       resolvedSchema: null,
@@ -185,6 +189,27 @@ async function fixture() {
 }
 
 describe('private archive import', () => {
+  it('previews extended archives only when both destination and caller support them', async () => {
+    const { input, read } = await fixture({ depth: 11, ref: 'x'.repeat(513) });
+    input.limits.depth = 100;
+    input.limits.refLength = 8192;
+    expect(input.target.knowledgeLimits).toEqual({ pageDepth: 100, linkRefLength: 8192 });
+    expect(await importKnowledgeArchive(input)).toMatchObject({ status: 'preview' });
+    const mismatches = expect.arrayContaining([
+      expect.objectContaining({ code: 'depth', required: 11, allowed: 10 }),
+      expect.objectContaining({ code: 'refLength', required: 513, allowed: 512 }),
+    ]);
+    const narrow = { ...input.limits, depth: 10, refLength: 512 };
+    expect(await importKnowledgeArchive({ ...input, limits: narrow })).toMatchObject({
+      code: 'limits_mismatch',
+      mismatches,
+    });
+    // Older destinations do not advertise extended limits.
+    Object.defineProperty(input.target, 'knowledgeLimits', { value: undefined });
+    expect(await importKnowledgeArchive(input)).toMatchObject({ code: 'limits_mismatch', mismatches });
+    expect(await read()).toEqual([]);
+  });
+
   it('resumes exact rows, properties, link counts and independent child IDs without activating', async () => {
     const { input, read, projection } = await fixture();
     const preview = await importKnowledgeArchive(input);
