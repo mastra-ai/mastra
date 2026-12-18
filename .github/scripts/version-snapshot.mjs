@@ -15,7 +15,7 @@
 //   full        Pins workspace dependencies to workspace:* across tracked
 //               package.json files, updates pnpm-lock.yaml, exits prerelease
 //               mode if .changeset/pre.json exists, writes a forced-packages
-//               changeset, and runs `pnpm changeset-cli version --snapshot <tag>`.
+//               changeset, and runs `pnpm changeset version --snapshot <tag>`.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -156,11 +156,11 @@ function runFullMode({ cwd, tag, forcePackages }) {
   runCommand('pnpm', ['install', '--no-frozen-lockfile', '--lockfile-only'], { cwd });
 
   if (existsSync(path.join(cwd, '.changeset', 'pre.json'))) {
-    runCommand('pnpm', ['changeset-cli', 'pre', 'exit'], { cwd });
+    runCommand('pnpm', ['changeset', 'pre', 'exit'], { cwd });
   }
 
   writeForcedPackagesChangeset({ cwd, packages: forcePackages });
-  runCommand('pnpm', ['changeset-cli', 'version', '--snapshot', tag], { cwd });
+  runCommand('pnpm', ['changeset', 'version', '--snapshot', tag], { cwd });
 }
 
 function parseArgs(argv) {

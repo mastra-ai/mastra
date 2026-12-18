@@ -85,6 +85,11 @@ export function factoryDispatchFailureCode(error: unknown): FactoryDispatchFailu
   return error instanceof FactoryDispatchError ? error.code : 'unknown';
 }
 
+/** Whether `code` is a dispatch failure's code (a board rule's refusal code is not). */
+export function isFactoryDispatchFailureCode(code: string): code is StoredFactoryDispatchFailureCode {
+  return Object.hasOwn(FAILURE_METADATA, code);
+}
+
 export function factoryDispatchFailureMetadata(
   code: StoredFactoryDispatchFailureCode | null,
 ): FactoryDispatchFailureMetadata {

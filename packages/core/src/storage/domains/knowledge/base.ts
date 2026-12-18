@@ -13,9 +13,10 @@ import {
   KnowledgeScopeDeleteTooLargeError,
   MAX_KNOWLEDGE_DELETE_PAGES,
   MAX_KNOWLEDGE_MOVE_PAGES,
-  MAX_KNOWLEDGE_PAGE_DEPTH,
+  knowledgeLimits,
 } from './pages';
 import type {
+  KnowledgeLimits,
   CreateKnowledgePageInput,
   KnowledgeListedPin,
   KnowledgeNote,
@@ -339,6 +340,10 @@ export function createKnowledgeUlid(now = Date.now()): string {
 }
 
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
+  verifyKnowledgeLimits?(): Promise<void>;
+  get knowledgeLimits(): KnowledgeLimits | undefined {
+    return undefined;
+  }
   /** @experimental Reads share the surrounding transaction view. Results follow input order; missing keys are omitted. */
   readIndexRecords(_input: KnowledgeIndexRead): Promise<KnowledgeIndexRecord[]> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
@@ -687,7 +692,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
     const parents: KnowledgePage[] = [];
     let id: string | null = input.parentId;
-    while (id && parents.length <= MAX_KNOWLEDGE_PAGE_DEPTH) {
+    while (id && parents.length <= knowledgeLimits(this).pageDepth) {
       const page = await this.getPage({ id, read: input.read });
       if (!page) break;
       parents.push(page);

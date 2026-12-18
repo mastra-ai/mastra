@@ -9,8 +9,14 @@ import type { TxClient } from '../../client';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
+import { migrateLinkIndexes, verifiedLinkIndexes } from './link-indexes';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
-import { inspectPgKnowledgePagesSchema, initPgKnowledgePagesSchema, resetPgKnowledgePagesSchema } from './pages-schema';
+import {
+  inspectPgKnowledgePagesSchema,
+  initPgKnowledgePagesSchema,
+  pgKnowledgeStateInsert,
+  resetPgKnowledgePagesSchema,
+} from './pages-schema';
 import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
 
 const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
@@ -169,9 +175,11 @@ type PageStoreMethod = {
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgePG extends KnowledgeStorage {
   static getExportDDL(schemaName?: string): string[] {
-    return [...pgKnowledgePagesDDL(schemaName), ...pgKnowledgeSequencesDDL(schemaName)].map(
-      statement => `${statement};`,
-    );
+    return [
+      ...pgKnowledgePagesDDL(schemaName),
+      ...pgKnowledgeSequencesDDL(schemaName),
+      pgKnowledgeStateInsert(schemaName),
+    ].map(statement => `${statement};`);
   }
 
   readonly #client: DbClient;
@@ -325,9 +333,34 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#importers;
   }
 
+  override get knowledgeLimits() {
+    return this.#pages.pageDepth === 100 ? { pageDepth: 100, linkRefLength: 8192 } : undefined;
+  }
+  /** Run outside request handling, after draining legacy clients. Reopen stores after activation. */
+  static async migrateKnowledgeLinkIndexes(config: PgDomainConfig, options: { activate: boolean }) {
+    const { client, schemaName } = resolvePgConfig(config);
+    await migrateLinkIndexes(client, schemaName, options.activate);
+  }
+  #verification?: Promise<void>;
+  override verifyKnowledgeLimits() {
+    return (this.#verification ??= this.#verify().catch(error => {
+      this.#verification = undefined;
+      throw error;
+    }));
+  }
+  async #verify() {
+    this.#pages.pageDepth = 10;
+    if (await verifiedLinkIndexes(this.#client, this.#schemaName)) {
+      if (!coreFeatures.has('knowledge-page-limits'))
+        throw new Error('Upgrade Core before using extended Knowledge limits');
+      this.#pages.pageDepth = 100;
+    }
+  }
   async init(): Promise<void> {
     await initPgKnowledgePagesSchema(this.#client, this.#schemaName);
     await this.#sequences?.init();
+    this.#verification = undefined;
+    await this.verifyKnowledgeLimits();
   }
 
   override async transaction<T>(
@@ -356,6 +389,7 @@ export class KnowledgePG extends KnowledgeStorage {
             storageIsolationKey: this.getStorageIsolationKey(),
           });
           if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
+          view.#pages.pageDepth = this.#pages.pageDepth;
           transactionClients.set(view, tx);
           return operation(view);
         },
@@ -389,6 +423,8 @@ export class KnowledgePG extends KnowledgeStorage {
       await resetPgKnowledgePagesSchema(client, this.#schemaName);
       await sequences?.init();
     });
+    this.#verification = undefined;
+    await this.verifyKnowledgeLimits();
   }
 
   async dangerouslyClearAll(): Promise<void> {
