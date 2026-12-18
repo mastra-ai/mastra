@@ -158,6 +158,12 @@ const SKILL_COMPLETION_OBSERVATION_TIMEOUT_MS = 6 * 60 * 60_000;
 /** Sent to a session whose run died with its worker, so the phase continues on this one. */
 export const RESUME_INTERRUPTED_RUN =
   'Your previous run was interrupted because the worker running it stopped. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step.';
+/**
+ * Sent instead of the skill when the board starts a phase again after a run of it ended in error or
+ * unfinished: the session keeps the work that run did rather than starting the phase over.
+ */
+const RESUME_FAILED_RUN =
+  'Your previous run ended before the work was finished. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step.';
 // Dispatches can legitimately run for minutes. Woken skill invocations hold
 // capacity until their agent run reaches a terminal state; binding preparation
 // also runs detached from the poll loop under this concurrency cap.
@@ -1993,6 +1999,9 @@ export class FactoryDecisionDispatcher {
           const kickoffId =
             record.deliveryGeneration === 0 ? record.id : `${record.id}:retry:${record.deliveryGeneration}`;
           let deliveryId = kickoffId;
+          let resumeContents = RESUME_INTERRUPTED_RUN;
+          // This worker took over a run that died with its worker, rather than resuming one that ended.
+          let takenOver = false;
           const kickoffLanded = async () =>
             (await session.thread.listActiveMessages()).some(message => message.id === deliveryId);
           const kickoffStale = async () =>
@@ -2039,6 +2048,7 @@ export class FactoryDecisionDispatcher {
             // The next claim reads the ledger again and waits on, replays or resumes it.
             if (!tookOver) throw new FactoryDecisionPostponed();
             deliveryId = resumeId;
+            takenOver = true;
             this.#reservedResumes.set(record, resumeId);
           } else {
             // A continuation that landed stands for the kickoff it resumed; nothing interrupted it,
@@ -2047,6 +2057,18 @@ export class FactoryDecisionDispatcher {
               message.id.startsWith(`${kickoffId}:resume:`),
             );
             if (resumed.length > 0) deliveryId = resumed.at(-1)!.id;
+            // The board started this phase again after a run of it ended in error or unfinished: the
+            // session continues that run's work rather than starting the phase over.
+            else if (
+              this.#boardEngine.runFailed &&
+              record.attempts > 1 &&
+              !(await kickoffLanded()) &&
+              (await deliveryLanded()) &&
+              !(await this.#headReviewedSince(record, decision))
+            ) {
+              deliveryId = `${kickoffId}:resume:${record.attempts}`;
+              resumeContents = RESUME_FAILED_RUN;
+            }
           }
           if (await kickoffLanded()) {
             if (decision.goal) await this.#startPhaseGoal(record, decision.goal, session, binding, requestContext);
@@ -2080,7 +2102,7 @@ export class FactoryDecisionDispatcher {
             ? await this.#storage.get({ orgId: record.orgId, id: record.workItemId })
             : null;
           const kickoffContents = resuming
-            ? RESUME_INTERRUPTED_RUN
+            ? resumeContents
             : withWorkItemDescription(resolved.contents, current?.description);
           // A skill kickoff is system-generated, not something the human typed: send it
           // as a typed `skill` signal so the model sees `<skill name="…">` and traces
@@ -2171,11 +2193,12 @@ export class FactoryDecisionDispatcher {
           // A continuation that will not be sent leaves its reservation stale, so whichever worker
           // retries the decision takes the run over again instead of waiting out its heartbeat.
           const releaseResume = async () => {
-            if (resuming) await this.#openRuns?.heartbeat(deliveryId, this.#ownerId, 0);
+            if (takenOver) await this.#openRuns?.heartbeat(deliveryId, this.#ownerId, 0);
           };
           const sendKickoff = async () => {
-            // A stop asked for while this worker took the lost run over is not undone by the resume.
-            if (resuming && (await stopRequested())) throw new FactoryRunStopped();
+            // A stop asked for while this worker took the lost run over is not undone by the resume. A
+            // run the board starts again after it ended is a new run, which a stop of none holds back.
+            if (takenOver && (await stopRequested())) throw new FactoryRunStopped();
             await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
             const result = session.sendSignal(
               {

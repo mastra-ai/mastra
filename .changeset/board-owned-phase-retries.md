@@ -2,7 +2,7 @@
 '@mastra/factory': minor
 ---
 
-The workflow board engine now decides whether a failed phase run runs again: up to 5 attempts, waiting 1, 2, 4, then 8 seconds (doubling up to a minute) between them. The dispatcher starts each attempt when the card says so. The dispatcher board engine keeps its own retries.
+The workflow board engine now decides whether a failed phase run runs again: up to 5 attempts, waiting 1, 2, 4, then 8 seconds (doubling up to a minute) between them. The dispatcher starts each attempt when the card says so. The dispatcher board engine keeps its own retries. When a run Factory started on a session ended in error after its kickoff landed, the next attempt continues that session's work instead of sending the phase's skill again.
 
 **Breaking for hosts that run phase agents themselves (`executePhaseKickoff`)**
 

@@ -1449,6 +1449,51 @@ it("flags a card on the workflow engine with its failure's label once every atte
   }
 }, 90_000);
 
+it("starts a phase run that errored again on the workflow engine, resumed, and moves the card on the next attempt's outcome", async () => {
+  // The provider call fails once; after that the agent publishes, as `publisher` does.
+  const requests: string[] = [];
+  const decide = publisher();
+  let calls = 0;
+  let failures = 0;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.endsWith('/responses')) throw new Error(`Unexpected external request: ${url}`);
+    if (failures === 0) {
+      failures += 1;
+      throw new Error('The model broke.');
+    }
+    const body = input instanceof Request ? await input.clone().text() : String(init?.body ?? '');
+    const text = JSON.stringify(JSON.parse(body).input);
+    requests.push(text);
+    const call = decide(text);
+    if (!call) return sse(textAnswer());
+    calls += 1;
+    return sse(toolCallAnswer(calls, call));
+  });
+  const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine: createWorkflowBoardEngine });
+  try {
+    const { card, read, decisionsFor } = runtime;
+    const quick = await card('quick fix', ['effort:low']);
+
+    await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), {
+      timeout: 30_000,
+      interval: 250,
+    });
+    expect(failures).toBe(1);
+    // The board started the phase's run again, as a continuation on its session, not a fresh kickoff.
+    expect(requests[0]).toContain('ended before the work was finished');
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await decisionsFor(quick)).map(record => [record.decision.type, record.status, record.attempts]),
+        ).toEqual([['invokeSkill', 'succeeded', 2]]),
+      { timeout: 10_000, interval: 250 },
+    );
+  } finally {
+    await runtime.close();
+  }
+}, 90_000);
+
 /** Delivery, but its board refuses every move out of Planning. */
 const guardedDelivery = defineBoard({
   id: 'guarded-delivery',
