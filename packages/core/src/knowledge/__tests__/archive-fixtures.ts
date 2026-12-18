@@ -1,7 +1,8 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import type { MastraCompositeStore } from '../../storage';
-import { withWithdrawalChecks } from '../../storage/domains/knowledge/withdrawal';
+import type { KnowledgeStorage } from '../../storage/domains/knowledge';
+import { withWithdrawalChecks, withdrawalResolver } from '../../storage/domains/knowledge/withdrawal';
 import { Knowledge, verifyKnowledgeArchive } from '../index';
 import type { KnowledgeArchiveOptions, KnowledgeArchiveIdentity } from '../index';
 
@@ -14,15 +15,33 @@ function openKnowledge(storage: MastraCompositeStore) {
   });
 }
 
+function checkedKnowledge(storage: MastraCompositeStore, domain: KnowledgeStorage) {
+  return openKnowledge(
+    new Proxy(storage, {
+      get(target, key) {
+        if (key === 'getStore')
+          return async (name: string) => {
+            expect(name).toBe('knowledge');
+            return domain;
+          };
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }),
+  );
+}
+
 export async function archiveFixture(storage: MastraCompositeStore) {
-  const knowledge = openKnowledge(storage);
-  const raw = await knowledge.getStorage();
+  const ordinary = openKnowledge(storage);
+  const raw = await ordinary.getStorage();
   const namespaceId = randomUUID();
   await raw.withdrawals!.init();
-  await raw.transaction(tx => tx.withdrawals!.provision(namespaceId));
-  const store = await withWithdrawalChecks(raw, () => {
-    throw Error('No imported sources in this fixture');
-  });
+  const resolve = withdrawalResolver(
+    await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
+    { tenant: namespaceId, provider: 'notes', namespace: 'fixture', keyVersion: '1' },
+  );
+  const store = await withWithdrawalChecks(raw, resolve);
+  await store.transaction(tx => tx.withdrawals!.provision(namespaceId));
   const { scope } = await store.materializeScope({
     address: 'org:one',
     declaration: 'org:$id',
@@ -57,7 +76,7 @@ export async function archiveFixture(storage: MastraCompositeStore) {
       sources: [],
     }),
   );
-  const stamp = await raw.transaction(tx => tx.withdrawals!.readStamp());
+  const stamp = await store.transaction(tx => tx.withdrawals!.readStamp());
   const identity: KnowledgeArchiveIdentity = {
     sourceNamespace: namespaceId,
     generation: stamp.generation,
@@ -82,7 +101,7 @@ export async function archiveFixture(storage: MastraCompositeStore) {
       async current() {
         return { ...identity };
       },
-      async lineage(_tx, entities) {
+      async lineage(entities) {
         return entities.map(({ version, ...entity }) => ({
           entity,
           version,
@@ -122,7 +141,9 @@ export async function archiveFixture(storage: MastraCompositeStore) {
   };
   return {
     raw,
-    knowledge,
+    ordinary,
+    resolve,
+    knowledge: checkedKnowledge(storage, store),
     store,
     options,
     identity,
@@ -153,14 +174,43 @@ export async function verifyPersistedCapture(
   const retired = await f.store.createPage({ parentId: f.scope.id, name: 'Retired', provenance });
   await f.store.deletePage({ id: retired.id, expectedVersion: retired.version, deletedBy: 'host' });
   await expect(
-    f.raw.transaction(async tx => {
+    f.store.transaction(async tx => {
       await tx.withdrawals!.mark({ groupId: 'rollback', entities: [{ kind: 'page', id: other.id }], sources: [] });
       throw Error('rollback marker');
     }),
   ).rejects.toThrow('rollback marker');
 
-  const knowledge = openKnowledge(await reopen());
-  const raw = await knowledge.getStorage();
+  let invoked = false;
+  await expect(
+    f.store.archiveSnapshot(
+      async () => {
+        invoked = true;
+      },
+      { deadlineAt: Date.now() + 10000 },
+    ),
+  ).rejects.toThrow();
+  expect(invoked).toBe(false);
+  await f.store.transaction(async tx => {
+    await expect(checkedKnowledge(storage, tx).captureArchive(f.options)).rejects.toThrow();
+  });
+  const initial = await f.knowledge.captureArchive(f.options);
+  await initial.abort();
+  const reopened = await reopen();
+  const raw = await openKnowledge(reopened).getStorage();
+  const checked = await withWithdrawalChecks(raw, f.resolve);
+  f.options.requireChecked = true;
+  const knowledge = checkedKnowledge(reopened, checked);
+  await expect(openKnowledge(reopened).captureArchive(f.options)).rejects.toThrow();
+  for (const callbacks of [f.options.authority, f.options.sink]) {
+    for (const [key, callback] of Object.entries(callbacks)) {
+      Object.defineProperty(callbacks, key, {
+        value: (...args: unknown[]) => {
+          for (const arg of args) if (arg && typeof arg === 'object') expect(arg).not.toHaveProperty('transaction');
+          return Reflect.apply(callback, callbacks, args);
+        },
+      });
+    }
+  }
   const put = f.options.sink.put;
   f.options.sink.put = async (...args) => {
     await put(...args);
@@ -202,7 +252,7 @@ export async function verifyPersistedCapture(
 
   await raw.dangerouslyReset();
   expect(await raw.getPage({ id: f.page.id, read: 'all' })).toBeNull();
-  expect(await raw.transaction(tx => tx.withdrawals!.readStamp())).toMatchObject({
+  expect(await checked.transaction(tx => tx.withdrawals!.readStamp())).toMatchObject({
     namespaceId: f.identity.sourceNamespace,
     withdrawalWatermark: f.identity.withdrawalWatermark,
   });

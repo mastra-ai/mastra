@@ -157,7 +157,7 @@ export async function importKnowledgeArchive(options: KnowledgeImportOptions): P
               check(s.state === 'live');
             }
           }
-          const graph = await collect(tx, authority, stamp, structuredClone(config), deadlineAt);
+          const graph = await collect(tx, ledger, authority, stamp, structuredClone(config), deadlineAt);
           check(
             graph.receiptDigest === catalog.receiptDigest &&
               digest(graph.proofs) === digest(catalog.proofs) &&

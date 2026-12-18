@@ -4,19 +4,21 @@ import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
 import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
 import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
+import { KnowledgeConflictError } from '../storage/domains/knowledge/base';
 import type {
   KnowledgePageSearchHit,
   SearchKnowledgePagesInput,
   KnowledgeNote,
   KnowledgePage,
 } from '../storage/domains/knowledge/pages';
+import { KnowledgeWithdrawnError, KnowledgeWithdrawalReadError } from '../storage/domains/knowledge/withdrawal-ledger';
 import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
 import { knowledgeAccessGrants, knowledgeScopeDenials } from './access';
 import type { KnowledgeScopeDenial } from './access';
 import { captureArchive } from './archive/export';
 import type { KnowledgeArchiveOptions, KnowledgeArchiveSnapshot } from './archive/export';
-import { emitKnowledgeChanges } from './changes';
+import { emitKnowledgeChanges, unwrapKnowledgeStorage } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
 import { KnowledgeDeclarationError, knowledgeRoleAtLeast, strongerKnowledgeRole } from './declarations';
@@ -397,6 +399,12 @@ export class Knowledge extends MastraBase {
         : this.#semantic
             .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
             .catch(error => {
+              if (
+                error instanceof KnowledgeWithdrawnError ||
+                error instanceof KnowledgeWithdrawalReadError ||
+                error instanceof KnowledgeConflictError
+              )
+                throw error;
               this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
               return [];
             }),
@@ -785,7 +793,7 @@ export class Knowledge extends MastraBase {
   /** Host-only: capture a bounded immutable snapshot under a trusted all-writer fence. @experimental */
   async captureArchive(options: KnowledgeArchiveOptions): Promise<KnowledgeArchiveSnapshot> {
     return captureArchive(
-      await this.getStorage(),
+      unwrapKnowledgeStorage(await this.getStorage()),
       () => ({ scopes: this.#runtime.archiveConfig(), schemas: this.#schemas.archiveConfig() }),
       options,
     );
