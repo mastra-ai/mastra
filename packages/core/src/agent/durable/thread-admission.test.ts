@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import type { MemoryStorage, ThreadExecution, WorkflowsStorage } from '../../storage';
 import { InMemoryStore } from '../../storage/mock';
+import { RUN_FENCE_CONFLICT_ERROR_ID } from '../../storage/run-fencing';
 import type { WorkflowRunState } from '../../workflows/types';
 import { Agent } from '../agent';
+import { AGENT_LEASE_TTL_MS } from '../run-ownership';
 import { createSignal } from '../signals';
 import { DurableStepIds } from './constants';
 import {
@@ -608,6 +610,71 @@ describe('thread admission', () => {
     await expect(
       runWhileThreadIdle({ mastra, store: memory, threadId, resourceId, agentId: AGENT_ID, work: async () => {} }),
     ).resolves.toBe('busy');
+  });
+
+  describe('an idle write slower than its claim', () => {
+    /** An idle turn whose write waits on `gate`, then saves a note the next run must read or never see. */
+    const slowIdleWrite = () => {
+      const entered = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const note = createSignal({ id: 'note', type: 'user-message', contents: 'note: for later' });
+      const writing = runWhileThreadIdle({
+        mastra,
+        store: memory,
+        threadId,
+        resourceId,
+        agentId: AGENT_ID,
+        work: async () => {
+          entered.resolve();
+          await gate.promise;
+          await memory.saveMessages({ messages: [note.toDBMessage({ threadId, resourceId })] });
+        },
+      });
+      void writing.catch(() => {});
+      return { entered: entered.promise, release: gate.resolve, writing };
+    };
+    const heldTurn = async () => {
+      const held = await current();
+      if (!('kind' in held) || held.kind !== 'managed') throw new Error('the idle turn does not hold the thread');
+      return held.execution;
+    };
+    const savedNotes = async () =>
+      (await memory.listMessages({ threadId, perPage: false })).messages.filter(message => message.id === 'note');
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('keeps the thread while the write runs, so another sender cannot retire it', async () => {
+      vi.useFakeTimers();
+      const { entered, release, writing } = slowIdleWrite();
+      await entered;
+      const held = await heldTurn();
+      // Storage answers slowly for several lease lengths; the claim is renewed meanwhile.
+      await vi.advanceTimersByTimeAsync(3 * AGENT_LEASE_TTL_MS);
+      expect(await retireEndedThreadExecution({ mastra, store: memory, threadId, resourceId, held })).toBe('continues');
+      expect(await current()).toEqual({ kind: 'managed', execution: held });
+      release();
+      await expect(writing).resolves.toBe('done');
+      expect(await savedNotes()).toHaveLength(1);
+      expect(await current()).toEqual({ kind: 'idle' });
+    });
+
+    it('a write that outlives a takeover is rejected instead of landing after the next run started', async () => {
+      vi.useFakeTimers();
+      const { entered, release, writing } = slowIdleWrite();
+      await entered;
+      const held = await heldTurn();
+      // The sender's process stalls: no renewal runs while the store's clock passes the claim's expiry.
+      vi.setSystemTime(Date.now() + 2 * AGENT_LEASE_TTL_MS);
+      expect(await retireEndedThreadExecution({ mastra, store: memory, threadId, resourceId, held })).toBe('retired');
+      const next = await runningExecution('run-2');
+      await admit(next);
+      release();
+      await expect(writing).rejects.toMatchObject({ id: RUN_FENCE_CONFLICT_ERROR_ID });
+      expect(await savedNotes()).toEqual([]);
+      expect(await current()).toEqual({ kind: 'managed', execution: next });
+    });
   });
 
   it('a close the run depends on rejects when storage does not answer, so the caller keeps its state', async () => {

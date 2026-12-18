@@ -1,5 +1,6 @@
 import { sameThreadExecution } from '@internal/core/memory';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
+import { NoopLeaseProvider } from '../../events/pubsub';
 import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { IMastraLogger } from '../../logger';
@@ -19,7 +20,7 @@ import type { WorkflowRunState } from '../../workflows/types';
 import { AGENT_LEASE_TTL_MS } from '../run-ownership';
 import { getSuspendedToolCalls } from '../suspended-run-snapshot';
 import { DurableStepIds } from './constants';
-import { getExecutionClaim, supportsRunFencing } from './execution-fence';
+import { ExecutionFence, getExecutionClaim, supportsRunFencing } from './execution-fence';
 import { getRunRegistryEntry } from './run-registry';
 import { readConsumedSignalIds } from './stored-signal-drain';
 import { trackWaitingThreadAdmission } from './thread-admission-waits';
@@ -403,14 +404,15 @@ export interface ThreadAdmissionRouting {
 const IDLE_TURN_RUN_ID_PREFIX = 'mastra:idle-turn:';
 
 export function isIdleThreadTurn(held: ThreadExecution): boolean {
-  return held.runId === held.ownerId && held.runId.startsWith(IDLE_TURN_RUN_ID_PREFIX);
+  return held.runId.startsWith(IDLE_TURN_RUN_ID_PREFIX);
 }
 
 /**
  * Run `work` while the thread records a short turn of its own, taken only from an idle thread: a run that starts
  * meanwhile waits for it, as for any turn, and sees what `work` wrote. Resolves `busy`, without running `work`, when
- * the thread is not idle. The turn has a claim like a run, so one whose process dies is retired once the claim
- * lapses.
+ * the thread is not idle. The turn has a claim like a run, renewed while `work` runs, so one whose process dies is
+ * retired once the claim lapses. Memory is fenced to the claim: once another sender retired the turn, its writes are
+ * rejected instead of landing after the next run read the conversation.
  */
 export async function runWhileThreadIdle({
   mastra,
@@ -430,27 +432,28 @@ export async function runWhileThreadIdle({
   const workflowsStore = await mastra.getStorage()?.getStore('workflows');
   if (!workflowsStore) throw new Error('Thread admission needs a workflows store');
   const runId = `${IDLE_TURN_RUN_ID_PREFIX}${crypto.randomUUID()}`;
-  const claim = await workflowsStore.claimRunOwnership({ runId, ownerId: runId, leaseMs: AGENT_LEASE_TTL_MS });
-  if (!claim.acquired) return 'busy';
-  const fence: RunFence = { runId, generation: claim.record.generation, ownerId: claim.record.ownerId };
-  const execution: ThreadExecution = {
-    runId,
+  const fence = await ExecutionFence.claim({
+    leaseProvider: NoopLeaseProvider,
+    workflowsStore,
     agentId,
-    generation: fence.generation,
-    ownerId: fence.ownerId,
-    state: 'active',
-  };
+    runId,
+    mode: 'acquire',
+    logger: mastra.getLogger(),
+  });
   try {
+    const execution = threadExecutionOf({ runId, agentId, ...fence.claim });
+    if (!execution) throw new Error('Thread admission needs a workflows store that fences runs');
+    await fence.coverMemory(store);
     const admitted = await transitionAnswered(store, { threadId, resourceId, expected: null, next: execution });
     if (admitted.status !== 'applied') return 'busy';
     try {
-      await work();
+      await fence.run(work);
     } finally {
       await closeThreadExecution({ store, threadId, resourceId, execution, consumedIds: [] });
     }
     return 'done';
   } finally {
-    await workflowsStore.releaseRunOwnership(fence).catch(() => {});
+    await fence.settle(async () => {}).catch(() => {});
   }
 }
 
