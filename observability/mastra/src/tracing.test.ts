@@ -333,6 +333,31 @@ describe('Tracing', () => {
       expect(bridge.executeInContext).toHaveBeenCalledWith(agentSpan.id, expect.any(Function));
     });
 
+    it('should not use an ancestor that already ended as bridge context for a span that spanFilter drops', async () => {
+      const bridge = createMockBridge();
+      const tracing = new DefaultObservabilityInstance({
+        serviceName: 'test-tracing',
+        name: 'test-instance',
+        sampling: { type: SamplingStrategyType.ALWAYS },
+        exporters: [testExporter],
+        bridge,
+        spanFilter: span => span.name !== 'dropped-tool',
+      });
+
+      const agentSpan = tracing.startSpan({
+        type: SpanType.AGENT_RUN,
+        name: 'root-agent',
+        attributes: { agentId: 'agent-123' },
+      });
+      const endedTool = agentSpan.createChildSpan({ type: SpanType.TOOL_CALL, name: 'ended-tool' });
+      const droppedTool = endedTool.createChildSpan({ type: SpanType.TOOL_CALL, name: 'dropped-tool' });
+      endedTool.end();
+
+      await droppedTool.executeInContext(async () => 'ok');
+
+      expect(bridge.executeInContext).toHaveBeenCalledWith(agentSpan.id, expect.any(Function));
+    });
+
     it('should maintain consistent traceId across span hierarchy', () => {
       const tracing = new DefaultObservabilityInstance({
         serviceName: 'test-tracing',
