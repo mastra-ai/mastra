@@ -691,6 +691,19 @@ describe('withdrawal transactions', () => {
     else await first;
     expect(await result).toBe(rollback ? 'allowed' : 'KnowledgeWithdrawnError');
   });
+  it('distinguishes a removed withdrawn note from an ordinary deletion without revealing unreadable notes', async () => {
+    await provision();
+    const { id } = await store.addNote({ pageId, text: 'test', stampScopeIds: [scopeId], mentions: [], provenance });
+    await store.removeNote({ id, deletedBy: provenance.author, provenance });
+    const read = { addresses: ['org:acme'], prefixes: [], children: [] };
+    expect(await store.getNote({ id, read })).toBeNull();
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'gone', entities: [{ kind: 'note', id }], sources: [] }),
+    );
+    expect(await store.getNote({ id, read: { ...read, addresses: [] } })).toBeNull();
+    await expect(store.getNote({ id, read })).rejects.toMatchObject(denied);
+    await expect(store.getNote({ id, read: 'all', includeDeleted: true })).rejects.toMatchObject(denied);
+  });
   it('serializes restore after a marker and rolls back both marker and removal on failure', async () => {
     await provision();
     const note = await store.addNote({ pageId, text: 'test', stampScopeIds: [scopeId], mentions: [], provenance });
