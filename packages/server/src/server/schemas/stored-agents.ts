@@ -274,7 +274,7 @@ const durableConfigSchema = z.union([
     },
     {
       error:
-        'Stored-agent durable configuration only accepts cleanupTimeoutMs. Use createDurableAgent({ agent, ...executionOptions }) for durable execution options.',
+        'Stored-agent durable configuration only accepts cleanupTimeoutMs. Define the agent in code to set other durable options.',
     },
   ),
 ]);

@@ -257,10 +257,11 @@ describe('Knowledge page link index', () => {
   it('leaves a ref longer than the stored ref limit as plain text', async () => {
     const { write, store } = setup();
     const target = await write('Target', 't');
-    const hub = await write('Hub', `See [[Target]] and [[${'x'.repeat(513)}]].`);
+    const oversized = 'x'.repeat((await store()).knowledgeLimits!.linkRefLength + 1);
+    const hub = await write('Hub', `See [[Target]] and [[${oversized}]].`);
     const links = await (await store()).listPageBodyLinkSources({ toPageIds: [target.id] });
     expect(links).toEqual([hub.id]);
-    const rows = await (await store()).listPageBodyLinkSources({ refs: ['x'.repeat(513)] });
+    const rows = await (await store()).listPageBodyLinkSources({ refs: [oversized] });
     expect(rows).toEqual([]);
   });
 

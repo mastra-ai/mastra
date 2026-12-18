@@ -1,6 +1,6 @@
 import { encodeKnowledgeSequenceCursor } from '../storage/domains/knowledge';
 import type { KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
-import { KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
+import { EmbeddingPaused, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 const DEFAULT_LIMIT = 50;
@@ -14,6 +14,8 @@ export interface KnowledgeReembedOptions {
   scope?: string;
   /** Pages handled in this call, 1 to 500. A page's notes, and a sequence page's items, go with it; in a whole-store run, each scope whose page notes are embedded also counts as one. Default 50. */
   limit?: number;
+  /** @experimental Return true to pause before SDK retries an embedding error. Only this call serializes embedding batches. */
+  pauseOnError?: (error: unknown) => boolean;
   /** `nextCursor` from the previous call. Omit to start. */
   cursor?: string;
 }
@@ -22,12 +24,14 @@ export interface KnowledgeReembedOptions {
 export interface KnowledgeReembedResult {
   /** What this call embedded. */
   embedded: { pages: number; notes: number; items: number };
-  /** Pages, notes and sequence items whose embed still failed after Knowledge's own retries (other than rate limiting); the rest of the batch went on. A later run retries them. Items embed in batches of the embedder's per-call size, so one failure lists the items of its batch and of the batches after it in that listing; a failed cleanup of a child-page or deleted item lists only those items. */
+  /** Pages, notes and sequence items whose embed still failed after Knowledge's own retries (other than pauses); the rest of the batch went on. A later run retries them. Items embed in batches of the embedder's per-call size, so one failure lists the items of its batch and of the batches after it in that listing; a failed cleanup of a child-page or deleted item lists only those items. */
   failed: Array<{ kind: 'page' | 'note' | 'item'; id: string; error: string }>;
   /** Pages longer than the chunk cap: embedded up to it, the rest is found by keyword search only. */
   overChunkCap: Array<{ pageId: string; chunks: number }>;
   /** The embedder kept rate limiting, so the call stopped early. Wait before passing `nextCursor`, which resumes where it stopped, mid-page if need be. `embedded` and `failed` still count what this call got done. */
   rateLimited?: true;
+  /** @experimental The caller requested a pause. Resume with nextCursor, the same scope and pauseOnError enabled. */
+  paused?: true;
   /** Pass it to the next call to go on. Absent when everything has been handled. */
   nextCursor?: string;
 }
@@ -41,7 +45,7 @@ export interface KnowledgeReembedResult {
 type ScopePath = Array<{ p: string | null; c?: string }>;
 
 /**
- * Progress inside the page (or scope page) the position points at, kept when a 429 stops a call
+ * Progress inside the page (or scope page) the position points at, kept when a pause stops a call
  * part way through it: `bc` body chunks already stored, `body` once the whole page is embedded, then
  * notes from listing cursor `nc` with `ns` of that listing already handled, then, on a sequence page,
  * `notes` once its notes are done and items after item cursor `ic`. `ic` names the last item
@@ -75,17 +79,22 @@ function decode(cursor: string, scope: string | undefined): Position {
   return position;
 }
 
-/** A 429 from the embedder, whether thrown directly or as the last try of a retry error. */
-export function isRateLimit(error: unknown): boolean {
+/** Caller-selected pauses are opt-in; throttling also includes wrapped SDK retry errors. */
+export function pauseReason(error: unknown): 'rateLimited' | 'paused' | undefined {
+  if (error instanceof EmbeddingPaused) return 'paused';
   const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
-  return e?.statusCode === 429 || e?.lastError?.statusCode === 429;
+  return e?.statusCode === 429 || e?.lastError?.statusCode === 429 ? 'rateLimited' : undefined;
 }
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-class RateLimited extends Error {}
+class Paused extends Error {
+  constructor(readonly reason: 'rateLimited' | 'paused') {
+    super(reason);
+  }
+}
 
 /**
  * Embeds existing pages and notes in batches, without changing them. Each call handles up to
@@ -135,7 +144,8 @@ export async function reembedKnowledge(
           await index.indexNote(note);
           result.embedded.notes++;
         } catch (error) {
-          if (isRateLimit(error)) throw new RateLimited();
+          const reason = pauseReason(error);
+          if (reason) throw new Paused(reason);
           result.failed.push({ kind: 'note', id: note.id, error: message(error) });
         }
         item = { ...item, ns: item.ns + 1 };
@@ -171,12 +181,13 @@ export async function reembedKnowledge(
             if (cleanupFailed.has(entry.id)) result.failed.push({ kind: 'item', id: entry.id, error: cleanupError });
           }
         };
-        if (isRateLimit(error)) {
+        const reason = pauseReason(error);
+        if (reason) {
           // Items after `handled` are retried on resume; report the cleanup failures before it now.
           failCleanup(items.slice(0, handled));
           // Resume after the last item handled, so a quota window smaller than one listing still moves on.
           if (handled) item = { ...item, ic: encodeKnowledgeSequenceCursor(items[handled - 1]!) };
-          throw new RateLimited();
+          throw new Paused(reason);
         }
         failCleanup(items);
         for (const entry of items.slice(handled)) {
@@ -196,10 +207,11 @@ export async function reembedKnowledge(
         result.embedded.pages++;
         if (chunks > KNOWLEDGE_MAX_PAGE_CHUNKS) result.overChunkCap.push({ pageId: page.id, chunks });
       } catch (error) {
-        if (isRateLimit(error)) {
+        const reason = pauseReason(error);
+        if (reason) {
           const stored = (error as { knowledgeStoredChunks?: number }).knowledgeStoredChunks;
           if (stored) item = { ...item, bc: stored };
-          throw new RateLimited();
+          throw new Paused(reason);
         }
         result.failed.push({ kind: 'page', id: page.id, error: message(error) });
       }
@@ -269,8 +281,8 @@ export async function reembedKnowledge(
       handled++;
     }
   } catch (error) {
-    if (!(error instanceof RateLimited)) throw error;
-    result.rateLimited = true;
+    if (!(error instanceof Paused)) throw error;
+    result[error.reason] = true;
     if (position && (item.body || item.bc || item.ns > 0 || item.nc || item.notes)) position = { ...position, item };
   }
 
