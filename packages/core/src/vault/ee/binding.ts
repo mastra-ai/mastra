@@ -3,7 +3,7 @@ import type { Vault, VaultBroker, VaultSubject, VaultBindingOptions, VaultBindin
 export async function bind(
   vault: Pick<Vault, 'startSession' | 'endSession'>,
   persistence: {
-    grants(owner: VaultSubject): VaultBroker['grants'];
+    grants(owner: VaultSubject, principal: { userId?: string; agentId?: string }): VaultBroker['grants'];
     decode(id: string, raw: string): Promise<string>;
     read(input: { id: string }): Promise<string | null>;
     write(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
@@ -71,7 +71,7 @@ export async function bind(
   let current: { sessionId: string; remove?: () => Promise<void> } | undefined;
   const owner = { kind: target.type, id: bindingId ?? crypto.randomUUID() } as const;
   const id = owner.id;
-  const grants = persistence.grants(owner);
+  const grants = persistence.grants(owner, { userId, agentId });
   const { read, write } = persistence;
   const identity = JSON.stringify({
     orgId,
@@ -271,7 +271,7 @@ export async function bind(
       refresh: ({ grantId }) =>
         run(async () => {
           const grant = (await grants.list(scope)).find(g => g.id === grantId);
-          if (!grant || grant.credential.type !== 'source') throw new Error('Expected an active binding source grant');
+          if (!grant || grant.credential.type === 'static') throw new Error('Expected an active binding source grant');
           const { raw, record } = await active();
           record.revisions = { ...record.revisions, [grantId]: crypto.randomUUID() };
           if (!(await write({ id, expected: raw, value: JSON.stringify(record) })))

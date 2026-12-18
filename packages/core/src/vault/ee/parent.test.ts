@@ -1,0 +1,197 @@
+import { expect, it } from 'vitest';
+import { InMemoryStore } from '../../storage/mock';
+import { Vault, HmacGrantSigner } from './index';
+import type { CredentialSourceRequest } from './index';
+
+const scope = { orgId: 'org', projectId: 'project', environmentId: 'prod' };
+const url = (host = 'api.example.com') => new URL(`https://${host}/user`);
+
+async function setup() {
+  const db = new InMemoryStore();
+  await db.init();
+  const storage = (await db.getStore('vault'))!;
+  const seen: CredentialSourceRequest[] = [];
+  const vault = new Vault({
+    storage,
+    encryptionKey: 'e'.repeat(32),
+    signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
+    onAudit: () => {},
+    sources: [
+      {
+        id: 'sa',
+        hosts: ['*.example.com'],
+        authorize: async () => true,
+        resolve: async input => {
+          seen.push(input);
+          return { headers: { authorization: `minted-from:${input.secret}` } };
+        },
+      },
+    ],
+  });
+  const bind = (owner: { userId?: string; agentId?: string }, sandboxId = 'sb') =>
+    vault.bind({
+      ...scope,
+      ...owner,
+      proxyUrl: 'https://vault.example.com',
+      delivery: { type: 'remote' },
+      target: { type: 'sandbox', sandboxId },
+    });
+  const check = (token: string | undefined, host?: string) =>
+    vault.check({ token, request: { method: 'GET', url: url(host) } });
+  // Simulates an attacker with write access to the database: overwrites a grant row in place.
+  const tamper = (row: Awaited<ReturnType<typeof storage.listActiveGrants>>[number]) =>
+    (storage as unknown as { db: { vaultGrants: Map<string, unknown> } }).db.vaultGrants.set(row.id, row);
+  return { storage, vault, bind, check, seen, tamper };
+}
+
+it('encrypts source grant secrets and hands them only to the source', async () => {
+  const { storage, vault, check, seen, tamper } = await setup();
+  const grant = await vault.grants.create({
+    ...scope,
+    userId: 'alice',
+    label: 'gcp',
+    credential: { type: 'source', source: 'sa', params: { project: 'p' }, secret: 'service-account-json' },
+  });
+  expect(JSON.stringify(grant)).not.toContain('service-account-json');
+  const [row] = await storage.listActiveGrants({ ...scope, ownerKind: 'user', ownerId: 'alice' });
+  expect(JSON.stringify(row)).not.toContain('service-account-json');
+  expect(row!.secretCiphertext).toBeTruthy();
+
+  const token = await vault.startSession({
+    ...scope,
+    principal: { userId: 'alice' },
+    target: { type: 'server', serverId: 'api' },
+  });
+  expect(await check(token)).toMatchObject({
+    ok: true,
+    headers: { authorization: 'minted-from:service-account-json' },
+  });
+  expect(seen[0]!.secret).toBe('service-account-json');
+
+  // A ciphertext moved onto another grant does not decrypt: it is bound to the grant id.
+  const other = await vault.grants.create({
+    ...scope,
+    userId: 'bob',
+    label: 'x',
+    credential: { type: 'source', source: 'sa' },
+  });
+  const [bobRow] = await storage.listActiveGrants({ ...scope, ownerKind: 'user', ownerId: 'bob' });
+  tamper({ ...bobRow!, id: other.id, secretCiphertext: row!.secretCiphertext });
+  const bobToken = await vault.startSession({
+    ...scope,
+    principal: { userId: 'bob' },
+    target: { type: 'server', serverId: 'api' },
+  });
+  expect(await check(bobToken)).toMatchObject({ ok: false });
+});
+
+it('refuses source grant secrets without an encryption key', async () => {
+  const db = new InMemoryStore();
+  await db.init();
+  const vault = new Vault({
+    storage: (await db.getStore('vault'))!,
+    signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
+    sources: [
+      { id: 'sa', hosts: ['*.example.com'], authorize: async () => true, resolve: async () => ({ headers: {} }) },
+    ],
+  });
+  await expect(
+    vault.grants.create({
+      ...scope,
+      userId: 'alice',
+      label: 'x',
+      credential: { type: 'source', source: 'sa', secret: 's' },
+    }),
+  ).rejects.toThrow('encryption key');
+});
+
+it('lets a binding borrow its principal grant and loses it the moment the parent is revoked', async () => {
+  const { vault, bind, check } = await setup();
+  const parent = await vault.grants.create({
+    ...scope,
+    userId: 'alice',
+    label: 'gcp',
+    credential: { type: 'source', source: 'sa', secret: 'sa-key' },
+  });
+  const binding = await bind({ userId: 'alice' });
+  const link = await binding.grants.add({
+    label: 'gcp',
+    hosts: ['api.example.com'],
+    credential: { type: 'parent', grantId: parent.id },
+  });
+  expect(link.credential).toEqual({ type: 'parent', grantId: parent.id });
+  const token = binding.config.env.MASTRA_VAULT_TOKEN;
+  expect(await check(token)).toMatchObject({ ok: true, headers: { authorization: 'minted-from:sa-key' } });
+  // The link narrowed hosts; the parent's wider hosts do not leak through.
+  expect(await check(token, 'logs.example.com')).toMatchObject({ ok: false });
+
+  await vault.grants.revoke({ ...scope, userId: 'alice', grantId: parent.id });
+  expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
+
+it('refuses links to grants the binding principal cannot use', async () => {
+  const { vault, bind } = await setup();
+  const bobs = await vault.grants.create({
+    ...scope,
+    userId: 'bob',
+    label: 'b',
+    credential: { type: 'source', source: 'sa' },
+  });
+  const delegated = await vault.grants.create({
+    ...scope,
+    userId: 'alice',
+    label: 'a',
+    delegateAgentId: 'reviewer',
+    credential: { type: 'source', source: 'sa' },
+  });
+  const other = await vault.grants.create({
+    ...scope,
+    environmentId: 'dev',
+    userId: 'alice',
+    label: 'dev',
+    credential: { type: 'source', source: 'sa' },
+  });
+  const alice = await bind({ userId: 'alice' });
+  const add = (b: typeof alice, grantId: string, hosts?: string[]) =>
+    b.grants.add({ label: 'l', hosts, credential: { type: 'parent', grantId } });
+
+  await expect(add(alice, bobs.id)).rejects.toThrow('not usable');
+  await expect(add(alice, other.id)).rejects.toThrow('not usable');
+  await expect(add(await bind({ agentId: 'deployer' }), delegated.id)).rejects.toThrow('not usable');
+  // Acting for alice is not enough: only her delegate agent may borrow a delegated grant.
+  const asDeployer = await bind({ userId: 'alice', agentId: 'deployer' });
+  await expect(add(asDeployer, delegated.id)).rejects.toThrow('not usable');
+  const asReviewer = await bind({ userId: 'alice', agentId: 'reviewer' });
+  await expect(add(asReviewer, delegated.id)).resolves.toMatchObject({ credential: { type: 'parent' } });
+  const own = await vault.grants.create({
+    ...scope,
+    userId: 'alice',
+    label: 'o',
+    hosts: ['api.example.com'],
+    credential: { type: 'source', source: 'sa' },
+  });
+  await expect(add(alice, own.id, ['other.example.com'])).rejects.toThrow('Hosts not allowed by parent');
+  // Links cannot chain, and only bindings can link.
+  const link = await add(alice, own.id);
+  await expect(add(await bind({ userId: 'alice' }, 'sb2'), link.id)).rejects.toThrow('not usable');
+  await expect(
+    vault.grants.create({ ...scope, userId: 'alice', label: 'x', credential: { type: 'parent', grantId: own.id } }),
+  ).rejects.toThrow('Only binding grants');
+});
+
+it('fails closed when a parent row is tampered after the link is made', async () => {
+  const { storage, vault, bind, check, tamper } = await setup();
+  const parent = await vault.grants.create({
+    ...scope,
+    userId: 'alice',
+    label: 'p',
+    credential: { type: 'source', source: 'sa' },
+  });
+  const binding = await bind({ userId: 'alice' });
+  await binding.grants.add({ label: 'l', credential: { type: 'parent', grantId: parent.id } });
+  const token = binding.config.env.MASTRA_VAULT_TOKEN;
+  expect(await check(token)).toMatchObject({ ok: true });
+  const [row] = await storage.listActiveGrants({ ...scope, ownerKind: 'user', ownerId: 'alice' });
+  tamper({ ...row!, hosts: ['*.evil.com', ...row!.hosts] });
+  expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
