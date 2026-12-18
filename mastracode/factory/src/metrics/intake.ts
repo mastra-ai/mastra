@@ -8,6 +8,10 @@ export function recordIntakeEvent(source: IntakeSource, outcome: string): void {
   factoryMetrics().count('intake', 'mastra_factory_intake_events_total', { source, outcome });
 }
 
+export function recordIntakeReplay(source: IntakeSource, kind: string, count = 1): void {
+  factoryMetrics().count('intake', 'mastra_factory_intake_replayed_total', { source, kind }, count);
+}
+
 // When each source's reconcile sweep of each kind last finished cleanly, in this process.
 const lastSweepAt = new Map<string, { source: IntakeSource; kind: string; at: number }>();
 
@@ -33,8 +37,7 @@ export function recordReconcileSweep(
 ): void {
   const metrics = factoryMetrics();
   if (!metrics.enabled('intake')) return;
-  if (result.replayed > 0)
-    metrics.count('intake', 'mastra_factory_intake_replayed_total', { source, kind }, result.replayed);
+  if (result.replayed > 0) recordIntakeReplay(source, kind, result.replayed);
   if (result.ok) lastSweepAt.set(`${source}:${kind}`, { source, kind, at: Date.now() });
   else metrics.count('intake', 'mastra_factory_intake_sweep_failures_total', { source, kind });
 }

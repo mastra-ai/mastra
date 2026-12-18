@@ -14,9 +14,23 @@ export const intakeTarget = z.object({
 export const intakeEvent = z
   .object({
     integrationId: z.literal('github'),
+    reconciliation: z.enum(['issues','open','merge_close']).optional(),
     installationId: identity,
     sourceId: identity,
-    kind: z.literal('issue'),
+    kind: z.enum(['issue', 'pull-request']),
+    pullRequest: z
+      .object({
+        headBranch: z.string(),
+        baseBranch: z.string(),
+        headSha: z.string().optional(),
+        headRepositoryId: z.number().nullable().optional(),
+        tracked: z.boolean().optional(),
+        draft: z.boolean(),
+        merged: z.boolean(),
+        requestedReviewers: z.array(identity),
+        closingIssues: z.array(z.number().int().positive()),
+      })
+      .optional(),
     externalId: identity,
     deliveryId: identity,
     targets: z
@@ -37,13 +51,28 @@ export const intakeEvent = z
     }),
     change: z
       .object({
-        action: z.enum(['opened', 'reopened', 'closed', 'edited', 'assigned', 'unassigned', 'labeled', 'unlabeled']),
+        action: z.enum([
+          'opened',
+          'reopened',
+          'closed',
+          'edited',
+          'assigned',
+          'unassigned',
+          'labeled',
+          'unlabeled',
+          'synchronize',
+          'review_requested',
+        ]),
+        label: z.string().optional(),
+        assignee: identity.optional(),
+        reviewer: identity.optional(),
         actor: z.object({ login: identity, type: z.string().optional() }),
         titleChanged: z.boolean(),
         bodyChanged: z.boolean(),
       })
       .optional(),
   })
+  .refine(event => (event.kind === 'pull-request') === Boolean(event.pullRequest))
   .refine(event => Buffer.byteLength(JSON.stringify(event)) <= 256 * 1024, 'Intake observation too large');
 
 export type IntakeEvent = z.infer<typeof intakeEvent>;

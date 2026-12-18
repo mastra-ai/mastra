@@ -2,6 +2,7 @@ import { EventEmitterPubSub } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
 import { Hono } from 'hono';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import * as metrics from '../metrics/intake.js';
 import { intakeRunGuard } from '../routes/intake-run-guard.js';
 import { createPlaintextFactorySecretEncryption } from '../secret-encryption.js';
 import { IntakeStorage } from '../storage/domains/intake/base.js';
@@ -196,6 +197,33 @@ it('blocks hosted reads and direct, event and schedule starts while retaining lo
       expect((await app.request(url, { method: 'POST', body: JSON.stringify(body) })).status).toBe(404);
     expect((await app.request('/api/workflows/other/start', { method: 'POST' })).status).toBe(200);
   }
+});
+
+it('counts only committed discovery replays, once after a retry', async () => {
+  const { a, storage } = await pair();
+  const count = vi.spyOn(metrics, 'recordIntakeReplay');
+  let attempts = 0;
+  const workflow = createIntakeWorkflow(a, async event => {
+    if (++attempts === 1) throw Error('offline');
+    return { status: event.deliveryId === 'duplicate' ? 'replayed' : 'committed', revision: null };
+  });
+  const host = new Mastra({ storage, workflows: { [workflow.id]: workflow }, logger: false });
+  onTestFinished(async () => {
+    count.mockRestore();
+    await host.stopWorkers();
+  });
+  for (const deliveryId of ['repair', 'duplicate', 'ordinary']) {
+    const id = await a.accept({
+      ...opened,
+      deliveryId,
+      change: undefined,
+      reconciliation: deliveryId === 'ordinary' ? undefined : 'issues',
+    });
+    const run = await workflow.createRun({ runId: id });
+    expect((await run.start({ inputData: { id } })).status).toBe('success');
+  }
+  expect(attempts).toBe(4);
+  expect(count).toHaveBeenCalledExactlyOnceWith('github', 'issues');
 });
 
 it('quarantines a failed delivery, advances its queue and permits a later redelivery', async () => {

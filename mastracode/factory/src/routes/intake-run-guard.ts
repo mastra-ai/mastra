@@ -1,5 +1,6 @@
 import type { MiddlewareHandler } from 'hono';
 import { z } from 'zod';
+import { DISCOVERY_ID } from '../integrations/intake-discovery-workflow.js';
 import { INTAKE_WORKFLOW_ID } from '../integrations/intake-workflow.js';
 
 // Runs can span organizations. Only a trusted local Studio may read them;
@@ -13,7 +14,12 @@ export function intakeRunGuard(authenticated: boolean): MiddlewareHandler {
       return c.json({ error: 'Invalid path' }, 400);
     }
     const write = !['GET', 'HEAD'].includes(c.req.method);
-    if ((authenticated || write) && path.split('/workflows/')[1]?.split('/')[0] === INTAKE_WORKFLOW_ID) {
+    const owned = z.enum([INTAKE_WORKFLOW_ID, DISCOVERY_ID]);
+    if (
+      (authenticated || write) &&
+      (owned.safeParse(path.split('/workflows/')[1]?.split('/')[0]).success ||
+        path.includes(`/schedules/schedule_${DISCOVERY_ID}-`))
+    ) {
       return c.json({ error: 'Not found' }, 404);
     }
     if (write && /\/(schedules|workflows\/events)\/?$/.test(path)) {
@@ -21,7 +27,7 @@ export function intakeRunGuard(authenticated: boolean): MiddlewareHandler {
         .clone()
         .json()
         .catch(() => undefined);
-      const direct = z.object({ workflowId: z.literal(INTAKE_WORKFLOW_ID) });
+      const direct = z.object({ workflowId: owned });
       const indirect = z.object({ event: z.object({ data: direct }) });
       if (direct.safeParse(body).success || indirect.safeParse(body).success)
         return c.json({ error: 'Not found' }, 404);

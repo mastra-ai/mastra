@@ -1748,6 +1748,8 @@ describe('PlatformGithubIntegration', () => {
       assignees: ['linus'],
       requestedReviewers: ['margaret'],
       headBranch: 'feat/intake',
+      headSha: 'abc',
+      updatedAt: '2026-07-02T00:00:00Z',
       baseBranch: 'main',
       author: 'ada',
       createdAt: '2026-07-01T00:00:00Z',
