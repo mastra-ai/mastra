@@ -1032,6 +1032,22 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
     expect(read(true, schema, { entries: [{ key: 'a', value: 1 }] }).value).toEqual({ a: 1 });
   });
 
+  it('round trips propertyNames-only maps without opening closed objects', async () => {
+    const map: JSONSchema7 = { type: 'object', propertyNames: { pattern: '^[a-z]+$' } };
+    const encoded = entries(true, { type: 'string', pattern: '^[a-z]+$' });
+    expect(sentRoot(map, true).properties.entries).toEqual(encoded);
+    expect(sentProperty(map, true)).toEqual(encoded);
+    expect(sentProperty(map, false)).toEqual(map);
+    expect(sentProperty({ type: 'object', propertyNames: true }, true)).toEqual(entries(true));
+    expect(sentProperty({ type: 'object' }, true)).toEqual(closed({}));
+    expect(sentProperty({ ...map, additionalProperties: false }, true)).toEqual(closed({}));
+    const input = [{ key: 'color', value: 'red' }];
+    const root = layer(true).processToCompatSchema(map);
+    const nested = layer(true).processToCompatSchema(rootFor(map));
+    expect(await root['~standard'].validate({ entries: input })).toEqual({ value: { color: 'red' } });
+    expect(await nested['~standard'].validate({ v: input })).toEqual({ value: { v: { color: 'red' } } });
+  });
+
   it('round trips explicit additionalProperties true maps at the root and nested', async () => {
     const map: JSONSchema7 = { type: 'object', additionalProperties: true };
     const input = [
