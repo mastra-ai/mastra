@@ -2328,9 +2328,13 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
               .page(args.page, undefined, { createsNothing: true })
               .catch((error: unknown) => error as Error);
             if (existing instanceof Error) {
-              const refScope = args.page.split('#')[0]!;
-              if (!(await run.defersScopeToWrite(refScope, 'editor'))) throw existing;
-              if (args.scope !== refScope) throw notItsScope(refScope);
+              // Not there yet: the lookup below may create its scope, so the scope must be the one the reference
+              // points into. The lookup and the check after it still decide whether the edit is allowed.
+              const addresses = run.addressesOf(args.page);
+              if (!addresses.length) throw existing;
+              const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+              const scope = named?.isScope ? named.address : args.scope;
+              if (!addresses.includes(scope)) throw notItsScope(addresses[0]!);
             } else {
               await checkScope(await run.scopeOf(existing));
             }

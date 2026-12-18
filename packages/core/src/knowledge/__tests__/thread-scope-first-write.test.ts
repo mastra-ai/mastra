@@ -123,6 +123,16 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     expect((await thread())?.body).toBe('Notes');
   });
 
+  it('an edit of the uncreated thread by a name variant takes its own scope and creates it; another scope is refused first', async () => {
+    await expect(
+      call('knowledge_page', { op: 'write', page: 'Thread:t-1', scope: 'org:acme', body: 'x' }),
+    ).rejects.toThrow('"Thread:t-1" lives in scope "thread:t-1"; editing it takes that scope or none.');
+    expect(await thread()).toBeUndefined();
+
+    await call('knowledge_page', { op: 'write', page: 'Thread:t-1', scope: 'thread:t-1', body: 'Variant' });
+    expect((await thread())?.body).toBe('Variant');
+  });
+
   it('a path create into the thread that is refused before writing creates no thread or resource', async () => {
     await expect(
       call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: `Trips/${'x'.repeat(300)}` }),
