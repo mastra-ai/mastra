@@ -49,7 +49,11 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       const [fromPageId, fromItemId] = JSON.parse(key);
       for (const row of rows) links.push({ ...row, fromPageId, fromItemId });
     }
-    return { deleted, links };
+    const liveChildren = new Map<string, number>();
+    const increment = (id: string) => liveChildren.set(id, (liveChildren.get(id) ?? 0) + 1);
+    for (const note of pages.notes.values()) if (!note.deletedAt) increment(note.pageId);
+    for (const item of sequences.items.values()) if (!item.deletedAt && !item.pageId) increment(item.sequenceId);
+    return { deleted, liveChildren, links };
   }
   override get withdrawals() {
     return this.#rootWithdrawals;

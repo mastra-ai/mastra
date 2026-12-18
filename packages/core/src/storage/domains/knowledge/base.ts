@@ -394,6 +394,8 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
   async getArchiveMetadata(): Promise<{
     deleted: number;
+    /** Undeleted notes and standalone items, including those under excluded pages. */
+    liveChildren: Map<string, number>;
     links: (KnowledgePageBodyLink & { fromPageId: string; fromItemId: string | null })[];
   }> {
     throw new KnowledgeUnsupportedCapabilityError('getArchiveMetadata');

@@ -188,6 +188,12 @@ export class KnowledgePG extends KnowledgeStorage {
   override async getArchiveMetadata() {
     const prefix = this.#schemaName ? `"${this.#schemaName.replaceAll('"', '""')}".` : '';
     const count = `SELECT (SELECT count(*) FROM ${prefix}mastra_knowledge_pages WHERE "deletedAt" IS NOT NULL) + (SELECT count(*) FROM ${prefix}mastra_knowledge_notes WHERE "deletedAt" IS NOT NULL) + (SELECT count(*) FROM ${prefix}mastra_knowledge_sequence_items WHERE "deletedAt" IS NOT NULL AND "pageId" IS NULL) AS n`;
+    const children = `SELECT owner, count(*) AS n FROM (
+      SELECT "pageId" AS owner FROM ${prefix}mastra_knowledge_notes WHERE "deletedAt" IS NULL
+      UNION ALL
+      SELECT "sequenceId" AS owner FROM ${prefix}mastra_knowledge_sequence_items WHERE "deletedAt" IS NULL AND "pageId" IS NULL
+    ) AS live GROUP BY owner LIMIT 100001`;
+    const counts = await this.#client.manyOrNone<{ owner: string; n: string }>(children);
     const query = `SELECT "fromPageId",NULL AS "fromItemId","ref","toPageId","toItemId","count" FROM ${prefix}mastra_knowledge_page_links UNION ALL SELECT "sequenceId","itemId","ref","toPageId","toItemId","count" FROM ${prefix}mastra_knowledge_sequence_item_links LIMIT 100001`;
     const [total] = await this.#client.manyOrNone<{ n: string }>(count);
     const rows =
@@ -196,6 +202,7 @@ export class KnowledgePG extends KnowledgeStorage {
       );
     return {
       deleted: Number(total?.n),
+      liveChildren: new Map(counts.map(row => [String(row.owner), Number(row.n)])),
       links: rows.map(r => ({
         fromPageId: String(r.fromPageId),
         fromItemId: r.fromItemId == null ? null : String(r.fromItemId),

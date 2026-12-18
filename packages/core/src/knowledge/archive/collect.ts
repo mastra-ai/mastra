@@ -206,6 +206,12 @@ export async function collect(
     }
   }
   for await (const batch of pages(cursor => tx.listPages({ read, cursor, limit }))) await visit(batch.pages);
+  // Child pagers only visit visible parents. Count the other children without reading their payloads.
+  check(metadata.liveChildren.size <= 100000);
+  for (const [owner, count] of metadata.liveChildren) {
+    check(Number.isSafeInteger(count) && count > 0);
+    if (!visible.has(owner)) omissions.dependent += count;
+  }
   const items = new Map<string, [string, string]>();
   for (const id of visible) {
     const parent = parents.get(id);
