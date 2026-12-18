@@ -17,8 +17,11 @@ export function SidebarNavFold({ open, className, children, ...props }: SidebarN
       inert={!open}
       data-slot="sidebar-nav-fold"
       className={cn(
-        'grid transition-[grid-template-rows,opacity] ease-out-custom motion-reduce:transition-none',
-        open ? 'grid-rows-[1fr] duration-normal' : 'grid-rows-[0fr] opacity-0 duration-fast',
+        // Space and rows change together, never one after the other; closing fades the rows faster than it closes.
+        'grid [--fold-ease:cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+        open
+          ? 'grid-rows-[1fr] [transition:grid-template-rows_180ms_var(--fold-ease),opacity_180ms_var(--fold-ease)]'
+          : 'grid-rows-[0fr] opacity-0 [transition:grid-template-rows_180ms_var(--fold-ease),opacity_100ms_ease-out]',
       )}
     >
       <SidebarNavList {...props} className={cn('min-h-0 overflow-hidden', className)}>

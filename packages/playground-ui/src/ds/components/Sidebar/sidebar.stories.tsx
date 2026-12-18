@@ -18,12 +18,15 @@ import { TooltipProvider } from '@/ds/components/Tooltip';
 import { LogsIcon, MetricsIcon, TraceIcon } from '@/ds/icons';
 import { IconAgents } from '@/ds/icons/central/IconAgents';
 import { IconBell2 } from '@/ds/icons/central/IconBell2';
+import { IconBlocks } from '@/ds/icons/central/IconBlocks';
 import { IconBox } from '@/ds/icons/central/IconBox';
+import { IconCloud } from '@/ds/icons/central/IconCloud';
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { IconHome } from '@/ds/icons/central/IconHome';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
 import { IconLab } from '@/ds/icons/central/IconLab';
 import { IconLayoutGrid1 } from '@/ds/icons/central/IconLayoutGrid1';
+import { IconLibrary } from '@/ds/icons/central/IconLibrary';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
 import { IconPlugin1 } from '@/ds/icons/central/IconPlugin1';
@@ -539,6 +542,15 @@ export const ShowMoreRow: Story = {
 
 const GROUPS = [
   {
+    key: 'resources',
+    title: 'Resources',
+    icon: <IconBlocks />,
+    links: [
+      { name: 'Knowledge', url: '#knowledge', icon: <IconLibrary /> },
+      { name: 'Connect', url: '#connect', icon: <IconPlugin1 /> },
+    ],
+  },
+  {
     key: 'observability',
     title: 'Observability',
     icon: <MetricsIcon />,
@@ -550,7 +562,7 @@ const GROUPS = [
   {
     key: 'infrastructure',
     title: 'Infrastructure',
-    icon: <IconServer1 />,
+    icon: <IconCloud />,
     links: [
       { name: 'Deploys', url: '#deploys', icon: <IconBox /> },
       { name: 'Settings', url: '#settings', icon: <IconSettingsGear5 /> },

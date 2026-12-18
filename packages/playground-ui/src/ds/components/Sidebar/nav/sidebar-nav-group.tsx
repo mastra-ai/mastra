@@ -23,7 +23,7 @@ export type SidebarNavGroupProps = {
 const pagesClassName = [
   'relative pt-px',
   'before:pointer-events-none before:absolute before:inset-y-0 before:z-10 before:w-px before:bg-border-strong',
-  'before:left-[calc(var(--sidebar-inside)+(var(--spacing-icon-md)-1px)/2)]',
+  'before:left-[calc(var(--sidebar-inside)+8px)]',
   '[&>li>a]:pl-[calc(var(--sidebar-inside)+var(--spacing-icon-md))]',
 ].join(' ');
 
@@ -54,7 +54,11 @@ export function SidebarNavGroup({
           {icon}
           <SidebarNavLabel state={state}>{title}</SidebarNavLabel>
           {state === 'collapsed' ? null : (
-            <DisclosureChevron direction="right" className="!size-icon-xs !text-hint-icon" />
+            // Turns with the same timing as the pages folding under it.
+            <DisclosureChevron
+              direction="right"
+              className="!size-icon-sm !text-hint-icon duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]"
+            />
           )}
         </button>
       }
