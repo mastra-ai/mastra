@@ -2,4 +2,4 @@
 'mastra': patch
 ---
 
-Updated `mastra api` so the Factory session activity command describes the new `sessionStatuses` field.
+Updated the Factory route metadata that `mastra api` bundles with the new `sessionStatuses` field of the session activity response.
