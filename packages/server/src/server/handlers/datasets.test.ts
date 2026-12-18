@@ -1086,6 +1086,36 @@ describe('Datasets Handlers', () => {
       expect(listed.results).toHaveLength(2);
     });
 
+    it("finalizes as failed when the body's status says so, and as completed without one", async () => {
+      const { dataset, item1 } = await setupDatasetWithItems();
+      const finalize = (experimentId: string, body: unknown) =>
+        invokeRoute(FINALIZE_EXPERIMENT_ROUTE, {
+          mastra,
+          requestContext: new RequestContext(),
+          pathParams: { datasetId: dataset.id, experimentId },
+          body,
+        });
+
+      const failedRun = await dataset.createExperiment({});
+      await dataset.submitExperimentResult({ experimentId: failedRun.experimentId, itemId: item1.id, output: 'ok' });
+
+      const invalid = await finalize(failedRun.experimentId, { status: 'cancelled' });
+      expect(invalid.status).toBe(400);
+
+      const failed = await finalize(failedRun.experimentId, { status: 'failed' });
+      expect(failed.status).toBe(200);
+      expect(failed.body).toMatchObject({ status: 'failed', succeededCount: 1, skippedCount: 1 });
+      expect((await dataset.getExperiment({ experimentId: failedRun.experimentId }))?.status).toBe('failed');
+
+      // Older clients send an empty body, or none.
+      for (const body of [{}, undefined]) {
+        const { experimentId } = await dataset.createExperiment({});
+        const completed = await finalize(experimentId, body);
+        expect(completed.status).toBe(200);
+        expect(completed.body).toMatchObject({ status: 'completed', skippedCount: 2 });
+      }
+    });
+
     it('rejects updating a result through a dataset the experiment does not belong to', async () => {
       const { dataset, item1 } = await setupDatasetWithItems();
       const other = await mastra.datasets.create({ name: 'Other DS' });

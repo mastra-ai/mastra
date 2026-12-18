@@ -40,6 +40,7 @@ import {
   rejectUnsupported,
   revive,
   unsupportedMethod,
+  SCORES_NOT_STORED_DETAIL,
 } from './http';
 
 type ItemsPage = { items: object[]; pagination: PaginationInfo };
@@ -49,7 +50,6 @@ const DRIVE_IT_YOURSELF =
 
 // The Platform answers 502 with this `detail` when it saved the result but couldn't confirm its scores
 // were stored. Matched by text until the Platform gives this case a stable error code.
-const SCORES_NOT_STORED_DETAIL = 'Scores could not be stored';
 const SCORES_UNCONFIRMED_ERROR = "The Platform couldn't confirm this score was stored";
 
 function scoresUnconfirmed(error: unknown): boolean {
@@ -101,11 +101,16 @@ export class PlatformDataset extends Dataset {
   ): Promise<DatasetRecord> {
     rejectUnsupported('update', input, ['filters']);
     const { inputSchema, groundTruthSchema, ...rest } = input;
-    const record = await this.#http.send<object>('PATCH', datasetPath(this.id), {
-      ...rest,
-      ...(inputSchema !== undefined ? { inputSchema: toJsonSchema(inputSchema) } : {}),
-      ...(groundTruthSchema !== undefined ? { groundTruthSchema: toJsonSchema(groundTruthSchema) } : {}),
-    });
+    const record = await this.#http.send<object>(
+      'PATCH',
+      datasetPath(this.id),
+      {
+        ...rest,
+        ...(inputSchema !== undefined ? { inputSchema: toJsonSchema(inputSchema) } : {}),
+        ...(groundTruthSchema !== undefined ? { groundTruthSchema: toJsonSchema(groundTruthSchema) } : {}),
+      },
+      { idempotent: true },
+    );
     return revive<DatasetRecord>(record, DATASET_DATES);
   }
 
@@ -115,9 +120,13 @@ export class PlatformDataset extends Dataset {
   }
 
   override async addItems(input: { items: DatasetItemPayload[] }): Promise<DatasetItem[]> {
-    const { items } = await this.#http.send<{ items: object[] }>('POST', datasetPath(this.id, 'items', 'batch'), {
-      items: input.items,
-    });
+    // The Platform matches items by `externalId`, so a repeated batch where every item has one adds nothing twice.
+    const { items } = await this.#http.send<{ items: object[] }>(
+      'POST',
+      datasetPath(this.id, 'items', 'batch'),
+      { items: input.items },
+      { idempotent: input.items.every(item => Boolean(item.externalId)) },
+    );
     return items.map(item => revive<DatasetItem>(item, DATASET_DATES));
   }
 
@@ -268,7 +277,7 @@ export class PlatformDataset extends Dataset {
   }): Promise<Experiment> {
     const { experimentId, ...body } = args;
     const experiment = await this.#withExperiment(experimentId, () =>
-      this.#http.send<object>('PATCH', datasetPath(this.id, 'experiments', experimentId), body),
+      this.#http.send<object>('PATCH', datasetPath(this.id, 'experiments', experimentId), body, { idempotent: true }),
     );
     return revive<Experiment>(experiment, EXPERIMENT_DATES);
   }
@@ -307,7 +316,9 @@ export class PlatformDataset extends Dataset {
   ): Promise<ExperimentResult> {
     const { id, experimentId, ...body } = input;
     const result = await this.#withExperiment(experimentId, () =>
-      this.#http.send<object>('PATCH', datasetPath(this.id, 'experiments', experimentId, 'results', id), body),
+      this.#http.send<object>('PATCH', datasetPath(this.id, 'experiments', experimentId, 'results', id), body, {
+        idempotent: true,
+      }),
     );
     return revive<ExperimentResult>(result, RESULT_DATES);
   }
@@ -366,7 +377,13 @@ export class PlatformDataset extends Dataset {
       totalItems: number;
       datasetVersion: number | null;
       startedAt: string | null;
-    }>('POST', datasetPath(this.id, 'experiments'), { ...body, start: false });
+    }>(
+      'POST',
+      datasetPath(this.id, 'experiments'),
+      { ...body, start: false },
+      // With a caller-supplied id the Platform returns the existing experiment instead of creating another.
+      { idempotent: body.id !== undefined },
+    );
     return {
       experimentId: created.experimentId,
       status: created.status,
@@ -411,7 +428,14 @@ export class PlatformDataset extends Dataset {
     const { experimentId, ...body } = args;
     const path = datasetPath(this.id, 'experiments', experimentId, 'results');
     try {
-      const result = await this.#withExperiment(experimentId, () => this.#http.send<object>('POST', path, body));
+      // Rows are keyed by experiment, item and attempt, and score ids derive from them, so resending
+      // replaces rather than duplicates. Retried for longer than other calls: losing it loses a paid run.
+      const result = await this.#withExperiment(experimentId, () =>
+        this.#http.send<object>('POST', path, body, {
+          idempotent: true,
+          retryBudgetMs: this.#http.retryPolicy.submitBudgetMs,
+        }),
+      );
       // The Platform publishes scores itself after core's handler saved the row, so any
       // `scoreFailures` in the response doesn't cover them; a 200 means they were stored.
       return { ...revive<ExperimentResult>(result, RESULT_DATES), scoreFailures: [] };
@@ -445,9 +469,22 @@ export class PlatformDataset extends Dataset {
     }
   }
 
-  override async finalizeExperiment(args: { experimentId: string }): Promise<Experiment> {
+  /**
+   * Closes the experiment as `completed`, or as `failed` when `status` is `failed`; the Platform
+   * computes the counts from the saved results. Finalizing again returns the stored record, so a
+   * finalized experiment keeps its status.
+   *
+   * Mastra Platform records `completed` for every finalize until it runs a `@mastra/core` and
+   * `@mastra/server` release that accepts `status`.
+   */
+  override async finalizeExperiment(args: {
+    experimentId: string;
+    status?: 'completed' | 'failed';
+  }): Promise<Experiment> {
+    const path = datasetPath(this.id, 'experiments', args.experimentId, 'finalize');
+    const body = args.status ? { status: args.status } : {};
     const experiment = await this.#withExperiment(args.experimentId, () =>
-      this.#http.send<object>('POST', datasetPath(this.id, 'experiments', args.experimentId, 'finalize'), {}),
+      this.#http.send<object>('POST', path, body, { idempotent: true }),
     );
     return revive<Experiment>(experiment, EXPERIMENT_DATES);
   }
