@@ -6,12 +6,14 @@ import { InMemoryStore } from '../../storage/mock';
 const provenance = { author: 'agent:test' };
 const day = 86400000;
 describe('retention dry run', () => {
+  let rawStore: KnowledgeStorage;
   let store: KnowledgeStorage;
   let snapshot: RetentionSnapshot;
   let deletedAt: number;
   let id: string;
   beforeEach(async () => {
     const raw = (await new InMemoryStore().getStore('knowledge'))!;
+    rawStore = raw;
     await raw.init();
     await raw.withdrawals!.init();
     await raw.importers!.init();
@@ -60,6 +62,27 @@ describe('retention dry run', () => {
     const { previewRetention } = await import('../../storage/domains/knowledge/retention');
     return store.transaction(tx => previewRetention(tx, snapshot, cutoff));
   }
+  it.each(['member', 'source'])(
+    'protects an already-withdrawn %s even with a fresh stamp on raw storage',
+    async target => {
+      const { previewRetention } = await import('../../storage/domains/knowledge/retention');
+      const entity = snapshot.groups[0]!.members[0]!.entity;
+      snapshot.stamp = await rawStore.transaction(async tx => {
+        const ledger = tx.withdrawals!;
+        if (target === 'source') await ledger.link(entity, 'ticket');
+        await ledger.mark({
+          groupId: 'withdrawn',
+          entities: target === 'member' ? [entity] : [],
+          sources: target === 'source' ? ['ticket'] : [],
+        });
+        return ledger.readStamp();
+      });
+      const raw = await rawStore.transaction(tx => previewRetention(tx, snapshot, snapshot.now));
+      expect(raw.groups).toEqual([{ id: 'g', reason: 'protected' }]);
+      expect(await scan(snapshot.now)).toEqual(raw);
+      expect(await rawStore.transaction(tx => tx.withdrawals!.readStamp())).toEqual(snapshot.stamp);
+    },
+  );
   it('starts retention at tree completion and verifies each earlier tombstone separately', async () => {
     const { scope } = await store.materializeScope({
       address: 'org:tree',
