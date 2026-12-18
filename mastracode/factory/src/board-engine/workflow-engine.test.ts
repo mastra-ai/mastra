@@ -1069,6 +1069,58 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       await expect(failed(2)).resolves.toHaveProperty('retryAt');
     });
 
+    it("ignores a host's report of an attempt another one took over from while the report waited", async () => {
+      const { storage, runsUrl, engine, item, binding, dispatcher, started, kickoff } = await hosted();
+      await dispatcher.runOnce(new Date());
+      await storage.reopenPendingStart({
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        attempt: 1,
+        availableAt: new Date(),
+        now: new Date(),
+      });
+      const before = await engine.describe({ workItemId: item.id });
+      // Attempt 1's report is checked against its kickoff, then waits for the card: meanwhile a
+      // dispatcher claims the kickoff, and attempt 2 starts.
+      let raced = false;
+      const racing = new Proxy(storage, {
+        get: (target, key) => {
+          const value: unknown = Reflect.get(target, key);
+          if (key === 'get' && typeof value === 'function') {
+            return async (...args: unknown[]) => {
+              if (!raced) {
+                raced = true;
+                await dispatcher.runOnce(new Date(Date.now() + 1));
+              }
+              return value.apply(target, args);
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const racer = replica(racing, runsUrl).engine;
+
+      await expect(
+        racer.runFailed(
+          { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
+          {
+            code: 'run_failed',
+            attempt: 1,
+            terminal: true,
+            decisionId: 'host-run',
+            runKey: 'host-run',
+            startAgain: { bindingId: binding.id },
+          },
+        ),
+      ).resolves.toBeUndefined();
+
+      expect(raced).toBe(true);
+      expect(started.map(start => start.attempt)).toEqual([1, 2]);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 2 });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+    });
+
     it("ignores a host's report of a run whose seat was given up", async () => {
       const { storage, engine, item, binding, dispatcher, woken, failed } = await hosted();
       await dispatcher.runOnce(new Date());
@@ -1115,6 +1167,43 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         }),
       ).resolves.toBeUndefined();
       expect(woken).toEqual([]);
+    });
+
+    it("opens a failed run's kickoff from the sweep when it was still leased at the failed attempt", async () => {
+      const { runs } = sweptRuns({ inFlight: false });
+      const { storage, runsUrl, item, kickoff } = await hosted();
+      // A host's dispatcher holds the kickoff, at attempt 1, when the run's failure is told.
+      const now = new Date();
+      await storage.claimPendingStarts({
+        owner: 'host-worker',
+        now,
+        leaseExpiresAt: new Date(now.getTime() + 24 * 60 * 60_000),
+        limit: 10,
+      });
+      expect(await kickoff()).toMatchObject({ status: 'leased', attempts: 1 });
+      const lost = new Proxy(storage, {
+        get: (target, key) => {
+          if (key === 'reopenPendingStart') return async () => null;
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const verdict = await replica(lost, runsUrl, undefined, runs).engine.runFailed(
+        { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' },
+        {
+          code: 'run_failed',
+          attempt: 1,
+          terminal: false,
+          decisionId: 'host-run',
+          runKey: 'host-run',
+          startAgain: { bindingId: (await kickoff()).bindingId },
+        },
+      );
+      if (!verdict || !('retryAt' in verdict)) throw new Error('the failed run was not run again');
+
+      const sweeper = replica(storage, runsUrl, undefined, runs).engine;
+      await sweeper.sweep(verdict.retryAt.getTime() + 2 * 60_000, sweeper);
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
     });
 
     it("opens a failed run's kickoff from the sweep when opening it was lost", async () => {

@@ -61,8 +61,8 @@ const RUNNING_DEADLINE_MS = 6 * 60 * 60_000;
  * claims a due run within a poll, and a host's kickoff is opened again as the failure is told.
  */
 const RETRY_START_GRACE_MS = 60_000;
-/** A kickoff waiting for, or held by, the dispatcher that starts it. */
-const REOPENED: ReadonlySet<string> = new Set(['pending', 'retry', 'leased']);
+/** A kickoff opened again and waiting for the dispatcher (a leased one at the failed attempt is still that attempt). */
+const REOPENED: ReadonlySet<string> = new Set(['pending', 'retry']);
 const PROBING_DEADLINE_MS = 30 * 60_000;
 /** A phase run the dispatcher still has to start, start again, or see end. */
 const UNSETTLED_DECISIONS = ['pending', 'leased', 'retry'] as const;
@@ -901,6 +901,13 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (!item || !phase) return undefined;
     const board = (await toBoardSource(this.#context.boards).load(card)).get(boardForWorkItem(item));
     if (!board || board.phaseKind(phase) !== 'working' || board.contextForPhase(phase) !== card.role) return undefined;
+    // A host's attempt a dispatcher took over from while its report waited for the card is not the
+    // run's last word: the kickoff's attempt, read again now, says which attempt is the run's.
+    if (failure.startAgain) {
+      const { bindingId } = failure.startAgain;
+      const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId);
+      if (starts?.find(start => start.bindingId === bindingId)?.attempts !== failure.attempt) return undefined;
+    }
     // Told late, a failure of a run before the card's current one (an earlier phase's, or the one
     // before a restart) is not this run's.
     if (previous.runKey !== undefined && failure.runKey !== previous.runKey) return undefined;
