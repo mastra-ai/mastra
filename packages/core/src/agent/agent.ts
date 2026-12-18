@@ -10486,10 +10486,11 @@ export class Agent<
   async generate<
     OUTPUT extends StandardSchemaWithJSON<any, any>,
     T extends InferStandardSchemaOutput<OUTPUT> = InferStandardSchemaOutput<OUTPUT>,
+    INPUT = T,
   >(
     messages: MessageListInput,
-    options: AgentExecutionOptionsBase<T> & {
-      structuredOutput: PublicStructuredOutputOptions<T>;
+    options: AgentExecutionOptionsBase<T, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<T, INPUT>;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<FullOutput<T>>;
   /**
@@ -10498,10 +10499,10 @@ export class Agent<
    *
    * @see [Agent.generate() reference](https://mastra.ai/reference/agents/generate)
    */
-  async generate<OUTPUT extends {}>(
+  async generate<OUTPUT extends {}, INPUT = OUTPUT>(
     messages: MessageListInput,
-    options: AgentExecutionOptionsBase<OUTPUT> & {
-      structuredOutput: PublicStructuredOutputOptions<OUTPUT>;
+    options: AgentExecutionOptionsBase<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<FullOutput<OUTPUT>>;
   /**
@@ -11793,18 +11794,19 @@ export class Agent<
   async stream<
     OUTPUT extends StandardSchemaWithJSON<any, any>,
     T extends InferStandardSchemaOutput<OUTPUT> = InferStandardSchemaOutput<OUTPUT>,
+    INPUT = T,
   >(
     messages: MessageListInput,
-    streamOptions: AgentExecutionOptionsBase<T> & {
-      structuredOutput: PublicStructuredOutputOptions<T>;
+    streamOptions: AgentExecutionOptionsBase<T, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<T, INPUT>;
     } & { model?: DynamicArgument<MastraModelConfig> },
-  ): Promise<MastraModelOutput<T>>;
-  async stream<OUTPUT extends {}>(
+  ): Promise<MastraModelOutput<T, INPUT>>;
+  async stream<OUTPUT extends {}, INPUT = OUTPUT>(
     messages: MessageListInput,
-    streamOptions: AgentExecutionOptionsBase<OUTPUT> & {
-      structuredOutput: PublicStructuredOutputOptions<OUTPUT>;
+    streamOptions: AgentExecutionOptionsBase<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
     } & { model?: DynamicArgument<MastraModelConfig> },
-  ): Promise<MastraModelOutput<OUTPUT>>;
+  ): Promise<MastraModelOutput<OUTPUT, INPUT>>;
   async stream(
     messages: MessageListInput,
     streamOptions: AgentExecutionOptionsBase<unknown> & {
@@ -11902,20 +11904,21 @@ export class Agent<
   async streamUntilIdle<
     OUTPUT extends StandardSchemaWithJSON<any, any>,
     T extends InferStandardSchemaOutput<OUTPUT> = InferStandardSchemaOutput<OUTPUT>,
+    INPUT = T,
   >(
     messages: MessageListInput,
-    streamOptions: AgentExecutionOptionsBase<T> & {
-      structuredOutput: PublicStructuredOutputOptions<T>;
+    streamOptions: AgentExecutionOptionsBase<T, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<T, INPUT>;
       maxIdleMs?: number;
     } & { model?: DynamicArgument<MastraModelConfig> },
-  ): Promise<MastraModelOutput<T>>;
-  async streamUntilIdle<OUTPUT extends {}>(
+  ): Promise<MastraModelOutput<T, INPUT>>;
+  async streamUntilIdle<OUTPUT extends {}, INPUT = OUTPUT>(
     messages: MessageListInput,
-    streamOptions: AgentExecutionOptionsBase<OUTPUT> & {
-      structuredOutput: PublicStructuredOutputOptions<OUTPUT>;
+    streamOptions: AgentExecutionOptionsBase<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
       maxIdleMs?: number;
     } & { model?: DynamicArgument<MastraModelConfig> },
-  ): Promise<MastraModelOutput<OUTPUT>>;
+  ): Promise<MastraModelOutput<OUTPUT, INPUT>>;
   async streamUntilIdle(
     messages: MessageListInput,
     streamOptions: AgentExecutionOptionsBase<unknown> & {
@@ -11969,23 +11972,24 @@ export class Agent<
   async resumeStreamUntilIdle<
     OUTPUT extends StandardSchemaWithJSON<any, any>,
     T extends InferStandardSchemaOutput<OUTPUT> = InferStandardSchemaOutput<OUTPUT>,
+    INPUT = T,
   >(
     resumeData: any,
-    streamOptions: AgentExecutionOptionsBase<T> & {
-      structuredOutput: PublicStructuredOutputOptions<T>;
+    streamOptions: AgentExecutionOptionsBase<T, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<T, INPUT>;
       toolCallId?: string;
       /** Close the outer stream after this many ms of idleness. Default: 5 minutes. */
       maxIdleMs?: number;
     } & { model?: DynamicArgument<MastraModelConfig> },
-  ): Promise<MastraModelOutput<T>>;
-  async resumeStreamUntilIdle<OUTPUT extends {}>(
+  ): Promise<MastraModelOutput<T, INPUT>>;
+  async resumeStreamUntilIdle<OUTPUT extends {}, INPUT = OUTPUT>(
     resumeData: any,
-    streamOptions: AgentExecutionOptionsBase<OUTPUT> & {
-      structuredOutput: PublicStructuredOutputOptions<OUTPUT>;
+    streamOptions: AgentExecutionOptionsBase<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
       toolCallId?: string;
       maxIdleMs?: number;
     } & { model?: DynamicArgument<MastraModelConfig> },
-  ): Promise<MastraModelOutput<OUTPUT>>;
+  ): Promise<MastraModelOutput<OUTPUT, INPUT>>;
   async resumeStreamUntilIdle(
     resumeData: any,
     streamOptions: AgentExecutionOptionsBase<unknown> & {
@@ -12026,20 +12030,21 @@ export class Agent<
   async resumeStream<
     OUTPUT extends StandardSchemaWithJSON<any, any>,
     T extends InferStandardSchemaOutput<OUTPUT> = InferStandardSchemaOutput<OUTPUT>,
+    INPUT = T,
   >(
     resumeData: any,
-    streamOptions: AgentExecutionOptionsBase<T> & {
-      structuredOutput: PublicStructuredOutputOptions<T>;
+    streamOptions: AgentExecutionOptionsBase<T, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<T, INPUT>;
       toolCallId?: string;
     } & { model?: DynamicArgument<MastraModelConfig> },
-  ): Promise<MastraModelOutput<T>>;
-  async resumeStream<OUTPUT extends {}>(
+  ): Promise<MastraModelOutput<T, INPUT>>;
+  async resumeStream<OUTPUT extends {}, INPUT = OUTPUT>(
     resumeData: any,
-    streamOptions: AgentExecutionOptionsBase<OUTPUT> & {
-      structuredOutput: PublicStructuredOutputOptions<OUTPUT>;
+    streamOptions: AgentExecutionOptionsBase<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
       toolCallId?: string;
     } & { model?: DynamicArgument<MastraModelConfig> },
-  ): Promise<MastraModelOutput<OUTPUT>>;
+  ): Promise<MastraModelOutput<OUTPUT, INPUT>>;
   async resumeStream(
     resumeData: any,
     streamOptions: AgentExecutionOptionsBase<unknown> & {
@@ -12381,17 +12386,18 @@ export class Agent<
   async resumeGenerate<
     OUTPUT extends StandardSchemaWithJSON<any, any>,
     T extends InferStandardSchemaOutput<OUTPUT> = InferStandardSchemaOutput<OUTPUT>,
+    INPUT = T,
   >(
     resumeData: any,
-    options: AgentExecutionOptionsBase<T> & {
-      structuredOutput: PublicStructuredOutputOptions<T>;
+    options: AgentExecutionOptionsBase<T, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<T, INPUT>;
       toolCallId?: string;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<FullOutput<T>>;
-  async resumeGenerate<OUTPUT extends {}>(
+  async resumeGenerate<OUTPUT extends {}, INPUT = OUTPUT>(
     resumeData: any,
-    options: AgentExecutionOptionsBase<OUTPUT> & {
-      structuredOutput: PublicStructuredOutputOptions<OUTPUT>;
+    options: AgentExecutionOptionsBase<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
       toolCallId?: string;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<FullOutput<OUTPUT>>;

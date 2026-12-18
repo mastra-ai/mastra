@@ -20,6 +20,7 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { z as z3 } from 'zod/v3';
 import { MastraPlatform, MastraPlatformError, MastraProject, PlatformAgent, PlatformMemory } from './index';
 
 const PROJECT_ID = 'proj_123';
@@ -289,6 +290,141 @@ describe('MastraPlatform managed agents', () => {
     });
 
     expect(await output.object).toEqual({ location: 'Billing > Invoices' });
+  });
+
+  // The remote agent receives JSON Schema. Defaults and transforms belong to the caller's live schema (#32981).
+  describe.each(['generate', 'stream'] as const)('%s structured output', method => {
+    const createAgent = () => platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+
+    it('fills omitted defaults and transforms the final result once across callbacks and repeated reads', async () => {
+      const agent = await createAgent();
+      const transform = vi.fn((value: string) => value.length);
+      const schema = z.object({ location: z.string().transform(transform), tags: z.array(z.string()).default([]) });
+      const objects: unknown[] = [];
+      const finished: unknown[] = [];
+
+      const output = await agent[method]('Where is my invoice?', {
+        resourceId: 'user-4',
+        structuredOutput: { schema },
+        onChunk: chunk => {
+          if (chunk.type === 'object-result') objects.push(chunk.object);
+        },
+        onFinish: result => void finished.push(result.object),
+      });
+
+      const expected = { location: 'Billing > Invoices'.length, tags: [] };
+      expect(await output.object).toEqual(expected);
+      expect(await output.object).toEqual(expected);
+      if ('getFullOutput' in output) expect((await output.getFullOutput()).object).toEqual(expected);
+      expect(objects).toEqual([expected]);
+      expect(finished).toEqual([expected]);
+      expect(transform).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['Zod 3', 'Zod 4'])('awaits a %s async transform once with a fallback configured', async version => {
+      const agent = await createAgent();
+      const transform = vi.fn(async (location: string) => location.toUpperCase());
+      const schema =
+        version === 'Zod 3'
+          ? z3.object({ location: z3.string().transform(transform) })
+          : z.object({ location: z.string().transform(transform) });
+
+      const output = await agent[method]('Where is my invoice?', {
+        resourceId: 'user-4',
+        structuredOutput: { schema, errorStrategy: 'fallback', fallbackValue: { location: 'unknown' } },
+      });
+
+      expect(await output.object).toEqual({ location: 'BILLING > INVOICES' });
+      expect(output.usedFallbackValue).toBe(false);
+      expect(transform).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a failed local refinement and reports it once', async () => {
+      const agent = await createAgent();
+      const errors: unknown[] = [];
+      const transform = vi.fn((value: string) => value.toUpperCase());
+      const schema = z.object({
+        location: z
+          .string()
+          .transform(transform)
+          .refine(value => value.startsWith('ACCOUNTS'), 'Wrong folder'),
+      });
+
+      const run = async () => {
+        const output = await agent[method]('Where is my invoice?', {
+          resourceId: 'user-4',
+          structuredOutput: { schema },
+          onError: ({ error }) => void errors.push(error),
+        });
+        return output.object;
+      };
+
+      await expect(run()).rejects.toThrow(/location.*Wrong folder/);
+      expect(errors).toHaveLength(1);
+      expect(transform).toHaveBeenCalledTimes(1);
+    });
+
+    it('warns and leaves the object undefined when a local refinement fails', async () => {
+      const agent = await createAgent();
+      const warn = vi.fn();
+      agent.__setLogger({ ...noopLogger, warn } as IMastraLogger);
+      const schema = z.object({ location: z.string().refine(() => false, 'Wrong folder') });
+
+      const finished: unknown[] = [];
+      const output = await agent[method]('Where is my invoice?', {
+        resourceId: 'user-4',
+        structuredOutput: { schema, errorStrategy: 'warn' },
+        onFinish: result => void finished.push(result.object),
+      });
+
+      expect(await output.object).toBeUndefined();
+      expect(finished).toEqual([undefined]);
+      expect(output.usedFallbackValue).toBe(false);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Wrong folder'));
+    });
+
+    it('uses the original fallback without running a transform on a remote validation failure', async () => {
+      const agent = await createAgent();
+      const transform = vi.fn((value: string) => new Date(value));
+      const schema = z.object({ due: z.string().transform(transform) });
+      const fallbackValue = { due: new Date(0) };
+
+      const output = await agent[method]('Where is my invoice?', {
+        resourceId: 'user-4',
+        structuredOutput: { schema, errorStrategy: 'fallback', fallbackValue },
+      });
+
+      expect(await output.object).toBe(fallbackValue);
+      expect(output.usedFallbackValue).toBe(true);
+      expect(transform).not.toHaveBeenCalled();
+    });
+
+    it('uses the fallback once if a transform throws, without reporting a run error', async () => {
+      const agent = await createAgent();
+      const transform = vi.fn((_value: string): string => {
+        throw new Error('Folder unavailable');
+      });
+
+      const schema = z.object({ location: z.string().transform(transform) });
+      const fallbackValue = { location: 'unknown' };
+      const objects: unknown[] = [];
+      const onError = vi.fn();
+
+      const output = await agent[method]('Where is my invoice?', {
+        resourceId: 'user-4',
+        structuredOutput: { schema, errorStrategy: 'fallback', fallbackValue },
+        onError,
+        onChunk: chunk => {
+          if (chunk.type === 'object-result') objects.push(chunk);
+        },
+      });
+
+      expect(await output.object).toBe(fallbackValue);
+      expect(objects).toEqual([expect.objectContaining({ object: fallbackValue, metadata: { fallback: true } })]);
+      expect(output.usedFallbackValue).toBe(true);
+      expect(transform).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+    });
   });
 
   it('reports the Platform error when a run names no end user', async () => {

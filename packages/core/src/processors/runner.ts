@@ -167,14 +167,14 @@ function getProcessableResponseMessages(messageList: MessageList): MastraDBMessa
  * Tracks state for stream processing across chunks.
  * Used by both legacy processors and workflow processors.
  */
-export class ProcessorState<OUTPUT = undefined> {
+export class ProcessorState<OUTPUT = undefined, INPUT = OUTPUT> {
   private inputAccumulatedText = '';
   /** Stream parts that arrived before the current span opened. */
   private inputChunkOffset = 0;
   private outputAccumulatedText = '';
   private outputChunkCount = 0;
   public customState: Record<string, unknown> = {};
-  public streamParts: ChunkType<OUTPUT>[] = [];
+  public streamParts: ChunkType<OUTPUT, INPUT>[] = [];
   public span?: Span<ProcessorSpanType>;
   /**
    * Milliseconds spent inside `processOutputStream`, summed across every
@@ -251,7 +251,7 @@ export class ProcessorState<OUTPUT = undefined> {
   }
 
   /** Track incoming chunk (before processor transformation) */
-  addInputPart(part: ChunkType<OUTPUT>): void {
+  addInputPart(part: ChunkType<OUTPUT, INPUT>): void {
     // Extract text from text-delta chunks for accumulated text
     if (part.type === 'text-delta') {
       this.inputAccumulatedText += part.payload.text;
@@ -267,7 +267,7 @@ export class ProcessorState<OUTPUT = undefined> {
   }
 
   /** Track outgoing chunk (after processor transformation) */
-  addOutputPart(part: ChunkType<OUTPUT> | null | undefined): void {
+  addOutputPart(part: ChunkType<OUTPUT, INPUT> | null | undefined): void {
     if (!part) return;
     this.outputChunkCount++;
     // Extract text from text-delta chunks for accumulated text
@@ -1104,9 +1104,9 @@ export class ProcessorRunner {
   /**
    * Process a stream part through all output processors with state management
    */
-  async processPart<OUTPUT>(
-    part: ChunkType<OUTPUT>,
-    processorStates: Map<string, ProcessorState<OUTPUT>>,
+  async processPart<OUTPUT, INPUT = OUTPUT>(
+    part: ChunkType<OUTPUT, INPUT>,
+    processorStates: Map<string, ProcessorState<OUTPUT, INPUT>>,
     observabilityContext?: ObservabilityContext,
     requestContext?: RequestContext,
     messageList?: MessageList,
@@ -1116,7 +1116,7 @@ export class ProcessorRunner {
     /** Skip output processors before this index (the part was released by the one before it). */
     startIndex: number = 0,
   ): Promise<{
-    part: ChunkType<OUTPUT> | null | undefined;
+    part: ChunkType<OUTPUT, INPUT> | null | undefined;
     blocked: boolean;
     reason?: string;
     tripwireOptions?: TripWireOptions<unknown>;
@@ -1127,7 +1127,7 @@ export class ProcessorRunner {
     }
 
     try {
-      let processedPart: ChunkType<OUTPUT> | null | undefined = part;
+      let processedPart: ChunkType<OUTPUT, INPUT> | null | undefined = part;
       const isFinishChunk = part.type === 'finish';
 
       for (const [index, processorOrWorkflow] of this.outputProcessors.entries()) {
@@ -1140,7 +1140,7 @@ export class ProcessorRunner {
           const workflowId = processorOrWorkflow.id;
           let state = processorStates.get(workflowId);
           if (!state) {
-            state = new ProcessorState<OUTPUT>();
+            state = new ProcessorState<OUTPUT, INPUT>();
             processorStates.set(workflowId, state);
           }
 
@@ -1171,7 +1171,7 @@ export class ProcessorRunner {
 
             // Extract the processed part from the result if it exists
             if ('part' in result) {
-              processedPart = result.part as ChunkType<OUTPUT> | null | undefined;
+              processedPart = result.part as ChunkType<OUTPUT, INPUT> | null | undefined;
             }
             // Track output chunk (after processor transformation or passthrough)
             state.addOutputPart(processedPart);
@@ -1196,7 +1196,7 @@ export class ProcessorRunner {
             // Get or create state for this processor
             let state = processorStates.get(processor.id);
             if (!state) {
-              state = new ProcessorState<OUTPUT>();
+              state = new ProcessorState<OUTPUT, INPUT>();
               processorStates.set(processor.id, state);
             }
             if ((!state.span || state.span.endTime) && observabilityContext?.tracingContext?.currentSpan) {
@@ -1236,7 +1236,7 @@ export class ProcessorRunner {
             }
 
             // Track output chunk and update processedPart
-            processedPart = result as ChunkType<OUTPUT> | null | undefined;
+            processedPart = result as ChunkType<OUTPUT, INPUT> | null | undefined;
             state.addOutputPart(processedPart);
           }
         } catch (error) {
@@ -1290,8 +1290,8 @@ export class ProcessorRunner {
     }
   }
 
-  endStreamProcessorSpans<OUTPUT>(
-    processorStates: Map<string, ProcessorState<OUTPUT>>,
+  endStreamProcessorSpans<OUTPUT, INPUT = OUTPUT>(
+    processorStates: Map<string, ProcessorState<OUTPUT, INPUT>>,
     options?: {
       /**
        * Leave workflow-path spans parented to a model step open. Set when only
@@ -1343,8 +1343,8 @@ export class ProcessorRunner {
    * Returns the processed results in emission order. Reprocessing can itself
    * stash more parts, so this drains until none remain.
    */
-  async drainReprocessParts<OUTPUT>(
-    processorStates: Map<string, ProcessorState<OUTPUT>>,
+  async drainReprocessParts<OUTPUT, INPUT = OUTPUT>(
+    processorStates: Map<string, ProcessorState<OUTPUT, INPUT>>,
     observabilityContext?: ObservabilityContext,
     requestContext?: RequestContext,
     messageList?: MessageList,
@@ -1354,7 +1354,7 @@ export class ProcessorRunner {
     minIndex?: number,
   ): Promise<
     Array<{
-      part: ChunkType<OUTPUT> | null | undefined;
+      part: ChunkType<OUTPUT, INPUT> | null | undefined;
       blocked: boolean;
       reason?: string;
       tripwireOptions?: TripWireOptions<unknown>;
@@ -1362,7 +1362,7 @@ export class ProcessorRunner {
     }>
   > {
     const results: Array<{
-      part: ChunkType<OUTPUT> | null | undefined;
+      part: ChunkType<OUTPUT, INPUT> | null | undefined;
       blocked: boolean;
       reason?: string;
       tripwireOptions?: TripWireOptions<unknown>;
@@ -1373,7 +1373,7 @@ export class ProcessorRunner {
     // re-enters at j, never upstream: an upstream holder such as BatchPartsProcessor
     // has already released everything and would hold the part with nothing left to free it.
     if (minIndex !== undefined) {
-      const takeFrom = (): [ChunkType<OUTPUT>, number] | undefined => {
+      const takeFrom = (): [ChunkType<OUTPUT, INPUT>, number] | undefined => {
         for (let j = minIndex; j < this.outputProcessors.length; j++) {
           const processor = this.outputProcessors[j]!;
           if (isProcessorWorkflow(processor)) continue;
@@ -1381,7 +1381,7 @@ export class ProcessorRunner {
           const stashed = custom?.[REPROCESS_PART_KEY];
           if (stashed) {
             delete custom![REPROCESS_PART_KEY];
-            return [stashed as ChunkType<OUTPUT>, j];
+            return [stashed as ChunkType<OUTPUT, INPUT>, j];
           }
         }
         return undefined;
@@ -1408,13 +1408,13 @@ export class ProcessorRunner {
     }
 
     // Pull the next stashed part (if any) from processor states, in processor order.
-    const takeNext = (): ChunkType<OUTPUT> | undefined => {
+    const takeNext = (): ChunkType<OUTPUT, INPUT> | undefined => {
       for (const state of processorStates.values()) {
         const custom = state.customState as Record<string, unknown>;
         const stashed = custom[REPROCESS_PART_KEY];
         if (stashed) {
           delete custom[REPROCESS_PART_KEY];
-          return stashed as ChunkType<OUTPUT>;
+          return stashed as ChunkType<OUTPUT, INPUT>;
         }
       }
       return undefined;
@@ -1452,8 +1452,8 @@ export class ProcessorRunner {
    * pushed through the processors after its holder, then any stashed parts are
    * drained. Returns the results in emission order, stopping at the first block.
    */
-  async flushHeldParts<OUTPUT>(
-    processorStates: Map<string, ProcessorState<OUTPUT>>,
+  async flushHeldParts<OUTPUT, INPUT = OUTPUT>(
+    processorStates: Map<string, ProcessorState<OUTPUT, INPUT>>,
     observabilityContext?: ObservabilityContext,
     requestContext?: RequestContext,
     messageList?: MessageList,
@@ -1462,7 +1462,7 @@ export class ProcessorRunner {
     abortSignal?: AbortSignal,
   ): Promise<
     Array<{
-      part: ChunkType<OUTPUT> | null | undefined;
+      part: ChunkType<OUTPUT, INPUT> | null | undefined;
       blocked: boolean;
       reason?: string;
       tripwireOptions?: TripWireOptions<unknown>;
@@ -1470,7 +1470,7 @@ export class ProcessorRunner {
     }>
   > {
     const results: Array<{
-      part: ChunkType<OUTPUT> | null | undefined;
+      part: ChunkType<OUTPUT, INPUT> | null | undefined;
       blocked: boolean;
       reason?: string;
       tripwireOptions?: TripWireOptions<unknown>;
@@ -1524,7 +1524,7 @@ export class ProcessorRunner {
 
       for (const part of held) {
         const result = await this.processPart(
-          part as ChunkType<OUTPUT>,
+          part as ChunkType<OUTPUT, INPUT>,
           processorStates,
           observabilityContext,
           requestContext,
@@ -1563,27 +1563,29 @@ export class ProcessorRunner {
    * Drops what output processors hold after a failed or aborted model stream, without running
    * any checks. Returns the held control parts (start, error, finish, ...), oldest first.
    */
-  async discardHeldParts<OUTPUT>(processorStates: Map<string, ProcessorState<OUTPUT>>): Promise<ChunkType<OUTPUT>[]> {
+  async discardHeldParts<OUTPUT, INPUT = OUTPUT>(
+    processorStates: Map<string, ProcessorState<OUTPUT, INPUT>>,
+  ): Promise<ChunkType<OUTPUT, INPUT>[]> {
     // A later processor holds parts that passed the earlier ones first, so it goes first.
-    const kept: ChunkType<OUTPUT>[] = [];
+    const kept: ChunkType<OUTPUT, INPUT>[] = [];
     for (const processorOrWorkflow of [...this.outputProcessors].reverse()) {
       const parts = isProcessorWorkflow(processorOrWorkflow)
         ? ((await processorOrWorkflow.__discardOutputStream?.(this.processorStates)) ?? [])
         : await takeHeldParts(processorStates.get(processorOrWorkflow.id)?.customState, { discard: true });
-      kept.push(...(parts as ChunkType<OUTPUT>[]));
+      kept.push(...(parts as ChunkType<OUTPUT, INPUT>[]));
     }
     return kept;
   }
 
-  async runOutputProcessorsForStream<OUTPUT = undefined>(
-    streamResult: MastraModelOutput<OUTPUT>,
+  async runOutputProcessorsForStream<OUTPUT = undefined, INPUT = OUTPUT>(
+    streamResult: MastraModelOutput<OUTPUT, INPUT>,
     observabilityContext?: ObservabilityContext,
     writer?: ProcessorStreamWriter,
   ): Promise<ReadableStream<any>> {
     return new ReadableStream({
       start: async controller => {
         const reader = streamResult.fullStream.getReader();
-        const processorStates = new Map<string, ProcessorState<OUTPUT>>();
+        const processorStates = new Map<string, ProcessorState<OUTPUT, INPUT>>();
 
         // Use provided writer, or create one from the controller
         const streamWriter = writer ?? {

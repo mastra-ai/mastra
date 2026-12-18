@@ -40,7 +40,7 @@ export type AgentStepOptions<TOUTPUT> = Omit<
 export function createStepFromAgent<TStepId extends string, TStepOutput>(
   params: SubAgent<TStepId, any> | Agent<TStepId, any, any>,
   agentOrToolOptions?: AgentStepOptions<TStepOutput> & {
-    structuredOutput?: { schema: PublicSchema<TStepOutput> };
+    structuredOutput?: { schema: PublicSchema<TStepOutput, unknown> };
     retries?: number;
     scorers?: DynamicArgument<MastraScorers>;
     metadata?: StepMetadata;

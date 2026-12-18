@@ -20,7 +20,7 @@ import type { ObservabilityContext, TracingOptions } from '../observability';
 import type { ErrorProcessorOrWorkflow, InputProcessorOrWorkflow, OutputProcessorOrWorkflow } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { MastraModelOutput } from '../stream/base/output';
-import type { MastraStreamTransformOptions } from '../stream/types';
+import type { ChunkType, MastraStreamTransformOptions } from '../stream/types';
 import type { MCPToolExecutionContext, RequireToolApproval, ToolHooks, ToolPayloadTransformPolicy } from '../tools';
 import type { DynamicArgument } from '../types';
 import type { OutputWriter, WorkflowRunState } from '../workflows/types';
@@ -612,7 +612,7 @@ export type PublicNetworkOptions<OUTPUT = undefined> = NetworkOptions<OUTPUT>;
  *
  * @see [Agent.generate() reference](https://mastra.ai/reference/agents/generate)
  */
-export type AgentExecutionOptionsBase<OUTPUT> = {
+export type AgentExecutionOptionsBase<OUTPUT, INPUT = OUTPUT> = {
   /**
    * Signal chunks to hide from this caller's stream: true hides all recognized signals,
    * false hides none, and an array hides selected types. Defaults to none.
@@ -715,7 +715,7 @@ export type AgentExecutionOptionsBase<OUTPUT> = {
   onFinish?: LoopConfig<OUTPUT>['onFinish'];
 
   /** Callback fired for each streaming chunk received */
-  onChunk?: LoopConfig<OUTPUT>['onChunk'];
+  onChunk?: (chunk: ChunkType<OUTPUT, INPUT>) => Promise<void> | void;
   /** Callback fired when an error occurs during streaming */
   onError?: LoopConfig<OUTPUT>['onError'];
   /** Callback fired when streaming is aborted */
@@ -836,7 +836,7 @@ export type AgentExecutionOptionsBase<OUTPUT> = {
    * Experimental transforms applied to `MastraModelOutput.fullStream`.
    * Transform factories create a fresh `TransformStream` for every consumer.
    */
-  experimentalTransform?: MastraStreamTransformOptions<OUTPUT>;
+  experimentalTransform?: MastraStreamTransformOptions<OUTPUT, INPUT>;
 
   /** Per-invocation transform policy for tool payloads in display and transcript serializers. */
   transform?: ToolPayloadTransformPolicy;

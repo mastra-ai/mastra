@@ -555,8 +555,9 @@ export type StructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<O
   schema: StandardSchemaWithJSON<OUTPUT>;
 };
 
-export type PublicStructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<OUTPUT> & {
-  schema: PublicSchema<OUTPUT>;
+export type PublicStructuredOutputOptions<OUTPUT = {}, INPUT = unknown> = StructuredOutputOptionsBase<OUTPUT> & {
+  // Infer OUTPUT from the parsed value alone so defaults and transforms keep their output types.
+  schema: PublicSchema<OUTPUT, INPUT>;
 };
 
 export type SerializableStructuredOutputOptions<OUTPUT = {}> = Omit<StructuredOutputOptionsBase<OUTPUT>, 'model'> & {
