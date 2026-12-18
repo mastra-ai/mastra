@@ -1476,6 +1476,13 @@ it("pings a phase's agent on the workflow engine for the outcome its run ended w
     expect(first).toBeDefined();
     expect(ping).toBeDefined();
     expect(occurrences(ping!)).toBe(occurrences(first!));
+    expect(ping!.split('<skill').length).toBe(first!.split('<skill').length);
+    // What the probe sent, the request's latest message, is the ping as a system reminder, not a skill.
+    const sent = JSON.stringify((JSON.parse(ping!) as unknown[]).at(-1));
+    expect(sent).toContain('ended without reporting how this phase ended');
+    expect(sent).toContain('system-reminder');
+    expect(sent).not.toContain('<skill');
+    expect(sent).not.toContain(PUBLISH);
     expect(requests.some(text => text.includes('`task_check`'))).toBe(true);
   } finally {
     await runtime.close();

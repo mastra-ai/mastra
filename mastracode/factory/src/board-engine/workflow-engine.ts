@@ -179,6 +179,11 @@ function sameVisit(previous: FactoryCardRunRecord, board: string, phase: string)
   return previous.phase === phase && previous.board === board;
 }
 
+/** Whether the input's answer lives only in the card's run (a failure's verdict, a retry's reset), not in a committed move. */
+function holdsOnlyInRun(pending: PendingInput): boolean {
+  return 'runFailed' in pending || 'runRetried' in pending;
+}
+
 /** What the record keeps whatever the card does next: the last outcome, and the inputs already heard. */
 function carried(previous: FactoryCardRunRecord): Partial<FactoryCardRunRecord> {
   return {
@@ -977,6 +982,15 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         failure.decisionId,
       );
       if (row && row.attempts > failure.attempt) return undefined;
+      // So is a kickoff's (the dispatcher names its kickoff key as the decision).
+      const kickoff = row
+        ? undefined
+        : (
+            await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId, {
+              statuses: ['pending', 'retry', 'leased'],
+            })
+          )?.find(start => start.kickoffKey === failure.decisionId);
+      if (kickoff && kickoff.attempts > failure.attempt) return undefined;
     }
     // Told late, a failure of a run before the card's current one (an earlier phase's, or the one
     // before a restart) is not this run's.
@@ -1382,8 +1396,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
           const result = await run.resume({ step: 'phase', resumeData: { inputId } });
           // A flag the run didn't keep is no entry on the card's trail: the input that flags it next is.
           if (result.status !== 'suspended') this.#flagged.delete(pending);
-          // Once the move was applied its answer stands, however the run fared after it.
-          if (pending.answer) return;
+          // Once a move was applied its answer stands, however the run fared after it. A failure's
+          // verdict or a retry's reset stands once the run saved it, waiting for its next input.
+          if (pending.answer && (result.status === 'suspended' || !holdsOnlyInRun(pending))) return;
+          // Not saved (the run was canceled after applying it, say): applied again to the run as it is now.
+          if (pending.answer) delete pending.answer;
           if (result.status === 'suspended') throw new Error("The card's board run did not apply its input.");
           // The run this process held ended without taking the input (another process may have
           // replaced it since); read what the card's run is now.
@@ -1394,7 +1411,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
             // move committed through the transition service, so its answer stands. A failure's
             // verdict or a retry's reset lives only in the run, so it isn't answered until a saved
             // run holds it: applied again to the run as it is now, it counts once.
-            if (!('runFailed' in pending) && !('runRetried' in pending)) return;
+            if (!holdsOnlyInRun(pending)) return;
             delete pending.answer;
             if (isRunFenceConflictError(error)) continue;
             throw error;

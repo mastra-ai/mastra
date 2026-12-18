@@ -2217,6 +2217,52 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
     });
 
+    it('ignores a failed kickoff attempt another worker claimed again while the report waited', async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const [decision] = await storage.claimDeferredDecisions({
+        ownerId: 'host',
+        now: new Date(),
+        leaseExpiresAt: new Date(Date.now() + 30_000),
+        limit: 10,
+      });
+      const runKey = String(decision!.idempotencyKey);
+      await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: { id: item.id, input: { title: item.title, stages: ['planning'], sessions: {} } },
+        role: 'work',
+        session: { sessionId: 'session-moved', branch: 'factory/moved', threadId: 'thread-moved' },
+        resourceId: 'resource-moved',
+        kickoffKey: runKey,
+        kickoffMessage: 'Plan this.',
+      });
+      await storage.completeDeferredDecision(
+        { id: decision!.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'host' },
+        new Date(),
+      );
+      const now = Date.now();
+      const claim = (ownerId: string, at: number) =>
+        storage.claimPendingStarts({ ownerId, now: new Date(at), leaseExpiresAt: new Date(at + 30_000), limit: 10 });
+      await claim('worker-a', now);
+      // Worker A's lease ran out while its report of attempt 1 was on the way; worker B holds attempt 2.
+      await claim('worker-b', now + 60_000);
+      const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' };
+      const failure = (attempt: number) => ({
+        code: 'run_failed' as const,
+        attempt,
+        terminal: false,
+        decisionId: runKey,
+        runKey,
+      });
+      const recorded = await engine.describe({ workItemId: item.id });
+
+      await expect(engine.runFailed(card, failure(1))).resolves.toBeUndefined();
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(recorded);
+      await expect(engine.runFailed(card, failure(2))).resolves.toEqual({ retryAt: expect.any(Date) });
+    });
+
     it("doesn't charge the card with a kickoff attempt another worker took over", async () => {
       const { storage, engine } = await setup();
       const { item, binding } = await storage.prepareRunStart({
@@ -3210,6 +3256,48 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         runKey: 'decision-1-key',
       });
       expect(audited).toHaveLength(1);
+    },
+  );
+
+  // The run's save is undone by rewriting its snapshot, which only a v1 run is stored as.
+  it.skipIf(version === 2)(
+    "answers a failure's verdict only once the card's run saved it, when the run was canceled after applying it",
+    async () => {
+      const { engine, mastra, item, binding } = await setup();
+      const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+      const failure = (attempt: number) => ({
+        code: 'run_failed' as const,
+        attempt,
+        terminal: false,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
+      });
+      await engine.runFailed(seat, failure(1));
+      const workflows = (await mastra.getStorage()!.getStore('workflows'))!;
+      const before = await workflows.loadWorkflowSnapshot({
+        workflowName: 'factory-board',
+        runId: boardRunId(item.id),
+      });
+      // The step applies the failure, then the run is canceled before its record is kept.
+      const createRun = engine.workflow.createRun.bind(engine.workflow);
+      vi.spyOn(engine.workflow, 'createRun').mockImplementationOnce(async options => {
+        const run = await createRun(options);
+        const resume = run.resume.bind(run);
+        vi.spyOn(run, 'resume').mockImplementationOnce(async (...args) => {
+          const result = await resume(...args);
+          await workflows.persistWorkflowSnapshot({
+            workflowName: 'factory-board',
+            runId: boardRunId(item.id),
+            snapshot: before!,
+          });
+          return { ...result, status: 'canceled' };
+        });
+        return run;
+      });
+
+      await expect(engine.runFailed(seat, failure(2))).resolves.toEqual({ retryAt: expect.any(Date) });
+      // The verdict answered is the one the run keeps.
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 2 });
     },
   );
 
