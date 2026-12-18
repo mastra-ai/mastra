@@ -14,7 +14,14 @@ async function setup() {
     storage,
     allowedHosts: ['api.example.com'],
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
-    sources: [{ id: 'src', resolve: async ({ grant }) => ({ headers: { authorization: grant.label } }) }],
+    sources: [
+      {
+        id: 'src',
+        hosts: ['example.com', '*.example.com'],
+        authorize: async () => true,
+        resolve: async ({ grant }) => ({ headers: { authorization: grant.label } }),
+      },
+    ],
   });
   const grant = (owner: { userId: string } | { agentId: string }, label: string, delegateAgentId?: string) =>
     vault.grants.create({
@@ -120,7 +127,14 @@ it('applies owner and delegate rules to grants approved by external authorizatio
     storage: (await db.getStore('vault'))!,
     allowedHosts: ['api.example.com'],
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
-    sources: [{ id: 'src', resolve: async () => ({ headers: { authorization: 'token' } }) }],
+    sources: [
+      {
+        id: 'src',
+        hosts: ['example.com', '*.example.com'],
+        authorize: async () => true,
+        resolve: async () => ({ headers: { authorization: 'token' } }),
+      },
+    ],
     authorization: {
       authorize: async () => ({
         ok: true,
