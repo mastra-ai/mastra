@@ -104,6 +104,32 @@ describe('closed erasure gates', () => {
     ];
     return { open, host, group, page, keep, note, parts, history, refs };
   }
+  const withdraw = (id: string) =>
+    store.transaction(tx => tx.withdrawals!.mark({ groupId: id, entities: [{ kind: 'page', id }], sources: [] }));
+  it('accepts a fresh preview after completed withdrawals but not the stale approval', async () => {
+    const { open, group, keep } = await seed();
+    const stale = await open().preview('admin', group.id);
+    await withdraw(keep.id);
+    await withdraw('another');
+    await expect(open().accept('admin', stale)).rejects.toThrow();
+    const job = await open().accept('admin', await open().preview('admin', group.id));
+    expect((await open().resume(job)).stamp).toEqual({
+      namespaceId: 'tenant',
+      generation: '3',
+      withdrawalWatermark: '2',
+    });
+  });
+  it('keeps completed erasure evidence valid across withdrawals but refuses an unexplained generation gap', async () => {
+    const { open, group, refs, keep } = await seed();
+    const job = await open().accept('admin', await open().preview('admin', group.id));
+    const receipt = await open().resume(job);
+    await withdraw(keep.id);
+    await open().verifyReceipt(receipt);
+    expect(await open().readEvidence(refs)).toEqual(refs.map(() => 'purged'));
+    await store.transaction(tx => tenantRows.get(tx.withdrawals!)!.append('generation', 'log', '3'));
+    await withdraw('another');
+    await expect(open().verifyReceipt(receipt)).rejects.toThrow();
+  });
   it('refuses a withdrawal-only ledger before accepting an erasure decision', async () => {
     const { open, host, group, history, parts } = await seed();
     const transaction = store.transaction.bind(store);
