@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { LLMock } from '@copilotkit/aimock';
 import { Agent } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { createDurableAgent, createEventedAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
 import { LibSQLStore, LibSQLVector } from '@mastra/libsql';
@@ -266,7 +267,37 @@ describe('Memory message rows', () => {
       createdAt: new Date(),
       content: { format: 2 as const, parts: [{ type: 'text' as const, text }] },
     });
-    return { memory, storage, vector, writes, embedder, message };
+    /** An assistant message whose only content is a tool call, in the canonical part shape. */
+    const toolMessage = (toolName: string, args: unknown, result: unknown, id = randomUUID()) => ({
+      id,
+      threadId,
+      resourceId,
+      role: 'assistant' as const,
+      createdAt: new Date(),
+      content: {
+        format: 2 as const,
+        parts: [
+          {
+            type: 'tool-invocation' as const,
+            toolInvocation: { state: 'result' as const, toolCallId: `call-${id}`, toolName, args, result },
+          },
+        ],
+      },
+    });
+    /** An assistant message with text and a legacy `toolInvocations` array, as older callers saved. */
+    const legacyToolMessage = (
+      text: string,
+      toolInvocations: NonNullable<MastraDBMessage['content']['toolInvocations']>,
+      id = randomUUID(),
+    ) => ({
+      id,
+      threadId,
+      resourceId,
+      role: 'assistant' as const,
+      createdAt: new Date(),
+      content: { format: 2 as const, parts: [{ type: 'text' as const, text }], toolInvocations },
+    });
+    return { memory, storage, vector, writes, embedder, message, toolMessage, legacyToolMessage, threadId, resourceId };
   }
 
   it('writes one row per chunk and replaces them when the message is saved again', async () => {
@@ -397,5 +428,94 @@ describe('Memory message rows', () => {
 
     const rows = await readRows(vector);
     expect(rows.map(row => [row.id, row.metadata?.content])).toEqual([[saved.id, 'the code word is ZEBRA-7731']]);
+  });
+
+  it('indexes a tool-result-only assistant message and recalls it by the result', async () => {
+    const { memory, storage, vector, message, toolMessage, threadId, resourceId } = await setup();
+    const question = message('what is the weather in Paris?');
+    const answer = toolMessage('getWeather', { city: 'Paris' }, { codeWord: 'ZEBRA-7731', tempC: 18 });
+
+    await memory.saveMessages({ messages: [question, answer] });
+
+    // Both messages are stored; only the tool-only one used to produce no vector row at all.
+    const stored = await (await storage.getStore('memory'))!.listMessages({ threadId, perPage: false });
+    expect(stored.messages.map(row => row.id).sort()).toEqual([question.id, answer.id].sort());
+
+    const answerRows = (await readRows(vector)).filter(row => row.metadata?.message_id === answer.id);
+    expect(answerRows.length).toBeGreaterThan(0);
+    const content = answerRows[0]!.metadata?.content as string;
+    expect(content).toContain('getWeather');
+    expect(content).toContain('Paris');
+    expect(content).toContain('ZEBRA-7731');
+
+    const recalled = await memory.recall({
+      threadId,
+      resourceId,
+      vectorSearchString: 'ZEBRA',
+      threadConfig: { lastMessages: false, semanticRecall: { topK: 1, messageRange: 0 } },
+    });
+    expect(recalled.messages.map(row => row.id)).toContain(answer.id);
+  });
+
+  it('replaces a message row with tool data when an edit swaps its text for a tool-only response', async () => {
+    const { memory, vector, message, toolMessage, threadId, resourceId } = await setup();
+    const saved = message('the code word is ZEBRA-7731');
+    await memory.saveMessages({ messages: [saved] });
+    expect((await readRows(vector)).map(row => row.id)).toEqual([saved.id]);
+
+    const replacement = toolMessage('getWeather', { city: 'Paris' }, { codeWord: 'ZEBRA-7731', tempC: 18 }, saved.id);
+    await memory.updateMessages({ messages: [{ id: saved.id, content: replacement.content }] });
+
+    const rows = await readRows(vector);
+    expect(rows.map(row => row.id)).toEqual([saved.id]);
+    const content = rows[0]!.metadata?.content as string;
+    expect(content).toContain('getWeather');
+    expect(content).toContain('Paris');
+    expect(content).toContain('ZEBRA-7731');
+    expect(content).not.toContain('the code word is');
+
+    const recalled = await memory.recall({
+      threadId,
+      resourceId,
+      vectorSearchString: 'ZEBRA',
+      threadConfig: { lastMessages: false, semanticRecall: { topK: 1, messageRange: 0 } },
+    });
+    expect(recalled.messages.map(row => row.id)).toContain(saved.id);
+  });
+
+  it('keeps unchanged text and refreshes the row when an edit only patches legacy toolInvocations', async () => {
+    const { memory, vector, legacyToolMessage } = await setup();
+    const saved = legacyToolMessage('the code word is ZEBRA-7731', [
+      { state: 'result', toolCallId: 'call-1', toolName: 'getWeather', args: { city: 'Rome' }, result: { tempC: 1 } },
+    ]);
+    await memory.saveMessages({ messages: [saved] });
+    expect((await readRows(vector))[0]!.metadata?.content as string).toContain('"tempC":1');
+
+    await memory.updateMessages({
+      messages: [
+        {
+          id: saved.id,
+          content: {
+            format: 2,
+            toolInvocations: [
+              {
+                state: 'result',
+                toolCallId: 'call-1',
+                toolName: 'getWeather',
+                args: { city: 'Rome' },
+                result: { tempC: 2 },
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    const rows = await readRows(vector);
+    expect(rows.map(row => row.id)).toEqual([saved.id]);
+    const content = rows[0]!.metadata?.content as string;
+    expect(content).toContain('the code word is ZEBRA-7731');
+    expect(content).toContain('"tempC":2');
+    expect(content).not.toContain('"tempC":1');
   });
 });

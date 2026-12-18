@@ -1,9 +1,10 @@
 import xxhash from 'xxhash-wasm';
-import type { MastraDBMessage } from '../agent/message-list/state/types';
+import type { MastraDBMessage, MastraMessagePart, MastraToolInvocation } from '../agent/message-list/state/types';
 import { isTransientSignalMessage } from '../agent/signals';
 import { ErrorCategory, ErrorDomain, MastraError } from '../error';
+import { safeStringify } from '../utils/safe-stringify';
 import type { MastraVector } from '../vector';
-import { removeWorkingMemoryTags } from './working-memory-utils';
+import { removeWorkingMemoryTags, UPDATE_WORKING_MEMORY_TOOL_NAME } from './working-memory-utils';
 
 /**
  * Average characters per English token. Chunking measures characters because no single
@@ -184,37 +185,116 @@ function isEmbeddable(message: MastraDBMessage): boolean {
   return message.role !== 'system' && !isTransientSignalMessage(message);
 }
 
+/** Text written for a tool value that throws while being serialized. */
+const UNSTRINGIFIABLE_TOOL_VALUE = '[Unserializable]';
+
+/**
+ * Serializes a tool argument or result for embedding. {@link safeStringify} handles cycles and
+ * BigInt; a value whose getter or `toJSON` throws is recorded as a placeholder rather than
+ * failing the whole message. The output is deterministic, so re-indexing the same message
+ * produces the same text (and therefore the same reuse hash).
+ */
+function stringifyToolValue(value: unknown): string {
+  try {
+    return safeStringify(value);
+  } catch {
+    return UNSTRINGIFIABLE_TOOL_VALUE;
+  }
+}
+
+/**
+ * Tool invocations to index for a message, in order: the canonical `parts[type='tool-invocation']`
+ * entries when the message has any, otherwise the legacy `content.toolInvocations`. The canonical
+ * parts are authoritative and the legacy array is only their fallback, so a message carrying both
+ * (the same invocations mirrored in two shapes) is never indexed twice.
+ */
+function selectToolInvocations(content: MastraDBMessage['content']): MastraToolInvocation[] {
+  const parts = content.parts;
+  if (Array.isArray(parts)) {
+    const canonical = parts
+      .filter((part: MastraMessagePart): part is MastraMessagePart & { toolInvocation: MastraToolInvocation } => {
+        return part?.type === 'tool-invocation';
+      })
+      .map(part => part.toolInvocation);
+    if (canonical.length > 0) return canonical;
+  }
+  return Array.isArray(content.toolInvocations) ? (content.toolInvocations as MastraToolInvocation[]) : [];
+}
+
+/**
+ * Labeled lines for a message's tool invocations: the tool name, then its arguments and result,
+ * each on its own line. `updateWorkingMemory` is skipped because the working-memory payload is
+ * already surfaced through the working-memory text projection, and indexing it would duplicate
+ * (and leak) that content. It is the only tool excluded: other working-memory-shaped tools such as
+ * `setWorkingMemory` are ordinary tool calls.
+ */
+function buildToolInvocationLines(content: MastraDBMessage['content']): string[] {
+  const lines: string[] = [];
+
+  for (const invocation of selectToolInvocations(content)) {
+    if (!invocation || typeof invocation !== 'object') continue;
+    const toolName = typeof invocation.toolName === 'string' ? invocation.toolName.trim() : '';
+    if (toolName === UPDATE_WORKING_MEMORY_TOOL_NAME) continue;
+
+    const fields: string[] = [];
+    if (toolName) fields.push(toolName);
+    if (invocation.args !== undefined) fields.push(`Arguments: ${stringifyToolValue(invocation.args)}`);
+    if (invocation.result !== undefined) fields.push(`Result: ${stringifyToolValue(invocation.result)}`);
+    if (fields.length > 0) lines.push(fields.join('\n'));
+  }
+
+  return lines;
+}
+
 /**
  * Text of a message as semantic recall embeds it, or `null` when the message is not embedded.
  * System messages and transient signals are never stored, working-memory tags are removed,
- * and text parts are joined with a space.
+ * text parts are joined with a space, and each tool invocation contributes its tool name,
+ * arguments and result on labeled lines.
+ *
+ * `textOverride` lets a caller that only knows one part of a message's content — a sparse edit
+ * that patched the text fields but not the tool invocations, say — supply the text portion
+ * directly: a string replaces it, `null` suppresses it while still indexing tool invocations,
+ * and `undefined` (the default, used by every other caller) derives it from the message.
  *
  * @internal
  */
-export function extractMessageEmbeddingText(message: MastraDBMessage): string | null {
+export function extractMessageEmbeddingText(message: MastraDBMessage, textOverride?: string | null): string | null {
   if (!isEmbeddable(message)) return null;
 
   const content = message.content as MastraDBMessage['content'] | string | undefined;
-  if (typeof content === 'string') {
-    return removeWorkingMemoryTags(content).trim() || null;
-  }
-  if (!content || typeof content !== 'object') return null;
+  const sections: string[] = [];
 
-  if (typeof content.content === 'string') {
-    const text = removeWorkingMemoryTags(content.content).trim();
-    if (text) return text;
+  if (textOverride === undefined) {
+    if (typeof content === 'string') {
+      const text = removeWorkingMemoryTags(content).trim();
+      if (text) sections.push(text);
+    } else if (content && typeof content === 'object') {
+      if (typeof content.content === 'string') {
+        const text = removeWorkingMemoryTags(content.content).trim();
+        if (text) sections.push(text);
+      }
+
+      if (sections.length === 0 && Array.isArray(content.parts)) {
+        const text = content.parts
+          .filter(part => part?.type === 'text')
+          .map(part => removeWorkingMemoryTags(typeof part.text === 'string' ? part.text : '').trim())
+          .filter(Boolean)
+          .join(' ');
+        if (text) sections.push(text);
+      }
+    }
+  } else if (textOverride !== null) {
+    const text = removeWorkingMemoryTags(textOverride).trim();
+    if (text) sections.push(text);
   }
 
-  if (Array.isArray(content.parts)) {
-    const text = content.parts
-      .filter(part => part?.type === 'text')
-      .map(part => removeWorkingMemoryTags(typeof part.text === 'string' ? part.text : '').trim())
-      .filter(Boolean)
-      .join(' ');
-    if (text) return text;
+  if (content && typeof content === 'object') {
+    const toolLines = buildToolInvocationLines(content);
+    if (toolLines.length > 0) sections.push(toolLines.join('\n'));
   }
 
-  return null;
+  return sections.length > 0 ? sections.join('\n') : null;
 }
 
 /**

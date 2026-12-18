@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { MastraDBMessage } from '../agent/message-list/state/types';
+import type { MastraDBMessage, MastraMessagePart } from '../agent/message-list/state/types';
 import type { MastraVector } from '../vector';
 import {
   DEFAULT_MESSAGE_EMBEDDING_MAX_CHUNK_CHARS,
@@ -30,6 +30,36 @@ function message(overrides: Partial<MastraDBMessage> & { text?: string } = {}): 
 }
 
 const embed = vi.fn(async (chunks: string[]) => ({ embeddings: chunks.map(chunk => [chunk.length, 1, 0]) }));
+
+/** A canonical `tool-invocation` part; `result` present only when provided. */
+function toolPart(toolName: string, args?: unknown, result?: unknown): MastraMessagePart {
+  return {
+    type: 'tool-invocation',
+    toolInvocation: {
+      state: result === undefined ? 'call' : 'result',
+      toolCallId: `call-${toolName}`,
+      toolName,
+      args,
+      ...(result === undefined ? {} : { result }),
+    },
+  } as unknown as MastraMessagePart;
+}
+
+/** The legacy `content.toolInvocations` mirror entry for the same shape. */
+function legacyInvocation(toolName: string, args?: unknown, result?: unknown) {
+  return {
+    state: result === undefined ? 'call' : 'result',
+    toolCallId: `call-${toolName}`,
+    toolName,
+    args,
+    ...(result === undefined ? {} : { result }),
+  };
+}
+
+/** Count non-overlapping occurrences of `needle` in `text`. */
+function countOccurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
 
 describe('messageVectorId', () => {
   it('keeps a UUID or integer message id for the first chunk, so rows written before chunk ids existed are replaced', async () => {
@@ -79,6 +109,162 @@ describe('extractMessageEmbeddingText', () => {
     msg.content.content = 'from content';
     expect(extractMessageEmbeddingText(msg)).toBe('from content');
   });
+
+  it('indexes a tool-only message from its canonical invocation', () => {
+    const msg = message({ role: 'assistant' });
+    msg.content = { format: 2, parts: [toolPart('getWeather', { city: 'Paris' }, { tempC: 18 })] };
+
+    const text = extractMessageEmbeddingText(msg);
+
+    expect(text).toContain('getWeather');
+    expect(text).toContain('Arguments: {"city":"Paris"}');
+    expect(text).toContain('Result: {"tempC":18}');
+  });
+
+  it('keeps tool data alongside text, with content.content still winning over text parts', () => {
+    const msg = message({ role: 'assistant' });
+    msg.content = {
+      format: 2,
+      content: 'from content',
+      parts: [{ type: 'text', text: 'from parts' }, toolPart('getWeather', { city: 'Paris' }, { tempC: 18 })],
+    };
+
+    const text = extractMessageEmbeddingText(msg);
+
+    expect(text).toContain('from content');
+    expect(text).not.toContain('from parts');
+    expect(text).toContain('getWeather');
+    expect(text).toContain('Result: {"tempC":18}');
+  });
+
+  it('indexes a legacy-only message from content.toolInvocations', () => {
+    const msg = message({ role: 'assistant' });
+    msg.content = {
+      format: 2,
+      parts: [],
+      toolInvocations: [legacyInvocation('getWeather', { city: 'Legacy' }, { tempC: 1 })] as never,
+    };
+
+    const text = extractMessageEmbeddingText(msg);
+
+    expect(text).toContain('getWeather');
+    expect(text).toContain('Arguments: {"city":"Legacy"}');
+    expect(text).toContain('Result: {"tempC":1}');
+  });
+
+  it('indexes a canonical invocation once when an identical legacy mirror is present', () => {
+    const invocation = { toolName: 'getWeather', args: { city: 'ZEBRA-7731' }, result: { tempC: 18 } };
+    const msg = message({ role: 'assistant' });
+    msg.content = {
+      format: 2,
+      parts: [toolPart(invocation.toolName, invocation.args, invocation.result)],
+      toolInvocations: [legacyInvocation(invocation.toolName, invocation.args, invocation.result)] as never,
+    };
+
+    const text = extractMessageEmbeddingText(msg)!;
+
+    expect(countOccurrences(text, 'getWeather')).toBe(1);
+    expect(countOccurrences(text, 'ZEBRA-7731')).toBe(1);
+  });
+
+  it('prefers canonical invocations over a differing legacy mirror', () => {
+    const msg = message({ role: 'assistant' });
+    msg.content = {
+      format: 2,
+      parts: [toolPart('getWeather', { city: 'Canonical' }, { tempC: 18 })],
+      toolInvocations: [legacyInvocation('getWeather', { city: 'Mirror' }, { tempC: 99 })] as never,
+    };
+
+    const text = extractMessageEmbeddingText(msg)!;
+
+    expect(text).toContain('Canonical');
+    expect(text).not.toContain('Mirror');
+    expect(text).not.toContain('99');
+  });
+
+  it('indexes the name and arguments of an invocation without a result', () => {
+    const msg = message({ role: 'assistant' });
+    msg.content = { format: 2, parts: [toolPart('getWeather', { city: 'Paris' })] };
+
+    const text = extractMessageEmbeddingText(msg)!;
+
+    expect(text).toContain('getWeather');
+    expect(text).toContain('Arguments: {"city":"Paris"}');
+    expect(text).not.toContain('Result:');
+  });
+
+  it('excludes updateWorkingMemory but keeps a regular invocation beside it and never filters setWorkingMemory', () => {
+    const onlyWorkingMemory = message({ role: 'assistant' });
+    onlyWorkingMemory.content = {
+      format: 2,
+      parts: [toolPart('updateWorkingMemory', { memory: 'SECRET-PAYLOAD' }, { ok: true })],
+    };
+    expect(extractMessageEmbeddingText(onlyWorkingMemory)).toBeNull();
+
+    const mixed = message({ role: 'assistant' });
+    mixed.content = {
+      format: 2,
+      parts: [
+        toolPart('updateWorkingMemory', { memory: 'SECRET-PAYLOAD' }, { ok: true }),
+        toolPart('getWeather', { city: 'Paris' }, { tempC: 18 }),
+      ],
+    };
+    const text = extractMessageEmbeddingText(mixed)!;
+    expect(text).toContain('getWeather');
+    expect(text).toContain('Result: {"tempC":18}');
+    expect(text).not.toContain('updateWorkingMemory');
+    expect(text).not.toContain('SECRET-PAYLOAD');
+
+    const setWorkingMemory = message({ role: 'assistant' });
+    setWorkingMemory.content = { format: 2, parts: [toolPart('setWorkingMemory', { memory: 'audit' }, { ok: true })] };
+    expect(extractMessageEmbeddingText(setWorkingMemory)).toContain('setWorkingMemory');
+  });
+
+  it('serializes cyclic, BigInt and throwing values safely and deterministically', () => {
+    const cyclic: Record<string, unknown> = { city: 'Paris' };
+    cyclic.self = cyclic;
+
+    const aboutToThrow = {
+      get boom(): never {
+        throw new Error('getter exploded');
+      },
+    };
+    const toJsonThrows = {
+      toJSON(): never {
+        throw new Error('toJSON exploded');
+      },
+    };
+
+    const msg = message({ role: 'assistant' });
+    msg.content = {
+      format: 2,
+      parts: [toolPart('cyclicTool', cyclic, 10n), toolPart('throwingTool', aboutToThrow, toJsonThrows)],
+    };
+
+    const first = extractMessageEmbeddingText(msg)!;
+    const second = extractMessageEmbeddingText(msg)!;
+
+    expect(first).toBe(second);
+    expect(first).toContain('cyclicTool');
+    expect(first).toContain('[Circular]');
+    expect(first).toContain('Result: "10"');
+    expect(first).toContain('throwingTool');
+    expect(first).toContain('[Unserializable]');
+  });
+
+  it('serializes a large tool result in linear time, so a big payload cannot stall indexing', () => {
+    const result = Array.from({ length: 10_000 }, (_, index) => ({ index, marker: `row-${index}` }));
+    const msg = message({ role: 'assistant' });
+    msg.content = { format: 2, parts: [toolPart('bigTool', { page: 1 }, result)] };
+
+    const started = performance.now();
+    const text = extractMessageEmbeddingText(msg)!;
+    const elapsed = performance.now() - started;
+
+    expect(text).toContain('Result: [{"index":0,"marker":"row-0"}');
+    expect(text).toContain('"marker":"row-9999"');
+    expect(elapsed).toBeLessThan(2000);
+  }, 10_000);
 });
 
 describe('chunkMessageText', () => {
@@ -295,6 +481,23 @@ describe('buildMessageEmbeddingRows', () => {
     });
     expect(rows.ids).toEqual([MESSAGE_ID]);
     expect(rows.documents).toEqual(['new']);
+  });
+
+  it('writes a row for a tool-only message and chunks a large structured result with both ends kept', async () => {
+    const bigResult = `HEAD-${'z'.repeat(300)}-TAIL`;
+    const toolOnly = message({ role: 'assistant' });
+    toolOnly.content = { format: 2, parts: [toolPart('getWeather', { city: 'ZEBRA-7731' }, bigResult)] };
+
+    const rows = await buildMessageEmbeddingRows({ items: [{ message: toolOnly }], maxChunkChars: 64 });
+
+    const documents = rows.documents!;
+    expect(rows.ids.length).toBeGreaterThan(1);
+    for (const chunk of documents) expect(chunk.length).toBeLessThanOrEqual(64);
+    const joined = documents.join('');
+    expect(joined).toContain('getWeather');
+    expect(joined).toContain('ZEBRA-7731');
+    expect(joined).toContain('HEAD-');
+    expect(joined).toContain('-TAIL');
   });
 
   it('throws for a message without an id', async () => {
