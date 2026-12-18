@@ -138,7 +138,6 @@ function ReviewCard() {
   return (
     <>
       <DataPanel.Header>
-        <DataPanel.BackButton label="Back to reviews" onClick={() => {}} />
         <DataPanel.Heading>Your review</DataPanel.Heading>
         <DataPanel.HeaderActions>
           <DataPanel.CloseButton label="Close reviews" onClick={() => {}} />
