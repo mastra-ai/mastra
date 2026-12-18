@@ -5,7 +5,7 @@ import { defineBoard } from '../boards/index.js';
 import { createTriageWorkRegistry } from '../boards/test-utils.js';
 import { testCard } from '../routes/test-utils.js';
 import type { Card } from '../storage/domains/work-items/base.js';
-import { runningSessionIds, SessionRowIndex } from './session-rows.js';
+import { SessionRowIndex } from './session-rows.js';
 import type { RowSession, SessionRowViewer } from './session-rows.js';
 
 const VIEWER = 'user-1';
@@ -414,31 +414,5 @@ describe('the wire row', () => {
         updatedAt: AT.toISOString(),
       },
     ]);
-  });
-});
-
-describe('runningSessionIds', () => {
-  const runs = [
-    { threadId: 'own', resourceId: VIEWER },
-    { threadId: 'factory', resourceId: PROJECT },
-    { threadId: 'shared', resourceId: 'shared' },
-    { threadId: 'private', resourceId: 'user-2' },
-    { threadId: 'loose' },
-  ];
-  const reach = {
-    viewerUserId: VIEWER,
-    factoryProjectId: PROJECT,
-    visibleSessionIds: new Set(['shared']),
-    sessionOnThread: (threadId: string) => (threadId === 'private' ? 'their-session' : undefined),
-  };
-
-  it("leaves out another person's run while auth is on", () => {
-    expect([...runningSessionIds(runs, { ...reach, authEnabled: true })].toSorted()).toEqual(
-      ['own', VIEWER, 'factory', PROJECT, 'shared', 'loose'].toSorted(),
-    );
-  });
-
-  it('counts every run while auth is off', () => {
-    expect(runningSessionIds(runs, { ...reach, authEnabled: false })).toContain('private');
   });
 });

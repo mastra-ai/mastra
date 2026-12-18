@@ -2,6 +2,7 @@ import type { IUserProvider } from '@mastra/core/server';
 
 import type { BoardRegistry } from '../boards/registry.js';
 import { SessionRowIndex } from '../session/session-rows.js';
+import type { RowSession } from '../session/session-rows.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import { isSeenBy } from '../storage/domains/source-control/base.js';
 import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
@@ -101,23 +102,28 @@ export function withOwnerProfile(session: SourceControlSession, owners: Map<stri
   return owner ? { ...session, owner } : session;
 }
 
-export interface SeenSessions {
+export interface SeenSessions<S extends RowSession = ListedSession> {
   /** In listing order. */
-  readonly sessions: readonly ListedSession[];
+  readonly sessions: readonly S[];
   has(sessionId: string): boolean;
 }
 
-export class ProjectSessions {
-  readonly #sessions: readonly ListedSession[];
-  readonly #byId: ReadonlyMap<string, ListedSession>;
+export class ProjectSessions<S extends RowSession = ListedSession> {
+  readonly #sessions: readonly S[];
+  readonly #byId: ReadonlyMap<string, S>;
   #rows: { cards: readonly Card[]; boards: BoardRegistry; index: SessionRowIndex } | undefined;
 
-  constructor(sessions: readonly ListedSession[]) {
+  constructor(sessions: readonly S[]) {
     this.#sessions = sessions;
     this.#byId = new Map(sessions.map(session => [session.sessionId, session]));
   }
 
-  seenBy(viewerUserId: string): SeenSessions {
+  /** The session, whoever may see it. */
+  get(sessionId: string): S | undefined {
+    return this.#byId.get(sessionId);
+  }
+
+  seenBy(viewerUserId: string): SeenSessions<S> {
     const byId = this.#byId;
     return {
       sessions: this.#sessions.filter(session => isSeenBy(session, viewerUserId)),
