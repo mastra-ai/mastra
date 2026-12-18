@@ -36,6 +36,7 @@ import { BUILD_OBJECTIVE } from '../boards/work.js';
 import { publishReviewStatus } from '../integrations/github/review-status.js';
 import { DecisionAttentionProvider, failedDecisionAttentionSpec } from '../routes/attention-providers.js';
 import { BoardLiveStateRoutes } from '../routes/board-live-state.js';
+import type { BoardLiveStateRoutesDeps } from '../routes/board-live-state.js';
 import type { RunQueueResponse } from '../routes/contracts.js';
 import { prepareFactoryRuleBinding } from '../routes/surface.js';
 import { fakeRouteAuth, mountApiRoutes } from '../routes/test-utils.js';
@@ -13125,7 +13126,7 @@ describe("the board's run queue on a host that runs phase agents itself", () => 
     idempotencyKey: 'phase-run',
   } as const;
 
-  async function hostedBoard() {
+  async function hostedBoard(hostedRunStates?: BoardLiveStateRoutesDeps['hostedRunStates']) {
     const seed = await createFactoryStorageForTests();
     const storage = seed.workItems;
     const now = new Date();
@@ -13177,6 +13178,7 @@ describe("the board's run queue on a host that runs phase agents itself", () => 
         projects: seed.projects,
         workItems: storage,
         boards: toBoardSource(createLifecycleTestRegistry()),
+        hostedRunStates,
       }).routes(),
     );
     const readQueue = async () => {
@@ -13238,6 +13240,41 @@ describe("the board's run queue on a host that runs phase agents itself", () => 
       result: 'completed',
     });
     expect(await readQueue()).toMatchObject({ running: 0, claimed: [], queuedCount: 0, queued: [] });
+  });
+
+  it('shows a hosted phase waiting and running, hides it while paused and shows it again on resume', async () => {
+    const states = new Map<string, 'waiting' | 'running'>();
+    const hostedRunStates = vi.fn(async () => states);
+    const { dispatcher, storage, readQueue } = await hostedBoard(hostedRunStates);
+
+    await dispatcher.runOnce();
+    expect(await readQueue()).toMatchObject({ running: 0, queuedCount: 1 });
+    expect(hostedRunStates).not.toHaveBeenCalled();
+
+    await dispatcher.runOnce();
+    const [kickoff] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    if (!kickoff) throw new Error('Expected the hosted kickoff');
+    const { bindingId, id } = kickoff;
+    states.set(bindingId, 'waiting');
+    expect(await readQueue()).toMatchObject({
+      running: 0,
+      claimed: [],
+      queuedCount: 1,
+      queuedByLane: { automated: 1 },
+      queued: [{ id, state: 'waiting', position: 1 }],
+    });
+    expect(hostedRunStates).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingIds: [bindingId],
+    });
+
+    states.set(bindingId, 'running');
+    expect(await readQueue()).toMatchObject({ running: 1, claimed: [{ id }], queuedCount: 0 });
+    states.delete(bindingId);
+    expect(await readQueue()).toMatchObject({ running: 0, claimed: [], queuedCount: 0, queued: [] });
+    states.set(bindingId, 'running');
+    expect(await readQueue()).toMatchObject({ running: 1, claimed: [{ id }], queuedCount: 0 });
   });
 
   it("stops counting a run once its card's binding is revoked, as the board stops showing it busy", async () => {

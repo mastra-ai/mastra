@@ -776,6 +776,103 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(await store.transaction(tx => sequencesOf(tx).lockSequence({ sequenceId: page.id }))).toBeNull();
     });
 
+    it('creates a sequence page in one write, and leaves no page when the mark is refused', async () => {
+      const { store, scope, sequences } = await setup();
+      const made = await store.createSequencePage({
+        page: { parentId: scope.id, key: 'deploys', name: 'Deploys', provenance: host },
+        sequence: { orderBy: 'position' },
+      });
+      expect(await sequences.getSequence({ pageId: made.id })).toMatchObject({ orderBy: 'position' });
+      await expect(
+        store.createSequencePage({
+          page: { parentId: scope.id, key: 'refused', name: 'Refused', provenance: host },
+          sequence: { orderBy: 'timeline', itemSchema: 'not a schema name' },
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeSequenceSchemaInvalidError);
+      expect(await store.getPageByPath({ scopeId: scope.id, path: ['refused'], read: 'all' })).toBeNull();
+    });
+
+    it('writes items only while the page, its item schema and the targeted item are as the caller checked', async () => {
+      const { store, scope, other, page, sequences, item } = await setup();
+      await item('a', 1);
+      const upsert = (externalId: string, writtenBy = importer) => ({
+        op: 'upsert' as const,
+        items: [{ externalId, occurredAt: at(2), body: externalId, writtenBy, resolvedSchema: null }],
+      });
+
+      const written = await store.writeSequenceItems({
+        pageId: page.id,
+        read: 'all',
+        expect: { scopeId: scope.id, itemSchema: null, item: { externalId: 'a', type: null, writtenBy: importer } },
+        write: upsert('a'),
+      });
+      expect(written.ref).toBe('org:acme#general');
+      expect(written.results[0]).toMatchObject({ status: 'updated', item: { body: 'a', version: 2 } });
+      // An edit of the checked item keeps the date it has under the lock, whatever date the caller read.
+      expect(written.results[0]!.item!.occurredAt).toEqual(at(1));
+
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, item: { externalId: 'a', type: null, writtenBy: 'agent:pat' } },
+          write: upsert('a', 'agent:pat'),
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, itemSchema: 'slack/message' },
+          write: upsert('b'),
+        }),
+      ).rejects.toMatchObject({
+        name: 'KnowledgeConflictError',
+        message: expect.stringMatching(/item schema changed/),
+      });
+      // A target whose type changed since the check, and one removed since, read as not found.
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, item: { externalId: 'a', type: 'deploy', writtenBy: importer } },
+          write: upsert('a'),
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+      await item('d', 1);
+      await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'd', writtenBy: importer }] });
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, item: { externalId: 'd', type: null, writtenBy: importer } },
+          write: upsert('d'),
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+      const refused = await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['a', 'd'] });
+      expect(refused.get('a')).toMatchObject({ version: 2 });
+      expect(refused.get('d')?.deletedAt).toBeInstanceOf(Date);
+
+      const live = (await store.getPage({ id: page.id, read: 'all' }))!;
+      await store.movePage({ id: page.id, expectedVersion: live.version, parentId: other.id, provenance: host });
+      await expect(
+        store.writeSequenceItems({ pageId: page.id, read: 'all', expect: { scopeId: scope.id }, write: upsert('c') }),
+      ).rejects.toMatchObject({
+        name: 'KnowledgeConflictError',
+        message: expect.stringMatching(/moved or was removed/),
+      });
+      const stored = await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['b', 'c'] });
+      expect(stored.size).toBe(0);
+
+      const removed = await store.writeSequenceItems({
+        pageId: page.id,
+        read: 'all',
+        expect: { scopeId: other.id, item: { externalId: 'a', type: null, anyWriter: true } },
+        write: { op: 'remove', items: [{ externalId: 'a', writtenBy: 'agent:owner' }] },
+      });
+      expect(removed).toMatchObject({ ref: 'org:other#general', results: [{ status: 'removed' }] });
+    });
+
     describe('agent item writes and a concurrent importer flush', () => {
       // The importer's flush starts just after the agent read the item its write depends on, inside
       // the agent's transaction, and runs in its own transaction as the importer host's does.

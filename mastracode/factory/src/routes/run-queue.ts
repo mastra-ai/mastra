@@ -36,16 +36,35 @@ function holdsLease(record: { status: string; leaseExpiresAt: Date | null }, now
   return record.status === 'leased' && (record.leaseExpiresAt?.getTime() ?? 0) > now.getTime();
 }
 
-/** Going: a server holds its slot, or the host that took its kickoff has not reported the run's end. */
-function isGoing({ record }: QueuedRun, now: Date): boolean {
-  return record.status === 'running' || holdsLease(record, now);
+type RunState = 'running' | 'waiting';
+type HostedRunStates = ReadonlyMap<string, RunState>;
+
+export type ReadHostedRunStates = (input: {
+  orgId: string;
+  factoryProjectId: string;
+  bindingIds: string[];
+}) => Promise<HostedRunStates>;
+
+function runState(run: QueuedRun, now: Date, hosted: HostedRunStates | undefined): RunState | undefined {
+  const { record } = run;
+  if (run.source === 'kickoff' && record.status === 'running') {
+    return hosted ? hosted.get(run.binding.id) : 'running';
+  }
+  if (record.status === 'leased') return holdsLease(record, now) ? 'running' : 'waiting';
+  // A postponed move or a retry backing off is not waiting on a slot yet.
+  return record.availableAt.getTime() <= now.getTime() ? 'waiting' : undefined;
 }
 
-function isWaiting({ record }: QueuedRun, now: Date): boolean {
-  if (record.status === 'leased') return !holdsLease(record, now);
-  if (record.status === 'running') return false;
-  // A postponed move or a retry backing off is not waiting on a slot yet.
-  return record.availableAt.getTime() <= now.getTime();
+function queueLanes(runs: QueuedRun[], now: Date, hosted: HostedRunStates | undefined) {
+  const going: QueuedRun[] = [];
+  const waiting: Record<RunQueueEntry['lane'], QueuedRun[]> = { interactive: [], automated: [] };
+  for (const run of runs) {
+    const state = runState(run, now, hosted);
+    if (state === 'running') going.push(run);
+    if (state === 'waiting') waiting[laneOf(run)].push(run);
+  }
+  going.sort((a, b) => a.record.createdAt.getTime() - b.record.createdAt.getTime());
+  return { going, waitingReplies: waiting.interactive, waitingAutomated: waiting.automated };
 }
 
 function workItemIdOf(run: QueuedRun): string | null {
@@ -122,8 +141,8 @@ function decisionRunsNotHandedOff(
 }
 
 /**
- * The project's runs, going and waiting, from what storage holds, so every server and host
- * answers the same. A run is a run-bearing decision or a kickoff a host runs on its own runtime.
+ * A run is a run-bearing decision or a kickoff a host runs on its own runtime.
+ * The host can report which open kickoffs still have work on its queue.
  * Each lane is claimed oldest first, interactive first, and kickoffs before automated decisions,
  * so the waiting list puts every waiting reply first, then kickoffs, then automated decisions.
  */
@@ -133,6 +152,7 @@ export async function readRunQueue(input: {
   factoryProjectId: string;
   /** This server's dispatcher slots, when the host reports them. */
   slots: RunSlots | undefined;
+  hostedRunStates?: ReadHostedRunStates;
   now: Date;
 }): Promise<RunQueueResponse> {
   const { workItems, orgId, factoryProjectId, now } = input;
@@ -142,13 +162,9 @@ export async function readRunQueue(input: {
   ]);
   const decisionRuns = decisionRunsNotHandedOff(decisions, kickoffs);
 
-  const going = [...kickoffs, ...decisionRuns]
-    .filter(run => isGoing(run, now))
-    .sort((a, b) => a.record.createdAt.getTime() - b.record.createdAt.getTime());
-  const waitingReplies = decisionRuns.filter(run => isWaiting(run, now) && laneOf(run) === 'interactive');
-  const waitingAutomated = [...kickoffs, ...decisionRuns].filter(
-    run => isWaiting(run, now) && laneOf(run) === 'automated',
-  );
+  const bindingIds = kickoffs.filter(run => run.record.status === 'running').map(run => run.binding.id);
+  const hosted = bindingIds.length ? await input.hostedRunStates?.({ orgId, factoryProjectId, bindingIds }) : undefined;
+  const { going, waitingReplies, waitingAutomated } = queueLanes([...kickoffs, ...decisionRuns], now, hosted);
   const listedGoing = going.slice(0, LISTED_RUNS);
   const listedWaiting = [...waitingReplies, ...waitingAutomated].slice(0, LISTED_RUNS);
 

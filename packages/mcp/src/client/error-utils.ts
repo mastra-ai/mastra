@@ -69,6 +69,22 @@ export function isUnsentRequestError(error: unknown): boolean {
   return typeof code === 'string' && CONNECTION_NOT_ESTABLISHED_CODES.has(code);
 }
 
+/**
+ * Whether the endpoint answered a request with HTTP 400/401/403/404.
+ *
+ * Such a response leaves the transport open. It can mean the session expired
+ * (every request on it will now fail) or that a gateway or auth layer refused
+ * only this request, so callers must confirm the connection is unusable before
+ * replacing a transport other requests may still be using.
+ */
+export function isHttpRequestRefusal(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const { httpStatus, code } = getMCPDiscoveryErrorDetails(error);
+  if (typeof code === 'number') return false;
+  if (httpStatus !== undefined) return REJECTED_BEFORE_DISPATCH_STATUSES.has(httpStatus);
+  return /\bhttp 40[0134]\b/i.test(error.message);
+}
+
 const GATEWAY_UNAVAILABLE_STATUSES = new Set([502, 503, 504]);
 
 /**
