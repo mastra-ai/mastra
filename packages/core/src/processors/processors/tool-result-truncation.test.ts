@@ -68,6 +68,31 @@ function runStep(
 const lineNumber = (line: string) => Number(/^(\d+)/.exec(line)![1]);
 const lineText = (line: string) => line.replace(/^\d+[+ ] {2}/, '');
 
+/**
+ * Pages through a whole result with `limit`, as a model would: each page starts where the last
+ * one ended. Returns the pages and the result's lines with soft wraps joined back together.
+ */
+async function pageThrough(read: (input: Record<string, unknown>) => Promise<string>) {
+  const pages: string[] = [];
+  const logical: string[] = [];
+  let offset = 1;
+  for (;;) {
+    const page = await read({ offset, limit: 200 });
+    pages.push(page);
+    const lines = page.split('\n');
+    const footer = lines.pop()!;
+    // Every page must make progress.
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      expect(lineNumber(line)).toBe(offset++);
+      if (/^\d+\+/.test(line)) logical[logical.length - 1] += lineText(line);
+      else logical.push(lineText(line));
+    }
+    if (footer === 'End of result.') return { pages, logical };
+    expect(footer).toBe(`Next offset=${offset}`);
+  }
+}
+
 describe('ToolResultTruncationProcessor', () => {
   it('lets the model page a long log back exactly, with no page over budget', async () => {
     // Long lines, emoji that land on wrap boundaries, blank lines and CRLF endings.
@@ -78,24 +103,12 @@ describe('ToolResultTruncationProcessor', () => {
     const { output, read } = runStep({ maxTokens, previewLines: 2 }, { type: 'text', value: original });
     expect(output.type).toBe('text');
 
-    const logical: string[] = [];
-    let offset = 1;
-    for (let pages = 0; pages < 500; pages++) {
-      const page = await read({ offset, limit: 200 });
+    const { pages, logical } = await pageThrough(read);
+    for (const page of pages) {
       expect(estimateTokenCount(page)).toBeLessThanOrEqual(maxTokens);
       // A wrap must never split an emoji into lone surrogates the provider cannot encode.
       expect(page.isWellFormed()).toBe(true);
-      const lines = page.split('\n');
-      const footer = lines.pop()!;
-      for (const line of lines) {
-        expect(lineNumber(line)).toBe(offset++);
-        if (/^\d+\+/.test(line)) logical[logical.length - 1] += lineText(line);
-        else logical.push(lineText(line));
-      }
-      if (footer === 'End of result.') break;
-      expect(footer).toBe(`Next offset=${offset}`);
     }
-
     expect(logical.join('\r\n')).toBe(original);
   });
 
@@ -132,6 +145,62 @@ describe('ToolResultTruncationProcessor', () => {
     const { read } = runStep({ maxTokens: 40 }, { type: 'text', value });
 
     expect(await read({ pattern: 'needle' })).toBe(`1   ${'x'.repeat(77)}NEE\nEnd of matches.`);
+  });
+
+  it('finds a search term that runs across several soft wraps', async () => {
+    // Line width is 80 characters, so the 170-character token runs from line 1 into line 4.
+    const token = 'A1b2C3d4E5'.repeat(17);
+    const value = `${'x'.repeat(77)}${token}${'y'.repeat(400)}`;
+    const { read } = runStep({ maxTokens: 40 }, { type: 'text', value });
+
+    expect(await read({ pattern: token.toLowerCase() })).toBe(`1   ${'x'.repeat(77)}A1b\nEnd of matches.`);
+  });
+
+  it('shows the numbers and strings of JSON text exactly as the tool wrote them', async () => {
+    // 9007199254740993 is past the largest integer a JS number holds exactly: parsing rounds it.
+    const rows = Array.from(
+      { length: 200 },
+      (_, i) => `{"id":${9007199254740993n + BigInt(i)},"price":1.50,"rate":1E+2,"name":"caf\\u00e9 ${i}"}`,
+    );
+    const value = `[\n  ${rows.join(',\n  ')}\n]`;
+    const { output, read } = runStep({ maxTokens: 100, previewLines: 2 }, { type: 'text', value });
+
+    expect(output.value).toBe(
+      [
+        'Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 202',
+        '1   [',
+        '2   {"id":9007199254740993,"price":1.50,"rate":1E+2,"name":"caf\\u00e9 0"},',
+        'Next offset=3',
+      ].join('\n'),
+    );
+    const all = (await read({})).split('\n');
+    expect(all.pop()).toBe('End of result.');
+    expect(all.map(lineText)).toEqual(['[', ...rows.map((row, i) => (i < rows.length - 1 ? `${row},` : row)), ']']);
+    expect(await read({ pattern: '9007199254740993' })).toBe(`2   ${rows[0]},\nEnd of matches.`);
+  });
+
+  it('keeps every page of dense text within budget', async () => {
+    // A CJK character costs about a token, so a line as wide as one of Latin text would be over budget alone.
+    const original = '界'.repeat(500);
+    const maxTokens = 100;
+    const { output, read } = runStep({ maxTokens }, { type: 'text', value: original });
+
+    expect(estimateTokenCount(output.value as string)).toBeLessThanOrEqual(maxTokens);
+    const { pages, logical } = await pageThrough(read);
+    for (const page of pages) expect(estimateTokenCount(page)).toBeLessThanOrEqual(maxTokens);
+    expect(logical).toEqual([original]);
+  });
+
+  it('still returns one line a page when the budget is too small for any line', async () => {
+    const rows = Array.from({ length: 30 }, (_, i) => `row ${i}`);
+    const maxTokens = 5;
+    const { read } = runStep({ maxTokens }, { type: 'text', value: rows.join('\n') });
+
+    const { pages, logical } = await pageThrough(read);
+    expect(pages[0]).toBe('1   row 0\nNext offset=2');
+    expect(estimateTokenCount(pages[0]!)).toBeGreaterThan(maxTokens);
+    expect(pages).toHaveLength(30);
+    expect(logical).toEqual(rows);
   });
 
   it('keeps a large error result an error', () => {

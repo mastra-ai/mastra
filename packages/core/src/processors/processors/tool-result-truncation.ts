@@ -18,7 +18,8 @@ export interface ToolResultTruncationProcessorOptions {
   /**
    * Token budget for one tool result in the prompt. A result over it is replaced with a
    * preview, and the model reads the rest with `readToolResult`. Each `readToolResult` page
-   * stays within the same budget. A read without `limit` returns everything from `offset` on.
+   * with a `limit` stays within the same budget, except that a page always returns at least
+   * one line. A read without `limit` returns everything from `offset` on.
    * @default 2000
    */
   maxTokens?: number;
@@ -73,8 +74,13 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
   private readonly maxTokens: number;
   private readonly previewLines: number;
   private readonly enableSearch: boolean;
-  /** Longest line, in characters, before it is soft-wrapped. Keeps any single line well within the page budget. */
+  /** Longest line, in characters, before it is soft-wrapped. */
   private readonly lineWidth: number;
+  /**
+   * Most estimated tokens in one line: half the budget. Dense text, such as CJK or digits, costs
+   * far more tokens per character, so a line of it is wrapped sooner than `lineWidth`.
+   */
+  private readonly lineTokens: number;
 
   constructor(options: ToolResultTruncationProcessorOptions = {}) {
     const maxTokens = options.maxTokens ?? 2000;
@@ -89,6 +95,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     this.previewLines = previewLines;
     this.enableSearch = options.enableSearch ?? true;
     this.lineWidth = Math.min(2000, Math.max(40, maxTokens * 2));
+    this.lineTokens = Math.max(1, Math.floor(maxTokens / 2));
   }
 
   processInputStep({ messages, tools, activeTools, toolChoice, state }: ProcessInputStepArgs) {
@@ -185,7 +192,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         .max(MAX_PAGE_LINES)
         .optional()
         .describe(
-          `Most lines to return (1-${MAX_PAGE_LINES}); pages also stop at a token budget. Omit to read every line from offset to the end`,
+          `Most lines to return (1-${MAX_PAGE_LINES}); a page also stops at a token budget, after at least one line. Omit to read every line from offset to the end`,
         ),
     });
     const searchSchema = pageSchema.extend({
@@ -243,13 +250,15 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
 
   private searchPage(lines: ResultLine[], offset: number, limit: number | undefined, pattern: string): string {
     const needle = pattern.toLowerCase();
-    // A match may run across a soft wrap, so a line is searched together with the start of
-    // its continuation. The match is reported on the line where it starts.
+    // A match may run across soft wraps, so a line is searched together with as much of its
+    // continuation lines as a match starting in it can reach. The match is reported on the line
+    // where it starts.
     const matches = function* () {
       for (let i = offset - 1; i < lines.length; i++) {
-        const next = lines[i + 1];
-        const overlap = next?.continued ? next.text.slice(0, needle.length - 1) : '';
-        if ((lines[i]!.text + overlap).toLowerCase().includes(needle)) yield i;
+        let text = lines[i]!.text;
+        const reach = text.length + needle.length - 1;
+        for (let j = i + 1; text.length < reach && lines[j]?.continued; j++) text += lines[j]!.text;
+        if (text.slice(0, reach).toLowerCase().includes(needle)) yield i;
       }
     };
     const indexes = this.fitPage(lines, matches(), limit, 0);
@@ -268,7 +277,8 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
 
   /**
    * Takes line indexes, in order, while they fit `limit` and the token budget. Always takes at
-   * least one. Without `limit` it takes them all, with no token budget.
+   * least one, so a read makes progress even when `maxTokens` is too small for any line. Without
+   * `limit` it takes them all, with no token budget.
    */
   private fitPage(
     lines: ResultLine[],
@@ -294,12 +304,12 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     return next < lines.length ? `Next offset=${next + 1}` : 'End of result.';
   }
 
-  /** Splits a model-visible value into numbered lines, soft-wrapping any line wider than `lineWidth`. */
+  /** Splits a model-visible value into numbered lines, soft-wrapping any line over `lineWidth` or `lineTokens`. */
   private toLines(value: unknown): ResultLine[] {
     const logical = typeof value === 'string' ? textLines(value, this.lineWidth) : jsonLines(value, this.lineWidth);
     const lines: ResultLine[] = [];
     for (const line of logical) {
-      wrap(line, this.lineWidth).forEach((text, i) => lines.push({ text, continued: i > 0 }));
+      wrap(line, this.lineWidth, this.lineTokens).forEach((text, i) => lines.push({ text, continued: i > 0 }));
     }
     return lines;
   }
@@ -334,7 +344,11 @@ function textLines(text: string, width: number): string[] {
   const trimmed = text.trim();
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
-      return jsonLines(JSON.parse(trimmed), width);
+      // Parsed only to check that the text is JSON. The layout reads the text itself, so every
+      // key, string and number reaches the model as the tool wrote it: `JSON.parse` would round
+      // a large integer id.
+      JSON.parse(trimmed);
+      return layoutJson(trimmed, width);
     } catch {
       // Not JSON: fall through to plain lines.
     }
@@ -342,50 +356,137 @@ function textLines(text: string, width: number): string[] {
   return text.split(/\r?\n/);
 }
 
-/**
- * Lays out JSON one entry per line. A container that fits in `width` stays compact on one line,
- * so an array of records reads as one record per line; a wider one opens onto its own lines.
- */
+/** Lines of a JSON result, laid out from the text the model would have been sent. */
 function jsonLines(value: unknown, width: number): string[] {
   if (typeof value === 'string') return textLines(value, width);
+  const text = safeStringify(value) ?? 'null';
+  try {
+    return layoutJson(text, width);
+  } catch {
+    // Nested too deep to walk: one line, soft-wrapped.
+    return [text];
+  }
+}
+
+/**
+ * A JSON value as written. A scalar keeps its text in `raw`; an array or object keeps its
+ * `entries`, with each key as written. `size` is the length of the value without whitespace.
+ */
+type JsonNode = {
+  size: number;
+  raw?: string;
+  open?: '[' | '{';
+  entries?: Array<[key: string | undefined, item: JsonNode]>;
+};
+
+/**
+ * Lays out JSON text one entry per line. A container that fits in `width` stays compact on one
+ * line, so an array of records reads as one record per line; a wider one opens onto its own lines.
+ */
+function layoutJson(text: string, width: number): string[] {
   const out: string[] = [];
-  const walk = (node: unknown, head: string, tail: string) => {
-    const compact = safeStringify(node) ?? 'null';
-    if (node === null || typeof node !== 'object' || head.length + compact.length + tail.length <= width) {
-      out.push(head + compact + tail);
+  const walk = (node: JsonNode, head: string, tail: string) => {
+    const entries = node.entries;
+    if (!entries?.length || head.length + node.size + tail.length <= width) {
+      out.push(head + compactJson(node) + tail);
       return;
     }
-    const isArray = Array.isArray(node);
-    const entries: Array<[string | undefined, unknown]> = isArray
-      ? node.map(item => [undefined, item ?? null])
-      : Object.entries(node).filter(([, item]) => item !== undefined);
-    if (entries.length === 0) {
-      out.push(head + compact + tail);
-      return;
-    }
-    out.push(head + (isArray ? '[' : '{'));
+    out.push(head + node.open);
     entries.forEach(([key, item], i) =>
-      walk(item, key === undefined ? '' : `${JSON.stringify(key)}:`, i < entries.length - 1 ? ',' : ''),
+      walk(item, key === undefined ? '' : `${key}:`, i < entries.length - 1 ? ',' : ''),
     );
-    out.push((isArray ? ']' : '}') + tail);
+    out.push((node.open === '[' ? ']' : '}') + tail);
   };
-  walk(value, '', '');
+  walk(scanJson(text), '', '');
   return out;
 }
 
-/** Splits a line into pieces of at most `width` characters without breaking a surrogate pair. */
-function wrap(line: string, width: number): string[] {
-  if (line.length <= width) return [line];
+function compactJson(node: JsonNode): string {
+  if (node.raw !== undefined) return node.raw;
+  const body = node.entries!.map(([key, item]) => (key === undefined ? '' : `${key}:`) + compactJson(item));
+  return node.open + body.join(',') + (node.open === '[' ? ']' : '}');
+}
+
+/** Reads valid JSON text into nodes, copying every key, string and number as written. */
+function scanJson(text: string): JsonNode {
+  const SPACE = ' \t\n\r';
+  let pos = 0;
+  const skipSpace = () => {
+    while (pos < text.length && SPACE.includes(text[pos]!)) pos++;
+  };
+  const readString = () => {
+    const start = pos++;
+    while (pos < text.length && text[pos] !== '"') pos += text[pos] === '\\' ? 2 : 1;
+    return text.slice(start, ++pos);
+  };
+  const readValue = (): JsonNode => {
+    skipSpace();
+    const open = text[pos];
+    if (open === '"') {
+      const raw = readString();
+      return { raw, size: raw.length };
+    }
+    if (open !== '[' && open !== '{') {
+      const start = pos;
+      while (pos < text.length && !SPACE.includes(text[pos]!) && !',]}'.includes(text[pos]!)) pos++;
+      return { raw: text.slice(start, pos), size: pos - start };
+    }
+    const close = open === '[' ? ']' : '}';
+    const entries: NonNullable<JsonNode['entries']> = [];
+    let size = 2;
+    pos++;
+    for (skipSpace(); pos < text.length && text[pos] !== close; skipSpace()) {
+      if (text[pos] === ',') {
+        pos++;
+        skipSpace();
+        size += 1;
+      }
+      let key: string | undefined;
+      if (open === '{') {
+        key = readString();
+        skipSpace();
+        pos++; // the colon
+        size += key.length + 1;
+      }
+      const item = readValue();
+      entries.push([key, item]);
+      size += item.size;
+    }
+    pos++;
+    return { open, entries, size };
+  };
+  return readValue();
+}
+
+/**
+ * Splits a line into pieces of at most `width` characters and `tokens` estimated tokens, without
+ * breaking a surrogate pair.
+ */
+function wrap(line: string, width: number, tokens: number): string[] {
   const pieces: string[] = [];
   let start = 0;
-  while (start < line.length) {
-    let end = Math.min(start + width, line.length);
-    const code = line.charCodeAt(end - 1);
-    if (end < line.length && code >= 0xd800 && code <= 0xdbff) end -= 1;
-    pieces.push(line.slice(start, end));
+  do {
+    const end = pairBoundary(line, Math.min(start + width, line.length));
+    pieces.push(...fitTokens(line.slice(start, end), tokens));
     start = end;
-  }
+  } while (start < line.length);
   return pieces;
+}
+
+/** Halves `piece` until each part is within `tokens` estimated tokens. */
+function fitTokens(piece: string, tokens: number): string[] {
+  // An estimated token is never shorter than one character, so a short piece needs no estimate.
+  if (piece.length <= tokens || estimateTokenCount(piece) <= tokens) return [piece];
+  const middle = pairBoundary(piece, Math.ceil(piece.length / 2));
+  // A lone surrogate pair cannot be split.
+  if (middle === 0) return [piece];
+  return [...fitTokens(piece.slice(0, middle), tokens), ...fitTokens(piece.slice(middle), tokens)];
+}
+
+/** `end`, moved back one character when a cut there would split a surrogate pair. */
+function pairBoundary(text: string, end: number): number {
+  const code = text.charCodeAt(end - 1);
+  return end < text.length && code >= 0xd800 && code <= 0xdbff ? end - 1 : end;
 }
 
 function renderLine(lines: ResultLine[], index: number): string {

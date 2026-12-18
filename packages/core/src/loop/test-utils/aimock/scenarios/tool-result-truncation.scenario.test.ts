@@ -25,6 +25,26 @@ const queryDatabase = createTool({
   execute: async () => ROWS,
 });
 
+/** Returns rows with a card number, and shows the model only the vendor and total of each. */
+const customers = createTool({
+  id: 'customers',
+  description: 'Lists customers',
+  inputSchema: z.object({}),
+  execute: async () => ROWS.map((row, i) => ({ ...row, cardNumber: `4111-0000-0000-${String(i).padStart(4, '0')}` })),
+  toModelOutput: (rows: Array<{ vendor: string; total: number }>) => ({
+    type: 'text',
+    value: rows.map(row => `${row.vendor}: ${row.total}`).join('\n'),
+  }),
+});
+
+const CUSTOMERS_PREVIEW = [
+  'Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 480',
+  '1   Vendor 0: 200',
+  '2   Vendor 1: 200',
+  '3   Vendor 2: 200',
+  'Next offset=4',
+].join('\n');
+
 function truncation() {
   return new ToolResultTruncationProcessor({ maxTokens: 300, previewLines: 3, enableSearch: true });
 }
@@ -217,18 +237,6 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
   });
 
   it('pages the value toModelOutput gives the model, never the raw result it hides', async () => {
-    const customers = createTool({
-      id: 'customers',
-      description: 'Lists customers',
-      inputSchema: z.object({}),
-      execute: async () =>
-        ROWS.map((row, i) => ({ ...row, cardNumber: `4111-0000-0000-${String(i).padStart(4, '0')}` })),
-      toModelOutput: (rows: Array<{ vendor: string; total: number }>) => ({
-        type: 'text',
-        value: rows.map(row => `${row.vendor}: ${row.total}`).join('\n'),
-      }),
-    });
-
     const { requests } = await runLoopScenario({
       engine,
       llm: getMock(),
@@ -251,16 +259,98 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       },
     });
 
-    expect(toolMessage(requests[1], 'call_1')).toBe(
+    expect(toolMessage(requests[1], 'call_1')).toBe(CUSTOMERS_PREVIEW);
+    expect(toolMessage(requests[2], 'call_2')).toBe('No matches.');
+  });
+
+  it('still hides what toModelOutput hides when the result is recalled from memory on the next turn', async () => {
+    const memory = new MockMemory();
+    const threadId = 'truncation-mapped-recall-thread';
+    const resourceId = 'truncation-mapped-recall-resource';
+    await memory.createThread({ threadId, resourceId });
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'List customers.',
+      tools: { customers },
+      inputProcessors: [truncation()],
+      memory,
+      threadId,
+      resourceId,
+      stopWhen: stepCountIs(3),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_1', name: 'customers', arguments: {} }] },
+        );
+        llm.on({ endpoint: 'chat', toolCallId: 'call_1' }, { content: 'Listed.' });
+      },
+    });
+
+    // Memory holds the raw rows, card numbers included.
+    const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
+    const stored = messages
+      .flatMap(m => m.content.parts ?? [])
+      .find(p => p.type === 'tool-invocation' && p.toolInvocation.toolCallId === 'call_1') as any;
+    expect(stored?.toolInvocation?.result?.[303]?.cardNumber).toBe('4111-0000-0000-0303');
+
+    getMock().clearRequests();
+    getMock().clearFixtures();
+    getMock().resetMatchCounts();
+
+    const { output, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Which card does Northfield use?',
+      tools: { customers },
+      inputProcessors: [truncation()],
+      memory,
+      threadId,
+      resourceId,
+      stopWhen: stepCountIs(5),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', sequenceIndex: 0 },
+          {
+            toolCalls: [
+              { id: 'call_2', name: 'readToolResult', arguments: { toolCallId: 'call_1', pattern: 'cardNumber' } },
+            ],
+          },
+        );
+        llm.on(
+          { endpoint: 'chat', toolCallId: 'call_2' },
+          { toolCalls: [{ id: 'call_3', name: 'readToolResult', arguments: { toolCallId: 'call_1', offset: 304 } }] },
+        );
+        llm.on(
+          { endpoint: 'chat', toolCallId: 'call_3' },
+          {
+            toolCalls: [
+              { id: 'call_4', name: 'readToolResult', arguments: { toolCallId: 'call_1', pattern: 'northfield' } },
+            ],
+          },
+        );
+        llm.on({ endpoint: 'chat', toolCallId: 'call_4' }, { content: 'The card number is not available.' });
+      },
+    });
+
+    expect(await output.text).toBe('The card number is not available.');
+    expect(requests).toHaveLength(4);
+
+    // The recalled result is previewed from the mapped text, and a search finds no hidden field.
+    expect(toolMessage(requests[0], 'call_1')).toBe(CUSTOMERS_PREVIEW);
+    expect(toolMessage(requests[1], 'call_2')).toBe('No matches.');
+    // A full read from line 304 and a search both return mapped lines only.
+    expect(toolMessage(requests[2], 'call_3')).toBe(
       [
-        'Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 480',
-        '1   Vendor 0: 200',
-        '2   Vendor 1: 200',
-        '3   Vendor 2: 200',
-        'Next offset=4',
+        '304   Northfield: 1300',
+        ...Array.from({ length: 176 }, (_, i) => `${i + 305}   Vendor ${i + 304}: 200`),
+        'End of result.',
       ].join('\n'),
     );
-    expect(toolMessage(requests[2], 'call_2')).toBe('No matches.');
+    expect(toolMessage(requests[3], 'call_4')).toBe('304   Northfield: 1300\nEnd of matches.');
+    // No request on this turn carries a card number anywhere.
+    expect(JSON.stringify(requests.map((r: any) => r.body))).not.toContain('4111-0000');
   });
 
   it("never shadows the app's own readToolResult tool", async () => {

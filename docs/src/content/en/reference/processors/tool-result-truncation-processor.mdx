@@ -50,7 +50,7 @@ export const agent = new Agent({
             name: 'maxTokens',
             type: 'number',
             description:
-              'Token budget for one tool result in the prompt. A result over this budget is replaced with a preview. Each `readToolResult` page with a `limit` stays within the same budget.',
+              'Token budget for one tool result in the prompt. A result over this budget is replaced with a preview. Each `readToolResult` page with a `limit` stays within the same budget, except that a page always returns at least one line.',
             isOptional: true,
             defaultValue: '2000',
           },
@@ -123,7 +123,7 @@ Next offset=4
 
 The processor measures and splits the value the model would have seen, after redaction and [`toModelOutput`](/docs/agents/tools#shape-output-for-the-model). The model can't use `readToolResult` to read data that `toModelOutput` hides.
 
-Text results are split on line breaks. JSON results are laid out one entry per line, so an array of records reads as one record per line. A line longer than the line width is soft-wrapped across numbered lines, and a `+` after a line number marks the continuation of the line before it.
+Text results are split on line breaks. JSON results, and text results that hold JSON, are laid out one entry per line, so an array of records reads as one record per line. Keys, strings, and numbers appear as the tool wrote them. A long line is soft-wrapped across numbered lines, and a `+` after a line number marks the continuation of the line before it. Dense text, such as CJK characters, wraps sooner so one line takes at most half of `maxTokens`.
 
 Results the model receives as images or other media aren't truncated.
 
@@ -148,7 +148,7 @@ Results the model receives as images or other media aren't truncated.
     name: 'limit',
     type: 'number',
     description:
-      'Maximum lines to return, from 1 to 200. A page also stops at `maxTokens`. Leave it out to return every line from `offset` to the end, with no cap.',
+      'Maximum lines to return, from 1 to 200. A page also stops at `maxTokens`, after at least one line. Leave it out to return every line from `offset` to the end, with no cap.',
     isOptional: true,
   },
   {
@@ -160,6 +160,8 @@ Results the model receives as images or other media aren't truncated.
   },
 ]}
 />
+
+A page always returns at least one line. With a `maxTokens` too small to hold one line and the page footer, a page goes over the budget instead of returning nothing.
 
 A page ends with `Next offset=N` when more lines remain, or `End of result.` at the end. A search ends with `Next offset=N` when more matches remain, or `End of matches.` To continue, call `readToolResult` again with `offset` set to the last returned line + 1.
 
