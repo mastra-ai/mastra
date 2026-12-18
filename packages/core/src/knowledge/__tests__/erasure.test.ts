@@ -1,0 +1,164 @@
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { InMemoryStore } from '../../storage/mock';
+import type { KnowledgeStorage } from '../../storage/domains/knowledge';
+import type { PurgeEvent, PurgeHost } from '../erasure';
+
+const provenance = { author: 'host' };
+describe('closed erasure gates', () => {
+  let store: KnowledgeStorage;
+  beforeEach(async () => {
+    const raw = (await new InMemoryStore().getStore('knowledge'))!;
+    await raw.init();
+    await raw.withdrawals!.init();
+    store = raw;
+    await raw.transaction(tx => tx.withdrawals!.provision('tenant'));
+  });
+  async function seed() {
+    const { scope } = await store.materializeScope({
+      address: 'org:demo',
+      declaration: 'org:$id',
+      name: 'demo',
+      provenance,
+    });
+    const keep = await store.createPage({ parentId: scope.id, name: 'keep', provenance });
+    const page = await store.createPage({ parentId: scope.id, name: 'forget', body: 'secret body', provenance });
+    const note = await store.addNote({
+      pageId: page.id,
+      text: 'secret note',
+      mentions: [keep.id],
+      stampScopeIds: [scope.id],
+      provenance,
+    });
+    await store.replacePageBodyLinks({ pageId: keep.id, links: [{ ref: 'forget', toPageId: page.id, count: 1 }] });
+    await store.sequences!.markSequence({ pageId: page.id, orderBy: 'position' });
+    await store.sequences!.upsertItem({
+      sequenceId: page.id,
+      externalId: 'private-key',
+      body: 'secret item',
+      writtenBy: 'host',
+      resolvedSchema: null,
+    });
+    const deleted = await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+    const history: PurgeEvent[] = [];
+    const parts = new Set(['part']);
+    const keys = generateKeyPairSync('ed25519');
+    const group = {
+      id: 'group',
+      root: page.id,
+      complete: true,
+      pages: [{ id: page.id, version: deleted.version }],
+      aliases: [{ kind: 'page' as const, id: 'former' }],
+      revision: '1',
+    };
+    const host: PurgeHost = {
+      store,
+      namespaceId: 'tenant',
+      instance: 'instance',
+      org: 'org',
+      keyId: 'one',
+      ...keys,
+      identityKey: randomBytes(32),
+      history: async () => structuredClone(history),
+      append: async (previous, event) => {
+        if ((history.at(-1)?.signature ?? '') !== previous) throw Error('conflict');
+        history.push(structuredClone(event));
+      },
+      authorize: async actor => actor === 'admin',
+      held: async () => false,
+      capture: async () => group,
+      invalidate: async tx => {
+        if (
+          !(await tx.commitIndexRecords({
+            namespace: 'restore',
+            changes: [
+              {
+                key: 'group',
+                expected: (await tx.readIndexRecords({ namespace: 'restore', keys: ['group'] }))[0]!.version,
+                value: null,
+              },
+            ],
+          }))
+        )
+          throw Error('missing group');
+      },
+      parts: async () => [...parts],
+      erasePart: async id => {
+        parts.delete(id);
+      },
+      manifests: [],
+    };
+    await store.commitIndexRecords({
+      namespace: 'restore',
+      changes: [{ key: 'group', expected: null, value: 'secret restore' }],
+    });
+    const { Erasure } = await import('../erasure');
+    const open = () => new Erasure(host);
+    const refs = [
+      { kind: 'page' as const, id: page.id },
+      { kind: 'note' as const, id: note.id },
+      { kind: 'item' as const, id: page.id, externalId: 'private-key' },
+      { kind: 'page' as const, id: 'former' },
+    ];
+    return { open, host, group, page, keep, note, parts, history, refs };
+  }
+  it.each(['accepted', 'applied'] as const)(
+    'resumes once after a crash at %s without opening restore or release',
+    async boundary => {
+      const { open, group, history, parts, page, note, keep, refs } = await seed();
+      const preview = await open().preview('admin', group.id);
+      const job = await open().accept('admin', preview);
+      if (boundary === 'applied') await open().apply(job);
+      await expect(open().accept('admin', preview)).rejects.toThrow();
+      await expect(open().assertRestorable(refs)).rejects.toThrow();
+      await expect(open().archiveEvidence(refs)).resolves.toEqual(refs.map(() => 'unknown'));
+      await open().apply(job);
+      await open().apply(job);
+      expect(await store.readIndexRecords({ namespace: 'restore', keys: ['group'] })).toHaveLength(0);
+      await expect(open().assertRestorable([{ kind: 'page', id: keep.id }])).rejects.toThrow();
+      const receipt = await open().resume(job);
+      expect(await open().resume(job)).toEqual(receipt);
+      expect(history.map(e => e.state)).toEqual(['accepted', 'acknowledged', 'active_erased']);
+      expect(receipt.stamp).toEqual({ namespaceId: 'tenant', generation: '1', withdrawalWatermark: '0' });
+      expect(JSON.stringify(history)).not.toMatch(/secret|private-key|admin/);
+      expect(parts.size).toBe(0);
+      expect(await store.getPage({ id: page.id, read: 'all' })).toBeNull();
+      expect(await store.getNote({ id: note.id, read: 'all', includeDeleted: true })).toBeNull();
+      expect(await store.listPageBodyLinkSources({ toPageIds: [page.id] })).toEqual([]);
+      expect((await store.listPageActivity({ read: 'all' })).events.some(e => e.pageId === page.id)).toBe(false);
+      expect(await store.getPage({ id: keep.id, read: 'all' })).not.toBeNull();
+      await expect(open().assertRestorable([refs[3]!])).rejects.toThrow();
+      expect(await open().readEvidence([...refs, refs[0]!, { kind: 'page', id: keep.id }])).toEqual([
+        'purged',
+        'purged',
+        'purged',
+        'purged',
+        'purged',
+        'clear',
+      ]);
+      history[0]!.signature = 'bad';
+      await expect(open().readEvidence(refs)).rejects.toThrow();
+    },
+  );
+  it('refuses unapproved, stale or held groups before erasing anything', async () => {
+    const { open, host, group, history } = await seed();
+    await expect(open().preview('agent', group.id)).rejects.toThrow();
+    const preview = await open().preview('admin', group.id);
+    await expect(open().accept('other', preview)).rejects.toThrow();
+    group.revision = '2';
+    await expect(open().accept('admin', preview)).rejects.toThrow();
+    group.revision = '1';
+    host.held = async () => true;
+    await expect(open().accept('admin', preview)).rejects.toThrow();
+    expect(history).toEqual([]);
+  });
+  it('keeps the gate closed until late staged parts disappear', async () => {
+    const { open, host, parts, refs } = await seed();
+    const job = await open().accept('admin', await open().preview('admin', 'group'));
+    host.erasePart = async () => {};
+    await expect(open().resume(job)).rejects.toThrow();
+    await expect(open().assertRestorable(refs)).rejects.toThrow();
+    parts.clear();
+    expect((await open().resume(job)).state).toBe('active_erased');
+  });
+});
