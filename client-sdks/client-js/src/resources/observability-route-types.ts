@@ -1,4 +1,5 @@
 import type { Trajectory as CoreTrajectory } from '@mastra/core/evals';
+import type { DashboardQuery } from '@mastra/core/storage';
 import type { Body, PathParams, QueryParams, RouteKey, Simplify } from '../route-types.generated.js';
 import type { SerializedRouteResponse } from '../types';
 
@@ -30,6 +31,26 @@ export type AggregateTracesArgs = Body<'POST /observability/traces/aggregate'>;
 export type AggregateTracesResponse = Response<'POST /observability/traces/aggregate'>;
 export type AggregateSpansArgs = Body<'POST /observability/spans/aggregate'>;
 export type AggregateSpansResponse = Response<'POST /observability/spans/aggregate'>;
+type AnnotationAggregateQuery = Extract<DashboardQuery, { source: 'annotationAggregate' }>;
+/**
+ * `POST /observability/annotations/aggregate`. No Mastra server route serves it (annotations are a
+ * backend feature), so the shape comes from the dashboard `annotationAggregate` source plus the time range.
+ */
+export type AggregateAnnotationsArgs = Simplify<
+  Omit<AnnotationAggregateQuery, 'source' | 'id' | 'compare'> & {
+    /** ISO 8601 timestamps; `from` is inclusive and `to` exclusive. */
+    timeRange: { from: string; to: string };
+  }
+>;
+export type AggregateAnnotationsResponse = {
+  rows: {
+    dimensions?: Record<string, string | null>;
+    bucket?: string;
+    measures: Partial<Record<NonNullable<AggregateAnnotationsArgs['measures']>[number], number | null>>;
+  }[];
+  /** Whether `limit` cut rows off. Servers that predate the flag omit it. */
+  truncated?: boolean;
+};
 export type GetTraceQueryFieldsArgs = Body<'POST /observability/traces/query/fields'>;
 export type GetTraceQueryFieldsResponse = Extract<
   Response<'POST /observability/traces/query/fields'>,

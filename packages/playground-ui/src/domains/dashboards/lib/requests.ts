@@ -6,6 +6,12 @@ import {
   TRACE_AGGREGATE_MAX_ROWS,
 } from '@mastra/core/storage/trace-aggregate-limits';
 import type { DashboardRequest } from '@mastra/react/hooks/dashboards';
+
+/**
+ * The most rows `/observability/annotations/aggregate` returns. A copy of core's
+ * `ANNOTATION_AGGREGATE_MAX_LIMIT` (a test keeps them equal): older cores in the peer range don't export it.
+ */
+export const ANNOTATION_AGGREGATE_MAX_LIMIT = 1000;
 import { AGGREGATE_PRIORITY } from '@mastra/react/hooks/metrics';
 import type { AggregatePriority, MetricsQueryFilters } from '@mastra/react/hooks/metrics';
 import { bucketPlan } from '../../metrics/lib/metrics-buckets';
@@ -47,6 +53,16 @@ function andTrace(widget: TraceWhere | undefined, page: TraceWhere | undefined):
   return widget && page ? { op: 'and', args: [widget, page] } : (widget ?? page);
 }
 
+/** An annotation query's `traceWhere` may filter on annotations, which the trace predicate type doesn't model. */
+type AnnotationTraceWhere = NonNullable<Extract<DashboardQuery, { source: 'annotationAggregate' }>['traceWhere']>;
+
+function andAnnotationTrace(
+  widget: AnnotationTraceWhere | undefined,
+  page: TraceWhere | undefined,
+): AnnotationTraceWhere | undefined {
+  return widget && page ? { op: 'and', args: [widget, page] } : (widget ?? page);
+}
+
 function andSpan(widget: SpanWhere | undefined, page: SpanWhere | undefined): SpanWhere | undefined {
   return widget && page ? { op: 'and', args: [widget, page] } : (widget ?? page);
 }
@@ -84,6 +100,10 @@ export function pageQuery(query: DashboardQuery, page: DashboardPageContext): Da
   if (query.source === 'spanAggregate') {
     const where = andSpan(query.where, page.spanWhere);
     return where ? { ...query, where } : query;
+  }
+  if (query.source === 'annotationAggregate') {
+    const traceWhere = andAnnotationTrace(query.traceWhere, page.traceWhere);
+    return traceWhere ? { ...query, traceWhere } : query;
   }
   const combined = intersectFilters(page.filters, query.filters);
   if (combined === undefined) return 'unsatisfiable';
@@ -155,6 +175,23 @@ export function buildRequest(
       priority,
     };
   }
+  if (query.source === 'annotationAggregate') {
+    const { source: _source, id: _id, compare: _compare, traceWhere, interval: own, limit, ...rest } = query;
+    const bucket = own ?? interval;
+    const combined = andAnnotationTrace(traceWhere, page.traceWhere);
+    return {
+      method: 'aggregateAnnotations',
+      args: {
+        timeRange: toTraceAggregateTimeRange(window),
+        ...rest,
+        interval: bucket,
+        // The limit counts rows, not groups: a bucketed query asks for every row the server returns.
+        limit: bucket === undefined ? limit : ANNOTATION_AGGREGATE_MAX_LIMIT,
+        ...(combined && { traceWhere: combined }),
+      },
+      priority,
+    };
+  }
   if (query.source === 'metrics') {
     switch (query.request) {
       case 'aggregate': {
@@ -217,6 +254,16 @@ export function buildPreviousRequest(
   return buildRequest(query, page, options, previousWindow(page.window), AGGREGATE_PRIORITY.last);
 }
 
-/** Whether a query needs the trace or span aggregate gate. */
+const AGGREGATE_SOURCES = {
+  traceAggregate: 'trace',
+  spanAggregate: 'span',
+  annotationAggregate: 'annotation',
+} as const;
+
+/** Which aggregate gate a query needs; `undefined` for metrics and scores, which answer every filter. */
 export const aggregateSource = (query: DashboardQuery) =>
-  query.source === 'traceAggregate' ? 'trace' : query.source === 'spanAggregate' ? 'span' : undefined;
+  query.source in AGGREGATE_SOURCES ? AGGREGATE_SOURCES[query.source as keyof typeof AGGREGATE_SOURCES] : undefined;
+
+/** A query answered as aggregate rows: trace, span and annotation aggregates. */
+export type RowsQuery = Extract<DashboardQuery, { source: keyof typeof AGGREGATE_SOURCES }>;
+export const isRowsQuery = (query: DashboardQuery): query is RowsQuery => aggregateSource(query) !== undefined;

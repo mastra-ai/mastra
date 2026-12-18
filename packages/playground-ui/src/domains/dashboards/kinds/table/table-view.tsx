@@ -4,7 +4,7 @@ import { ChartArea } from '../../../metrics/components/chart-area';
 import { ChartCardError } from '../../../metrics/components/chart-card-error';
 import { formatCount } from '../../../metrics/lib/chart-format';
 import { useDrilldown } from '../../hooks/use-widget-views';
-import { aggregateSource } from '../../lib/requests';
+import { isRowsQuery } from '../../lib/requests';
 import type { DashboardPageContext } from '../../lib/requests';
 import { isValueColumn, parseColumns, rowDrilldown, rowQueries, tableContent, valueChange } from '../../lib/table';
 import type { TableRow } from '../../lib/table';
@@ -15,7 +15,7 @@ import { MetricsTable } from '@/ds/components/MetricsTable';
 import type { MetricsTableSort } from '@/ds/components/MetricsTable';
 import { Txt } from '@/ds/components/Txt';
 
-const isAggregate = (query: DashboardQuery | undefined) => query !== undefined && aggregateSource(query) !== undefined;
+const isAggregate = (query: DashboardQuery | undefined) => query !== undefined && isRowsQuery(query);
 
 export function TableView(props: TableTabProps & { index: number; page: DashboardPageContext }) {
   const {

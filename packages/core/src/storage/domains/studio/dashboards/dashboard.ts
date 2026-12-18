@@ -79,6 +79,86 @@ const spanAggregateDashboardQuerySchema = spanAggregateQueryObjectSchema.extend(
   compare: compareSchema,
 });
 
+/** Annotation fields to group by. */
+export const ANNOTATION_AGGREGATE_DIMENSIONS = [
+  'key',
+  'value',
+  'author.kind',
+  'author.id',
+  'source',
+  'primary',
+  'projectId',
+] as const;
+/**
+ * `value.avg|min|max` read continuous answers and `value.trueRate` the share of boolean answers that
+ * are true. `value.avg` and `value.trueRate` average per trace first, so a trace annotated many times
+ * counts once; `value.min` and `value.max` are the lowest and highest answer.
+ */
+export const ANNOTATION_AGGREGATE_MEASURES = [
+  'count',
+  'countDistinct.traceId',
+  'value.avg',
+  'value.min',
+  'value.max',
+  'value.trueRate',
+] as const;
+export const ANNOTATION_AGGREGATE_INTERVALS = ['1m', '5m', '15m', '1h', '1d'] as const;
+export const ANNOTATION_AGGREGATE_MAX_DIMENSIONS = 3;
+export const ANNOTATION_AGGREGATE_MAX_LIMIT = 1000;
+
+const CONTINUOUS_MEASURES: readonly string[] = ['value.avg', 'value.min', 'value.max'];
+
+const annotationDimensionSchema = z.enum(ANNOTATION_AGGREGATE_DIMENSIONS);
+const annotationMeasureSchema = z.enum(ANNOTATION_AGGREGATE_MEASURES);
+const distinct = (values: readonly string[]) => new Set(values).size === values.length;
+
+/**
+ * Annotations are a backend concept core doesn't model: `where` (an annotation predicate) and
+ * `traceWhere` (a trace aggregate `where`, which may filter on annotations) are validated by the
+ * backend that serves `/observability/annotations/aggregate`.
+ */
+const annotationAggregateDashboardQuerySchema = z
+  .object({
+    source: z.literal('annotationAggregate'),
+    id: queryIdSchema,
+    compare: compareSchema,
+    where: z.record(z.string(), z.unknown()).optional(),
+    traceWhere: z.record(z.string(), z.unknown()).optional(),
+    groupBy: z
+      .array(annotationDimensionSchema)
+      .max(ANNOTATION_AGGREGATE_MAX_DIMENSIONS)
+      .refine(distinct, 'Dimensions must be distinct')
+      .default([]),
+    interval: z.enum(ANNOTATION_AGGREGATE_INTERVALS).optional(),
+    measures: z.array(annotationMeasureSchema).min(1).refine(distinct, 'Measures must be distinct'),
+    orderBy: z
+      .object({
+        field: z.union([annotationMeasureSchema, annotationDimensionSchema, z.literal('bucket')]),
+        direction: z.enum(['asc', 'desc']),
+      })
+      .strict()
+      .optional(),
+    limit: z.number().int().min(1).max(ANNOTATION_AGGREGATE_MAX_LIMIT).optional(),
+  })
+  .strict()
+  .superRefine((query, context) => {
+    const values = query.measures.filter(measure => measure.startsWith('value.'));
+    if (values.length > 0 && query.groupBy.includes('value')) {
+      context.addIssue({
+        code: 'custom',
+        path: ['groupBy'],
+        message: 'Value measures cannot be grouped by value',
+      });
+    }
+    if (query.measures.includes('value.trueRate') && values.some(measure => CONTINUOUS_MEASURES.includes(measure))) {
+      context.addIssue({
+        code: 'custom',
+        path: ['measures'],
+        message: 'value.trueRate reads boolean fields and value.avg, value.min and value.max continuous ones',
+      });
+    }
+  });
+
 // The page owns the time range, so a stored query can't set `filters.timestamp`.
 const metricsQueryFilters = metricsFilterSchema.omit({ timestamp: true }).strict().optional();
 const scoresQueryFilters = scoresFilterSchema.omit({ timestamp: true }).strict().optional();
@@ -179,11 +259,12 @@ const dashboardQueryUnionSchema = z.discriminatedUnion('source', [
   spanAggregateDashboardQuerySchema,
   metricsDashboardQuerySchema,
   scoresDashboardQuerySchema,
+  annotationAggregateDashboardQuerySchema,
 ]);
 
 // Same guard as the aggregate request schemas: reject oversized predicates before zod recurses.
 export const dashboardQuerySchema = z.preprocess((input: z.input<typeof dashboardQueryUnionSchema>, context) => {
-  const issuePath = findPredicateComplexityIssue(input, [['where'], ['having']]);
+  const issuePath = findPredicateComplexityIssue(input, [['where'], ['having'], ['traceWhere']]);
   if (issuePath) {
     context.addIssue({ code: 'custom', path: issuePath, message: TRACE_QUERY_PREDICATE_COMPLEXITY_MESSAGE });
     return z.NEVER;
