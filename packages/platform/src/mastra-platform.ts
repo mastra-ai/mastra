@@ -45,6 +45,8 @@ export interface MastraProjectOptions {
    * `MASTRA_PLATFORM_ACCESS_TOKEN`, then `MASTRA_PLATFORM_SECRET_KEY`.
    */
   accessToken?: string;
+  /** Resolve the signed-in user's bearer session before each request, instead of using a static key. */
+  sessionToken?: () => Promise<string>;
   /**
    * Mastra Platform project ID. Falls back to `MASTRA_PROJECT_ID`, then to the project a project
    * access token was issued for.
@@ -103,13 +105,21 @@ interface ProjectServices {
 
 /** Credentials and endpoints from options, falling back to the environment. */
 function resolveOptions(options: MastraProjectOptions, client: string) {
-  const accessToken = options.accessToken ?? env('MASTRA_PLATFORM_ACCESS_TOKEN') ?? env('MASTRA_PLATFORM_SECRET_KEY');
-  if (!accessToken) {
+  if (options.sessionToken && options.accessToken) throw new Error('Specify either sessionToken or accessToken');
+  const accessToken = options.sessionToken
+    ? undefined
+    : (options.accessToken ?? env('MASTRA_PLATFORM_ACCESS_TOKEN') ?? env('MASTRA_PLATFORM_SECRET_KEY'));
+  if (!accessToken && !options.sessionToken) {
     throw new Error(`${client}: accessToken is required. Pass it or set MASTRA_PLATFORM_ACCESS_TOKEN`);
   }
   const apiUrl = options.apiUrl ?? env('MASTRA_PLATFORM_API_URL') ?? DEFAULT_API_URL;
   const organizationId = options.organizationId ?? env('MASTRA_ORG_ID');
-  const api = new PlatformApi({ apiUrl, accessToken, organizationId, fetch: options.fetch });
+  const api = new PlatformApi({
+    apiUrl,
+    accessToken: options.sessionToken ?? accessToken!,
+    organizationId,
+    fetch: options.fetch,
+  });
   return { accessToken, apiUrl, organizationId, api };
 }
 
@@ -126,7 +136,7 @@ function resolveOptions(options: MastraProjectOptions, client: string) {
  */
 export class MastraProject {
   readonly #options: MastraProjectOptions;
-  readonly #accessToken: string;
+  readonly #accessToken: string | (() => Promise<string>);
   readonly #apiUrl: string;
   readonly #organizationId: string | undefined;
   readonly #api: PlatformApi;
@@ -137,11 +147,11 @@ export class MastraProject {
   constructor(options: MastraProjectOptions = {}) {
     const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, new.target.name);
     this.#options = options;
-    this.#accessToken = accessToken;
+    this.#accessToken = options.sessionToken ?? accessToken!;
     this.#apiUrl = apiUrl;
     this.#organizationId = organizationId;
     this.#api = api;
-    this.#projectId = options.projectId ?? env('MASTRA_PROJECT_ID') ?? tokenProjectId(accessToken);
+    this.#projectId = options.projectId ?? env('MASTRA_PROJECT_ID') ?? (accessToken && tokenProjectId(accessToken));
   }
 
   /** The project this client works in. Throws when none was given or found. */
@@ -160,21 +170,77 @@ export class MastraProject {
     if (this.#project) return this.#project;
     const projectId = this.projectId;
     const organizationId = this.#organizationId;
+    const token = this.#accessToken;
+    // Managed agents and Connect still accept only static header values.
+    const clientFetch: typeof fetch | undefined =
+      typeof token === 'string'
+        ? this.#options.fetch
+        : async (input, init) => {
+            const request = new Request(input, init);
+            const { signal } = request;
+            signal.throwIfAborted();
+            let onAbort: () => void = () => {};
+            const cancelled = new Promise<never>((_, reject) => {
+              onAbort = () => reject(signal.reason);
+              signal.addEventListener('abort', onAbort, { once: true });
+            });
+            const value = await Promise.race([token(), cancelled]).finally(() => {
+              signal.removeEventListener('abort', onAbort);
+            });
+            signal.throwIfAborted();
+            if (!value?.trim()) throw new Error('Missing session credential');
+            try {
+              request.headers.set('authorization', `Bearer ${value}`);
+              const response = await (this.#options.fetch ?? fetch)(request, {
+                redirect: request.redirect === 'manual' ? 'manual' : 'error',
+              });
+              if (response.status < 400) return response;
+              const bytes = response.body === null ? null : await response.arrayBuffer();
+              const text = bytes ? new TextDecoder().decode(bytes) : '';
+              let decoded = text;
+              try {
+                decoded = JSON.stringify(JSON.parse(text));
+              } catch {
+                // Plain-text error.
+              }
+              const redact = (field: string) => field.split(value).join('[REDACTED]');
+              const headers = new Headers(response.headers);
+              response.headers.forEach((field, name) => {
+                if (field.includes(value)) headers.set(name, redact(field));
+              });
+              const body = decoded.includes(value) || text.includes(value) ? redact(decoded) : bytes;
+              if (typeof body === 'string') {
+                headers.delete('content-length');
+                headers.delete('content-encoding');
+              }
+              return new Response(body, { status: response.status, statusText: redact(response.statusText), headers });
+            } catch (error) {
+              // Connect only knows the placeholder, so redact before its telemetry sees the error.
+              const redact = (text: string) => text.split(value).join('[REDACTED]');
+              if (error instanceof DOMException) {
+                throw new DOMException(redact(error.message), redact(error.name));
+              }
+              const safe = new Error(redact(error instanceof Error ? error.message : String(error)));
+              if (error instanceof Error) safe.name = redact(error.name);
+              throw safe;
+            }
+          };
+    const clientToken = typeof token === 'string' ? token : `host-session-${crypto.randomUUID()}`;
     this.#project = {
       client: new MastraClient({
         baseUrl: this.#apiUrl,
         apiPrefix: `/v1/server/projects/${encodeURIComponent(projectId)}`,
         headers: {
-          authorization: `Bearer ${this.#accessToken}`,
+          authorization: `Bearer ${clientToken}`,
           ...(organizationId ? { 'x-organization-id': organizationId } : {}),
         },
-        fetch: this.#options.fetch,
+        fetch: clientFetch,
       }),
       connect: new ConnectClient({
-        accessToken: this.#accessToken,
+        accessToken: clientToken,
         projectId,
         orgId: organizationId,
-        fetch: this.#options.fetch,
+        fetch: clientFetch,
       }),
       environments: new PlatformEnvironments(this.#api, projectId),
       gateway: new PlatformGateway(this.#api, projectId),
@@ -362,16 +428,35 @@ export class MastraProject {
    */
   getMemory(options: ProjectScoped<PlatformMemoryOptions> = {}): PlatformMemory {
     const { client: _client, ...rest } = options as PlatformMemoryOptions;
+    if (this.#options.sessionToken) {
+      const project = this.projectId;
+      const instance = rest.instanceId ?? env('MASTRA_MEMORY_INSTANCE_ID');
+      if (!instance || !/^[\w-]+$/.test(instance) || !/^[\w-]+$/.test(project))
+        throw new Error('Invalid session Memory scope');
+      rest.instanceId = instance;
+      rest.apiUrl = this.#apiUrl;
+    }
     return new PlatformMemory({
       ...rest,
       accessToken: this.#accessToken,
       projectId: this.projectId,
-      fetch: this.#options.fetch,
+      fetch: this.#options.sessionToken
+        ? async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input.toString());
+            url.pathname = url.pathname.replace('/v1/memory/', `/v1/server/projects/${this.projectId}/memory/`);
+            return (this.#options.fetch ?? fetch)(url, { ...init, redirect: 'error' });
+          }
+        : this.#options.fetch,
     });
   }
 
   /** A Platform Knowledge instance. `instanceId` falls back to `MASTRA_KNOWLEDGE_INSTANCE_ID`. */
   getKnowledge(options: ProjectScoped<PlatformKnowledgeOptions> = {}): PlatformKnowledge {
+    if (this.#options.sessionToken) {
+      if (!/^[\w-]+$/.test(this.projectId)) throw new Error('Invalid session Knowledge project');
+      const base = options.apiUrl ?? env('MASTRA_KNOWLEDGE_API_URL') ?? 'https://knowledge-api.mastra.ai';
+      options = { ...options, apiUrl: `${base.replace(/\/$/, '')}/projects/${this.projectId}` };
+    }
     return new PlatformKnowledge({ ...options, accessToken: this.#accessToken, projectId: this.projectId });
   }
 
