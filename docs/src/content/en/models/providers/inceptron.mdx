@@ -7,7 +7,7 @@ description: "Browse Inceptron model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/inceptron.svg" alt="Inceptron logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Inceptron
 
-Access 5 Inceptron models through Mastra's model router. Authentication is handled automatically using the `INCEPTRON_API_KEY` environment variable.
+Access 6 Inceptron models through Mastra's model router. Authentication is handled automatically using the `INCEPTRON_API_KEY` environment variable.
 
 Learn more in the [Inceptron documentation](https://docs.inceptron.io).
 
@@ -58,6 +58,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.8
   },
   {
+    "model": "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
     "model": "inceptron/moonshotai/Kimi-K2.6",
     "imageInput": true,
     "audioInput": false,
@@ -90,8 +102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.8,
-    "outputCost": 2.46
+    "inputCost": 0.6,
+    "outputCost": 3.08
   },
   {
     "model": "inceptron/zai-org/GLM-5.3-Flash",
@@ -102,7 +114,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.13,
+    "inputCost": 0.15,
     "outputCost": 0.5
   }
 ]}

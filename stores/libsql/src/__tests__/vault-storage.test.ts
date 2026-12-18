@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createClient } from '@libsql/client';
 import { expect, it, vi } from 'vitest';
 import * as clients from '../shared/create-client';
 import { LibSQLStore, VaultLibSQL } from '../storage';

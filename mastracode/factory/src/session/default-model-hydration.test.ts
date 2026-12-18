@@ -61,7 +61,6 @@ function createSession(state: Record<string, unknown> = {}, resourceId = 'sessio
     thread: {
       getId: () => 'session-1',
       firstUserMessage: vi.fn().mockResolvedValue(null),
-      getSettingOn: vi.fn().mockResolvedValue(undefined),
     },
   };
 }
@@ -190,17 +189,15 @@ describe('hydrateSessionDefaultModel', () => {
     expect(providerDefault).not.toHaveBeenCalled();
   });
 
-  it('keeps the saved model of a chat that already has a user message when the session is recreated', async () => {
+  it('keeps the model of a chat that already has a user message when the session is recreated', async () => {
     const session = createSession();
     vi.mocked(session.thread.firstUserMessage).mockResolvedValue({ id: 'message-1' });
-    vi.mocked(session.thread.getSettingOn).mockResolvedValue('openai/gpt-5.5');
     const dependencies = createDependencies();
 
     await hydrateSessionDefaultModel(session, dependencies);
 
+    expect(dependencies.modelDefaults.get).not.toHaveBeenCalled();
     expect(session.model.switch).not.toHaveBeenCalled();
-    // Another thread the session binds without a saved model still starts on the owner default.
-    expect(session.model.setDefault).toHaveBeenCalledWith({ modelId });
     expect(session.state.set).toHaveBeenCalledWith({
       factoryOrgId: 'org-1',
       factoryModelScope: 'user',

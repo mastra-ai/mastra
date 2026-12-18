@@ -4,7 +4,12 @@ import type { InferPublicSchema, PublicSchema, StandardSchemaWithJSON } from '..
 import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { createStandardSchemaIssuesError } from '../../tools/validation';
-import type { KnowledgeImporterRunBinding } from './host';
+import type {
+  KnowledgeImporterActivityView,
+  KnowledgeImporterItemView,
+  KnowledgeImporterPageView,
+  KnowledgeImporterRunBinding,
+} from './host';
 import { EMPTY_KNOWLEDGE_IMPORTER_SETTINGS_SCHEMA, jsonSchemaRefs } from './manifest';
 import type { KnowledgeImporterManifest } from './manifest';
 import type { KnowledgeImportDeclaration, KnowledgeImportItem, KnowledgeImportSequenceItem } from './types';
@@ -41,16 +46,48 @@ export interface KnowledgeImporterItems {
    * @experimental
    */
   fingerprints(sourceIds: string[]): Promise<Record<string, string>>;
+  /**
+   * What the binding committed for each item, by sourceId: its page id, state, name, parent and
+   * links as sourceIds, and body as sent. Reads committed state only, never this run's buffered ops;
+   * an item with no page in the target scope is left out. At most
+   * 100 distinct sourceIds a call (`MAX_KNOWLEDGE_IMPORT_ITEM_READ`). Undefined on a host without
+   * `readItems`, so check before relying on it.
+   * @experimental
+   */
+  lookup?(sourceIds: string[]): Promise<Record<string, KnowledgeImporterItemView>>;
+}
+
+/**
+ * Read-only Knowledge on the binding's target: the target page and the pages under it, read as
+ * principal `importer:<bindingId>` with `viewer` on the target scope. Any other page, in that scope
+ * or another, reads as missing. Writes still go
+ * through `ctx.items` only. @experimental
+ */
+export interface KnowledgeImporterReader {
+  /** By page id, or by key path from the scope page (`['crm', 'acme']` for `<scope>#crm/acme`). */
+  getPage(page: { id: string } | { path: string[] }): Promise<KnowledgeImporterPageView | null>;
+  /** Live child pages of `under` (default the binding's target page), by position. */
+  listPages(options?: {
+    under?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ pages: KnowledgeImporterPageView[]; nextCursor?: string }>;
+  /** A page's changes, newest first: who wrote it and when, e.g. to tell a person's edit. */
+  pageActivity(
+    pageId: string,
+    options?: { cursor?: string; limit?: number },
+  ): Promise<{ events: KnowledgeImporterActivityView[]; nextCursor?: string }>;
 }
 
 /** The importer's cursor store. Values are strings; keep them small. */
 export interface KnowledgeImporterStateStore {
   get(key: string): Promise<string | undefined>;
   /**
-   * Flushes the buffered items together with this value, so a saved cursor never covers items that
-   * didn't land. Refused once the run is canceled.
+   * By default a flush can save state even when individual items are refused. With `strict: true`,
+   * flush items first and fail the run instead of saving if any item was refused in this run.
+   * Use strict mode for every checkpoint. Accepted writes remain committed and may replay.
    */
-  set(key: string, value: string): Promise<void>;
+  set(key: string, value: string, options?: { strict?: boolean }): Promise<void>;
 }
 
 /** @experimental */
@@ -70,6 +107,8 @@ export interface KnowledgeImporterContext<TSettings = unknown, TSlot extends str
   fetch: (input: string | URL, init?: RequestInit) => Promise<Response>;
   state: KnowledgeImporterStateStore;
   items: KnowledgeImporterItems;
+  /** Read-only Knowledge on the target page and its subtree; undefined on a host without `readKnowledge`. @experimental */
+  knowledge?: KnowledgeImporterReader;
   /**
    * This pass stopped at its own cap with more to read (its cursor is saved). The runner calls
    * `import` again while the run has time, and the host may chain another run when it doesn't.
@@ -178,6 +217,51 @@ export abstract class KnowledgeImporterBase<TSettings = any, TSlot extends strin
    * A full import and an incremental one are the same method: read the cursor, carry on from it.
    */
   abstract import(ctx: KnowledgeImporterContext<TSettings, TSlot>): Promise<void>;
+  /**
+   * Optional: re-reads `records` (refused records a caller selected from the refusal list) and
+   * sends each again through `ctx.items`. Runs as one pass in place of `import`; `ctx.state.set`
+   * throws, so the saved cursor never moves, and `ctx.reportBacklog` does nothing. A record that
+   * lands leaves the refusal list. An importer without it can't be replayed.
+   */
+  replay?(ctx: KnowledgeImporterContext<TSettings, TSlot>, records: KnowledgeImporterReplayRecord[]): Promise<void>;
+}
+
+/**
+ * A refused record to re-read: a page item by `sourceId`, or a sequence item by its sequence's
+ * `sourceId` and its `externalId`. @experimental
+ */
+export interface KnowledgeImporterReplayRecord {
+  sourceId: string;
+  /** Listed page refusals use null; the parser normalizes it to an omitted ID. */
+  externalId?: string | null;
+}
+
+/** Most records one replay re-reads. @experimental */
+export const MAX_KNOWLEDGE_IMPORTER_REPLAY_RECORDS = 500;
+
+/**
+ * Checks a replay selection and drops repeats; throws a `TypeError` naming the replay when it is
+ * empty, too long or malformed. @experimental
+ */
+export function parseKnowledgeImporterReplay(records: unknown): KnowledgeImporterReplayRecord[] {
+  if (!Array.isArray(records) || records.length === 0) throw new TypeError('A replay needs at least one record.');
+  if (records.length > MAX_KNOWLEDGE_IMPORTER_REPLAY_RECORDS) {
+    throw new TypeError(`A replay takes at most ${MAX_KNOWLEDGE_IMPORTER_REPLAY_RECORDS} records.`);
+  }
+  const seen = new Set<string>();
+  const out: KnowledgeImporterReplayRecord[] = [];
+  for (const record of records) {
+    const { sourceId, externalId } = (record ?? {}) as { sourceId?: unknown; externalId?: unknown };
+    if (typeof sourceId !== 'string' || !sourceId) throw new TypeError('Each replay record needs a sourceId.');
+    if (externalId !== undefined && externalId !== null && (typeof externalId !== 'string' || !externalId)) {
+      throw new TypeError('A replay record externalId must be a non-empty string.');
+    }
+    const key = JSON.stringify([sourceId, externalId ?? null]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(typeof externalId === 'string' ? { sourceId, externalId } : { sourceId });
+  }
+  return out;
 }
 
 /** An importer class: what a host registers and constructs from a stored binding. @experimental */
