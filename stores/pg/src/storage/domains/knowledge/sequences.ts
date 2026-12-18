@@ -1041,6 +1041,12 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
   }
 
+  async lockEmbeddingItem(sequenceId: string, id: string) {
+    await this.#client.query(`SELECT 1 FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "id" = $2 FOR UPDATE`, [
+      sequenceId,
+      id,
+    ]);
+  }
   async getItem(input: {
     sequenceId: string;
     id: string;

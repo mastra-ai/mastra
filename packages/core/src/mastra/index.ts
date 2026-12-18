@@ -8735,11 +8735,19 @@ export class Mastra<
 
     // Unsubscribe only the (topic, listener) pairs we actually registered in
     // startWorkers() — keeps stopWorkers() symmetric with startWorkers() and
-    // avoids unsubscribing listeners that startWorkers never owned.
-    for (const { topic, cb } of this.#userEventSubscriptions) {
-      await this.#pubsub.unsubscribe(topic, cb);
-    }
-    this.#userEventSubscriptions = [];
+    // avoids unsubscribing listeners that startWorkers never owned. Concurrent
+    // because the pairs are independent, and a backend whose unsubscribe waits
+    // on a blocking read would otherwise pay that wait once per pair.
+    const batch = [...this.#userEventSubscriptions];
+    const unsubscribed = await Promise.allSettled(batch.map(({ topic, cb }) => this.#pubsub.unsubscribe(topic, cb)));
+    // Drop only the pairs that did unsubscribe, so a later startWorkers()
+    // subscribes them again. A pair whose unsubscribe failed stays for the next
+    // stopWorkers() to retry, and so does one that startWorkers() registered
+    // while this batch was running.
+    const removed = new Set(batch.filter((_, index) => unsubscribed[index]!.status === 'fulfilled'));
+    this.#userEventSubscriptions = this.#userEventSubscriptions.filter(subscription => !removed.has(subscription));
+    const failed = unsubscribed.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
     await this.#unwireSchedulerWakeSubscription();
 
     await this.#pubsub.flush();
