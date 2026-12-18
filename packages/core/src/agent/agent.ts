@@ -3554,13 +3554,12 @@ export class Agent<
   }
 
   /**
-   * Whether runs of this agent may be admitted to their threads by their memory store (see `threadAdmissionStore`):
-   * it is registered, runs on a native durable engine and has fixed memory. Reads the policy without building the
-   * engine, so asking never freezes it; registration already fixed the selection this reads.
+   * The agent's memory when it is a fixed instance (see `__hasFixedMemory`), read without resolving it: thread
+   * admission keys its answer by the storage this memory reads (see `threadAdmissionStore`).
    * @internal
    */
-  __admitsThreadRuns(): boolean {
-    return !!this.#mastra && this.__hasFixedMemory() && !!this.#executionEnginePolicy.engine;
+  __getFixedMemory(): MastraMemory | undefined {
+    return this.#memory && typeof this.#memory !== 'function' ? this.#memory : undefined;
   }
 
   /**

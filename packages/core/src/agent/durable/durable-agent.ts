@@ -461,6 +461,9 @@ export class DurableAgent<
   override __hasFixedMemory(): boolean {
     return this.#wrappedAgent.__hasFixedMemory();
   }
+  override __getFixedMemory() {
+    return this.#wrappedAgent.__getFixedMemory();
+  }
 
   override getKnowledge() {
     return this.#wrappedAgent.getKnowledge();

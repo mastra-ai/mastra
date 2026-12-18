@@ -9,7 +9,7 @@ import type { RequestContext } from '../../request-context';
 import type { WorkflowsStorage } from '../../storage';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
 import type { WorkflowRunState } from '../../workflows/types';
-import { pendingSignalsStoreOf } from '../stored-signals';
+import { memoryStorageOf, pendingSignalsStoreOf } from '../stored-signals';
 import { DurableStepIds } from './constants';
 
 /**
@@ -28,10 +28,22 @@ export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorag
 /** What admission needs from an agent. Optional, so other agent-like objects are never admitted. */
 type AdmissionAgent = {
   id?: string;
-  __admitsThreadRuns?: () => boolean;
+  __getExecutionEnginePolicy?: () => unknown;
+  __getFixedMemory?: () => MastraMemory | undefined;
   getMemory?: (options: { requestContext?: RequestContext }) => Promise<MastraMemory | undefined>;
   getMastraInstance?: () => Mastra | undefined;
 };
+
+type AdmissionAnswer = SignalRunAdmissionStore | undefined;
+
+/**
+ * Answers of {@link threadAdmissionStore} by the storages they were read from: Mastra's storage, then the memory's.
+ * `null` admits nothing; a promise is a resolution in flight, dropped if it rejects.
+ */
+const admissionAnswers = new WeakMap<
+  object,
+  WeakMap<object, SignalRunAdmissionStore | null | Promise<AdmissionAnswer>>
+>();
 
 async function supportsFencing(store: { supportsRunFencing?: () => boolean | Promise<boolean> } | undefined) {
   return typeof store?.supportsRunFencing === 'function' && (await store.supportsRunFencing());
@@ -51,15 +63,44 @@ export async function admissionStoreOf(store: MemoryStorage | undefined): Promis
  * is admitted, and only when Mastra's workflows store claims runs with generations and the memory store implements
  * `tryAdmitSignalRun`, shares its signal rows across processes and fences run writes. Every process of a deployment
  * must configure the agent and its stores the same way. Read-only calls are never admitted, whatever this answers.
+ *
+ * Every caller (the thread runtime, preparation, abort and settlement) asks here, so they agree. The answer is kept
+ * per pair of Mastra and memory storages, so a swapped storage is asked again. It is returned without a promise for
+ * an agent that can't be admitted and once the answer for its storages settled: lease steps of runs that aren't
+ * admitted keep the timing they had before admission. A storage failure rejects, is not kept, and is asked again.
  */
-export async function threadAdmissionStore(agent: unknown): Promise<SignalRunAdmissionStore | undefined> {
+export function threadAdmissionStore(agent: unknown): AdmissionAnswer | Promise<AdmissionAnswer> {
   const owner = agent as AdmissionAgent | undefined;
-  if (typeof owner?.__admitsThreadRuns !== 'function' || !owner.__admitsThreadRuns()) return undefined;
-  if (typeof owner.getMemory !== 'function') return undefined;
-  const workflowsStore = await owner.getMastraInstance?.()?.getStorage()?.getStore('workflows');
-  if (!(await supportsFencing(workflowsStore))) return undefined;
-  // The memory is a fixed instance, so it is the same without the request context.
-  return admissionStoreOf(await pendingSignalsStoreOf(await owner.getMemory({})));
+  // Registration fixed the engine this reads, and reading it doesn't build the engine.
+  if (typeof owner?.__getExecutionEnginePolicy !== 'function' || !owner.__getExecutionEnginePolicy()) return undefined;
+  const memory = owner.__getFixedMemory?.();
+  const mastraStorage = owner.getMastraInstance?.()?.getStorage();
+  if (!memory || !mastraStorage || typeof owner.getMemory !== 'function') return undefined;
+  // A memory without storage of its own reads Mastra's, which `getMemory` gives it.
+  const memoryStorage = memory.hasOwnStorage ? memoryStorageOf(memory) : mastraStorage;
+  if (!memoryStorage) return undefined;
+  let answers = admissionAnswers.get(mastraStorage);
+  if (!answers) admissionAnswers.set(mastraStorage, (answers = new WeakMap()));
+  const known = answers.get(memoryStorage);
+  if (known !== undefined) return known ?? undefined;
+  const byMemory = answers;
+  const resolution: Promise<AdmissionAnswer> = (async () => {
+    const workflowsStore = await mastraStorage.getStore('workflows');
+    if (!(await supportsFencing(workflowsStore))) return undefined;
+    // The memory is a fixed instance, so it is the same without the request context.
+    return admissionStoreOf(await pendingSignalsStoreOf(await owner.getMemory!({})));
+  })().then(
+    store => {
+      byMemory.set(memoryStorage, store ?? null);
+      return store;
+    },
+    error => {
+      if (byMemory.get(memoryStorage) === resolution) byMemory.delete(memoryStorage);
+      throw error;
+    },
+  );
+  byMemory.set(memoryStorage, resolution);
+  return resolution;
 }
 
 /** A run's saved loop snapshot, as its workflow run record stores it. */
