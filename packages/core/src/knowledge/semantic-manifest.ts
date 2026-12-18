@@ -543,6 +543,11 @@ export class SemanticManifest {
           return;
         }
       }
+      // Older cleanup workers can remove the reservation without leaving a watch.
+      // Recreate debt only for unpublished IDs in the current generation.
+      const winner = (await this.active(revision.source, indexName)).batch;
+      if (winner?.ids.some(id => ids.includes(id))) return;
+      if (await this.commitFor(indexName, [add(debt, next)])) await this.cleanup(debt);
     };
     if (!(await this.read([pending])).length) {
       await release();

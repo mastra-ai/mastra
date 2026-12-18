@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
-import { KnowledgeSemanticIndex } from '../semantic';
 import { Knowledge } from '../index';
+import { KnowledgeSemanticIndex } from '../semantic';
 import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
 
 function setup() {
