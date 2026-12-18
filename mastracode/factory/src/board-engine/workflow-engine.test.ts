@@ -87,7 +87,8 @@ async function setup({
   era?: () => string | undefined;
   boards?: BoardRegistry;
 } = {}) {
-  const storage = (await createFactoryStorageForTests()).workItems;
+  const seed = await createFactoryStorageForTests();
+  const storage = seed.workItems;
   const dir = mkdtempSync(join(tmpdir(), 'factory-board-runs-'));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const runsUrl = `file:${join(dir, 'runs.db')}`;
@@ -122,6 +123,7 @@ async function setup({
   // Told as the dispatcher tells it: a run that ended without an outcome is run once more.
   return {
     storage,
+    database: seed.storage.authDatabase?.(),
     engine,
     mastra,
     runsUrl,
@@ -2653,8 +2655,8 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       });
     });
 
-    it("takes on a card whose phase kickoff a host took, and whose run it hasn't reported ended, as running", async () => {
-      const { storage, engine } = await setup();
+    it("takes on a card whose phase kickoff a host took before the upgrade, and whose run it hadn't reported ended, as running", async () => {
+      const { storage, database, engine } = await setup();
       const { item, binding } = await storage.prepareRunStart({
         orgId: ORG,
         userId: 'user-1',
@@ -2683,7 +2685,13 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
           limit: 10,
         })
       ).find(start => start.bindingId === binding.id);
-      await storage.handOffPendingStart({ ...claimed!, ownerId: 'worker' }, now);
+      await storage.completePendingStart({ ...claimed!, ownerId: 'worker' }, now);
+      // Factory no longer writes `running`; an older release left a host's kickoff in it until the
+      // host reported its run ended.
+      const legacy = "UPDATE factory_pending_starts SET status = 'running' WHERE binding_id = ";
+      if (database?.dialect === 'postgres') await database.pool.query(`${legacy}$1`, [binding.id]);
+      else if (database) await database.client.execute({ sql: `${legacy}?`, args: [binding.id] });
+      else throw new Error('Expected a real test database');
       expect(
         (await storage.listPendingStarts(ORG, PROJECT_ID, { statuses: ['running'] })).map(s => s.bindingId),
       ).toEqual([binding.id]);
