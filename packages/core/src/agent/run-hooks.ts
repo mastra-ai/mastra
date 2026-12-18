@@ -78,8 +78,12 @@ export type RunTitleGeneratedEvent = RunHookEvent & {
 };
 
 /**
- * Callbacks for a run's lifecycle. Unlike callbacks passed to `stream()` or `generate()`, run hooks
- * are configuration, so they report on every run of the agent. Durable engines don't call them yet.
+ * Callbacks for a run's lifecycle. Unlike callbacks passed to `stream()` or `generate()`, which
+ * exist only in the process that started the run, run hooks are configuration: on durable engines
+ * they run in whichever process runs the step, so they keep firing when the run moves to another
+ * process or the starting process stops. Agents on Inngest don't call `onStepFinish` or `onFinish`
+ * yet, and call `onError` only for failures a model step reports, such as a failed model call or
+ * structured output that fails validation.
  *
  * Set them on the Agent, on Mastra, or both. Mastra's run first, then the Agent's; Mastra's also
  * run for every agent registered on it, including sub-agents, so branch on `agentId` when needed.
@@ -87,7 +91,8 @@ export type RunTitleGeneratedEvent = RunHookEvent & {
  * The step that reaches an event waits for its hooks. A hook that throws is tried up to 3 times;
  * after that the failure is logged and the run continues. A hook that hasn't settled within 30
  * seconds isn't tried again: the run logs it and continues without waiting, while that call keeps
- * running. Each event carries an `eventId` that identifies it.
+ * running. A durable engine can deliver the same event more than once, so make hooks idempotent,
+ * using `eventId` to skip events already handled.
  */
 export type RunHooks = {
   /** Called after each model step, including the tool calls the step made. A step that fails is reported by `onError` instead. */
@@ -109,8 +114,9 @@ const PRIMARY_USAGE_KEYS = ['inputTokens', 'outputTokens', 'totalTokens'] as con
 const DETAIL_USAGE_KEYS = ['cachedInputTokens', 'cacheCreationInputTokens', 'reasoningTokens'] as const;
 const USAGE_KEYS = [...PRIMARY_USAGE_KEYS, ...DETAIL_USAGE_KEYS] as const;
 
-type RunHookName = keyof RunHooks;
-type RunHookEventFor<K extends RunHookName> = Parameters<NonNullable<RunHooks[K]>>[0];
+export type RunHookName = keyof RunHooks;
+/** The event run hook `K` receives. */
+export type RunHookEventFor<K extends RunHookName> = Parameters<NonNullable<RunHooks[K]>>[0];
 
 /** The run hooks that apply to an agent's runs: Mastra's, then the Agent's. */
 export function runHookLevels(

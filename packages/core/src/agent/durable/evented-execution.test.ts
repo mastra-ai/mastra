@@ -739,6 +739,104 @@ it("keeps a remote claim alive across broker gaps, ignoring a different executio
   expect(await workflowsStore.getRunOwnership({ runId: 'run' })).toMatchObject({ live: false });
 });
 
+it("reports a failed run to the Agent's and Mastra's run hooks once, from the process that settles it", async () => {
+  const storage = new InMemoryStore();
+  const workflowsStore = (await storage.getStore('workflows'))!;
+  const pubsub = new EventEmitterPubSub();
+  const reported: { level: string; event: any }[] = [];
+  const agent = new Agent({
+    id: 'agent',
+    name: 'agent',
+    instructions: 'Help.',
+    model: new MockLanguageModelV2(),
+    runHooks: { onError: event => void reported.push({ level: 'agent', event }) },
+  });
+  const mastra = new Mastra({
+    storage,
+    pubsub,
+    logger: false,
+    agents: { agent },
+    runHooks: { onError: event => void reported.push({ level: 'mastra', event }) },
+  });
+  instances.push(mastra);
+  const coordinator = await ExecutionFence.claim({
+    workflowsStore,
+    leaseProvider: pubsub,
+    agentId: 'agent',
+    runId: 'run',
+    mode: 'acquire',
+  });
+  coordinator.stopHeartbeat();
+  const event: Event = {
+    id: 'delivery',
+    type: 'workflow.step.run',
+    runId: 'run',
+    createdAt: new Date(),
+    data: {
+      workflowId: 'durable-agentic-loop',
+      requestContext: { [MASTRA_DURABLE_EXECUTIONS_KEY]: { run: coordinator.claim } },
+    },
+  };
+  await participateInDurableExecution(mastra, event, async () => {});
+
+  const failure = {
+    ...event,
+    type: 'workflow.fail',
+    data: { ...event.data, prevResult: { status: 'failed', error: { name: 'Error', message: 'tool broke' } } },
+  };
+  await settleEventedDurableExecution(mastra, failure);
+  // Redelivered after the claim was released: the run was already reported.
+  await settleEventedDurableExecution(mastra, failure);
+
+  expect(reported.map(({ level }) => level)).toEqual(['mastra', 'agent']);
+  expect(reported[1]!.event).toMatchObject({
+    eventId: 'run:error',
+    agentId: 'agent',
+    runId: 'run',
+    error: { name: 'Error', message: 'tool broke' },
+  });
+});
+
+it("leaves a run's end to its workers' run hooks when this process can't verify it still observes the run", async () => {
+  const pubsub = sharedPubSub();
+  const storage = new InMemoryStore();
+  const reported: string[] = [];
+  const { model } = deliveryModel('done');
+  const agent = new Agent({
+    id: 'agent',
+    name: 'agent',
+    instructions: 'Answer.',
+    model,
+    durable: { executionEngine: 'evented' },
+    runHooks: {
+      onFinish: () => void reported.push('onFinish'),
+      onError: () => void reported.push('onError'),
+    },
+  });
+  const mastra = new Mastra({ agents: { agent }, storage, pubsub, logger: false });
+  instances.push(mastra);
+  await mastra.startWorkers();
+  const engine = (agent as any).executionEngine;
+  const startRun = engine.startRun.bind(engine);
+  // The workers finish the run, then this observer loses the claim it can verify. The run did not fail.
+  vi.spyOn(engine, 'startRun').mockImplementation(async (run: any, ...rest: unknown[]) => {
+    await startRun(run, ...rest);
+    throw new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, {
+      agentId: 'agent',
+      runId: run.runId,
+      executionId: 'observer',
+    });
+  });
+  const emitError = vi.spyOn(agent as any, 'emitError');
+
+  const output = await mastra.getAgent('agent').stream('Answer.');
+  await output.consumeStream();
+  await vi.waitFor(() => expect(emitError).toHaveBeenCalled());
+  await (emitError.mock.results[0]!.value as Promise<void>);
+
+  expect(reported).toEqual(['onFinish']);
+});
+
 it('fences only the explicitly declared ancestor chain, including unclaimed intermediate workflows', async () => {
   const { workflowsStore, pubsub, mastra, coordinator, event } = await createExecution();
   const descendant: Event = {
