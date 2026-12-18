@@ -85,7 +85,7 @@ it('runs an assigned task in its own thread and brings the result back as the ta
   expect(restored.messages.map(m => m.taskId)).toEqual([undefined, task!.id, task!.id]);
   expect(events.filter(e => e.type === 'task.updated').map(e => e.task.status)).toEqual([
     'pending',
-    'pending',
+    'in_progress',
     'completed',
   ]);
 
@@ -248,7 +248,6 @@ it("keeps a task's thread open for later posts until the task is completed", asy
   expect(replies.map(m => [m.sender, m.content])).toEqual([
     ['abhi', '@lead we need a report'],
     ['lead', 'On it.'],
-    ['writer', 'Which format?'],
   ]);
   const [task] = await room.listTasks();
   const thread = await Conversation.load({ ...options, id: task!.threadId! });

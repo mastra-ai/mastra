@@ -133,7 +133,7 @@ it("passes a thread's new messages to its parent's subscribers", async () => {
   const room = await CREATE_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
   const params = { ...ctx, groupId: group.id, conversationId: room.id };
   const sent = await SEND_GROUP_MESSAGE_ROUTE.handler({ ...params, content: 'Offline only' });
-  const thread = await BRANCH_GROUP_CONVERSATION_ROUTE.handler({ ...params, messageId: sent.messages[0]!.id });
+  const thread = await THREAD_GROUP_CONVERSATION_ROUTE.handler({ ...params, messageId: sent.messages[0]!.id });
   const reader = ((await GROUP_EVENTS_ROUTE.handler(params)) as ReadableStream<any>).getReader();
   expect((await reader.read()).value).toMatchObject({ type: 'ready' });
 

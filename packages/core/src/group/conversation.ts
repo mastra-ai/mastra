@@ -36,6 +36,10 @@ type Run = Turn & {
   /** Set when an agent asked the humans a question; the run stays stored until a human replies. */
   waiting?: { handle: string; messageId: string };
   checkpoint?: () => Promise<void>;
+  /** Task work that outlives the post that started it; it keeps no checkpoint. */
+  background?: boolean;
+  /** A completed task whose creator takes the next turn to tell the conversation. */
+  report?: ConversationTask;
 };
 /** Stored in the conversation thread's `run` ThreadState slot while agents are still taking turns. */
 export type InterruptedRun = {
@@ -48,6 +52,8 @@ export type InterruptedRun = {
   waiting?: { handle: string; messageId: string };
 };
 const RUN_STATE_TYPE = 'run';
+/** The latest background post per task thread: a thread takes one post at a time, in order. */
+const queues = new Map<string, Promise<void>>();
 function participant(
   handle: string,
   entry: Participants[string],
@@ -81,6 +87,8 @@ export class Conversation {
   #replies = new Map<string, 'text' | 'tool'>();
   #router: Router = routers.mentions();
   #stopWhen: StopCondition[] = [maxTurns(8)];
+  #backgroundTasks = false;
+  #background = new Set<Promise<void>>();
   #resolved = false;
   #children: Conversation[] = [];
   #owner?: Conversation;
@@ -120,6 +128,7 @@ export class Conversation {
     title,
     router,
     stopWhen,
+    backgroundTasks,
     resolveClassifier,
   }: { id?: string; title?: string } & Config & (Location | { storage?: undefined; resourceId?: undefined })) {
     this.id = id;
@@ -127,6 +136,7 @@ export class Conversation {
     if (router) this.#router = router;
     this.#resolveClassifier = resolveClassifier;
     this.#stopWhen = list(stopWhen) ?? this.#stopWhen;
+    this.#backgroundTasks = backgroundTasks ?? false;
     for (const [handle, entry] of Object.entries(participants)) {
       const { agent, participation, shouldReply, reply } = participant(handle, entry);
       this.#validate(handle);
@@ -149,6 +159,7 @@ export class Conversation {
       participants: options.participants,
       router: options.router,
       stopWhen: options.stopWhen,
+      backgroundTasks: options.backgroundTasks,
       resolveClassifier: options.resolveClassifier,
     });
     room.#groupId = options.groupId;
@@ -189,6 +200,7 @@ export class Conversation {
       agents: {},
       router: options.router,
       stopWhen: options.stopWhen,
+      backgroundTasks: options.backgroundTasks,
       resolveClassifier: options.resolveClassifier,
     });
     room.#stores = db;
@@ -347,6 +359,7 @@ export class Conversation {
     child.#owner = this;
     child.#router = this.#router;
     child.#stopWhen = this.#stopWhen;
+    child.#backgroundTasks = this.#backgroundTasks;
     child.#resolveClassifier = this.#resolveClassifier;
     for (const handle of handles) {
       child.#policies.set(handle, this.participation(handle));
@@ -413,7 +426,9 @@ export class Conversation {
     if ('assignee' in change && change.assignee !== undefined && !this.#agents.has(change.assignee))
       throw new Error(`Unknown participant: ${change.assignee}`);
     const task = await this.#taskBoard().apply(actor, change);
-    if (task.status === 'completed' && task.threadId && !working?.has(task.id)) await this.#close(task.threadId);
+    // With background tasks a thread stays open after its task is completed, for follow-ups.
+    if (!this.#backgroundTasks && task.status === 'completed' && task.threadId && !working?.has(task.id))
+      await this.#close(task.threadId);
     return task;
   }
 
@@ -437,11 +452,14 @@ export class Conversation {
     const assignee = task.assignee!;
     turn.working.add(task.id);
     await turn.checkpoint?.();
-    const child = await this.thread({
-      messageId: anchor.id,
-      handles: [task.createdBy, assignee].filter((m, i, a) => this.#agents.has(m) && a.indexOf(m) === i),
+    // Everyone in the conversation is in the task's thread, so work there can be handed on (say, to a reviewer); the router decides who answers.
+    const child = await this.thread({ messageId: anchor.id });
+    // The task is in progress from the moment its thread opens.
+    await this.#changeTask(task.createdBy, {
+      id: task.id,
+      threadId: child.id,
+      ...(task.status === 'pending' && { status: 'in_progress' as const }),
     });
-    await this.#changeTask(task.createdBy, { id: task.id, threadId: child.id });
     const opening = {
       author: task.createdBy,
       text: `@${assignee} Task: ${task.briefing === 'private' ? task.content : (task.brief ?? task.content)}`,
@@ -450,13 +468,122 @@ export class Conversation {
     };
     await this.#discuss(child, opening, turn, async last => {
       const done = this.#taskBoard().tasks.find(t => t.id === task.id);
-      const content = done?.status === 'completed' && done.result ? done.result : last?.content;
+      // The work stays in the thread, open for later posts, until the task is completed; only then does the result come back.
+      if (done?.status !== 'completed' || this.#backgroundTasks) return false;
+      const content = done.result ?? last?.content;
       if (content)
         turn.messages.push(await this.#bringBack(child, last, { sender: assignee, content, taskId: task.id }));
-      // The thread stays open for later posts until the task is completed.
-      return done?.status === 'completed';
     }).finally(() => turn.working.delete(task.id));
+    if (this.#backgroundTasks) await this.#report(task.id, child, turn);
     await turn.checkpoint?.();
+  }
+
+  /**
+   * With background tasks, a completed task's result goes to whoever created the task, who tells this conversation;
+   * the assignee's own posts stay in the thread. A task a person created comes back as the assignee's post.
+   */
+  async #report(taskId: string, child: Conversation, turn: Run) {
+    const done = this.#taskBoard().tasks.find(t => t.id === taskId);
+    if (done?.status !== 'completed') return;
+    const last = child.#messages.findLast(m => m.role === 'agent' && m.sender === done.assignee);
+    if (!this.#agents.has(done.createdBy)) {
+      const content = done.result ?? last?.content;
+      if (content) await this.#bringBack(child, last, { sender: done.assignee!, content, taskId });
+      return;
+    }
+    const anchor = this.#messages.findLast(m => m.taskId === taskId) ?? this.#messages.at(-1);
+    if (!anchor) return;
+    await this.#run(
+      [done.createdBy],
+      {
+        requestContext: turn.requestContext,
+        tracingContext: turn.tracingContext,
+        messages: [],
+        turns: 0,
+        stopWhen: turn.stopWhen,
+        working: new Set(),
+        background: true,
+        report: done,
+      },
+      anchor,
+    );
+  }
+
+  /**
+   * Works an assigned task in its thread: inline by default, or in the background so this conversation takes new posts meanwhile.
+   * In the background, a task created inside a thread gets its own thread in the main conversation.
+   */
+  async #start(task: ConversationTask, anchor: ConversationMessage, turn: Run): Promise<void> {
+    if (!this.#backgroundTasks) return this.#work(task, anchor, turn);
+    if (this.#parent) {
+      // A task created in a thread gets its own thread in the main conversation, next to this one.
+      const root = this.#root();
+      if (!root) return this.#work(task, anchor, turn);
+      const card = await root.#append('agent', task.createdBy, task.content, undefined, task.id);
+      return root.#start(task, card, turn);
+    }
+    // A run of its own: the post that created the task may have finished, and its stream and abort signal with it.
+    const run: Run = {
+      requestContext: turn.requestContext,
+      tracingContext: turn.tracingContext,
+      messages: [],
+      turns: 0,
+      stopWhen: turn.stopWhen,
+      working: new Set(),
+      background: true,
+    };
+    const work = this.#work(task, anchor, run).catch(error =>
+      this.#events.emit({ type: 'turn.failed', messageId: anchor.id, error }),
+    );
+    this.#background.add(work);
+    void work.finally(() => this.#background.delete(work));
+  }
+
+  /** The main conversation this thread belongs to, when it was opened from it in this process. */
+  #root(): Conversation | undefined {
+    let room = this.#owner;
+    while (room && room.#owner) room = room.#owner;
+    return room;
+  }
+
+  /** Posts into a task's open thread and wakes its assignee there, in the background, after any post the thread is still handling. */
+  async #postToTask(sender: string, taskId: string, content: string, turn: Run) {
+    const root = this.#root() ?? this;
+    const task = root.#taskBoard().tasks.find(t => t.id === taskId);
+    const thread = task?.threadId ? root.#children.find(c => c.id === task.threadId) : undefined;
+    if (!task || !thread || thread.#resolved) throw new Error(`Task ${taskId} has no open thread`);
+    const run: Run = {
+      requestContext: turn.requestContext,
+      tracingContext: turn.tracingContext,
+      messages: [],
+      turns: 0,
+      stopWhen: turn.stopWhen,
+      working: new Set([task.id]),
+      background: true,
+    };
+    const key = thread.id;
+    const work = (queues.get(key) ?? Promise.resolve())
+      .then(async () => {
+        const open = root.#taskBoard().tasks.find(t => t.id === task.id)?.status !== 'completed';
+        await thread.#exclusive(async () => {
+          const message = await thread.#append('agent', sender, content);
+          await thread.#run([task.assignee!], run, message, root);
+        });
+        // A task completed by this post is reported once, by its creator.
+        if (open) await root.#report(task.id, thread, run);
+      })
+      .catch(error => root.#events.emit({ type: 'turn.failed', messageId: taskId, error }));
+    queues.set(key, work);
+    root.#background.add(work);
+    void work.finally(() => {
+      root.#background.delete(work);
+      if (queues.get(key) === work) queues.delete(key);
+    });
+  }
+
+  /** Resolves once the task work running in the background has finished. */
+  async settled() {
+    while (this.#background.size) await Promise.allSettled([...this.#background]);
   }
 
   /** Runs a side thread from its opening post. Unless the thread resolves itself, `conclude` reports back and the thread is resolved, unless `conclude` returns false. */
@@ -472,7 +599,9 @@ export class Conversation {
       await child.#run([target], turn, opening, this);
       // Resolving the thread already reported its outcome back here.
       if (child.#resolved) return;
-      const resolve = await conclude(child.#messages.findLast(m => m.role === 'agent' && m.id !== opening.id) ?? undefined);
+      const resolve = await conclude(
+        child.#messages.findLast(m => m.role === 'agent' && m.id !== opening.id) ?? undefined,
+      );
       if (resolve !== false) await child.#resolve();
     });
   }
@@ -727,7 +856,7 @@ export class Conversation {
   async #run(queue: string[], turn: Run, latest: ConversationMessage, owner?: Conversation, spoken?: string[]) {
     const checked = new Set<string>();
     const spoke = new Set<string>(spoken);
-    const top = !owner && !this.#owner && this.#stores;
+    const top = !owner && !this.#owner && this.#stores && !turn.background;
     if (top)
       turn.checkpoint = () =>
         this.#stores!.state.setState<InterruptedRun>({
@@ -772,7 +901,10 @@ export class Conversation {
       const assigned: ConversationTask[] = [];
       const completed: string[] = [];
       const handoffs: { to: string; reason?: string }[] = [];
-      let taskId: string | undefined;
+      const report = turn.report;
+      turn.report = undefined;
+      // The creator's post about a completed task carries the task, so its card shows there.
+      let taskId = report?.id;
       const inThread = !!(owner ?? this.#owner);
       const posting = this.#replies.get(handle) === 'tool';
       const replies: string[] = [];
@@ -803,6 +935,7 @@ export class Conversation {
             return board.tasks;
           },
           list: () => board.tasks,
+          post: ({ id, content }) => this.#postToTask(handle, id, content, turn),
         },
         (to, reason) => {
           if (!this.#agents.has(to) || to === handle) throw new Error('Invalid handoff target');
@@ -810,6 +943,13 @@ export class Conversation {
         },
         posting ? content => replies.push(content) : undefined,
       );
+      // A task's thread closes when its task is completed, not when an agent resolves it.
+      const threadTask = board.tasks.find(t => t.threadId === this.id);
+      const taskThread = !!threadTask;
+      if (taskThread) {
+        delete tools.group_resolve;
+        delete tools.group_report;
+      }
       const previous = this.#slots.get(handle);
       let release: () => void;
       const slot = new Promise<void>(resolve => {
@@ -840,11 +980,13 @@ export class Conversation {
                   handle,
                   handles: this.handles,
                   addressed: !!requested,
-                  thread: inThread,
+                  thread: inThread && !taskThread,
                   posting,
                   transcript: this.context,
                   tasks,
                   respondTo: latest.id,
+                  completed: report,
+                  task: threadTask,
                 }),
             onText: text => {
               if (requested && !posting) {
@@ -877,7 +1019,7 @@ export class Conversation {
       for (const h of handoffs) this.#events.emit({ type: 'handoff', from: handle, ...h });
       if (!text || (!delivered && action?.kind !== 'thread' && /^pass\.?$/i.test(text))) {
         for (const task of assigned) {
-          await this.#work(task, latest, turn);
+          await this.#start(task, latest, turn);
           spoke.add(task.assignee!);
         }
         continue;
@@ -896,7 +1038,7 @@ export class Conversation {
       if (!owner) turn.messages.push(message);
       spoke.add(handle);
       for (const task of assigned) {
-        await this.#work(task, message, turn);
+        await this.#start(task, message, turn);
         spoke.add(task.assignee!);
       }
       if (action?.kind === 'ask') {
@@ -917,7 +1059,9 @@ export class Conversation {
       checked.clear();
       // An assignee already answered through their task thread; a handoff to them would make them answer twice.
       const targets = handoffs.map(h => h.to).filter(to => !assigned.some(task => task.assignee === to));
-      if (!action || action.kind === 'reply')
+      // With background tasks a completed task's result goes to its creator in the main conversation, so the completion wakes nobody in the task's thread.
+      const quiet = this.#backgroundTasks && taskThread && !!delivered;
+      if (!quiet && (!action || action.kind === 'reply'))
         for (const next of await this.#route(message, spoke, targets)) if (!queue.includes(next)) queue.push(next);
     }
   }

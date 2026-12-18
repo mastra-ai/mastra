@@ -203,8 +203,9 @@ export const POST_GROUP_MESSAGE_ROUTE = createRoute({
         requestContext: ctx.requestContext,
       });
       void done.then(() => {
-        release();
         for (const listener of channel.listeners) listener({ type: 'turn.completed', messageId: message.id });
+        // Task work left running in the background still reaches subscribers.
+        void active.room.settled().finally(release);
       }, release);
       return message;
     } catch (error) {
@@ -308,6 +309,11 @@ export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
   handler: async ctx => {
     const room = await load(ctx);
     if (room.resolved) throw new HTTPException(409, { message: 'Conversation resolved' });
+    // Subscribers follow this run, and the task work it leaves running in the background, until both are done.
+    const { channel, cleanup } = channelFor(ctx);
+    const unsubscribe = room.subscribe(event => {
+      for (const listener of channel.listeners) listener(event);
+    });
     return new ReadableStream({
       async start(controller) {
         try {
@@ -326,6 +332,10 @@ export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
           controller.enqueue({ type: 'error', message: error instanceof Error ? error.message : 'Send failed' });
         }
         controller.close();
+        void room.settled().finally(() => {
+          unsubscribe();
+          cleanup();
+        });
       },
     });
   },

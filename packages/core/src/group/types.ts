@@ -43,6 +43,8 @@ export type Config = {
   router?: Router;
   /** Ends the agent turns a post triggers. Any condition stops them. Defaults to `maxTurns(8)`. */
   stopWhen?: StopCondition | StopCondition[];
+  /** Run assigned tasks in their threads in the background, so the conversation takes new posts while assignees work. By default a post waits for the tasks it creates. */
+  backgroundTasks?: boolean;
 };
 export type State = { handles: Record<string, string>; policies?: Record<string, string>; resolved?: boolean };
 export type Turn = {

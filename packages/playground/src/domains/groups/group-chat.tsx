@@ -335,7 +335,6 @@ function Transcript({
                     <Txt as="span" variant="card-title-strong" tone="ink">
                       You
                     </Txt>
-                    <Txt tone="muted">Sending…</Txt>
                   </div>
                   <MarkdownRenderer>{pending}</MarkdownRenderer>
                 </div>
@@ -412,7 +411,8 @@ function Transcript({
       ) : (
         <ChatInput
           room={room}
-          busy={busy}
+          // Posting never waits on the group, so the composer stays usable while a post is being stored.
+          busy={false}
           placeholder={room.waiting ? `Answer ${room.waiting.handle}` : undefined}
           send={content => run({ id: room.id, content })}
         />
@@ -440,26 +440,9 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
     if (title) room = await (await group.createConversation({ title })).details();
     else if (id && messageId) room = await (await group.getConversation(id).thread({ messageId })).details();
     else if (id && content) {
-      const stream = await group.getConversation(id).stream({ content });
-      setLive({});
-      try {
-        for await (const event of stream) {
-          if (event.type === 'error') throw new Error(event.message);
-          if (event.type === 'done') room = event.conversation;
-          if (event.type === 'thread') void client.invalidateQueries({ queryKey });
-          if (event.type === 'delta')
-            setLive(old => {
-              const list = [...(old[event.conversationId] ?? [])];
-              const last = list.at(-1);
-              if (last?.sender === event.sender)
-                list[list.length - 1] = { ...last, text: event.replace ? event.text : last.text + event.text };
-              else list.push({ sender: event.sender, text: event.text });
-              return { ...old, [event.conversationId]: list };
-            });
-        }
-      } finally {
-        setLive({});
-      }
+      // A post is only stored here; replies arrive as whole posts on the event subscription.
+      await group.getConversation(id).post({ content });
+      room = await group.getConversation(id).details();
     } else if (id) room = await group.getConversation(id).details();
     const rooms = await group.listConversations();
     return { rooms, room };
@@ -526,7 +509,12 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
     const refresh = () => {
       if (busyRef.current) return;
       void requestRoom({ id: rootId })
-        .then(data => client.setQueryData(queryKey, data))
+        .then(data => {
+          client.setQueryData(queryKey, data);
+          // After a post from this tab the open conversation is drawn from the stack: update it there too.
+          const next = data.room;
+          if (next) setStack(old => (old[0]?.id === next.id ? [next, ...old.slice(1)] : old));
+        })
         .catch(() => {});
     };
     void (async () => {
@@ -536,6 +524,18 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
         if (event.type === 'participant.finished') setActivity(old => old.filter(h => h !== event.handle));
         if (event.type === 'handoff') setNote(`${event.from} handed off to ${event.to}`);
         if (event.type === 'task.updated') void client.invalidateQueries({ queryKey: ['group-tasks', groupId] });
+        if (event.type === 'thread.message.created' || event.type === 'thread.resolved') {
+          // A thread's work can run on after the post that started it: refresh it if it's open.
+          const threadId = event.threadId;
+          void api
+            .getGroup(groupId)
+            .getConversation(threadId)
+            .details()
+            .then(next =>
+              setStack(old => (old.some(r => r.id === threadId) ? old.map(r => (r.id === threadId ? next : r)) : old)),
+            )
+            .catch(() => {});
+        }
         if (event.type === 'turn.completed' || event.type === 'turn.failed') {
           setActivity([]);
           setNote(undefined);

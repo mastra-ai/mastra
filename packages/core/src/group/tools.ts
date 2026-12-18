@@ -7,7 +7,12 @@ export function actions(
   select: (action: Action) => void,
   child: boolean,
   observing: boolean,
-  team: { change: (change: TaskChange) => Promise<ConversationTask[]>; list: () => ConversationTask[] },
+  team: {
+    change: (change: TaskChange) => Promise<ConversationTask[]>;
+    list: () => ConversationTask[];
+    /** Posts into a task's thread. */
+    post?: (input: { id: string; content: string }) => Promise<void>;
+  },
   handoff: (to: string, reason?: string) => void,
   reply?: (content: string) => void,
 ) {
@@ -69,6 +74,20 @@ export function actions(
         .refine(i => i.status !== 'completed' || i.result, { message: 'Include result when completing.' }),
       execute: async input => formatTaskListResult(await team.change(input)),
     }),
+    ...(team.post
+      ? {
+          group_task_post: createTool({
+            id: 'group_task_post',
+            description:
+              "Post a message in another task's thread, for example review feedback for its assignee. The assignee answers there.",
+            inputSchema: z.object({ id: z.string().min(1).describe('Task ID'), content }),
+            execute: async input => {
+              await team.post!(input);
+              return 'Posted in the task thread';
+            },
+          }),
+        }
+      : {}),
     group_task_check: createTool({
       id: 'group_task_check',
       description: 'Read the team board: every task, its owner and status.',
