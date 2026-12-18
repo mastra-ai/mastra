@@ -25,7 +25,8 @@ export function withdrawalResolver(
       id,
       ...(externalId === undefined ? [] : [externalId]),
     ];
-    if (fields.some(value => !value || /[\uD800-\uDFFF]/u.test(value))) return unsupported();
+    if (fields.some(value => !value || /[\uD800-\uDFFF]/u.test(value)))
+      throw new KnowledgeUnsupportedCapabilityError('withdrawal source identity');
     const data = fields.map(value => new TextEncoder().encode(value));
     const bytes = new Uint8Array(data.reduce((n, b) => n + 4 + b.length, 0));
     let offset = 0;
