@@ -113,7 +113,7 @@ export interface ImporterRunTarget {
   onDeniedCredential?: (name: string) => void;
   fetch?: typeof fetch;
   /** Told how a run started from a request ended. */
-  onEnd?: (result: object) => void;
+  onEnd?: (result: Awaited<ReturnType<typeof coreKnowledge.runKnowledgeImport>>) => void;
   /** Told when the runner threw: an importer error, or the run couldn't be claimed. */
   onError?: (error: unknown) => void;
 }
