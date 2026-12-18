@@ -25,6 +25,7 @@ import {
   PULL_REQUEST_CLOSED_ISSUE_ROUTE,
   PULL_REQUEST_INTAKE_ROUTE,
 } from '../../boards/work-routes.js';
+import { fakeRouteAuth } from '../../routes/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryStartCoordinator } from '../../rules/start-coordinator.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
@@ -50,6 +51,7 @@ import { GithubIntake } from './intake.js';
 import { linkedGithubProjectRepositoryIds, linkedGithubSlugsByOrg } from './issue-intake.js';
 import { githubDiscovery } from './issue-reconciler.js';
 import {
+  attachGithubRules,
   createGithubPullRequestDiscovery,
   createGithubPullRequestReconciler,
   GithubRules,
@@ -101,6 +103,7 @@ async function setup(permission: string | undefined, rules?: Partial<GithubEvent
     getRepositoryCollaboratorPermission: vi.fn().mockResolvedValue(permission),
   } as unknown as GithubIntegration;
   return {
+    seeded,
     storage: seeded.storage,
     sourceControl,
     integrationStorage,
@@ -4555,8 +4558,9 @@ describe('GithubRules', () => {
     );
   });
 
-  it('evaluates the same delivery independently for every tenant project mapped to the repository', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
+  async function sharedRepository() {
+    const env = await setup('write');
+    const { projects, sourceControl, intake } = env;
     const second = await projects.create({
       orgId: 'org-2',
       userId: 'user-2',
@@ -4583,6 +4587,38 @@ describe('GithubRules', () => {
       repositoryId: repository.id,
     });
     await intake.saveConfig({ orgId: 'org-2', config: { github: { enabled: true, sourceIds: ['acme/repo'] } } });
+    return { ...env, second };
+  }
+
+  it('forwards Connect org scope through attached GitHub rules before accepting each copy', async () => {
+    const env = await sharedRepository();
+    const { github, seeded, sourceControl, workItems, storage } = env;
+    const runtime = { workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' };
+    const receipts = new IntakeDeliveries(storage, createPlaintextFactorySecretEncryption());
+    github.eventIntake = new GithubIntake({ ...env, ...runtime, storage: workItems }, receipts, async () => undefined);
+    const ingest = attachGithubRules(github, {
+      auth: fakeRouteAuth(),
+      runtime,
+      storage: {
+        ...seeded,
+        generic: seeded.integrations.forIntegration('github'),
+        sourceControl,
+        sourceControls: [sourceControl],
+        modelCredentials: seeded.credentials,
+      },
+    });
+    const event = issueOpened('connect-copy');
+    for (const orgId of ['org-2', 'org-1']) {
+      await ingest!(event, { orgIds: [orgId] });
+      const ids = await receipts.claim(2);
+      expect(ids).toHaveLength(1);
+      const receipt = await receipts.resolve(ids[0]!);
+      expect(receipt?.event.targets.map(target => target.orgId)).toEqual([orgId]);
+    }
+  });
+
+  it('evaluates the same delivery independently for every tenant project mapped to the repository', async () => {
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project, second } = await sharedRepository();
     const service = new GithubRules({
       github,
       sourceControl,
