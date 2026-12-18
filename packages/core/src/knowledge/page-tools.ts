@@ -3,6 +3,7 @@ import type { StandardSchemaV1 } from '@standard-schema/spec';
 import type { JSONSchema7 } from 'json-schema';
 import { estimateTokenCount } from 'tokenx';
 import { toStandardSchema } from '../schema';
+import type { StandardSchemaWithJSON } from '../schema';
 import type {
   KnowledgeItemLinkEnd,
   KnowledgeNote,
@@ -3049,7 +3050,7 @@ const sequenceLinksSchema = {
  * `maxLength` is only a hint: JSON Schema validators count code points, while storage counts UTF-16 code units, so
  * this checks both title fields with storage's own measure and refuses as a tool validation error.
  */
-function withSequenceTitleLimits(json: JSONSchema7): StandardSchemaV1<unknown> {
+function withSequenceTitleLimits(json: JSONSchema7): StandardSchemaWithJSON<unknown> {
   const base = toStandardSchema(json);
   const titleIssues = (value: unknown): StandardSchemaV1.Issue[] => {
     const input = value as { title?: unknown; links?: unknown };
@@ -3073,7 +3074,6 @@ function withSequenceTitleLimits(json: JSONSchema7): StandardSchemaV1<unknown> {
     return issues.length ? { issues } : result;
   };
   return {
-    ...base,
     '~standard': {
       ...base['~standard'],
       validate: value => {
@@ -3081,7 +3081,7 @@ function withSequenceTitleLimits(json: JSONSchema7): StandardSchemaV1<unknown> {
         return result instanceof Promise ? result.then(check) : check(result);
       },
     },
-  } as StandardSchemaV1<unknown>;
+  };
 }
 
 function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
