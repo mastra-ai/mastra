@@ -16,7 +16,7 @@ import type {
   MarkKnowledgeSequenceInput,
   UpsertKnowledgeSequenceItemInput,
 } from '../../storage/domains/knowledge/sequences';
-import { checkImportSources, linkImportedItem } from '../../storage/domains/knowledge/withdrawal';
+import { checkItemOwners, checkImportSources, linkImportedItem } from '../../storage/domains/knowledge/withdrawal';
 import { knowledgeItemBodyLinks } from '../links';
 import type {
   KnowledgeImportDeclaration,
@@ -101,6 +101,7 @@ export async function applyKnowledgeImportSequenceOps(
     ...input.declarations.map(item => ({ op: 'declare' as const, item })),
     ...input.ops,
   ]);
+  await checkItemOwners(input.storage, input.bindingId, input.ops);
   const { storage, importers, bindingId, writtenBy } = input;
   const result: KnowledgeImportSequenceSinkResult = {
     items: { created: 0, updated: 0, unchanged: 0, removed: 0, refused: 0 },
