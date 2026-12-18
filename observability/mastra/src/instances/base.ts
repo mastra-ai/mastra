@@ -426,12 +426,13 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
 
   /** Tell every exporter with `onSpanRebuilt` about a rebuilt span (filters and processors applied). */
   private notifySpanRebuilt(span: AnySpan): void {
-    const exportedSpan = this.getSpanForExport(span);
+    const exporters = this.exporters.filter(exporter => typeof exporter.onSpanRebuilt === 'function');
+    // Durable agents rebuild spans at every step: export the span only when an exporter asks for it.
+    const exportedSpan = exporters.length > 0 ? this.getSpanForExport(span) : undefined;
     if (!exportedSpan) return;
-    for (const exporter of this.exporters) {
-      if (typeof exporter.onSpanRebuilt !== 'function') continue;
+    for (const exporter of exporters) {
       try {
-        void Promise.resolve(exporter.onSpanRebuilt(exportedSpan)).catch(error => {
+        void Promise.resolve(exporter.onSpanRebuilt?.(exportedSpan)).catch(error => {
           this.logger.error(`[Observability] onSpanRebuilt error [target=${exporter.name}]`, error);
         });
       } catch (error) {

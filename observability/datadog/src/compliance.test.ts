@@ -568,3 +568,29 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
     expect(capturedFeedback[0]).toMatchObject({ event_kind: 'feedback', trace_id: ids.traceId, label: 'thumbs' });
   });
 });
+
+describe('Datadog compliance — spans under a parent that another process holds', () => {
+  const hexId = (bytes: number) => randomBytes(bytes).toString('hex');
+
+  it('emits them with the rebuilt span as their parent, in the trace of the run', async () => {
+    if (!exporter) throw new Error('Exporter was never constructed — beforeAll failed.');
+    const traceId = hexId(16);
+    const runSpanId = hexId(8);
+    const stepSpanId = hexId(8);
+    const agentSpanId = hexId(8);
+    // The other process started the run span and emits it. This process only rebuilt it.
+    exporter.onSpanRebuilt(makeSpan({ id: runSpanId, traceId, type: SpanType.WORKFLOW_RUN }));
+    const child = { traceId, isRootSpan: false };
+    const step = makeSpan({ ...child, id: stepSpanId, parentSpanId: runSpanId, type: SpanType.WORKFLOW_STEP });
+    const agent = makeSpan({ ...child, id: agentSpanId, parentSpanId: stepSpanId, type: SpanType.AGENT_RUN });
+
+    await exporter.exportTracingEvent(ended(agent));
+    expect(captured).toHaveLength(0);
+    await exporter.exportTracingEvent(ended(step));
+
+    const datadogId = (spanId: string) => BigInt(`0x${spanId}`).toString(10);
+    const sent = (spanId: string) => captured.find(event => event.span_id === datadogId(spanId));
+    expect(sent(stepSpanId)).toMatchObject({ trace_id: traceId, parent_id: datadogId(runSpanId) });
+    expect(sent(agentSpanId)).toMatchObject({ trace_id: traceId, parent_id: datadogId(stepSpanId) });
+  });
+});
