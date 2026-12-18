@@ -19,6 +19,8 @@ import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex, KNOWLEDGE_MAX_PAGE_CHUNKS } from '../semantic';
 
+import { SemanticManifest } from '../semantic-manifest';
+
 class MemoryVector extends MastraVector {
   indexes = new Map<string, { dimension: number; rows: Map<string, number[]> }>();
   constructor() {
@@ -571,6 +573,44 @@ describe('Knowledge reembed()', () => {
     const body = Array.from({ length: 5 }, (_, i) => `Section ${i}. ` + 'word '.repeat(1900)).join('\n\n');
     await plain.upsertPage({ scope: 'org:busy', path: 'long', name: 'Long', body });
   };
+
+  it.each(['embedding', 'upsert'])('discards the stored prefix when the index rolls over during %s', async phase => {
+    await seedLongPage();
+    const page = (await pageIds('org:busy')).find(p => p.name === 'Long')!;
+    const input = {
+      source: { kind: 'page' as const, id: page.id },
+      isCurrent: async () => true,
+      pauseOnError: shouldPause,
+    };
+    state.pauseAt = state.calls + 2;
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ paused: true, storedChunks: 1 });
+    const store = await knowledge.getStorage();
+    const [row] = await new SemanticManifest(store, vector, 'test').list('state:', 1);
+    const manifest = new SemanticManifest(store, vector, row!.key.slice('state:'.length));
+    const initial = (await manifest.state())!.state;
+    const rollover = async () => {
+      const replacement = await manifest.open(initial.dimension, true);
+      await manifest.activate(replacement.indexName);
+    };
+    if (phase === 'embedding') {
+      state.beforeEmbed = async () => {
+        state.beforeEmbed = undefined;
+        await rollover();
+      };
+    } else {
+      const upsert = vector.upsert.bind(vector);
+      vi.spyOn(vector, 'upsert').mockImplementationOnce(async params => {
+        const ids = await upsert(params);
+        await rollover();
+        return ids;
+      });
+    }
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ status: 'retry', storedChunks: 0 });
+    const current = (await manifest.state())!.state;
+    expect(current.generation).not.toBe(initial.generation);
+    expect((await manifest.active(input.source, current.indexName)).batch).toBeUndefined();
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ status: 'indexed' });
+  });
 
   it('inspects without embedding and reconciles only the missing page chunks', async () => {
     await seedLongPage();
