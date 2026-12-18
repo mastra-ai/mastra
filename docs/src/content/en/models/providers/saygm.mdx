@@ -7,7 +7,7 @@ description: "Browse SayGM model IDs, capabilities, context windows, and pricing
 
 # <img src="https://models.dev/logos/saygm.svg" alt="SayGM logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />SayGM
 
-Access 64 SayGM models through Mastra's model router. Authentication is handled automatically using the `SAYGM_API_KEY` environment variable.
+Access 68 SayGM models through Mastra's model router. Authentication is handled automatically using the `SAYGM_API_KEY` environment variable.
 
 Learn more in the [SayGM documentation](https://saygm.com).
 
@@ -250,6 +250,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.7946244
   },
   {
+    "model": "saygm/deepseek-v4.1-flash-1214-tee",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.35,
+    "outputCost": 1.4
+  },
+  {
     "model": "saygm/ergo-1.0",
     "imageInput": false,
     "audioInput": false,
@@ -260,6 +272,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.958003,
     "outputCost": 2.874009
+  },
+  {
+    "model": "saygm/ergo-1.0-tee",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1,
+    "outputCost": 3
   },
   {
     "model": "saygm/gemini-3-pro-image",
@@ -416,6 +440,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 1.236,
     "outputCost": 6.18
+  },
+  {
+    "model": "saygm/gemma-4-26b-a4b-it-tee",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
+    "inputCost": 0.032,
+    "outputCost": 0.117
   },
   {
     "model": "saygm/gemma-4-31b-turbo-tee",
@@ -764,6 +800,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 100000,
     "inputCost": 1.9982,
     "outputCost": 7.9928
+  },
+  {
+    "model": "saygm/qwen3.5-27b-tee",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.3,
+    "outputCost": 2.4
   },
   {
     "model": "saygm/qwen3.6-27b-tee",

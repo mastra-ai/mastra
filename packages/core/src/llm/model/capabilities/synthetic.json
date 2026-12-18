@@ -48,12 +48,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "hf:moonshotai/Kimi-K3.1-Pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "hf:Amazon-FMR/Ergo": [
       {
         "type": "effort",
@@ -70,6 +64,12 @@
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "hf:moonshotai/Kimi-K3.1-Pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

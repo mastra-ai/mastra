@@ -13,15 +13,19 @@
     "MiniMax-M3.1-Flash-Preview"
   ],
   "reasoning": {
-    "MiniMax-M3": [
-      {
-        "type": "toggle"
-      }
-    ],
     "MiniMax-M4": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "DeepSeek-Flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "MiniMax-M3.1-Flash-Preview": [
@@ -36,13 +40,9 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "DeepSeek-Flash": [
+    "MiniMax-M3": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }
