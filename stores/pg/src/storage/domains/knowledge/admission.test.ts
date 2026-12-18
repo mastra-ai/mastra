@@ -27,6 +27,19 @@ afterAll(async () => {
 });
 
 describe('Knowledge compatibility admission', () => {
+  it('retries first-time setup on older Core after sequence creation fails', async () => {
+    oldCore();
+    // A table needs its own row type. Block the sequence table but allow all page DDL.
+    const type = `${schemaName}.mastra_knowledge_sequences`;
+    await pool.query(`CREATE TYPE ${type} AS ENUM ('blocked')`);
+    await expect(new KnowledgePG(config).init()).rejects.toThrow(/mastra_knowledge_sequences/);
+    await pool.query(`DROP TYPE ${type}`);
+    expect.soft((await pool.query('SELECT to_regclass($1) AS marker', [state])).rows).toEqual([{ marker: null }]);
+    const retry = new KnowledgePG(config);
+    await retry.init();
+    expect((await pool.query(`SELECT "linkLimits" FROM ${state}`)).rows).toEqual([{ linkLimits: 'legacy' }]);
+    expect(await retry.sequences!.getSequence({ pageId: 'missing' })).toBeNull();
+  });
   it('provisions only legacy keys for older Core, then upgrades without admitting verified readers', async () => {
     oldCore();
     const legacy = new KnowledgePG(config);
