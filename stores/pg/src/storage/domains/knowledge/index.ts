@@ -304,13 +304,20 @@ export class KnowledgePG extends KnowledgeStorage {
   }
   async init(): Promise<void> {
     await checkLegacyLayout(this.#raw, this.#schemaName);
-    await initPgKnowledgePagesSchema(this.#raw, this.#schemaName);
-    // Both halves of fresh provisioning share the initial admission. No item key exists between them.
     if (this.#sequences && this.#raw !== this.#client) {
-      const sequences = new PgKnowledgeSequences({ client: this.#raw, schemaName: this.#schemaName });
-      await sequences.init();
+      // Legacy admission requires both layouts. Never commit page tables alone on a failed first attempt.
+      const sequences = await this.#raw.tx(async tx => {
+        const client = new TransactionDbClient(tx);
+        await initPgKnowledgePagesSchema(client, this.#schemaName);
+        const view = new PgKnowledgeSequences({ client, schemaName: this.#schemaName });
+        await view.init();
+        return view;
+      });
       this.#sequences.sharesTablesWith(sequences);
-    } else await this.#sequences?.init();
+    } else {
+      await initPgKnowledgePagesSchema(this.#raw, this.#schemaName);
+      await this.#sequences?.init();
+    }
     this.#verification = undefined;
     await this.verifyKnowledgeLimits();
   }
