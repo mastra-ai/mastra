@@ -177,3 +177,22 @@ The installer copies `.env.example` to `.env` without adding platform credential
 1. Open the deployed Factory URL and sign in. Import an issue from your connected repository and run an investigation to confirm the agent can use its sandbox.
 
 The build writes the server and Factory UI to `.mastra/output`. You can also package this output for a container deployment. See the [Mastra server deployment guide](https://mastra.ai/docs/deployment/mastra-server) for running the build directly with Node.js.
+
+## Run intake workers
+
+If you run all workers on one host, you don't need an allowlist. If you separate the API and workers, give both hosts the same integrations, encryption keys, Factory database and workflow storage. Use a workflow store that supports guarded run deletion, such as LibSQL or PostgreSQL. Intake doesn't require Redis.
+
+Set `MASTRA_WORKERS=false` on an API-only host. On worker hosts, add these names to your existing allowlist:
+
+- `factory-intake` processes accepted observations. `orchestration` recovers interrupted runs.
+- `factory-discovery-<id>` handles imports and periodic checks. Replace `<id>` with each enabled provider ID: `github`, `gitlab`, `linear`, `jira`, `incidentio` or `vanta`.
+- `scheduler` runs managed schedules. Discovery uses a timer when scheduling is disabled, the schedule store is unavailable or cron can't represent the interval.
+
+Keep your dispatch, Platform event polling, migration and alert workers. For example, a GitHub deployment still needs `platform-github-events` if it receives events through Platform. Run discovery even if you disable periodic GitHub checks: a repository link can still queue an import.
+
+### Upgrade or roll back intake
+
+1. Pause incoming deliveries and configuration changes. Let any old imports finish, then stop the old workers. Don't run both versions against the same database.
+2. Back up storage and [run migrations](/configure/migrations). Replace provider intake reconciliation workers with the discovery workers above. Start workers before resuming incoming deliveries.
+3. Check that a matching issue reaches the expected board. A successful webhook response confirms acceptance, not card creation.
+4. Before rolling back, pause producers and managed schedules. Keep the new workers running until pending imports, intake deliveries and decisions drain. If they can't drain, keep the database and encryption keys intact and repair the worker deployment first. Older workers can't process pending observations. Stop the new workers before restoring the old version and worker settings.
