@@ -53,7 +53,10 @@ export async function withdrawalRead(
   const note = (n: KnowledgeNote) =>
     visible([n.pageId, ...n.stampScopeIds, ...n.mentions], [{ kind: 'note', id: n.id }]);
   const item = (i: KnowledgeSequenceItemRecord) =>
-    visible([i.sequenceId, ...(i.stampScopeIds ?? [])], [{ kind: 'item', id: i.sequenceId, externalId: i.externalId }]);
+    visible(
+      [i.sequenceId, ...(i.pageId === null ? [] : [i.pageId]), ...(i.stampScopeIds ?? [])],
+      [{ kind: 'item', id: i.sequenceId, externalId: i.externalId }],
+    );
   const node = (n: KnowledgeImporterNodeRecord) => visible([n.pageId]);
   const pin = (p: KnowledgeListedPin) => visible([p.pageId]);
   const read = (target: object = tx, params = args) => Reflect.apply(Reflect.get(target, key), target, params);
