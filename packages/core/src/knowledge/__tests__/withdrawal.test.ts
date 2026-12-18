@@ -470,6 +470,18 @@ describe('withdrawal transactions', () => {
     );
     await expect(old.transaction(tx => tx.withdrawals!.readStamp())).rejects.toMatchObject(unsupported);
   });
+  it.each(['', '\uD800'])('rejects an invalid withdrawal resolver field %j with a typed error', async field => {
+    const { withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
+    const { KnowledgeUnsupportedCapabilityError } = await import('../../storage/domains/knowledge/base');
+    const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const resolve = withdrawalResolver(key, {
+      tenant: 'tenant',
+      provider: 'test',
+      namespace: 'space',
+      keyVersion: '1',
+    });
+    await expect(resolve(field)).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+  });
   it('keeps namespace and key identities pinned and frames source tuples without collisions', async () => {
     const { withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
     const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
