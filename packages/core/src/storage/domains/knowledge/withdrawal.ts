@@ -5,6 +5,62 @@ import type { KnowledgePageWrite } from './pages';
 import { requireLedger } from './withdrawal-ledger';
 
 type Resolver = (sourceId: string, externalId?: string) => string;
+// New adapter methods must be classified before they can run on a checked view.
+const reads = new Set<PropertyKey>([
+  'getStorageIsolationKey',
+  'getCapabilities',
+  'lockStructure',
+  'inspectSchema',
+  'readIndexRecords',
+  'listIndexRecords',
+  'getScopeDeclarations',
+  'getSchemas',
+  'getScopesByAddress',
+  'listScopeDeclarations',
+  'listChildScopes',
+  'countChildScopes',
+  'getPage',
+  'getPages',
+  'getPageParents',
+  'getPageByPath',
+  'findPagesByName',
+  'listChildPages',
+  'listPages',
+  'getNote',
+  'countChildPages',
+  'listPageBodyLinkSources',
+  'countPageLinks',
+  'listPageLinks',
+  'listItemLinkWindow',
+  'listItemLinksTo',
+  'countNotes',
+  'listNotes',
+  'listNotesMentioning',
+  'searchPages',
+  'listPageActivity',
+  'listPins',
+  'getPageChains',
+  'getPagesByPaths',
+  'getPagesAtPaths',
+  'listPinsByTier',
+  'getLastChildPositions',
+  'listNotesByPages',
+  'getPageSubtrees',
+  'findPagesByNames',
+  'listPageBodyLinkSourcesByRef',
+  'getPageActivityBoundary',
+]);
+const sequenceReads = new Set<PropertyKey>([
+  'getSequence',
+  'listSequenceSummaries',
+  'getItemsByExternalId',
+  'getItem',
+  'listItems',
+  'searchItems',
+  'getItemLinkRevisions',
+  'listItemLinkSources',
+  'listImporterSchemas',
+]);
 const resolver = Symbol('withdrawal resolver');
 // Only the internal conformance seam registers namespaces. Ordinary hosts remain inactive.
 const guarded = new Set<unknown>();
@@ -135,7 +191,8 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
               );
             };
           }
-          return typeof method === 'function' ? method.bind(target) : method;
+          if (typeof method !== 'function') return method;
+          return sequenceReads.has(key) ? method.bind(target) : unsupported;
         },
       });
     const checked = new Proxy(raw, {
@@ -144,7 +201,8 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
         if (key === 'sequences') return sequences;
         if (Object.hasOwn(writes, key)) return Reflect.get(writes, key);
         const value = Reflect.get(target, key);
-        return typeof value === 'function' ? value.bind(target) : value;
+        if (typeof value !== 'function') return value;
+        return reads.has(key) ? value.bind(target) : unsupported;
       },
     });
     return checked;
