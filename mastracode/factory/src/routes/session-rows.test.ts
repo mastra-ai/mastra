@@ -420,6 +420,7 @@ describe('GET /web/factory/projects/:id/session-activity', () => {
       parkedSessionIds: ['parked-run'],
       cardStatuses: { [working.id]: 'working', [parked.id]: 'waiting' },
       sessionHeldCardIds: [working.id, parked.id].toSorted((a, b) => a.localeCompare(b)),
+      sessionStatuses: { 'parked-run': 'waiting', 'working-run': 'working' },
       cards: { working: 1, waiting: 1 },
     });
   });
