@@ -26,6 +26,10 @@ const vectorStore = new PgVector({
 });
 ```
 
+### Knowledge schema compatibility
+
+With older Core versions, PostgreSQL provisions legacy link keys and keeps the 10-level page limit. Upgrade Core before migrating those keys. A verified migration permits read-only limit inspection, not access by older Core. `KnowledgeCompatibilityError.code` is `KNOWLEDGE_INCOMPATIBLE` for an incompatible layout or `KNOWLEDGE_COMPATIBILITY_UNAVAILABLE` if the adapter cannot verify it. Drain clients before maintenance and reopen stores after activation.
+
 ## Documentation
 
 - [@mastra/pg documentation](https://mastra.ai/integrations/vectors/pg)
@@ -37,7 +41,3 @@ See the [package changelog](https://github.com/mastra-ai/mastra/blob/main/stores
 ## Support
 
 We have an [open community Discord](https://discord.gg/mastra-ai). Come and say hello and let us know if you have any questions or need any help getting things running.
-
-## Knowledge schema compatibility
-
-With older Core versions, PostgreSQL provisions legacy link keys and keeps the 10-level page limit. Upgrade Core before migrating those keys. A verified migration permits read-only limit inspection, not access by older Core. `KnowledgeCompatibilityError.code` is `KNOWLEDGE_INCOMPATIBLE` for an incompatible layout or `KNOWLEDGE_COMPATIBILITY_UNAVAILABLE` if the adapter cannot verify it. Drain clients before maintenance and reopen stores after activation.
