@@ -10,13 +10,11 @@ import {
   DrawerDescription,
   DrawerFooter,
   DrawerHeader,
-  DrawerPopup,
-  DrawerPortal,
   DrawerTitle,
   DrawerTrigger,
-  DrawerViewport,
 } from './drawer';
 import { Button } from '@/ds/components/Button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 
 afterEach(() => {
   cleanup();
@@ -113,27 +111,25 @@ describe('Drawer', () => {
     expect(popup?.getAttribute('data-swipe-direction')).toBe('right');
   });
 
-  it('renders the Portal + Backdrop + Viewport + Popup bundle for `DrawerContent`', () => {
+  it('renders a bottom sheet with a backdrop and a grab handle', () => {
     render(
       <Drawer defaultOpen>
-        <DrawerContent>
-          <DrawerTitle>Bundle</DrawerTitle>
+        <DrawerContent className="custom-sheet-class">
+          <DrawerTitle>Sheet</DrawerTitle>
         </DrawerContent>
       </Drawer>,
     );
 
-    const backdrop = document.querySelector('[data-slot="drawer-backdrop"]');
-    expect(backdrop).not.toBeNull();
-    expect(backdrop?.getAttribute('data-overlay')).toBe('visible');
-    expect(backdrop?.classList.contains('backdrop-blur-xs')).toBe(true);
-    expect(document.querySelector('[data-slot="drawer-viewport"]')).not.toBeNull();
-    expect(document.querySelector('[data-slot="drawer-popup"]')).not.toBeNull();
-    expect(document.querySelector('[data-slot="drawer-content"]')).not.toBeNull();
+    const popup = document.querySelector('[data-slot="drawer-popup"]');
+    expect(document.querySelector('.drawer-backdrop')?.classList.contains('backdrop-blur-xs')).toBe(true);
+    expect(document.querySelector('[data-slot="drawer-handle"]')).not.toBeNull();
+    expect(popup?.classList.contains('rounded-t-xl')).toBe(true);
+    expect(popup?.classList.contains('custom-sheet-class')).toBe(true);
   });
 
-  it('renders a built-in close button by default', () => {
+  it('renders the built-in close button by default, and hides it on request', () => {
     const onOpenChange = vi.fn();
-    render(
+    const { rerender } = render(
       <Drawer defaultOpen onOpenChange={onOpenChange}>
         <DrawerContent>
           <DrawerTitle>Closable drawer</DrawerTitle>
@@ -143,280 +139,172 @@ describe('Drawer', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything());
-  });
 
-  it('can hide the built-in close button', () => {
-    render(
-      <Drawer defaultOpen>
+    rerender(
+      <Drawer open>
         <DrawerContent showCloseButton={false}>
           <DrawerTitle>No close icon</DrawerTitle>
         </DrawerContent>
       </Drawer>,
     );
-
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
   });
 
-  it('renders a handle bar on bottom-anchored drawers', () => {
-    render(
-      <Drawer defaultOpen>
-        <DrawerContent>
-          <DrawerTitle>Bottom</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    expect(document.querySelector('[data-slot="drawer-handle"]')).not.toBeNull();
-  });
-
-  it('omits the handle bar on side-anchored drawers', () => {
-    render(
-      <Drawer side="right" defaultOpen>
-        <DrawerContent>
-          <DrawerTitle>Right</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    expect(document.querySelector('[data-slot="drawer-handle"]')).toBeNull();
-  });
-
-  it('forwards className from `DrawerContent` onto the underlying popup', () => {
-    render(
-      <Drawer defaultOpen>
-        <DrawerContent className="custom-popup-class">
-          <DrawerTitle>Styled</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(popup?.classList.contains('custom-popup-class')).toBe(true);
-  });
-
-  // Regression: modal viewport must keep pointer events or the swipe-to-dismiss gesture dies.
-  it('keeps pointer events on the viewport for a modal drawer', () => {
-    render(
-      <Drawer defaultOpen>
-        <DrawerContent>
-          <DrawerTitle>Modal drawer</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    const viewport = document.querySelector('[data-slot="drawer-viewport"]');
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(viewport?.classList.contains('pointer-events-none')).toBe(false);
-    expect(popup?.classList.contains('pointer-events-auto')).toBe(false);
-  });
-
-  it('renders a floating drawer without a backdrop', () => {
-    render(
-      <Drawer side="right" variant="floating" defaultOpen>
-        <DrawerContent>
-          <DrawerTitle>Floating drawer</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    const viewport = document.querySelector('[data-slot="drawer-viewport"]');
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(document.querySelector('[data-slot="drawer-backdrop"]')).toBeNull();
-    expect(document.querySelector('[data-slot="drawer-overlay-dismiss-layer"]')).toBeNull();
-    expect(viewport?.getAttribute('data-variant')).toBe('floating');
-    expect(viewport?.classList.contains('pointer-events-none')).toBe(false);
-    expect(viewport?.classList.contains('p-2')).toBe(true);
-    expect(viewport?.classList.contains('inset-0')).toBe(false);
-    expect(viewport?.classList.contains('right-0')).toBe(true);
-    expect(viewport?.classList.contains('w-[calc(32rem+1.5rem)]')).toBe(true);
-    expect(popup?.getAttribute('data-variant')).toBe('floating');
-    expect(popup?.classList.contains('drawer-popup-floating')).toBe(true);
-    expect(popup?.classList.contains('pointer-events-auto')).toBe(true);
-    expect(popup?.classList.contains('w-[32rem]')).toBe(true);
-  });
-
-  it('renders a native drag handle outside interactive content for floating side drawers', () => {
-    render(
-      <Drawer side="right" variant="floating" defaultOpen>
-        <DrawerContent>
-          <DrawerTitle>Floating drawer</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    const content = document.querySelector('[data-slot="drawer-content"]');
-    const sideHandle = document.querySelector('[data-slot="drawer-side-handle"]');
-    expect(sideHandle).not.toBeNull();
-    expect(content?.contains(sideHandle)).toBe(false);
-    expect(sideHandle?.classList.contains('-left-2')).toBe(true);
-    expect(sideHandle?.classList.contains('touch-none')).toBe(true);
-    expect(sideHandle?.classList.contains('lg:hidden')).toBe(true);
-  });
-
-  it('renders a transparent backdrop for a floating drawer when requested', () => {
-    render(
-      <Drawer side="right" variant="floating" overlay="transparent" defaultOpen>
-        <DrawerContent>
-          <DrawerTitle>Transparent overlay drawer</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    const backdrop = document.querySelector('[data-slot="drawer-backdrop"]');
-    const overlayDismissLayer = document.querySelector('[data-slot="drawer-overlay-dismiss-layer"]');
-    const viewport = document.querySelector('[data-slot="drawer-viewport"]');
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(backdrop?.getAttribute('data-overlay')).toBe('transparent');
-    expect(overlayDismissLayer).toBeNull();
-    expect(backdrop?.classList.contains('backdrop-blur-xs')).toBe(false);
-    expect(viewport?.getAttribute('data-variant')).toBe('floating');
-    expect(viewport?.classList.contains('inset-0')).toBe(true);
-    expect(viewport?.classList.contains('right-0')).toBe(false);
-    expect(popup?.classList.contains('drawer-popup-floating')).toBe(true);
-  });
-
-  it('keeps visible floating overlays modal and swipe-dismissible like the default right drawer', () => {
-    render(
-      <Drawer side="right" variant="floating" overlay="visible" defaultOpen>
-        <DrawerContent>
-          <DrawerTitle>Visible overlay drawer</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    const backdrop = document.querySelector('[data-slot="drawer-backdrop"]');
-    const overlayDismissLayer = document.querySelector('[data-slot="drawer-overlay-dismiss-layer"]');
-    const viewport = document.querySelector('[data-slot="drawer-viewport"]');
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(backdrop?.getAttribute('data-overlay')).toBe('visible');
-    expect(overlayDismissLayer).toBeNull();
-    expect(viewport?.classList.contains('pointer-events-none')).toBe(false);
-    expect(viewport?.classList.contains('inset-0')).toBe(true);
-    expect(viewport?.classList.contains('right-0')).toBe(false);
-    expect(popup?.getAttribute('data-swipe-direction')).toBe('right');
-    expect(popup?.classList.contains('drawer-popup-floating')).toBe(true);
-  });
-
-  it('keeps outside interactions from dismissing a floating drawer without an overlay', () => {
-    const onOpenChange = vi.fn();
-    render(
-      <>
-        <button type="button">Behind surface</button>
-        <Drawer side="right" variant="floating" defaultOpen onOpenChange={onOpenChange}>
-          <DrawerContent>
-            <DrawerTitle>Persistent floating drawer</DrawerTitle>
+  describe('on the left or right', () => {
+    it('floats a rounded panel inset from the page edges, over a light backdrop', () => {
+      render(
+        <Drawer side="right" defaultOpen>
+          <DrawerContent className="custom-panel-class">
+            <DrawerTitle>Panel</DrawerTitle>
           </DrawerContent>
-        </Drawer>
-      </>,
-    );
+        </Drawer>,
+      );
 
-    const behindSurface = screen.getByRole('button', { name: 'Behind surface' });
-    fireEvent.pointerDown(behindSurface);
-    fireEvent.click(behindSurface);
-    expect(onOpenChange).not.toHaveBeenCalled();
+      const popup = document.querySelector('[data-slot="drawer-popup"]');
+      const panel = document.querySelector('[data-slot="drawer-content"]');
+      expect(popup?.getAttribute('data-side')).toBe('right');
+      expect(popup?.classList.contains('right-0')).toBe(true);
+      expect(popup?.classList.contains('sm:p-4')).toBe(true);
+      expect(panel?.classList.contains('rounded-xl')).toBe(true);
+      expect(panel?.classList.contains('custom-panel-class')).toBe(true);
+      expect(document.querySelector('.drawer-backdrop')?.classList.contains('bg-scrim/30')).toBe(true);
+      expect(document.querySelector('[data-slot="drawer-handle"]')).toBeNull();
+    });
+
+    it('makes the whole panel swipe-exempt and leaves a grip on its inner edge to swipe it closed', () => {
+      render(
+        <Drawer side="left" defaultOpen>
+          <DrawerContent>
+            <DrawerTitle>Panel</DrawerTitle>
+          </DrawerContent>
+        </Drawer>,
+      );
+
+      const panel = document.querySelector('[data-slot="drawer-content"]');
+      const grip = document.querySelector('[data-slot="drawer-side-handle"]');
+      expect(panel?.hasAttribute('data-drawer-content')).toBe(true);
+      expect(panel?.contains(grip)).toBe(false);
+      expect(grip?.classList.contains('right-0')).toBe(true);
+    });
+
+    it('sets the width by size and depth', () => {
+      render(
+        <>
+          <Drawer side="right" defaultOpen>
+            <DrawerContent aria-label="Medium" depth={2}>
+              a
+            </DrawerContent>
+          </Drawer>
+          <Drawer side="right" defaultOpen>
+            <DrawerContent aria-label="Wide" size="wide" depth={2}>
+              b
+            </DrawerContent>
+          </Drawer>
+          <Drawer side="right" defaultOpen>
+            <DrawerContent aria-label="Full" size="full">
+              c
+            </DrawerContent>
+          </Drawer>
+          <Drawer side="right" defaultOpen>
+            <DrawerContent aria-label="Custom" width="56rem" depth={3}>
+              d
+            </DrawerContent>
+          </Drawer>
+        </>,
+      );
+
+      // Each later modal marks the ones before it inert, so query hidden dialogs too.
+      const dialog = (name: string) => screen.getByRole('dialog', { name, hidden: true });
+      expect(dialog('Medium').className).toContain('w-lg');
+      expect(dialog('Wide').className).toContain('w-4/5');
+      // A deeper same-size drawer is trimmed so the one beneath peeks out.
+      expect(dialog('Wide').style.width).toBe('calc(80% - 1.5rem)');
+      expect(dialog('Full').className).toContain('w-full');
+      expect(dialog('Full').style.width).toBe('');
+      expect(dialog('Custom').style.width).toBe('56rem');
+      expect(dialog('Custom').getAttribute('data-size')).toBeNull();
+    });
+
+    it('closes the deeper of two sibling drawers first on Escape', () => {
+      const onResultChange = vi.fn();
+      const onScoreChange = vi.fn();
+      const Siblings = ({ scoreOpen }: { scoreOpen: boolean }) => (
+        <>
+          <Drawer side="right" open onOpenChange={onResultChange}>
+            <DrawerContent aria-label="Result" depth={1}>
+              Result
+            </DrawerContent>
+          </Drawer>
+          <Drawer side="right" open={scoreOpen} onOpenChange={onScoreChange}>
+            <DrawerContent aria-label="Score" depth={2}>
+              Score
+            </DrawerContent>
+          </Drawer>
+        </>
+      );
+      const { rerender } = render(<Siblings scoreOpen={false} />);
+      rerender(<Siblings scoreOpen />);
+
+      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Score' }), { key: 'Escape' });
+
+      expect(onScoreChange).toHaveBeenCalledWith(false, expect.anything());
+      expect(onResultChange).not.toHaveBeenCalled();
+    });
+
+    it('stacks a drawer nested in another one', () => {
+      render(
+        <Drawer side="right" defaultOpen>
+          <DrawerContent aria-label="Span">
+            <Drawer side="right" defaultOpen>
+              <DrawerContent aria-label="Score">Nested</DrawerContent>
+            </Drawer>
+          </DrawerContent>
+        </Drawer>,
+      );
+
+      expect(screen.getByRole('dialog', { name: 'Score' })).toBeDefined();
+      const popups = document.querySelectorAll('[data-slot="drawer-popup"]');
+      expect(popups).toHaveLength(2);
+      expect(popups[0]?.hasAttribute('data-nested-drawer-open')).toBe(true);
+    });
   });
 
-  it('supports the floating variant on DrawerContent without changing the root', () => {
+  it('portals a nested Select into a swipe-exempt region inside the popup', async () => {
     render(
       <Drawer side="right" defaultOpen>
-        <DrawerContent variant="floating">
-          <DrawerTitle>Floating content</DrawerTitle>
+        <DrawerContent aria-label="Span details">
+          <Select defaultValue="apple">
+            <SelectTrigger>
+              <SelectValue placeholder="Pick one" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="apple">Apple</SelectItem>
+              <SelectItem value="banana">Banana</SelectItem>
+            </SelectContent>
+          </Select>
         </DrawerContent>
       </Drawer>,
     );
 
-    const viewport = document.querySelector('[data-slot="drawer-viewport"]');
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(document.querySelector('[data-slot="drawer-backdrop"]')?.getAttribute('data-overlay')).toBe('visible');
-    expect(viewport?.getAttribute('data-variant')).toBe('floating');
-    expect(viewport?.classList.contains('inset-0')).toBe(true);
-    expect(viewport?.classList.contains('right-0')).toBe(false);
-    expect(popup?.getAttribute('data-variant')).toBe('floating');
+    fireEvent.click(screen.getByRole('combobox'));
+    const option = await screen.findByRole('option', { name: 'Banana' });
+
+    expect(document.querySelector('[data-slot="drawer-popup"]')?.contains(option)).toBe(true);
+    expect(option.closest('[data-drawer-content]')).not.toBeNull();
   });
 
-  it('widens a floating side drawer and its viewport together with `size`', () => {
+  it('leaves the page interactive without a backdrop when not modal', () => {
     render(
-      <Drawer side="right" variant="floating" size="lg" defaultOpen>
+      <Drawer side="right" modal={false} defaultOpen>
         <DrawerContent>
-          <DrawerTitle>Wide floating drawer</DrawerTitle>
+          <DrawerTitle>Non-modal drawer</DrawerTitle>
         </DrawerContent>
       </Drawer>,
     );
 
-    const viewport = document.querySelector('[data-slot="drawer-viewport"]');
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(popup?.getAttribute('data-size')).toBe('lg');
-    expect(popup?.classList.contains('w-2xl')).toBe(true);
-    expect(popup?.classList.contains('w-[32rem]')).toBe(false);
-    expect(viewport?.classList.contains('w-[calc(42rem+1.5rem)]')).toBe(true);
-    expect(viewport?.classList.contains('sm:w-[calc(42rem+2rem)]')).toBe(true);
-    expect(viewport?.classList.contains('w-[calc(32rem+1.5rem)]')).toBe(false);
-  });
-
-  it('lets DrawerContent override the root size, including on default side drawers', () => {
-    render(
-      <Drawer side="left" size="lg" defaultOpen>
-        <DrawerContent size="xl">
-          <DrawerTitle>Extra wide drawer</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
+    expect(document.querySelector('.drawer-backdrop')).toBeNull();
+    expect(document.querySelector('[data-slot="drawer-viewport"]')?.classList.contains('pointer-events-none')).toBe(
+      true,
     );
-
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(popup?.getAttribute('data-size')).toBe('xl');
-    expect(popup?.classList.contains('w-4xl')).toBe(true);
-    expect(popup?.classList.contains('w-2xl')).toBe(false);
-    expect(popup?.classList.contains('w-[20rem]')).toBe(false);
-    expect(popup?.classList.contains('max-w-[85vw]')).toBe(true);
-  });
-
-  it('applies a DrawerContent size override to a floating viewport', () => {
-    render(
-      <Drawer side="left" variant="floating" size="lg" defaultOpen>
-        <DrawerContent size="xl">
-          <DrawerTitle>Extra wide floating drawer</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    const viewport = document.querySelector('[data-slot="drawer-viewport"]');
-    expect(viewport?.classList.contains('w-[calc(56rem+1.5rem)]')).toBe(true);
-    expect(viewport?.classList.contains('sm:w-[calc(56rem+2rem)]')).toBe(true);
-    expect(viewport?.classList.contains('w-[calc(42rem+1.5rem)]')).toBe(false);
-  });
-
-  it('keeps top and bottom drawers full width regardless of `size`', () => {
-    render(
-      <Drawer size="xl" defaultOpen>
-        <DrawerContent>
-          <DrawerTitle>Bottom sheet</DrawerTitle>
-        </DrawerContent>
-      </Drawer>,
-    );
-
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(popup?.classList.contains('w-full')).toBe(true);
-    expect(popup?.classList.contains('w-4xl')).toBe(false);
-  });
-
-  // Non-modal escape hatch: viewport opts out of pointer events, popup opts back in, no backdrop.
-  it('opts the viewport out of pointer events for a non-modal drawer', () => {
-    render(
-      <Drawer defaultOpen>
-        <DrawerPortal>
-          <DrawerViewport className="pointer-events-none">
-            <DrawerPopup className="pointer-events-auto">
-              <DrawerTitle>Non-modal drawer</DrawerTitle>
-            </DrawerPopup>
-          </DrawerViewport>
-        </DrawerPortal>
-      </Drawer>,
-    );
-
-    const viewport = document.querySelector('[data-slot="drawer-viewport"]');
-    const popup = document.querySelector('[data-slot="drawer-popup"]');
-    expect(viewport?.classList.contains('pointer-events-none')).toBe(true);
-    expect(popup?.classList.contains('pointer-events-auto')).toBe(true);
-    expect(document.querySelector('[data-slot="drawer-backdrop"]')).toBeNull();
   });
 });

@@ -75,7 +75,7 @@ const PopoverContent = React.forwardRef<HTMLDivElement, PopoverContentProps>(
     ref,
   ) => {
     const classNameString = typeof className === 'string' ? className : undefined;
-    // Default to the nearest SideDialog/Drawer popup so the content stays
+    // Default to the nearest Drawer popup so the content stays
     // interactive inside a modal drawer; an explicit `container` still wins.
     const resolvedContainer = usePortalContainer(container);
     const positionerProps: PopoverContentPositionerProps = {

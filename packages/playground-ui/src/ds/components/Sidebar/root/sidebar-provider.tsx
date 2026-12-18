@@ -17,7 +17,6 @@ type InitialSidebarState = {
 
 type SidebarScopeStyle = CSSProperties & {
   '--sidebar-width': string;
-  '--sidebar-width-mobile': string;
 };
 
 export type SidebarProviderProps = {
@@ -267,13 +266,12 @@ export function SidebarProvider({
   );
 
   const drawerValue = React.useMemo<MobileDrawerContextValue>(
-    () => ({ openMobile, mobileTriggerRef, setOpenMobile, setMobileDrawerPresent }),
-    [openMobile, setOpenMobile],
+    () => ({ openMobile, mobileTriggerRef, setOpenMobile, setMobileDrawerPresent, mobileWidth }),
+    [openMobile, setOpenMobile, mobileWidth],
   );
 
   const scopeStyle: SidebarScopeStyle = {
     [SIDEBAR_WIDTH_VAR]: `${initial.state === 'collapsed' ? safeCollapsed : clamp(initial.width, safeMin, safeMax)}px`,
-    '--sidebar-width-mobile': `${mobileWidth}px`,
     display: 'contents',
   };
 

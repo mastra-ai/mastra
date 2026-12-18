@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useState } from 'react';
 import { Badge } from '../Badge';
 import { Button } from '../Button';
 import { TooltipProvider } from '../Tooltip';
@@ -15,7 +14,9 @@ const meta: Meta<typeof DataPanel> = {
   decorators: [
     Story => (
       <TooltipProvider>
-        <Story />
+        <div className="h-150 p-4">
+          <Story />
+        </div>
       </TooltipProvider>
     ),
   ],
@@ -24,18 +25,15 @@ const meta: Meta<typeof DataPanel> = {
     docs: {
       description: {
         component: [
-          'Detail panel rendered as a Base UI Drawer dialog: portaled to the right edge of the page,',
-          'with backdrop, focus trap, Escape / backdrop-click / swipe dismissal.',
-          'The Drawer is an implementation detail — the visible chrome is the DataPanel itself.',
+          'A detail panel: a header (heading, inline metadata, actions, close) over a scrolling body.',
           '',
-          'Rendering a `DataPanel` inside another one stacks them natively (Base UI nested drawers).',
+          '`DataPanel` is the card in the normal document flow, docked beside the page. The parent controls',
+          'mounting and size; give it a constrained height so `DataPanel.Content` can scroll.',
           '',
-          'Pass `variant="inline"` to render the same card in the normal document flow instead (no portal,',
-          'backdrop, focus trap or dismissal). The parent controls mounting and size; give it a constrained',
-          'height so `DataPanel.Content` can scroll.',
+          'In a drawer, put the parts straight into `DrawerContent`, which is the card there (see `Feedback/Drawer`).',
           '',
           'This is the pattern behind the observability trace / span / log detail views, shared by',
-          'both the local Studio and Cloud Studio. For a wide modal with a hidden close tab, see `Layout/SideDialog`.',
+          'both the local Studio and Cloud Studio.',
         ].join('\n'),
       },
     },
@@ -47,7 +45,7 @@ type Story = StoryObj<DataPanelProps>;
 
 export const Default: Story = {
   render: () => (
-    <DataPanel open title="Span details">
+    <DataPanel title="Span details">
       <DataPanel.Header>
         <DataPanel.Heading>Span Details</DataPanel.Heading>
         <DataPanel.HeaderActions>
@@ -63,7 +61,7 @@ export const Default: Story = {
 
 export const WithNavigation: Story = {
   render: () => (
-    <DataPanel open title="Trace abc123">
+    <DataPanel title="Trace abc123">
       <DataPanel.Header>
         <DataPanel.Heading>
           <b>Trace</b> abc123
@@ -82,7 +80,7 @@ export const WithNavigation: Story = {
 
 export const WithMetadata: Story = {
   render: () => (
-    <DataPanel open title="Trace abc123">
+    <DataPanel title="Trace abc123">
       <DataPanel.Header>
         <DataPanel.HeaderContent>
           <DataPanel.Heading>
@@ -115,13 +113,13 @@ export const WithMetadata: Story = {
   ),
 };
 
-export const Inline: Story = {
+export const BesidePage: Story = {
   render: () => (
-    <div className="grid h-150 grid-cols-1 gap-4 p-4 md:grid-cols-[1fr_minmax(0,28rem)]">
+    <div className="grid h-full grid-cols-[1fr_minmax(0,28rem)] gap-4">
       <div className="rounded-xl border border-dashed border-border p-4">
         <p className="text-caption text-muted-foreground">Page content</p>
       </div>
-      <DataPanel variant="inline" title="Span abc123">
+      <DataPanel title="Span abc123">
         <DataPanel.Header>
           <DataPanel.HeaderContent>
             <DataPanel.Heading>
@@ -159,8 +157,8 @@ export const Inline: Story = {
  */
 export const HeaderAndBodyOptions: Story = {
   render: () => (
-    <div className="grid h-150 grid-cols-1 gap-4 p-4 md:grid-cols-2">
-      <DataPanel variant="inline" title="Tool weather-lookup">
+    <div className="grid h-full grid-cols-2 gap-4">
+      <DataPanel title="Tool weather-lookup">
         <div>
           <DataPanel.Header wrap={false} divider="always">
             <DataPanel.HeaderContent>
@@ -181,7 +179,7 @@ export const HeaderAndBodyOptions: Story = {
           <DataPanel.SectionHeading tone="destructive">Failed calls</DataPanel.SectionHeading>
         </DataPanel.Content>
       </DataPanel>
-      <DataPanel variant="inline" title="Spans">
+      <DataPanel title="Spans">
         <DataPanel.Header>
           <DataPanel.Heading>Spans</DataPanel.Heading>
         </DataPanel.Header>
@@ -197,7 +195,7 @@ export const HeaderAndBodyOptions: Story = {
 
 export const NoData: Story = {
   render: () => (
-    <DataPanel open title="Empty panel">
+    <DataPanel title="Empty panel">
       <DataPanel.Header>
         <DataPanel.Heading>Empty Panel</DataPanel.Heading>
         <DataPanel.HeaderActions>
@@ -211,7 +209,7 @@ export const NoData: Story = {
 
 export const Loading: Story = {
   render: () => (
-    <DataPanel open title="Loading panel">
+    <DataPanel title="Loading panel">
       <DataPanel.Header>
         <DataPanel.Heading>Loading Panel</DataPanel.Heading>
         <DataPanel.HeaderActions>
@@ -223,28 +221,9 @@ export const Loading: Story = {
   ),
 };
 
-export const Wide: Story = {
-  render: () => (
-    <DataPanel open title="Wide panel" size="wide">
-      <DataPanel.Header>
-        <DataPanel.Heading>Wide Panel</DataPanel.Heading>
-        <DataPanel.HeaderActions>
-          <DataPanel.CloseButton onClick={() => {}} />
-        </DataPanel.HeaderActions>
-      </DataPanel.Header>
-      <DataPanel.Content>
-        <p className="text-caption text-muted-foreground">
-          <code>size=&quot;wide&quot;</code> takes 80% of the viewport for multi-column content;{' '}
-          <code>size=&quot;full&quot;</code> covers it entirely.
-        </p>
-      </DataPanel.Content>
-    </DataPanel>
-  ),
-};
-
 export const DisabledNav: Story = {
   render: () => (
-    <DataPanel open title="First item">
+    <DataPanel title="First item">
       <DataPanel.Header>
         <DataPanel.Heading>
           <b>First Item</b> (no previous)
@@ -261,112 +240,4 @@ export const DisabledNav: Story = {
       </DataPanel.Content>
     </DataPanel>
   ),
-};
-
-const StackedDemo = () => {
-  const [outerOpen, setOuterOpen] = useState(false);
-  const [innerOpen, setInnerOpen] = useState(false);
-
-  return (
-    <div className="p-8">
-      <Button onClick={() => setOuterOpen(true)}>Open span details</Button>
-
-      <DataPanel open={outerOpen} onClose={() => setOuterOpen(false)} title="Span details">
-        <DataPanel.Header>
-          <DataPanel.Heading>
-            <b>Span</b> agent.generate
-          </DataPanel.Heading>
-          <DataPanel.HeaderActions>
-            <DataPanel.CloseButton onClick={() => setOuterOpen(false)} />
-          </DataPanel.HeaderActions>
-        </DataPanel.Header>
-        <DataPanel.Content>
-          <p className="text-caption text-muted-foreground">
-            Escape, backdrop click or the close button dismiss this panel. Open a nested panel to stack a second one on
-            top.
-          </p>
-          <Button onClick={() => setInnerOpen(true)}>Open nested panel</Button>
-
-          <DataPanel
-            open={innerOpen}
-            onClose={() => setInnerOpen(false)}
-            title="Score details"
-            className="ml-auto w-80"
-          >
-            <DataPanel.Header>
-              <DataPanel.Heading>
-                <b>Score</b> answer-relevancy
-              </DataPanel.Heading>
-              <DataPanel.HeaderActions>
-                <DataPanel.CloseButton onClick={() => setInnerOpen(false)} />
-              </DataPanel.HeaderActions>
-            </DataPanel.Header>
-            <DataPanel.Content>
-              <p className="text-caption text-muted-foreground">
-                Escape only closes this top-most panel; the parent stays open underneath.
-              </p>
-            </DataPanel.Content>
-          </DataPanel>
-        </DataPanel.Content>
-      </DataPanel>
-    </div>
-  );
-};
-
-export const Stacked: Story = {
-  render: () => <StackedDemo />,
-};
-
-const SiblingsWithDepthDemo = () => {
-  const [resultOpen, setResultOpen] = useState(false);
-  const [scoreOpen, setScoreOpen] = useState(false);
-
-  const closeResult = () => {
-    setScoreOpen(false);
-    setResultOpen(false);
-  };
-
-  return (
-    <div className="p-8">
-      <Button onClick={() => setResultOpen(true)}>Open result</Button>
-
-      <DataPanel open={resultOpen} onClose={closeResult} title="Result" depth={1}>
-        <DataPanel.Header>
-          <DataPanel.Heading>
-            <b>Result</b> item-42
-          </DataPanel.Heading>
-          <DataPanel.HeaderActions>
-            <DataPanel.CloseButton onClick={closeResult} />
-          </DataPanel.HeaderActions>
-        </DataPanel.Header>
-        <DataPanel.Content>
-          <p className="text-caption text-muted-foreground">
-            The score panel is a <b>sibling</b> drawer (not nested in the DOM) rendered after this one with a higher{' '}
-            <code>depth</code>, so it is narrower and this panel peeks out on the left.
-          </p>
-          <Button onClick={() => setScoreOpen(true)}>Open score</Button>
-        </DataPanel.Content>
-      </DataPanel>
-
-      <DataPanel open={scoreOpen} onClose={() => setScoreOpen(false)} title="Score" depth={2}>
-        <DataPanel.Header>
-          <DataPanel.Heading>
-            <b>Score</b> answer-relevancy
-          </DataPanel.Heading>
-          <DataPanel.HeaderActions>
-            <DataPanel.CloseButton onClick={() => setScoreOpen(false)} />
-          </DataPanel.HeaderActions>
-        </DataPanel.Header>
-        <DataPanel.Content>
-          <p className="text-caption text-muted-foreground">
-            Escape closes this panel first; the result stays open beneath.
-          </p>
-        </DataPanel.Content>
-      </DataPanel>
-    </div>
-  );
-};
-
-export const SiblingsWithDepth: Story = {
-  render: () => <SiblingsWithDepthDemo />,
 };

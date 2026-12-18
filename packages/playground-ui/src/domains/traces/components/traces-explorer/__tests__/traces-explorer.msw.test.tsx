@@ -575,7 +575,7 @@ describe('TracesExplorer', () => {
       fireEvent.click(traceRow('What is the weather in Paris'));
 
       const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
-      return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]')?.style.width;
+      return dialog.closest<HTMLElement>('[data-slot="drawer-popup"]')?.style.width;
     };
 
     it('opens an agent trace at the header width: its messages sit in a tab of the main column', async () => {
@@ -596,7 +596,7 @@ describe('TracesExplorer', () => {
       await settle(queryClient);
 
       const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
-      return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]')?.style.width;
+      return dialog.closest<HTMLElement>('[data-slot="drawer-popup"]')?.style.width;
     };
 
     it('opens an agent trace at the open-span width', async () => {
@@ -617,7 +617,7 @@ describe('TracesExplorer', () => {
       fireEvent.click(traceRow('What is the weather in Paris'));
 
       const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
-      return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]');
+      return dialog.closest<HTMLElement>('[data-slot="drawer-popup"]');
     };
 
     it('opens an agent trace at the open-span width', async () => {

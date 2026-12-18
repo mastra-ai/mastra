@@ -16,6 +16,7 @@ type SidebarContextValue = {
   mobileTriggerRef: React.RefObject<HTMLButtonElement | null>;
   setOpenMobile: (open: boolean) => void;
   setMobileDrawerPresent: (present: boolean) => void;
+  mobileWidth: number;
   toggleSidebar: () => void;
   setWidth: (width: number) => void;
   collapse: () => void;
@@ -34,11 +35,13 @@ export type MobileDrawerContextValue = {
   mobileTriggerRef: React.RefObject<HTMLButtonElement | null>;
   setOpenMobile: (open: boolean) => void;
   setMobileDrawerPresent: (present: boolean) => void;
+  /** The mobile drawer's max width in px. */
+  mobileWidth: number;
 };
 
 export type SidebarStateContextValue = Omit<
   SidebarContextValue,
-  'openMobile' | 'mobileTriggerRef' | 'setOpenMobile' | 'setMobileDrawerPresent'
+  'openMobile' | 'mobileTriggerRef' | 'setOpenMobile' | 'setMobileDrawerPresent' | 'mobileWidth'
 >;
 
 export const SidebarContext = React.createContext<SidebarStateContextValue | null>(null);

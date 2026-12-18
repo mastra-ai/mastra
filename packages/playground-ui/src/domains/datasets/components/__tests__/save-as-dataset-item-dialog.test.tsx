@@ -205,7 +205,7 @@ describe('SaveAsDatasetItemDialog', () => {
       const onClose = vi.fn();
       renderDialog(emptyValues, { onClose });
 
-      expect(await screen.findByRole('dialog', { name: 'Save as Dataset Item' })).not.toBeNull();
+      expect(await screen.findByRole('dialog', { name: 'Save as dataset item' })).not.toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Close save as dataset item' }));
 
       expect(onClose).toHaveBeenCalledTimes(1);
