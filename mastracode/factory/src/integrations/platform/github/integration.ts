@@ -984,9 +984,6 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         syncDependabotAlerts: this.#issueReconcileEnabled ? this.#dependabotSync(ctx) : undefined,
         pollEventsEnabled: this.#pollingEnabled,
         intervalMs: this.#pollingIntervalMs,
-        pullRequestReconcileIntervalMs: this.#pullRequestReconcileIntervalMs,
-        issueReconcileIntervalMs: this.#issueReconcileIntervalMs,
-        pullRequestDiscoveryIntervalMs: this.#pullRequestDiscoveryIntervalMs,
         // Resolved lazily: workers are constructed before versionControl
         // storage is initialized, and the worker only reads these slices once
         // it is running.
