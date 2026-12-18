@@ -124,20 +124,10 @@ async function openKickoffs(
   orgId: string,
   factoryProjectId: string,
 ): Promise<KickoffRun[]> {
-  const kickoffs = (
-    await workItems.listPendingStarts(orgId, factoryProjectId, {
-      statuses: ['pending', 'retry', 'leased', 'sent', 'running'],
-    })
-  ).filter(kickoff => kickoff.message !== null);
-  const bindings = new Map(
-    (
-      await workItems.listRunBindingsByIds({ orgId, factoryProjectId, ids: kickoffs.map(kickoff => kickoff.bindingId) })
-    ).map(binding => [binding.id, binding]),
-  );
-  return kickoffs.flatMap(record => {
-    const binding = bindings.get(record.bindingId);
-    return binding?.status === 'active' ? [{ source: 'kickoff' as const, record, binding }] : [];
-  });
+  return (await workItems.listOpenKickoffs(orgId, factoryProjectId)).map(kickoff => ({
+    source: 'kickoff' as const,
+    ...kickoff,
+  }));
 }
 
 /**

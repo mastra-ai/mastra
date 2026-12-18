@@ -709,17 +709,19 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   }
   /** The card's run's whole last record, internal keys included. */
   async boardRuns(workItemIds: readonly string[]): Promise<ReadonlyMap<string, FactoryBoardRun>> {
+    const ids = [...new Set(workItemIds)];
+    const records = await Promise.all(ids.map(workItemId => this.#recorded({ workItemId })));
     const runs = new Map<string, FactoryBoardRun>();
-    for (const workItemId of new Set(workItemIds)) {
-      const record = await this.#recorded({ workItemId });
-      if (!record?.state) continue;
+    ids.forEach((workItemId, index) => {
+      const record = records[index];
+      if (!record?.state) return;
       runs.set(workItemId, {
         state: record.state,
         ...(record.runKey !== undefined ? { runKey: record.runKey } : {}),
         ...(record.attempts !== undefined ? { attempts: record.attempts } : {}),
         ...(record.retryAt !== undefined ? { retryAt: new Date(record.retryAt) } : {}),
       });
-    }
+    });
     return runs;
   }
 

@@ -1155,6 +1155,8 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       { name: 'factory_run_bindings_org_session_idx', columns: ['org_id', 'session_id'] },
       // Restart reconciler enumerates active bindings across all tenants.
       { name: 'factory_run_bindings_status_idx', columns: ['status'] },
+      // The run queue reads a project's active bindings on every request.
+      { name: 'factory_run_bindings_project_status_idx', columns: ['org_id', 'factory_project_id', 'status'] },
     ],
   },
   {
@@ -1190,7 +1192,11 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
         columns: ['org_id', 'factory_project_id', 'kickoff_key'],
       },
     ],
-    indexes: [{ name: 'factory_pending_starts_claim_idx', columns: ['status', 'created_at'] }],
+    indexes: [
+      { name: 'factory_pending_starts_claim_idx', columns: ['status', 'created_at'] },
+      // The run queue reads the kickoffs of active bindings only, never a project's settled history.
+      { name: 'factory_pending_starts_binding_idx', columns: ['org_id', 'factory_project_id', 'binding_id'] },
+    ],
   },
 ];
 
@@ -3898,6 +3904,46 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         { orderBy: [['created_at', 'asc']] },
       )
     ).map(toPendingStart);
+  }
+
+  /**
+   * The kickoffs that start a run on a project's active bindings, oldest first: queued, leased,
+   * waiting to retry, or handed to a host (`sent`, or legacy `running`). Read from the active
+   * bindings, so settled kickoffs of cards that moved on cost nothing however many a project has.
+   */
+  async listOpenKickoffs(
+    orgId: string,
+    factoryProjectId: string,
+  ): Promise<{ record: FactoryPendingStartRecord; binding: FactoryRunBindingRecord }[]> {
+    const bindings = new Map(
+      (
+        await this.#db.findMany<GovernanceDbRow>('factory_run_bindings', {
+          org_id: orgId,
+          factory_project_id: factoryProjectId,
+          status: 'active',
+        })
+      ).map(row => {
+        const binding = toBinding(row);
+        return [binding.id, binding] as const;
+      }),
+    );
+    if (bindings.size === 0) return [];
+    return (
+      await this.#db.findMany<GovernanceDbRow>(
+        'factory_pending_starts',
+        {
+          binding_id: { in: [...bindings.keys()] },
+          org_id: orgId,
+          factory_project_id: factoryProjectId,
+          status: { in: ['pending', 'retry', 'leased', 'sent', 'running'] },
+        },
+        { orderBy: [['created_at', 'asc']] },
+      )
+    ).flatMap(row => {
+      const record = toPendingStart(row);
+      const binding = bindings.get(record.bindingId);
+      return record.message !== null && binding ? [{ record, binding }] : [];
+    });
   }
 
   async claimPendingStarts(input: FactoryLeaseClaimInput): Promise<FactoryPendingStartRecord[]> {
