@@ -224,11 +224,11 @@ const result = await run.result
 
 ### Answering approvals from another process
 
-When `onToolApproval` returns a promise, the tool stays parked until the promise settles. The run emits the `tool_approval_required` event first, so whoever watches the event stream sees what is waiting. A rejected promise fails the run.
+When `onToolApproval` returns a promise, the tool waits until the promise settles. The run emits the `tool_approval_required` event first, so a process watching the event stream sees what's waiting. A rejected promise fails the run.
 
 `--approvals-file` builds on this: a supervising process reads `tool_approval_required` events from the JSONL stream and appends one answer per line to the file. Only `"approve"` runs the tool; `"deny"` declines it, and malformed lines are ignored.
 
-Headless runs otherwise start in YOLO mode, where no tool asks. With `--approvals-file`, YOLO is off and the default permission rules apply: reads such as `view` and `search_content` run, while file edits, shell commands, and MCP tools wait for an answer. The project's hooks, MCP servers, and plugins aren't loaded, since they would run the project's code before the first answer. Anything that can write to the file can answer, including a command you approved earlier in the run, so keep the file where only the supervisor writes and treat an approved command as trusted for the rest of the run.
+Headless runs otherwise start in YOLO mode, where no tool asks. With `--approvals-file`, YOLO is off and the default permission rules apply: reads such as `view` and `search_content` run, while file edits, shell commands, and MCP tools wait for an answer. The project's hooks, MCP servers, and plugins aren't loaded, since they would run the project's code before the first answer. Anything that can write to the file can answer, including a command you approved earlier in the run. Keep the file where only the supervisor writes, and treat an approved command as trusted for the rest of the run.
 
 ```sh
 mastracode --prompt "Fix the failing test" --output jsonl --approvals-file /tmp/run/approvals.jsonl > /tmp/run/events.jsonl &
