@@ -80,7 +80,7 @@ Read [Sandboxes](/configure/sandboxes) for provider precedence and how to verify
 
 | Variable | Purpose |
 | - | - |
-| `FACTORY_BOARD_ENGINE` | `workflow` (the default when unset) or `dispatcher`. Any other value stops the server at boot. `dispatcher` is deprecated and logs a warning at boot. |
+| `FACTORY_BOARD_ENGINE` | `workflow` (the default when unset, empty or only whitespace) or `dispatcher`. Any other value stops the server at boot. `dispatcher` is deprecated and logs a warning at boot. |
 
 With `workflow`, each card gets a durable board run that records its run state, gives a running or probing card a deadline, and flags a card that needs attention. On boot, Factory adopts every open card onto a board run in the state it's in, so cards already on the board keep going.
 
