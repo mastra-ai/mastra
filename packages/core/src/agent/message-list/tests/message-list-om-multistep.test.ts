@@ -12,6 +12,27 @@ const resourceId = 'om-user';
  * the response source exclusively so later clears / persistence see merged content.
  */
 describe('MessageList — OM multi-step source handoff', () => {
+  it('drains input messages in the same order get returns them', () => {
+    const text = (id: string, role: 'user' | 'assistant', createdAt: Date): MastraDBMessage => ({
+      id,
+      role,
+      type: 'text',
+      createdAt,
+      threadId,
+      resourceId,
+      content: { format: 2, parts: [{ type: 'text', text: id }] },
+    });
+    const userAt = new Date('2026-01-01T02:00:00.000Z');
+    const list = new MessageList({ threadId, resourceId });
+    // A temporal-gap marker is stamped 1ms before the user message but added after it.
+    list.add(text('user', 'user', userAt), 'input');
+    list.add(text('gap', 'user', new Date(userAt.getTime() - 1)), 'input');
+    const inputOrder = list.get.input.db().map(m => m.id);
+
+    expect(inputOrder).toEqual(['gap', 'user']);
+    expect(list.clear.input.db().map(m => m.id)).toEqual(inputOrder);
+  });
+
   it('removes memory source when merged assistant content is promoted to response', () => {
     const assistantId = 'asst-om-1';
     const originalCreatedAt = new Date(1);
