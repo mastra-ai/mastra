@@ -212,6 +212,31 @@ describe('private archive import', () => {
     expect(await read()).toEqual(records);
     expect((await input.target.listPages({ read: 'all' })).pages).toHaveLength(0);
   });
+  it('resumes a checkpoint after fence rotation only with fresh approval', async () => {
+    const { input, read } = await fixture();
+    const first = await importKnowledgeArchive(input);
+    const batch = await importKnowledgeArchive({ ...input, approval: first.digest, batchSize: 2 });
+    expect(batch).toMatchObject({ status: 'pending', staged: 2 });
+    const checkpoint = await read();
+    input.coordinator.withFence = async run => run({ async assertHeld() {}, epoch: '2' });
+    const next = await importKnowledgeArchive(input);
+    expect(next).toMatchObject({ status: 'preview', reusedStage: 2 });
+    expect(next.digest).not.toBe(first.digest);
+    expect(await importKnowledgeArchive({ ...input, approval: first.digest })).toMatchObject({
+      status: 'refused',
+      code: 'stale_preview',
+      imported: 0,
+    });
+    expect(await read()).toEqual(checkpoint);
+    expect(await importKnowledgeArchive({ ...input, approval: next.digest })).toMatchObject({
+      status: 'staged',
+      reusedStage: 2,
+      staged: batch.pending,
+      imported: 0,
+      pending: 0,
+    });
+    expect((await read()).slice(0, 2)).toEqual(checkpoint);
+  });
   it('keeps stage, journal and independent witness through clears and schema reset', async () => {
     const { input, read, witness } = await fixture();
     const { digest } = await importKnowledgeArchive(input);
