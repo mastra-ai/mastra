@@ -1,137 +1,11 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { withWithdrawalChecks } from '../../storage/domains/knowledge/withdrawal';
 import { InMemoryStore } from '../../storage/mock';
-import { Knowledge, verifyKnowledgeArchive } from '../index';
-import type { KnowledgeArchiveOptions, KnowledgeArchiveIdentity } from '../index';
+import { verifyKnowledgeArchive } from '../index';
+import { archiveFixture, verifyPersistedCapture } from './archive-fixtures';
 
 const provenance = { author: 'host' };
-const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-async function fixture() {
-  const storage = new InMemoryStore();
-  const knowledge = new Knowledge({
-    storage,
-    scopes: { 'org:$id': { access: [{ principal: 'self', role: 'owner' }], exclusive: true } },
-  });
-  const raw = await knowledge.getStorage();
-  const namespaceId = randomUUID();
-  await raw.withdrawals!.init();
-  await raw.transaction(tx => tx.withdrawals!.provision(namespaceId));
-  const store = await withWithdrawalChecks(raw, () => {
-    throw Error('No imported sources in this fixture');
-  });
-  const { scope } = await store.materializeScope({
-    address: 'org:one',
-    declaration: 'org:$id',
-    name: 'One',
-    provenance,
-  });
-  const page = await store.createPage({ parentId: scope.id, name: 'Data', key: 'data', body: 'Evidence', provenance });
-  const note = await store.addNote({
-    pageId: page.id,
-    text: 'Note',
-    mentions: [],
-    stampScopeIds: [scope.id],
-    provenance,
-  });
-  await raw.addPinAudience({ pageId: page.id, audience: ['org:one'], createdBy: 'host' });
-  await store.sequences!.markSequence({ pageId: page.id });
-  for (const externalId of ['live', 'withdrawn'])
-    await store.sequences!.upsertItem({
-      sequenceId: page.id,
-      externalId,
-      occurredAt: new Date(0),
-      writtenBy: 'host',
-      body: externalId,
-      links: [{ url: 'https://example.org' }],
-      properties: { edition: 'One', digest: 'abc' },
-      resolvedSchema: null,
-    });
-  await store.transaction(async tx =>
-    tx.withdrawals!.mark({
-      groupId: 'removed',
-      entities: [{ kind: 'item', id: page.id, externalId: 'withdrawn' }],
-      sources: [],
-    }),
-  );
-  const stamp = await raw.transaction(tx => tx.withdrawals!.readStamp());
-  const identity: KnowledgeArchiveIdentity = {
-    sourceNamespace: namespaceId,
-    generation: stamp.generation,
-    withdrawalWatermark: stamp.withdrawalWatermark,
-    configRevision: '1',
-    policyRevision: '2',
-  };
-  const parts = new Map<number, Buffer>();
-  const writes: number[] = [];
-  let published = false;
-  // Synthetic exclusive host: no other writers, every origin is known to this fixture.
-  const options: KnowledgeArchiveOptions = {
-    keyId: 'test-v1',
-    privateKey,
-    authority: {
-      async acquire() {
-        return { identity: { ...identity }, async assertHeld() {}, async release() {} };
-      },
-      async authorize() {
-        return true;
-      },
-      async current() {
-        return { ...identity };
-      },
-      async lineage(_tx, entities) {
-        return entities.map(({ version, ...entity }) => ({
-          entity,
-          version,
-          namespaceId: stamp.namespaceId,
-          complete: true,
-          keyCoverage: true,
-          dependenciesComplete: true,
-          purge: 'clear' as const,
-        }));
-      },
-      async inspect() {
-        return 'clear';
-      },
-    },
-    sink: {
-      async put(_id, ordinal, bytes) {
-        writes.push(ordinal);
-        const prior = parts.get(ordinal);
-        if (prior && !prior.equals(bytes)) throw Error('collision');
-        parts.set(ordinal, Buffer.from(bytes));
-      },
-      async checkpoint() {},
-      async invalidate() {
-        parts.clear();
-      },
-      async publish(expected) {
-        if (expected.generation !== identity.generation) throw Error('stale');
-        published = true;
-      },
-    },
-  };
-  const trust = {
-    keyId: 'test-v1',
-    publicKey,
-    identity: { ...identity },
-    read: async (ordinal: number) => parts.get(ordinal)!,
-  };
-  return {
-    raw,
-    knowledge,
-    store,
-    options,
-    identity,
-    trust,
-    parts,
-    writes,
-    published: () => published,
-    scope,
-    page,
-    note,
-  };
-}
+const fixture = () => archiveFixture(new InMemoryStore());
 
 describe('portable Knowledge snapshot', () => {
   it('exports the eligible graph and authenticates exact bytes independently', async () => {
@@ -296,37 +170,9 @@ describe('portable Knowledge snapshot', () => {
       expect(f.parts.size).toBe(0);
     },
   );
-  it('preserves both raw page and item references without adding aggregate edges', async () => {
-    const f = await fixture();
-    const seq = f.raw.sequences!;
-    const { items } = await seq.listItems({ sequenceId: f.page.id, read: 'all', limit: 10 });
-    const item = items.find(i => i.externalId === 'live')!;
-    const other = await f.store.createPage({ parentId: f.scope.id, name: 'Other', key: 'other', provenance });
-    const forward = { ref: `org:one#data@${item.id}`, toPageId: f.page.id, toItemId: item.id, count: 2 };
-    const back = { ref: 'org:one#other', toPageId: other.id, count: 1 };
-    await f.raw.replacePageBodyLinks({ pageId: other.id, links: [forward] });
-    await seq.replaceItemLinks({ sequenceId: f.page.id, itemId: item.id, bodyLinks: [back] });
-    const receipt = await f.knowledge.exportArchive(f.options);
-    const manifest = await verifyKnowledgeArchive(receipt, f.trust);
-    const edges = Buffer.concat([...f.parts.values()])
-      .toString()
-      .trimEnd()
-      .split('\n')
-      .map(line => JSON.parse(line))
-      .filter(row => row.kind === 'edge');
-    expect(manifest.counts.edge).toBe(2);
-    expect(edges).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          key: ['page', other.id, 'body', 'item', f.page.id, item.id, '0'],
-          data: expect.objectContaining(forward),
-        }),
-        expect.objectContaining({
-          key: ['item', f.page.id, item.id, 'body', 'page', other.id, '0'],
-          data: expect.objectContaining(back),
-        }),
-      ]),
-    );
+  it('preserves signed references and exclusions across retry and reset', async () => {
+    const storage = new InMemoryStore();
+    await verifyPersistedCapture(storage, async () => storage);
   });
   it('invalidates unpublished parts on a subsequent withdrawal', async () => {
     const f = await fixture();
