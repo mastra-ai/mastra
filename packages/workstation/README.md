@@ -2,7 +2,17 @@
 
 Mastra Workstation: a full-screen terminal workspace for Mastra Platform projects, rendered with pi-tui and styled like Mastra Code. Launch it with `mastra workstation`. All remote operations use `@mastra/platform`; the UI has no direct HTTP client. Billing is excluded.
 
-## Run it
+## Installation
+
+The Workstation ships with the `mastra` CLI and starts with `mastra workstation`. To add the package to a project directly:
+
+```sh
+npm install @mastra/workstation
+```
+
+## Usage
+
+### Run it
 
 From this repository's root, in an interactive terminal, sign in once and start the Workstation from source:
 
@@ -15,7 +25,7 @@ pnpm workstation
 
 To try it without an account, `pnpm --filter @mastra/workstation dev:demo` starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery, model responses and the Workstation section's Gateway are fixtures. It opens on **Local project**'s Workstation section, with **Second project** listed in the rail; open **Agents** and select **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
 
-## Layout
+### Layout
 
 The rail on the left names the signed-in organization at the top, lists every project you can open, then the shown project's sections, grouped as the Platform does: **Workstation**, **Agents** and **Fleet** first, then **Observability** (Traces), **Evaluation** (Datasets) and **Infrastructure** (Deploys, Memory, Knowledge, Connect, File systems, Sandboxes, Browsers, Databases, Environments). The Workstation opens on the project named by `projectId` (`--project` or `MASTRA_PROJECT_ID` with the CLI), otherwise on the first listed project, and shows that project's Workstation section first. A header shows the project and the current scope, and a footer lists the keys that work in the focused pane. Open any section without first choosing an agent.
 
@@ -27,7 +37,7 @@ Click the organization at the top of the rail (or run **Switch organization…**
 
 The scope is **Project-wide** until you pick an environment with Ctrl+K. Each section states what the environment does: managed agents are project-wide, so an environment doesn't filter them.
 
-## Workstation section
+### Workstation section
 
 The Workstation section is the default view: an assistant that answers in plain language, so nothing in the Workstation needs a command. Ask "which agents do we have?", "show me yesterday's failed traces" or "set the Support agent's description to …" and it reads the project — agents and their configuration, traces, infrastructure, memory, knowledge search, datasets — through the same SDK handles as the screens, with the same pagination, bounds and redaction. Every change it proposes shows an `Allow?` card naming exactly what would change; `y` makes the change and `n` declines it, which is reported to the model and never retried. Escape stops a running answer; your typed draft survives switching sections.
 
@@ -45,7 +55,7 @@ The editor reaches the sandbox over SSH through the Platform's lease: the Workst
 
 It runs on Gateway inference. Without a key it creates one for itself on the first question, through the project's Gateway: the key is labelled **Mastra Workstation**, carries a $25/month spend limit (change or revoke it on the project's Gateway page), and is kept in the `assistant.keyStore` you pass to `launchWorkstation()` — the `mastra workstation` CLI keeps one key per project under `~/.mastra`. Nothing is created just by opening the app, and if creation is refused the section explains the setup instead of retrying. To use your own key, pass `assistant: { gatewayUrl, gatewayApiKey, model }` or set `MASTRA_GATEWAY_API_KEY` (and optionally `MASTRA_GATEWAY_URL`); a configured key always wins.
 
-## Traces
+### Traces
 
 The Traces section lists the project's traces, newest first, 25 per page. Open a trace to see its spans as a tree with status, timing and errors; choose a span and use ←/→ to switch between its overview, input, output and attributes. Inputs and outputs stay hidden until you open those views, because they are application data. Credential-like fields and URL credentials are redacted, but redaction can't recognize every secret inside free text. Press `l` for a trace's logs (or, from the list, the project's logs) and `/` to filter by `status:`, `agent:`, `run:`, `thread:`, `resource:`, `trace:`, `since:` or `until:`.
 
@@ -57,7 +67,7 @@ export MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS='{"us":"https://<us-query-service
 
 Without an endpoint for the project's region, Traces shows a setup message and makes no query. In a conversation, `/trace` opens the trace for its latest run across all environments, including managed-agent runs that have no environment. A trace that hasn't been indexed yet says so; press `r` to check again. Another run's trace is never shown in its place.
 
-## Infrastructure
+### Infrastructure
 
 Infrastructure monitors what the project runs on, one category at a time: environments, deploys, databases, file systems, sandboxes, browser sessions, and Memory and Knowledge instances. Each row shows its status, and the detail pane its ID, region, environment, timestamps and any error the Platform reports. Deploys, file systems, sandboxes and browser sessions belong to an environment, so they ask you to choose one with Ctrl+K; the other categories are project-wide. Environments list their variable names, never their values, and a database's connection details are never requested. Error and log text has URL credentials, tokens and credential-like fields redacted.
 
@@ -65,19 +75,19 @@ On a deploy, Enter shows its logs; on a browser session, its recordings. On a re
 
 Each category loads when you first open it and again on `r`. A category that fails shows its error without affecting the others, and a failed refresh keeps the previous rows, marked stale. While a resource is provisioning or a deploy is in progress, its category refreshes every few seconds, only while Infrastructure is on screen. Nothing in Infrastructure creates, changes, restarts or runs anything.
 
-## Development
+### Development
 
 Development lists the project's datasets, 20 per page. Enter opens a dataset's experiments with their status and passed and failed counts, and Enter again an experiment's results. A result's input, output, ground truth and error stay hidden until you press Enter on it, since they are application data. Experiments still running refresh every few seconds while on screen. Development only reads: it doesn't run experiments or edit datasets. Deploy history and logs are under Infrastructure › Deploys.
 
-## Knowledge
+### Knowledge
 
 Knowledge lists the project's Knowledge instances. Enter on a ready instance offers its pages, search, importers and activity. Pages are a tree read 25 at a time: Enter opens a page with its path, body and notes, each note showing who wrote it and the conversation it came from; → opens its child pages. `/` searches page names, descriptions, bodies and notes by word, with no model calls, and lists page and note hits with their provenance. Importers show their source, schedule and latest run; Enter opens an importer's runs, a run's changed pages a page at a time, and a page's diff, and `i` lists the pages an importer has imported. Activity lists recent changes, newest first. A running import refreshes every few seconds while on screen. Importer settings and credentials are never shown, and page text has credentials redacted. Knowledge only reads: it doesn't import, edit or delete anything.
 
-## Memory
+### Memory
 
 Memory lists the project's Memory instances, including the one managed agents keep their conversations in. Enter on a ready instance lists its threads, 20 per page; `f` shows only one end user's threads. Enter opens a thread's messages, oldest first, with each message's role, time, text and metadata; reasoning is counted but not shown, and tool calls appear as `[tool: name]`. In a managed agents' thread, `o` reads observational memory: the agents that observe the thread, then an agent's current observations, generation, token counts and earlier generations. `/memory` in a conversation opens the thread it is stored in. Working memory isn't kept by Platform Memory and is shown as unavailable, not empty. Memory only reads.
 
-## Agents and the fleet
+### Agents and the fleet
 
 Ctrl+N in the agent list (or **New managed agent** in Go to) opens a dialog for a name, instructions and an optional `provider/model`, creates the agent with your credentials and opens a conversation with it. Escape creates nothing, a failed creation keeps what you typed, and a second Enter while one is in flight is ignored. If the Platform creates the agent but can't serve it back yet, the dialog closes and says so instead of inviting a retry that would make a second one.
 
@@ -87,27 +97,27 @@ Ctrl+T in an agent's conversation lists the project's schedules for that agent, 
 
 **Fleet** shows up to 30 managed agents at once, and says how many the project has when there are more: status (`owes N` when it has signal requests to answer, `slow` when its last read hasn't answered, `active` within the last 10 minutes, `idle`), model, last activity, open and due requests, and schedules, plus an Operator row while this session has coding runs. Below it, activity from your recent threads with those agents, newest first: your messages, their replies, requests between agents, schedule fires and Operator's runs. Enter or a click opens the agent, or the event's thread; Tab moves between agents and activity; `d` delegates to the selected agent through a form. Reads are bounded (30 agents; each agent's 5 latest conversations with you and, for an agent on a schedule (or every agent, when schedules can't be listed), its newest scheduled run, with up to 5 pages of 20 threads listed to find them; 30 messages per thread; at most 4 requests open at once, across refreshes) and refresh every 15 seconds while Fleet is shown. An agent still reading when the next refresh is due shows its last read, marked `slow`, so the rest of the fleet keeps updating; later refreshes wait on that read rather than asking again, and one stuck for about a minute is cancelled and asked again. A read stuck on the agent list itself is left to finish and started over after about a minute; a request older than that window isn't counted, and an agent whose threads can't be read is marked `read failed` while the rest still show.
 
-## Agent configuration
+### Agent configuration
 
 Ctrl+E on an agent in the Agents list, or Ctrl+E or `/config` in its conversation, opens its stored configuration: name, description, instructions, model, attached project connections, skills, built-in tools and code mode, each beside the choices the Platform offers. Edits stay a draft until you review them with Ctrl+S and confirm with `y`; `n` or Escape goes back without writing, and `u` reverts a field. Only changed fields are sent, after checking that nobody changed them on the Platform since you loaded them; if someone did, the conflicting fields are named and `r` reloads the configuration while keeping your other edits. The draft is kept while you move around until you save it or leave the agent.
 
 Instructions stored as ordered blocks are edited block by block: Enter edits a text block or a reference's prompt block ID, `[` and `]` reorder, and the resolved text the agent runs is shown read-only below them. Block kinds the workspace doesn't know are kept as stored and can't be edited. Connections and skills that no longer exist stay attached and visible until you remove them. `/rename`, `/model` and `/instructions` save through the same checks, and `/instructions` refuses to replace block instructions with plain text.
 
-## Connections
+### Connections
 
 Connections lists three kinds of owner: **Project** accounts shared by the whole project, which agents use once attached in their configuration; **Me**, the accounts you connected for yourself; and one row per agent for the accounts that agent uses as itself. Me and agent accounts need a signed-in Platform user; with a project token they show that requirement instead of accounts. Each account shows its provider, status and account name.
 
 **+ Connect account** lists providers; Enter starts connecting and shows the sign-in link as text to open in your browser. Nothing is opened for you. The view checks the connection's status every few seconds until it is active. `c` reconnects an account that needs reauthorization, and **+ Link connection** links an organization connection to the project by its ID. `x` disconnects only after you type the account's ID; for a project account it warns that every agent and deployment loses it. Credentials are never read.
 
-## Size
+### Size
 
 Below 100 columns the rail collapses to section initials. Below 70×18 the workspace asks you to resize; your place, selection and drafts are kept.
 
-## Theme
+### Theme
 
 The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in dark mode and an accessible green on white in light mode. Pass `theme: 'light'` to `launchWorkstation()` or `Workstation` to start in light mode, and switch at any time with Ctrl+K → **Switch to light/dark theme**.
 
-## Controls
+### Controls
 
 - Type to filter agent lists; arrows and Enter select.
 - Ctrl+K: go to a section, environment, project, theme or help. `?` on the rail opens keyboard help.
@@ -133,7 +143,7 @@ Only the focused pane receives typing, so shortcuts never end up in a draft. Uns
 
 Live Platform runs continue when you switch sections, threads or exit. `/stop` explicitly cancels the known active run. The conversation renders like Mastra Code's: your messages on a shaded panel, markdown replies, tool calls as compact rows with their arguments and the first lines of the result, failed tools in red, and a working row while a run is active. When a tool waits for approval, an `Allow?` card appears under it: with the prompt empty, press `y` to approve or `n` to decline (`/approve` and `/decline` also work). For a tool's full input and output, open its trace with `/trace`. The conversation loads the latest 100 messages, and supports loading more threads from the sidebar with `m`. It doesn't render attachments. It requires Node.js 22.13+.
 
-## Verify
+### Verify
 
 ```sh
 pnpm --filter @mastra/workstation test
@@ -143,3 +153,15 @@ pnpm --filter @mastra/workstation build
 ```
 
 Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering the Workstation section (the default view, a read answered through a scripted Gateway, an approved change read back from the Platform, a declined change writing nothing, creating and storing its own Gateway key with a configured key taking precedence, the setup state when key creation fails, and draft retention), infrastructure (every category, environment scope, paging, isolated and stale failures, polling only while visible, late answers after a switch, bounded file previews, redaction and terminal escapes, and no writes or credential reads), Knowledge (page tree and notes with provenance, search, importer runs, changes and diffs, paging, polling cleanup and late answers), Memory (threads and messages a page at a time, end-user filtering, hidden reasoning, following a conversation into its thread, observational memory, denied and stale reads), datasets and experiments, traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, mouse clicks and wheel scrolling, drafts, environment scope, resizing, navigation during background execution, recovering and approving or declining pending tools, and the Mastra Code thread rendering of messages, tool results and tool failures, live and restored from storage. The editor tests run real processes under a real PTY: the terminal pane against scripted ANSI output and a local Neovim on the alternate screen, the SSH bridge against a real `sshd` through a WebSocket fixture, and the editor view with a local Neovim standing in for the sandbox's (these skip without `nvim`).
+
+## Documentation
+
+See the [Mastra documentation](https://mastra.ai/docs) for Mastra Platform concepts and the CLI reference.
+
+## Changelog
+
+See the [package changelog](https://github.com/mastra-ai/mastra/blob/main/packages/workstation/CHANGELOG.md).
+
+## Support
+
+We have an [open community Discord](https://discord.gg/mastra-ai). Come and say hello and let us know if you have any questions or need any help getting things running.
