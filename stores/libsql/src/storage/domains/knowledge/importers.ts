@@ -295,9 +295,14 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       return { status: 'created' as const, binding: { ...input, anchorPageId: null, createdAt: new Date(createdAt) } };
     });
   }
-  async getBinding(id: string) {
-    const row = (await this.#read.execute({ sql: `SELECT * FROM "${T.bindings}" WHERE id = ?`, args: [id] })).rows[0];
-    return row ? toBinding(row) : null;
+  async getBinding(id: string, options?: { checkRefusals?: boolean }) {
+    const check = options?.checkRefusals
+      ? `, EXISTS (SELECT 1 FROM "${T.refusals}" WHERE bindingId = ?1) AS hasRefusals`
+      : '';
+    const row = (await this.#read.execute({ sql: `SELECT *${check} FROM "${T.bindings}" WHERE id = ?1`, args: [id] }))
+      .rows[0];
+    if (!row) return null;
+    return check ? { ...toBinding(row), hasRefusals: Number(row.hasRefusals) !== 0 } : toBinding(row);
   }
   async setBindingAnchor(input: { bindingId: string; expected: string | null; pageId: string | null }) {
     return this.#transaction(async tx => {

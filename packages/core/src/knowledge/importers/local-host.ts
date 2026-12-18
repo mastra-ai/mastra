@@ -784,7 +784,7 @@ export function createLocalKnowledgeImporterHost(
                 throw conflict('seq_mismatch', 'The flush seq is not the committed seq + 1.');
 
               if ('error' in resolvedAuthor) throw resolvedAuthor.error;
-              const binding = await importers.getBinding(run.bindingId);
+              const binding = await importers.getBinding(run.bindingId, { checkRefusals: true });
               if (!binding) throw conflict('run_not_active', 'The run has no binding.');
               const [scope] = await tx.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
               if (!scope) throw new KnowledgeImporterHostError('The binding target scope does not exist.', 503);
@@ -865,7 +865,7 @@ export function createLocalKnowledgeImporterHost(
               }
               const state = { ...body.state, ...hostUpdates };
               if (Object.keys(state).length) await importers.setState(binding.id, state);
-              if (importers.recordRefusals) {
+              if (importers.recordRefusals && (refused.length > 0 || binding.hasRefusals !== false)) {
                 await importers.recordRefusals({
                   bindingId: binding.id,
                   importer: binding.importer,

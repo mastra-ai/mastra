@@ -274,9 +274,13 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       return { status: 'unchanged' as const, binding: existing };
     });
   }
-  async getBinding(id: string) {
-    const row = await this.#client.oneOrNone(`SELECT * FROM ${this.#t.bindings} WHERE id = $1`, [id]);
-    return row ? toBinding(row) : null;
+  async getBinding(id: string, options?: { checkRefusals?: boolean }) {
+    const check = options?.checkRefusals
+      ? `, EXISTS (SELECT 1 FROM ${this.#t.refusals} WHERE binding_id = $1) AS has_refusals`
+      : '';
+    const row = await this.#client.oneOrNone(`SELECT *${check} FROM ${this.#t.bindings} WHERE id = $1`, [id]);
+    if (!row) return null;
+    return check ? { ...toBinding(row), hasRefusals: row.has_refusals } : toBinding(row);
   }
   async setBindingAnchor(input: { bindingId: string; expected: string | null; pageId: string | null }) {
     const row = await this.#client.oneOrNone(

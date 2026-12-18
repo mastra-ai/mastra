@@ -198,7 +198,11 @@ export abstract class KnowledgeImportersStorage {
     importer: string;
     target: string;
   }): Promise<{ status: 'created' | 'unchanged'; binding: KnowledgeImporterBindingRecord }>;
-  abstract getBinding(id: string): Promise<KnowledgeImporterBindingRecord | null>;
+  /** During a locked flush, stores can report an empty refusal list to avoid a redundant delete. */
+  abstract getBinding(
+    id: string,
+    options?: { checkRefusals?: boolean },
+  ): Promise<(KnowledgeImporterBindingRecord & { hasRefusals?: boolean }) | null>;
   /**
    * Sets the binding's anchor to `pageId` only if it is currently `expected`; returns whether it did.
    * False for a missing binding.
