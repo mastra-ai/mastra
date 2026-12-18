@@ -466,6 +466,39 @@ describe('AgentCMSBlocks', () => {
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New shared block' })).toBeNull());
     });
 
+    it('adds the created block to the list as the host has it once creating finishes', async () => {
+      const onChange = vi.fn<OnChange>();
+      let finish: (created: { id: string }) => void = () => {};
+      const onCreate = vi.fn(
+        (_params: CreateStoredPromptBlockParams) =>
+          new Promise<{ id: string }>(resolve => {
+            finish = resolve;
+          }),
+      );
+      const picker = (
+        <AgentCMSBlocks.Picker blocks={[]} page={0} hasMore={false} onPageChange={vi.fn()} onCreate={onCreate} />
+      );
+      const { rerenderBlocks } = renderBlocks(blocks, { onChange, picker });
+      fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+      choose(await screen.findByRole('menuitem', { name: 'Shared block' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'New shared block' }));
+      const form = await screen.findByRole('dialog', { name: 'New shared block' });
+      fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'Greeting' } });
+      fireEvent.change(within(form).getByLabelText('Instructions'), { target: { value: 'Hi' } });
+      fireEvent.click(within(form).getByRole('button', { name: 'Create' }));
+      await waitFor(() => expect(onCreate).toHaveBeenCalled());
+
+      rerenderBlocks([], { onChange, picker });
+      finish({ id: 'greeting' });
+
+      await waitFor(() =>
+        expect(onChange).toHaveBeenCalledWith([
+          expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'greeting' }),
+        ]),
+      );
+      expect(onChange).not.toHaveBeenCalledWith(expect.arrayContaining([orders]));
+    });
+
     it('keeps the new shared block form open with the error when creating fails', async () => {
       const onChange = vi.fn<OnChange>();
       renderBlocks(blocks, {

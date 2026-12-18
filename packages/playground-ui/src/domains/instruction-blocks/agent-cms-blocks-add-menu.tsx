@@ -22,7 +22,7 @@ export interface AgentCMSBlocksAddMenuProps {
  * to add them is enough.
  */
 export function AgentCMSBlocksAddMenu({ picker }: AgentCMSBlocksAddMenuProps) {
-  const { items, onChange, addText, readOnly } = useAgentCMSBlocksContext();
+  const { addText, readOnly, appendLatest } = useAgentCMSBlocksContext();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [opening, setOpening] = useState(0);
 
@@ -33,7 +33,8 @@ export function AgentCMSBlocksAddMenu({ picker }: AgentCMSBlocksAddMenuProps) {
     setPickerOpen(true);
   };
 
-  const addRef = (promptBlockId: string) => onChange([...items, createRefInstructionBlock(promptBlockId)]);
+  // A block created from the picker arrives after an await, so it goes onto the list as the host has it then.
+  const addRef = (promptBlockId: string) => appendLatest(createRefInstructionBlock(promptBlockId));
 
   return (
     <>
