@@ -84,6 +84,14 @@ interface AgentRead {
   events: FleetEvent[];
 }
 
+/** An agent read in flight or settled but not yet shown, carried between fleet reads. */
+interface CarriedRead {
+  read: Promise<AgentRead>;
+  abort: AbortController;
+  tick: number;
+  settled?: boolean;
+}
+
 /**
  * Agent reads that outlive a fleet read. When `patience` fires, agents still reading are shown with
  * their last read and the fleet lands; their reads carry over in `pending` and the next fleet read
@@ -91,7 +99,7 @@ interface AgentRead {
  */
 export interface FleetCarry {
   patience: AbortSignal;
-  pending: Map<string, { read: Promise<AgentRead>; abort: AbortController; tick: number; settled?: boolean }>;
+  pending: Map<string, CarriedRead>;
   /** Held by every agent read until its requests settle, across fleet reads. */
   slots: ReadSlots;
   /** The poll tick this read started on. */
@@ -304,7 +312,7 @@ export async function readFleet(
           abort.signal,
           replaced,
         );
-        const started: NonNullable<typeof pending> = { read, abort, tick: carry.tick };
+        const started: CarriedRead = { read, abort, tick: carry.tick };
         void read.then(() => (started.settled = true));
         pending = started;
         carry.pending.set(id, pending);
