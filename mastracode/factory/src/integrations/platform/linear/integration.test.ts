@@ -8,6 +8,7 @@ import { createPlaintextFactorySecretEncryption } from '../../../secret-encrypti
 import { createStateSigner } from '../../../state-signing.js';
 import { IntakeDeliveries } from '../../../storage/domains/intake/deliveries.js';
 import type { IntegrationContext } from '../../base.js';
+import { createIntakeWorkflow } from '../../intake-workflow.js';
 
 import { EXTERNAL_SOURCE_MISSING_KEY } from '../../issue-reconciler.js';
 import { defaultLinearRules } from '../../linear/default-rules.js';
@@ -501,9 +502,21 @@ describe('PlatformLinearIntegration', () => {
       expect(pending?.event.sourceId).toBe(project1SourceId);
       if (!selected)
         await seed.intake.saveConfig({ orgId: 'org-1', config: { linear: { enabled: false, sourceIds: [] } } });
-      expect((await adapter.evaluate(pending!.event, null)).status).toBe(selected ? 'committed' : 'missing');
-      await adapter.evaluate(pending!.event, null);
+      const workflow = createIntakeWorkflow(deliveries, adapter.evaluate);
+      async function apply(id: string) {
+        const run = await workflow.createRun({ runId: id });
+        return run.start({ inputData: { id } });
+      }
+      expect(await apply(ids[0]!)).toMatchObject({ result: selected ? 'committed' : 'missing' });
       expect(await filed()).toEqual(selected ? ['linear:ENG-42'] : []);
+      if (!selected) {
+        await seed.intake.saveConfig({ orgId: 'org-1', config: { linear: { enabled: true, sourceIds: [project1SourceId] } } });
+        await adapter.source.scan('issues', id!, async () => {}, 'restored');
+        const retry = await deliveries.claim(5);
+        expect(retry).toHaveLength(1);
+        expect(await apply(retry[0]!)).toMatchObject({ result: 'committed' });
+        expect(await filed()).toEqual(['linear:ENG-42']);
+      }
     });
 
     it('files it from the reconcile sweep with no board open', async () => {

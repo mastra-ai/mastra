@@ -327,7 +327,11 @@ export function githubDiscovery(
         id: project.projectRepository.repositoryId,
       });
       if (!repository?.slug || repository.externalId !== key.repositoryExternalId) return;
-      const target = { id: repositoryId, installationId, fullName: repository.slug, projects };
+      const fullName = options.github.intakeRepositoryName
+        ? await options.github.intakeRepositoryName(installationId, repositoryId)
+        : repository.slug;
+      if (!fullName) return;
+      const target = { id: repositoryId, installationId, fullName, projects };
       const reconcile =
         operation === 'issues'
           ? createGithubIssueReconciler(options, fetchIssue, list, intake, check)
