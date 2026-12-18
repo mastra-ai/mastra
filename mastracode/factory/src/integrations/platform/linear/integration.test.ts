@@ -4,9 +4,13 @@ import type { MastraWorker, WorkerDeps } from '@mastra/core/worker';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry } from '../../../boards/index.js';
+import { FactoryDecisionDispatcher } from '../../../rules/dispatcher.js';
+import { FactoryTransitionService } from '../../../rules/transition-service.js';
 import { createStateSigner } from '../../../state-signing.js';
+import { createFactoryStorageForTests } from '../../../storage/test-utils.js';
 
 import type { IntegrationContext } from '../../base.js';
+import { DEFAULT_ISSUE_RECONCILE_INTERVAL_MS } from '../../issue-reconcile-worker.js';
 import { EXTERNAL_SOURCE_MISSING_KEY } from '../../issue-reconciler.js';
 import { defaultLinearRules } from '../../linear/default-rules.js';
 import type { LinearEventRules } from '../../linear/default-rules.js';
@@ -65,8 +69,9 @@ async function setup(
     auth?: ReturnType<typeof fakeAuth>;
     rules?: Partial<LinearEventRules>;
   } = {},
+  given?: Awaited<ReturnType<typeof createPlatformStorageForTests>>,
 ) {
-  const seed = await createPlatformStorageForTests();
+  const seed = given ?? (await createPlatformStorageForTests());
   const integration = createIntegration(options.config);
   // Integrations always run their built-in handlers; a test swaps one in to record what reaches it.
   if (options.rules) {
@@ -1753,6 +1758,94 @@ describe('PlatformLinearIntegration', () => {
         issue: expect.objectContaining({ id: 'issue-1', identifier: 'ENG-42' }),
       }),
     );
+  });
+
+  it('files a new issue from its webhook in the project that bound its team, and reconcile keeps one card', async () => {
+    const connectionId = fake.connect(linearWorkspace());
+    // Full storage, for the stored intake routes the dispatcher files a card by.
+    const storage = await createFactoryStorageForTests();
+    const { seed, ctx, integration, runtime } = await setup({}, storage);
+    // Applies the card decisions Linear's rules defer, as the Factory's dispatcher does.
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: {} as never,
+      storage: seed.workItems,
+      boards: runtime.boards,
+      transitionService: new FactoryTransitionService({
+        storage: seed.workItems,
+        boards: runtime.boards,
+        configVersion: runtime.configVersion,
+      }),
+      intakeRoutes: storage.boards,
+      ownerId: 'linear-webhook-test',
+    });
+    const dispatch = () => dispatcher.runOnce(new Date(Date.now() + 60_000));
+    const bound = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Bound' } });
+    const unbound = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Unbound' } });
+    await seed.intake.saveConfig({ orgId: 'org-1', config: { linear: { enabled: true, sourceIds: [team1SourceId] } } });
+    await seed.intake.setBinding({
+      orgId: 'org-1',
+      userId: 'user-1',
+      integrationId: 'linear',
+      sourceId: team1SourceId,
+      factoryProjectId: bound.id,
+    });
+    const linearCards = async (factoryProjectId: string) =>
+      (await seed.workItems.listShared({ orgId: 'org-1', factoryProjectId })).filter(
+        item => item.externalSource?.integrationId === 'linear',
+      );
+
+    await integration.connectEventRoute(ctx)!.handle({
+      id: '1763035200000-0',
+      timestamp: 1_763_035_200_000,
+      connectionId,
+      integrationId: 'linear',
+      eventType: 'Issue.create',
+      sourceEventId: 'delivery-new-issue',
+      dedupeKey: 'delivery-new-issue',
+      unverified: false,
+      payload: {
+        action: 'create',
+        type: 'Issue',
+        organizationId: 'workspace-1',
+        url: 'https://linear.app/acme/issue/ENG-42',
+        createdAt: '2026-07-02T00:00:00.000Z',
+        data: {
+          id: 'issue-1',
+          identifier: 'ENG-42',
+          title: 'Fix intake',
+          url: 'https://linear.app/acme/issue/ENG-42',
+          state: { name: 'Todo', type: 'unstarted' },
+          teamId: 'team-1',
+          team: { id: 'team-1', key: 'ENG', name: 'Engineering' },
+          projectId: 'project-1',
+          labels: [{ name: 'bug' }],
+          priorityLabel: 'High',
+          createdAt: '2026-07-01T00:00:00Z',
+          // Older than the revision the reconcile reads, so the reconcile is not a replay of this delivery.
+          updatedAt: '2026-07-01T12:00:00Z',
+        },
+      },
+    });
+    await dispatch();
+
+    const filed = await linearCards(bound.id);
+    expect(filed).toHaveLength(1);
+    expect(filed[0]).toMatchObject({
+      externalSource: { externalId: 'linear:ENG-42' },
+      workItem: { metadata: expect.objectContaining({ linearIssueId: 'issue-1' }) },
+    });
+    expect(await linearCards(unbound.id)).toEqual([]);
+
+    await expect(attachLinearIssueReconciler(integration, ctx)?.()).resolves.toMatchObject({ observed: 1, failed: 0 });
+    await dispatch();
+    expect((await linearCards(bound.id)).map(item => item.id)).toEqual([filed[0]!.id]);
+    expect(await linearCards(unbound.id)).toEqual([]);
+  });
+
+  it('reconciles every five minutes by default, unless the interval is set', () => {
+    expect(createIntegration().reconcileIntervalMs).toBe(DEFAULT_ISSUE_RECONCILE_INTERVAL_MS);
+    vi.stubEnv('MASTRACODE_LINEAR_ISSUE_RECONCILE_INTERVAL_MS', '120000');
+    expect(createIntegration().reconcileIntervalMs).toBe(120_000);
   });
 
   it('defaults the integrations API URL and requires a platform credential', () => {
