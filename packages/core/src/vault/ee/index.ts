@@ -3,8 +3,8 @@
  */
 import type { VaultStorage } from '../../storage/domains/vault/base';
 
-/** Bindings use only their own grants. Other sessions check agent, then user, then org. */
-export type VaultSubject = { kind: 'user' | 'agent' | 'org' | 'sandbox' | 'server'; id: string };
+/** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
+export type VaultSubject = { kind: 'user' | 'agent' | 'sandbox' | 'server'; id: string };
 
 export interface VaultScope {
   orgId: string;
@@ -51,6 +51,11 @@ export interface VaultGrant extends VaultScope {
   /** Exact hosts (`api.github.com`) or one-level-or-deeper wildcards (`*.googleapis.com`). */
   hosts: string[];
   credential: VaultCredential;
+  /**
+   * The one agent allowed to use this user-owned grant, and only while acting for the owner.
+   * Absent: only the owning user can use it; every agent is refused.
+   */
+  delegateAgentId?: string;
   createdAt: Date;
   revokedAt?: Date;
 }
@@ -62,8 +67,13 @@ export type NewVaultCredential =
 export interface NewVaultGrant extends VaultScope {
   owner: VaultSubject;
   label: string;
-  hosts: string[];
+  /**
+   * Required for static grants. Source grants default to the source's hosts; when given, every pattern must
+   * fall within them.
+   */
+  hosts?: string[];
   credential: NewVaultCredential;
+  delegateAgentId?: string;
 }
 
 /** Signs and verifies session tokens without exposing key material. */
@@ -91,7 +101,23 @@ export interface CredentialSourceRequest {
 export interface CredentialSource {
   /** Referenced by `{ type: 'source', source: id }` grants. */
   readonly id: string;
+  /**
+   * Hosts this source's credentials are meant for. Grants can only narrow this list, and requests to hosts
+   * outside it are refused even if a stored grant lists them.
+   */
+  readonly hosts: readonly string[];
+  /**
+   * Called once when a grant is created. Return `true` only if `owner` controls the referenced credential
+   * (for example, owns the connection named in `params`). Throwing or returning anything else refuses the grant.
+   */
+  authorize(input: CredentialSourceAuthorization): Promise<boolean>;
   resolve(input: CredentialSourceRequest): Promise<ResolvedCredential>;
+}
+
+export interface CredentialSourceAuthorization {
+  scope: VaultScope;
+  owner: VaultSubject;
+  params: Record<string, unknown>;
 }
 
 export type VaultRejection =
@@ -244,14 +270,17 @@ export interface VaultOptions {
   tokenClaim?: string;
 }
 
-type PersonalScope = VaultScope & { userId: string };
+/** A grant is owned by exactly one user or one agent. */
+type OwnerScope = VaultScope & ({ userId: string; agentId?: never } | { agentId: string; userId?: never });
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
 export interface VaultBroker {
   readonly grants: {
-    create(input: PersonalScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential'>): Promise<VaultGrant>;
-    list(input: PersonalScope): Promise<VaultGrant[]>;
-    revoke(input: PersonalScope & { grantId: string }): Promise<boolean>;
+    create(
+      input: OwnerScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential' | 'delegateAgentId'>,
+    ): Promise<VaultGrant>;
+    list(input: OwnerScope): Promise<VaultGrant[]>;
+    revoke(input: OwnerScope & { grantId: string }): Promise<boolean>;
   };
   bind(options: VaultBindingOptions): Promise<VaultBinding>;
   getBinding(options: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding>;

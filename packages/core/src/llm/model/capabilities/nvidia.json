@@ -10,7 +10,6 @@
     "nvidia/ising-calibration-1.5-31b",
     "nvidia/magpie-tts-zeroshot",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-    "nvidia/nemotron-3.5-content-safety",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "nvidia/sparsedrive",
     "nvidia/streampetr",
@@ -30,7 +29,6 @@
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-bolt-e4b",
-    "nvidia/nemotron-3.5-content-safety",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "nvidia/riva-translate-4b-instruct-v2",
@@ -61,29 +59,20 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
+    "qwen/qwen4-35b-a3b": [
       {
         "type": "toggle"
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "nvidia/nemotron-3.5-bolt-e4b": [
       {
         "type": "toggle"
-      }
-    ],
-    "nvidia/nemotron-3.5-content-safety": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": -1,
-        "max": 32768
       }
     ],
     "nvidia/nemotron-3-ultra-550b-a55b": [
@@ -102,10 +91,19 @@
         "type": "toggle"
       }
     ],
-    "stepfun-ai/step-5-preview": [
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
+      }
+    ],
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": -1,
+        "max": 32768
       }
     ],
     "minimaxai/minimax-m3.1-flash": [
@@ -114,15 +112,10 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "moonshotai/kimi-k3.1-pro": [
+    "stepfun-ai/step-5-preview": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen/qwen4-35b-a3b": [
-      {
-        "type": "toggle"
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "thinkingmachines/inkling-2-mini": [

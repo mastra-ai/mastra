@@ -22,7 +22,7 @@
 
 [data-sidebar-reveal] {
   --sidebar-reveal-width: calc(100vw - 3.5rem);
-  --sidebar-reveal-radius: var(--studio-frame-radius, 1.5rem) 0 0 var(--studio-frame-radius, 1.5rem);
+  --sidebar-reveal-radius: var(--studio-frame-radius, 1.125rem) 0 0 var(--studio-frame-radius, 1.125rem);
   --sidebar-reveal-rest: 0;
   --sidebar-reveal-settle: 320ms;
 }

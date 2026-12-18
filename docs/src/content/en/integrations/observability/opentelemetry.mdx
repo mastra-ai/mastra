@@ -13,13 +13,13 @@ Mastra supports OpenTelemetry (OTEL) through an exporter for sending traces and 
 
 ## Exporter
 
-The OpenTelemetry exporter sends your traces and logs using standardized [OpenTelemetry Semantic Conventions for GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/). Traces stay compatible with platforms such as Dash0, Datadog, Laminar, Latitude, MLflow, New Relic, Sazabi, Sentry, SigNoz, and Traceloop.
+The OpenTelemetry exporter sends your traces and logs using standardized [OpenTelemetry Semantic Conventions for GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/). Traces stay compatible with platforms such as Dash0, Datadog, Laminar, MLflow, New Relic, Sazabi, Sentry, SigNoz, and Traceloop.
 
 ### Installation
 
 Each provider requires specific protocol packages. Install the base exporter plus the protocol package for your provider:
 
-#### For HTTP/Protobuf providers (Laminar, Latitude, MLflow, New Relic, Sentry, SigNoz)
+#### For HTTP/Protobuf providers (Laminar, MLflow, New Relic, Sentry, SigNoz)
 
 ```bash npm2yarn
 npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-proto @mastra/observability@latest
@@ -227,27 +227,6 @@ new OtelExporter({
 For Laminar-specific features like native span paths, metadata, and tags rendering in the Laminar dashboard, consider using the dedicated [`@mastra/laminar`](/integrations/observability/laminar) exporter instead. It provides optimized integration with Laminar's platform.
 
 :::
-
-#### Latitude
-
-[Latitude](https://latitude.so) is an open-source LLM observability and evaluation platform that ingests OTLP traces. Use the `custom` provider with HTTP/Protobuf, pointing at Latitude's ingestion endpoint and authenticating with your API key and project slug:
-
-```typescript title="src/mastra/index.ts"
-new OtelExporter({
-  provider: {
-    custom: {
-      endpoint: 'https://ingest.latitude.so/v1/traces',
-      protocol: 'http/protobuf',
-      headers: {
-        Authorization: `Bearer ${process.env.LATITUDE_API_KEY}`,
-        'X-Latitude-Project': process.env.LATITUDE_PROJECT,
-      },
-    },
-  },
-})
-```
-
-Sign up at [console.latitude.so](https://console.latitude.so/login), or self-host and point the endpoint at your own ingestion host.
 
 #### MLflow
 

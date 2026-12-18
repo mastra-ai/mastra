@@ -1,18 +1,24 @@
 {
   "attachment": [
+    "deepseek-v4.1-flash-1214",
     "deepseek/deepseek-flash",
     "glm-5.3-flash",
     "glm-5.4",
     "hy4",
     "hy4-flash",
     "kimi-k2.6",
+    "kimi-k2.8-preview",
     "kimi-k3",
     "kimi-k3.1-pro",
     "mimo-v2.6-flash",
     "minimax-m3",
-    "minimax-m3.1-flash"
+    "minimax-m3.1-flash",
+    "minimax-m4",
+    "minimax-m4-highspeed",
+    "step-5"
   ],
   "temperature": [
+    "deepseek-v4.1-flash-1214",
     "deepseek/deepseek-flash",
     "deepseek/deepseek-v4-pro",
     "glm-5.2",
@@ -23,9 +29,11 @@
     "kimi-k2.6",
     "mimo-v2.6-flash",
     "minimax-m3",
-    "minimax-m3.1-flash"
+    "minimax-m3.1-flash",
+    "step-5"
   ],
   "structuredOutput": [
+    "deepseek-v4.1-flash-1214",
     "deepseek/deepseek-flash",
     "deepseek/deepseek-v4-pro",
     "glm-5.2",
@@ -34,34 +42,26 @@
     "hy4",
     "hy4-flash",
     "kimi-k2.6",
+    "kimi-k2.8-preview",
     "kimi-k3",
     "kimi-k3.1-pro",
-    "mimo-v2.6-flash"
+    "mimo-v2.6-flash",
+    "step-5"
   ],
   "reasoning": {
-    "kimi-k3.1-pro": [
+    "hy4-flash": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "high"]
       }
     ],
-    "minimax-m3.1-flash": [
+    "kimi-k2.8-preview": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "minimax-m3": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "mimo-v2.6-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "kimi-k3": [
+    "glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -70,6 +70,29 @@
     "kimi-k2.6": [
       {
         "type": "toggle"
+      }
+    ],
+    "minimax-m3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "minimax-m4-highspeed": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "glm-5.2": [
@@ -81,16 +104,9 @@
         "values": ["high", "max"]
       }
     ],
-    "glm-5.4": [
+    "mimo-v2.6-flash": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "hy4-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
+        "type": "toggle"
       }
     ],
     "hy4": [
@@ -99,13 +115,19 @@
         "values": ["none", "high"]
       }
     ],
-    "glm-5.3-flash": [
+    "minimax-m4": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "deepseek/deepseek-v4-pro": [
+    "minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash-1214": [
       {
         "type": "toggle"
       },
@@ -114,7 +136,28 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "step-5": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "deepseek/deepseek-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek/deepseek-v4-pro": [
       {
         "type": "toggle"
       },
