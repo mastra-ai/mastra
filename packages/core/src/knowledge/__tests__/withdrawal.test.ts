@@ -22,7 +22,7 @@ describe('withdrawal transactions', () => {
     sibling = raw;
     await raw.init();
     expect(raw.withdrawals).toBeDefined();
-    const { withWithdrawalChecks } = await import('../../storage/domains/knowledge/withdrawal');
+    const { withWithdrawalChecks } = await import('../../storage');
     await expect(withWithdrawalChecks(raw, source)).rejects.toMatchObject({
       name: 'KnowledgeUnsupportedCapabilityError',
     });
@@ -421,7 +421,7 @@ describe('withdrawal transactions', () => {
     });
   });
   it('rejects key changes until rotation covers every withdrawn page and item', async () => {
-    const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
+    const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage');
     const generate = () => crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const config = { tenant: 'tenant', provider: 'notes', namespace: 'space', keyVersion: '1' };
     const a = withdrawalResolver(await generate(), config);
@@ -471,7 +471,7 @@ describe('withdrawal transactions', () => {
     await expect(old.transaction(tx => tx.withdrawals!.readStamp())).rejects.toMatchObject(unsupported);
   });
   it.each(['', '\uD800'])('rejects an invalid withdrawal resolver field %j with a typed error', async field => {
-    const { withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
+    const { withdrawalResolver } = await import('../../storage');
     const { KnowledgeUnsupportedCapabilityError } = await import('../../storage/domains/knowledge/base');
     const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const resolve = withdrawalResolver(key, {
@@ -483,7 +483,7 @@ describe('withdrawal transactions', () => {
     await expect(resolve(field)).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
   });
   it('keeps namespace and key identities pinned and frames source tuples without collisions', async () => {
-    const { withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
+    const { withdrawalResolver } = await import('../../storage');
     const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const a = withdrawalResolver(key, { tenant: 'tenant', provider: 'test', namespace: 'space', keyVersion: '1' });
     const b = withdrawalResolver(key, { tenant: 'other', provider: 'test', namespace: 'space', keyVersion: '1' });
