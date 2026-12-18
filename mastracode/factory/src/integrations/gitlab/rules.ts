@@ -500,6 +500,7 @@ export class GitLabRules {
           actorId: snapshot ? undefined : (number(object(payload.user)?.id) ?? number(payload.user_id)),
           authorId: number(attrs.author_id),
           labelColors: labelColors(labels),
+          commitTimestamp: string(object(attrs.last_commit)?.timestamp),
           headUpdate: parsed.deliveryId.startsWith('poll:merge-request-head:'),
           labels: delta('labels', labelNames),
           assignees: delta('assignees', usernames),
@@ -589,7 +590,7 @@ export class GitLabRules {
           target_branch: mr?.baseBranch,
           source_project_id: mr?.headRepositoryId,
           draft: mr?.draft,
-          last_commit: { id: mr?.headSha },
+          last_commit: { id: mr?.headSha, timestamp: gitlab.commitTimestamp },
           description: mr?.closingIssues.map(n => `Closes #${n}`).join('\n'),
         },
         changes: {

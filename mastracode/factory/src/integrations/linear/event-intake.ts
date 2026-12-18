@@ -121,7 +121,11 @@ export function linearIntake(
   const evaluate: IntakeEvaluator = async (event, previous) => {
     const { orgId, projectId, linkId, connectionId } = event.targets[0]!;
     const project = await projects.get({ orgId, id: projectId });
-    const missing = { status: 'missing' as const, revision: previous };
+    const missing = {
+      status: 'missing' as const,
+      revision: previous,
+      rediscover: !event.trackedCardId && !event.linear?.connect,
+    };
     if (!project) return missing;
     const issue = event.linear;
     if (event.trackedCardId || issue?.connect) {

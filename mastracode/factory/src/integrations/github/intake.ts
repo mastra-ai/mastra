@@ -196,10 +196,14 @@ export class GithubIntake {
       });
       if (!repo || repo.externalId !== event.sourceId) continue;
 
+      const slug = this.options.github.intakeRepositoryName
+        ? await this.options.github.intakeRepositoryName(installationId, Number(event.sourceId))
+        : repo.slug;
+      if (!slug) continue;
       const { change } = event;
       if (pr && !fetched && (!change || revision === null || previous === null || previous === revision)) {
         fetched = true;
-        const live = await this.fetchPullRequest?.({ installationId, repository: repo.slug, number });
+        const live = await this.fetchPullRequest?.({ installationId, repository: slug, number });
         if (!live) throw Error('Pull request unavailable');
         const liveRevision = live.updatedAt ? Date.parse(live.updatedAt) : null;
         if (
@@ -219,7 +223,7 @@ export class GithubIntake {
       }
       if (!pr && !fetched && (revision === null || revision === previous || previous === null)) {
         fetched = true;
-        const live = await this.fetchIssue({ installationId, repository: repo.slug, number });
+        const live = await this.fetchIssue({ installationId, repository: slug, number });
         if (live === null) return { status: 'ignored' as const, revision: previous };
         if (!live) throw Error('Issue unavailable');
         const liveRevision = live.updatedAt ? Date.parse(live.updatedAt) : null;
@@ -245,7 +249,7 @@ export class GithubIntake {
             return { status: 'stale' as const, revision: previous };
         }
       }
-      const repository = { id: Number(event.sourceId), fullName: repo.slug, installationId };
+      const repository = { id: Number(event.sourceId), fullName: slug, installationId };
       let patch: (() => Promise<unknown>) | undefined;
       if (!pr && !change) {
         await rules.loadBoards(project);
@@ -292,7 +296,7 @@ export class GithubIntake {
         payload: {
           action,
           installation: { id: installationId },
-          repository: { id: repo.externalId, full_name: repo.slug },
+          repository: { id: repo.externalId, full_name: slug },
           sender: change?.actor ?? {
             login: action === 'opened' && !patch ? (item.author ?? '__unknown__') : '__unknown__',
           },
@@ -333,7 +337,7 @@ export class GithubIntake {
           parsed,
           project,
           Number(event.sourceId),
-          repo.slug,
+          slug,
           installationId,
           !change,
           currentOpening,
