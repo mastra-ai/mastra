@@ -335,6 +335,8 @@ import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { validateAgentRequestContext } from './request-context-validation';
+import { assertExpectedSuspension, expectedSuspensionOf, suspensionIdentityOf } from './resume-expectation';
+import type { ExpectedSuspension } from './resume-expectation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { openAgentRunSpan } from './run-span';
@@ -9120,6 +9122,20 @@ export class Agent<
   #getRecoverableResumeIntent(snapshot: WorkflowRunState, runId: string) {
     const intent = snapshot.resumeClaimIntent;
     if (intent && RESUME_SNAPSHOT_WAIT_STATUSES.has(snapshot.status) && intent.claimedAt === snapshot.resumeClaimedAt) {
+      if (
+        (intent.suspendedAt !== undefined && intent.suspendedAt !== snapshot.timestamp) ||
+        (intent.suspension !== undefined && intent.suspension !== suspensionIdentityOf(snapshot, intent.toolCallId))
+      ) {
+        // The claim landed on a later suspension than the one its resume checked; replaying the
+        // resume's data could answer a pause it was never meant for.
+        throw new MastraError({
+          id: 'AGENT_RESUME_NOTHING_TO_RECOVER',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.USER,
+          text: `Agent "${this.name}" recoverResume() found no resume to recover for run "${runId}". The resume that claimed it checked an earlier suspension than the one it claimed. Continue the run with approveToolCall(), declineToolCall(), or resumeStream() once the claim is abandoned.`,
+          details: { agentName: this.name, runId, status: snapshot.status },
+        });
+      }
       return intent;
     }
     throw new MastraError({
@@ -9139,6 +9155,7 @@ export class Agent<
     resumeData: unknown;
     recoverClaimedAt?: number;
     method: string;
+    expectedSuspension?: ExpectedSuspension;
   }): Promise<AgentLoopResumeClaim> {
     const engine = this.#plainEngine();
     const workflowsStore = await engine.workflowsStore(this.#mastra);
@@ -12210,6 +12227,14 @@ export class Agent<
       runId,
       method,
     });
+    // The claim below refuses a snapshot that changed since this read, so this check holds at the claim.
+    assertExpectedSuspension({
+      options: streamOptions,
+      snapshot: resumeSnapshot,
+      toolCallId,
+      agentName: this.name,
+      runId,
+    });
     await this.#validateToolResumeData({
       snapshot: resumeSnapshot,
       toolCallId,
@@ -12227,6 +12252,7 @@ export class Agent<
       resumeData: resumeWith,
       recoverClaimedAt: intent?.claimedAt,
       method,
+      expectedSuspension: expectedSuspensionOf(streamOptions),
     });
 
     let preparedOptions: AgentExecutionOptions<OUTPUT> | undefined;
@@ -12484,6 +12510,13 @@ export class Agent<
       runId,
       method: 'resumeGenerate',
     });
+    assertExpectedSuspension({
+      options,
+      snapshot: resumeSnapshot,
+      toolCallId: options?.toolCallId,
+      agentName: this.name,
+      runId,
+    });
     await this.#validateToolResumeData({
       snapshot: resumeSnapshot,
       toolCallId: options?.toolCallId,
@@ -12500,6 +12533,7 @@ export class Agent<
       toolCallId: options?.toolCallId,
       resumeData,
       method: 'resumeGenerate',
+      expectedSuspension: expectedSuspensionOf(options),
     });
 
     let fullOutput: Awaited<ReturnType<MastraModelOutput<OUTPUT>['getFullOutput']>>;
@@ -15678,6 +15712,9 @@ export class Agent<
       // engine would resume whichever call is suspended, using up the suspension. Checked before this call's tools
       // are rebuilt, so a rejected resume leaves the run as it was.
       const toolCallId = options?.toolCallId;
+      // No other execution can move the run on while this one holds the execution claim, so the
+      // suspension read here is the one this resume continues.
+      if (current) assertExpectedSuspension({ options, snapshot: current, toolCallId, agentName: this.name, runId });
       const suspendedCalls = current?.status === 'suspended' ? getSuspendedToolCalls(current) : [];
       if (
         toolCallId !== undefined &&
