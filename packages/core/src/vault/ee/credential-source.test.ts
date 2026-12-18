@@ -52,6 +52,9 @@ it('rejects source definitions a host could not apply safely', () => {
   expect(() => base({ hosts: [] })).toThrow(/no hosts/);
   expect(() => base({ hosts: ['https://logging.googleapis.com'] })).toThrow(/invalid host/);
   expect(() => base({ hosts: ['*'] })).toThrow(/invalid host/);
+  expect(() => base({ hosts: ['localhost:4410'] })).toThrow(/invalid host/);
+  expect(() => base({ hosts: ['Logging.googleapis.com'] })).toThrow(/invalid host/);
+  expect(() => base({ hosts: ['logging.googleapis.com', 'localhost', '127.0.0.1', '*.svc'] })).not.toThrow();
   const sandbox = (over: object) => base({ runtimes: { sandbox: { placeholder: 'p', ...over } } });
   expect(() => base({ runtimes: { sandbox: { placeholder: '' } } })).toThrow(/placeholder/);
   expect(() => sandbox({ routes: [{ name: 'r', path: '/x/', upstream: 'http://logging.googleapis.com' }] })).toThrow(

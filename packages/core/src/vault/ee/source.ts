@@ -197,8 +197,8 @@ async function validate<T>(id: string, field: string, schema: StandardSchemaV1<a
   return result.value;
 }
 
-const LABEL = '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?';
-const HOST = new RegExp(`^(\\*\\.)?(${LABEL}\\.)+${LABEL}$`);
+/** A bare lowercase hostname as `URL.hostname` yields it (no scheme, port or path), optionally `*.`-prefixed. */
+const HOST = /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*$/;
 
 function assertHosts(id: string, hosts: readonly string[]): void {
   if (hosts.length === 0) throw new TypeError(`Credential source ${id} declares no hosts`);
