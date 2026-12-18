@@ -12,6 +12,7 @@ import type {
   KnowledgeSequenceItemRecord,
   KnowledgeSequenceOrderBy,
   KnowledgeSequenceRecord,
+  SearchKnowledgeSequenceItemsInput,
 } from '../storage/domains/knowledge';
 import {
   assertKnowledgePageDescriptionWithinBound,
@@ -25,7 +26,7 @@ import {
   knowledgeSequenceTypeFilter,
   knowledgeSequenceTypeMatches,
   KnowledgeUnsupportedCapabilityError,
-  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+  knowledgeLimits,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
   MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
@@ -661,7 +662,7 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
  *
  * Each title is trimmed. Before writing anything it refuses a path the importer would refuse, a
  * parent without a key path, a key over {@link MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters, a returned
- * ref whose {@link knowledgeLinkRefKey} is over {@link MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} UTF-16 units
+ * ref whose {@link knowledgeLinkRefKey} is over the store limit UTF-16 units
  * (so a `[[link]]` to it would be skipped), a page already at the path, and a page the store would
  * refuse for its key or description. On a store with transactions the parents and the page are
  * written in one transaction, so a failure writes nothing. On a store without them, a store error
@@ -690,7 +691,7 @@ async function createKnowledgePageAtPath(
     .slice(0, -1)
     .reverse()
     .map(page => page.key);
-  const problem = knowledgePagePathProblem(titles, parentKeys.length);
+  const problem = knowledgePagePathProblem(titles, parentKeys.length, knowledgeLimits(run.storage).pageDepth);
   if (problem) throw new Error(`Page name "${name}" is a path, but ${problem}.`);
   if (typeof parent !== 'string' && parentKeys.some(pageKey => pageKey === undefined)) {
     throw new Error(
@@ -710,9 +711,9 @@ async function createKnowledgePageAtPath(
   const from = parentKeys as string[];
   // The ref this returns, checked as body links check theirs, so linking to it can't be skipped.
   const ref = `${address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
-  if (address && knowledgeLinkRefKey(ref).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+  if (address && knowledgeLinkRefKey(ref).length > knowledgeLimits(run.storage).linkRefLength) {
     throw new Error(
-      `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach; use shorter titles or key.`,
+      `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${knowledgeLimits(run.storage).linkRefLength} a [[link]] can reach; use shorter titles or key.`,
     );
   }
   assertKnowledgePageDescriptionWithinBound(args.description || undefined);
@@ -821,6 +822,7 @@ function searchTool(host: KnowledgePageToolHost) {
       'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated entries, e.g. events or messages). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
       (host.semantic ? 'Items match by keyword and by meaning. ' : 'Items match by keyword only, not by meaning. ') +
       '`in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
+      'For paged keyword search of items, set `properties` ({} for all). Repeat the same search with `cursor` set to `nextCursor` until absent. ' +
       'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
       type: 'object',
@@ -841,6 +843,17 @@ function searchTool(host: KnowledgePageToolHost) {
           description:
             'Only items that happened before this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
         },
+        properties: {
+          type: 'object',
+          additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
+          description:
+            'Only keyword item hits matching every top-level property exactly, including its JSON type. Null requires a present null.',
+        },
+        cursor: {
+          type: 'string',
+          minLength: 1,
+          description: 'Last item id from nextCursor. Keep properties and all other filters the same.',
+        },
         types: typesSchema,
         untyped: untypedSchema,
       },
@@ -855,6 +868,8 @@ function searchTool(host: KnowledgePageToolHost) {
         in: inRef,
         since: sinceInput,
         until: untilInput,
+        properties,
+        cursor,
         types,
         untyped,
       } = input as {
@@ -864,6 +879,8 @@ function searchTool(host: KnowledgePageToolHost) {
         in?: string;
         since?: string;
         until?: string;
+        properties?: SearchKnowledgeSequenceItemsInput['properties'];
+        cursor?: string;
         types?: string[];
         untyped?: boolean;
       };
@@ -872,7 +889,12 @@ function searchTool(host: KnowledgePageToolHost) {
       const run = await start(host, context);
       const scopeIds = scope ? (await readableScopes(run, scope)).map(page => page.id) : undefined;
       const max = limitOf(limit);
-      const itemsOnly = !!(inRef || since || until || types || untyped);
+      // Approximate vector top-k has no exhaustive continuation. Opt into keyword paging explicitly.
+      const paged = properties !== undefined || cursor !== undefined;
+      if (paged && !run.storage.getCapabilities().supportsItemSearchOptions) {
+        throw new KnowledgeUnsupportedCapabilityError('item search property filters and cursors');
+      }
+      const itemsOnly = paged || !!(inRef || since || until || types || untyped);
       let sequenceIds: string[] | undefined;
       if (inRef) {
         const page = await run.pageOrCloseMatches(inRef);
@@ -885,7 +907,7 @@ function searchTool(host: KnowledgePageToolHost) {
       // Every scope named is a held one that doesn't exist yet: nothing can match.
       const none = scopeIds?.length === 0;
       const sequences = run.storage.sequences;
-      const itemRecords =
+      const candidates =
         words && sequences && !none
           ? await sequences.searchItems({
               query: words,
@@ -896,9 +918,13 @@ function searchTool(host: KnowledgePageToolHost) {
               until,
               ...(types ? { types } : {}),
               ...(untyped ? { untyped: true } : {}),
-              limit: max,
+              ...(properties !== undefined ? { properties } : {}),
+              ...(cursor !== undefined ? { cursor } : {}),
+              limit: paged ? max + 1 : max,
             })
           : [];
+      const nextCursor = candidates.length > max ? candidates[max - 1]?.id : undefined;
+      const itemRecords = candidates.slice(0, max);
       const sequencePages = new Map<string, KnowledgePage>();
       for (const id of new Set(itemRecords.map(item => item.sequenceId))) {
         const page = await run.storage.getPage({ id, read: run.read });
@@ -916,7 +942,7 @@ function searchTool(host: KnowledgePageToolHost) {
       let semanticWarning: string | undefined;
       let hits = lexical;
       let itemList = itemHits;
-      if (host.semantic && !none) {
+      if (host.semantic && !none && !paged) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
         // Built here, outside the vector callback, so a malformed type key throws to the caller.
         const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
@@ -1002,21 +1028,24 @@ function searchTool(host: KnowledgePageToolHost) {
           ]
         : [];
       const more = [
-        ...(hits.length === 0
-          ? [
-              `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`,
-            ]
-          : hits.length === max
+        ...(paged
+          ? []
+          : hits.length === 0
             ? [
-                max < MAX_LIMIT
-                  ? `results: showing the top ${max}. If none of these is what you need, narrow the query, raise the limit (up to ${MAX_LIMIT}), or browse with knowledge_list.`
-                  : `results: showing the top ${max}, the most one search returns. Narrow the query or scope, or browse with knowledge_list.`,
+                `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`,
               ]
-            : []),
+            : hits.length === max
+              ? [
+                  max < MAX_LIMIT
+                    ? `results: showing the top ${max}. If none of these is what you need, narrow the query, raise the limit (up to ${MAX_LIMIT}), or browse with knowledge_list.`
+                    : `results: showing the top ${max}, the most one search returns. Narrow the query or scope, or browse with knowledge_list.`,
+                ]
+              : []),
         ...readOn,
       ];
       return {
         results,
+        ...(nextCursor ? { nextCursor } : {}),
         ...(semanticTruncated ? { semanticTruncated } : {}),
         ...(semanticWarning ? { semanticWarning } : {}),
         ...(more.length ? { more } : {}),
@@ -2118,7 +2147,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       (host.allowBulkEdits
         ? 'op "delete": deletes `page` (needs owner on its scope); a page with child pages needs `withChildren` and `expectedPages`, and a scope page or a page declared in config can\'t be deleted. '
         : 'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ') +
-      '`scope` is only for where content lands (create, move destination); edits and merges take none. ' +
+      '`scope` is only for where content lands (create, move destination); an edit takes none or the page\'s own scope (any other is refused; use op "move" to change scope), and merges take none. ' +
       'Pages declared in config can be edited and merged into, but not moved, merged away or deleted.',
     inputSchema: {
       type: 'object',
@@ -2129,7 +2158,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           minLength: 1,
           description: `The page to edit, move, merge or delete. ${pageRefDescription}`,
         },
-        scope: { type: 'string', minLength: 1, description: 'Create: the home scope. Move: the destination scope.' },
+        scope: {
+          type: 'string',
+          minLength: 1,
+          description:
+            "Create: the home scope. Move: the destination scope. Edit: optional, must be the page's own scope.",
+        },
         parent: {
           type: 'string',
           minLength: 1,
@@ -2295,8 +2329,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'write') {
         if (args.page) {
-          if (args.scope || args.parent || args.key) {
-            throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
+          if (args.parent || args.key) {
+            throw new Error('Editing a page takes no parent or key; use op "move" to relocate it.');
           }
           if (
             args.name === undefined &&
@@ -2306,8 +2340,39 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
+          // A scope naming the page's own home (by address or id) is redundant, so it's ignored; any other is a move.
+          const notItsScope = (address: string) =>
+            new Error(
+              `"${args.page}" lives in scope "${address}"; editing it takes that scope or none. Use op "move" to relocate it.`,
+            );
+          const checkScope = async (home: KnowledgePage) => {
+            if (!args.scope) return;
+            const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+            if (!named?.isScope || named.id !== home.id) throw notItsScope(home.address ?? home.id);
+          };
+          if (args.scope) {
+            // Checked before the lookup below can create a held scope left for its first write, so a refused
+            // edit leaves it uncreated.
+            const existing = await run
+              .page(args.page, undefined, { createsNothing: true })
+              .catch((error: unknown) => error as Error);
+            if (existing instanceof Error) {
+              if (!(existing instanceof KnowledgeNotFoundError)) throw existing;
+              // Not there yet: the lookup below may create its scope, so the scope must be the one the reference
+              // points into. The lookup and the check after it still decide whether the edit is allowed.
+              const addresses = run.addressesOf(args.page);
+              if (!addresses.length) throw existing;
+              const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+              const scope = (named?.isScope && named.address) || args.scope;
+              if (!addresses.includes(scope)) throw notItsScope(addresses[0]!);
+            } else {
+              await checkScope(await run.scopeOf(existing));
+            }
+          }
           const page = await run.page(args.page, 'editor');
-          await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
+          const home = await run.scopeOf(page);
+          await run.require(home, 'editor', 'Editing a page');
+          await checkScope(home);
           if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
             throw new Error(
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,

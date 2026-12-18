@@ -99,12 +99,29 @@ Sequence items match by keyword, and by meaning when the Knowledge instance has 
       isOptional: true,
     },
     { name: 'untyped', type: 'boolean', description: 'Only items without a type.', isOptional: true },
+    {
+      name: 'properties',
+      type: 'Record<string, string | number | boolean | null>',
+      description:
+        'Return only keyword item hits matching all these top-level properties before ranking. Use {} to page through all keyword item hits.',
+      isOptional: true,
+    },
+    {
+      name: 'cursor',
+      type: 'string',
+      description: 'The previous search’s nextCursor, with the same query and filters.',
+      isOptional: true,
+    },
   ]}
 />
 
 Returns `{ results }`, each `{ type: 'page', page }`, `{ type: 'note', page, note }` or `{ type: 'item', page, item }`. An item is `{ ref, externalId, occurredAt?, position?, editedAt?, deleted?, type?, title?, page?, body?, links?, properties? }`: fields it doesn't have are left out, and `page` is the ref of the child page it stands for. The result's own `page` is its sequence. A page result's `page` can also include body matches: a `snippet` of about 60 tokens around the words that matched, not counting the `…` it puts where the body was cut; the `line` the snippet is centred on, numbered as `knowledge_read` numbers lines; and `matchingLines`, how many lines contain a matched word. Every line of the snippet carries its line number, as in `knowledge_read` (`9│Any reimbursement over $500 needs a manager.`), and a line cut at either end keeps its number and the `…`. When the nearest markdown heading above the snippet isn't in it, the snippet starts with that heading line and its number (`6│## Expenses`), then the excerpt. The matching is the search's own (quote marks removed, case-insensitive), so these fields are included only when the body contains at least one of the words, and left out when only the name or description matched. When any page result has them, `more` says how to read on from `line` with `knowledge_read` (`from`) or see every match (`match`). Snippets are built only for pages the run can read.
 
-These searches also return `more`:
+With `properties`, search returns items by keyword only, even with semantic search enabled. For example, `{ "query": "release", "properties": { "region": "eu", "edition": 2 } }` matches the number `2`, not the string `"2"`. Strings are case-sensitive. A `null` value requires a present property with that value.
+
+When the result includes `nextCursor`, repeat the same search with that value as `cursor`. Stop when `nextCursor` is absent. Each call checks access again. This isn't a snapshot: if the last item stops matching or becomes unreadable, start again. Upgrade your storage adapter with Core before using these options. Hosted searches also need an updated `@mastra/platform` client and a service that supports `searchSequenceItemsWithOptions`. If the store or service lacks support, `knowledge_search` throws `KnowledgeUnsupportedCapabilityError` instead of returning unfiltered results.
+
+Without `properties` or `cursor`, these searches also return `more`:
 
 - A search that finds nothing suggests different key words or `knowledge_list`:
 
@@ -309,7 +326,7 @@ With `order: 'oldest'`, changes come in an order where none can land behind a cu
 
 ## `knowledge_page`
 
-Creates, edits, moves, merges and deletes pages. `scope` only names the destination: the home scope on create, the target scope on move. Edits and merges take no `scope`, and a delete ignores it. All three act on the page's own scope.
+Creates, edits, moves, merges and deletes pages. `scope` only names the destination: the home scope on create, the target scope on move. An edit takes no `scope` or the page's own scope, by address or id; any other scope is refused, so use `op: 'move'` to change it. Merges take no `scope`, and a delete ignores it. All three act on the page's own scope.
 
 <PropertiesTable
   content={[
@@ -322,7 +339,8 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     {
       name: 'scope',
       type: 'string',
-      description: 'Create: the home scope. Move: the destination scope.',
+      description:
+        "Create: the home scope. Move: the destination scope. Edit: optional; only the page's own scope is accepted.",
       isOptional: true,
     },
     {
@@ -417,7 +435,7 @@ Lines 1–150 run past what one knowledge_read from line 1 shows, so this can't 
 
 A `body` that still has the line numbers from a read is refused: `This body still has the line numbers a knowledge_read put in front of each line ("12│"). Write the text without them.`
 
-A `write` returns `{ page, createdParents?, rewrittenLinks?, unresolvedLinks?, uncheckedLinks?, hint? }`. On create, a `name` with `/` is a path: `runbooks/deploy` creates a page titled `deploy` under `runbooks`, below `parent` or at the scope root. Each segment is trimmed, so `CI / CD` makes `CD` under `CI`. Each earlier segment is keyed as the importer keys a path folder (`/`, `#`, `%`, `:` and `~` escaped). A page already at that key path is reused, and a missing one is created with an empty body. `createdParents` lists the parents this write created, each as `{ id, name, ref }`, and is left out when it created none. The new page takes `key` when given, else its title's key. The create is refused before anything is written when a segment is empty or blank (`a//b`, `/a`, `a/`), a page key is longer than 255 characters, the returned `ref` is longer than the 512 UTF-16 units a `[[link]]` can reach, the page would sit more than 10 levels below its scope, `parent` or one of its parents has no key, a page already has that key path, or the new page's `key` or `description` would be refused. On stores with transactions the parents and the page are written in one transaction: a failed create writes nothing. On stores without them, a store error after some parents were made leaves those parents. A held scope (and its held `belongsTo` parent) that the create made for its first write is left too, since it's made before the parents. Concurrent creates that need the same missing parent share one, and a concurrent create of the same page is refused as already existing. A title can't contain `/` on create: rename the page afterwards to give it one. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates?, incomplete? }`: `candidates` holds the refs of the readable pages an ambiguous name matches, plus the address of a held scope with that name that hasn't been created yet. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. Before the write, a bare `[[key]]` that the run and the link index don't resolve to the same page is looked up by key near the page. The search checks the parent first, then each ancestor up to the scope. At each one it looks directly under it and one level below, and it stops at the first ancestor with a match. It only sees pages the run can read. One match is rewritten to its full ref and listed in `rewrittenLinks` as `{ ref, to }`. Several matches leave the link as written and come back as `candidates`. The search spends at most 200 lookups per write. A ref it couldn't finish comes back with `incomplete: true`, and the page may still exist. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
+A `write` returns `{ page, createdParents?, rewrittenLinks?, unresolvedLinks?, uncheckedLinks?, hint? }`. On create, a `name` with `/` is a path: `runbooks/deploy` creates a page titled `deploy` under `runbooks`, below `parent` or at the scope root. Each segment is trimmed, so `CI / CD` makes `CD` under `CI`. Each earlier segment is keyed as the importer keys a path folder (`/`, `#`, `%`, `:` and `~` escaped). A page already at that key path is reused, and a missing one is created with an empty body. `createdParents` lists the parents this write created, each as `{ id, name, ref }`, and is left out when it created none. The new page takes `key` when given, else its title's key. The create is refused before anything is written when a segment is empty or blank (`a//b`, `/a`, `a/`), a page key is longer than 255 characters, the returned `ref` is longer than the store's [link limit](./limits), the page would exceed the store's nesting limit, `parent` or one of its parents has no key, a page already has that key path, or the new page's `key` or `description` would be refused. On stores with transactions the parents and the page are written in one transaction: a failed create writes nothing. On stores without them, a store error after some parents were made leaves those parents. A held scope (and its held `belongsTo` parent) that the create made for its first write is left too, since it's made before the parents. Concurrent creates that need the same missing parent share one, and a concurrent create of the same page is refused as already existing. A title can't contain `/` on create: rename the page afterwards to give it one. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates?, incomplete? }`: `candidates` holds the refs of the readable pages an ambiguous name matches, plus the address of a held scope with that name that hasn't been created yet. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. Before the write, a bare `[[key]]` that the run and the link index don't resolve to the same page is looked up by key near the page. The search checks the parent first, then each ancestor up to the scope. At each one it looks directly under it and one level below, and it stops at the first ancestor with a match. It only sees pages the run can read. One match is rewritten to its full ref and listed in `rewrittenLinks` as `{ ref, to }`. Several matches leave the link as written and come back as `candidates`. The search spends at most 200 lookups per write. A ref it couldn't finish comes back with `incomplete: true`, and the page may still exist. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
 
 | Operation | Role needed |
 | - | - |
@@ -441,7 +459,8 @@ Errors:
 ```text
 Creating a page needs scope and name.
 Editing a page needs at least one of name, description or body.
-Editing a page takes no scope, parent or key; use op "move" to relocate it.
+Editing a page takes no parent or key; use op "move" to relocate it.
+"org:acme#policies/escalation" lives in scope "org:acme"; editing it takes that scope or none. Use op "move" to relocate it.
 Moving a page needs the destination scope.
 Merging needs into: the page that remains.
 "Escalation" has child pages; move or delete them first.

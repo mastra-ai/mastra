@@ -120,8 +120,8 @@ export function useBoardContent(
       .map(phase => phase.id),
   );
   // Any card the board gave up on may run its phase again, as the server allows for every phase run it
-  // stopped retrying, failed decision or not: retrying that decision as it is would start its run while the
-  // board still counts the attempts it gave up after.
+  // stopped retrying, failed decision or not. Running the phase again works on every such card, also one
+  // whose failure the board never retries, and continues a skill phase's work in the card's session.
   const givenUpCandidates =
     decisions.isCurrent && sessions.current && !phases.isPlaceholderData
       ? (phases.data?.workItems ?? []).filter(

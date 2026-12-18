@@ -1,4 +1,5 @@
 import { Button } from '@mastra/playground-ui/components/Button';
+import { GithubIcon } from '@mastra/playground-ui/icons/GithubIcon';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { SegmentedControl, SegmentedControlItem } from '@mastra/playground-ui/components/SegmentedControl';
@@ -7,13 +8,16 @@ import { useDebouncedValue } from '@mastra/playground-ui/hooks/use-debounced-val
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
 import { useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import { queryKeys } from '../../../../api/keys';
 import { useGitLabProjectsQuery, useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
+import { useGithubSwitchQuery } from '../../../../hooks/useGithubApps';
 import { useGithubReposQuery, useRefreshGithubReposMutation } from '../../../../hooks/useGithubRepos';
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
 import { gitLabProjectRepository } from '../../factory/services/gitlab';
+import { GITHUB_ADMIN_REQUIRED } from '../../settings/components/GithubAppsSwitch';
+import { GithubPlatformManageLink } from '../../settings/components/GithubConnectionControls';
 import type { GithubStatus, SourceControlRepository } from '../services/github';
 import { githubCallbackAwaitsAccess } from '../services/githubCallbackRecovery';
 import { defaultFactoryName } from '../services/onboardingFlow';
@@ -21,6 +25,8 @@ import { gitLabUnavailableReason, githubUnavailableReason, repositoryHost } from
 import type { SourceControlHost } from '../services/sourceControlHosts';
 import type { GitHubAppCallbackResult } from './GitHubAppCallbackHandler';
 import { OnboardingConnectionSkeleton } from './onboarding/OnboardingConnectionSkeleton';
+import { OnboardingConnectionRow } from './onboarding/OnboardingConnectionRow';
+import { OnboardingGithubAppsRows } from './onboarding/OnboardingGithubAppsRows';
 import { OnboardingGithubHostRow } from './onboarding/OnboardingGithubHostRow';
 import { OnboardingGithubNotice } from './onboarding/OnboardingGithubNotice';
 import { OnboardingGitlabHostRow } from './onboarding/OnboardingGitlabHostRow';
@@ -77,7 +83,22 @@ export function VcsFactoryStep({
   const search = query === '' ? '' : debouncedQuery;
   const queryClient = useQueryClient();
   const githubStatus = useGithubStatusQuery();
-  const connected = githubStatus.data?.connected === true;
+  // On a server that offers the GitHub app, an org that hasn't switched sets GitHub up on it and never sees the
+  // legacy app: an admin installs the app, and the org switches to it (on its own with nothing on the legacy app
+  // to move, otherwise once the admin confirms). Until then its legacy installations don't count as connected.
+  // A server without the app connects GitHub as before.
+  const offerApps = githubStatus.data?.mode === 'legacy';
+  const connected = githubStatus.data?.connected === true && !offerApps;
+  const githubSwitch = useGithubSwitchQuery(offerApps);
+  const awaitingSwitch = offerApps && githubSwitch.isPending;
+  const switchStatus = offerApps && githubSwitch.data?.mode === 'legacy' ? githubSwitch.data : undefined;
+  // The org switched after GitHub status was cached: refetch it, so the page shows GitHub connected.
+  const switchedSinceStatus = offerApps && githubSwitch.data?.mode === 'connect';
+  useEffect(() => {
+    if (switchedSinceStatus) void queryClient.invalidateQueries({ queryKey: queryKeys.githubStatus() });
+  }, [switchedSinceStatus, queryClient]);
+  // Status lists only usable legacy installations; the plan also counts suspended ones the switch still moves.
+  const movingFromLegacy = switchStatus?.plan?.moving === true || (githubStatus.data?.installations.length ?? 0) > 0;
   const gitlabStatus = useGitLabStatusQuery();
   const gitlabConfigured = Boolean(gitlabStatus.data?.enabled && gitlabStatus.data.configured);
   const anyHostReady = connected || gitlabConfigured;
@@ -99,7 +120,7 @@ export function VcsFactoryStep({
   // A failed first load has no list; its empty-list text would wrongly blame repository access.
   const repositoriesFailed = repositoryQuery.isError && repositoryQuery.data === undefined;
   const refreshFailed = host === 'github' && refreshRepos.isError;
-  const statusPending = githubStatus.isPending || gitlabStatus.isPending;
+  const statusPending = githubStatus.isPending || gitlabStatus.isPending || awaitingSwitch;
   const settleCustomName = () => {
     if (customName === undefined) return;
     const trimmed = customName.trim();
@@ -191,7 +212,9 @@ export function VcsFactoryStep({
         )
       }
       notice={
-        // With no host ready both host rows show, so GitHub's notice belongs there too.
+        // With no host ready both host rows show, so GitHub's notice belongs there too. Its notices are about
+        // installing the legacy app, which an org that hasn't switched isn't offered.
+        !offerApps &&
         (host === 'github' || !anyHostReady) && (
           <OnboardingGithubNotice
             callback={githubCallback}
@@ -209,9 +232,13 @@ export function VcsFactoryStep({
         showRepositories &&
         host === 'github' && (
           <>
-            <Button variant="ghost" size="sm" onClick={() => onManageConnection(selected)}>
-              Manage access
-            </Button>
+            {githubStatus.data?.mode === 'connect' ? (
+              <GithubPlatformManageLink status={githubStatus.data} />
+            ) : (
+              <Button variant="ghost" size="sm" onClick={() => onManageConnection(selected)}>
+                Manage access
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -240,7 +267,25 @@ export function VcsFactoryStep({
       )}
       {(showGithubRow || showGitlabRow) && (
         <OnboardingInset>
-          {showGithubRow && (
+          {showGithubRow && switchStatus && (
+            <OnboardingGithubAppsRows status={switchStatus} moving={movingFromLegacy} />
+          )}
+          {showGithubRow && offerApps && !switchStatus && (
+            <OnboardingConnectionRow
+              name="GitHub"
+              icon={<GithubIcon />}
+              description={githubSwitch.isError ? "Couldn't load GitHub." : GITHUB_ADMIN_REQUIRED}
+              tone={githubSwitch.isError ? 'error' : 'muted'}
+              action={
+                githubSwitch.isError ? (
+                  <Button variant="ghost" loading={githubSwitch.isFetching} onClick={() => void githubSwitch.refetch()}>
+                    Retry
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
+          {showGithubRow && !offerApps && (
             <OnboardingGithubHostRow
               redirecting={githubRedirecting}
               unavailableReason={githubUnavailableReason(githubStatus.data?.reason)}
