@@ -40,6 +40,36 @@ it.each([true, false])('checks nullability behind local references (strict: %s)'
   expect(await compat['~standard'].validate({ a: null, b: null })).toEqual({ value: { a: null, b: undefined } });
 });
 
+it('charges enum checks to the same nullability budget as optional fields', () => {
+  const convert = (size: number) =>
+    toOpenAIJSONSchema(
+      {
+        type: 'object',
+        properties: { label: { type: 'string' }, choice: { enum: Array.from({ length: size }, (_, i) => i) } },
+      },
+      { strict: false },
+    );
+  // Two optional fields leave 9,998 checks for the enum values.
+  expect(() => convert(9999)).toThrow(OpenAISchemaLimitError);
+  expect(convert(9998)).toHaveProperty('x-optional', ['label', 'choice']);
+});
+
+it('shares the nullability budget across fields using the same recursive definition', () => {
+  const field = { $ref: '#/definitions/value' };
+  const convert = (count: number) =>
+    toOpenAIJSONSchema(
+      {
+        type: 'object',
+        properties: Object.fromEntries(Array.from({ length: count }, (_, i) => [`field${i}`, field])),
+        definitions: { value: { anyOf: [field, { type: 'null' }] } },
+      },
+      { strict: true },
+    );
+  // Each field visits the reference, definition, back edge and null branch.
+  expect(() => convert(2501)).toThrow(OpenAISchemaLimitError);
+  expect(convert(2500)).toHaveProperty('x-optional', []);
+});
+
 it('reports a schema limit for deep reference chains when checking optional fields', () => {
   const definitions: Record<string, JSONSchema7> = { end: { type: 'string' } };
   let field = { $ref: '#/definitions/end' };
