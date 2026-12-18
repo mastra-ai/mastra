@@ -1,5 +1,5 @@
 import type { McpServerListResponse } from '@mastra/client-js';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { ToolsIcon } from '@mastra/playground-ui/icons/ToolsIcon';
@@ -28,6 +28,9 @@ export interface McpServersListProps {
 const sortAccessors = {
   name: (server: McpServer) => server.name || server.id,
 };
+
+const CENTERED = { align: 'center' } as const;
+const LOADING_COLUMNS = [{}, {}, CENTERED, CENTERED, CENTERED];
 
 function McpServerRow({ server, rowProps }: { server: McpServer; rowProps?: Record<string, unknown> }) {
   const { paths, Link } = useLinkComponent();
@@ -70,10 +73,6 @@ export function McpServersList({ mcpServers, isLoading, search = '', sort, onSor
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
 
-  if (isLoading) {
-    return <DataListSkeleton columns="auto 1fr auto auto auto" />;
-  }
-
   return (
     <DataList columns="auto 1fr auto auto auto" scrollRef={containerRef}>
       <DataList.Top>
@@ -94,11 +93,17 @@ export function McpServersList({ mcpServers, isLoading, search = '', sort, onSor
         <DataList.TopCellSmart long="Workflows" short={<WorkflowIcon />} tooltip="Workflow tools" align="center" />
       </DataList.Top>
 
-      {filteredData.length === 0 && search ? <DataList.NoMatch message="No MCP Servers match your search" /> : null}
+      {!isLoading && filteredData.length === 0 && search ? (
+        <DataList.NoMatch message="No MCP Servers match your search" />
+      ) : null}
 
-      {filteredData.map((server, index) => (
-        <McpServerRow key={server.id} server={server} rowProps={getRowProps(index)} />
-      ))}
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading MCP servers" columns={LOADING_COLUMNS} />
+      ) : (
+        filteredData.map((server, index) => (
+          <McpServerRow key={server.id} server={server} rowProps={getRowProps(index)} />
+        ))
+      )}
     </DataList>
   );
 }

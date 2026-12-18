@@ -1,12 +1,11 @@
 import type { GetAgentResponse, GetToolResponse } from '@mastra/client-js';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
-import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { sortBy } from '@mastra/playground-ui/sort/sort-by';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
-import { truncateString } from '@mastra/playground-ui/utils/truncate-string';
 import { useMemo } from 'react';
+import { ToolRow } from './tool-row';
 import { prepareToolsTable } from '@/domains/tools/utils/prepareToolsTable';
 import type { ToolWithAgents } from '@/domains/tools/utils/prepareToolsTable';
 
@@ -29,6 +28,8 @@ const sortAccessors = {
   agents: (tool: ToolWithAgents) => tool.agents.length,
 };
 
+const LOADING_COLUMNS = [{}, {}, { align: 'center' }] as const;
+
 export function ToolsList({
   tools,
   agents,
@@ -38,8 +39,6 @@ export function ToolsList({
   onSortChange,
   selectedToolId,
 }: ToolsListProps) {
-  const { paths, Link } = useLinkComponent();
-
   const toolData = useMemo(() => prepareToolsTable(tools, agents), [tools, agents]);
 
   const filteredData = useMemo(
@@ -53,10 +52,6 @@ export function ToolsList({
   );
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
-
-  if (isLoading) {
-    return <DataListSkeleton columns="auto 1fr auto" />;
-  }
 
   const sortFor = (key: ToolsSortKey) => (sort?.key === key ? sort.direction : undefined);
 
@@ -85,27 +80,17 @@ export function ToolsList({
         )}
       </DataList.Top>
 
-      {filteredData.length === 0 && search ? <DataList.NoMatch message="No Tools match your search" /> : null}
+      {!isLoading && filteredData.length === 0 && search ? (
+        <DataList.NoMatch message="No Tools match your search" />
+      ) : null}
 
-      {filteredData.map((tool, index) => {
-        const name = truncateString(tool.id, 50);
-        const description = truncateString(tool.description ?? '', 200);
-        const agentsCount = tool.agents.length;
-
-        return (
-          <DataList.RowLink
-            key={tool.id}
-            to={paths.toolLink(tool.id)}
-            LinkComponent={Link}
-            featured={tool.id === selectedToolId}
-            {...getRowProps(index)}
-          >
-            <DataList.NameCell>{name}</DataList.NameCell>
-            <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-            <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
-          </DataList.RowLink>
-        );
-      })}
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading tools" columns={LOADING_COLUMNS} />
+      ) : (
+        filteredData.map((tool, index) => (
+          <ToolRow key={tool.id} tool={tool} featured={tool.id === selectedToolId} rowProps={getRowProps(index)} />
+        ))
+      )}
     </DataList>
   );
 }

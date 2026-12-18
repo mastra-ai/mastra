@@ -1,11 +1,20 @@
-import { DATASETS_LIST_COLUMNS } from './helpers';
-import { DataListSkeleton } from '@/ds/components/DataList';
+import { DatasetsListHeader } from './datasets-list-header';
+import { DatasetsListRoot } from './datasets-list-root';
+import type { DatasetsListProps } from './datasets-list-root';
+import { DataList } from '@/ds/components/DataList';
 
-/** The list's place while the host loads the first page: the same columns, skeleton rows. */
-export function DatasetsListSkeleton() {
+export type DatasetsListSkeletonProps = Pick<DatasetsListProps, 'sort' | 'onSortChange'>;
+
+/** The list's place while the host loads the first page: the real header over loading rows. */
+export function DatasetsListSkeleton({ sort, onSortChange }: DatasetsListSkeletonProps) {
   return (
-    <div role="status" aria-label="Loading datasets" className="h-full min-h-0">
-      <DataListSkeleton columns={DATASETS_LIST_COLUMNS} />
+    <div className="h-full min-h-0">
+      <DatasetsListRoot datasets={[]} sort={sort} onSortChange={onSortChange}>
+        <DataList.LoadingHeader>
+          <DatasetsListHeader />
+        </DataList.LoadingHeader>
+        <DataList.LoadingRows label="Loading datasets" />
+      </DatasetsListRoot>
     </div>
   );
 }

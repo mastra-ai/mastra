@@ -68,7 +68,7 @@ export function DatasetItemsBody({ dataset, selection, addActions, menu, toolbar
     return (
       <DatasetItemsLayout
         toolbar={<DatasetItems.Toolbar end={toolbarActions} />}
-        list={<DatasetItems.ListSkeleton />}
+        list={<DatasetItems.ListSkeleton sort={sort} onSortChange={onSortChange} />}
       />
     );
   }

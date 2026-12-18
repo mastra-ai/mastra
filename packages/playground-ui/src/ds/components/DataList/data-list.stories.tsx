@@ -409,8 +409,29 @@ export const Empty: Story = {
   ),
 };
 
+/** Rows still loading inside the real list: its header stays, and bars follow each column's `align`. */
 export const Loading: Story = {
-  render: () => <DataListSkeleton columns={COLUMNS} numberOfRows={5} />,
+  render: () => (
+    <DataList columns="minmax(0,1fr) 8rem 8rem">
+      <DataList.Top>
+        <DataList.TopCell>Model</DataList.TopCell>
+        <DataList.TopCell align="center">Streamed</DataList.TopCell>
+        <DataList.TopCell align="end">Duration</DataList.TopCell>
+      </DataList.Top>
+      <DataList.LoadingRows label="Loading runs" columns={[{}, { align: 'center' }, { align: 'end' }]} />
+    </DataList>
+  ),
+};
+
+/** The whole list while the real one isn't mounted yet, with its column labels. */
+export const LoadingSkeleton: Story = {
+  render: () => (
+    <DataListSkeleton
+      label="Loading runs"
+      columns="minmax(0,1fr) 8rem 8rem"
+      headers={['Model', { label: 'Streamed', align: 'center' }, { label: 'Duration', align: 'end' }]}
+    />
+  ),
 };
 
 /** Horizontal and vertical scrolling with a sticky header and first column. */

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { TracesListViewTrace } from './traces-list-types';
+import type { DataListAlign } from '@/ds/components/DataList';
 
 /**
  * One column of a `TracesList`: its persisted key, its grid track, its header cell and the cell it draws
@@ -10,6 +11,8 @@ export type TracesListColumn = {
   key: string;
   /** The column's grid track, e.g. `7rem` or `minmax(8rem,1fr)`. */
   width: string;
+  /** The `align` its header and cells have, so the loading rows match. Defaults to `start`. */
+  align?: DataListAlign;
   /** The header cell, e.g. `<TracesDataList.TopCell>Model</TracesDataList.TopCell>`. */
   header: ReactNode;
   /** The cell drawn for a row. */

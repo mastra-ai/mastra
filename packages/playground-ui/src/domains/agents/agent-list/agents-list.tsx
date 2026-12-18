@@ -3,7 +3,7 @@ import type { AgentCapability } from './agent-capabilities';
 import { ALL_AGENT_CAPABILITIES } from './agent-capabilities';
 import { AgentRow } from './agent-row';
 import type { AgentsSort } from './agents-sort';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 import { TextAndIcon } from '@/ds/components/Text';
 import { AgentIcon } from '@/ds/icons/AgentIcon';
 import { ToolsIcon } from '@/ds/icons/ToolsIcon';
@@ -21,6 +21,8 @@ export interface AgentsListProps {
 
 const agentsListColumns = (count: number) => `minmax(12rem,20rem) minmax(0,1fr) auto${' auto'.repeat(count)}`;
 
+const CENTERED = { align: 'center' } as const;
+
 const nameSortByDirection = { asc: 'name-asc', desc: 'name-desc' } as const;
 const directionByNameSort = { 'name-asc': 'asc', 'name-desc': 'desc', default: undefined } as const;
 
@@ -34,10 +36,6 @@ export function AgentsList({
 }: AgentsListProps) {
   const columns = agentsListColumns(capabilities.length);
   const { containerRef, getRowProps } = useDataListKeyboard({ count: agents.length, global: true });
-
-  if (isLoading) {
-    return <DataListSkeleton columns={columns} fit="container" />;
-  }
 
   return (
     <DataList columns={columns} fit="container" scrollRef={containerRef}>
@@ -77,11 +75,20 @@ export function AgentsList({
         ) : null}
       </DataList.Top>
 
-      {agents.length === 0 && hasSearch ? <DataList.NoMatch message="No Agents match your search" /> : null}
+      {!isLoading && agents.length === 0 && hasSearch ? (
+        <DataList.NoMatch message="No Agents match your search" />
+      ) : null}
 
-      {agents.map((agent, index) => (
-        <AgentRow key={agent.id} agent={agent} rowProps={getRowProps(index)} capabilities={capabilities} />
-      ))}
+      {isLoading ? (
+        <DataList.LoadingRows
+          label="Loading agents"
+          columns={[{}, {}, CENTERED, ...capabilities.map(() => CENTERED)]}
+        />
+      ) : (
+        agents.map((agent, index) => (
+          <AgentRow key={agent.id} agent={agent} rowProps={getRowProps(index)} capabilities={capabilities} />
+        ))
+      )}
     </DataList>
   );
 }
