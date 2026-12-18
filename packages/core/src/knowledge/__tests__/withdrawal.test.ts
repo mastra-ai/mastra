@@ -79,6 +79,151 @@ describe('withdrawal transactions', () => {
     const rebase = Reflect.get(store, 'rebaseActivityFeed');
     if (rebase) await expect(rebase()).rejects.toMatchObject(unsupported);
   });
+  const ref = (id: string, version = 1) => ({ namespaceId: 'tenant', entity: { kind: 'page' as const, id }, version });
+  it('keeps versioned export receipts ordered and invalidates stale snapshots on withdrawal', async () => {
+    await store.transaction(async tx => {
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      const stamp = await ledger.readStamp();
+      const a = ref(pageId);
+      await ledger.record(a, []);
+      const b = ref((await tx.createPage({ parentId: scopeId, name: 'Summary', provenance })).id);
+      await ledger.record(b, [a]);
+      const c = ref((await tx.createPage({ parentId: scopeId, name: 'Digest', provenance })).id);
+      await ledger.record(c, [b]);
+      expect(
+        await ledger.readReceipts({ stamp, refs: [a, ref(pageId, 2), { ...a, namespaceId: 'foreign' }, a, c] }),
+      ).toMatchObject([
+        { state: 'live' },
+        { state: 'stale' },
+        { state: 'unknown' },
+        { state: 'live' },
+        { state: 'live' },
+      ]);
+      const withdrawal = { groupId: 'one', entities: [a.entity], sources: [], expected: [a] };
+      await ledger.mark(withdrawal);
+      await ledger.mark(withdrawal);
+      await expect(ledger.assertCurrent(stamp)).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+      const current = await ledger.readStamp();
+      expect(current).toEqual({ ...stamp, generation: '1', withdrawalWatermark: '1' });
+      expect(await ledger.readReceipts({ stamp: current, refs: [c] })).toEqual([{ state: 'withdrawn' }]);
+      await expect(ledger.check([c.entity])).rejects.toMatchObject(denied);
+    });
+    expect(await store.getPage({ id: pageId, read: 'all' })).toBeNull();
+  });
+  it('does not certify missing, cyclic, stale or foreign derivations', async () => {
+    await store.transaction(async tx => {
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      const a = ref(pageId);
+      await ledger.record(a, []);
+      for (const parent of [ref('missing'), ref('summary'), ref(pageId, 2), { ...a, namespaceId: 'foreign' }]) {
+        await expect(ledger.record(ref('summary'), [parent])).rejects.toThrow();
+      }
+      await expect(
+        ledger.mark({ groupId: 'stale', entities: [a.entity], sources: [], expected: [ref(pageId, 2)] }),
+      ).rejects.toThrow();
+      expect((await ledger.readStamp()).generation).toBe('0');
+    });
+  });
+  it('retains source lineage after release and refuses takeover on a different binding', async () => {
+    const node = {
+      bindingId: 'first',
+      sourceId: 'a',
+      pageId,
+      kind: null,
+      parentSourceId: null,
+      aliases: [],
+      unresolvedLinks: [],
+      links: [],
+      linkSection: null,
+      template: null,
+      stub: false,
+      adopted: false,
+      unsettled: false,
+    };
+    await store.transaction(async tx => {
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      const rows = tx.importers!;
+      const register = (id: string) => rows.registerBinding({ id, importer: 'notes', target: 'org:acme#docs' });
+      await register('first');
+      await rows.saveNode(node);
+      await rows.deleteNode('first', 'a');
+      await rows.retireBinding('first');
+      const stamp = await ledger.readStamp();
+      expect(await ledger.readReceipts({ stamp, refs: [ref(pageId)] })).toMatchObject([
+        { state: 'live', receipt: { origin: 'imported', sources: [{ sourceRef: expect.any(String) }] } },
+      ]);
+      await ledger.mark({ groupId: 'g', entities: [ref(pageId).entity], sources: [] });
+      await register('second');
+      await expect(rows.saveNode({ ...node, bindingId: 'second', pageId: scopeId })).rejects.toMatchObject(denied);
+      await expect(rows.dangerouslyClearAll()).rejects.toMatchObject({ name: 'KnowledgeUnsupportedCapabilityError' });
+    });
+  });
+  it('rejects orphaned key rotation and preserves old source markers through a verified overlap', async () => {
+    await store.transaction(async tx => {
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      await ledger.link(ref(pageId).entity, 'old');
+      await ledger.mark({ groupId: 'old', entities: [], sources: ['old'] });
+      const stamp = await ledger.readStamp();
+      await expect(ledger.rotate(stamp, [])).rejects.toThrow();
+      await ledger.rotate(stamp, [{ from: 'old', to: 'new' }]);
+      await expect(ledger.check([], ['new'])).rejects.toMatchObject(denied);
+      expect(await ledger.readStamp()).toEqual({ ...stamp, generation: '2' });
+    });
+  });
+  it('rejects a changed subtree and keeps unrelated pages readable after an exact retry', async () => {
+    await store.transaction(async tx => {
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      const root = await tx.createPage({ parentId: scopeId, key: 'root', name: 'Root', provenance });
+      const child = await tx.createPage({ parentId: root.id, key: 'child', name: 'Child', provenance });
+      const request = { groupId: 'tree', rootId: root.id, expected: [ref(root.id)] };
+      await expect(ledger.withdrawTree(request)).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+      const confirmed = { ...request, expected: [ref(child.id), ref(root.id)] };
+      await ledger.withdrawTree(confirmed);
+      await ledger.withdrawTree(confirmed);
+      expect((await ledger.readStamp()).generation).toBe('1');
+    });
+    expect(await store.getPageByPath({ scopeId, path: ['root', 'child'], read: 'all' })).toBeNull();
+    expect(await store.getPage({ id: pageId, read: 'all' })).toMatchObject({ id: pageId });
+    await expect(store.listPageActivity({ read: 'all' })).rejects.toMatchObject({
+      name: 'KnowledgeUnsupportedCapabilityError',
+    });
+  });
+  it('does not reuse a stale receipt after a direct edit or restore', async () => {
+    await store.transaction(async tx => {
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      const note = await tx.addNote({ pageId, text: 'fact', stampScopeIds: [scopeId], mentions: [], provenance });
+      const updated = await tx.updatePage({ id: pageId, expectedVersion: 1, body: 'text', provenance });
+      const stamp = await ledger.readStamp();
+      const n = { namespaceId: 'tenant', entity: { kind: 'note' as const, id: note.id }, version: note.version };
+      expect(await ledger.readReceipts({ stamp, refs: [ref(pageId), ref(pageId, updated.version), n] })).toMatchObject([
+        { state: 'stale' },
+        { state: 'live' },
+        { state: 'live' },
+      ]);
+      await ledger.mark({ groupId: 'note', entities: [n.entity], sources: [], expected: [n] });
+      expect(await tx.getNote({ id: note.id, read: 'all' })).toBeNull();
+      await expect(tx.restoreNote({ id: note.id, provenance })).rejects.toMatchObject(denied);
+    });
+  });
+  it('keeps namespace and key identities pinned and frames source tuples without collisions', async () => {
+    const { withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
+    const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const a = withdrawalResolver(key, { tenant: 'tenant', provider: 'test', namespace: 'space', keyVersion: '1' });
+    const b = withdrawalResolver(key, { tenant: 'other', provider: 'test', namespace: 'space', keyVersion: '1' });
+    expect(await a('a:b', 'c')).not.toBe(await a('a', 'b:c'));
+    expect(await a('é')).not.toBe(await a('e\u0301'));
+    expect(await a('a')).not.toBe(await b('a'));
+    await store.transaction(async tx => {
+      await tx.withdrawals!.provision('tenant');
+      await expect(tx.withdrawals!.provision('other')).rejects.toThrow();
+    });
+  });
   it('binds a group to exactly one canonical membership', async () => {
     const mark = (sources: string[]) =>
       store.transaction(tx => tx.withdrawals!.mark({ groupId: 'g', entities: [], sources }));
