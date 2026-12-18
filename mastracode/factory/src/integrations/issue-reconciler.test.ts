@@ -401,6 +401,15 @@ describe('issue reconcilers', () => {
     expect(updated?.metadata).toMatchObject({ authorTrusted: false });
   });
 
+  it('repairs drifted labels through intake even when permission checks fail', async () => {
+    const setup = await githubSetup({ durable: true, metadata: { labels: ['old'] }, fetchIssue: vi.fn().mockResolvedValue(githubState()) });
+    setup.permissionLookup.mockRejectedValue(new Error('permission unavailable'));
+    await expect(setup.reconciler([repository])).resolves.toMatchObject({ failed: 1, updated: 1, relabeled: 1 });
+    const [item] = await setup.workItems.list({ orgId: 'org-1', factoryProjectId: setup.project.id });
+    expect(item?.workItem.metadata?.labels).toEqual(['bug']);
+    expect(item?.metadata?.authorTrusted).toBeUndefined();
+  });
+
   it('leaves the stamp missing and retries when the permission lookup fails, instead of recording distrust', async () => {
     const setup = await githubSetup({ fetchIssue: vi.fn().mockResolvedValue(githubState()) });
     setup.permissionLookup.mockRejectedValueOnce(new Error('boom'));

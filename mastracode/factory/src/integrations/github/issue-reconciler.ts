@@ -181,7 +181,12 @@ export function createGithubIssueReconciler(
 
             if (intake) {
               const closed = state.state === 'closed';
-              const trusted = !closed && state.author ? await authorTrust(state.author) : undefined;
+              const trusted = !closed && state.author
+                ? await authorTrust(state.author).catch(error => {
+                    recordFailure(repository, error, issueNumber);
+                    return undefined;
+                  })
+                : undefined;
               if (!closed && !items.some(item => issueMetadata(item, repository.id, issueNumber, state, trusted)))
                 continue;
               const observation =
