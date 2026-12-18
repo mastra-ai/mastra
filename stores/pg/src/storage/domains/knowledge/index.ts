@@ -11,7 +11,12 @@ import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
 import { migrateLinkIndexes, verifiedLinkIndexes } from './link-indexes';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
-import { inspectPgKnowledgePagesSchema, initPgKnowledgePagesSchema, resetPgKnowledgePagesSchema } from './pages-schema';
+import {
+  inspectPgKnowledgePagesSchema,
+  initPgKnowledgePagesSchema,
+  pgKnowledgeStateInsert,
+  resetPgKnowledgePagesSchema,
+} from './pages-schema';
 import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
 
 const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
@@ -170,9 +175,11 @@ type PageStoreMethod = {
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgePG extends KnowledgeStorage {
   static getExportDDL(schemaName?: string): string[] {
-    return [...pgKnowledgePagesDDL(schemaName), ...pgKnowledgeSequencesDDL(schemaName)].map(
-      statement => `${statement};`,
-    );
+    return [
+      ...pgKnowledgePagesDDL(schemaName),
+      ...pgKnowledgeSequencesDDL(schemaName),
+      pgKnowledgeStateInsert(schemaName),
+    ].map(statement => `${statement};`);
   }
 
   readonly #client: DbClient;

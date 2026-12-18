@@ -86,7 +86,8 @@ describe('KnowledgePG storage isolation', () => {
       await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
       // The previous export had no sequence tables.
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `ALTER TABLE "${schemaName}".mastra_knowledge_access_state DROP COLUMN "linkLimits";
+         DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       const store = new PostgresStore({ id: 'pre-sequence-export', pool, schemaName, disableInit: true });
       const knowledge = (await store.getStore('knowledge'))!;
@@ -146,7 +147,8 @@ describe('KnowledgePG storage isolation', () => {
         [...KnowledgePG.getExportDDL(schemaName), ...KnowledgePG.getImportersExportDDL(schemaName)].join('\n'),
       );
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `ALTER TABLE "${schemaName}".mastra_knowledge_access_state DROP COLUMN "linkLimits";
+         DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       await hostWritesWithoutSequenceTables(
         new PostgresStore({ id: 'pre-sequence-host', pool, schemaName, disableInit: true }),
