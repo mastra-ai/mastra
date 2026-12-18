@@ -119,7 +119,7 @@ export class IntakeDeliveries {
     }
   }
 
-  async finish(id: string, revision: number | null) {
+  async finish(id: string, revision: number | null, rediscover = false) {
     return this.storage.withTransaction(
       async ops => {
         const row = await ops.findOne<Receipt>(table, { id, status: 'ready' });
@@ -127,7 +127,8 @@ export class IntakeDeliveries {
         const changed = await ops.updateMany(
           table,
           { id, status: 'ready' },
-          { status: 'done', payload: null, revision, available: Date.now() },
+          // Keep the revision fence but free an unsettled listing's delivery key for the next scan.
+          { status: 'done', payload: null, revision, available: Date.now(), ...(rediscover && { delivery: id }) },
         );
         if (!changed) return false;
         await ops.updateMany(

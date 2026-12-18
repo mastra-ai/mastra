@@ -14,7 +14,7 @@ export type IntakeOutcome = z.infer<typeof outcome>;
 export type IntakeEvaluator = (
   event: IntakeEvent,
   previousRevision: number | null,
-) => Promise<{ status: IntakeOutcome; revision: number | null }>;
+) => Promise<{ status: IntakeOutcome; revision: number | null; rediscover?: boolean }>;
 
 export function createIntakeWorkflow(deliveries: IntakeDeliveries, evaluate: IntakeEvaluator) {
   const apply = createStep({
@@ -39,6 +39,7 @@ export function createIntakeWorkflow(deliveries: IntakeDeliveries, evaluate: Int
         const completed = await deliveries.finish(
           runId,
           previousRevision === null ? result.revision : Math.max(previousRevision, result.revision ?? previousRevision),
+          result.rediscover,
         );
         if (completed) {
           recordIntakeEvent(event.integrationId, result.status);

@@ -604,7 +604,11 @@ export class GitLabRules {
       },
     };
     const result = await this.ingest(parsed, event.targets, projection);
-    return { status: result.status, revision: event.revision ? Date.parse(event.revision) : previous };
+    return {
+      status: result.status,
+      revision: event.revision ? Date.parse(event.revision) : previous,
+      rediscover: event.deliveryId.startsWith('poll:') && !settled(result),
+    };
   }
 
   async ingest(
