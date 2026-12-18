@@ -128,6 +128,8 @@ describe('publicFailureReason', () => {
     const notNamed = new Set([
       'FactoryDispatchError',
       'FactoryRuleRejectedError',
+      // Connect uses this internal retry signal before dispatch; it isn't a public rule failure.
+      'IntakeAcceptanceError',
       'OperationError',
       'RunEndedInError',
       'SandboxCommandTimeoutError',
