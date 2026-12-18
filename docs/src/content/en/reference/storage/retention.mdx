@@ -89,48 +89,48 @@ Set the `retention` field on the store config.
 
 <PropertiesTable
   content={[
-  {
-    name: 'retention',
-    type: 'RetentionConfig',
-    isOptional: true,
-    description: 'Per-domain, per-table age policies. Unset domains and tables are kept forever.',
-    properties: [
-      {
-        type: 'RetentionConfig',
-        parameters: [
-          {
-            name: '[domain]',
-            type: 'Record<TableKey, TableRetentionPolicy>',
-            isOptional: true,
-            description:
-              "A real storage domain key (e.g. `memory`, `observability`). Maps that domain's retention-eligible table keys to their policies.",
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'retention',
+      type: 'RetentionConfig',
+      isOptional: true,
+      description: 'Per-domain, per-table age policies. Unset domains and tables are kept forever.',
+      properties: [
+        {
+          type: 'RetentionConfig',
+          parameters: [
+            {
+              name: '[domain]',
+              type: 'Record<TableKey, TableRetentionPolicy>',
+              isOptional: true,
+              description:
+                "A real storage domain key (e.g. `memory`, `observability`). Maps that domain's retention-eligible table keys to their policies.",
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### TableRetentionPolicy
 
 <PropertiesTable
   content={[
-  {
-    name: 'maxAge',
-    type: 'Duration',
-    description:
-      "Maximum age to keep rows. Rows whose anchor timestamp is strictly older than `Date.now() - maxAge` are eligible for deletion. A number is milliseconds, or a string with a unit suffix: `ms`, `s`, `m`, `h`, `d`, `w` (e.g. `'30d'`, `'12h'`).",
-  },
-  {
-    name: 'batchSize',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description:
-      'Rows deleted per batch. Each batch is its own transaction, which bounds lock duration and WAL growth on large tables.',
-  },
-]}
+    {
+      name: 'maxAge',
+      type: 'Duration',
+      description:
+        "Maximum age to keep rows. Rows whose anchor timestamp is strictly older than `Date.now() - maxAge` are eligible for deletion. A number is milliseconds, or a string with a unit suffix: `ms`, `s`, `m`, `h`, `d`, `w` (e.g. `'30d'`, `'12h'`).",
+    },
+    {
+      name: 'batchSize',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description:
+        'Rows deleted per batch. Each batch is its own transaction, which bounds lock duration and WAL growth on large tables.',
+    },
+  ]}
 />
 
 ### Retention-eligible tables
@@ -209,41 +209,41 @@ Returns: `Promise<PruneResult[]>`
 
 <PropertiesTable
   content={[
-  {
-    name: 'maxBatches',
-    type: 'number',
-    isOptional: true,
-    description:
-      "Maximum delete batches per table per call. When reached, that table's result is returned with `done: false`.",
-  },
-  {
-    name: 'maxRows',
-    type: 'number',
-    isOptional: true,
-    description:
-      "Maximum rows deleted per table per call. When reached, that table's result is returned with `done: false`.",
-  },
-  {
-    name: 'pauseMs',
-    type: 'number',
-    isOptional: true,
-    description: 'Delay in milliseconds between batches, to avoid starving live traffic.',
-  },
-  {
-    name: 'signal',
-    type: 'AbortSignal',
-    isOptional: true,
-    description:
-      'Cooperative cancellation. The batch loop checks it between batches and stops cleanly, returning partial results with `done: false`.',
-  },
-  {
-    name: 'retention',
-    type: 'RetentionConfig',
-    isOptional: true,
-    description:
-      "Replaces the store's configured retention policies for this call only — e.g. to skip a domain or prune more aggressively. The configured `retention` is unchanged.",
-  },
-]}
+    {
+      name: 'maxBatches',
+      type: 'number',
+      isOptional: true,
+      description:
+        "Maximum delete batches per table per call. When reached, that table's result is returned with `done: false`.",
+    },
+    {
+      name: 'maxRows',
+      type: 'number',
+      isOptional: true,
+      description:
+        "Maximum rows deleted per table per call. When reached, that table's result is returned with `done: false`.",
+    },
+    {
+      name: 'pauseMs',
+      type: 'number',
+      isOptional: true,
+      description: 'Delay in milliseconds between batches, to avoid starving live traffic.',
+    },
+    {
+      name: 'signal',
+      type: 'AbortSignal',
+      isOptional: true,
+      description:
+        'Cooperative cancellation. The batch loop checks it between batches and stops cleanly, returning partial results with `done: false`.',
+    },
+    {
+      name: 'retention',
+      type: 'RetentionConfig',
+      isOptional: true,
+      description:
+        "Replaces the store's configured retention policies for this call only — e.g. to skip a domain or prune more aggressively. The configured `retention` is unchanged.",
+    },
+  ]}
 />
 
 ##### PruneResult

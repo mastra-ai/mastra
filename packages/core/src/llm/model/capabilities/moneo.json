@@ -15,15 +15,15 @@
     "z-ai-glm-5-3-flash"
   ],
   "reasoning": {
+    "qwen3-235b:web": [
+      {
+        "type": "toggle"
+      }
+    ],
     "gpt-5-4-mini": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "qwen3-235b:web": [
-      {
-        "type": "toggle"
       }
     ],
     "deepseek-v4-flash:web": [

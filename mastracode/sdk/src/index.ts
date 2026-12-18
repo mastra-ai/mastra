@@ -502,6 +502,14 @@ export interface MastraCodeConfig {
   unixSocketPubSub?: boolean;
   /** Marks the configured PubSub as cross-process-safe, allowing Mastra Code to skip file thread locks. */
   crossProcessPubSub?: boolean;
+  /**
+   * Runs the coding agent on the evented workflow engine, whatever
+   * `MASTRACODE_EXPERIMENTAL_AGENT` or the `experimentalAgent` setting say. Each agent step
+   * becomes a pubsub message, so on a pubsub that redelivers unacked messages a run whose
+   * worker dies continues on another worker. The workflow storage version still comes from
+   * `MASTRACODE_EVENTED_STORAGE_VERSION`.
+   */
+  agentEngine?: 'evented';
   /** Agent connection state and discovery options. */
   agentConnections?: AgentConnectionsSignalProviderOptions;
   /**
@@ -681,7 +689,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // Auth storage (shared with Claude Max / OpenAI providers and AgentController)
   const authStorage = createAuthStorage();
   const globalSettings = loadSettings(config?.settingsPath);
-  const experimentalAgent = resolveExperimentalAgent(globalSettings);
+  const experimentalAgent = resolveExperimentalAgent(globalSettings, process.env, config?.agentEngine);
   const eventedStorageVersion = experimentalAgent === 'evented' ? resolveEventedStorageVersion() : undefined;
   const agentStreamsOff = resolveAgentStreamsOff();
   const backgroundToolsEnabled = globalSettings.backgroundTools?.enabled ?? false;
