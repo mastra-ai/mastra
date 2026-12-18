@@ -140,7 +140,7 @@ interface AgentRunToolCall {
 
 Results are scoped to the agent you call `listSuspendedRuns()` on because snapshots persist the owning agent's id. Runs started by other agents on the same Mastra instance aren't returned. In [supervisor setups](/docs/agents/human-in-the-loop#tool-approval-supervisor-agents), the supervisor sees its outer run to resume, while a subagent's inner run is visible only from the subagent itself. Filter by `threadId` and `resourceId` to limit results to one conversation.
 
-To list suspended runs without an agent instance, for example to show which threads wait on a person whichever agent runs them, call `listStoredSuspendedRuns()` with the workflows store. It takes the same filters plus `agentId`, and returns the same result:
+To list suspended runs without an agent instance, for example to show which threads wait on a person whichever agent runs them, call `listStoredSuspendedRuns()` with the workflows store. It takes the same filters plus `agentId` and `loopWorkflowName`, and returns the same result:
 
 ```typescript
 import { listStoredSuspendedRuns } from '@mastra/core/agent'
@@ -152,6 +152,8 @@ if (workflows) {
 ```
 
 Without `agentId`, runs of every agent are listed, and a run doesn't name its agent. To resume a run, find it with the `agentId` of the agent you resume it on.
+
+The function reads the runs that the built-in agent loops store. A durable agent on another execution engine, such as Inngest, stores its loop under its own workflow name, which the function can't infer without the agent. Pass that name as `loopWorkflowName` to include those runs. An Inngest agent exposes it as `durableLoopWorkflowName`.
 
 Run snapshots are only persisted while a run is waiting on input and are deleted when it finishes, so suspended runs are the only runs discoverable from storage. Suspended runs only survive restarts when the Mastra instance has a persistent [storage provider](/docs/storage) configured. With the default in-memory store, snapshots are lost on restart.
 
