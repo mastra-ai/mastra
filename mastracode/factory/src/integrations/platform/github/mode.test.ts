@@ -114,4 +114,40 @@ describe('PlatformGithubModes', () => {
     await expect(modes.orgsForInstallation(900)).resolves.toEqual(['org-2']);
     await expect(modes.orgsForInstallation(910)).resolves.toEqual(['org-1']);
   });
+
+  it('reads the owners of many connections a few at a time', async () => {
+    const { storage } = await heldStorage();
+    let inFlight = 0;
+    let most = 0;
+    const counted: PlatformGithubModeStorage = {
+      ...storage,
+      settings: {
+        ...storage.settings,
+        get: async (orgId, userId) => {
+          most = Math.max(most, ++inFlight);
+          try {
+            await new Promise(resolve => setTimeout(resolve, 1));
+            return await storage.settings.get(orgId, userId);
+          } finally {
+            inFlight--;
+          }
+        },
+      },
+    };
+    const modes = new PlatformGithubModes(() => counted);
+    const ids = Array.from({ length: 101 }, (_, index) => `conn-${index}`);
+    await modes.claimConnection('org-1', 'conn-3');
+    await modes.claimConnection('org-2', 'conn-100');
+    most = 0;
+
+    const owners = await modes.connectionOwners(ids);
+
+    expect(owners).toEqual(
+      new Map([
+        ['conn-3', 'org-1'],
+        ['conn-100', 'org-2'],
+      ]),
+    );
+    expect(most).toBeLessThanOrEqual(20);
+  });
 });

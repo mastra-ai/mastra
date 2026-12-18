@@ -14,7 +14,6 @@ export interface ConnectGithubEventsConfig {
   repositories: LinkedGithubRepositories;
   modes: PlatformGithubModes;
   logger?: GithubEventLogger;
-  now?: () => number;
 }
 
 /**
@@ -26,38 +25,22 @@ export function connectGithubEventHandler(
   config: ConnectGithubEventsConfig,
 ): (event: PlatformConnectEventDelivery) => Promise<void> {
   const handled = new Set<string>();
-  const now = config.now ?? Date.now;
-  /** When each org's mode was last read from storage, for an event it was left out of. */
-  const readAt = new Map<string, number>();
-  /** When this handler last had the linked repositories re-read. */
-  let linksReadAt = Number.NEGATIVE_INFINITY;
-
   /**
-   * Re-reads the modes of the orgs an event was left out of, unless one was
-   * read after the event happened: an org's switch comes before the events it
-   * applies to, so that read is current for it. A read counts only once it
-   * succeeded, so a retry after a failed one reads again. When an org's mode
-   * has the event's installation but its links didn't let the event through,
-   * they still name the installation it had before, so they are re-read too,
-   * at once, whichever connection's copy found it. Returns whether anything
-   * was re-read.
+   * Re-reads the modes of the orgs an event was left out of. Each event reads
+   * again: an earlier read may predate the switch the event follows, and an
+   * event's timestamp comes from the producer's clock, which can trail this
+   * replica's, so it can't tell. When an org's mode has the event's
+   * installation but its links didn't let the event through, they still name
+   * the installation it had before, so they are re-read too, whichever
+   * connection's copy found it. Returns whether anything was re-read.
    */
-  const recheck = async (orgIds: readonly string[], parsed: ParsedGithubWebhook, timestamp: number) => {
+  const recheck = async (orgIds: readonly string[], parsed: ParsedGithubWebhook) => {
     const installationId = githubEventInstallationId(parsed);
-    let reread = false;
     for (const orgId of orgIds) {
-      if ((readAt.get(orgId) ?? Number.NEGATIVE_INFINITY) >= timestamp) continue;
-      const at = now();
       config.modes.invalidate(orgId);
-      const record = await config.modes.get(orgId);
-      readAt.set(orgId, at);
-      reread = true;
-      if (hasInstallation(record, installationId) && linksReadAt < timestamp) {
-        linksReadAt = now();
-        config.repositories.invalidate();
-      }
+      if (hasInstallation(await config.modes.get(orgId), installationId)) config.repositories.invalidate();
     }
-    return reread;
+    return orgIds.length > 0;
   };
 
   return async event => {
@@ -100,7 +83,7 @@ export function connectGithubEventHandler(
     // this one's caches by broadcast, which can lag the event. Before leaving an org out, read its mode again. A
     // mode is one stored row, so the read runs in line: the event is handled in order with the connection's
     // others, and a failed read fails the event for the worker to retry.
-    if (await recheck(await linkedOrgsLeftOut(config, parsed, orgIds), parsed, event.timestamp)) {
+    if (await recheck(await linkedOrgsLeftOut(config, parsed, orgIds), parsed)) {
       orgIds = await acceptConnectGithubEvent(config, parsed, event.connectionId, event.timestamp);
     }
     if (orgIds.length === 0) {

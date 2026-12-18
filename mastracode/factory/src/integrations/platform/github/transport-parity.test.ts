@@ -357,7 +357,7 @@ const OPERATIONS: Operation[] = [
       method: 'POST',
       path: `${LEGACY}/check-runs`,
       body: { id: 5, htmlUrl: 'https://github.com/c/5' },
-      sends: { status: 'completed', conclusion: 'success' },
+      sends: { status: 'completed', conclusion: 'success', headSha: 'h1' },
     },
     github: {
       method: 'POST',
