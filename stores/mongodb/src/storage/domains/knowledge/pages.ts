@@ -1,4 +1,5 @@
 import {
+  INDEX_MANIFEST,
   createKnowledgePagesCoreLoader,
   inspectKnowledgePagesSchema,
   compareKnowledgeSearchHits,
@@ -1764,6 +1765,21 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         provenance: input.provenance,
         at: now,
       });
+      if (session) {
+        const key = 'restore:' + crypto.randomUUID();
+        const collection = await this.#connector.getCollection(INDEX_MANIFEST);
+        await collection.db
+          .collection<{ _id: string; key: string; value: string; version: string }>(collection.collectionName)
+          .insertOne(
+            {
+              _id: `knowledgerestores/${key}`,
+              key,
+              value: JSON.stringify({ id: input.id, version: updated!.version }),
+              version: crypto.randomUUID(),
+            },
+            { session },
+          );
+      }
       return toNote(updated!);
     });
   }

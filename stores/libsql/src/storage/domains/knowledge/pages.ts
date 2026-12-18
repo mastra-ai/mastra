@@ -2570,6 +2570,16 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         { scopeId: String(page.scopeId), pageId: String(page.id), noteId: input.id, provenance: input.provenance },
         now,
       );
+      await this.#manifest(tx).commit({
+        namespace: 'knowledgerestores',
+        changes: [
+          {
+            key: 'restore:' + crypto.randomUUID(),
+            expected: null,
+            value: JSON.stringify({ id: input.id, version: note.version + 1 }),
+          },
+        ],
+      });
       return (await this.#noteById(tx, input.id))!;
     });
   }

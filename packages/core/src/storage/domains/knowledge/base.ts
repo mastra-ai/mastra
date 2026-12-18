@@ -360,6 +360,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     this.#storageIsolationKey = config.storageIsolationKey ?? this;
   }
 
+  /** @internal Transaction-bound lock for semantic tombstone checks. */
+  lockEmbeddingSource?(pageId: string, noteId?: string, itemId?: string): Promise<void>;
+
   /** Identifies the physical Knowledge backend and namespace used by this domain. */
   getStorageIsolationKey(): unknown {
     return this.#storageIsolationKey;

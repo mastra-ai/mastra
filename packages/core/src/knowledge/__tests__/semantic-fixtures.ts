@@ -90,6 +90,12 @@ export class MemoryVector extends MastraVector {
     if (this.failDeletes) throw new Error('deleteVectors is not supported');
     for (const id of ids ?? []) this.indexes.get(indexName)?.rows.delete(id);
   }
+  // Upserts require an existing index; deletion serializes with them.
+  async disposeKnowledgeIndex({ indexName }: { indexName: string }) {
+    await this.deleteIndex({ indexName });
+    if ((await this.listIndexes()).includes(indexName)) throw new Error('Knowledge index still present');
+  }
+
   async hasKnowledgeVectors({ indexName, ids }: { indexName: string; ids: string[] }) {
     return ids.some(id => this.indexes.get(indexName)?.rows.has(id));
   }

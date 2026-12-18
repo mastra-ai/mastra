@@ -124,6 +124,7 @@ export class KnowledgeSemanticIndex {
         this.embedder.modelId,
         this.embedderOptions?.providerOptions,
       ]),
+      item => !!itemText(item),
       this.initiallyEmpty,
       this.backfill,
     );
@@ -221,7 +222,9 @@ export class KnowledgeSemanticIndex {
   async indexNote(note: KnowledgeNote): Promise<void> {
     if (note.deletedAt) return this.remove([`note:${note.id}`]);
     const embedding = await this.#retryEmbedding(() => this.#embed(note.text));
-    await this.#publish({ source: { kind: 'note', id: note.id }, digest: noteDigest(note) }, [embedding]);
+    await this.#publish({ source: { kind: 'note', id: note.id, pageId: note.pageId }, digest: noteDigest(note) }, [
+      embedding,
+    ]);
   }
 
   /**

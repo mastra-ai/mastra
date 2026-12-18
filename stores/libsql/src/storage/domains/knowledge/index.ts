@@ -191,6 +191,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   override commitIndexRecords(input: Parameters<KnowledgeStorage['commitIndexRecords']>[0]) {
     return this.#pages.commitIndexRecords(input);
   }
+  async lockEmbeddingSource() {
+    // The storage transaction already serializes writers.
+  }
+
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,

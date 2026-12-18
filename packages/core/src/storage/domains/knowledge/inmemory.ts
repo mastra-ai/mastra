@@ -283,7 +283,19 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   override restoreNote(
     input: Parameters<KnowledgePageStore['restoreNote']>[0],
   ): ReturnType<KnowledgePageStore['restoreNote']> {
-    return this.#pageStore.restoreNote(input);
+    return this.#pageStore.restoreNote(input).then(async note => {
+      await this.commitIndexRecords({
+        namespace: 'knowledgerestores',
+        changes: [
+          {
+            key: 'restore:' + crypto.randomUUID(),
+            expected: null,
+            value: JSON.stringify({ id: note.id, version: note.version }),
+          },
+        ],
+      });
+      return note;
+    });
   }
   override searchPages(
     input: Parameters<KnowledgePageStore['searchPages']>[0],
@@ -360,6 +372,10 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
         return (...args: unknown[]) => target.#savepoint(() => value.apply(target, args));
       },
     });
+  }
+
+  async lockEmbeddingSource() {
+    // The storage transaction already serializes writers.
   }
 
   override getCapabilities() {
