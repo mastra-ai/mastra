@@ -23,6 +23,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
+import { freshLinkIndexes } from './link-indexes';
 import { escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
@@ -55,7 +56,7 @@ function tables(schemaName?: string) {
  * exactly; IDs compare byte for byte under the `C` collation, matching the cursor's order.
  * `searchText` is the lowercased text search matches (`knowledgeSequenceItemSearchText`).
  */
-export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
+export function pgKnowledgeSequencesDDL(schemaName?: string, fresh = true): string[] {
   const t = tables(schemaName);
   return [
     `CREATE TABLE IF NOT EXISTS ${t.sequences} (
@@ -106,14 +107,13 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "ref" text NOT NULL,
       "toPageId" text,
       "toItemId" text COLLATE "C",
-      "count" integer NOT NULL,
-      PRIMARY KEY ("sequenceId", "itemId", "ref")
+      "count" integer NOT NULL
     )`,
     // Item targets arrived after item links: additive, idempotent; older rows name only their page.
     `ALTER TABLE ${t.itemLinks} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,
     // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
     // Byte order, so a renamed page's `<name>@<item>` refs are one index range (see listItemLinkSources).
-    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_by_ref_c ON ${t.itemLinks} ("ref" COLLATE "C")`,
+    ...(fresh ? freshLinkIndexes('item', schemaName) : []),
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to ON ${t.itemLinks} ("toPageId")`,
     // A link window reads one item's incoming links in linking-item order and stops at its share;
     // its outgoing ones come by the primary key.
@@ -363,7 +363,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-sequences-schema:${this.#schemaName ?? ''}`,
       ]);
-      for (const statement of pgKnowledgeSequencesDDL(this.#schemaName)) await tx.query(statement);
+      const exists = await tx.query('SELECT to_regclass($1) IS NOT NULL AS present', [this.#t.itemLinks]);
+      for (const statement of pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present))
+        await tx.query(statement);
     });
     this.#provisioned.itemLinks = true;
     this.#provisioned.sequences = true;
@@ -1262,9 +1264,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     // A removed item keeps its link rows but is never re-resolved, so it must not take a repair slot.
     const rows = await this.#client.any(
       `WITH r AS (SELECT unnest($1::text[]) AS v), hits AS (
-        SELECT l."sequenceId", l."itemId" FROM ${this.#t.itemLinks} l JOIN r ON l."ref" COLLATE "C" = r.v
+        SELECT l."sequenceId", l."itemId" FROM ${this.#t.itemLinks} l JOIN r ON left(l."ref",600) COLLATE "C" = left(r.v,600) AND l."ref" COLLATE "C" = r.v
         UNION SELECT l."sequenceId", l."itemId" FROM ${this.#t.itemLinks} l
-          JOIN r ON l."ref" COLLATE "C" >= r.v || '@' AND l."ref" COLLATE "C" < r.v || 'A'
+          JOIN r ON left(l."ref",600) COLLATE "C" >= left(r.v || '@',600)
+          AND left(l."ref",600) COLLATE "C" <= left(r.v || 'A',600)
+          AND l."ref" COLLATE "C" >= r.v || '@' AND l."ref" COLLATE "C" < r.v || 'A'
         UNION SELECT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE "toPageId" = ANY($2::text[])
         UNION SELECT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE "sequenceId" = ANY($3::text[])
       ) SELECT h."sequenceId", h."itemId" FROM hits h

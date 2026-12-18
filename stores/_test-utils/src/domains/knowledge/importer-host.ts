@@ -18,7 +18,7 @@ import type {
   KnowledgeImporterOp,
   KnowledgeImporterPageOp,
 } from '@mastra/core/knowledge';
-import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
+import { KnowledgeUnsupportedCapabilityError, MAX_KNOWLEDGE_PAGE_DEPTH } from '@mastra/core/storage';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -2247,16 +2247,17 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       ]);
       const storage = await knowledge.getStorage();
       // A chain down to the depth limit, and z, whose page a person then deletes.
-      const chain = Array.from({ length: 9 }, (_, i) =>
-        upsert({ sourceId: `a${i + 1}`, ...(i ? { parent: `a${i}` } : {}) }),
+      const chain = Array.from(
+        { length: (storage.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH) - 1 },
+        (_, i) => upsert({ sourceId: `a${i + 1}`, ...(i ? { parent: `a${i}` } : {}) }),
       );
       const outcomes = [];
       for (const bindingId of ['b1', 'b2']) {
         expect(await run([...chain, upsert({ sourceId: 'z' })], bindingId)).toMatchObject({ outcome: 'succeeded' });
         const z = await page(`${bindingId === 'b1' ? 'notion' : 'other'}/${knowledgeImportKey('z')}`);
         await storage.deletePage({ id: z!.id, expectedVersion: z!.version, deletedBy: 'person' });
-        // z comes back under a9: forgetting its node lands, then the page is refused as too deep.
-        const ops = [upsert({ sourceId: 'z', parent: 'a9' }), upsert({ sourceId: 'w' })];
+        // z comes back under the deepest page: forgetting its node lands, then the page is refused as too deep.
+        const ops = [upsert({ sourceId: 'z', parent: `a${chain.length}` }), upsert({ sourceId: 'w' })];
         const outcome =
           bindingId === 'b1' ? await run(ops, bindingId) : await perOp(knowledge, () => run(ops, bindingId));
         outcomes.push(outcome);
