@@ -72,7 +72,7 @@ function applyStrictForV2(
   options: LanguageModelV2CallOptions,
   provider: string,
   modelId: string,
-  rootMapTools: RootMapTools,
+  mapReaders: MapReaders,
 ): LanguageModelV2CallOptions {
   if (!options.tools?.length) {
     return options;
@@ -121,30 +121,29 @@ function applyStrictForV2(
   }
 
   // A tool Mastra sent with `strict: false` keeps an open map (`z.record()`) as written. In a strict request OpenAI
-  // rejects it, so the strict layer closes it as an empty object, as the tool would have been built for strict mode.
+  // rejects it, so the strict layer encodes it as entries, as the tool would have been built for strict mode.
   const strictLayer = new OpenAISchemaCompatLayer({ provider, modelId, supportsStructuredOutputs: false });
-  // A tool whose whole input is a map is sent as `{ entries }`; its calls are unwrapped on the way back (see
-  // unwrapRootMapCalls), since the tool was built without strict mode and does not expect the wrapper.
   const toStrict = (schema: JSONSchema7, name: string) => {
     const background = splitBackgroundOverride(schema);
     if (background) {
       // Strict mode cannot express a map beside the `_background` field background tools get, so the map is sent
       // as entries and `_background` beside it as its own field, and the call is read back into both.
-      const map = strictLayer.processToJSONSchema(structuredClone(background.map)) as JSONSchema7;
+      const { schema: map, decode } = strictLayer.prepareToolSchema(background.map);
       const control = strictLayer.processToJSONSchema({
         type: 'object',
         properties: { [BACKGROUND_FIELD]: structuredClone(background.override) },
         additionalProperties: false,
       }) as JSONSchema7;
-      rootMapTools.set(name, { background: true });
+      mapReaders.set(name, { background: true, decode });
       return {
         ...map,
         properties: { ...map.properties, ...control.properties },
         required: [...(map.required ?? []), ...(control.required ?? [])],
       };
     }
-    const strict = strictLayer.processToJSONSchema(structuredClone(schema)) as JSONSchema7;
-    if (isOpenAIStrictRootMap(schema)) rootMapTools.set(name, { background: false });
+    if (!hasFreeFormObject(schema)) return strictLayer.processToJSONSchema(schema);
+    const { schema: strict, decode } = strictLayer.prepareToolSchema(schema);
+    mapReaders.set(name, { background: false, decode });
     return strict;
   };
   if (isAzureOpenAIModel(provider)) {
@@ -171,8 +170,10 @@ function applyStrictForV2(
   );
 }
 
-/** Tools whose whole input is a map sent as `{ entries }`, and whether a background `_background` field goes beside it. */
-type RootMapTools = Map<string, { background: boolean }>;
+type MapReaders = Map<
+  string,
+  { background: boolean; decode: ReturnType<OpenAISchemaCompatLayer['prepareToolSchema']>['decode'] }
+>;
 
 /** The field Mastra adds to background-eligible tools so the model can choose how a call runs. */
 const BACKGROUND_FIELD = '_background';
@@ -207,64 +208,35 @@ function readBackgroundOverride(value: unknown): Record<string, unknown> | undef
   return Object.keys(options).length ? options : undefined;
 }
 
-/**
- * Turns a root-map tool's `{ entries: [{ key, value }] }` call back into the map, with a background tool's
- * `_background` field put back beside it. Tool arguments must be an object, so the map is rebuilt here; nested maps in
- * its values are read back when the arguments are validated. A key named twice, an entry that is not `{ key, value }`,
- * or (for a background tool) an entry named `_background` leaves the call as sent and marks it, so the tool reports an
- * error before approval, scheduling or execution: a map whose values can be anything would otherwise accept the call.
- */
-function unwrapRootMapInput(
-  input: string,
-  background: boolean,
-): { input: string } | { issue: ToolInputIssue } | undefined {
-  let parsed: any;
-  try {
-    parsed = JSON.parse(input);
-  } catch {
-    // Arguments that are not JSON reach validation unchanged.
-    return undefined;
-  }
-  const allowedKeys = background ? ['entries', BACKGROUND_FIELD] : ['entries'];
-  if (
-    !parsed ||
-    typeof parsed !== 'object' ||
-    !Array.isArray(parsed.entries) ||
-    !Object.keys(parsed).every(key => allowedKeys.includes(key)) ||
-    (!background && Object.keys(parsed).length !== 1)
-  ) {
-    return undefined;
-  }
-  const map = new Map<string, unknown>();
-  for (const entry of parsed.entries) {
-    if (!entry || typeof entry !== 'object' || typeof entry.key !== 'string' || !('value' in entry)) {
-      return { issue: { type: 'invalidMapEntry' } };
-    }
-    if (background && entry.key === BACKGROUND_FIELD) return { issue: { type: 'reservedMapKey', key: entry.key } };
-    if (map.has(entry.key)) return { issue: { type: 'repeatedMapKey', key: entry.key } };
-    map.set(entry.key, entry.value);
-  }
-  const rebuilt: Record<string, unknown> = Object.fromEntries(map);
-  const override = background ? readBackgroundOverride(parsed[BACKGROUND_FIELD]) : undefined;
-  if (override) rebuilt[BACKGROUND_FIELD] = override;
-  return { input: JSON.stringify(rebuilt) };
-}
-
-function unwrapRootMapPart<T>(part: T, rootMapTools: RootMapTools): T {
+function decodeMapPart<T>(part: T, mapReaders: MapReaders): T {
   const call = part as {
     type?: string;
     toolName?: string;
     input?: unknown;
     providerMetadata?: Record<string, unknown>;
   };
-  const tool = call.type === 'tool-call' ? rootMapTools.get(call.toolName!) : undefined;
+  const tool = call.type === 'tool-call' ? mapReaders.get(call.toolName!) : undefined;
   if (!tool || typeof call.input !== 'string') return part;
-  const unwrapped = unwrapRootMapInput(call.input, tool.background);
-  if (!unwrapped) return part;
-  if ('issue' in unwrapped) {
-    return { ...part, providerMetadata: withToolInputIssue(call.providerMetadata, unwrapped.issue) };
+  let input;
+  try {
+    input = JSON.parse(call.input);
+  } catch {
+    return part;
   }
-  return { ...part, input: unwrapped.input };
+  const override = tool.background ? readBackgroundOverride(input?.[BACKGROUND_FIELD]) : undefined;
+  if (tool.background && input && typeof input === 'object') delete input[BACKGROUND_FIELD];
+  const decoded = tool.decode(input);
+  const reject = (issue: ToolInputIssue) => ({
+    ...part,
+    providerMetadata: withToolInputIssue(call.providerMetadata, issue),
+  });
+  if (decoded.issue) return reject(decoded.issue);
+  if (tool.background && decoded.value && typeof decoded.value === 'object') {
+    if (Object.hasOwn(decoded.value, BACKGROUND_FIELD))
+      return reject({ type: 'reservedMapKey', key: BACKGROUND_FIELD });
+    if (override) Object.assign(decoded.value, { [BACKGROUND_FIELD]: override });
+  }
+  return { ...part, input: JSON.stringify(decoded.value) };
 }
 
 /**
@@ -318,12 +290,10 @@ export class AISDKV5LanguageModel implements MastraLanguageModelV2 {
   }
 
   async doGenerate(options: LanguageModelV2CallOptions) {
-    const rootMapTools: RootMapTools = new Map();
-    const generated = await this.#model.doGenerate(
-      applyStrictForV2(options, this.provider, this.modelId, rootMapTools),
-    );
-    const result = rootMapTools.size
-      ? { ...generated, content: generated.content.map(part => unwrapRootMapPart(part, rootMapTools)) }
+    const mapReaders: MapReaders = new Map();
+    const generated = await this.#model.doGenerate(applyStrictForV2(options, this.provider, this.modelId, mapReaders));
+    const result = mapReaders.size
+      ? { ...generated, content: generated.content.map(part => decodeMapPart(part, mapReaders)) }
       : generated;
 
     return {
@@ -335,15 +305,15 @@ export class AISDKV5LanguageModel implements MastraLanguageModelV2 {
   }
 
   async doStream(options: LanguageModelV2CallOptions) {
-    const rootMapTools: RootMapTools = new Map();
-    const result = await this.#model.doStream(applyStrictForV2(options, this.provider, this.modelId, rootMapTools));
-    if (!rootMapTools.size) return result;
+    const mapReaders: MapReaders = new Map();
+    const result = await this.#model.doStream(applyStrictForV2(options, this.provider, this.modelId, mapReaders));
+    if (!mapReaders.size) return result;
     return {
       ...result,
       stream: result.stream.pipeThrough(
         new TransformStream({
           transform(part, controller) {
-            controller.enqueue(unwrapRootMapPart(part, rootMapTools));
+            controller.enqueue(decodeMapPart(part, mapReaders));
           },
         }),
       ),

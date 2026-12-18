@@ -1,3 +1,4 @@
+import { compile } from '@mastra/schema-compat/validation-runtime';
 import type { JSONSchema7 } from 'json-schema';
 import type { ZodType as ZodTypeV3 } from 'zod/v3';
 import type { ZodType as ZodTypeV4 } from 'zod/v4';
@@ -10,7 +11,6 @@ import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
 import {
-  acceptsNull,
   entriesValueSchema,
   localRefTarget,
   mapValueSchema,
@@ -19,14 +19,19 @@ import {
   withoutMastraMarkers,
 } from './openai-schema';
 
-/** A map sent as `{ key, value }` entries named the same key twice; keeping either value would drop the other. */
-class DuplicateMapKeyError extends Error {
+type MapIssue = { type: 'invalidMapEntry' } | { type: 'ambiguousMap' } | { type: 'repeatedMapKey'; key: string };
+class MapInputError extends Error {
   constructor(
     readonly path: PropertyKey[],
-    key: string,
+    readonly issue: MapIssue,
   ) {
-    super(`The key ${JSON.stringify(key)} appears more than once in this map.`);
-    this.name = 'DuplicateMapKeyError';
+    super(
+      issue.type === 'repeatedMapKey'
+        ? `The key ${JSON.stringify(issue.key)} appears more than once in this map.`
+        : issue.type === 'ambiguousMap'
+          ? 'Ambiguous input: the entries match both a map and a list.'
+          : 'Expected a list of key/value entries.',
+    );
   }
 }
 
@@ -97,6 +102,24 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     return withoutMastraMarkers(this.#markedJSONSchema(schema, io));
   }
 
+  /** @internal Keep the reader with the actual request that converted the tool. */
+  prepareToolSchema(schema: JSONSchema7) {
+    const marked = this.#markedJSONSchema(schema, 'input');
+    // The tool validator, not the model wrapper, owns date and optional-field normalization.
+    const root = withoutMastraMarkers(marked, ['x-optional', 'x-date']) as Record<string, unknown>;
+    return {
+      schema: withoutMastraMarkers(marked),
+      decode: (input: unknown) => {
+        try {
+          return { value: this.#traverse(input, root, root) };
+        } catch (error) {
+          if (error instanceof MapInputError) return { issue: error.issue };
+          throw error;
+        }
+      },
+    };
+  }
+
   /** The schema sent to OpenAI, with `x-optional` markers for the properties for which strict mode added null. */
   #markedJSONSchema(schema: PublicSchema<any>, io: 'input' | 'output'): JSONSchema7 {
     const jsonSchema = standardSchemaToJSONSchema(toStandardSchema(schema), { target: 'draft-07', io });
@@ -125,7 +148,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
         try {
           transformed = this.#traverse(value, root, root);
         } catch (error) {
-          if (error instanceof DuplicateMapKeyError) return { success: false, error };
+          if (error instanceof MapInputError) return { success: false, error };
           throw error;
         }
         const result = zodSchema.safeParse(transformed);
@@ -148,7 +171,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
           try {
             transformed = this.#traverse(value, transformedJsonSchema, transformedJsonSchema);
           } catch (error) {
-            if (error instanceof DuplicateMapKeyError) {
+            if (error instanceof MapInputError) {
               return { issues: [{ message: error.message, path: error.path }] };
             }
             throw error;
@@ -182,8 +205,10 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       return new Date(value);
     }
 
-    const rootEntries = path.length === 0 ? rootMapEntriesSchema(resolved as JSONSchema7, value) : undefined;
+    const rootEntries = path.length === 0 ? rootMapEntriesSchema(resolved as JSONSchema7) : undefined;
     if (rootEntries) {
+      if (!value || typeof value !== 'object' || !('entries' in value) || Object.keys(value).length !== 1)
+        throw new MapInputError(path, { type: 'invalidMapEntry' });
       return this.#traverse(
         (value as { entries: unknown }).entries,
         rootEntries as Record<string, unknown>,
@@ -193,11 +218,20 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     }
 
     // A map sent as `{ key, value }` entries is read back into the map.
-    const entryValue = entriesValueSchema(resolved as JSONSchema7, value);
-    if (entryValue !== undefined) {
+    const entryValue = entriesValueSchema(resolved as JSONSchema7);
+    if (entryValue !== undefined && value !== null) {
+      if (!Array.isArray(value)) throw new MapInputError(path, { type: 'invalidMapEntry' });
       const map = new Map<string, unknown>();
-      for (const entry of value as { key: string; value: unknown }[]) {
-        if (map.has(entry.key)) throw new DuplicateMapKeyError(path, entry.key);
+      for (const entry of value) {
+        if (
+          !entry ||
+          typeof entry !== 'object' ||
+          typeof entry.key !== 'string' ||
+          !('value' in entry) ||
+          Object.keys(entry).length !== 2
+        )
+          throw new MapInputError(path, { type: 'invalidMapEntry' });
+        if (map.has(entry.key)) throw new MapInputError(path, { type: 'repeatedMapKey', key: entry.key });
         map.set(
           entry.key,
           typeof entryValue === 'object'
@@ -230,7 +264,13 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
     const properties = resolved.properties as Record<string, Record<string, unknown>> | undefined;
     const mapValue = mapValueSchema(resolved as JSONSchema7);
-    if (!properties && mapValue && value && typeof value === 'object' && !Array.isArray(value)) {
+    if (
+      (!properties || !Object.keys(properties).length) &&
+      mapValue &&
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value)
+    ) {
       // A map's values may hold maps sent as entries, or dates, of their own.
       const obj = value as Record<string, unknown>;
       for (const key of Object.keys(obj)) {
@@ -243,17 +283,9 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     }
 
     const obj = value as Record<string, unknown>;
-    // Without strict mode optional fields stay out of `required`, and a model may still send null for them.
-    const required = (resolved.required ?? []) as string[];
-    const optionalProperties = (
-      this.strictMode ? (resolved['x-optional'] ?? []) : Object.keys(properties).filter(key => !required.includes(key))
-    ) as string[];
+    const optionalProperties = (resolved['x-optional'] ?? []) as string[];
     for (const key in obj) {
-      if (
-        optionalProperties.includes(key) &&
-        obj[key] === null &&
-        (this.strictMode || !acceptsNull(properties[key]!, root))
-      ) {
+      if (optionalProperties.includes(key) && obj[key] === null) {
         obj[key] = undefined;
       } else if (properties[key]) {
         obj[key] = this.#traverse(obj[key], properties[key], root, [...path, key]);
@@ -293,6 +325,19 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
         const hasType = (variant: Record<string, unknown>, type: string) =>
           (Array.isArray(variant.type) ? (variant.type as string[]) : [variant.type]).includes(type);
         const matches = nonNullVariants.filter(variant => hasType(variant, valueType));
+        if (valueType === 'array' && matches.length > 1 && matches.some(m => entriesValueSchema(m) !== undefined)) {
+          const candidates = matches.filter(branch => {
+            const schema = { definitions: root.definitions, $defs: root.$defs, ...branch } as JSONSchema7;
+            return compile(schema).validate(value);
+          });
+          if (candidates.length === 0) throw new MapInputError([], { type: 'invalidMapEntry' });
+          if (
+            candidates.some(m => entriesValueSchema(m) !== undefined) &&
+            candidates.some(m => entriesValueSchema(m) === undefined)
+          )
+            throw new MapInputError([], { type: 'ambiguousMap' });
+          return candidates[0]!;
+        }
         // Several object branches: read the arguments against the branch they fit, so its optional fields are known.
         const exactMatch =
           valueType === 'object' && matches.length > 1
@@ -357,6 +402,8 @@ function derefLocal(schema: Record<string, unknown>, root: Record<string, unknow
     if (inner.required || own.required) {
       merged.required = [...new Set([...((inner.required as string[]) ?? []), ...((own.required as string[]) ?? [])])];
     }
+    const optional = [...((inner['x-optional'] as string[]) ?? []), ...((own['x-optional'] as string[]) ?? [])];
+    merged['x-optional'] = optional.filter(key => !(merged.required as string[] | undefined)?.includes(key));
     return derefLocal(merged, root, hops + 1);
   }
   if (typeof schema.$ref !== 'string' || !schema.$ref.startsWith('#')) return schema;

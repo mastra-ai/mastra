@@ -7,6 +7,7 @@ import type { ValidationError } from './validation';
 export type ToolInputIssue =
   | { type: 'repeatedMapKey'; key: string }
   | { type: 'reservedMapKey'; key: string }
+  | { type: 'ambiguousMap' }
   | { type: 'invalidMapEntry' };
 
 const MAX_KEY_LENGTH = 100;
@@ -34,7 +35,7 @@ function readToolInputIssue(providerMetadata: unknown): ToolInputIssue | undefin
   const issue = (providerMetadata as { mastra?: { toolInputIssue?: unknown } } | undefined)?.mastra?.toolInputIssue;
   if (!issue || typeof issue !== 'object') return undefined;
   const { type, key } = issue as { type?: unknown; key?: unknown };
-  if (type === 'invalidMapEntry') return { type };
+  if (type === 'invalidMapEntry' || type === 'ambiguousMap') return { type };
   if ((type === 'repeatedMapKey' || type === 'reservedMapKey') && typeof key === 'string') return { type, key };
   return undefined;
 }
@@ -50,7 +51,9 @@ export function toolInputIssueError(providerMetadata: unknown, toolName: string)
       ? `The key ${shownKey(issue.key)} appears more than once in this map. Send each key once.`
       : issue.type === 'reservedMapKey'
         ? `The key ${shownKey(issue.key)} is reserved for the field of the same name. Set it there, not as a map entry.`
-        : 'Each entry in this map must be an object with a string "key" and a "value".';
+        : issue.type === 'ambiguousMap'
+          ? 'Ambiguous input: the entries match both a map and a list.'
+          : 'Each entry in this map must be an object with a string "key" and a "value".';
   return {
     error: true,
     message: `Tool input validation failed for ${toolName}. Please fix the following errors and try again:\n- ${problem}`,

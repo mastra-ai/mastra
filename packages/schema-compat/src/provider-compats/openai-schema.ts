@@ -152,12 +152,12 @@ export function classifyOpenAIPattern(pattern: string): { pythonIncompatible: bo
 export function toOpenAIJSONSchema(schema: JSONSchema7, options: OpenAIJSONSchemaOptions): JSONSchema7 {
   const copy = structuredClone(schema);
   rootToObject(copy);
-  removeRejectedInEveryMode(copy);
+  prepareInput(copy, schema);
   if (!options.strict) {
     return copy;
   }
 
-  const result = toStrictNode(wrapRootMap(copy), 'root', { ...options, root: schema }) as JSONSchema7;
+  const result = toStrictNode(wrapRootMap(copy), 'root', options) as JSONSchema7;
   if (options.enforceLimits) {
     checkStrictLimits(result, options);
   }
@@ -224,10 +224,10 @@ const SUBSCHEMA_LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems', 'item
 const MASTRA_MARKERS = ['x-optional', 'x-date', ENTRIES_MARKER, ROOT_MAP_MARKER] as const;
 
 /** Returns a copy of `schema` without Mastra's validation markers, ready to send. */
-export function withoutMastraMarkers(schema: JSONSchema7): JSONSchema7 {
+export function withoutMastraMarkers(schema: JSONSchema7, markers: readonly string[] = MASTRA_MARKERS): JSONSchema7 {
   const copy = structuredClone(schema);
   const strip = (node: JSONSchema7) => {
-    for (const marker of MASTRA_MARKERS) delete (node as Record<string, unknown>)[marker];
+    for (const marker of markers) delete (node as Record<string, unknown>)[marker];
     forEachSubschema(node, strip);
   };
   strip(copy);
@@ -261,14 +261,24 @@ function isPrimitive(value: unknown): boolean {
 }
 
 /** Keywords OpenAI rejects with or without strict mode: JavaScript-only regex syntax, and object or array enum values. */
-function removeRejectedInEveryMode(node: JSONSchema7): void {
+function prepareInput(node: JSONSchema7, root: JSONSchema7): void {
+  if (node.$ref?.startsWith('#')) localRefTarget(node.$ref, root);
+  // Filtering constants or enums inside a constraint can change whether it accepts null.
+  // Record omission on the original properties, before descending into them.
+  if (node.properties) {
+    const required = new Set(node.required);
+    (node as Record<string, unknown>)['x-optional'] = Object.entries(node.properties)
+      .filter(([key, child]) => !required.has(key) && !acceptsNull(child, root))
+      .map(([key]) => key);
+  }
+
   if (typeof node.pattern === 'string' && classifyOpenAIPattern(node.pattern).pythonIncompatible) {
     addNote(node, patternNote(node.pattern));
     delete node.pattern;
   }
   if (node.const !== undefined && !isPrimitive(node.const)) delete node.const;
   if (Array.isArray(node.enum) && !node.enum.every(isPrimitive)) delete node.enum;
-  forEachSubschema(node, removeRejectedInEveryMode);
+  forEachSubschema(node, child => prepareInput(child, root));
 }
 
 function hasType(node: JSONSchema7, type: JSONSchema7TypeName): boolean {
@@ -290,14 +300,19 @@ export function localRefTarget(ref: string, root: JSONSchema7): unknown {
   const tokens = ref === '#' ? [] : ref.startsWith('#/') ? ref.slice(2).split('/') : null;
   if (!tokens) return undefined;
   for (const part of tokens) {
-    const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
+    let key: string;
+    try {
+      key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
+    } catch {
+      throw new OpenAISchemaLimitError('Invalid local reference encoding in the tool schema.');
+    }
     target = target && typeof target === 'object' ? (target as Record<string, unknown>)[key] : undefined;
   }
   return target;
 }
 
 // Check the input schema before strict mode adds null as an omission sentinel.
-export function acceptsNull(schema: JSONSchema7Definition, root: JSONSchema7, refs: string[] = []): boolean {
+function acceptsNull(schema: JSONSchema7Definition, root: JSONSchema7, refs: string[] = []): boolean {
   if (typeof schema === 'boolean') return schema;
   const accepts = (branch: JSONSchema7Definition) => acceptsNull(branch, root, refs);
   if (schema.$ref) {
@@ -319,9 +334,11 @@ export function acceptsNull(schema: JSONSchema7Definition, root: JSONSchema7, re
   return true;
 }
 
-type StrictOptions = OpenAIJSONSchemaOptions & { root: JSONSchema7 };
-
-function toStrictNode(input: JSONSchema7Definition, position: Position, options: StrictOptions): JSONSchema7Definition {
+function toStrictNode(
+  input: JSONSchema7Definition,
+  position: Position,
+  options: OpenAIJSONSchemaOptions,
+): JSONSchema7Definition {
   if (typeof input === 'boolean') {
     // `true` (any value) is accepted as a property schema but not as array items or an `anyOf` branch.
     return input && position !== 'property' ? { ...ANY_VALUE_SCHEMA } : input;
@@ -358,7 +375,7 @@ function toStrictNode(input: JSONSchema7Definition, position: Position, options:
       for (const [name, def] of Object.entries(defs)) {
         (defs as Record<string, JSONSchema7Definition>)[name] = toStrictNode(
           def as JSONSchema7Definition,
-          'root',
+          'other',
           options,
         );
       }
@@ -429,9 +446,7 @@ function toStrictNode(input: JSONSchema7Definition, position: Position, options:
   if (hasType(node, 'object')) {
     const properties = (node.properties ?? {}) as Record<string, JSONSchema7Definition>;
     const required = new Set(Array.isArray(node.required) ? node.required : []);
-    const optional: string[] = [];
     for (const [key, value] of Object.entries(properties)) {
-      if (!required.has(key) && !acceptsNull(value, options.root)) optional.push(key);
       const strictValue = toStrictNode(value, 'property', options);
       if (required.has(key)) {
         properties[key] = strictValue;
@@ -447,11 +462,6 @@ function toStrictNode(input: JSONSchema7Definition, position: Position, options:
     node.properties = properties;
     node.required = Object.keys(properties);
     node.additionalProperties = false;
-    if (optional.length) {
-      node['x-optional'] = optional;
-    } else {
-      delete node['x-optional'];
-    }
   } else {
     delete node.properties;
     delete node.required;
@@ -469,7 +479,7 @@ function toStrictNode(input: JSONSchema7Definition, position: Position, options:
  */
 function describeRemovedConstraints(node: JSONSchema7 & Record<string, unknown>, options: OpenAIJSONSchemaOptions) {
   const notes: string[] = [];
-  const json = (value: unknown) => JSON.stringify(value);
+  const json = (value: unknown) => JSON.stringify(isSchemaObject(value) ? withoutMastraMarkers(value) : value);
   if (isSchemaObject(node.if) && (node.then !== undefined || node.else !== undefined)) {
     let note = `If it matches ${json(node.if)}`;
     if (node.then !== undefined) note += `, it must also match ${json(node.then)}`;
@@ -480,7 +490,7 @@ function describeRemovedConstraints(node: JSONSchema7 & Record<string, unknown>,
   if (node.not !== undefined) {
     notes.push(
       isSchemaObject(node.not) && 'const' in node.not && Object.keys(node.not).length === 1
-        ? `Must not be ${json(node.not.const)}.`
+        ? `Must not be ${JSON.stringify(node.not.const)}.`
         : `Must not match ${json(node.not)}.`,
     );
   }
@@ -488,7 +498,7 @@ function describeRemovedConstraints(node: JSONSchema7 & Record<string, unknown>,
   if (node.contains !== undefined) {
     notes.push(
       isSchemaObject(node.contains) && 'const' in node.contains && Object.keys(node.contains).length === 1
-        ? `Must contain at least one item equal to ${json(node.contains.const)}.`
+        ? `Must contain at least one item equal to ${JSON.stringify(node.contains.const)}.`
         : `Must contain at least one item matching ${json(node.contains)}.`,
     );
   }
@@ -533,6 +543,7 @@ function mapParts(node: JSONSchema7): MapParts | undefined {
   if (hasProperties) throw refuse('both fixed keys and a map of other keys');
   if (additional && patterns.length) throw refuse('both additionalProperties and patternProperties');
   if (patterns.length > 1) throw refuse('more than one patternProperties entry');
+  if (patterns.length && node.additionalProperties !== false) throw refuse('a key pattern that permits unmatched keys');
 
   const keyRules = isSchemaObject(node.propertyNames) ? node.propertyNames : {};
   const keyPattern = patterns[0]?.[0];
@@ -553,8 +564,10 @@ function mapParts(node: JSONSchema7): MapParts | undefined {
  */
 function wrapRootMap(root: JSONSchema7): JSONSchema7 {
   if (!mapParts(root)) return root;
-  const { description, title, ...map } = root;
+  const { description, title, definitions, $defs, ...map } = root as JSONSchema7 & { $defs?: unknown };
   return {
+    ...(definitions !== undefined ? { definitions } : {}),
+    ...($defs !== undefined ? { $defs } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(description !== undefined ? { description } : {}),
     type: 'object',
@@ -587,14 +600,13 @@ export function mapValueSchema(node: JSONSchema7): JSONSchema7 | undefined {
   }
 }
 
-/** The entries schema of a root map wrapped by {@link toOpenAIJSONSchema}, when `value` is that wrapper. */
-export function rootMapEntriesSchema(node: JSONSchema7, value: unknown): JSONSchema7 | undefined {
-  if ((node as Record<string, unknown>)[ROOT_MAP_MARKER] !== true || !isSchemaObject(value)) return undefined;
-  if (!Array.isArray((value as { entries?: unknown }).entries)) return undefined;
+/** The entries schema of a root map wrapped by {@link toOpenAIJSONSchema}. */
+export function rootMapEntriesSchema(node: JSONSchema7): JSONSchema7 | undefined {
+  if ((node as Record<string, unknown>)[ROOT_MAP_MARKER] !== true) return undefined;
   return (node.properties as Record<string, JSONSchema7>).entries;
 }
 
-function toEntriesNode(node: JSONSchema7, map: MapParts, options: StrictOptions): JSONSchema7 {
+function toEntriesNode(node: JSONSchema7, map: MapParts, options: OpenAIJSONSchemaOptions): JSONSchema7 {
   const entries: JSONSchema7 & Record<string, unknown> = {
     type: hasType(node, 'null') ? ['array', 'null'] : 'array',
     items: {
@@ -613,24 +625,11 @@ function toEntriesNode(node: JSONSchema7, map: MapParts, options: StrictOptions)
   return entries;
 }
 
-/**
- * The value schema of a map, when `value` is a list of `{ key, value }` entries to read back into it: a strict entries
- * array, or a map schema (a tool built without strict mode still gets entries when an AI SDK v5 request is strict).
- */
-export function entriesValueSchema(node: JSONSchema7, value: unknown): JSONSchema7Definition | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const isEntry = (entry: unknown) =>
-    isSchemaObject(entry) && typeof (entry as { key?: unknown }).key === 'string' && 'value' in entry;
-  if (!value.every(isEntry)) return undefined;
-  if ((node as Record<string, unknown>)[ENTRIES_MARKER] === true) {
-    const items = node.items as JSONSchema7;
-    return (items.properties as Record<string, JSONSchema7Definition>).value;
-  }
-  try {
-    return mapParts(node)?.value;
-  } catch {
-    return undefined;
-  }
+/** Only a marked rewrite can turn a list into a map. */
+export function entriesValueSchema(node: JSONSchema7): JSONSchema7Definition | undefined {
+  if ((node as Record<string, unknown>)[ENTRIES_MARKER] !== true) return undefined;
+  const items = node.items as JSONSchema7;
+  return (items.properties as Record<string, JSONSchema7Definition>).value;
 }
 
 function addNote(node: JSONSchema7, note: string): void {
