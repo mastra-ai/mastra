@@ -1,9 +1,5 @@
-import {
-  MAX_KNOWLEDGE_PAGE_DEPTH,
-  MAX_KNOWLEDGE_PAGE_BODY_LINKS,
-  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
-  MAX_KNOWLEDGE_PIN_LIST_DEPTH,
-} from '../../storage/domains/knowledge/pages';
+import { MAX_KNOWLEDGE_PAGE_BODY_LINKS, MAX_KNOWLEDGE_PIN_LIST_DEPTH } from '../../storage/domains/knowledge/pages';
+import type { KnowledgeLimits } from '../../storage/domains/knowledge/pages';
 import {
   knowledgeSequencePageItemId,
   MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES,
@@ -29,15 +25,15 @@ export function definitions(rows: Row[]): Config {
   return { scopes: byKind('declaration'), schemas: byKind('schema') };
 }
 // The graph has already matched a fresh, receipt-checked source serialization byte for byte.
-export function plan(rows: Row[], catalog: KnowledgeArchiveSidecar, limits: Limits) {
+export function plan(rows: Row[], catalog: KnowledgeArchiveSidecar, limits: Limits, destination: KnowledgeLimits) {
   for (const k of ['rows', 'bytes', 'propertyBytes', 'pinDepth', 'depth', 'refs', 'refLength'] as const)
     check(Number.isSafeInteger(limits[k]) && limits[k] > 0);
   const caps = {
     ...limits,
     propertyBytes: Math.min(limits.propertyBytes, MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES),
-    depth: Math.min(limits.depth, MAX_KNOWLEDGE_PAGE_DEPTH),
+    depth: Math.min(limits.depth, destination.pageDepth),
     refs: Math.min(limits.refs, MAX_KNOWLEDGE_PAGE_BODY_LINKS),
-    refLength: Math.min(limits.refLength, MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH),
+    refLength: Math.min(limits.refLength, destination.linkRefLength),
     pinDepth: Math.min(limits.pinDepth, MAX_KNOWLEDGE_PIN_LIST_DEPTH),
   };
   const mismatches: Mismatch[] = [];

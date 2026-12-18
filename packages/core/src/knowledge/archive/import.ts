@@ -1,4 +1,5 @@
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
+import { knowledgeLimits } from '../../storage/domains/knowledge/pages';
 import { KnowledgeWithdrawnError } from '../../storage/domains/knowledge/withdrawal-ledger';
 import { collect } from './collect';
 import { receiptReader } from './evidence';
@@ -170,7 +171,7 @@ export async function importKnowledgeArchive(options: KnowledgeImportOptions): P
         },
         { deadlineAt },
       );
-      const { records, measure, mismatches } = plan(rows, catalog, limits);
+      const { records, measure, mismatches } = plan(rows, catalog, limits, knowledgeLimits(target));
       return target.transaction(
         async (tx): Promise<KnowledgeImportResult> => {
           await tx.lockStructure();
