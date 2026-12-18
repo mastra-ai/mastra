@@ -86,6 +86,8 @@ export interface KnowledgeImporterStateStore {
    * By default a flush can save state even when individual items are refused. With `strict: true`,
    * flush items first and fail the run instead of saving if any item was refused in this run.
    * Use strict mode for every checkpoint. Accepted writes remain committed and may replay.
+   * If the same record keeps blocking the checkpoint, fix the refusal and resume a normal run.
+   * Replaying selected records alone does not advance the cursor.
    */
   set(key: string, value: string, options?: { strict?: boolean }): Promise<void>;
 }
