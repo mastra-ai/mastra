@@ -104,7 +104,7 @@ With browser sign-in, the scope is part of the connection URL, so to act as anot
 
 The token secret is shown once. See [Roles](/docs/mastra-platform/knowledge/overview#roles) for who can create or revoke these tokens. Generated client settings refer to an environment variable for the token instead of embedding the secret. Codex setup can save the token to a restricted token file.
 
-In Claude Code, the connection flow offers two setups when it's available. **Tools only (MCP)** adds the server. **Pinned context + tools (plugin)** installs the `mastra-knowledge` plugin. The plugin adds the agent scope's pinned pages on a session's first prompt, then the pages that best match each prompt.
+For Claude Code, the connection flow can also install the `mastra-knowledge` plugin instead of adding only the server. The plugin adds the agent scope's pinned pages on a session's first prompt, then the pages that best match each prompt.
 
 Writes through the agent Knowledge MCP record who made them. With browser sign-in, that's the person, the MCP client when it's known, and the `agent:` scope. With an app token, that's the token and the `agent:` scope.
 
