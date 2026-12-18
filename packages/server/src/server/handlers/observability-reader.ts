@@ -5,7 +5,6 @@ import { HTTPException } from '../http-exception';
 import type { ServerContext, ServerRoute } from '../server-adapter/routes';
 
 const OBSERVABILITY_PREFIX = '/observability';
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const ROUTE_PATH_PARAM = /\/:([A-Za-z0-9_]+)(\?)?/g;
 // Keys the server adds to handler params next to the request's path params, query params and body. Typed against
 // `ServerContext` so a new server-context key fails to compile until it's listed; Koa also passes `tools`.
@@ -41,7 +40,8 @@ export function isObservabilityReaderRoute(route: object): boolean {
  * When the app has an observability reader (`new Observability({ reader })`), the reader answers the route,
  * unless the request is scoped to a tenant (`organizationId`): the reader's source covers the whole project
  * and can't filter by the app's tenants, so those answer 501. Runs inside the route handler, so only after
- * the server's auth, RBAC and FGA checks have passed. Without a reader, the route's own handler answers.
+ * the server's auth, RBAC and FGA checks have passed; when the app has auth, it also needs a signed-in user.
+ * Without a reader, the route's own handler answers.
  *
  * Routes that can't run while a reader is set call `refuseWithObservabilityReader` first. The others (adding
  * scores and feedback) run their own handler, and the app's exporters carry the write to the reader's source.
@@ -77,12 +77,10 @@ function readHandler(route: ServerRoute<any, any, any>) {
     const reader = params.mastra.observability?.getReader?.();
     if (!reader) return handler(params as never);
 
-    // A reader answers with credentials the caller doesn't have, so without a signed-in user it only
-    // serves Studio under `mastra dev`, like Studio's Agent Learning proxy
-    // (`packages/deployer/src/server/handlers/agent-learning.ts`). `mastra dev` already trusts anyone
-    // who can reach its port (see `isDevPlaygroundRequest`); the host and origin checks only stop
-    // other web pages, since a client off the browser can send any `Host`.
-    if (!params.requestContext?.get(MASTRA_USER_KEY)) refuseUnlessDevStudio(params.request);
+    // The reader follows the app's auth. With auth configured it only answers a signed-in user, even when the
+    // app's auth let the request through without one (a public path, or the dev playground bypass). Without
+    // auth it answers every caller, like every other route of the app.
+    refuseWithoutUser(params.mastra, params.requestContext);
     refuseTenantScope(params.requestContext);
 
     const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), params);
@@ -177,22 +175,22 @@ function declaredQuery(route: ServerRoute<any, any, any>): ReadonlyMap<string, Q
   return new Map(Object.entries(schema.shape));
 }
 
-function refuseUnlessDevStudio(request: Request | undefined) {
-  if (process.env.MASTRA_DEV !== 'true') {
-    throw new HTTPException(403, {
-      message: 'The observability reader only answers signed-in users, or Studio under mastra dev',
-    });
+const WARNED = new WeakSet<Mastra>();
+
+function refuseWithoutUser(mastra: Mastra, requestContext: RequestContext | undefined) {
+  if (mastra.getServer()?.auth || mastra.getStudio?.()?.auth) {
+    if (!requestContext?.get(MASTRA_USER_KEY)) {
+      throw new HTTPException(403, { message: 'The observability reader only answers signed-in users' });
+    }
+    return;
   }
-  const url = request ? new URL(request.url) : undefined;
-  if (!url || !LOOPBACK_HOSTS.has(url.hostname)) {
-    throw new HTTPException(403, {
-      message: 'The observability reader only answers signed-in users, or Studio on a loopback host',
-    });
-  }
-  const origin = request!.headers.get('origin');
-  if (origin && origin !== url.origin) {
-    throw new HTTPException(403, { message: 'Cross-origin observability requests are not allowed' });
-  }
+  if (WARNED.has(mastra)) return;
+  WARNED.add(mastra);
+  mastra
+    .getLogger()
+    ?.warn(
+      'The observability reader answers anyone who can reach this server, because it has no server.auth. Add server.auth before exposing it.',
+    );
 }
 
 function refuseTenantScope(requestContext: RequestContext | undefined) {

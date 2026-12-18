@@ -91,8 +91,8 @@ function getRawPath(url: string, path: string) {
 
 /**
  * `new Observability({ reader })` answers the app's observability routes, after the server's own
- * auth and permission checks. Run on every server adapter. Tests without server auth run as
- * `mastra dev` (`MASTRA_DEV=true`) unless they say otherwise.
+ * auth and permission checks. Run on every server adapter. Tests run as `mastra dev`
+ * (`MASTRA_DEV=true`) unless they say otherwise.
  */
 export function createObservabilityReaderTestSuite({ startServer }: ObservabilityReaderTestConfig) {
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
@@ -106,7 +106,9 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     setMastraDev(initialMastraDev);
   });
 
-  async function start(options: { auth?: boolean; environment?: string } = {}) {
+  async function start(
+    options: { auth?: boolean; authConfig?: object; studioAuthConfig?: object; environment?: string } = {},
+  ) {
     const recording = recordingReader();
     const exporter = new TestExporter();
     const storage = new InMemoryStore();
@@ -114,23 +116,26 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
       logger: false,
       environment: options.environment,
       storage,
+      ...(options.studioAuthConfig ? { studio: { auth: options.studioAuthConfig as never } } : {}),
       observability: new Observability({
         configs: { default: { serviceName: 'reader-test', exporters: [exporter] } },
         reader: recording.reader,
       }),
-      server: options.auth
-        ? {
-            auth: {
-              authenticateToken: async (token: string) =>
-                ROLES.some(role => role.id === token) ? { id: `user_${token}`, role: token } : null,
-              authorize: async () => true,
-            },
-            rbac: new StaticRBACProvider<{ role: string }>({
-              roles: ROLES,
-              getUserRoles: user => [user.role],
-            }),
-          }
-        : undefined,
+      server: options.authConfig
+        ? { auth: options.authConfig as never }
+        : options.auth
+          ? {
+              auth: {
+                authenticateToken: async (token: string) =>
+                  ROLES.some(role => role.id === token) ? { id: `user_${token}`, role: token } : null,
+                authorize: async () => true,
+              },
+              rbac: new StaticRBACProvider<{ role: string }>({
+                roles: ROLES,
+                getUserRoles: user => [user.role],
+              }),
+            }
+          : undefined,
     });
     server = await startServer(mastra);
     const store = async () => (await storage.getStore('observability'))!;
@@ -228,21 +233,39 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     });
   });
 
-  describe('without server auth, under mastra dev', () => {
-    it("refuses another web page's requests without calling the reader", async () => {
-      const { url, calls } = await start();
-      const response = await fetch(`${url}/api/observability/traces`, { headers: { origin: 'https://evil.example' } });
+  // The reader follows the app's auth: with auth it needs a signed-in user, even when the app's auth lets the
+  // request through without one.
+  describe('with auth that lets a caller through without a user', () => {
+    // Observability routes set `requiresAuth: true`, so a `public` entry doesn't open them: the app's auth
+    // still asks for a user, and the reader is never called.
+    it("doesn't call the reader for an observability path the auth config marks public", async () => {
+      const { url, calls } = await start({
+        authConfig: { authenticateToken: async () => null, public: ['/api/observability/traces'] },
+      });
+      const response = await fetch(`${url}/api/observability/traces`);
+      expect(response.status).toBe(401);
+      expect(calls).toHaveLength(0);
+    });
+
+    it("refuses a caller that isn't Studio when only studio.auth is set, without calling the reader", async () => {
+      const { url, calls } = await start({ studioAuthConfig: { authenticateToken: async () => null } });
+      const response = await fetch(`${url}/api/observability/traces`);
       expect(response.status).toBe(403);
       expect(calls).toHaveLength(0);
     });
 
-    it('refuses requests addressed to a non-loopback host without calling the reader', async () => {
-      const { url, calls } = await start();
-      const status = await getWithHost(url, '/api/observability/traces', port => `evil.example:${port}`);
-      expect(status).toBe(403);
+    it("refuses the dev playground's auth bypass, without calling the reader", async () => {
+      const { url, calls } = await start({ authConfig: { protected: ['/api/*'] } });
+      const response = await fetch(`${url}/api/observability/traces`, {
+        headers: { 'x-mastra-dev-playground': 'true' },
+      });
+      expect(response.status).toBe(403);
       expect(calls).toHaveLength(0);
     });
+  });
 
+  // Without server auth every route of the app is open, so the reader answers every caller too.
+  describe('without server auth', () => {
     it("answers this machine's Studio from the reader", async () => {
       const { url, calls } = await start({ environment: 'staging' });
       const response = await fetch(`${url}/api/observability/traces/${encodeURIComponent('a/b')}`, {
@@ -252,24 +275,27 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
       expect(await response.json()).toEqual({ from: 'reader', path: '/traces/a%2Fb' });
       expect(calls).toMatchObject([{ method: 'GET', environment: 'staging' }]);
     });
-  });
 
-  // `Host` is up to the client, so outside `mastra dev` a loopback host proves nothing.
-  describe('without server auth, outside mastra dev', () => {
-    beforeEach(() => setMastraDev(undefined));
-
-    it('refuses a request claiming a loopback host without calling the reader', async () => {
+    it("answers another web page's requests", async () => {
       const { url, calls } = await start();
-      const status = await getWithHost(url, '/api/observability/traces', port => `localhost:${port}`);
-      expect(status).toBe(403);
-      expect(calls).toHaveLength(0);
+      const response = await fetch(`${url}/api/observability/traces`, { headers: { origin: 'https://evil.example' } });
+      expect(response.status).toBe(200);
+      expect(calls).toHaveLength(1);
     });
 
-    it("refuses this machine's Studio without calling the reader", async () => {
+    it('answers requests addressed to a non-loopback host', async () => {
       const { url, calls } = await start();
-      const response = await fetch(`${url}/api/observability/traces`, { headers: { origin: url } });
-      expect(response.status).toBe(403);
-      expect(calls).toHaveLength(0);
+      const status = await getWithHost(url, '/api/observability/traces', port => `example.com:${port}`);
+      expect(status).toBe(200);
+      expect(calls).toHaveLength(1);
+    });
+
+    it('answers outside mastra dev', async () => {
+      setMastraDev(undefined);
+      const { url, calls } = await start();
+      const response = await fetch(`${url}/api/observability/traces`);
+      expect(response.status).toBe(200);
+      expect(calls).toHaveLength(1);
     });
   });
 

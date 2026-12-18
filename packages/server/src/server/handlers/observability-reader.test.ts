@@ -5,7 +5,7 @@ import type { ObservabilityReader } from '@mastra/core/observability';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ObservabilityStorage } from '@mastra/core/storage';
 import { Observability, TestExporter } from '@mastra/observability';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { MASTRA_USER_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
@@ -128,10 +128,12 @@ function setup({
   reader = true,
   respond = () => Response.json({ from: 'reader' }),
   auth,
+  studioAuth,
 }: {
   reader?: boolean;
   respond?: (request: Request) => Response;
   auth?: unknown;
+  studioAuth?: unknown;
 } = {}) {
   const calls: ReaderCall[] = [];
   const recordingReader: ObservabilityReader = {
@@ -151,6 +153,7 @@ function setup({
     logger: false,
     scorers: { 'always-one': createScorer({ id: 'always-one', description: 'Always 1' }).generateScore(() => 1) },
     ...(auth ? { server: { auth: auth as never } } : {}),
+    ...(studioAuth ? { studio: { auth: studioAuth as never } } : {}),
     observability: new Observability({
       configs: { default: { serviceName: 'reader-test', exporters: [exporter] } },
       ...(reader ? { reader: recordingReader } : {}),
@@ -753,6 +756,52 @@ describe('observability reader', () => {
 
   // The reader's source covers the whole project and can't filter by the app's tenants, so it would
   // answer a tenant-scoped request with every tenant's data.
+  // The reader follows the app's auth: with auth it needs a signed-in user, even when the app's auth let the
+  // request through without one; without auth it answers every caller, like the app's other routes.
+  describe('who the reader answers', () => {
+    const signedOut = (s: Setup) => s.requestContext.delete(MASTRA_USER_KEY);
+    const auth = { authenticateToken: async () => null };
+    const WARNING =
+      'The observability reader answers anyone who can reach this server, because it has no server.auth. Add server.auth before exposing it.';
+
+    it('answers a caller without a user when the app has no auth, and warns once', async () => {
+      const s = setup();
+      signedOut(s);
+      const warn = vi.spyOn(s.mastra.getLogger(), 'warn');
+
+      expect(await callHandler(LIST_SCORES, s)).toEqual({ from: 'reader' });
+      expect(await callHandler(LIST_FEEDBACK, s)).toEqual({ from: 'reader' });
+
+      expect(s.calls).toHaveLength(2);
+      expect(warn.mock.calls.filter(([message]) => message === WARNING)).toHaveLength(1);
+    });
+
+    it.each([
+      ['server.auth', { auth }],
+      ['studio.auth only', { studioAuth: auth }],
+    ])(
+      'answers 403 to a caller without a user when the app has %s, without calling the reader',
+      async (_name, options) => {
+        const s = setup(options);
+        signedOut(s);
+        const warn = vi.spyOn(s.mastra.getLogger(), 'warn');
+
+        const error = await refusal(callHandler(LIST_SCORES, s));
+
+        expect(error.status).toBe(403);
+        expect(error.message).toBe('The observability reader only answers signed-in users');
+        expect(s.calls).toHaveLength(0);
+        expect(warn).not.toHaveBeenCalledWith(WARNING);
+      },
+    );
+
+    it('answers a signed-in user when the app has auth', async () => {
+      const s = setup({ auth });
+      expect(await callHandler(LIST_SCORES, s)).toEqual({ from: 'reader' });
+      expect(s.calls).toHaveLength(1);
+    });
+  });
+
   describe('for a request scoped to a tenant (organizationId)', () => {
     it.each(routesIn('read'))('%s answers 501 without calling the reader', async (_name, route) => {
       const s = setup();

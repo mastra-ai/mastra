@@ -2,7 +2,7 @@
 '@mastra/platform': minor
 ---
 
-Added `project.getObservabilityReader()`, so your self-hosted app's Studio can show the traces, scores, metrics, logs and feedback your app sends to a Mastra Platform project. It works under `mastra dev` and in deployed apps, on every server adapter, behind your server auth.
+Added `project.getObservabilityReader()`, so your self-hosted app's Studio can show the traces, scores, metrics, logs and feedback your app sends to a Mastra Platform project. It works under `mastra dev` and in deployed apps, on every server adapter, and follows your app's auth.
 
 ```ts
 const project = new MastraProject();
@@ -24,4 +24,4 @@ The reader only answers reads:
 - The legacy `/api/scores` and `/api/logs` routes still read the app's storage.
 - Reads scoped by the reserved `organizationId` request-context key answer 501 (`OBSERVABILITY_READER_UNSUPPORTED`): the project can't filter by your app's tenants.
 - Results default to the app's environment, but anyone who may read observability can read every environment in the project.
-- Without `server.auth`, it only answers the Studio that `mastra dev` serves, not a standalone `mastra studio` on another port.
+- With auth configured, it only answers signed-in users. Without `server.auth`, it answers every caller, so anyone who can reach your app can read the whole project: set `server.auth` before exposing it.
