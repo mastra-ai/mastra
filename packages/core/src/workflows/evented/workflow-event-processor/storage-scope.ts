@@ -35,6 +35,11 @@ type StorageScope = {
    * `undefined` when there is none (an unknown workflow, a foreach).
    */
   stepIdOf?: (data: Record<string, any>) => string | undefined;
+  /**
+   * Whether a nested run's `workflow.end` with this data sends its state whole instead of as a
+   * patch: its workflow prunes the stored state at finish, or isn't known here.
+   */
+  keepsEndState?: (data: Record<string, any>) => boolean;
 };
 
 const scopes = new AsyncLocalStorage<StorageScope>();
@@ -47,8 +52,9 @@ export function runInStorageScope<T>(
   fn: () => T,
   pastLastEntry?: StorageScope['pastLastEntry'],
   stepIdOf?: StorageScope['stepIdOf'],
+  keepsEndState?: StorageScope['keepsEndState'],
 ): T {
-  return scopes.run({ storageVersion, bases: new Map(), pastLastEntry, stepIdOf }, fn);
+  return scopes.run({ storageVersion, bases: new Map(), pastLastEntry, stepIdOf, keepsEndState }, fn);
 }
 
 /** Runs `fn` outside any scope, so timers it sets don't hold on to the dispatch's state. */
@@ -150,6 +156,36 @@ function trimStepEventData(type: string, data: Record<string, any>, scope: Stora
 }
 
 /**
+ * A nested run's `workflow.end` data with its state once: as a patch on the run's stored state,
+ * or whole when there is no base or the run's finish prune would replace that state before a
+ * redelivery. The receiver puts `stepResults.__state` back. A bail's result carries the same state
+ * as `__state`, which goes too. A root end keeps both copies: callers read it as published.
+ */
+function trimNestedEndData(data: Record<string, any>, scope: StorageScope): Record<string, any> {
+  const { state, stepResults, prevResult, ...trimmed } = data;
+  // The state `processWorkflowEnd` resolves (see `resolveCurrentState`).
+  const current = stepResults?.__state ?? state;
+  if (stepResults) {
+    const { __state: _state, ...results } = stepResults;
+    trimmed.stepResults = results;
+  }
+  if (prevResult != null) {
+    const { __state: _state, ...result } = prevResult;
+    trimmed.prevResult = result;
+  }
+  if (current === undefined) return trimmed;
+
+  const base = scope.bases.get(data.runId);
+  if (!base || (scope.keepsEndState?.(data) ?? true)) {
+    trimmed.state = current;
+    return trimmed;
+  }
+  const statePatch = statePatchOn(base, current);
+  if (statePatch.length > 0) trimmed.statePatch = statePatch;
+  return trimmed;
+}
+
+/**
  * A nested run's parent (or ancestor) descriptor without the parent's step results, which its
  * dispatches load, and without the nested step's input unless `keepInput`: the nested run's start
  * stores that input as the step's payload in the parent. It keeps the nested step's occurrence
@@ -183,7 +219,11 @@ function withoutStubs(stepResults: Record<string, unknown>): Record<string, unkn
 function scopedEvent(topic: string, event: Omit<Event, 'id' | 'createdAt'>): Omit<Event, 'id' | 'createdAt'> {
   const scope = scopes.getStore();
   if (topic !== 'workflows' || scope?.storageVersion !== 2 || !event.data) return event;
-  const data = STEP_MESSAGES.has(event.type) ? trimStepEventData(event.type, event.data, scope) : { ...event.data };
+  const data = STEP_MESSAGES.has(event.type)
+    ? trimStepEventData(event.type, event.data, scope)
+    : event.type === 'workflow.end' && event.data.parentWorkflow
+      ? trimNestedEndData(event.data, scope)
+      : { ...event.data };
   if (data.stepResults && event.type !== 'workflow.start') data.stepResults = withoutStubs(data.stepResults);
   if (data.parentWorkflow) data.parentWorkflow = trimParent(data.parentWorkflow, NESTED_START_EVENTS.has(event.type));
   if (data.parentContext) data.parentContext = trimParent(data.parentContext, false);

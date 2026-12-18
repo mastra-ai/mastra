@@ -97,14 +97,17 @@ export function libsqlKnowledgeTransaction(view: KnowledgeStorage): Transaction 
 }
 
 /** Per database client, so a store and its transaction views agree on whether sequence tables exist. */
-const provisionedByClient = new WeakMap<object, { sequences: boolean }>();
-function sequenceTables(client: object): { sequences: boolean } {
+const provisionedByClient = new WeakMap<object, { sequences: boolean; importerNodeColumns: boolean }>();
+function sequenceTables(client: object): { sequences: boolean; importerNodeColumns: boolean } {
   let state = provisionedByClient.get(client);
-  if (!state) provisionedByClient.set(client, (state = { sequences: false }));
+  if (!state) provisionedByClient.set(client, (state = { sequences: false, importerNodeColumns: false }));
   return state;
 }
 
 export class KnowledgeLibSQL extends KnowledgeStorage {
+  override get knowledgeLimits() {
+    return coreFeatures.has('knowledge-page-limits') ? { pageDepth: 100, linkRefLength: 8192 } : undefined;
+  }
   readonly #client: Client;
   readonly #db: LibSQLDB;
   readonly #pages: LibSQLKnowledgePages;
@@ -131,6 +134,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       getLogger: () => this.logger,
     });
     this.#pages = new LibSQLKnowledgePages({
+      pageDepth: this.knowledgeLimits?.pageDepth,
       read: this.#inTransaction ?? this.#client,
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
@@ -147,9 +151,20 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         : {}),
     });
     if (coreFeatures.has('knowledge-importers')) {
+      const shared = sequenceTables(this.#client);
       this.#importers = new LibSQLKnowledgeImporters({
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
+        // A view's schema changes commit only with the enclosing transaction, so a view reads the
+        // shared column flag but never sets it: an outer rollback would leave it claiming columns gone.
+        provisioned: this.#inTransaction
+          ? {
+              get importerNodeColumns() {
+                return shared.importerNodeColumns;
+              },
+              set importerNodeColumns(_value: boolean) {},
+            }
+          : shared,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {

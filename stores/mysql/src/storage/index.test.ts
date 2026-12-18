@@ -12,6 +12,7 @@ const TEST_CONFIG: MySQLStoreConfig = {
   port: Number(process.env.MYSQL_PORT) || 3306,
   user: process.env.MYSQL_USER || 'mastra',
   password: process.env.MYSQL_PASSWORD || 'mastra',
+  allowPublicKeyRetrieval: true,
   database: process.env.MYSQL_DB || 'mastra',
   max: 10,
 };
@@ -48,6 +49,7 @@ describe('MySQL dataset field fidelity', () => {
         port: TEST_CONFIG.port,
         user: TEST_CONFIG.user,
         password: TEST_CONFIG.password,
+        allowPublicKeyRetrieval: true,
         database: TEST_CONFIG.database,
         charset: 'latin1',
         connectionLimit: 1,

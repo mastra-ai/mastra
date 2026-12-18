@@ -398,7 +398,7 @@ const response = await agent.generate("Hello!", {
     },
     {
         "name": "thinkingConfig",
-        "type": "{ thinkingBudget?: number | undefined; includeThoughts?: boolean | undefined; thinkingLevel?: \"minimal\" | \"low\" | \"medium\" | \"high\" | undefined; } | undefined",
+        "type": "{ thinkingBudget?: number | undefined; includeThoughts?: boolean | undefined; thinkingLevel?: \"minimal\" | \"medium\" | \"high\" | \"low\" | \"xhigh\" | undefined; } | undefined",
         "description": "",
         "isOptional": true
     },
@@ -416,7 +416,7 @@ const response = await agent.generate("Hello!", {
     },
     {
         "name": "safetySettings",
-        "type": "{ category: \"HARM_CATEGORY_UNSPECIFIED\" | \"HARM_CATEGORY_HATE_SPEECH\" | \"HARM_CATEGORY_DANGEROUS_CONTENT\" | \"HARM_CATEGORY_HARASSMENT\" | \"HARM_CATEGORY_SEXUALLY_EXPLICIT\" | \"HARM_CATEGORY_CIVIC_INTEGRITY\"; threshold: \"HARM_BLOCK_THRESHOLD_UNSPECIFIED\" | ... 4 more ... | \"OFF\"; }[] | undefined",
+        "type": "{ category: \"HARM_CATEGORY_UNSPECIFIED\" | \"HARM_CATEGORY_HATE_SPEECH\" | \"HARM_CATEGORY_DANGEROUS_CONTENT\" | \"HARM_CATEGORY_HARASSMENT\" | \"HARM_CATEGORY_SEXUALLY_EXPLICIT\" | ... 5 more ... | \"HARM_CATEGORY_JAILBREAK\"; threshold: \"HARM_BLOCK_THRESHOLD_UNSPECIFIED\" | ... 4 more ... | \"OFF\"; }[] | undefined",
         "description": "",
         "isOptional": true
     },
@@ -446,7 +446,7 @@ const response = await agent.generate("Hello!", {
     },
     {
         "name": "imageConfig",
-        "type": "{ aspectRatio?: \"1:1\" | \"2:3\" | \"3:2\" | \"3:4\" | \"4:3\" | \"4:5\" | \"5:4\" | \"9:16\" | \"16:9\" | \"21:9\" | \"1:8\" | \"8:1\" | \"1:4\" | \"4:1\" | undefined; imageSize?: \"1K\" | \"2K\" | \"4K\" | \"512\" | undefined; personGeneration?: \"PERSON_GENERATION_UNSPECIFIED\" | ... 3 more ... | undefined; prominentPeople?: \"PROMINENT_PEOPLE_UNSPEC...",
+        "type": "{ aspectRatio?: \"1:1\" | \"2:3\" | \"3:2\" | \"3:4\" | \"4:3\" | \"4:5\" | \"5:4\" | \"9:16\" | \"16:9\" | \"21:9\" | \"1:8\" | \"8:1\" | \"1:4\" | \"4:1\" | undefined; imageSize?: \"1K\" | \"2K\" | \"4K\" | \"8K\" | \"512\" | undefined; ... 4 more ...; imageOutputOptions?: { ...; } | undefined; } | undefined",
         "description": "",
         "isOptional": true
     },

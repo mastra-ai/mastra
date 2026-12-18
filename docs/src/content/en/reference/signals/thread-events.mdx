@@ -35,24 +35,24 @@ The count changes when you call [`queueMessage()`](/reference/agents/agent#queue
 
 <PropertiesTable
   content={[
-  {
-    name: 'resourceId',
-    type: 'string',
-    description: 'Resource that owns the thread.',
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    description: 'Thread to observe.',
-  },
-  {
-    name: 'queueOwnerId',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Restricts queue-count notifications to messages submitted by the calling Agent under this owner ID. Omit to observe all locally pending messages on the shared thread.',
-  },
-]}
+    {
+      name: 'resourceId',
+      type: 'string',
+      description: 'Resource that owns the thread.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      description: 'Thread to observe.',
+    },
+    {
+      name: 'queueOwnerId',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Restricts queue-count notifications to messages submitted by the calling Agent under this owner ID. Omit to observe all locally pending messages on the shared thread.',
+    },
+  ]}
 />
 
 The listener receives a synchronous baseline event with the current local count when you subscribe, then updates only when its count changes. The returned unsubscribe function is idempotent and doesn't cancel queued messages.
