@@ -331,7 +331,6 @@ describe('PosthogExporter', () => {
       });
       await exporter.shutdown();
 
-      // Before, shutdown sent the span with the error "Observability is shutting down."
       expect(mockCapture).not.toHaveBeenCalled();
     });
   });

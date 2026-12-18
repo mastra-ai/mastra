@@ -352,7 +352,6 @@ export class EventBuffer {
     }
   }
 
-  /** Check whether a span's create record has already been flushed to storage. */
   /** Whether an update of this span still waits in the buffer, for example for a retry. */
   hasBufferedUpdate(span: AnyExportedSpan): boolean {
     const key = this.exportedSpanKey(span);
@@ -361,6 +360,7 @@ export class EventBuffer {
     );
   }
 
+  /** Check whether a span's create record has already been flushed to storage. */
   spanExists(span: AnyExportedSpan): boolean {
     return this.#allCreatedSpans.has(this.exportedSpanKey(span));
   }

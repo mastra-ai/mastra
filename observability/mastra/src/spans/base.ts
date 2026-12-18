@@ -323,7 +323,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
   /**
    * False when this span's start event never reached exporters, because a
    * `spanFilter` or a span output processor dropped it. Unset until the start
-   * is emitted, and on event spans and rebuilt spans.
+   * is emitted, on event spans, and on spans rebuilt from older snapshots.
    */
   public startExported?: boolean;
   /** Cached canonical correlation context for this live span */
