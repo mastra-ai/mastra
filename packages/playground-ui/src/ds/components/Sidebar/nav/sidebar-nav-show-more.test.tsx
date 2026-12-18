@@ -10,7 +10,10 @@ import type { SidebarNavShowMoreProps } from './sidebar-nav-show-more';
 
 afterEach(() => cleanup());
 
-function FoldedList({ foldedCount, variant }: Pick<SidebarNavShowMoreProps, 'foldedCount' | 'variant'>) {
+function FoldedList({
+  foldedCount,
+  variant,
+}: Pick<Extract<SidebarNavShowMoreProps, { foldedCount: number }>, 'foldedCount' | 'variant'>) {
   const [expanded, setExpanded] = useState(false);
   return (
     <SidebarNavShowMore

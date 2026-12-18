@@ -105,8 +105,8 @@ function ShowMoreRow({
   const glyph = <IconDotGrid1x3Horizontal className="!size-icon-xs" />;
   const classes = cn(
     navItemLayoutClasses({}),
-    // A step quieter than the rows it adds to, brightening on hover like them.
-    'group/show-more rounded-lg text-subtle-foreground hover:bg-fill-subtle hover:text-foreground',
+    // A step quieter than the rows it adds to, brightening on hover like them. Its glyph takes the label's tone.
+    'rounded-lg text-subtle-foreground hover:bg-fill-subtle hover:text-foreground',
     className,
   );
   return (
@@ -117,10 +117,7 @@ function ShowMoreRow({
       {...(loading ? BUTTON_LOADING_PROPS : undefined)}
     >
       {/* A small glyph centred in the row icon's box, so the label starts where the rows' labels do. */}
-      <span
-        aria-hidden="true"
-        className="flex size-icon-md shrink-0 items-center justify-center text-hint-icon group-hover/show-more:text-icon"
-      >
+      <span aria-hidden="true" className="flex size-icon-md shrink-0 items-center justify-center">
         {loading ? (
           <ButtonIcon size="sm" loading>
             {glyph}
