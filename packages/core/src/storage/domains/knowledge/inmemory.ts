@@ -377,6 +377,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
       // Transactions run one at a time. A write made on the store outside any transaction runs at
