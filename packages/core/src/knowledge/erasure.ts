@@ -259,6 +259,8 @@ export class Erasure {
     const last = (await this.history()).at(-1);
     const parts = (await this.host.parts(groupId)).sort();
     const decision = await this.transaction(async (tx, ledger, stamp) => {
+      if (!this.host.withRecoveryFence && (await tenantRows.get(ledger)?.recoveryEnabled?.()))
+        throw new KnowledgeUnsupportedCapabilityError('recovery fence');
       await this.assertSettled(ledger, stamp, last);
       return {
         ...(await this.inspect(tx, ledger, groupId)).decision,

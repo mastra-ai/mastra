@@ -52,18 +52,24 @@ export class Restore {
       h.store.transaction(async tx => {
         ensure(actor && (await h.authorize(actor)));
         await tx.lockStructure();
+        ensure(tx.importers);
+        const { generation, activePath } = await tx.importers.lockWriterGuard('update');
         await h.writerGuard(tx);
         const ledger = requireLedger(tx).inTransaction(tx, h.resolve);
         const stamp = await ledger.readStamp();
         ensure(stamp.namespaceId === h.namespaceId);
-        const policy = await h.policy(actor, stamp);
-        ensure(policy);
+        const readPolicy = async () => {
+          const revision = await h.policy(actor, stamp);
+          ensure(revision && h.org && h.instance);
+          return hash([h.org, h.instance, stamp.namespaceId, revision, generation, activePath]);
+        };
+        const policy = await readPolicy();
         const rows = recoveryRows(ledger);
         await rows.lock();
         await rows.expire();
         const result = await fn({ tx, ledger, stamp, policy, rows });
         await ledger.assertCurrent(stamp);
-        ensure((await h.authorize(actor)) && (await h.policy(actor, stamp)) === policy);
+        ensure((await h.authorize(actor)) && (await readPolicy()) === policy);
         return result;
       }),
     );

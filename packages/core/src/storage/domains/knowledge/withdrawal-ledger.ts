@@ -96,6 +96,7 @@ export class KnowledgeWithdrawnError extends Error {
 export interface KnowledgeWithdrawalRows {
   erasure?: ErasureRows;
   recoverySql?: Parameters<typeof sqlErasureRows>;
+  recoveryEnabled?(): Promise<boolean>;
   invalidateRecovery?(keys: string[], reason: 'withdrawn' | 'purged'): Promise<void>;
   init(): Promise<void>;
   ready(): Promise<boolean>;
