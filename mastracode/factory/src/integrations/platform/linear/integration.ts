@@ -8,6 +8,7 @@ import type { RouteAuth } from '../../../routes/route.js';
 import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import type { IntegrationContext, IntegrationTools } from '../../base.js';
+import { IntakeAcceptanceError } from '../../intake-event.js';
 import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
 import { buildLinearAgentTools } from '../../linear/agent-tools.js';
@@ -276,6 +277,7 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
    * route exists from boot, before any workspace is migrated, so a workspace
    * migrated later gets its events without a restart.
    */
+  acceptIssue?: import('./connect-events.js').LinearConnectEventDeps['accept'];
   protected override async handleConnectEvent(
     event: PlatformConnectEventDelivery,
     ctx: IntegrationContext,
@@ -292,8 +294,12 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
       projects: ctx.storage.projects,
       workItems,
       ingest,
+      accept: this.acceptIssue,
       recentKeys: this.#recentEventKeys,
       onUnverifiedDropped: () => (this.#unverifiedEventsDropped += 1),
+    }).catch(error => {
+      if (this.acceptIssue) throw new IntakeAcceptanceError();
+      throw error;
     });
   }
 

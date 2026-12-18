@@ -19,12 +19,13 @@ export type LinearIssueReconciler = () => Promise<LinearIssueReconcileSummary>;
  * project's bound sources so issues nobody has carded yet get their card.
  * Linear sends Factory no webhooks, so this is the only first-sight path.
  */
-export function attachLinearIssueReconciler(
+export function linearCardReconciler(
   linear: Pick<LinearIntegration, 'intake' | 'rules' | 'loadConnection' | 'getFreshAccessToken'>,
   context: Pick<IntegrationContext, 'runtime'> & {
     storage: Pick<IntegrationContext['storage'], 'projects' | 'intake'>;
   },
-): LinearIssueReconciler | undefined {
+  cards?: import('../kept-cards.js').CardSource,
+) {
   if (!context.runtime || !linear.intake.resolveIntakeDispatch) return undefined;
   const boards = context.runtime.boards;
 
@@ -41,7 +42,7 @@ export function attachLinearIssueReconciler(
     intake: linear.intake,
     projects: context.storage.projects,
     storage: context.runtime.workItems,
-    ...(context.runtime.keptCards ? { cards: context.runtime.keptCards } : {}),
+    cards: cards ?? context.runtime.keptCards,
     isTerminal: item => workItemPhaseSemantics(toBoardSource(boards).forProject(item), item)?.kind === 'terminal',
     issueId: item => {
       const issueId = item.workItem.metadata?.linearIssueId;
@@ -73,6 +74,16 @@ export function attachLinearIssueReconciler(
     },
   });
 
+  return { reconcile, rules };
+}
+
+export function attachLinearIssueReconciler(
+  linear: Parameters<typeof linearCardReconciler>[0],
+  context: Parameters<typeof linearCardReconciler>[1],
+): LinearIssueReconciler | undefined {
+  const adapter = linearCardReconciler(linear, context);
+  if (!adapter) return;
+  const { reconcile, rules } = adapter;
   const discover = createLinearIntakeDiscovery({
     linear,
     intake: context.storage.intake,

@@ -97,7 +97,7 @@ export class LinearRules {
 
   async ingest(input: LinearRulesIngress): Promise<{ status: IngressStatus; ingested: number }> {
     try {
-      const result = await this.#ingest(input);
+      const result = await this.evaluate(input);
       recordIntakeEvent('linear', result.status);
       return result;
     } catch (error) {
@@ -106,7 +106,7 @@ export class LinearRules {
     }
   }
 
-  async #ingest(input: LinearRulesIngress): Promise<{ status: IngressStatus; ingested: number }> {
+  async evaluate(input: LinearRulesIngress): Promise<{ status: IngressStatus; ingested: number }> {
     const project = await this.options.projects.get({ orgId: input.orgId, id: input.factoryProjectId });
     if (!project) return { status: 'missing', ingested: 0 };
     await toBoardSource(this.options.boards).load(input);
