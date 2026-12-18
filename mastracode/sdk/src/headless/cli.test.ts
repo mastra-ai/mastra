@@ -329,6 +329,13 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
     expect(at('claims-release')).toBeLessThan(at('dispatch-stop'));
   });
 
+  it.each([false, true])('passes explicit workspace trust to SDK boot: %s', async trusted => {
+    if (trusted) process.argv.push('--trust-workspace');
+    lifecycleMocks.createMastraCode.mockRejectedValue(new Error('stop after boot options'));
+    await expect(runMCCli('do it')).rejects.toThrow('EXIT:1');
+    expect(lifecycleMocks.createMastraCode).toHaveBeenCalledWith(expect.objectContaining({ trustWorkspace: trusted }));
+  });
+
   it('registers the built-in subagents when the subagentsEnabled setting is on', async () => {
     lifecycleMocks.loadSettings.mockReturnValue({
       models: { activeModelPackId: null, modeDefaults: {} },
