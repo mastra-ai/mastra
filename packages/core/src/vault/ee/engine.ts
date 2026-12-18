@@ -624,7 +624,13 @@ export class Vault implements VaultBroker {
       JSON.stringify([grant.id, credential, url.hostname, revisions?.[linkId ?? grant.id], linkId]) + ':' + sessionId;
     const cached = this.#cache.get(cacheKey);
     if (!forceRefresh && cached && cached.until > Date.now()) {
-      return { ok: true, session, grant, headers: { ...cached.headers } };
+      return {
+        ok: true,
+        session,
+        grant,
+        headers: { ...cached.headers },
+        ...(cached.expiresAt && { expiresAt: new Date(cached.expiresAt) }),
+      };
     }
     const marker = Symbol();
     this.#pending.set(cacheKey, marker);
@@ -638,7 +644,14 @@ export class Vault implements VaultBroker {
         ...(secret !== undefined && { secret }),
         forceRefresh,
       });
-      if (this.#pending.get(cacheKey) !== marker) return { ok: true, session, grant, headers: resolved.headers };
+      const approved = {
+        ok: true as const,
+        session,
+        grant,
+        headers: resolved.headers,
+        ...(resolved.expiresAt && { expiresAt: new Date(resolved.expiresAt) }),
+      };
+      if (this.#pending.get(cacheKey) !== marker) return approved;
       const ttl = Math.min((resolved.expiresAt?.getTime() ?? 0) - Date.now() - REFRESH_MARGIN_MS, MAX_CACHE_MS);
       if (ttl > 0) {
         const entry = { ...structuredClone(resolved), until: Date.now() + ttl };
@@ -651,7 +664,7 @@ export class Vault implements VaultBroker {
         );
         timer.unref?.();
       } else this.#cache.delete(cacheKey);
-      return { ok: true, session, grant, headers: resolved.headers };
+      return approved;
     } catch (err) {
       return { ...deny(502, 'source_failed'), error: err };
     } finally {
