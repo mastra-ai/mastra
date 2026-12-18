@@ -53,6 +53,13 @@ You can omit the constructor parameters if the required environment variables (`
     defaultValue: 'process.env.WORKOS_CLIENT_ID',
   },
   {
+    name: 'clientOptions',
+    type: "Omit<WorkOSOptions, 'apiKey' | 'clientId'>",
+    description:
+      'Options forwarded to the WorkOS SDK client constructor. Use this to configure settings such as request timeouts, automatic retries, custom API hostnames, or a custom fetch implementation. Configure credentials with the top-level `apiKey` and `clientId` options.',
+    isOptional: true,
+  },
+  {
     name: 'name',
     type: 'string',
     description: 'Custom name for the auth provider instance.',
