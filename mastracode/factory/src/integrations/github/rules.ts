@@ -2413,18 +2413,26 @@ export function reconciledClosedEvent(
   pullRequestNumber: number,
   state: ReconcilePullRequestState,
 ): ParsedGithubWebhook {
-  const outcome = state.merged ? 'merged' : 'closed';
+  return reconciledPullRequestEvent(repository, pullRequestNumber, { ...state, state: 'closed' });
+}
+
+function reconciledPullRequestEvent(
+  repository: ReconcileRepository,
+  pullRequestNumber: number,
+  state: ReconcilePullRequestState,
+): ParsedGithubWebhook {
+  const outcome = state.state === 'open' ? 'open' : state.merged ? 'merged' : 'closed';
   return {
     event: 'pull_request',
     // Stable per (repository, PR, outcome): the ingress dedupe makes repeat
     // reconcile cycles replay instead of re-committing decisions.
     deliveryId: `reconcile:${repository.id}:pull-request:${pullRequestNumber}:${outcome}`,
     payload: {
-      action: 'closed',
+      action: state.state === 'open' ? 'opened' : 'closed',
       installation: { id: repository.installationId },
       repository: { id: repository.id, full_name: repository.fullName },
       sender: { login: state.mergedBy ?? 'github' },
-      pull_request: pullRequestPayload(pullRequestNumber, { ...state, state: 'closed' }),
+      pull_request: pullRequestPayload(pullRequestNumber, state),
     },
   };
 }
@@ -2715,7 +2723,7 @@ export function createGithubPullRequestReconciler(
           summary.checked += 1;
           if (!state) continue;
           if (emit) {
-            await emit(reconciledClosedEvent(repository, pullRequestNumber, state), state);
+            await emit(reconciledPullRequestEvent(repository, pullRequestNumber, state), state);
           } else {
             await repairPullRequest(
               options,
@@ -2745,7 +2753,7 @@ export function createGithubPullRequestReconciler(
           });
           summary.checked += 1;
           if (state?.state !== 'closed') continue;
-          if (emit) await emit(reconciledClosedEvent(repository, pullRequestNumber, state), state);
+          if (emit) await emit(reconciledPullRequestEvent(repository, pullRequestNumber, state), state);
           else {
             await rules.ingest(reconciledClosedEvent(repository, pullRequestNumber, state));
             await retireReconciledSubscriptions(

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
-import { recordReconcileSweep } from '../../metrics/intake.js';
+import { recordReconcileSweep, recordSweepWorkerStarted } from '../../metrics/intake.js';
 import type { CardSource } from '../kept-cards.js';
 import type { GithubIntake } from './intake.js';
 import { githubIssueIntakeSelected } from './issue-intake.js';
@@ -166,7 +166,9 @@ export function createGithubIssueReconciler(
             try {
               const arrival = reconciledIssueOpenedEvent(repository, issue.number, issue);
               await check?.();
-              const result = intake ? await intake.accept(arrival, true) : await rules.ingest(arrival);
+              const result = intake
+                ? await intake.accept(arrival, true, undefined, 'issues')
+                : await rules.ingest(arrival);
               if (result.status === 'committed') summary.created += 1;
             } catch (error) {
               recordFailure(repository, error, issue.number);
@@ -197,6 +199,8 @@ export function createGithubIssueReconciler(
                   deliveryId: `${observation.deliveryId}:${state.updatedAt ?? crypto.randomUUID()}`,
                 },
                 true,
+                undefined,
+                'issues',
               );
               continue;
             }
@@ -283,11 +287,14 @@ export function githubDiscovery(
   }
   return {
     intervals,
+    started(operation: string) {
+      recordSweepWorkerStarted('github', operation);
+    },
     completed(operation: string, ok: boolean) {
       recordReconcileSweep('github', operation, { ok, replayed: 0 });
     },
     targets,
-    async scan(operation: string, id: string, check: () => Promise<void>) {
+    async scan(operation: string, id: string, check: () => Promise<void>, runId: string = crypto.randomUUID()) {
       if (!intervals[operation]) return;
       if (!keys.has(id)) await targets();
       const key = keys.get(id);
@@ -310,15 +317,17 @@ export function githubDiscovery(
           : operation === 'open'
             ? createGithubPullRequestDiscovery(options, listPulls, keptCards, async event => {
                 await check();
-                await intake.accept(event, true);
+                await intake.accept(event, true, undefined, 'open');
               })
             : createGithubPullRequestReconciler(options, fetchPull, async (event, state) => {
                 await check();
+                // Permission changes don't update a PR. Recheck open PRs once per scan.
+                const version = state.state === 'open' ? runId : (state.updatedAt ?? runId);
                 await intake.accept(
-                  { ...event, deliveryId: `${event.deliveryId}:${state.updatedAt ?? crypto.randomUUID()}` },
+                  { ...event, deliveryId: `${event.deliveryId}:${version}` },
                   true,
                   undefined,
-                  true,
+                  'merge_close',
                 );
               });
       const result = await reconcile([target]);

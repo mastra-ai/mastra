@@ -1,6 +1,7 @@
+import { Mastra } from '@mastra/core/mastra';
 import { expect, it, vi } from 'vitest';
 import { discoveryPair as pair } from './__tests__/intake-discovery.js';
-import { discoveryCron } from './intake-discovery-workflow.js';
+import { DiscoveryWorker, discoveryCron } from './intake-discovery-workflow.js';
 
 it('arbitrates one clock across clients and fences writes and release from an expired owner', async () => {
   const { left, right } = await pair();
@@ -45,10 +46,12 @@ it('coalesces overlapping requests but retains a new request during the import a
   expect(JSON.stringify(run)).not.toContain('private-');
   const [next] = await right.due('github');
   expect(next?.id).not.toBe(first.id);
+  expect(next?.generation).toBe(first.generation);
   await launch(false);
   await launch(true);
   expect(await right.due('github')).toEqual([]);
   expect(seen).toEqual([first.id, next?.id]);
+  expect((await submit('link')).generation).not.toBe(first.generation);
   expect(discoveryCron([60000, 300000])).toBe('*/1 * * * *');
   expect(discoveryCron([90000, 300000])).toBeUndefined();
 });
@@ -118,3 +121,47 @@ it.each(['handoff', 'unavailable'])('stops all later operations on renewal failu
   expect(seen).toEqual(['merge_close']);
   expect(release).not.toHaveBeenCalled();
 });
+
+it.each(['disabled', 'filtered', 'no-store', 'api'])(
+  'honors worker allowlists and scheduler fallback: %s',
+  async mode => {
+    const { source, left, workflow, mastra } = await pair();
+    const storage = mastra.getStorage()!;
+    if (mode === 'no-store') Reflect.deleteProperty(storage.stores, 'schedules');
+    const worker = new DiscoveryWorker('factory-discovery-github', left, source, workflow);
+    source.targets = async () => ['repo'];
+    const scan = vi.fn(async () => {});
+    source.scan = scan;
+    vi.stubEnv(
+      'MASTRA_WORKERS',
+      mode === 'api'
+        ? 'false'
+        : mode === 'filtered'
+          ? 'factory-discovery-github'
+          : 'factory-discovery-github,scheduler',
+    );
+    const host = new Mastra({
+      storage,
+      workers: [worker],
+      workflows: { [workflow.id]: workflow },
+      scheduler: { enabled: mode !== 'disabled' },
+      logger: false,
+    });
+    try {
+      await host.startWorkers();
+      if (mode === 'api') {
+        expect(worker.isRunning).toBe(false);
+        expect(scan).not.toHaveBeenCalled();
+        return;
+      }
+      await vi.waitFor(async () => expect((await left.clock('github'))?.next.issues).toBeGreaterThan(0));
+      await worker.tick();
+      expect(scan).toHaveBeenCalledTimes(1);
+      if (mode === 'no-store') expect(await storage.getStore('schedules')).toBeFalsy();
+      else expect(host.scheduler).toBeUndefined();
+    } finally {
+      await host.stopWorkers();
+      vi.unstubAllEnvs();
+    }
+  },
+);

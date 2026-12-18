@@ -14,6 +14,7 @@ export const intakeTarget = z.object({
 export const intakeEvent = z
   .object({
     integrationId: z.literal('github'),
+    reconciliation: z.enum(['issues','open','merge_close']).optional(),
     installationId: identity,
     sourceId: identity,
     kind: z.enum(['issue', 'pull-request']),

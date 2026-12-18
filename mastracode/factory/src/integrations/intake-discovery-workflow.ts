@@ -19,7 +19,8 @@ export interface DiscoverySource {
   integration: string;
   intervals: Record<string, number>;
   targets(): Promise<string[]>;
-  scan(operation: string, id: string, check: () => Promise<void>): Promise<void>;
+  started?(operation: string): void;
+  scan(operation: string, id: string, check: () => Promise<void>, runId: string): Promise<void>;
   backlog(request: DiscoveryRequest, check: () => Promise<void>): Promise<void>;
   completed?(operation: string, ok: boolean): void;
 }
@@ -96,7 +97,7 @@ export function discoveryWorkflow(requests: DiscoveryRequests, sources: Map<stri
             await check();
             await requests.finish(ref);
           }
-        } else if (id) await source.scan(operation, id, check);
+        } else if (id) await source.scan(operation, id, check, runId);
         await check();
         return { operation, failed: false, attempts: retryCount + 1 };
       } catch {
@@ -180,6 +181,7 @@ export class DiscoveryWorker extends MastraWorker {
   }
   async start() {
     if (this.#running) return;
+    this.#managed = false;
     const schedules = this.deps?.mastra?.schedules;
     const integration = this.source.integration;
     const cron = discoveryCron(Object.values(this.source.intervals));
@@ -211,6 +213,7 @@ export class DiscoveryWorker extends MastraWorker {
         this.#managed = true;
       }
     }
+    for (const operation of Object.keys(this.source.intervals)) this.source.started?.(operation);
     this.#running = true;
     this.#arm(0);
   }

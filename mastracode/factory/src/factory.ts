@@ -3330,7 +3330,7 @@ export class MastraFactory {
           await integration.ingestLinkedRepositoryBacklog({
             orgId: row.org,
             projectRepositoryId: row.link,
-            scope: { check, id: row.id },
+            scope: { check, id: row.generation },
           });
         },
       });

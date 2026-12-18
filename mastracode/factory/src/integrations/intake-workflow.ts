@@ -1,7 +1,7 @@
 import { MastraWorker } from '@mastra/core/worker';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
-import { recordIntakeEvent } from '../metrics/intake.js';
+import { recordIntakeEvent, recordIntakeReplay } from '../metrics/intake.js';
 import type { IntakeDeliveries } from '../storage/domains/intake/deliveries.js';
 import { DISCOVERY_ID } from './intake-discovery-workflow.js';
 import type { IntakeEvent } from './intake-event.js';
@@ -35,11 +35,14 @@ export function createIntakeWorkflow(
           return 'stale' as const;
         }
         const result = await evaluate(event, previousRevision);
-        await deliveries.finish(
+        const completed = await deliveries.finish(
           runId,
           previousRevision === null ? result.revision : Math.max(previousRevision, result.revision ?? previousRevision),
         );
-        recordIntakeEvent(event.integrationId, result.status);
+        if (completed) {
+          recordIntakeEvent(event.integrationId, result.status);
+          if (event.reconciliation && result.status === 'committed') recordIntakeReplay(event.integrationId, event.reconciliation);
+        }
         return result.status;
       } catch {
         if (retryCount === 2) recordIntakeEvent('github', 'error');

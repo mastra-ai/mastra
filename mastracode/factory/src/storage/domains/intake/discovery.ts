@@ -9,6 +9,7 @@ export const discoveryRequests: CollectionSchema = {
     integration: { type: 'text' },
     org: { type: 'text' },
     link: { type: 'text' },
+    generation: { type: 'text' },
     connection: { type: 'text' },
     repository: { type: 'text' },
     available: { type: 'bigint' },
@@ -21,6 +22,7 @@ export type DiscoveryRequest = {
   integration: string;
   org: string;
   link: string;
+  generation: string;
   connection: string;
   repository: string;
   available: number;
@@ -35,7 +37,14 @@ export async function requestImport(
   const scope = { integration, org, link: link.id, connection: link.connectionId, repository: link.repositoryId };
   // Coalesce only unclaimed requests. A selection made during an import must survive its completion.
   const pending = await ops.findOne<DiscoveryRequest>(table, { ...scope, available: 0 });
-  return pending ?? ops.insertOne<DiscoveryRequest>(table, { ...scope, available: 0 });
+  if (pending) return pending;
+  // A concurrent selection needs its own listing, but shared revisions belong to the same import.
+  const active = await ops.findOne<DiscoveryRequest>(table, scope);
+  return ops.insertOne<DiscoveryRequest>(table, {
+    ...scope,
+    generation: active?.generation ?? crypto.randomUUID(),
+    available: 0,
+  });
 }
 
 const clocks = 'factory_discovery_clocks';

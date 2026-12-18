@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
@@ -95,7 +96,7 @@ export class GithubIntake {
     parsed: ParsedGithubWebhook,
     snapshot = false,
     scope?: { orgId: string; linkId: string; importId?: string },
-    tracked = false,
+    reconciliation?: IntakeEvent['reconciliation'],
   ) {
     const result = payload.safeParse(parsed.payload);
     if (!result.success) return { status: 'ignored' as const };
@@ -123,7 +124,7 @@ export class GithubIntake {
         kind: pr ? 'pull-request' : 'issue',
         pullRequest: pr
           ? {
-              tracked,
+              tracked: reconciliation === 'merge_close',
               draft: pr.draft,
               merged: pr.merged,
               headBranch: pr.head?.ref ?? '',
@@ -140,7 +141,10 @@ export class GithubIntake {
         installationId,
         sourceId,
         externalId: String(issue.number),
-        deliveryId: scope?.importId ? `${parsed.deliveryId}:${scope.importId}` : parsed.deliveryId,
+        reconciliation,
+        deliveryId: scope?.importId
+          ? `import:${scope.importId}:${sourceId}:${pr ? 'pr' : 'issue'}:${issue.number}:${issue.updated_at ?? createHash('sha256').update(JSON.stringify(issue)).digest('hex')}`
+          : parsed.deliveryId,
         targets,
         revision: issue.updated_at,
         item: {
@@ -342,6 +346,7 @@ export class GithubIntake {
         const cards = candidates
           .filter(c => c !== null && c !== undefined)
           .filter(c => reconcilablePullRequestNumber(c, repository) === number);
+        let repaired: IntakeOutcome = 'ignored';
         await repairPullRequest(
           this.options,
           repository,
@@ -352,10 +357,14 @@ export class GithubIntake {
           () => {
             throw Error('PR repair failed');
           },
-          ingest,
+          async () => {
+            const result = await ingest();
+            repaired = result.status;
+            return result;
+          },
           project.orgId,
         );
-        status = 'committed';
+        if (status !== 'committed') status = repaired;
         continue;
       }
       const result = await ingest();
