@@ -17,6 +17,10 @@ const diff = execFileSync(
 ).split('\0');
 
 const isArchived = file => file.startsWith('.changeset/pre/');
+// version-prerelease.sh creates this patch in the same commit that archives it.
+const docsPatch = '---\n"@mastra/mcp-docs-server": patch\n---\n\nRefresh the bundled documentation snapshot.\n';
+let movedPending = false;
+let generatedDocs;
 const problems = [];
 for (let i = 0; i < diff.length - 1;) {
   const status = diff[i++];
@@ -26,9 +30,21 @@ for (let i = 0; i < diff.length - 1;) {
   const [from, to] = paths;
   const name = from.slice('.changeset/'.length);
   const archivedByRelease = status === 'R100' && !name.includes('/') && to === `.changeset/pre/${name}`;
-  const removedAfterStable = status === 'D';
-  if (!archivedByRelease && !removedAfterStable) problems.push(`${status}\t${paths.join(' -> ')}`);
+  if (archivedByRelease) {
+    if (name.endsWith('.md')) movedPending = true;
+    continue;
+  }
+  if (status === 'D') continue;
+  if (status === 'A' && !generatedDocs && /^\.changeset\/pre\/[\w-]+\.md$/.test(from)) {
+    const content = execFileSync('git', ['show', `${head}:${from}`], { encoding: 'utf8' });
+    if (content === docsPatch) {
+      generatedDocs = from;
+      continue;
+    }
+  }
+  problems.push(`${status}\t${paths.join(' -> ')}`);
 }
+if (generatedDocs && !movedPending) problems.push(`A\t${generatedDocs}`);
 
 if (problems.length > 0) {
   console.error(

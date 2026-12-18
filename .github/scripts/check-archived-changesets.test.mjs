@@ -54,7 +54,18 @@ test('accepts new changesets outside the archive', t => {
   assert.equal(result.status, 0, result.stderr);
 });
 
+const docsPatch = '---\n"@mastra/mcp-docs-server": patch\n---\n\nRefresh the bundled documentation snapshot.\n';
 const bypasses = {
+  'adding a standalone docs patch': ({ write }) => write('.changeset/pre/docs.md', docsPatch),
+  'hiding a docs major alongside a release': ({ cwd, write }) => {
+    renameSync(path.join(cwd, '.changeset/pending.md'), path.join(cwd, '.changeset/pre/pending.md'));
+    write('.changeset/pre/docs.md', docsPatch.replace('patch', 'major'));
+  },
+  'adding duplicate docs patches alongside a release': ({ cwd, write }) => {
+    renameSync(path.join(cwd, '.changeset/pending.md'), path.join(cwd, '.changeset/pre/pending.md'));
+    write('.changeset/pre/docs.md', docsPatch);
+    write('.changeset/pre/duplicate.md', docsPatch);
+  },
   'adding a major changeset to the archive': ({ write }) =>
     write('.changeset/pre/major.md', changeset('major', 'Hidden major.')),
   'editing an archived changeset': ({ write }) =>

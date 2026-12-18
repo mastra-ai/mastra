@@ -64,6 +64,9 @@ test('alpha versions docs once, archives changesets and preserves them for stabl
   assert.match(read('.changeset/pre/core.md'), /Changed core/);
   assert.ok(!existsSync(path.join(cwd, '.changeset/core.md')));
   commit();
+  const checkArchive = () =>
+    run(process.execPath, path.join(scripts, 'check-archived-changesets.mjs'), 'HEAD^', 'HEAD');
+  checkArchive();
   alpha();
   assert.equal(run('git', 'status', '--porcelain'), '');
   change('other');
@@ -72,6 +75,7 @@ test('alpha versions docs once, archives changesets and preserves them for stabl
   assert.equal(manifest('mcp-docs-server').version, '1.0.1-alpha.1');
   assert.match(read('packages/mcp-docs-server/CHANGELOG.md'), /## 1\.0\.1-alpha\.1/);
   commit();
+  checkArchive();
   run('pnpm', 'changeset-cli', 'pre', 'exit');
   run('pnpm', 'changeset-cli', 'version');
   for (const name of ['core', 'other']) {
