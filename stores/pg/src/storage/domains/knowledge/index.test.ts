@@ -156,6 +156,23 @@ describe('KnowledgePG storage isolation', () => {
     }
   });
 
+  it('enables extended limits and link migration from exported DDL alone', async () => {
+    const schemaName = `knowledge_limits_export_${process.pid}`;
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
+      await pool.query(ddl);
+      const store = new PostgresStore({ id: 'limits-export', pool, schemaName, disableInit: true });
+      const knowledge = await store.getStore('knowledge');
+      expect.soft(knowledge!.knowledgeLimits).toEqual({ pageDepth: 100, linkRefLength: 8192 });
+      await expect(
+        KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: true }),
+      ).resolves.toBeUndefined();
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
   it('provisions sequence tables and indexes from exported DDL with init disabled', async () => {
     const schemaName = 'knowledge_sequence_export_test';
     await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
