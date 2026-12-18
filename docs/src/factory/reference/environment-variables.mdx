@@ -9,7 +9,7 @@ This reference describes the generated Factory Server. Set local values in its i
 
 ## Server and storage
 
-`MASTRA_WORKERS` controls which workers run on this host. Leave it unset for all workers, use `false` for an API-only process or supply a comma-separated allowlist. See [Run intake workers](/deployment#run-intake-workers) before changing an existing list.
+`MASTRA_WORKERS` controls registered Mastra workers on this host. Leave it unset for all registered workers, use `false` to disable them or supply a comma-separated allowlist. The Factory decision dispatcher starts separately and can still claim work with `MASTRA_WORKERS=false`. See [Run intake workers](/deployment#run-intake-workers) before changing an existing list.
 
 | Variable | Default or condition | Purpose |
 | - | - | - |
