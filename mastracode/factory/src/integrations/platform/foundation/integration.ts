@@ -3,7 +3,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
 
 import type { FactoryIntegration, IntegrationContext } from '../../base.js';
-import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
+import type { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
 import type { PlatformConnectProviderRegistration, PlatformConnectProviderSource } from '../connect/routes.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
@@ -19,6 +19,7 @@ import type {
   PlatformConnectEventRoute,
   PlatformConnectEventSource,
 } from './connect-events.js';
+import { connectEventRoute, connectReconcileWorkers } from './connect-source.js';
 
 /** Reconciles run hourly unless an integration says otherwise. */
 export const DEFAULT_PLATFORM_RECONCILE_INTERVAL_MS = 60 * 60_000;
@@ -154,17 +155,15 @@ export abstract class PlatformConnectIntegration
    * extra reconcile. The integration's storage remembers what was linked.
    */
   workers(ctx: IntegrationContext): MastraWorker[] {
-    void this.binding.ensureBootLinked(ctx.storage.generic);
-    const reconcile = this.reconcile(ctx);
-    if (!reconcile) return [];
-    const worker = new IssueReconcileWorker({
+    const workers = connectReconcileWorkers({
+      binding: this.binding,
+      ctx,
       integrationId: this.id,
-      reconcile,
+      reconcile: this.reconcile(ctx),
       intervalMs: this.#reconcileIntervalMs,
     });
-    this.#reconcileWorker = worker;
-    this.binding.onConnectionsLinked(() => worker.requestRun());
-    return [worker];
+    this.#reconcileWorker = workers[0];
+    return workers;
   }
 
   /** Runs the reconcile now, if the integration has one running. */
@@ -181,11 +180,11 @@ export abstract class PlatformConnectIntegration
   connectEventRoute(ctx: IntegrationContext): PlatformConnectEventRoute | null {
     const handle = this.handleConnectEvent;
     if (!handle) return null;
-    return {
+    return connectEventRoute({
       binding: this.binding,
       handle: event => handle.call(this, event, ctx),
       reconcile: () => this.requestReconcile(),
-    };
+    });
   }
 
   abstract routes(ctx: IntegrationContext): ApiRoute[];

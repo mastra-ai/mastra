@@ -1147,6 +1147,7 @@ async function prepareInScope<OUTPUT>(
           schema: structuredOutputSchema,
         }
       : undefined,
+    callerStructuredOutputSchema: structuredOutputSchema ? execOptions!.structuredOutput!.schema : undefined,
     // Call-time returnScorerData flag. Also serialized into the workflow
     // input; parked here too so warm resume()/observe() can rebuild
     // scoringData without re-reading the snapshot.

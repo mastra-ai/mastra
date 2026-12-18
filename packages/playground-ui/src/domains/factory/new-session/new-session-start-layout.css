@@ -1,0 +1,18 @@
+/* Typing changes the height left in the transcript. Anchor the starters to the scroller
+   instead, with room for ChatShell's headroom, the dock and a full inline ComposerInput. */
+.new-session-start {
+  --start-headroom: calc(var(--chat-header-room, 0px) + 1.5rem);
+  --start-actions: calc(var(--spacing-control-sm) + 2 * var(--spacing) * 3);
+  --start-dock: calc(var(--chat-fade) + var(--start-actions) + var(--chat-gutter) + env(safe-area-inset-bottom, 0px));
+  --start-input: 13rem;
+
+  min-height: calc(100cqh - var(--start-headroom) - var(--start-dock) - var(--start-input));
+}
+
+/* Centre in the space above the closed composer. Give up the space above the starters
+   first on shorter screens, then let the transcript scroll. */
+.new-session-start::before {
+  content: '';
+  flex: 1;
+  max-height: var(--start-input);
+}

@@ -1,6 +1,6 @@
 {
   "name": "@mastra/stagehand",
-  "version": "0.4.3-alpha.0",
+  "version": "0.4.3",
   "description": "AI-powered browser automation for Mastra agents using Stagehand",
   "type": "module",
   "files": [
@@ -31,17 +31,17 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@browserbasehq/stagehand": "^3.7.4"
+    "@browserbasehq/stagehand": "^3.7.5"
   },
   "devDependencies": {
     "@internal/browser-test-utils": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"

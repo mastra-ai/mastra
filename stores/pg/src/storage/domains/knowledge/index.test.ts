@@ -1,6 +1,7 @@
 import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
+  createKnowledgeImporterReadbackTests,
   createKnowledgeHeldScopeTests,
   createKnowledgeKeepApartTests,
   createKnowledgeItemTypeTests,
@@ -9,6 +10,7 @@ import {
   createKnowledgeImporterExportDDLTests,
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
+  checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
@@ -563,6 +565,7 @@ const importerHostFixture = async () => {
 };
 createKnowledgeImporterHostTests(importerHostFixture);
 createKnowledgeHostedImporterHostTests(importerHostFixture);
+createKnowledgeImporterReadbackTests(importerHostFixture);
 
 createKnowledgeImporterExportDDLTests(async () => {
   const schemaName = `knowledge_importer_export_${process.pid}`;
@@ -752,3 +755,12 @@ async function hostWritesWithoutSequenceTables(storage: MastraCompositeStore) {
     warn.mockRestore();
   }
 }
+
+it('adds the manifest to existing schema 4 without resetting pages', async () => {
+  expect(KnowledgePG.getExportDDL('knowledge_contract_test').join(' ')).toContain(
+    '"knowledge_contract_test"."mastra_knowledge_index_manifest"',
+  );
+  await checkKnowledgeManifestUpgrade(new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }), () =>
+    pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_index_manifest'),
+  );
+});
