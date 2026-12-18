@@ -258,6 +258,17 @@ type ControlAtDispatch = { ready?: boolean; missedAborts?: number; storedRun?: W
  */
 type PrefetchedRun = { control: ControlAtDispatch; run: Promise<WorkflowRunState | null | undefined> };
 
+/**
+ * A storage v2 event's data as its dispatch filled it in from the stored run, for the durable agent hooks that run
+ * after the delivery: the event leaves out step results and state, and the handler may have deleted the run.
+ */
+type DispatchedData = { data?: Record<string, any> };
+
+/** `event` with the data its dispatch read, when that dispatch filled it in. */
+function withDispatchedData(event: Event, { data }: DispatchedData): Event {
+  return data ? { ...event, data } : event;
+}
+
 /** A `workflow.fail` still to publish. `failRun` overrides the run of the event that failed. */
 type PendingFailure = { error: Error; publishAttempts: number; failRun?: Omit<ProcessorArgs, 'workflow'> };
 
@@ -5921,9 +5932,10 @@ export class WorkflowEventProcessor extends EventProcessor {
     const context = new RequestContext<unknown>(Object.entries(event.data?.requestContext ?? {}));
     if (!isStorageFencedExecution(context, event.runId, event.data?.parentWorkflow)) {
       await carryEndedSegment(this.mastra, event);
-      const result = await this.#handle(event);
+      const dispatched: DispatchedData = {};
+      const result = await this.#handle(event, undefined, dispatched);
       if (result.ok) {
-        endFailedIteration(this.mastra, event);
+        endFailedIteration(this.mastra, withDispatchedData(event, dispatched));
         // No settle runs for a claim without run fencing, and the starting process that settles it may be gone, so a
         // produced stream ends here, with the failure part nothing else in this process writes. The thread lease stays
         // with the starting process, which releases it, or lets it expire. A failure the dispatch dropped because the
@@ -5937,10 +5949,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       if (await retrySettledDurableExecution(this.mastra, event)) return { ok: true };
       const prefetched = this.#prefetchRun(event);
       const execute = async () => {
-        const result = await this.#handle(event, prefetched);
+        const dispatched: DispatchedData = {};
+        const result = await this.#handle(event, prefetched, dispatched);
         if (result.ok) {
-          endFailedIteration(this.mastra, event);
-          await settleEventedDurableExecution(this.mastra, event);
+          const hookEvent = withDispatchedData(event, dispatched);
+          endFailedIteration(this.mastra, hookEvent);
+          await settleEventedDurableExecution(this.mastra, hookEvent);
         }
         // No delivery is left to settle an abandoned root terminal, so stop renewing its claim.
         else if (!result.retry)
@@ -6005,7 +6019,11 @@ export class WorkflowEventProcessor extends EventProcessor {
    * finish publication, or the cleanup after them is retried without spending
    * the budget.
    */
-  async #handle(event: Event, prefetched?: PrefetchedRun): Promise<{ ok: true } | { ok: false; retry: boolean }> {
+  async #handle(
+    event: Event,
+    prefetched?: PrefetchedRun,
+    dispatched?: DispatchedData,
+  ): Promise<{ ok: true } | { ok: false; retry: boolean }> {
     // Build a stable retry key once per call. If event.id is missing we fall
     // back to a deterministic composite of type/runId/workflowId/executionPath
     // so the same logical event lands in the same bucket on each redelivery
@@ -6098,7 +6116,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         });
       }
 
-      await this.#dispatch(event, prefetched);
+      await this.#dispatch(event, prefetched, dispatched);
       this.deliveryAttempts.delete(eventKey);
       return { ok: true };
     } catch (err) {
@@ -6297,11 +6315,11 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
   }
 
-  async #dispatch(event: Event, prefetched?: PrefetchedRun) {
+  async #dispatch(event: Event, prefetched?: PrefetchedRun, dispatched?: DispatchedData) {
     const storageVersion = storageVersionOf(event.data);
     return runInStorageScope(
       storageVersion,
-      () => this.#dispatchInScope(event, storageVersion, prefetched),
+      () => this.#dispatchInScope(event, storageVersion, prefetched, dispatched),
       data => this.#pastLastEntry(data),
       data => this.#stampedStepIdOf(data),
       data => this.#keepsEndState(data),
@@ -6459,7 +6477,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     return true;
   }
 
-  async #dispatchInScope(event: Event, storageVersion: 1 | 2, prefetched?: PrefetchedRun) {
+  async #dispatchInScope(event: Event, storageVersion: 1 | 2, prefetched?: PrefetchedRun, dispatched?: DispatchedData) {
     const { type } = event;
     let { data } = event;
 
@@ -6471,6 +6489,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     const runDeleted = storageVersion === 2 && this.#endedNestedRunDeleted(type, data, currentState);
     if (storageVersion === 2) {
       data = hydrateEventData(type, data, currentState);
+      if (dispatched) dispatched.data = data;
     }
     // `endWorkflow` publishes `workflow: undefined`. An in-process pubsub hands that key on, and it
     // would override the resolved workflow in the processor's args.
