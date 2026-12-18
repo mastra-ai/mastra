@@ -3288,6 +3288,20 @@ export class MastraFactory {
     const evaluators = new Map<string, IntakeEvaluator>();
     for (const { integration, context } of readyContexts) {
       if (!factoryReady || !intakeReady) continue;
+      if (
+        integration.id === 'linear' &&
+        (integration instanceof (await import('./integrations/linear/integration.js')).LinearIntegration ||
+          integration instanceof
+            (await import('./integrations/platform/linear/integration.js')).PlatformLinearIntegration)
+      ) {
+        const { linearIntake } = await import('./integrations/linear/event-intake.js');
+        const adapter = linearIntake(integration, context, deliveries);
+        if (!adapter) continue;
+        integration.requestDiscovery = () => requests.requestScan(integration.id);
+        sources.set(integration.id, adapter.source);
+        evaluators.set(integration.id, adapter.evaluate);
+        continue;
+      }
       if (integration instanceof GitLabIntegrationBase) {
         const rules = gitlabRules(integration, context);
         if (!rules) continue;

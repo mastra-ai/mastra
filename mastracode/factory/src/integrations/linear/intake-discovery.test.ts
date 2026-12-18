@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../boards/index.js';
 import { fakeRouteAuth } from '../../routes/test-utils.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
+import { linearIntake } from './event-intake.js';
 import { LINEAR_INTAKE_DISCOVERY_MAX_PAGES } from './intake-discovery.js';
 import { LinearIntegration } from './integration.js';
 import { attachLinearIssueReconciler } from './issue-reconciler.js';
@@ -121,6 +125,46 @@ afterEach(() => {
 });
 
 describe('Linear intake discovery', () => {
+  it.each(['binding', 'connection', 'older Connect event'])('checks %s after listing acceptance', async change => {
+    const { seed, linear, context, connect, project, filed } = await setup();
+    const orgId = 'org-1';
+    await connect(orgId);
+    const board = await project(orgId, ['proj-1']);
+    stubLinear([[{ id: 'issue-1', identifier: 'ENG-1', projectId: 'proj-1' }]]);
+    const receipts = new IntakeDeliveries(seed.storage, createPlaintextFactorySecretEncryption());
+    const adapter = linearIntake(linear, context, receipts)!;
+    await adapter.source.scan('issues', (await adapter.source.targets())[0]!, async () => {}, 'test');
+    const [id] = await receipts.claim(2);
+    const { event } = (await receipts.resolve(id!))!;
+    const binding = { orgId, integrationId: 'linear', factoryProjectId: board.id, sourceId: event.sourceId };
+    if (change === 'binding') {
+      await seed.intake.clearBinding(binding);
+      await seed.intake.setBinding(binding);
+    } else if (change === 'connection') {
+      vi.spyOn(linear, 'loadConnection').mockResolvedValue({
+        ...(await linear.loadConnection(orgId))!,
+        id: 'replacement',
+      });
+    } else {
+      const revision = '2001-01-01T00:00:00.000Z';
+      await receipts.accept({
+        ...event,
+        sourceId: 'workspace',
+        installationId: 'connect',
+        deliveryId: 'webhook',
+        revision,
+        linear: { ...event.linear!, connect: true, updatedAt: revision },
+      });
+      expect(await receipts.claim(2)).toEqual([]);
+    }
+    const workflow = createIntakeWorkflow(receipts, adapter.evaluate);
+    const process = async (id: string) => (await workflow.createRun({ runId: id })).start({ inputData: { id } });
+    const active = change === 'older Connect event';
+    expect(await process(id!)).toMatchObject({ result: active ? 'committed' : 'missing' });
+    if (active) expect(await process((await receipts.claim(1))[0]!)).toMatchObject({ result: 'stale' });
+    expect(await filed(orgId, board.id)).toHaveLength(active ? 1 : 0);
+  });
+
   it('files a new issue on a bound source with no board open', async () => {
     const { connect, project, filed, sweep } = await setup();
     await connect('org-1');

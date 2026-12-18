@@ -4,12 +4,16 @@ import type { MastraWorker, WorkerDeps } from '@mastra/core/worker';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry } from '../../../boards/index.js';
+import { createPlaintextFactorySecretEncryption } from '../../../secret-encryption.js';
 import { createStateSigner } from '../../../state-signing.js';
-
+import { IntakeDeliveries } from '../../../storage/domains/intake/deliveries.js';
 import type { IntegrationContext } from '../../base.js';
+import { createIntakeWorkflow } from '../../intake-workflow.js';
+
 import { EXTERNAL_SOURCE_MISSING_KEY } from '../../issue-reconciler.js';
 import { defaultLinearRules } from '../../linear/default-rules.js';
 import type { LinearEventRules } from '../../linear/default-rules.js';
+import { linearIntake } from '../../linear/event-intake.js';
 import { attachLinearIssueReconciler } from '../../linear/issue-reconciler.js';
 import { buildPlatformConnectRoutes } from '../connect/routes.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
@@ -481,6 +485,39 @@ describe('PlatformLinearIntegration', () => {
         );
       return { ...env, factoryProject, filed };
     }
+
+    it.each([true, false])('revalidates Linear attribution after durable acceptance (selected: %s)', async selected => {
+      const { seed, integration, ctx, filed } = await firstSight();
+      const deliveries = new IntakeDeliveries(seed.storage, createPlaintextFactorySecretEncryption());
+      const adapter = linearIntake(integration, ctx, deliveries)!;
+      integration.requestDiscovery = async () => {};
+      expect(integration.workers(ctx).map(w => w.name)).toEqual(['linear-connect-migration-issue-reconcile']);
+      expect(integration.acceptIssue).toBeTypeOf('function');
+      const [id] = await adapter.source.targets();
+      await adapter.source.scan('issues', id!, async () => {}, 'test');
+      expect(await filed()).toEqual([]);
+      const ids = await deliveries.claim(5);
+      expect(ids).toHaveLength(1);
+      const pending = await deliveries.resolve(ids[0]!);
+      expect(pending?.event.sourceId).toBe(project1SourceId);
+      if (!selected)
+        await seed.intake.saveConfig({ orgId: 'org-1', config: { linear: { enabled: false, sourceIds: [] } } });
+      const workflow = createIntakeWorkflow(deliveries, adapter.evaluate);
+      async function apply(id: string) {
+        const run = await workflow.createRun({ runId: id });
+        return run.start({ inputData: { id } });
+      }
+      expect(await apply(ids[0]!)).toMatchObject({ result: selected ? 'committed' : 'missing' });
+      expect(await filed()).toEqual(selected ? ['linear:ENG-42'] : []);
+      if (!selected) {
+        await seed.intake.saveConfig({ orgId: 'org-1', config: { linear: { enabled: true, sourceIds: [project1SourceId] } } });
+        await adapter.source.scan('issues', id!, async () => {}, 'restored');
+        const retry = await deliveries.claim(5);
+        expect(retry).toHaveLength(1);
+        expect(await apply(retry[0]!)).toMatchObject({ result: 'committed' });
+        expect(await filed()).toEqual(['linear:ENG-42']);
+      }
+    });
 
     it('files it from the reconcile sweep with no board open', async () => {
       const { seed, integration, runtime, filed } = await firstSight();
