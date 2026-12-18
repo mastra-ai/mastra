@@ -1460,6 +1460,62 @@ describe('FactoryPhaseStateProcessor', () => {
     ).toEqual([['transition', expect.objectContaining({ bindingId: publisher.binding.id, role: 'publisher' })]]);
   });
 
+  it("doesn't act again on a shared thread's tool result another role's binding acted on, once the card is done", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const onResult = vi.fn(() => ({
+      type: 'transition' as const,
+      board: 'release',
+      stage: 'shipped',
+      idempotencyKey: 'release-shipped',
+    }));
+    const release = defineBoard({
+      id: 'release',
+      title: 'Release',
+      initialPhase: 'queued',
+      phases: {
+        queued: { title: 'Queue', kind: 'resting', next: 'preparing' },
+        preparing: { title: 'Preparing', kind: 'working', runner: { context: 'preparer' }, next: 'shipping' },
+        shipping: { title: 'Shipping', kind: 'working', runner: { context: 'publisher' }, next: 'shipped' },
+        shipped: { title: 'Shipped', kind: 'terminal' },
+      },
+      tools: { ship_it: { onResult } },
+    });
+    // Both roles' runs write to the card's one session thread, and both bindings are still active.
+    const preparer = await prepare(storage, 'preparer', 'issue', { id: 'release', stage: 'preparing' });
+    const publisher = await storage.prepareRunStart({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: PROJECT_ID,
+      workItem: { id: preparer.item.id, input: { title: preparer.item.title, stages: ['preparing'], sessions: {} } },
+      role: 'publisher',
+      session: { sessionId: 'resource-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+      resourceId: 'resource-1',
+      kickoffKey: 'kickoff-2',
+      kickoffMessage: null,
+    });
+    await storage.update({ orgId: 'org-1', userId: 'user-1', id: preparer.item.id, patch: { stages: ['shipping'] } });
+    const reader = {
+      listMessages: vi.fn(async () => ({ messages: [toolMessage({ toolName: 'ship_it' })], hasMore: false })),
+    };
+    const processor = new FactoryPhaseStateProcessor({
+      configVersion: 'release-v1',
+      storage,
+      boards: boardRegistryOf([release]),
+      messageReader: reader as never,
+    });
+
+    await processor.reconcileBinding(publisher.binding);
+    expect(onResult).toHaveBeenCalledOnce();
+    // The card is done, and the final reconcile of every binding still on it reads the thread,
+    // the preparer's for the first time since the publisher's call.
+    await storage.update({ orgId: 'org-1', userId: 'user-1', id: preparer.item.id, patch: { stages: ['shipped'] } });
+    await processor.reconcileBinding(preparer.binding);
+    expect(onResult).toHaveBeenCalledOnce();
+    expect(
+      (await storage.listDeferredDecisions('org-1', PROJECT_ID)).map(record => [record.decision.type, record.actor]),
+    ).toEqual([['transition', expect.objectContaining({ bindingId: publisher.binding.id, role: 'publisher' })]]);
+  });
+
   it.each([['unknown'], ['planning'], ['shipping', 'queued']])(
     'fails closed for invalid installed-board phases %j',
     async (...stages) => {

@@ -1051,6 +1051,17 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       ingressId,
     );
     if (prior) return;
+    // One call is acted on once: a binding sharing the thread may already have acted on it, as the
+    // final reconcile of a done card reads every binding's thread.
+    const sharing = (
+      await this.options.storage.listRunBindings(binding.orgId, binding.factoryProjectId, item.id)
+    ).filter(other => other.id !== binding.id && other.threadId === binding.threadId);
+    for (const other of sharing) {
+      const theirs = JSON.stringify([other.id, other.threadId, toolResult.assistantMessageId, toolResult.toolCallId]);
+      if (await this.options.storage.getTransitionResultByIngress(binding.orgId, binding.factoryProjectId, theirs)) {
+        return;
+      }
+    }
     const context: FactoryToolResultRuleContext = {
       tenant: { orgId: binding.orgId, projectId: binding.factoryProjectId },
       actor: { type: 'agent', bindingId: binding.id, role: binding.role },
