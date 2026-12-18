@@ -49,6 +49,29 @@ describe('embedding cleanup', () => {
     expect(vector.ids()).toEqual([]);
   });
 
+  it('retries a false deletion acknowledgement after a reservation disappears without a watch', async () => {
+    const { knowledge, restart, vector, model } = setup();
+    const manifest = await new KnowledgeSemanticIndex(vector, conceptEmbedder(model), () =>
+      knowledge.getStorage(),
+    ).manifest();
+    const upsert = vector.upsert.bind(vector);
+    const remove = vi.spyOn(vector, 'deleteVectors').mockResolvedValue(undefined);
+    let orphan: string[] = [];
+    vi.spyOn(vector, 'upsert').mockImplementationOnce(async options => {
+      const [pending] = await manifest.list('pending:', 1);
+      await manifest.commit([{ key: pending!.key, expected: pending!.version, value: null }]);
+      orphan = await upsert(options);
+      return orphan;
+    });
+    await knowledge.upsertPage(page);
+    expect(vector.ids()).toHaveLength(2);
+    expect((await restart().cleanupEmbeddings()).remaining).toBe(1);
+    remove.mockRestore();
+    expect((await restart().cleanupEmbeddings()).remaining).toBe(0);
+    expect(vector.ids()).toHaveLength(1);
+    expect(vector.ids()).not.toContain(orphan[0]);
+  });
+
   it('recovers an upsert that finishes after cleanup reclaimed its reservation', async () => {
     const { knowledge, restart, vector } = setup();
     let expired: string[] = [];
