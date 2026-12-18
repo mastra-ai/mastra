@@ -23,6 +23,7 @@ Create an API key in the [Turbopuffer dashboard](https://turbopuffer.com/dashboa
 
 ```bash title=".env"
 TURBOPUFFER_API_KEY=your-api-key
+TURBOPUFFER_REGION=gcp-us-central1
 ```
 
 ### Register the vector store
@@ -145,7 +146,7 @@ main()
 npx tsx --env-file=.env src/verify-vector.ts
 ```
 
-The script prints `Vector store works` followed by the matching result. If it throws, check `TURBOPUFFER_API_KEY` and, if your organization uses a regional endpoint, pass it as `baseUrl`.
+The script prints `Vector store works` followed by the matching result. If it throws, check `TURBOPUFFER_API_KEY` and `TURBOPUFFER_REGION`, or pass your regional endpoint as `baseUrl`.
 
 ## Constructor parameters
 
@@ -165,8 +166,9 @@ The script prints `Vector store works` followed by the matching result. If it th
     name: 'baseUrl',
     type: 'string',
     isOptional: true,
-    defaultValue: 'https://api.turbopuffer.com',
-    description: 'The base URL for the Turbopuffer API',
+    defaultValue: 'https://{region}.turbopuffer.com',
+    description:
+      'The base URL for the Turbopuffer API. A fixed URL takes precedence over `TURBOPUFFER_REGION`. When omitted, the region comes from `TURBOPUFFER_REGION`.',
   },
   {
     name: 'connectTimeout',

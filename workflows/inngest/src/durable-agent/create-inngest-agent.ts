@@ -298,7 +298,7 @@ export interface CreateInngestAgentOptions {
   /** Mastra instance for observability (optional, set automatically when registered with Mastra) */
   mastra?: Mastra;
   /**
-   * Accepted for API symmetry with `createDurableAgent`, but **ignored** by
+   * Accepted for API symmetry with the agent `durable` config, but **ignored** by
    * InngestAgent (a warning is logged if set). Inngest's step memoization and
    * replay own durability, so InngestAgent pins a suspended-and-terminal snapshot
    * policy — Mastra snapshots exist purely for human-in-the-loop resume.

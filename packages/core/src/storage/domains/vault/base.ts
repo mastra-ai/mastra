@@ -14,6 +14,8 @@ export interface StorageVaultGrant extends StorageVaultOwnerKey, VaultAuthority 
   label: string;
   hosts: string[];
   credential: VaultCredential;
+  /** Covered by the grant MAC. Adapters must return `undefined`, not `null`, when absent. */
+  delegateAgentId?: string;
   secretCiphertext?: string;
   createdAt: Date;
   revokedAt?: Date;

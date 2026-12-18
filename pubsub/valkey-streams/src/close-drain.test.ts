@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ValkeyStreamsPubSub } from './index';
 
 const clients = vi.hoisted(() => ({ create: vi.fn() }));
-vi.mock('./client.js', () => ({ createClient: clients.create }));
+vi.mock('./client.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./client.js')>()),
+  createClient: clients.create,
+}));
+
+// Publishes to the topics in deleteAcknowledgedTopics, such as `workflows`, run
+// XADD + PEXPIRE in one script.
+const isAppend = (script: string) => script.includes('XADD');
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -33,17 +40,9 @@ describe('close() drains in-flight publishes', () => {
       quit: vi.fn(async () => {
         order.push('quit');
       }),
-      // Default publishes (idle TTL on) run XADD + PEXPIRE in one MULTI.
-      multi: vi.fn(() => {
-        const tx = {
-          xAdd: () => tx,
-          pExpire: () => tx,
-          exec: vi.fn(async () => {
-            order.push('xAdd');
-            return ['1-0', 1];
-          }),
-        };
-        return tx;
+      eval: vi.fn(async () => {
+        order.push('xAdd');
+        return 0;
       }),
     };
     clients.create.mockReturnValue(writer);
@@ -79,21 +78,14 @@ describe('close() drains in-flight publishes', () => {
         order.push('quit');
         writer.isOpen = false;
       }),
-      eval: vi.fn(async () => {
-        order.push('release');
-        return 1;
-      }),
-      multi: vi.fn(() => {
-        const tx = {
-          xAdd: () => tx,
-          pExpire: () => tx,
-          exec: vi.fn(async () => {
-            await xAdd.promise;
-            order.push('xAdd');
-            return ['1-0', 1];
-          }),
-        };
-        return tx;
+      eval: vi.fn(async (script: string) => {
+        if (!isAppend(script)) {
+          order.push('release');
+          return 1;
+        }
+        await xAdd.promise;
+        order.push('xAdd');
+        return 0;
       }),
     };
     clients.create.mockReturnValue(writer);
@@ -112,7 +104,15 @@ describe('close() drains in-flight publishes', () => {
   });
 
   it('rejects publishes issued after close()', async () => {
-    const writer = { isOpen: false, on: vi.fn(), connect: vi.fn(), quit: vi.fn(), xAdd: vi.fn(), multi: vi.fn() };
+    const writer = {
+      isOpen: false,
+      on: vi.fn(),
+      connect: vi.fn(),
+      quit: vi.fn(),
+      xAdd: vi.fn(),
+      multi: vi.fn(),
+      eval: vi.fn(),
+    };
     clients.create.mockReturnValue(writer);
     const pubsub = new ValkeyStreamsPubSub();
     await pubsub.close();
@@ -121,6 +121,7 @@ describe('close() drains in-flight publishes', () => {
     );
     expect(writer.xAdd).not.toHaveBeenCalled();
     expect(writer.multi).not.toHaveBeenCalled();
+    expect(writer.eval).not.toHaveBeenCalled();
   });
 });
 
