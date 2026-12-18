@@ -514,6 +514,8 @@ export abstract class TrackingExporter<
   readonly #earlyQueueTTLMs: number;
   /** Delay before cleaning up completed traces */
   readonly #traceCleanupDelayMs: number;
+  /** Rebuilt spans whose registration is in flight (see `onSpanRebuilt`). */
+  #rebuilding = new Set<string>();
   /** Soft cap on traces awaiting cleanup */
   readonly #maxPendingCleanupTraces: number;
   /** Hard cap on total traces (will abort active spans if exceeded) */
@@ -1173,6 +1175,19 @@ export abstract class TrackingExporter<
     if (this.isDisabled || this.#shutdownStarted) {
       return;
     }
+    // Called again before each child of the span: tracked, or on its way, is the common case.
+    if (this.#traceMap.get(span.traceId)?.hasSpan({ spanId: span.id }) || this.#rebuilding.has(span.id)) {
+      return;
+    }
+    this.#rebuilding.add(span.id);
+    try {
+      await this.#trackRebuiltSpan(span);
+    } finally {
+      this.#rebuilding.delete(span.id);
+    }
+  }
+
+  async #trackRebuiltSpan(span: AnyExportedSpan): Promise<void> {
     const { exportedSpan } = await this.applySpanFormatter({ type: TracingEventType.SPAN_STARTED, exportedSpan: span });
     const traceId = exportedSpan.traceId;
     const traceData = this.getTraceData({ traceId, method: 'onSpanRebuilt' });
