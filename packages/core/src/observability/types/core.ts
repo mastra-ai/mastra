@@ -36,6 +36,7 @@ import type {
   StartSpanOptions,
   TracingContext,
   TracingEvent,
+  SpanFilteredEvent,
 } from './tracing';
 
 // ============================================================================
@@ -629,6 +630,12 @@ export interface ObservabilityEvents {
 export interface ObservabilityExporter extends ObservabilityEvents {
   /** Exporter name */
   name: string;
+
+  /**
+   * Close a span whose start was exported and whose end was dropped. Exporters
+   * that only act on span ends skip it. Bridges get `releaseSpan` instead.
+   */
+  onSpanFilteredEvent?(event: SpanFilteredEvent): void | Promise<void>;
 
   /** Initialize exporter with tracing configuration and/or access to Mastra */
   init?(options: InitExporterOptions): void;

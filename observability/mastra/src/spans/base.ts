@@ -323,7 +323,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
   /**
    * False when this span's start event never reached exporters, because a
    * `spanFilter` or a span output processor dropped it. Unset until the start
-   * is emitted, and on event spans and rebuilt spans.
+   * is emitted, on event spans, and on spans rebuilt from older snapshots.
    */
   public startExported?: boolean;
   /** False when this span ended and its end event never reached exporters. Unset until the span ends. */
@@ -879,6 +879,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
       ownEntityVersionId: this.ownEntityVersionId ?? null,
       ...(this.errorOccurrenceIds ? { errorOccurrenceIds: [...this.errorOccurrenceIds] } : {}),
       ...(this.traceState ? { traceState: this.traceState } : {}),
+      ...(this.startExported !== undefined ? { startExported: this.startExported } : {}),
     };
   }
 

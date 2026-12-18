@@ -1,6 +1,12 @@
 import { RequestContext } from '@mastra/core/di';
 import { SpanType, SamplingStrategyType, InternalSpans } from '@mastra/core/observability';
-import type { TracingEvent, MetricEvent, ObservabilityExporter, AnyExportedSpan } from '@mastra/core/observability';
+import type {
+  TracingEvent,
+  MetricEvent,
+  ObservabilityExporter,
+  AnyExportedSpan,
+  SpanFilteredEvent,
+} from '@mastra/core/observability';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DefaultObservabilityInstance } from './instances';
 import { PricingRegistry } from './metrics/pricing-registry';
@@ -445,6 +451,43 @@ describe('Span Filtering', () => {
         testExporter.events.find(e => e.type === 'span_ended' && e.exportedSpan.id === id)?.exportedSpan;
       expect(ended(toolSpan.id)?.parentSpanId).toBe(modelSpan.id);
       expect(ended(modelSpan.id)?.parentSpanId).toBe(agentSpan.id);
+    });
+
+    it('should tell exporters to close a span when only its end is dropped', async () => {
+      const filtered: SpanFilteredEvent[] = [];
+      const exporter = Object.assign(testExporter, {
+        onSpanFilteredEvent: (event: SpanFilteredEvent) => void filtered.push(event),
+      });
+      // `endTime` is set only at the end. A tool call's start is exported and its end is not.
+      // A model step is never exported, so exporters have nothing to close for it.
+      const tracing = new DefaultObservabilityInstance({
+        serviceName: 'test',
+        name: 'test-instance',
+        sampling: { type: SamplingStrategyType.ALWAYS },
+        exporters: [exporter],
+        spanFilter: (span: AnyExportedSpan) =>
+          span.type !== SpanType.MODEL_STEP && !(span.type === SpanType.TOOL_CALL && span.endTime),
+      });
+
+      const agentSpan = tracing.startSpan({ type: SpanType.AGENT_RUN, name: 'test-agent' });
+      const stepSpan = agentSpan.createChildSpan({ type: SpanType.MODEL_STEP, name: 'test-step' });
+      const toolSpan = stepSpan.createChildSpan({
+        type: SpanType.TOOL_CALL,
+        name: "tool: 'my_tool'",
+        attributes: { toolId: 'my_tool', toolType: 'function' },
+      });
+
+      toolSpan.end();
+      stepSpan.end();
+      agentSpan.end();
+      await tracing.flush();
+
+      expect(testExporter.events.filter(e => e.exportedSpan.id === toolSpan.id).map(e => e.type)).toEqual([
+        'span_started',
+      ]);
+      expect(filtered).toEqual([
+        { type: 'span_filtered', traceId: toolSpan.traceId, spanId: toolSpan.id, endTime: toolSpan.endTime },
+      ]);
     });
   });
 

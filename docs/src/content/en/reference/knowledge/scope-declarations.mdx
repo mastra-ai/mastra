@@ -45,69 +45,69 @@ export const knowledge = new Knowledge({
 
 <PropertiesTable
   content={[
-  {
-    name: 'access',
-    type: "Array<{ principal: string; role: KnowledgeRole | 'none' }>",
-    description:
-      'Rules. Each gives runs holding `principal` the role `viewer`, `contributor`, `editor` or `owner` on scopes of this type, or hides the scope from them with `none`. `principal` is `self` or a declared pattern. See [deny a principal](#deny-a-principal-with-none).',
-    isOptional: true,
-  },
-  {
-    name: 'exclusive',
-    type: 'true | { by: string | string[] } | Array<{ by: string | string[] }>',
-    description:
-      "Refuses a run that reaches more than one scope of a group. `true` groups every scope of this type; `{ by: '$param' }` groups by that param. See [exclusive scopes](#exclusive-scopes).",
-    isOptional: true,
-  },
-  { name: 'description', type: 'string', description: 'What the scope holds. The model reads it.', isOptional: true },
-  {
-    name: 'displayLabel',
-    type: 'string',
-    description: 'Short name for UIs such as Studio. `$params` fill in from the address. The model never sees it.',
-    isOptional: true,
-  },
-  {
-    name: 'belongsTo',
-    type: 'string',
-    description:
-      'Pattern of the scope this one is placed under. Grants nothing by itself; rules can bind params through it. Patterns only.',
-    isOptional: true,
-  },
-  {
-    name: 'children',
-    type: 'Array<{ name: string; description?: string; displayLabel?: string; access?: Rule[] }>',
-    description: 'Scopes created with each scope of this type, at `<address>/<name>`. Patterns only.',
-    isOptional: true,
-  },
-  {
-    name: 'pages',
-    type: 'KnowledgePageTemplate[]',
-    description:
-      'Template pages every scope of this type has: `{ key, name, description?, pages? }`, nested through `pages`. Patterns only.',
-    isOptional: true,
-  },
-  {
-    name: 'itemTypeAccess',
-    type: 'Record<string, { access: KnowledgeAccessRule[]; inheritAccess?: boolean }>',
-    description:
-      "Access to sequence items by item type: each key is an item type, each value its own `access` rules, in the same shape as the scope's. See [Item type access](#item-type-access-with-itemtypeaccess).",
-    isOptional: true,
-  },
-  {
-    name: 'pinnedContext',
-    type: 'Array<string | { list: string; depth?: number }>',
-    description:
-      "What every run holding a scope of this type gets pinned. A string is a page path, such as `policy:$orgId#refund-policy`. `{ list, depth }` pins a listing of the pages under a scope or page path, `depth` 1 to 3 (default 1), such as `{ list: 'site:$siteId', depth: 1 }`. Each path is a [page path](/reference/knowledge/knowledge-tools#page-references) whose `$params` bind from the holding scope. A malformed path, an undeclared scope type, or a `$param` the holding scope lacks fails at startup. Pins are delivered only when the `Knowledge` instance sets `pinnedContext` and the agent has Memory. See [Pinned context](/docs/knowledge/pinned-context).",
-    isOptional: true,
-  },
-  {
-    name: 'pinnedContextPriority',
-    type: 'number',
-    description: 'Order of stored pins aimed at this scope type, highest first.',
-    isOptional: true,
-    defaultValue: '0',
-  },
-]}
+    {
+      name: 'access',
+      type: "Array<{ principal: string; role: KnowledgeRole | 'none' }>",
+      description:
+        'Rules. Each gives runs holding `principal` the role `viewer`, `contributor`, `editor` or `owner` on scopes of this type, or hides the scope from them with `none`. `principal` is `self` or a declared pattern. See [deny a principal](#deny-a-principal-with-none).',
+      isOptional: true,
+    },
+    {
+      name: 'exclusive',
+      type: 'true | { by: string | string[] } | Array<{ by: string | string[] }>',
+      description:
+        "Refuses a run that reaches more than one scope of a group. `true` groups every scope of this type; `{ by: '$param' }` groups by that param. See [exclusive scopes](#exclusive-scopes).",
+      isOptional: true,
+    },
+    { name: 'description', type: 'string', description: 'What the scope holds. The model reads it.', isOptional: true },
+    {
+      name: 'displayLabel',
+      type: 'string',
+      description: 'Short name for UIs such as Studio. `$params` fill in from the address. The model never sees it.',
+      isOptional: true,
+    },
+    {
+      name: 'belongsTo',
+      type: 'string',
+      description:
+        'Pattern of the scope this one is placed under. Grants nothing by itself; rules can bind params through it. Patterns only.',
+      isOptional: true,
+    },
+    {
+      name: 'children',
+      type: 'Array<{ name: string; description?: string; displayLabel?: string; access?: Rule[] }>',
+      description: 'Scopes created with each scope of this type, at `<address>/<name>`. Patterns only.',
+      isOptional: true,
+    },
+    {
+      name: 'pages',
+      type: 'KnowledgePageTemplate[]',
+      description:
+        'Template pages every scope of this type has: `{ key, name, description?, pages? }`, nested through `pages`. Patterns only.',
+      isOptional: true,
+    },
+    {
+      name: 'itemTypeAccess',
+      type: 'Record<string, { access: KnowledgeAccessRule[]; inheritAccess?: boolean }>',
+      description:
+        "Access to sequence items by item type: each key is an item type, each value its own `access` rules, in the same shape as the scope's. See [Item type access](#item-type-access-with-itemtypeaccess).",
+      isOptional: true,
+    },
+    {
+      name: 'pinnedContext',
+      type: 'Array<string | { list: string; depth?: number }>',
+      description:
+        "What every run holding a scope of this type gets pinned. A string is a page path, such as `policy:$orgId#refund-policy`. `{ list, depth }` pins a listing of the pages under a scope or page path, `depth` 1 to 3 (default 1), such as `{ list: 'site:$siteId', depth: 1 }`. Each path is a [page path](/reference/knowledge/knowledge-tools#page-references) whose `$params` bind from the holding scope. A malformed path, an undeclared scope type, or a `$param` the holding scope lacks fails at startup. Pins are delivered only when the `Knowledge` instance sets `pinnedContext` and the agent has Memory. See [Pinned context](/docs/knowledge/pinned-context).",
+      isOptional: true,
+    },
+    {
+      name: 'pinnedContextPriority',
+      type: 'number',
+      description: 'Order of stored pins aimed at this scope type, highest first.',
+      isOptional: true,
+      defaultValue: '0',
+    },
+  ]}
 />
 
 ## Patterns and params

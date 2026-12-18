@@ -105,6 +105,9 @@ function sequenceTables(client: object): { sequences: boolean; importerNodeColum
 }
 
 export class KnowledgeLibSQL extends KnowledgeStorage {
+  override get knowledgeLimits() {
+    return coreFeatures.has('knowledge-page-limits') ? { pageDepth: 100, linkRefLength: 8192 } : undefined;
+  }
   readonly #client: Client;
   readonly #db: LibSQLDB;
   readonly #pages: LibSQLKnowledgePages;
@@ -131,6 +134,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       getLogger: () => this.logger,
     });
     this.#pages = new LibSQLKnowledgePages({
+      pageDepth: this.knowledgeLimits?.pageDepth,
       read: this.#inTransaction ?? this.#client,
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
@@ -191,6 +195,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   override commitIndexRecords(input: Parameters<KnowledgeStorage['commitIndexRecords']>[0]) {
     return this.#pages.commitIndexRecords(input);
   }
+  async lockEmbeddingSource() {
+    // The storage transaction already serializes writers.
+  }
+
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
@@ -202,6 +210,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
       serializedWriteTransactions: true,
