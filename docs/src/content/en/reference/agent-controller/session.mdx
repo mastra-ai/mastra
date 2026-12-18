@@ -416,11 +416,23 @@ After a process restart, a full address can recover a persisted suspension throu
 
 If the agent no longer holds the suspended call, for example because another runtime already resumed it, the prompt is retracted with a `tool_suspension_cancelled` event whose `reason` is the resume error. Other prompts on that run are retracted with it when stored runs show the agent no longer holds them. If that lookup fails, they stay open. Once no prompt on the run is still open and no other answer has resumed it, the run ends with an `error` and the next message starts a fresh run. Prompts parked on other runs stay open.
 
+The call resolves to a result that says whether the answer reached the tool:
+
+- `{ accepted: true }`: the answer was dispatched to the suspended run. Later run failures arrive as events.
+- `{ accepted: false, reason: 'no_pending_suspension' }`: no suspension matched.
+- `{ accepted: false, reason: 'resume_failed', error, retryable }`: the resume failed before its run started. `retryable` is `true` when the prompt is still open and can be answered again, and `false` when it was retracted. The session also emits an `error` event that carries the `runId` and `toolCallId` of the failed answer.
+
+An addressed resume for a thread other than the active one rejects instead of resolving with `resume_failed`.
+
 ```typescript
-await session.respondToToolSuspension({
+const result = await session.respondToToolSuspension({
   toolCallId: event.toolCallId,
   resumeData: ['src'],
 })
+
+if (!result.accepted && result.reason === 'resume_failed' && result.retryable) {
+  // The prompt is still open: keep the answer and try again.
+}
 ```
 
 For `submit_plan`, pass `{ action: 'approved' }` or `{ action: 'rejected', feedback }`. Approval can switch to the mode configured by `transitionsTo` before the tool resumes.

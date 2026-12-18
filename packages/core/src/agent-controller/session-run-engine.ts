@@ -1800,7 +1800,7 @@ export class SessionRunEngine {
             execution: true,
           });
           if (!this.#session.stream.isCurrent({ subscription })) break;
-          this.#session.emit({ type: 'agent_start' });
+          this.#session.emit({ type: 'agent_start', ...(runId ? { runId } : {}) });
         }
 
         if (chunk.type === 'start') {

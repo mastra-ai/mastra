@@ -114,12 +114,22 @@ describe.each(['normal', 'durable', 'evented'] as const)('failed tool resume end
     await session.sendMessage({ content: 'confirm it' });
     await vi.waitFor(() => expect(ends()).toMatchObject([{ reason: 'suspended' }]), { timeout: 10_000 });
     expect(session.displayState.get().pendingSuspensions.size).toBe(1);
+    const [parked] = [...session.displayState.get().pendingSuspensions.values()];
 
     const resume = vi
       .spyOn(session.machinery.getAgent(), 'sendStreamResume')
       .mockRejectedValueOnce(new Error('resume dispatch failed'));
-    await session.respondToToolSuspension({ resumeData: { ok: true } });
+    const failed = await session.respondToToolSuspension({ resumeData: { ok: true } });
     expect(resume).toHaveBeenCalledTimes(1);
+    // The caller is told the answer did not arrive and that it can answer again.
+    expect(failed).toMatchObject({ accepted: false, reason: 'resume_failed', retryable: true });
+    expect(failed.accepted === false && failed.reason === 'resume_failed' && failed.error.message).toBe(
+      'resume dispatch failed',
+    );
+    // A listener can tell which answer failed.
+    expect(events.filter(event => event.type === 'error')).toContainEqual(
+      expect.objectContaining({ runId: parked!.runId, toolCallId: parked!.toolCallId }),
+    );
     expect(events.filter(event => event.type === 'error').map(event => (event as any).error.message)).toContain(
       'resume dispatch failed',
     );
@@ -130,8 +140,10 @@ describe.each(['normal', 'durable', 'evented'] as const)('failed tool resume end
     events.length = 0;
     const sent = session.sendMessage({ content: 'hello' });
     await vi.waitFor(() => expect(events.some(event => event.type === 'agent_start')).toBe(true));
+    // The message is delivered into the parked run, so the run that starts is that run.
+    expect(events.find(event => event.type === 'agent_start')).toEqual({ type: 'agent_start', runId: parked!.runId });
 
-    await session.respondToToolSuspension({ resumeData: { ok: true } });
+    expect(await session.respondToToolSuspension({ resumeData: { ok: true } })).toEqual({ accepted: true });
     await sent;
     await vi.waitFor(() => expect(ends()).toMatchObject([{ reason: 'complete' }]), { timeout: 10_000 });
     expect(executed).toEqual(['confirm']);
@@ -142,4 +154,12 @@ describe.each(['normal', 'durable', 'evented'] as const)('failed tool resume end
     expect(session.run.isRunning()).toBe(false);
     expect(session.run.getRunId()).toBeNull();
   }, 30_000);
+
+  it('reports nothing pending when no tool call is suspended', async () => {
+    const { session } = await createSession(engine);
+    expect(await session.respondToToolSuspension({ resumeData: { ok: true } })).toEqual({
+      accepted: false,
+      reason: 'no_pending_suspension',
+    });
+  });
 });
