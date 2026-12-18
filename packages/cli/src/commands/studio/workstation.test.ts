@@ -451,14 +451,15 @@ describe('mastra workstation, when the saved login expires mid-session', { timeo
     auth.refreshHold = new Promise<void>(resolve => (release = resolve));
     auth.valid.clear();
     const before = auth.sent.length;
-    const listed = launched.options!.platform.projects.list();
+    // Asserted now: the sign-in below settles it, before the test gets back to it.
+    const refused = expect(launched.options!.platform.projects.list()).rejects.toMatchObject({ status: 401 });
     // Refused, and the saved login's refresh is on its way.
     await vi.waitFor(() => expect(auth.refreshStarts).toBe(1));
     await finishSignIn(auth, { id: 'user_other', email: 'other@example.test' }, 'other-person');
     // The Platform answers the old refresh only after the switch.
     auth.refreshHold = undefined;
     release();
-    await expect(listed).rejects.toMatchObject({ status: 401 });
+    await refused;
     // The first account's request isn't replayed, with its refreshed token or the new session.
     expect(auth.sent.slice(before).map(request => request.authorization)).toEqual(['Bearer saved-token']);
     // The stopped refresh doesn't put the first account's login back over the new one.
