@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { UniqueViolationError } from '@mastra/core/storage';
 import type { CollectionSchema, FactoryStorage } from '@mastra/core/storage';
-import { intakeEvent } from '../../../integrations/intake-event.js';
+import { intakeEvent, IntakeAcceptanceError } from '../../../integrations/intake-event.js';
 import type { IntakeEvent } from '../../../integrations/intake-event.js';
 import type { FactorySecretEncryption } from '../../../secret-encryption.js';
 
@@ -85,7 +85,7 @@ export class IntakeDeliveries {
           { isolationLevel: 'serializable' },
         );
       } catch (error) {
-        if (!(error instanceof UniqueViolationError) || error.collection !== table) throw error;
+        if (!(error instanceof UniqueViolationError) || error.collection !== table) throw new IntakeAcceptanceError();
       }
     }
   }

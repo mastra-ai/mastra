@@ -2,6 +2,7 @@ import { Mastra } from '@mastra/core/mastra';
 import { afterEach, onTestFinished, describe, expect, it, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../boards/index.js';
+import * as metrics from '../../metrics/intake.js';
 import { fakeRouteAuth } from '../../routes/test-utils.js';
 import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
 import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
@@ -181,7 +182,7 @@ async function linkedFactory(mergeRequests: () => Response, mode: 'direct' | 'pl
   onTestFinished(async () => {
     await mastra.stopWorkers();
   });
-  const sweep = async (expected: 'success' | 'failed' = 'success') => {
+  const scan = async (expected: 'success' | 'failed' = 'success') => {
     await requests.requestScan('gitlab');
     const before = await filed();
     const lookups = memberLookups();
@@ -190,6 +191,9 @@ async function linkedFactory(mergeRequests: () => Response, mode: 'direct' | 'pl
     expect(JSON.stringify(result)).not.toContain('cards unreadable');
     expect(await filed()).toEqual(before);
     expect(memberLookups()).toBe(lookups);
+  };
+  const sweep = async (expected: 'success' | 'failed' = 'success') => {
+    await scan(expected);
     const events = [];
     for (let ids = await receipts.claim(8); ids.length; ids = await receipts.claim(8)) {
       for (const id of ids) {
@@ -203,7 +207,17 @@ async function linkedFactory(mergeRequests: () => Response, mode: 'direct' | 'pl
     }
     return events;
   };
-  return { sweep, filed, seeded, memberLookups, project, interval: adapter.discovery.intervals.issues };
+  return {
+    scan,
+    receipts,
+    intake,
+    sweep,
+    filed,
+    seeded,
+    memberLookups,
+    project,
+    interval: adapter.discovery.intervals.issues,
+  };
 }
 
 const openMergeRequest = {
@@ -228,7 +242,11 @@ afterEach(() => {
 
 describe('GitLab sweep discovery', () => {
   it.each(['direct', 'platform'] as const)('refreshes an MR without a URL only during intake (%s)', async mode => {
-    const { sweep, seeded, project, memberLookups } = await linkedFactory(() => json([openMergeRequest]), mode);
+    let offline = false;
+    const { scan, receipts, intake, sweep, seeded, project, memberLookups } = await linkedFactory(
+      () => (offline ? json({}, 500) : json([openMergeRequest])),
+      mode,
+    );
     await seeded.workItems.upsert({
       orgId: project.orgId,
       userId: 'user-1',
@@ -251,10 +269,25 @@ describe('GitLab sweep discovery', () => {
     });
 
     expect(memberLookups()).toBe(0);
-    const tracked = (await sweep()).find(event => event.trackedCardId);
+    await scan();
+    await scan();
+    const events = await sweep();
+    expect(events.filter(event => event.trackedCardId)).toHaveLength(1);
+    const tracked = events.find(event => event.trackedCardId);
     expect(tracked).toMatchObject({ kind: 'pull-request', externalId: '5', item: {} });
     const stored = await seeded.workItems.get({ orgId: project.orgId, id: tracked!.trackedCardId! });
     expect(stored?.metadata?.authorTrusted).toBe(true);
+    await scan();
+    const [id] = await receipts.claim(8);
+    const before = await receipts.resolve(id!);
+    expect(before?.event.trackedCardId).toBe(tracked?.trackedCardId);
+    offline = true;
+    const metric = vi.spyOn(metrics, 'recordIntakeEvent');
+    const run = await intake.createRun({ runId: id! });
+    expect((await run.start({ inputData: { id: id! } })).status).toBe('failed');
+    expect(metric).toHaveBeenCalledWith('gitlab', 'error');
+    expect(await receipts.resolve(id!)).toEqual(before);
+    metric.mockRestore();
   });
 
   describe('when GitLab sent no webhook for a new merge request and a new issue', () => {
@@ -360,9 +393,10 @@ describe('GitLab sweep discovery', () => {
 
   describe('when the merge requests of a linked repository cannot be listed', () => {
     it('still files the routed issue and reports the failure', async () => {
-      const { sweep, filed } = await linkedFactory(() => json({ message: 'boom' }, 500));
-
+      const list = vi.fn(() => json({ message: 'boom' }, 500));
+      const { sweep, filed } = await linkedFactory(list);
       await sweep('failed');
+      expect(list).toHaveBeenCalledTimes(3);
       expect(await filed()).toEqual([
         { id: expect.any(String), type: 'upsertLinkedWorkItem', title: 'Unannounced issue', author: 'grace' },
       ]);
