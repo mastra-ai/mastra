@@ -45,6 +45,13 @@ function notRetryable(error: unknown): boolean {
   return e?.isRetryable === false || e?.lastError?.isRetryable === false;
 }
 
+function pageInput(page: KnowledgePage) {
+  const head = sliceByTokens([page.name, page.description].filter(Boolean).join('\n'), 0, MAX_HEAD_TOKENS);
+  const room = Math.max(KNOWLEDGE_EMBED_CHUNK_TOKENS - estimateTokenCount(head) - 1, KNOWLEDGE_EMBED_CHUNK_TOKENS / 2);
+  const allChunks = page.body ? knowledgeBodyChunks(page.body, room) : [''];
+  return { head, allChunks };
+}
+
 /** Internal checkpoint signal. Only embedding calls can request this pause. */
 export class EmbeddingPaused extends Error {}
 
@@ -104,6 +111,75 @@ export class KnowledgeSemanticIndex {
     index.initiallyEmpty = full ? false : this.initiallyEmpty;
     return index;
   }
+  private inspectedGeneration?: string;
+  private currentSource?: () => Promise<boolean>;
+
+  private async sourceInput(source: Source) {
+    const store = await this.storage();
+    const livePage = async (id: string) => {
+      const page = await store.getPage({ id, read: 'all' });
+      return page && !page.deletedAt ? page : undefined;
+    };
+    if (source.kind === 'page') {
+      const page = await livePage(source.id);
+      if (!page || page.isScope) return;
+      const count = pageInput(page).allChunks.length;
+      return { digest: pageDigest(page), count, write: (offset: number) => this.indexPage(page, offset) };
+    }
+    if (source.kind === 'note') {
+      const note = await store.getNote({ id: source.id, read: 'all' });
+      if (!note || note.deletedAt || !(await livePage(note.pageId))) return;
+      return { digest: noteDigest(note), count: 1, write: () => this.indexNote(note) };
+    }
+    if (source.kind !== 'item' || !store.sequences) throw new Error('Expected a supported Knowledge source');
+    const { sequenceId, id } = source;
+    if (!(await livePage(sequenceId)) || !(await store.sequences.getSequence({ pageId: sequenceId }))) return;
+    const item = await store.sequences.getItem({ sequenceId, id, read: 'all' });
+    if (!item || !itemText(item)) return;
+    return { digest: itemDigest(item), count: 1, write: () => this.indexItems(sequenceId, [item]) };
+  }
+
+  async reconcileSource(source: Source, isCurrent: () => Promise<boolean>, inspectOnly: boolean) {
+    const manifest = await this.manifest();
+    const state = await manifest.state();
+    const active = state && (await manifest.active(source, state.state.indexName));
+    const input = await this.sourceInput(source);
+    const digest = input?.digest;
+    const prefix = (batch?: { digest: string; ids: string[] }) =>
+      batch && batch.digest === digest ? batch.ids.length : 0;
+    const count = input?.count ?? 0;
+    const needed = Math.min(count, KNOWLEDGE_MAX_PAGE_CHUNKS);
+    const result = (status: 'retry' | 'removed' | 'indexed' | 'unchanged', storedChunks: number) => ({
+      status,
+      storedChunks,
+      eligible: !!input,
+      digest,
+      overChunkCap: count > needed,
+    });
+    const offset = prefix(active?.batch);
+    this.inspectedGeneration = state?.state.generation;
+    this.currentSource = async () => (await isCurrent()) && (await this.sourceInput(source))?.digest === digest;
+    if (!(await this.currentSource())) return result('retry', 0);
+    if (input && offset === needed) {
+      if ((await manifest.state())?.state.indexName !== state?.state.indexName) return result('retry', 0);
+      return result('unchanged', offset);
+    }
+    if (!input && !active?.row) return result('removed', 0);
+    if (inspectOnly) return result('retry', offset);
+    if (input) await input.write(offset);
+    else if (state && active?.row) {
+      // detach checks ownership through its transaction; currentSource would reopen storage.
+      if (!(await manifest.retire(source, state.state.indexName, { version: active.row.version, isCurrent })))
+        return result('retry', 0);
+    }
+    const end = await manifest.state();
+    if (state && end?.state.generation !== state.state.generation) return result('retry', 0);
+    const batch = end && (await manifest.active(source, end.state.indexName)).batch;
+    const stored = prefix(batch);
+    if (!(await this.currentSource())) return result('retry', 0);
+    if (!input) return result(batch ? 'retry' : 'removed', 0);
+    return result(stored === needed ? 'indexed' : 'retry', stored);
+  }
   private nextMaintenance = 0;
   private initiallyEmpty = true;
   async prepare(storage: KnowledgeStorage) {
@@ -143,6 +219,7 @@ export class KnowledgeSemanticIndex {
     const manifest = await this.manifest();
     const { source, digest } = revision;
     const live = async () => {
+      if (this.currentSource && !(await this.currentSource())) return false;
       const store = manifest.store;
       if (source.kind === 'page') {
         const page = await store.getPage({ id: source.id, read: 'all' });
@@ -156,7 +233,7 @@ export class KnowledgeSemanticIndex {
       const item = await store.sequences?.getItem({ sequenceId: source.sequenceId, id: source.id, read: 'all' });
       return !!item && !item.deletedAt && digest === itemDigest(item);
     };
-    await this.#retry(() => manifest.publish(revision, embeddings, live, offset));
+    await this.#retry(() => manifest.publish(revision, embeddings, live, offset, this.inspectedGeneration));
   }
   async #retire(source: Source) {
     const manifest = await this.manifest();
@@ -175,12 +252,7 @@ export class KnowledgeSemanticIndex {
       await this.removePage(page.id);
       return 0;
     }
-    const head = sliceByTokens([page.name, page.description].filter(Boolean).join('\n'), 0, MAX_HEAD_TOKENS);
-    const room = Math.max(
-      KNOWLEDGE_EMBED_CHUNK_TOKENS - estimateTokenCount(head) - 1,
-      KNOWLEDGE_EMBED_CHUNK_TOKENS / 2,
-    );
-    const allChunks = page.body ? knowledgeBodyChunks(page.body, room) : [''];
+    const { head, allChunks } = pageInput(page);
     const chunks = allChunks.slice(0, KNOWLEDGE_MAX_PAGE_CHUNKS);
     const from = Math.min(fromChunk, chunks.length);
     const pMap = (await import('p-map')).default;
