@@ -235,6 +235,8 @@ function platformAuth() {
     valid: new Set(['saved-token']),
     refreshToken: 'refresh-1',
     refreshes: 0,
+    /** While set, project requests wait on it before they are answered. */
+    hold: undefined as Promise<void> | undefined,
     /** The authorization each project request carried, in order. */
     sent: [] as { method: string; authorization?: string; body: string }[],
   };
@@ -242,7 +244,7 @@ function platformAuth() {
   server.on('request', (req, res) => {
     let body = '';
     req.on('data', chunk => (body += chunk));
-    req.on('end', () => {
+    req.on('end', async () => {
       const reply = (status: number, json: unknown) => {
         res.writeHead(status, { 'content-type': 'application/json' });
         res.end(JSON.stringify(json));
@@ -258,6 +260,7 @@ function platformAuth() {
         return reply(200, { accessToken, refreshToken: auth.refreshToken });
       }
       auth.sent.push({ method: req.method!, authorization: req.headers.authorization, body });
+      await auth.hold;
       if (!auth.valid.has(token)) return reply(401, { error: 'Missing or invalid credentials' });
       if (req.method === 'POST') return reply(201, { project: { id: 'proj-new', ...JSON.parse(body) } });
       return reply(200, { projects: [] });
@@ -368,6 +371,71 @@ describe('mastra workstation, when the saved login expires mid-session', { timeo
     // The same client carries the new session from here on.
     await launched.options!.platform.projects.list();
     expect(auth.sent.at(-1)!.authorization).toBe('Bearer signed-in');
+  });
+
+  async function finishSignIn(
+    auth: ReturnType<typeof platformAuth>,
+    user: { id: string; email: string },
+    token: string,
+  ) {
+    const signIn = await launched.options!.auth!.signIn(new AbortController().signal);
+    const login = new URL(signIn.url);
+    const callback = new URL(`http://127.0.0.1:${login.searchParams.get('cli_port')}/callback`);
+    for (const [name, value] of Object.entries({
+      state: login.searchParams.get('state')!,
+      token,
+      refresh_token: `refresh-${token}`,
+      user: JSON.stringify({ firstName: null, lastName: null, ...user }),
+      org: 'org_other',
+    }))
+      callback.searchParams.set(name, value);
+    auth.valid.add(token);
+    expect((await fetch(callback)).status).toBe(200);
+    return signIn.done;
+  }
+
+  it('sends a request refused after signing in again as the same person with the new session', async () => {
+    const auth = platformAuth();
+    await savedLogin();
+    await launch();
+    let release = () => {};
+    auth.hold = new Promise<void>(resolve => (release = resolve));
+    auth.valid.clear();
+    // Requests the launch itself made are left out.
+    const before = auth.sent.length;
+    const listed = launched.options!.platform.projects.list();
+    await vi.waitFor(() => expect(auth.sent).toHaveLength(before + 1));
+    await finishSignIn(auth, { id: 'user_saved', email: 'saved@example.test' }, 'same-person');
+    auth.hold = undefined;
+    release();
+    await listed;
+    expect(auth.sent.slice(before).map(request => request.authorization)).toEqual([
+      'Bearer saved-token',
+      'Bearer same-person',
+    ]);
+  });
+
+  it('never sends a request refused after signing in as someone else with their session', async () => {
+    const auth = platformAuth();
+    await savedLogin();
+    await launch();
+    let release = () => {};
+    auth.hold = new Promise<void>(resolve => (release = resolve));
+    auth.valid.clear();
+    // Requests the launch itself made are left out.
+    const before = auth.sent.length;
+    const listed = launched.options!.platform.projects.list();
+    await vi.waitFor(() => expect(auth.sent).toHaveLength(before + 1));
+    await finishSignIn(auth, { id: 'user_other', email: 'other@example.test' }, 'other-person');
+    auth.hold = undefined;
+    release();
+    await expect(listed).rejects.toMatchObject({ status: 401 });
+    // The refused request belonged to the first account, so it isn't replayed as the second.
+    expect(auth.sent.slice(before).map(request => request.authorization)).toEqual(['Bearer saved-token']);
+    expect(auth.refreshes).toBe(0);
+    // Requests made after the switch carry the new session.
+    await launched.options!.platform.projects.list();
+    expect(auth.sent.at(-1)!.authorization).toBe('Bearer other-person');
   });
 
   it('sends requests that never carried the session as they were', async () => {

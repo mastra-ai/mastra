@@ -23,10 +23,16 @@ export function workstationSession(
   let session = { token: credentials.token, userId: credentials.user.id };
   let refreshing: Promise<string | null> | undefined;
 
-  /** A token to send again with, after `used` was refused; null when only signing in can help. */
-  const renew = (used: string): Promise<string | null> => {
-    // Refused on a token already replaced: send it again with the replacement.
-    if (used !== session.token) return Promise.resolve(session.token);
+  /**
+   * A token to send again with, after the request sent with `used` was refused; null when only
+   * signing in can help. A replacement is only ever for the account the request was sent as.
+   */
+  const renew = (used: typeof session): Promise<string | null> => {
+    if (used !== session) {
+      // Refused on a session already replaced: send it again with the replacement, unless
+      // someone else signed in since, whose session this request never belonged to.
+      return Promise.resolve(session.userId === used.userId ? session.token : null);
+    }
     refreshing ??= (async () => {
       const before = session;
       const saved = await loadCredentials();
@@ -34,7 +40,7 @@ export function workstationSession(
       if (saved?.user.id !== before.userId) return null;
       let token: string | null = saved.token;
       // Another command refreshed or signed in since; its refresh token replaced ours.
-      if (token === used) token = await tryRefreshToken(saved);
+      if (token === used.token) token = await tryRefreshToken(saved);
       if (token && session === before) session = { token, userId: before.userId };
       return token;
     })().finally(() => {
@@ -48,11 +54,12 @@ export function workstationSession(
     if (request.headers.get('authorization') !== `Bearer ${launchToken}`) return fetch(request);
     // Kept unread, so a refused request with a body can still go again.
     const again = request.clone();
-    const used = session.token;
-    const response = await fetch(withToken(request, used));
+    const used = session;
+    const response = await fetch(withToken(request, used.token));
     if (response.status !== 401) return response;
     const token = await renew(used);
-    if (!token) return response;
+    // Signed in as someone else while this was refused: never send it again as them.
+    if (!token || session.userId !== used.userId) return response;
     await response.body?.cancel();
     return fetch(withToken(again, token));
   };
