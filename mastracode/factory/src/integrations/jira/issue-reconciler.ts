@@ -49,6 +49,7 @@ function jiraParts(
   jira: { intake: Intake; rules: JiraEventRules; listActiveIssues: ListActiveIssues },
   context: IntegrationContext,
   cards?: import('../kept-cards.js').CardSource,
+  acceptRevision?: (updatedAt: string) => boolean,
 ) {
   if (!context.runtime || !jira.intake.resolveIntakeDispatch) return undefined;
   const boards = context.runtime.boards;
@@ -62,6 +63,7 @@ function jiraParts(
   });
 
   const reconcile = createIssueReconciler({
+    acceptRevision,
     integrationId: 'jira',
     intake: jira.intake,
     projects: context.storage.projects,
@@ -139,7 +141,7 @@ export function jiraIntake(
   if (!parts || !context.runtime) return;
   return boundIntake('jira', context, deliveries, interval, {
     listing: parts.listing,
-    repair: cards => jiraParts(jira, context, cards)?.reconcile,
+    repair: (cards, acceptRevision) => jiraParts(jira, context, cards, acceptRevision)?.reconcile,
     observation: (issue, sourceId) => ({ jira: { ...issue, sourceId } }),
     apply: async (event, selectedIds) => {
       const { orgId, projectId, connectionId } = event.targets[0]!;

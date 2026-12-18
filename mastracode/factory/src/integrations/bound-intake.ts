@@ -17,7 +17,7 @@ export function boundIntake<T extends { id: string; updatedAt: string; sourceId?
   interval: number,
   options: {
     listing: IntakeDiscoveryOptions<T>;
-    repair: (cards: CardSource) => IssueReconciler | undefined;
+    repair: (cards: CardSource, acceptRevision: (updatedAt: string) => boolean) => IssueReconciler | undefined;
     observation: (issue: T, sourceId: string) => Pick<IntakeEvent, 'jira' | 'incidentio'>;
     apply: (event: IntakeEvent, selectedIds: string[]) => Promise<IntakeOutcome>;
   },
@@ -106,10 +106,17 @@ export function boundIntake<T extends { id: string; updatedAt: string; sourceId?
         card.externalSource.externalId !== event.externalId
       )
         return missing;
-      const repair = options.repair({ projects: async () => [project], cards: async () => [card] });
+      let revision = previous;
+      const repair = options.repair({ projects: async () => [project], cards: async () => [card] }, updatedAt => {
+        const observed = Date.parse(updatedAt);
+        if (!Number.isFinite(observed)) throw Error('Invalid repair revision');
+        if (previous !== null && observed < previous) return false;
+        revision = observed;
+        return true;
+      });
       const result = await repair?.();
       if (!result || result.failed) throw Error('Bound issue refresh failed');
-      return { status: result.updated || result.closed ? 'committed' : 'ignored', revision: previous };
+      return { status: result.updated || result.closed ? 'committed' : 'ignored', revision };
     }
     const issue = event[integration];
     const config = (await intake.getConfig({ orgId, integrationIds: [integration] }))[integration];

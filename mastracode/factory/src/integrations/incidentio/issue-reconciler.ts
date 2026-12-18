@@ -42,6 +42,7 @@ function incidentioParts(
   incidentio: { intake: Intake; rules: IncidentioEventRules; isFollowUpSource(sourceId: string): boolean },
   context: IntegrationContext,
   cards?: import('../kept-cards.js').CardSource,
+  acceptRevision?: (updatedAt: string) => boolean,
 ) {
   if (!context.runtime || !incidentio.intake.resolveIntakeDispatch) return undefined;
   const boards = context.runtime.boards;
@@ -55,6 +56,7 @@ function incidentioParts(
   });
 
   const reconcile = createIssueReconciler({
+    acceptRevision,
     integrationId: 'incidentio',
     intake: incidentio.intake,
     projects: context.storage.projects,
@@ -142,7 +144,7 @@ export function incidentioIntake(
   if (!parts) return;
   return boundIntake('incidentio', context, deliveries, interval, {
     listing: parts.listing,
-    repair: cards => incidentioParts(incidentio, context, cards)?.reconcile,
+    repair: (cards, acceptRevision) => incidentioParts(incidentio, context, cards, acceptRevision)?.reconcile,
     observation: (issue, sourceId) => ({ incidentio: { ...issue, sourceId } }),
     apply: async (event, selectedIds) => {
       const { orgId, projectId, connectionId } = event.targets[0]!;

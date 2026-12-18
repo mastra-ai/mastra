@@ -6,6 +6,7 @@ import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.
 import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import type { IntegrationContext } from '../base.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { INCIDENTIO_FOLLOW_UPS_SOURCE_ID, INCIDENTIO_INCIDENTS_SOURCE_ID } from './intake.js';
 import { IncidentioIntegration } from './integration.js';
 import { attachIncidentioIssueReconciler, incidentioIntake } from './issue-reconciler.js';
@@ -123,6 +124,7 @@ describe('incident.io first-sight intake', () => {
     const fetchImpl = vi.fn<typeof fetch>(async input => {
       const url = new URL(String(input));
       if (url.pathname.endsWith('/v2/incidents')) return json({ incidents: [incident] });
+      if (url.pathname.endsWith('/v3/follow_ups/follow-up-1')) return json({ follow_up: followUp });
       if (url.pathname.endsWith('/v3/follow_ups')) return listFollowUps(url.searchParams.get('after'));
       throw new Error(`Unexpected request: ${url.href}`);
     });
@@ -154,6 +156,42 @@ describe('incident.io first-sight intake', () => {
     return { integration, context, fetchImpl, project, filed, sweep, seeded };
   }
   const outstanding = { ...followUp, status: 'outstanding' as const };
+
+  it('fences an older queued listing behind a newer tracked closure', async () => {
+    const { integration, context, seeded, project } = await setup(() =>
+      json({ follow_ups: [{ ...outstanding, updated_at: '2026-09-02T11:00:00Z' }], pagination_meta: {} }),
+    );
+    const factoryProjectId = await project('org-1', sources);
+    await seeded.workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId,
+      input: {
+        externalSource: {
+          integrationId: 'incidentio',
+          type: 'issue',
+          externalId: 'incidentio:follow-up:follow-up-1',
+          url: 'https://app.incident.io',
+        },
+        title: 'Tracked',
+        stages: ['execute'],
+        sessions: {},
+        metadata: { stateType: 'unstarted' },
+      },
+    });
+    const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const adapter = incidentioIntake(integration, context, receipts, 300000)!;
+    for (const target of await adapter.source.targets())
+      await adapter.source.scan('issues', target, async () => {}, 'test');
+    const workflow = createIntakeWorkflow(receipts, adapter.evaluate);
+    for (const outcome of ['committed', 'stale']) {
+      const ids = await receipts.claim(2);
+      expect(ids).toHaveLength(1);
+      const id = ids[0]!;
+      const run = await workflow.createRun({ runId: id });
+      expect(await run.start({ inputData: { id } })).toMatchObject({ status: 'success', result: outcome });
+    }
+  });
 
   it.each([false, true])('accepts only bound follow-ups and rechecks selection (revoked: %s)', async revoked => {
     const { integration, context, seeded, project, filed } = await setup(() =>
