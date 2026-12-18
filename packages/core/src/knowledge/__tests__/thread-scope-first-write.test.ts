@@ -109,6 +109,20 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     expect(await store.sequences!.getSequence({ pageId: page!.id })).toMatchObject({ orderBy: 'timeline' });
   });
 
+  it('an edit of the uncreated thread naming another scope is refused and creates no thread; naming its own creates it', async () => {
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    for (const scope of ['org:acme', 'resource:u-1', 'nonsense']) {
+      await expect(call('knowledge_page', { op: 'write', page: 'thread:t-1', scope, body: 'x' })).rejects.toThrow(
+        '"thread:t-1" lives in scope "thread:t-1"; editing it takes that scope or none. Use op "move"',
+      );
+    }
+    expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
+
+    await call('knowledge_page', { op: 'write', page: 'thread:t-1', scope: 'thread:t-1', body: 'Notes' });
+    expect((await thread())?.body).toBe('Notes');
+  });
+
   it('a path create into the thread that is refused before writing creates no thread or resource', async () => {
     await expect(
       call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: `Trips/${'x'.repeat(300)}` }),

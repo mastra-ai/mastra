@@ -2311,18 +2311,34 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
+          // A scope naming the page's own home (by address or id) is redundant, so it's ignored; any other is a move.
+          const notItsScope = (address: string) =>
+            new Error(
+              `"${args.page}" lives in scope "${address}"; editing it takes that scope or none. Use op "move" to relocate it.`,
+            );
+          const checkScope = async (home: KnowledgePage) => {
+            if (!args.scope) return;
+            const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+            if (!named?.isScope || named.id !== home.id) throw notItsScope(home.address ?? home.id);
+          };
+          if (args.scope) {
+            // Checked before the lookup below can create a held scope left for its first write, so a refused
+            // edit leaves it uncreated.
+            const existing = await run
+              .page(args.page, undefined, { createsNothing: true })
+              .catch((error: unknown) => error as Error);
+            if (existing instanceof Error) {
+              const refScope = args.page.split('#')[0]!;
+              if (!(await run.defersScopeToWrite(refScope, 'editor'))) throw existing;
+              if (args.scope !== refScope) throw notItsScope(refScope);
+            } else {
+              await checkScope(await run.scopeOf(existing));
+            }
+          }
           const page = await run.page(args.page, 'editor');
           const home = await run.scopeOf(page);
           await run.require(home, 'editor', 'Editing a page');
-          // A scope naming the page's own home (by address or id) is redundant, so it's ignored; any other is a move.
-          if (args.scope) {
-            const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
-            if (!named?.isScope || named.id !== home.id) {
-              throw new Error(
-                `"${args.page}" lives in scope "${home.address ?? home.id}"; editing it takes that scope or none. Use op "move" to relocate it.`,
-              );
-            }
-          }
+          await checkScope(home);
           if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
             throw new Error(
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
