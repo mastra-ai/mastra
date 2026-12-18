@@ -499,15 +499,15 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
       await worker.stop();
       linear.migration.stop();
     });
-    return { linear, observed, route: route!, deliveries, adapter };
+    return { linear, observed, route: route!, deliveries, adapter, projects: context.storage.projects };
   }
 
-  it.each([false, true, 'detached', 'rebound', 'unknown-project'] as const)(
+  it.each([false, true, 'detached', 'rebound', 'unknown-project', 'other-org'] as const)(
     "routes a linear event to Linear's handler, which updates the tracked card (durable: %s)",
     async durable => {
       const fake = await startFakeLinear();
       const connectionId = fake.connect(linearWorkspace());
-      const { linear, observed, deliveries, adapter } = await start(fake, !!durable);
+      const { linear, observed, deliveries, adapter, projects } = await start(fake, !!durable);
       // The poller starts a connection it hasn't read before at the present moment.
       await vi.waitFor(() => expect(eventReads(fake, connectionId)).toBeGreaterThan(0));
 
@@ -528,13 +528,14 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
         const run = await workflow.createRun({ runId: id });
         if (typeof durable === 'string') {
           const workspace = await linear.intake.connectionWorkspace(connectionId);
-          vi.spyOn(linear.intake, 'connectionWorkspace').mockResolvedValue(
-            durable === 'detached'
-              ? null
-              : durable === 'unknown-project'
-                ? { ...workspace!, resourceId: 'deleted-project' }
-                : { ...workspace!, linearWorkspaceId: 'new-workspace' },
-          );
+          const lookup = vi.spyOn(linear.intake, 'connectionWorkspace');
+          if (durable === 'other-org') {
+            const other = await projects.create({ orgId: 'org-2', userId: 'user-2', input: { name: 'Other' } });
+            lookup.mockResolvedValue({ ...workspace!, resourceId: other.id });
+          } else if (durable === 'unknown-project') {
+            lookup.mockResolvedValue({ ...workspace!, resourceId: 'deleted-project' });
+          } else if (durable === 'detached') lookup.mockResolvedValue(null);
+          else lookup.mockResolvedValue({ ...workspace!, linearWorkspaceId: 'new-workspace' });
           expect(await run.start({ inputData: { id } })).toMatchObject({ result: 'missing' });
           expect(observed).toEqual([]);
           return;
