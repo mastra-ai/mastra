@@ -232,6 +232,31 @@ describe('withdrawal transactions', () => {
     expect(await store.countNotes({ pageIds: [other.id], read: 'all' })).toEqual({ [other.id]: 1 });
     expect(await store.listPins({ read: 'all', audience: 'all' })).toMatchObject({ pins: [] });
   });
+  it('omits a withdrawn child from sequence reads while retaining its sibling', async () => {
+    const items = store.sequences!;
+    await items.markSequence({ pageId, orderBy: 'position' });
+    const hidden = await store.createPage({ parentId: pageId, name: 'Meeting hidden', provenance });
+    const kept = await store.createPage({ parentId: pageId, name: 'Meeting kept', provenance });
+    const list = () => items.listItems({ sequenceId: pageId, read: 'all', limit: 5 });
+    const search = () => items.searchItems({ sequenceIds: [pageId], read: 'all', query: 'Meeting', limit: 5 });
+    const before = (await list()).items;
+    expect(before).toHaveLength(2);
+    expect(await search()).toHaveLength(2);
+    const entry = before.find(row => row.pageId === hidden.id)!;
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'child', entities: [ref(hidden.id).entity], sources: [] }),
+    );
+    const batch = await items.getItemsByExternalId({
+      sequenceId: pageId,
+      externalIds: before.map(row => row.externalId),
+    });
+    expect({
+      single: await items.getItem({ sequenceId: pageId, id: entry.id, read: 'all' }),
+      batch: [...batch.values()].map(row => row.pageId),
+      list: (await list()).items.map(row => row.pageId),
+      search: (await search()).map(row => row.pageId),
+    }).toEqual({ single: null, batch: [kept.id], list: [kept.id], search: [kept.id] });
+  });
   it('drops a withdrawn sequence hit during hydration but retains adjacent items', async () => {
     const items = store.sequences!;
     await items.markSequence({ pageId, orderBy: 'position' });
