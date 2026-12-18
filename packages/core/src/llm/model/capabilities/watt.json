@@ -50,24 +50,15 @@
     "Qwen3.5-397B-A17B"
   ],
   "reasoning": {
-    "Qwen3.5-122B-A10B": [
+    "Kimi-K3": [
       {
         "type": "toggle"
       }
     ],
-    "MiniMax-M3": [
+    "GLM-5.3-Flash": [
       {
-        "type": "toggle"
-      }
-    ],
-    "DeepSeek-V4-Pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "GLM-5.2": [
-      {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "Qwen3.5-27B": [
@@ -75,17 +66,7 @@
         "type": "toggle"
       }
     ],
-    "DeepSeek-V4.1-Flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Kimi-K2.5": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen3.5-397B-A17B": [
+    "GLM-5.1": [
       {
         "type": "toggle"
       }
@@ -95,7 +76,37 @@
         "type": "toggle"
       }
     ],
-    "Qwen3.5-35B-A3B": [
+    "DeepSeek-V4-Flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Kimi-K2.5": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "MiniMax-M3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen3.5-122B-A10B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen3.5-397B-A17B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "DeepSeek-V4.1-Flash-1017": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "DeepSeek-V4.1-Flash": [
       {
         "type": "toggle"
       }
@@ -106,17 +117,17 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "DeepSeek-V4-Flash": [
+    "DeepSeek-V4-Pro": [
       {
         "type": "toggle"
       }
     ],
-    "Kimi-K3": [
+    "Qwen3.5-35B-A3B": [
       {
         "type": "toggle"
       }
     ],
-    "DeepSeek-V4.1-Flash-1017": [
+    "GLM-5.2": [
       {
         "type": "toggle"
       }
@@ -125,17 +136,6 @@
       {
         "type": "effort",
         "values": ["none", "high"]
-      }
-    ],
-    "GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "GLM-5.1": [
-      {
-        "type": "toggle"
       }
     ]
   }
