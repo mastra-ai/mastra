@@ -345,6 +345,112 @@ describe('observability reader', () => {
     });
   });
 
+  // The reader sends the route's parsed body (defaults filled in, preprocess steps resolved), and Mastra
+  // Platform parses it again with the same `@mastra/core` schemas. So every POST read body has to survive a
+  // second parse unchanged. This is the contract for matching versions; version skew is documented, not tested.
+  describe('POST read bodies, parsed again by the reader', () => {
+    const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+    const filters = { timestamp: { start: '2026-12-01T00:00:00.000Z', end: '2026-12-02T00:00:00.000Z' } };
+    const READER_BODIES: Record<string, unknown> = {
+      'POST /observability/traces/query': {
+        timeRange,
+        where: { op: 'in', value: { path: 'rootEntityName' }, set: ['support-agent'] },
+      },
+      'POST /observability/traces/aggregate': {
+        timeRange,
+        groupBy: ['rootEntityName'],
+        measures: ['count', 'duration.p95'],
+      },
+      'POST /observability/spans/aggregate': { timeRange, groupBy: ['model'], measures: ['count'] },
+      'POST /observability/threads/query': { timeRange: { traces: timeRange } },
+      'POST /observability/spans/query': { timeRange },
+      'POST /observability/traces/query/fields': { timeRange, predicateScope: 'trace' },
+      'POST /observability/traces/query/values': { timeRange, predicateScope: 'trace', path: 'status' },
+      'POST /observability/scores/aggregate': { scorerId: 'accuracy', aggregation: 'avg', filters },
+      'POST /observability/scores/breakdown': {
+        scorerId: 'accuracy',
+        aggregation: 'avg',
+        groupBy: ['entityName'],
+        filters,
+      },
+      'POST /observability/scores/timeseries': { scorerId: 'accuracy', aggregation: 'avg', interval: '1h', filters },
+      'POST /observability/scores/percentiles': {
+        scorerId: 'accuracy',
+        percentiles: [0.5, 0.95],
+        interval: '1h',
+        filters,
+      },
+      'POST /observability/feedback/aggregate': { feedbackType: 'thumbs', aggregation: 'avg', filters },
+      'POST /observability/feedback/breakdown': {
+        feedbackType: 'thumbs',
+        aggregation: 'count',
+        groupBy: ['entityName'],
+        filters,
+      },
+      'POST /observability/feedback/timeseries': {
+        feedbackType: 'thumbs',
+        aggregation: 'avg',
+        interval: '1h',
+        filters,
+      },
+      'POST /observability/feedback/percentiles': {
+        feedbackType: 'thumbs',
+        percentiles: [0.5, 0.95],
+        interval: '1h',
+        filters,
+      },
+      'POST /observability/metrics/aggregate': {
+        name: ['mastra_model_total_input_tokens'],
+        aggregation: 'sum',
+        filters,
+      },
+      'POST /observability/metrics/breakdown': {
+        name: ['mastra_model_total_input_tokens'],
+        aggregation: 'sum',
+        groupBy: ['entityName'],
+        filters,
+      },
+      'POST /observability/metrics/timeseries': {
+        name: ['mastra_model_total_input_tokens'],
+        aggregation: 'sum',
+        interval: '1h',
+        filters,
+      },
+      'POST /observability/metrics/percentiles': {
+        name: 'mastra_agent_duration_ms',
+        percentiles: [0.5, 0.95],
+        interval: '1h',
+        filters,
+      },
+    };
+
+    it('covers every POST read route', () => {
+      expect(Object.keys(READER_BODIES).sort()).toEqual(
+        routesIn('read')
+          .map(([name]) => name)
+          .filter(name => name.startsWith('POST '))
+          .sort(),
+      );
+    });
+
+    it.each(routesIn('read').filter(([name]) => name.startsWith('POST ')))(
+      '%s sends a body its schema parses again unchanged',
+      async (name, route) => {
+        const s = setup();
+        const body = READER_BODIES[name];
+        const result = await send(s, route, { body });
+
+        expect(result).toEqual({ ok: true, result: { from: 'reader' } });
+        expect(s.calls).toHaveLength(1);
+        const first = await route.bodySchema!.safeParseAsync(body);
+        const again = await route.bodySchema!.safeParseAsync(JSON.parse(s.calls[0]!.body));
+        expect(first.success).toBe(true);
+        expect(again.error?.issues).toBeUndefined();
+        expect(again.data).toEqual(first.data);
+      },
+    );
+  });
+
   describe('read routes', () => {
     it.each(routesIn('read'))('%s is answered by the reader', async (_name, route) => {
       const s = setup();

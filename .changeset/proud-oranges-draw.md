@@ -24,4 +24,5 @@ The reader only answers reads:
 - The legacy `/api/scores` and `/api/logs` routes still read the app's storage.
 - Reads scoped by the reserved `organizationId` request-context key answer 501 (`OBSERVABILITY_READER_UNSUPPORTED`): the project can't filter by your app's tenants.
 - Results default to the app's environment, but anyone who may read observability can read every environment in the project.
+- The project validates reads with its own `@mastra/core` version, so a filter newer than the project's is rejected or ignored until it updates.
 - With auth configured, it only answers signed-in users. Without `server.auth`, it answers every caller, so anyone who can reach your app can read the whole project: set `server.auth` before exposing it.
