@@ -426,6 +426,26 @@ describe('SSO post-login redirect targets', () => {
 
     expect(response.headers.get('Location')).toBe('https://app.example.com/agents/a1?tab=chat');
   });
+
+  it('callback error redirect stays on the origin when the provider rejects the code', async () => {
+    const mockAuth = createMockSSOProvider();
+    (mockAuth as any).handleCallback = vi.fn(async () => {
+      throw new Error('bad code');
+    });
+    const mastra = createMastraWithAuth(mockAuth);
+    const state = `some-uuid|${encodeURIComponent('@other.example/x')}`;
+    const ctx = {
+      ...createTestServerContext({ mastra }),
+      request: new Request(`https://app.example.com/api/auth/sso/callback?code=c&state=${encodeURIComponent(state)}`),
+      code: 'c',
+      state,
+    };
+
+    const response = (await GET_SSO_CALLBACK_ROUTE.handler(ctx as any)) as Response;
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe('https://app.example.com/?error=bad%20code');
+  });
 });
 
 // =============================================================================
