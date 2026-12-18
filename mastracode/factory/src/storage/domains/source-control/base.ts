@@ -1151,9 +1151,27 @@ export class SourceControlStorage extends FactoryStorageDomain {
     await this.ops.deleteMany(INSTALLATIONS, {});
   }
 
-  forIntegration(integrationId: string): SourceControlStorageHandle {
+  async linkWithIntake(
+    integrationId: string,
+    input: LinkProjectRepositoryInput,
+    persist: (ops: FactoryStorageOps, link: ProjectRepository) => Promise<void>,
+  ) {
+    const link = await this.storage.withTransaction(
+      async ops => {
+        const handle = this.forIntegration(integrationId, ops);
+        const linked = await handle.projectRepositories.link(input);
+        await persist(ops, linked);
+        return linked;
+      },
+      { isolationLevel: 'serializable' },
+    );
+    this.linkedRepositoriesChanged({ integrationId, local: true });
+    return link;
+  }
+
+  forIntegration(integrationId: string, transaction?: FactoryStorageOps): SourceControlStorageHandle {
     if (!integrationId.trim()) throw new Error('[SourceControlStorage] integrationId must not be empty.');
-    const db = (): FactoryStorageOps => this.ops;
+    const db = (): FactoryStorageOps => transaction ?? this.ops;
     const linkedRepositoriesChanged = (): void => this.linkedRepositoriesChanged({ integrationId, local: true });
 
     const getInstallation = async (args: { orgId: string; id: string }): Promise<SourceControlInstallation | null> => {
@@ -1613,6 +1631,12 @@ export class SourceControlStorage extends FactoryStorageDomain {
           const siblings = await db().findMany<ProjectRepositoryDbRow>(PROJECT_REPOSITORIES, {
             connection_id: { in: siblingConnections.map(sibling => sibling.id) },
           });
+          if (transaction) {
+            const prior = siblings.find(
+              row => row.connection_id === input.connectionId && row.repository_id === input.repositoryId,
+            );
+            if (prior) return toProjectRepository(prior);
+          }
           const position = 1 + Math.max(0, ...siblings.map(sibling => sibling.position ?? 0));
           let inEnvironment = true;
           for (const sibling of siblings) {
@@ -1638,12 +1662,12 @@ export class SourceControlStorage extends FactoryStorageDomain {
               created_at: now,
               updated_at: now,
             });
-            linkedRepositoriesChanged();
+            if (!transaction) linkedRepositoriesChanged();
             return toProjectRepository(row);
           } catch (error) {
             // Match the in-memory handle: return the existing row unchanged on
             // a unique-constraint race.
-            if (!(error instanceof UniqueViolationError)) throw error;
+            if (transaction || !(error instanceof UniqueViolationError)) throw error;
             const row = await db().findOne<ProjectRepositoryDbRow>(PROJECT_REPOSITORIES, {
               connection_id: input.connectionId,
               repository_id: input.repositoryId,

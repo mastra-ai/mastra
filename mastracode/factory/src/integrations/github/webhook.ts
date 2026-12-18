@@ -659,14 +659,15 @@ export async function handleGithubWebhook(
   }
 
   const metadata = normalizeGithubWebhookMetadata(parsed);
-  console.info('[GitHub Webhook]', parsed.event === 'issues' ? { event: parsed.event } : metadata);
+  const intake = parsed.event === 'issues' || parsed.event === 'pull_request';
+  console.info('[GitHub Webhook]', intake ? { event: parsed.event } : metadata);
 
   if (options.ingestFactoryEvent) {
-    if (parsed.event === 'issues') {
+    if (intake) {
       try {
         await options.ingestFactoryEvent(parsed);
       } catch {
-        throw new Error('GitHub issue intake unavailable');
+        throw new Error('GitHub intake unavailable');
       }
     } else await options.ingestFactoryEvent(parsed);
   }

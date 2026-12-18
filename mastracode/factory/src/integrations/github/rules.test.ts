@@ -44,8 +44,9 @@ import { KeptCards } from '../kept-cards.js';
 import { GithubAppIdentity } from './app-identity.js';
 import { defaultGithubRules } from './default-rules.js';
 import type { GithubEventRules } from './default-rules.js';
-import { GithubIssueIntake } from './intake.js';
+import { GithubIntake } from './intake.js';
 import { linkedGithubProjectRepositoryIds, linkedGithubSlugsByOrg } from './issue-intake.js';
+import { githubDiscovery } from './issue-reconciler.js';
 import {
   createGithubPullRequestDiscovery,
   createGithubPullRequestReconciler,
@@ -831,6 +832,73 @@ describe('GithubRules', () => {
     expect(decisions[0]?.decision).toMatchObject({ type: 'upsertLinkedWorkItem', source: 'github-issue' });
   });
 
+  it('resolves linked repositories once for discovery and skips vanished repositories', async () => {
+    const env = await setup('read');
+    const options = { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' };
+    const intake = new GithubIntake(options, new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption()), async () => undefined);
+    const list = vi.fn(async () => []);
+    const source = githubDiscovery(options, intake, {open: 300000}, async () => undefined, list, async () => undefined, async () => []);
+    const targets = await source.targets();
+    expect(targets).toHaveLength(1);
+    await source.scan('open', targets[0]!, async () => {});
+    expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({installationId:7, repository:'acme/repo'}));
+    vi.spyOn(env.sourceControl.repositories,'get').mockResolvedValue(null);
+    await source.scan('open', targets[0]!, async () => {});
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    'preserves PR references without storing bodies or trusting snapshots (snapshot: %s)',
+    async snapshot => {
+      const env = await setup('write');
+      const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+      const opened = pullRequest('opened', 'durable-pr');
+      const pr = opened.payload.pull_request;
+      const adapter = new GithubIntake(
+        { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
+        receipts,
+        async () => undefined,
+        async () => ({
+          title: pr.title,
+          url: pr.html_url,
+          state: 'open',
+          author: 'contributor',
+          draft: false,
+          merged: false,
+          headBranch: 'feature',
+          baseBranch: 'main',
+          createdAt: pr.created_at,
+        }),
+      );
+      await adapter.accept(
+        {
+          ...opened,
+          payload: {
+            ...opened.payload,
+            pull_request: {
+              ...pr,
+              body: 'Closes #42. Private description',
+              head: { ...pr.head, repo: { id: 99 } },
+            },
+          },
+        },
+        snapshot,
+      );
+      const [id] = await receipts.claim(1);
+      const pending = await receipts.resolve(id!);
+      expect(pending?.event).toMatchObject({
+        kind: 'pull-request',
+        pullRequest: { closingIssues: [42], headRepositoryId: 99 },
+      });
+      expect(JSON.stringify(pending)).not.toContain('Private description');
+      expect((await adapter.evaluate(pending!.event, null)).status).toBe('committed');
+      expect((await adapter.evaluate(pending!.event, null)).status).toBe('replayed');
+      expect(await env.workItems.listDeferredDecisions('org-1', env.project.id)).toMatchObject([
+        { actor: { trusted: !snapshot }, decision: { type: 'upsertLinkedWorkItem', title: 'PR 17' } },
+      ]);
+    },
+  );
+
   it('preserves queued opening and edit facts but files the current issue', async () => {
     const seen: FactoryGithubRuleContext[] = [];
     const env = await setup('write', {
@@ -853,7 +921,7 @@ describe('GithubRules', () => {
       labels: ['new'],
       updatedAt: second,
     };
-    const adapter = new GithubIssueIntake(
+    const adapter = new GithubIntake(
       {
         ...env,
         storage: env.workItems,
@@ -899,7 +967,7 @@ describe('GithubRules', () => {
     const card = await createLinkedIssue(env.workItems, env.project.id);
     const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
     const read = vi.fn<() => Promise<ReconcileIssueState>>();
-    const adapter = new GithubIssueIntake({
+    const adapter = new GithubIntake({
       ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1',
     }, receipts, read);
     const state: ReconcileIssueState = {
@@ -935,7 +1003,7 @@ describe('GithubRules', () => {
     const updatedAt = new Date(Date.now() - 10 * 86400_000).toISOString();
     const issue = { title: 'Issue 42', url: 'https://github.com/acme/repo/issues/42' };
     const read = vi.fn<() => Promise<ReconcileIssueState>>().mockResolvedValue({ ...issue, state: 'closed', stateReason: 'completed', updatedAt });
-    const adapter = new GithubIssueIntake({
+    const adapter = new GithubIntake({
       ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1',
     }, receipts, read);
     async function deliver(key: string) {

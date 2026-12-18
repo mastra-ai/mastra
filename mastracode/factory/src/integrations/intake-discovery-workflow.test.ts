@@ -1,0 +1,120 @@
+import { expect, it, vi } from 'vitest';
+import { discoveryPair as pair } from './__tests__/intake-discovery.js';
+import { discoveryCron } from './intake-discovery-workflow.js';
+
+it('arbitrates one clock across clients and fences writes and release from an expired owner', async () => {
+  const { left, right } = await pair();
+  const winners = await Promise.all([left.acquire('github', 'a', 100), right.acquire('github', 'b', 100)]);
+  expect(winners.filter(Boolean)).toHaveLength(1);
+  const owner = winners.find(Boolean)!.owner;
+  expect(await right.acquire('github', 'next', 60101)).toBeTruthy();
+  await expect(left.renew('github', owner, 60102)).rejects.toThrow('ownership');
+  expect(await left.release('github', owner)).toBe(0);
+  expect((await right.clock('github'))?.owner).toBe('next');
+});
+
+it('retries one target, preserves siblings and records one failure per due interval', async () => {
+  const { source, launch } = await pair();
+  const calls: string[] = [];
+  source.scan = async (_, id, check) => {
+    await check();
+    calls.push(id);
+    if (id === 'bad') throw Error('private-error');
+  };
+  source.completed = vi.fn();
+  const result = await launch(true);
+  expect(result.status).toBe('failed');
+  expect(JSON.stringify(result)).not.toContain('private-error');
+  expect(calls).toEqual(['bad', 'bad', 'bad', 'good']);
+  await launch(true);
+  expect(source.completed).toHaveBeenCalledExactlyOnceWith('issues', false);
+  expect(calls).toHaveLength(4);
+});
+
+it('coalesces overlapping requests but retains a new request during the import and never replays it periodically', async () => {
+  const { source, submit, launch, right } = await pair();
+  const first = await submit('link');
+  expect((await submit('link')).id).toBe(first.id);
+  const seen: string[] = [];
+  source.backlog = async row => {
+    seen.push(row.id);
+    if (seen.length === 1) await submit('link');
+  };
+  const run = await launch(false);
+  expect(run.status).toBe('success');
+  expect(JSON.stringify(run)).not.toContain('private-');
+  const [next] = await right.due('github');
+  expect(next?.id).not.toBe(first.id);
+  await launch(false);
+  await launch(true);
+  expect(await right.due('github')).toEqual([]);
+  expect(seen).toEqual([first.id, next?.id]);
+  expect(discoveryCron([60000, 300000])).toBe('*/1 * * * *');
+  expect(discoveryCron([90000, 300000])).toBeUndefined();
+});
+
+it('keeps exact mixed fallback intervals independent of the wall-clock minute', async () => {
+  const { source, left, launch } = await pair();
+  source.intervals = { issues: 60000, open: 90000 };
+  const now = 1800000045000;
+  const time = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    source.completed = vi.fn();
+    expect((await launch(true)).status).toBe('success');
+    expect((await left.clock('github'))?.next).toEqual({ issues: now + 60000, open: now + 90000 });
+    time.mockReturnValue(now + 59999);
+    await launch(true);
+    expect(source.completed).toHaveBeenCalledTimes(2);
+    time.mockReturnValue(now + 60000);
+    await launch(true);
+    expect(source.completed).toHaveBeenCalledTimes(3);
+    expect(source.completed).toHaveBeenLastCalledWith('issues', true);
+  } finally {
+    time.mockRestore();
+  }
+});
+
+it('renews ownership throughout a slow provider call but not between scans', async () => {
+  const { source, left, right, launch } = await pair();
+  source.targets = async () => ['slow'];
+  const renew = vi.spyOn(left, 'renew');
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  try {
+    let competitor;
+    source.scan = async () => {
+      for (let i = 0; i < 4; i++) {
+        await vi.advanceTimersByTimeAsync(20000);
+        await left.clock('github');
+      }
+      competitor = await right.acquire('github', 'other');
+    };
+    const result = await launch(true);
+    expect(competitor).toBeUndefined();
+    expect(result.status).toBe('success');
+    const count = renew.mock.calls.length;
+    expect(count).toBeGreaterThanOrEqual(4);
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(renew).toHaveBeenCalledTimes(count);
+    expect((await left.clock('github'))?.owner).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['handoff', 'unavailable'])('stops all later operations on renewal failure: %s', async mode => {
+  const { source, left, right, launch } = await pair();
+  source.intervals = { merge_close: 60000, issues: 60000 };
+  source.targets = async () => ['repo'];
+  const release = vi.spyOn(left, 'release');
+  const seen: string[] = [];
+  source.scan = async (op, _, check) => {
+    seen.push(op);
+    if (mode === 'handoff') await right.acquire('github', 'other', Date.now() + 61000);
+    else vi.spyOn(left, 'renew').mockRejectedValueOnce(Error('offline'));
+    await check();
+    seen.push('write');
+  };
+  expect((await launch(true)).status).toBe('failed');
+  expect(seen).toEqual(['merge_close']);
+  expect(release).not.toHaveBeenCalled();
+});

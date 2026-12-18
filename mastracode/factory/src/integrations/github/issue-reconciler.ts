@@ -1,12 +1,15 @@
+import { createHash } from 'node:crypto';
 import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
-import type { IntegrationContext } from '../base.js';
-import type { GithubIssueIntake } from './intake.js';
+import { recordReconcileSweep } from '../../metrics/intake.js';
+import type { CardSource } from '../kept-cards.js';
+import type { GithubIntake } from './intake.js';
 import { githubIssueIntakeSelected } from './issue-intake.js';
 import {
+  createGithubPullRequestDiscovery,
+  createGithubPullRequestReconciler,
   githubItemSources,
   issueMetadata,
-  githubRulesOptions,
   reconcilableIssueNumber,
   reconciledIssueClosedEvent,
   reconciledIssueOpenedEvent,
@@ -17,9 +20,10 @@ import {
   GithubRules,
 } from './rules.js';
 import type {
+  GithubPullRequestFetcher,
+  GithubOpenPullRequestLister,
   GithubIssueFetcher,
   GithubOpenIssueLister,
-  GithubRulesIntegration,
   GithubRulesOptions,
   ReconcileRepository,
 } from './rules.js';
@@ -49,7 +53,8 @@ export function createGithubIssueReconciler(
   options: GithubRulesOptions,
   fetchIssue: GithubIssueFetcher,
   listOpenIssues?: GithubOpenIssueLister,
-  intake?: GithubIssueIntake,
+  intake?: GithubIntake,
+  check?: () => Promise<void>,
 ): GithubIssueReconciler {
   const rules = new GithubRules(options);
   return async repositories => {
@@ -137,7 +142,7 @@ export function createGithubIssueReconciler(
           });
           // A finished card may still be only in the legacy table; copy it so it counts.
           const uncarded = openIssues.filter(issue => !carded.has(issue.number));
-          if (uncarded.length && options.storage.legacyBackfillPending) {
+          if (!intake && uncarded.length && options.storage.legacyBackfillPending) {
             for (const project of projects) {
               await options.storage.copyLegacyCards({
                 orgId: project.orgId,
@@ -160,6 +165,7 @@ export function createGithubIssueReconciler(
             if (!Number.isFinite(createdAt) || createdAt < linkedAt) continue;
             try {
               const arrival = reconciledIssueOpenedEvent(repository, issue.number, issue);
+              await check?.();
               const result = intake ? await intake.accept(arrival, true) : await rules.ingest(arrival);
               if (result.status === 'committed') summary.created += 1;
             } catch (error) {
@@ -184,6 +190,7 @@ export function createGithubIssueReconciler(
                 state.state === 'closed'
                   ? reconciledIssueClosedEvent(repository, issueNumber, state)
                   : reconciledIssueRelabeledEvent(repository, issueNumber, state);
+              await check?.();
               await intake.accept(
                 {
                   ...observation,
@@ -251,15 +258,71 @@ export function createGithubIssueReconciler(
   };
 }
 
-export function attachGithubIssueReconciler(
-  github: GithubRulesIntegration,
-  context: IntegrationContext,
+export function githubDiscovery(
+  options: GithubRulesOptions,
+  intake: GithubIntake,
+  intervals: Record<string, number>,
+  fetchPull: GithubPullRequestFetcher,
+  listPulls: GithubOpenPullRequestLister,
   fetchIssue: GithubIssueFetcher,
-  listOpenIssues?: GithubOpenIssueLister,
-  intake?: GithubIssueIntake,
-): GithubIssueReconciler | undefined {
-  if (!context.runtime) return undefined;
-  const options = githubRulesOptions(github, context);
-  if (!options) return undefined;
-  return createGithubIssueReconciler(options, fetchIssue, listOpenIssues, intake);
+  list: GithubOpenIssueLister,
+  keptCards?: CardSource,
+) {
+  const links = options.sourceControl.projectRepositories;
+  const keys = new Map<string, { installationExternalId: string; repositoryExternalId: string }>();
+  async function targets() {
+    const configured = await links.listConfiguredExternalKeys();
+    keys.clear();
+    for (const key of configured) {
+      const id = createHash('sha256')
+        .update(JSON.stringify([key.installationExternalId, key.repositoryExternalId]))
+        .digest('hex');
+      keys.set(id, key);
+    }
+    return [...keys.keys()];
+  }
+  return {
+    intervals,
+    completed(operation: string, ok: boolean) {
+      recordReconcileSweep('github', operation, { ok, replayed: 0 });
+    },
+    targets,
+    async scan(operation: string, id: string, check: () => Promise<void>) {
+      if (!intervals[operation]) return;
+      if (!keys.has(id)) await targets();
+      const key = keys.get(id);
+      if (!key) return;
+      const installationId = Number(key.installationExternalId),
+        repositoryId = Number(key.repositoryExternalId);
+      if (!Number.isSafeInteger(installationId) || !Number.isSafeInteger(repositoryId)) return;
+      const projects = await links.listByExternalRepository(key);
+      const [project] = projects;
+      if (!project) return;
+      const repository = await options.sourceControl.repositories.get({
+        orgId: project.orgId,
+        id: project.projectRepository.repositoryId,
+      });
+      if (!repository?.slug || repository.externalId !== key.repositoryExternalId) return;
+      const target = { id: repositoryId, installationId, fullName: repository.slug, projects };
+      const reconcile =
+        operation === 'issues'
+          ? createGithubIssueReconciler(options, fetchIssue, list, intake, check)
+          : operation === 'open'
+            ? createGithubPullRequestDiscovery(options, listPulls, keptCards, async event => {
+                await check();
+                await intake.accept(event, true);
+              })
+            : createGithubPullRequestReconciler(options, fetchPull, async (event, state) => {
+                await check();
+                await intake.accept(
+                  { ...event, deliveryId: `${event.deliveryId}:${state.updatedAt ?? crypto.randomUUID()}` },
+                  true,
+                  undefined,
+                  true,
+                );
+              });
+      const result = await reconcile([target]);
+      if (result.failed) throw Error('GitHub discovery failed');
+    },
+  };
 }

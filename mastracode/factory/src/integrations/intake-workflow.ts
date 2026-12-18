@@ -3,6 +3,7 @@ import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import { recordIntakeEvent } from '../metrics/intake.js';
 import type { IntakeDeliveries } from '../storage/domains/intake/deliveries.js';
+import { DISCOVERY_ID } from './intake-discovery-workflow.js';
 import type { IntakeEvent } from './intake-event.js';
 
 export const INTAKE_WORKFLOW_ID = 'factory-intake';
@@ -98,11 +99,14 @@ export class IntakeWorker extends MastraWorker {
     return store;
   }
   async prune() {
+    for (const name of [this.workflow.id, DISCOVERY_ID]) await this.#prune(name);
+  }
+  async #prune(name: string) {
     const store = await this.#store();
     let retained = 0;
     for (let page = 0; ; page++) {
       const { runs, total } = await store.listWorkflowRuns({
-        workflowName: this.workflow.id,
+        workflowName: name,
         page,
         perPage: 64,
         summary: true,
@@ -110,12 +114,13 @@ export class IntakeWorker extends MastraWorker {
       if (total <= 288 || !runs.length) return;
       let removed = 0;
       for (const run of runs) {
-        if (run.workflowName !== this.workflow.id) continue;
+        if (run.workflowName !== name) continue;
         const state = terminal.safeParse(typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : run.snapshot);
         if (!state.success || ++retained <= 288) continue;
-        if (state.data.status !== 'success' && (await this.deliveries.resolve(run.runId))) continue;
+        if (name === this.workflow.id && state.data.status !== 'success' && (await this.deliveries.resolve(run.runId)))
+          continue;
         await store.deleteWorkflowRunById({
-          workflowName: this.workflow.id,
+          workflowName: name,
           runId: run.runId,
           expectedStatus: state.data.status,
           storageVersion: run.storageVersion,

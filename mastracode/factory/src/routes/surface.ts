@@ -132,7 +132,7 @@ export interface FactoryApiRoutesDeps {
   /** Saved-environment hand-off for environment builds, present when the sandbox can build templates. */
   onEnvironmentSaved?: (projectId: string) => void;
   /** Sources newly selected in Work Intake, so their existing items can be brought in. */
-  onIntakeSourcesSelected?: IntakeRoutesDeps['onSourcesSelected'];
+  persistIntakeSelection?: IntakeRoutesDeps['persistSelection'];
   /** Root factory storage backend (distributed locks, app-db diagnostics). */
   factoryStorage?: FactoryStorage;
   integrationStorage: IntegrationStorage;
@@ -1032,7 +1032,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           audit: deps.audit,
           intake: deps.domains.intake,
           projects: deps.domains.projects,
-          ...(deps.onIntakeSourcesSelected ? { onSourcesSelected: deps.onIntakeSourcesSelected } : {}),
+          ...(deps.persistIntakeSelection ? { persistSelection: deps.persistIntakeSelection } : {}),
           integrations: (deps.integrations ?? []).flatMap(({ integration }) => [
             ...(integration.intake ? [{ id: integration.id, intake: integration.intake }] : []),
             ...(integration.additionalIntakes ?? []),

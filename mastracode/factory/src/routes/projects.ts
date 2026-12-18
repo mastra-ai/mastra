@@ -126,6 +126,10 @@ export interface ProjectRoutesDeps extends RouteDependencies {
     externalId: string;
     slug: string;
   }) => Promise<SourceControlRepository | null>;
+  persistLink?: (
+    ops: FactoryStorageOps,
+    input: { orgId: string; integrationId: string; projectRepository: ProjectRepository },
+  ) => Promise<void>;
   /**
    * Fire-and-forget hook invoked after a repository is linked to a project —
    * kicks the initial base-checkpoint build. Must never throw.
@@ -613,23 +617,17 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
           if (!repository || repository.installationId !== found.connection.installationId)
             return context.json({ error: 'Source-control repository not found' }, 404);
           const { repositoryId: _repositoryId, repository: _repository, selectIntake, ...linkInput } = input;
-          const projectRepository = await found.handle.projectRepositories.link({
-            orgId: tenant.orgId,
-            connectionId,
-            repositoryId: repository.id,
-            ...linkInput,
-          });
-          if (selectIntake && found.connection.integrationId === 'github' && this.deps.intake) {
-            try {
-              await this.deps.intake.addSources({
-                orgId: tenant.orgId,
-                integrationId: 'github',
-                sourceIds: [repository.slug],
-              });
-            } catch (error) {
-              console.warn('[factory] Failed to add a linked repository to issue intake:', error);
-            }
-          }
+          const link = { orgId: tenant.orgId, connectionId, repositoryId: repository.id, ...linkInput };
+          const { integrationId } = found.connection;
+          const select = selectIntake && integrationId === 'github' && this.deps.intake;
+          const projectRepository =
+            select || this.deps.persistLink
+              ? await this.deps.sourceControl.linkWithIntake(integrationId, link, async (ops, projectRepository) => {
+                  if (select)
+                    await select.addSources({ orgId: tenant.orgId, integrationId, sourceIds: [repository.slug] }, ops);
+                  await this.deps.persistLink?.(ops, { orgId: tenant.orgId, integrationId, projectRepository });
+                })
+              : await found.handle.projectRepositories.link(link);
           try {
             this.deps.onProjectRepositoryLinked?.({ orgId: tenant.orgId, projectRepository });
           } catch (error) {

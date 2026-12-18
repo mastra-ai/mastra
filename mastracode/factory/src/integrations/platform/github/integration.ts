@@ -59,6 +59,7 @@ import type { DependabotSync, GithubDependabotAlert } from '../../dependabot/syn
 import { GithubAppIdentity } from '../../github/app-identity.js';
 import type { GithubEventRules } from '../../github/default-rules.js';
 import { defaultGithubRules } from '../../github/default-rules.js';
+import type { GithubIntake } from '../../github/intake.js';
 import type {
   GithubIntegration,
   GithubRepositoryPermission,
@@ -67,15 +68,9 @@ import type {
   RepoListOptions,
   RepoSummary,
 } from '../../github/integration.js';
-import { attachGithubIssueReconciler } from '../../github/issue-reconciler.js';
 import { reconcileInterval, reconciliationEnabled } from '../../github/reconciliation-config.js';
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from '../../github/routes.js';
-import {
-  attachGithubPullRequestDiscovery,
-  attachGithubReconciler,
-  attachGithubRules,
-  openPullRequestLister,
-} from '../../github/rules.js';
+import { attachGithubRules } from '../../github/rules.js';
 import type { ReconcileIssueState, ReconcilePullRequestState } from '../../github/rules.js';
 import type { GitIdentity } from '../../github/sandbox.js';
 import {
@@ -288,6 +283,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   readonly #pullRequestDiscoveryIntervalMs: number | undefined;
   #storage: SourceControlStorageHandle | undefined;
   #integrationStorage: GithubSubscriptionStorage | undefined;
+  eventIntake?: GithubIntake;
   #ingestFactoryEvent: ReturnType<typeof attachGithubRules>;
   /** installationId → cached repository listing (TTL-bounded). */
   readonly #installationReposCache = new Map<number, { repos: RepoSummary[]; expiresAt: number }>();
@@ -744,7 +740,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   routes(ctx: IntegrationContext): ApiRoute[] {
     const ingestFactoryEvent = attachGithubRules(this, ctx);
-    this.#ingestFactoryEvent = ingestFactoryEvent;
+    this.#ingestFactoryEvent = attachGithubRules(this, ctx, true);
     return [
       this.#statusRoute(ctx),
       this.#connectRoute(ctx),
@@ -773,11 +769,24 @@ export class PlatformGithubIntegration implements FactoryIntegration {
    * Import a newly linked repository's open issues and pull requests onto
    * the board. No-op until routes are mounted with rules configured.
    */
-  async ingestLinkedRepositoryBacklog(args: { orgId: string; projectRepositoryId: string }): Promise<void> {
+  async ingestLinkedRepositoryBacklog(args: {
+    orgId: string;
+    projectRepositoryId: string;
+    scope?: { check: () => Promise<void>; id: string };
+  }): Promise<void> {
     await ingestLinkedRepositoryBacklog({
       github: this as unknown as GithubIntegration,
       ...args,
-      ingestFactoryEvent: this.#ingestFactoryEvent,
+      ingestFactoryEvent: this.eventIntake
+        ? async event => {
+            await args.scope?.check();
+            return this.eventIntake?.accept(event, true, {
+              orgId: args.orgId,
+              linkId: args.projectRepositoryId,
+              importId: args.scope?.id,
+            });
+          }
+        : this.#ingestFactoryEvent,
     });
   }
 
@@ -946,8 +955,22 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return { installations, hiddenPersonalInstallReason: result.hiddenPersonalInstallReason ?? undefined };
   }
 
+  get issueDiscoveryInterval() {
+    return this.#issueReconcileEnabled ? (this.#issueReconcileIntervalMs ?? 60 * 60_000) : undefined;
+  }
+
+  get discoveryIntervals() {
+    const intervals: Record<string, number> = {};
+    if (this.issueDiscoveryInterval) intervals.issues = this.issueDiscoveryInterval;
+    if (this.#pullRequestReconcileEnabled) {
+      intervals.merge_close = this.#pullRequestReconcileIntervalMs ?? 60 * 60_000;
+      intervals.open = this.#pullRequestDiscoveryIntervalMs ?? Math.min(intervals.merge_close, 5 * 60_000);
+    }
+    return intervals;
+  }
+
   workers(ctx: IntegrationContext): MastraWorker[] {
-    if (!this.#pollingEnabled && !this.#pullRequestReconcileEnabled && !this.#issueReconcileEnabled) return [];
+    if (!this.#pollingEnabled && !this.#issueReconcileEnabled) return [];
     if (!ctx.controller) {
       throw new Error('Platform GitHub event polling requires the mounted Mastra Code controller.');
     }
@@ -958,21 +981,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         github: this,
         storage: ctx.storage.generic as unknown as PlatformGithubEventStorage,
         ingestFactoryEvent: attachGithubRules(this, ctx),
-        reconcileFactoryState: this.#pullRequestReconcileEnabled
-          ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))
-          : undefined,
-        discoverPullRequests: this.#pullRequestReconcileEnabled
-          ? attachGithubPullRequestDiscovery(this, ctx, openPullRequestLister(this.versionControl))
-          : undefined,
         syncDependabotAlerts: this.#issueReconcileEnabled ? this.#dependabotSync(ctx) : undefined,
-        reconcileIssuesFactoryState: this.#issueReconcileEnabled
-          ? attachGithubIssueReconciler(
-              this,
-              ctx,
-              input => this.fetchIssueState(input),
-              input => this.listOpenIssueStates(input),
-            )
-          : undefined,
         pollEventsEnabled: this.#pollingEnabled,
         intervalMs: this.#pollingIntervalMs,
         pullRequestReconcileIntervalMs: this.#pullRequestReconcileIntervalMs,
@@ -1056,12 +1065,13 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         draft?: boolean;
         merged?: boolean;
         created_at?: string;
+        updated_at?: string;
         user?: { login?: string } | null;
         assignees?: Array<{ login?: string }> | null;
         requested_reviewers?: Array<{ login?: string }> | null;
         labels?: Array<{ name?: string } | string> | null;
         merged_by?: { login?: string } | null;
-        head?: { ref?: string };
+        head?: { ref?: string; sha?: string };
         base?: { ref?: string };
       }>(
         'GET',
@@ -1080,6 +1090,8 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         labels: (result.labels ?? []).flatMap(label =>
           typeof label === 'string' ? [label] : label.name ? [label.name] : [],
         ),
+        updatedAt: result.updated_at,
+        headSha: result.head?.sha,
         headBranch: result.head?.ref ?? '',
         baseBranch: result.base?.ref ?? '',
         ...(result.user?.login ? { author: result.user.login } : {}),
@@ -2084,4 +2096,3 @@ function isDeadInstallation(error: unknown): boolean {
   const status = platformErrorStatus(error);
   return status === 404 || status === 409;
 }
-
