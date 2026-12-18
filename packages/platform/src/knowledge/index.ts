@@ -761,6 +761,13 @@ export class PlatformKnowledge extends Knowledge {
       deniedCredentialEnv: this.#deniedCredentialEnv,
       onDeniedCredential: name =>
         this.logger.warn(`Knowledge importer run asked for ${name}, which importers may not read`),
+      onEnd: result => {
+        if ('outcome' in result && result.outcome === 'failed') {
+          this.logger.error('Knowledge importer run failed', { runId: result.runId, code: result.error?.code });
+        } else if ('status' in result && result.status === 'unfinished') {
+          this.logger.error('Knowledge importer run could not report completion', { runId: result.runId });
+        }
+      },
       onError: error => this.logger.error('Knowledge importer run failed', { error }),
     });
   }
