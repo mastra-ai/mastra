@@ -299,6 +299,23 @@ describe.each(paths)('Jira project shared by label — $name', path => {
       expect(await filed(factories[name])).toEqual(takeover && name === 'platform' ? [] : slice(name));
   });
 
+  it.each(['deselected', 'rebound'])('rejects an accepted listing when its source is %s', async change => {
+    const apply = await discover();
+    const binding = {
+      orgId: 'org1',
+      integrationId: 'jira',
+      sourceId: path.sourceId,
+      factoryProjectId: factories.platform,
+    };
+    if (change === 'rebound') {
+      nextMinute();
+      await seed.intake.clearBinding(binding);
+      await seed.intake.setSharedBinding({ ...binding, labels: null });
+    } else await seed.intake.saveConfig({ orgId: 'org1', config: { jira: { enabled: true, sourceIds: [] } } });
+    await apply();
+    expect(await filed(factories.platform)).toEqual([]);
+  });
+
   it('rejects a stale label slice without moving the observation to a new binding', async () => {
     const apply = await discover();
     nextMinute();
@@ -314,6 +331,16 @@ describe.each(paths)('Jira project shared by label — $name', path => {
     expect(await filed(factories.platform)).toEqual(['OPS-1']);
     expect(await filed(triage)).toEqual([]);
     expect(await filed(factories.mobile)).toEqual(slice('mobile'));
+    await seed.intake.clearBinding({
+      orgId: 'org1',
+      integrationId: 'jira',
+      sourceId: path.sourceId,
+      factoryProjectId: triage,
+    });
+    await (
+      await discover()
+    )();
+    expect(await filed(factories.platform)).toEqual(slice('platform'));
   });
 
   it('files every issue in exactly one factory on a sweep', async () => {
