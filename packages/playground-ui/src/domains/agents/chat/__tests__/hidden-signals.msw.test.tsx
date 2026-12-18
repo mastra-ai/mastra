@@ -93,7 +93,7 @@ describe('a chat with hidden signals', () => {
     renderThread(HIDDEN);
 
     expect(await screen.findByText("Hi, I'm Kit.")).toBeTruthy();
-    expect(screen.queryByText('knowledge-scopes')).toBeNull();
+    expect(screen.queryByText('Knowledge scopes')).toBeNull();
     expect(screen.queryByText(/agent\.introduction/)).toBeNull();
   });
 
@@ -101,7 +101,7 @@ describe('a chat with hidden signals', () => {
     renderThread();
 
     expect(await screen.findByText("Hi, I'm Kit.")).toBeTruthy();
-    expect(screen.getByText('knowledge-scopes')).toBeTruthy();
+    expect(screen.getByText('Knowledge scopes')).toBeTruthy();
     expect(screen.getByText(/agent\.introduction/)).toBeTruthy();
   });
 });

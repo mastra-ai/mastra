@@ -96,6 +96,94 @@ describe('publish retries when the client times out a queued command', () => {
   }, 30_000);
 });
 
+describe('publishRetryBudgetMs', () => {
+  const cleanups: Array<() => Promise<unknown>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!().catch(() => {});
+  });
+
+  // Node turns a timer delay it cannot represent into 1 ms, so such a budget
+  // would cut off publishes that were about to succeed.
+  it.each([Number.NaN, Infinity, -1, 2_147_483_648])('rejects a budget of %s', budget => {
+    expect(() => new RedisStreamsPubSub({ url: REDIS_URL, publishRetryBudgetMs: budget })).toThrow(
+      'publishRetryBudgetMs must be a number of milliseconds from 0 to 2147483647',
+    );
+  });
+
+  // A budget of 0 used to be spent before the first attempt, so every publish
+  // rejected without writing anything.
+  it('delivers on a healthy connection with a budget of 0', async () => {
+    const keyPrefix = `publish-no-budget-${randomUUID()}`;
+    const publisher = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix, publishRetryBudgetMs: 0 });
+    cleanups.push(() => publisher.close());
+    const subscriber = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix, blockMs: 50 });
+    cleanups.push(() => subscriber.close());
+    const received: Event[] = [];
+    await subscriber.subscribe('topic', async (event, ack) => {
+      received.push(event);
+      await ack?.();
+    });
+
+    await publisher.publish('topic', { type: 'test.event', runId: 'run-1', data: { n: 1 } });
+
+    await waitFor(async () => received.length > 0, 10_000);
+    expect(received.map(event => event.data)).toEqual([{ n: 1 }]);
+  }, 30_000);
+
+  it('makes one attempt with a budget of 0 and does not retry a write the connection dropped', async () => {
+    const realUrl = new URL(REDIS_URL);
+    const proxy = makeXaddDropProxy({ host: realUrl.hostname, port: Number(realUrl.port || 6379) }, 'before');
+    cleanups.push(() => proxy.close());
+    const keyPrefix = `publish-no-budget-${randomUUID()}`;
+    const publisher = new RedisStreamsPubSub({
+      url: `redis://127.0.0.1:${await proxy.listening}`,
+      keyPrefix,
+      publishRetryBudgetMs: 0,
+    });
+    cleanups.push(() => publisher.close());
+    const subscriber = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix, blockMs: 50 });
+    cleanups.push(() => subscriber.close());
+    const received: Event[] = [];
+    await subscriber.subscribe('topic', async (event, ack) => {
+      received.push(event);
+      await ack?.();
+    });
+
+    await expect(publisher.publish('topic', { type: 'test.event', runId: 'run-1', data: {} })).rejects.toThrow();
+
+    expect(proxy.dropped).toBe(true);
+    // The proxy is reachable again at once, so a retry would have delivered.
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(received).toEqual([]);
+  }, 30_000);
+
+  // The wait between attempts is 250 ms. It used to run in full, so a publish
+  // with a 100 ms budget rejected after about 260 ms.
+  it('rejects at a budget shorter than the retry delay, not after a full delay', async () => {
+    const realUrl = new URL(REDIS_URL);
+    const proxy = makeXaddDropProxy({ host: realUrl.hostname, port: Number(realUrl.port || 6379) }, 'before', {
+      closeListenerAfterDrop: true,
+    });
+    cleanups.push(() => proxy.close());
+    const publisher = new RedisStreamsPubSub({
+      url: `redis://127.0.0.1:${await proxy.listening}`,
+      keyPrefix: `publish-budget-${randomUUID()}`,
+      publishRetryBudgetMs: 100,
+    });
+    cleanups.push(() => publisher.close());
+    // Connect the writer first, so the measurement holds only the publish.
+    await publisher.getLeaseOwner('warmup');
+
+    const startedAt = Date.now();
+    await expect(publisher.publish('topic', { type: 'test.event', runId: 'run-1', data: {} })).rejects.toThrow();
+    const elapsed = Date.now() - startedAt;
+
+    expect(proxy.dropped).toBe(true);
+    expect(elapsed).toBeLessThan(220);
+  }, 15_000);
+});
+
 // node-redis parks commands issued while it reconnects in its offline queue,
 // where they never settle. Publish must still give up once its budget is spent.
 describe('publish gives up when Redis stays down after the drop', () => {

@@ -27,6 +27,7 @@ import {
   updateProjectBodySchema,
 } from './contracts.js';
 import { IntakeRouteRoutes } from './intake-routes.js';
+import { IntakeRoutes } from './intake.js';
 import { ProjectRoutes } from './projects.js';
 import { SandboxEnvRoutes } from './sandbox-envs.js';
 import { SkillRoutes } from './skills.js';
@@ -107,6 +108,7 @@ function registeredFactoryRoutes() {
     ...sessions,
     toolCatalog,
     ...modelDefaults,
+    ...new IntakeRoutes({ auth: {} } as never).routes(),
   ];
 }
 

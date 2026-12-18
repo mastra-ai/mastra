@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
@@ -58,6 +58,18 @@ describe('Knowledge semantic search over sequence items', () => {
   });
   afterEach(() => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
+  });
+
+  it('finds a sequence item semantically with revision IDs after migration', async () => {
+    await vector.createIndex({ indexName: 'knowledge_pages_dimension_4', dimension: 4 });
+    const support = await log('Log');
+    const body = 'Customer asked for their money back';
+    await append(acme(), support.ref, body);
+    const search = () => acme()('knowledge_search', { query: 'reimbursement', in: support.ref });
+    expect(itemTexts(await search())).toEqual([]);
+    expect((await knowledge.reembed()).failed).toEqual([]);
+    expect(itemTexts(await search())).toEqual([body]);
+    expect(vector.ids().every(id => /^[a-f0-9]{64}$/.test(id))).toBe(true);
   });
 
   it('finds an item by meaning that shares no word with the query, mixed in and with `in`', async () => {
@@ -149,7 +161,7 @@ describe('Knowledge semantic search over sequence items', () => {
     const a = (await append(acme(), support.ref, 'Customer wants money back')).item;
     const b = (await append(acme(), support.ref, 'Holiday rota posted')).item;
 
-    const itemVectors = () => vector.ids().filter(id => id.startsWith('item:'));
+    const itemVectors = () => vector.ids().filter(id => vector.label(id).startsWith('item:'));
     expect(itemVectors()).toHaveLength(2);
 
     // Meaning search returns the nearest live items, so the removed one is gone and the other is next.
@@ -190,7 +202,7 @@ describe('Knowledge semantic search over sequence items', () => {
     (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
     const support = await log('Support log');
     const a = (await append(acme(), support.ref, 'Customer wants money back')).item;
-    const itemVectors = () => vector.ids().filter(id => id.startsWith('item:'));
+    const itemVectors = () => vector.ids().filter(id => vector.label(id).startsWith('item:'));
     expect(itemVectors()).toHaveLength(1);
 
     // The edit has committed version 2; the remove lands before its vector write.
@@ -225,7 +237,7 @@ describe('Knowledge semantic search over sequence items', () => {
     // The concept axis an item's vector leans on: 1 shipping, 2 holiday.
     const axis = () => {
       const [row] = [...vector.indexes.values()].flatMap(index =>
-        [...index.rows].filter(([id]) => id.startsWith('item:')).map(([, v]) => v),
+        [...index.rows].filter(([id]) => vector.label(id).startsWith('item:')).map(([, v]) => v),
       );
       return row!.indexOf(Math.max(...row!));
     };
@@ -278,7 +290,7 @@ describe('Knowledge semantic search over sequence items', () => {
       };
       await acme()('knowledge_sequence', { op: 'edit', item: a.ref, version: 1, body: 'Lost in shipping' });
       const rows = [...vector.indexes.values()].flatMap(index =>
-        [...index.rows].filter(([id]) => id.startsWith('item:')).map(([, v]) => v),
+        [...index.rows].filter(([id]) => vector.label(id).startsWith('item:')).map(([, v]) => v),
       );
       if (operation === 'exhaust') {
         expect(
@@ -409,12 +421,14 @@ describe('Knowledge semantic search over sequence items', () => {
       ['edit', true],
       ['exhaust', false],
     ] as const)('rechecks importer items after concurrent %s (during repair: %s)', async (action, repair) => {
+      const model = conceptEmbedder(embedder);
+      if (model.specificationVersion !== 'v2') throw new Error('Expected v2 test embedder');
       knowledge = new Knowledge({
         storage,
         scopes: { ...knowledgeMemoryScopes(), 'docs:$orgId': {} },
         tools: true,
         vector,
-        embedder: conceptEmbedder(embedder),
+        embedder: model,
         importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
       });
       (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
@@ -430,12 +444,13 @@ describe('Knowledge semantic search over sequence items', () => {
           ops,
         });
       await flush(1, [{ op: 'upsert', item: { sourceId: 'general', title: 'General', body: '', sequence: {} } }]);
-      const upsert = vector.upsert.bind(vector);
+      // Repairs can reuse a published digest without an upsert. Interrupt the embedding itself.
+      const embed = model.doEmbed.bind(model);
       let overlapped = false;
       let inNestedFlush = false;
       let writes = 0;
-      vector.upsert = async input => {
-        if (!inNestedFlush && input.ids?.some(id => id.startsWith('item:'))) {
+      vi.spyOn(model, 'doEmbed').mockImplementation(async input => {
+        if (!inNestedFlush) {
           writes++;
           if (writes === 1 || (repair && writes === 2) || action === 'exhaust') {
             overlapped = true;
@@ -453,11 +468,11 @@ describe('Knowledge semantic search over sequence items', () => {
             inNestedFlush = false;
           }
         }
-        return upsert(input);
-      };
+        return embed(input);
+      });
       await flush(2, [message('m1', 'Courier lost the parcel')]);
       expect(overlapped).toBe(true);
-      const ids = vector.ids().filter(id => id.startsWith('item:'));
+      const ids = vector.ids().filter(id => vector.label(id).startsWith('item:'));
       if (action === 'remove') expect(ids).toEqual([]);
       else if (action === 'exhaust') {
         expect(writes).toBe(4);
@@ -500,7 +515,7 @@ describe('Knowledge semantic search over sequence items', () => {
         const upsert = vector.upsert.bind(vector);
         let overlapped = false;
         vector.upsert = async input => {
-          if (!overlapped && input.ids?.some(id => id.startsWith('item:'))) {
+          if (!overlapped && input.metadata?.some(m => m.kind === 'item')) {
             overlapped = true;
             // While the outer flush embeds, a newer flush edits m2 (and, during indexing, removes m1).
             await flush(
@@ -533,10 +548,20 @@ describe('Knowledge semantic search over sequence items', () => {
           externalIds: ['m2'],
         });
         const m2 = items.get('m2')!;
-        const v = rows.find(([id]) => id === `item:${m2.sequenceId}/${m2.id}`)![1];
+        // Physical rows can include retired versions when the adapter cannot delete by ID.
+        const manifest = await new KnowledgeSemanticIndex(
+          vector,
+          conceptEmbedder(embedder),
+          async () => store,
+        ).manifest();
+        const { state } = (await manifest.state())!;
+        const active = await manifest.active({ kind: 'item', sequenceId: m2.sequenceId, id: m2.id }, state.indexName);
+        const v = rows.find(([id]) => id === active.batch!.ids[0])![1];
         // Axis 2 is holiday: m2's vector follows its edit, not the text the outer flush embedded.
         expect(v.indexOf(Math.max(...v))).toBe(2);
-        expect(warnings.some(w => w.includes('deleteVectors is not supported'))).toBe(true);
+        expect(await manifest.list(`debt:${state.indexName}:`, 1)).toHaveLength(1);
+        if (when === 'in the same flush')
+          expect(warnings.some(w => w.includes('deleteVectors is not supported'))).toBe(true);
       },
     );
 
@@ -587,7 +612,7 @@ describe('Knowledge semantic search over sequence items', () => {
         'm1',
       )!;
       const row = [...vector.indexes.values()]
-        .map(index => index.rows.get(`item:${page!.id}/${item.id}`))
+        .map(index => [...index.rows].find(([id]) => vector.label(id) === `item:${page!.id}/${item.id}`)?.[1])
         .find(Boolean)!;
       expect(row.indexOf(Math.max(...row))).toBe(2);
       expect(item.body).toBe('Holiday rota posted');
@@ -647,8 +672,8 @@ describe('Knowledge semantic search over sequence items', () => {
         .items;
       expect(
         vector
-          .ids()
-          .filter(id => id.startsWith('item:'))
+          .sources()
+          .filter(id => vector.label(id).startsWith('item:'))
           .sort(),
       ).toEqual(items.map(item => `item:${item.sequenceId}/${item.id}`).sort());
 
@@ -667,7 +692,7 @@ describe('Knowledge semantic search over sequence items', () => {
         digest: await knowledgeImporterFlushDigest({ ops: removeOps }),
         ops: removeOps,
       });
-      expect(vector.ids().filter(id => id.startsWith('item:'))).toHaveLength(2);
+      expect(vector.ids().filter(id => vector.label(id).startsWith('item:'))).toHaveLength(2);
     });
   });
 });

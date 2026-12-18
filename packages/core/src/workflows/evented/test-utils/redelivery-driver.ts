@@ -238,6 +238,16 @@ export class RedeliveryDriver {
     return this.events.filter(e => e.type === 'workflow.step.run' && matches(e, parsed, match.runId));
   }
 
+  /**
+   * Captured original (`deliveryAttempt` 1) events of `type` for `workflowId`, such as a nested
+   * run's `workflow.start` or `workflow.end`, to hand to `redeliverEvent`.
+   */
+  workflowEvents(type: string, workflowId: string): Event[] {
+    return this.events.filter(
+      e => e.type === type && e.deliveryAttempt === 1 && (e.data as { workflowId?: string })?.workflowId === workflowId,
+    );
+  }
+
   /** How many times a matching `workflow.step.run` was delivered, including redeliveries. */
   deliveryCount(match: RedeliveryMatch): number {
     return this.stepRuns(match).length;
