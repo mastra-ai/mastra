@@ -241,6 +241,33 @@ describe('portable Knowledge snapshot', () => {
       manifestDigest: expect.any(String),
     });
   });
+  it.each(['deleted', 'withdrawn'])('counts notes and items hidden by a %s parent once', async reason => {
+    const f = await fixture();
+    const p = await f.store.createPage({ parentId: f.scope.id, name: 'Excluded', provenance });
+    await f.store.addNote({ pageId: p.id, text: 'Hidden note', mentions: [], stampScopeIds: [f.scope.id], provenance });
+    await f.store.sequences!.markSequence({ pageId: p.id });
+    await f.store.sequences!.upsertItem({
+      sequenceId: p.id,
+      externalId: 'hidden',
+      occurredAt: new Date(0),
+      writtenBy: 'host',
+      body: 'Hidden item',
+      resolvedSchema: null,
+    });
+    if (reason === 'deleted') await f.store.deletePage({ id: p.id, expectedVersion: p.version, deletedBy: 'host' });
+    else
+      await f.store.transaction(tx =>
+        tx.withdrawals!.mark({ groupId: 'hidden', entities: [{ kind: 'page', id: p.id }], sources: [] }),
+      );
+    const m = await verifyKnowledgeArchive(await f.knowledge.exportArchive(f.options), f.trust);
+    expect(m.omissions).toMatchObject({
+      deleted: reason === 'deleted' ? 1 : 0,
+      withdrawn: reason === 'withdrawn' ? 2 : 1,
+      dependent: 2,
+    });
+    expect(m.counts).toMatchObject({ note: 1, item: 1 });
+    expect(Buffer.concat([...f.parts.values()]).toString()).not.toContain('Hidden');
+  });
   it('counts deleted records that ordinary page lists omit', async () => {
     const f = await fixture();
     const p = await f.store.createPage({ parentId: f.scope.id, name: 'Retired', body: 'Excluded text', provenance });
