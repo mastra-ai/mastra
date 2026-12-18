@@ -1480,9 +1480,8 @@ export class GithubIntegration implements FactoryIntegration {
   }
 
   /**
-   * Reads live issue state for the reconciler. Returns undefined when the
-   * issue cannot be resolved (missing, is actually a PR, API error) so a
-   * sweep never fabricates a close.
+   * Returns undefined for an unparseable repository name and null for a
+   * missing issue (404/410) or a pull request. Other read failures throw.
    */
   async fetchIssueState(input: {
     installationId: number;
