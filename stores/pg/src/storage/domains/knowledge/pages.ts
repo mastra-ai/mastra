@@ -713,8 +713,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   /** The read-side `FROM` for notes: the note, its page, and the page's home scope. */
-  #visibleNotes(filter: ReadFilter, alias = 'n'): string {
-    return `${this.#notes} ${alias}
+  #visibleNotes(filter: ReadFilter, alias = 'n', source = this.#notes): string {
+    return `${source} ${alias}
       JOIN ${this.#pages} np ON np."id" = ${alias}."pageId"
       JOIN ${this.#pages} nps ON nps."id" = np."scopeId"
       WHERE ${filter.readable('nps')}
@@ -2655,22 +2655,30 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }): Promise<KnowledgeNoteListOutput> {
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const after = input.cursor ? decodeCursor(input.cursor, 2) : undefined;
+    // Start from the page's mention rows: a correlated mention check on the visible notes lets the
+    // planner walk every readable note and probe the mentions once per note. A plain id filter is
+    // not enough: Postgres 16 still walks the readable pages' notes and filters them by id, so the
+    // mentioning notes are read first in a materialized CTE that the visibility joins then check.
+    // The CTE re-checks the mention so a page merge committed between the two statements is not seen.
+    const mentioning = await this.#rows(this.#client, `SELECT "noteId" FROM ${this.#mentions} WHERE "pageId" = $1`, [
+      input.pageId,
+    ]);
+    if (!mentioning.length) return { notes: [] };
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const pageParam = params.add(input.pageId);
-    const extra = [
-      `n."deletedAt" IS NULL`,
-      `n."pageId" <> ${pageParam}`,
-      `np."deletedAt" IS NULL`,
-      `EXISTS (SELECT 1 FROM ${this.#mentions} tm WHERE tm."noteId" = n."id" AND tm."pageId" = ${pageParam})`,
-    ];
-    if (input.cursor) {
-      const [createdAt, id] = decodeCursor(input.cursor, 2);
+    const ids = params.add(mentioning.map(row => String(row.noteId)));
+    const page = params.add(input.pageId);
+    const extra = [`n."deletedAt" IS NULL`, `n."pageId" <> ${page}`, `np."deletedAt" IS NULL`];
+    if (after) {
+      const [createdAt, id] = after;
       extra.push(`(n."createdAt", n."id") < (${params.add(createdAt)}::timestamptz, ${params.add(id)})`);
     }
     const rows = await this.#rows(
       this.#client,
-      `SELECT ${this.#noteColumns()} FROM ${this.#visibleNotes(filter)} AND ${extra.join(' AND ')} ORDER BY n."createdAt" DESC, n."id" DESC LIMIT ${limit + 1}`,
+      `WITH mentioning AS MATERIALIZED (SELECT * FROM ${this.#notes} mn WHERE mn."id" = ANY(${ids}::text[])
+          AND EXISTS (SELECT 1 FROM ${this.#mentions} tm WHERE tm."noteId" = mn."id" AND tm."pageId" = ${page}))
+        SELECT ${this.#noteColumns()} FROM ${this.#visibleNotes(filter, 'n', 'mentioning')} AND ${extra.join(' AND ')} ORDER BY n."createdAt" DESC, n."id" DESC LIMIT ${limit + 1}`,
       params.values,
     );
     return this.#noteOutput(rows, limit);
