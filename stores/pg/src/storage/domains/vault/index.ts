@@ -132,11 +132,6 @@ export class VaultPG extends VaultStorage {
       }
     }
     await this.#db.createTable({ tableName: TABLE_VAULT_GRANTS, schema: TABLE_SCHEMAS[TABLE_VAULT_GRANTS] });
-    await this.#db.alterTable({
-      tableName: TABLE_VAULT_GRANTS,
-      schema: TABLE_SCHEMAS[TABLE_VAULT_GRANTS],
-      ifNotExists: ['delegateAgentId'],
-    });
     if (!this.#skipDefaultIndexes) await this.#db.createIndex(ownerIndex(this.#schemaPrefix));
     for (const index of this.#indexes) await this.#db.createIndex(index);
   }

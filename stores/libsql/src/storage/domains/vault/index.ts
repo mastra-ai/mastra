@@ -98,15 +98,6 @@ export class VaultLibSQL extends VaultStorage {
       "id" TEXT PRIMARY KEY, "keyId" TEXT NOT NULL, "mac" TEXT NOT NULL, "orgId" TEXT NOT NULL,"projectId" TEXT,"environmentId" TEXT, "ownerKind" TEXT NOT NULL, "ownerId" TEXT NOT NULL,
       "label" TEXT NOT NULL, "hosts" TEXT NOT NULL, "credential" TEXT NOT NULL, "secretCiphertext" TEXT,
       "createdAt" TEXT NOT NULL, "revokedAt" TEXT, "delegateAgentId" TEXT)`);
-    const columns = await this.#client.execute(`PRAGMA table_info("${TABLE_VAULT_GRANTS}")`);
-    if (!columns.rows.some(c => c.name === 'delegateAgentId')) {
-      try {
-        await this.#client.execute(`ALTER TABLE "${TABLE_VAULT_GRANTS}" ADD COLUMN "delegateAgentId" TEXT`);
-      } catch (error) {
-        // A concurrent initializer may have added the column between the check and the ALTER.
-        if (!String((error as Error)?.message).includes('duplicate column name')) throw error;
-      }
-    }
     await this.#client.execute(
       `CREATE INDEX IF NOT EXISTS idx_vault_grants_owner ON "${TABLE_VAULT_GRANTS}" ("orgId", "ownerKind", "ownerId")`,
     );
