@@ -68,7 +68,7 @@ export interface ObservationSemanticFilterConfig {
    * Embedding model to use for chunking and retrieval
    * @example fastembed.small from @mastra/fastembed
    */
-  embedder: EmbeddingModel<string>;
+  embedder: EmbeddingModel;
 
   /**
    * Number of top chunks to retrieve per query
@@ -484,7 +484,7 @@ export class ObservationSemanticFilter implements Processor<'observation-semanti
   readonly id = 'observation-semantic-filter' as const;
   readonly name = 'Observation Semantic Filter';
 
-  private embedder: EmbeddingModel<string>;
+  private embedder: EmbeddingModel;
   private vectorStore: InMemoryVectorStore;
   private topK: number;
   private minSimilarity: number;

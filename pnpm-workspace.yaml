@@ -419,7 +419,7 @@ overrides:
   ws@>=8.0.0 <8.23.0: 8.23.0
   # Vanta 2026-10-28: CVE-2026-110816 / GHSA-6pq8-jhm2-2vcw (qs <=6.16.0 stringify comma DoS) fixed in 6.16.1
   qs@>=6.7.0 <6.16.1: 6.16.1
-  e2b>undici8: npm:undici@8.12.4
+  e2b>undici8: npm:undici@8.14.1
   '@opentelemetry/core@>=2.0.0 <2.8.0': 2.12.0
   # SEC-323 2026-11-16: GHSA-qrww-3xmv-qhgm (@opentelemetry/resources <2.12.1 / >=3.0.0 <3.1.1). Older OTel SDKs
   # (0.207/0.211/0.220/0.300 lines) pin resources exactly; both fixes are same-major patch releases.
@@ -569,17 +569,12 @@ overrides:
   # Vanta 2026-10-02: force fixed majors for findings whose parents have no release on them yet.
   # Vanta 2026-10-20: raised to 8.12.2 (AIKIDO-2026-159850/393834/846025/559914/609286/634008/740957, fixed in 8.12.2)
   # Vanta 2026-11-12: raised to 8.12.4 (GHSA-mqg3-3v4r-cm32 High, -7xg3-fphp-28hg, -5rm8-gv32-r954, -9v6h-8rgp-m69f, -3g9m-rv3r-w5w2, -r4pc-4jcp-7pqc; all >=8.0.0 <8.12.4)
-  'undici@<8.12.4': 8.12.4
-  # @qdrant/js-client-rest builds an undici Agent and hands it to fetch as `dispatcher`.
-  # Forcing the 8.x line there pairs an undici 8 dispatcher with the undici that Node
-  # bundles for global fetch (7.x), and undici 8 rejects that handler with
-  # UND_ERR_INVALID_ARG ("invalid onRequestStart method"). Keep this one consumer on the
-  # 7.x line, which matches the undici Node bundles and is what qdrant declares (7.29.1).
-  # SEC-287 (AIKIDO-2026-54683): 7.30.2 is the lowest 7.x release that fixes both the
-  # 7.30.1 batch (GHSA-4w7w-5xrc-9h26, -2m5v-pch6-74hx, -qrxm-fqhp-jwvm, ...) and the
-  # 7.30.2 batch (GHSA-mqg3-3v4r-cm32, -7xg3-fphp-28hg, -5rm8-gv32-r954, -9v6h-8rgp-m69f,
-  # -3g9m-rv3r-w5w2, -r4pc-4jcp-7pqc).
-  '@qdrant/js-client-rest>undici': 7.30.2
+  'undici@<8.14.1': 8.14.1
+  # Qdrant passes its Undici Agent to Node's global fetch as the dispatcher.
+  # Keep the compatible 7.x dispatcher. The 8.x Agent rejects Node's fetch handler
+  # with UND_ERR_INVALID_ARG ("invalid onRequestStart method").
+  # 7.30.5 includes the 7.30.4 security fixes, including CVE-2026-141997.
+  '@qdrant/js-client-rest>undici': 7.30.5
   'yargs@<18.1.0': 18.2.0
   'raw-body@<4.0.0': 4.0.0
   'protobufjs@<8.8.0': 8.8.0
