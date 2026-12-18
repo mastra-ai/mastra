@@ -68,13 +68,12 @@ peerDependencyRules:
 patchedDependencies:
   'body-parser@2.4.0': patches/body-parser@2.4.0.patch
   'co-body@6.2.0': patches/co-body@6.2.0.patch
-  '@changesets/get-dependents-graph@2.1.4': patches/@changesets__get-dependents-graph@2.1.4.patch
   '@earendil-works/pi-tui@0.80.6': patches/@earendil-works__pi-tui@0.80.6.patch
   '@joshwooding/vite-plugin-react-docgen-typescript@0.7.0': patches/@joshwooding__vite-plugin-react-docgen-typescript@0.7.0.patch
   react-docgen-typescript@2.4.0: patches/react-docgen-typescript@2.4.0.patch
-  read-yaml-file@1.1.0: patches/read-yaml-file@1.1.0.patch
   zod-to-ts@2.1.0: patches/zod-to-ts@2.1.0.patch
   docusaurus-theme-openapi-docs@5.3.0: patches/docusaurus-theme-openapi-docs@5.3.0.patch
+  '@changesets/get-dependents-graph@3.0.1': patches/@changesets__get-dependents-graph@3.0.1.patch
 
 packageExtensions:
   # platform-express 12.2 imports rxjs (multer utils) without declaring it; the
