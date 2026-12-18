@@ -1,6 +1,6 @@
 ---
 title: "Knowledge"
-description: "Give agents shared pages and notes they search, read and write, with access decided by your configuration rather than by the model."
+description: "Give agents shared pages and notes to search, read, and write, with access decided by your configuration rather than by the model."
 packages:
   - "@mastra/core"
   - "@mastra/libsql"
@@ -16,9 +16,11 @@ Knowledge gives agents a shared, organized place for information that lives outs
 
 :::alpha
 
-Knowledge is in alpha. Its API may change between releases. Each scope's data is kept separate, but an agent with access to more than one scope can leak content between them. Give each agent only the scopes it needs, as [Keep scopes apart](/docs/knowledge/scopes-and-access#keep-scopes-apart) explains. Knowledge has no built-in importers yet, but you can [write content through its API](/docs/knowledge/load-your-content) or [write your own importer](/docs/knowledge/importers), and Mastra Platform offers importers. Knowledge can't expire old pages yet.
+Knowledge is in alpha. Its API may change between releases.
 
 :::
+
+To skip running the database yourself, use [Knowledge on Mastra platform](/docs/mastra-platform/knowledge/overview). It hosts Knowledge for you, imports pages from tools like Notion, Linear and Zendesk, and lets your team browse it in Studio.
 
 ## What Knowledge is
 
@@ -114,3 +116,4 @@ To see the page, run `mastra dev`, open Studio and select **Knowledge**. The `or
 - [Load your content](/docs/knowledge/load-your-content): write your docs or policies into Knowledge from your server.
 - [Knowledge in Studio](/docs/studio/knowledge): browse what your agents know as a tree and a graph.
 - [What you can build](/docs/knowledge/patterns): nine patterns, from a docs agent to agent hand-offs.
+- [Knowledge on Mastra platform](/docs/mastra-platform/knowledge/overview): hosted Knowledge with built-in importers, curators, and team access.

@@ -1,0 +1,86 @@
+---
+title: "Knowledge"
+description: "Host Knowledge on Mastra platform: a managed database, importers for your tools, curators that write pages, a setup MCP for coding agents, and Studio for your team."
+packages:
+  - "@mastra/core"
+  - "@mastra/platform"
+---
+
+# Knowledge on Mastra platform
+
+Mastra platform hosts [Knowledge](/docs/knowledge/overview) for you: the shared pages and notes your agents search, read, and write. The platform runs the database, imports documents from your other tools, runs curators that turn imports into curated pages, and lets your team browse everything in Studio. Your agents connect with `PlatformKnowledge` from `@mastra/platform`.
+
+:::beta Public Beta
+
+Hosted Knowledge is in beta. The open source Knowledge API in `@mastra/core` that it builds on is in alpha, and its API may change between releases.
+
+:::
+
+## Set up Knowledge
+
+Only organization admins can set up Knowledge. Create an instance from a project's Knowledge area, or from the organization's Knowledge area and choose a project. You can connect the tools you want to import from during setup. For a project that holds only Knowledge, with no repository, agent, or environment, create a project and choose Knowledge.
+
+The platform creates a dedicated Postgres database for the project. It usually takes under a minute, and you can leave the page while it runs. If the database can't be created, the platform shows the error and a link to contact support.
+
+## Fill your knowledge base
+
+A new Knowledge instance is empty. Fill it in any of these ways:
+
+- [Import from your tools](/docs/mastra-platform/knowledge/importers): Sync documents from Notion, Linear, Zendesk, and other connected tools on a schedule.
+- [Setup MCP](/docs/mastra-platform/knowledge/setup-mcp): Connect the Knowledge setup MCP to Claude Code, Codex, or another client, and ask it to plan scopes, access, importers, and curators with you.
+- [Add curators](/docs/mastra-platform/knowledge/curators): Turn what your importers bring in into curated pages.
+- [Use with agents](/docs/mastra-platform/knowledge/connect-agents): Connect Mastra agents to Knowledge and give them access to scopes.
+
+## Browse Knowledge
+
+The project's **Knowledge** page shows every scope as a tree and as a graph. Open a page to see its body, notes, and the pages that link to it. Sequence pages list their items, and activity shows recent changes and who made them.
+
+The Knowledge configuration view shows scopes, their access rules, and importers. Scopes change through the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp), which previews each change before applying it.
+
+## Scopes
+
+Every instance starts with one scope for your organization, `org:<orgId>`. A run that holds `org:<orgId>` reads its pages, and a run that also holds `org:<orgId>:edit` edits them. Add more scopes, such as one per team, customer, or repository, with the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp). [Scopes and access](/docs/knowledge/scopes-and-access) explains how scopes and roles work.
+
+The platform reserves the `knowledge:` scope type. It keeps the setup agent's notes in `knowledge:setup`: who the instance is for and why each scope and importer is set up as it is.
+
+## Roles
+
+Your organization role decides what you can do in Studio, the API, and the setup MCP:
+
+| Role | Can |
+| - | - |
+| Admin | Set up and delete Knowledge, change or delete scopes and access rules, grant agents access, manage Knowledge MCP tokens, and everything a member can do |
+| Member | Write pages and notes, pin pages, add, run, pause, stop, or change importers and curators |
+| Viewer | Read pages, notes, importers, and run history |
+
+Scope and access changes must come from a signed-in person or an organization API key, so each change in the config history names who made it. Only an admin signed in as a person can create or revoke Knowledge MCP app tokens.
+
+## Plan limits
+
+:::note
+Plan limits are coming soon. They don't apply yet.
+:::
+
+Each plan will set how much Knowledge an organization can use:
+
+| | Free | Starter and Team | Enterprise |
+| - | - | - | - |
+| Knowledge instances | 1 | 1 | No limit |
+| Pages, sequence items, and notes, combined | 250 | 25,000 | No limit |
+| Importers | 2 | No limit | No limit |
+| Shortest importer schedule | Hourly | Every 5 minutes | Every 5 minutes |
+
+Curators don't count as importers. Deleted pages and removed notes and items don't count toward the content limit.
+
+When limits apply and an instance reaches its content limit, new pages, notes, and items are refused, and importers and curators pause. Edits and deletes still work. Delete content or [upgrade your plan](https://mastra.ai/pricing) to resume. Curators also pause when your organization runs out of [Gateway](/docs/mastra-platform/gateway/overview) credits, because they run on Gateway models.
+
+## Hosted or self-hosted
+
+Both run the same Knowledge, with the same pages, notes, sequences, scopes, roles, and agent tools. Choose hosted to avoid running storage, imports, curation, and team access yourself. Choose [open source Knowledge](/docs/knowledge/overview) when your data must stay on your infrastructure, you need another storage backend, or you want search by meaning.
+
+| | Mastra platform | Open source |
+| - | - | - |
+| Storage | Managed Postgres per project | Storage adapter you host |
+| Imports and curation | Built-in and custom importers, plus curators | Importers you write; no curators |
+| Setup and access | Setup MCP, previewed config changes, and Studio roles | Declarations in code and local Studio |
+| Search | Keyword search | Keyword and [search by meaning](/docs/knowledge/search#add-search-by-meaning) |

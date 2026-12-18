@@ -1,0 +1,118 @@
+---
+title: "Setup MCP"
+description: "Connect the Knowledge setup MCP to Claude Code, Codex, OpenCode, pi, or Mastra Code, and plan scopes, access, importers, and curators for hosted Knowledge in chat."
+packages:
+  - "@mastra/platform"
+---
+
+import Tabs from "@theme/Tabs";
+import TabItem from "@theme/TabItem";
+
+# Setup MCP
+
+The Knowledge setup MCP lets a coding agent set up [Knowledge on Mastra platform](/docs/mastra-platform/knowledge/overview) with you. Tell it who uses your knowledge base and what goes in it. It proposes scopes, access rules, importers, and curators, shows you a preview of each change, and applies the change once you agree.
+
+The setup MCP is the [Mastra platform MCP server](/docs/mastra-platform/mcp) with only its Knowledge tools. You sign in with your Mastra account in the browser, and the agent acts with your organization role.
+
+## Connect your coding agent
+
+Set up Knowledge on a project first, as [Set up Knowledge](/docs/mastra-platform/knowledge/overview#set-up-knowledge) explains. Then add the server to your coding agent. Studio shows the same commands in the project's Knowledge area.
+
+<Tabs>
+  <TabItem value="claude-code" label="Claude Code">
+    Add the server:
+
+    ```bash
+    claude mcp add --transport http mastra-knowledge 'https://platform.mastra.ai/v1/mcp?toolsets=knowledge'
+    ```
+
+    Start Claude Code and run `/mcp`. Select **mastra-knowledge** to sign in.
+  </TabItem>
+
+  <TabItem value="codex" label="Codex">
+    Add the server. Codex opens the browser to sign in:
+
+    ```bash
+    codex mcp add mastra-knowledge --url 'https://platform.mastra.ai/v1/mcp?toolsets=knowledge'
+    ```
+  </TabItem>
+
+  <TabItem value="opencode" label="opencode">
+    Add the server, then sign in through the browser:
+
+    ```bash
+    opencode mcp add mastra-knowledge --global --url 'https://platform.mastra.ai/v1/mcp?toolsets=knowledge'
+    opencode mcp auth mastra-knowledge
+    ```
+  </TabItem>
+
+  <TabItem value="pi" label="pi">
+    Add the server, then sign in through the browser:
+
+    ```bash
+    pi mcp add mastra-knowledge --url 'https://platform.mastra.ai/v1/mcp?toolsets=knowledge'
+    pi mcp login mastra-knowledge
+    ```
+  </TabItem>
+
+  <TabItem value="mastra-code" label="Mastra Code">
+    Add the server to your MCP configuration and run `/mcp`. Mastra Code asks you to sign in the first time it connects:
+
+    ```json title="~/.mastracode/mcp.json"
+    {
+      "mcpServers": {
+        "mastra-knowledge": {
+          "url": "https://platform.mastra.ai/v1/mcp?toolsets=knowledge"
+        }
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Then ask the agent:
+
+```text
+Set up Knowledge for my company.
+```
+
+## How setup works
+
+The agent reads a setup playbook from the MCP, then works through it with you:
+
+1. **Interview**: It asks who uses the knowledge base, what goes in it, and who should see what. It looks in your repository for the Mastra agents that use Knowledge, and asks you when it can't find them.
+1. **Propose**: It suggests scopes, such as one per team, customer, or repository, the access each scope grants, and where each importer writes.
+1. **Preview**: It previews the config and shows you what changes, including which runs gain or lose access.
+1. **Apply**: After you agree, it applies the previewed config. If the config changed since the preview, the apply is refused and the agent previews again.
+1. **Verify**: It checks that each agent reaches the scopes it should, and is refused the ones it shouldn't.
+
+The agent writes what you decided and why to the reserved `knowledge:setup` scope, so a later setup session picks up where this one ended.
+
+Every applied config is a new version, recorded with who applied it. Your [organization role](/docs/mastra-platform/knowledge/overview#roles) decides what you can change.
+
+## Keep customers separate
+
+To give each customer their own pages that no other customer's agent can read, ask the agent for one scope per customer. It marks those scopes exclusive and checks that one customer's agent can't read another's pages. Use a separate agent and a separate curator for each customer. [Keep scopes apart](/docs/knowledge/scopes-and-access#keep-scopes-apart) explains exclusive scopes.
+
+## What else the agent can do
+
+The setup MCP isn't only for setup. Ask the agent to:
+
+- Explain who can read or write a scope, and why.
+- Read the configuration history and see who changed each applied version.
+- Manage agent connections: register agent IDs, grant an agent access to concrete scopes, and create or revoke app tokens for one agent scope.
+- Search, read, create, update, move, merge, and delete pages, delete scopes, add and remove notes and pins, and read recent activity.
+- Add importers that write to a team or customer scope, change their schedules, run, pause, or resume them, stop a run, check their status, and read their run history and changes.
+- Add curators and change their settings, run them with a one-off note to try out their instructions, read their runs and changes, revert a run, and clear an idle curator's memory.
+
+Clearing a curator's memory can't be undone. See [Clear a curator's memory](/docs/mastra-platform/knowledge/curators#clear-a-curators-memory) for what it removes.
+
+To change where an importer writes, the agent removes it and adds a new one. The new importer imports everything again, and the old pages remain in place. See [Change or remove an importer](/docs/mastra-platform/knowledge/importers#change-or-remove-an-importer).
+
+## Related
+
+- [Importers](/docs/mastra-platform/knowledge/importers)
+- [Curators](/docs/mastra-platform/knowledge/curators)
+- [Use with agents](/docs/mastra-platform/knowledge/connect-agents)
+- [MCP server on Mastra platform](/docs/mastra-platform/mcp)
+- [Scopes and access](/docs/knowledge/scopes-and-access)
