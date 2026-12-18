@@ -111,6 +111,8 @@ const DrawerProvider = DrawerPrimitive.Provider;
 const DrawerIndent = DrawerPrimitive.Indent;
 const DrawerIndentBackground = DrawerPrimitive.IndentBackground;
 const DrawerSwipeArea = DrawerPrimitive.SwipeArea;
+// Inner region of a sheet where pointer drags select text / scroll instead of swiping the drawer closed.
+const DrawerInteractive = DrawerPrimitive.Content;
 
 // Inner-content fade while a nested drawer covers the parent. Off the popup itself so border/shadow stay crisp.
 const nestedFadeClass = cn(
@@ -229,7 +231,7 @@ const DrawerContent = React.forwardRef<HTMLDivElement, DrawerContentProps>(
     // doesn't start a drawer swipe that swallows the click. See `portal-container.tsx`.
     const [portalHost, setPortalHost] = React.useState<HTMLDivElement | null>(null);
     const portalTarget = (
-      <DrawerPrimitive.Content render={<div ref={setPortalHost} className="pointer-events-auto absolute" />} />
+      <DrawerInteractive render={<div ref={setPortalHost} className="pointer-events-auto absolute" />} />
     );
     const closeButton = showCloseButton && <DrawerCloseButton className="absolute top-3 right-3 z-10" />;
 
@@ -258,7 +260,7 @@ const DrawerContent = React.forwardRef<HTMLDivElement, DrawerContentProps>(
               {portalTarget}
               <DrawerSideHandle side={side} />
               <PortalContainerProvider container={portalHost}>
-                <DrawerPrimitive.Content
+                <DrawerInteractive
                   render={<section />}
                   data-slot="drawer-content"
                   className={cn(
@@ -270,7 +272,7 @@ const DrawerContent = React.forwardRef<HTMLDivElement, DrawerContentProps>(
                 >
                   {closeButton}
                   {children}
-                </DrawerPrimitive.Content>
+                </DrawerInteractive>
               </PortalContainerProvider>
             </DrawerPrimitive.Popup>
           </DrawerPrimitive.Viewport>
@@ -417,6 +419,7 @@ export {
   DrawerIndent,
   DrawerIndentBackground,
   DrawerSwipeArea,
+  DrawerInteractive,
 };
 
 export type { DrawerTriggerProps, DrawerCloseProps, DrawerContentProps, DrawerTitleProps, DrawerDescriptionProps };

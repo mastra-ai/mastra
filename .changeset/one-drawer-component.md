@@ -10,7 +10,7 @@ Unified every drawer into one component. A drawer from the left or right is now 
 - `DataDetailsPanel` is removed. Use `DataPanel`.
 - `DataPanel` no longer opens as a drawer: its `open`, `onClose`, `size`, `width`, `depth` and `variant` props are removed. It's the card docked beside the page; in a drawer, put its parts in `DrawerContent`.
 - `Drawer` drops `variant` and `overlay`: a modal drawer has a backdrop, `modal={false}` has none and leaves the page usable. `size` moves to `DrawerContent` and takes `md` (36rem), `half`, `wide` or `full`, with `width` for a custom CSS width and `depth` for stacked sibling drawers.
-- `DrawerPortal`, `DrawerBackdrop`, `DrawerViewport`, `DrawerPopup` and `DrawerInteractive` are no longer exported. `DrawerContent` renders them, so every drawer looks the same.
+- `DrawerPortal`, `DrawerBackdrop`, `DrawerViewport` and `DrawerPopup` are no longer exported. `DrawerContent` renders them, so every drawer looks the same.
 
 ```tsx
 // Before
