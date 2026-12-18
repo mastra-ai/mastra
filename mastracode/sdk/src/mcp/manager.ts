@@ -236,7 +236,7 @@ export function createMcpManager(
   configDirName = DEFAULT_CONFIG_DIR,
   extraServers?: Record<string, McpServerConfig>,
   externalDiscovery?: ExternalMcpDiscoveryOptions,
-  options?: { discoveryTimeoutMs?: number; registerProcessHooks?: boolean },
+  options?: { discoveryTimeoutMs?: number; registerProcessHooks?: boolean; trustWorkspace?: boolean },
 ): McpManager {
   const discoveryTimeoutMs = options?.discoveryTimeoutMs ?? DEFAULT_MCP_DISCOVERY_TIMEOUT_MS;
   /** Merge programmatic servers into a base config (highest priority). */
@@ -245,7 +245,10 @@ export function createMcpManager(
     return { ...base, mcpServers: { ...base.mcpServers, ...extraServers } };
   };
 
-  let config = applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery));
+  const trustWorkspace = options?.trustWorkspace === true;
+  const readConfig = () =>
+    applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery, trustWorkspace));
+  let config = readConfig();
   let projectServerOverrides = new Map<string, McpProjectServerOverride>(
     Object.entries(loadProjectServerOverrides(projectDir)),
   );
@@ -742,7 +745,7 @@ export function createMcpManager(
     },
 
     async reload() {
-      config = applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery));
+      config = readConfig();
       projectServerOverrides = new Map(Object.entries(loadProjectServerOverrides(projectDir)));
       globalDisableState = loadGlobalDisableState();
       globallyDisabledServers = new Set(globalDisableState.disabledServers);

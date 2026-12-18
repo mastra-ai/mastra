@@ -35,6 +35,7 @@ function getEntryVersion(entryPath: string): string {
 }
 
 type PluginManagerOptions = PluginPathOptions & {
+  trustWorkspace?: boolean;
   githubCliPath?: string;
   /**
    * Lazy accessors for Mastra Code's runtime, handed to plugin field resolvers on
@@ -60,9 +61,11 @@ export class PluginManager {
   private readonly pluginErrorListeners = new Set<(event: PluginErrorEvent) => void>();
   private readonly unheardPluginErrors: PluginErrorEvent[] = [];
   private runtime: MastraCodePluginRuntime | undefined;
+  private trustWorkspace: boolean;
 
   constructor(private readonly options: PluginManagerOptions) {
     this.runtime = options.runtime;
+    this.trustWorkspace = options.trustWorkspace === true;
   }
 
   /**
@@ -72,7 +75,8 @@ export class PluginManager {
    * without a runtime still exposes `getController`/`getActiveSession` to plugins.
    * A manager shared across controllers sees the most recent controller's accessors.
    */
-  setRuntime(runtime: MastraCodePluginRuntime): void {
+  setRuntime(runtime: MastraCodePluginRuntime, trustWorkspace = this.trustWorkspace): void {
+    this.trustWorkspace = trustWorkspace;
     this.runtime = runtime;
   }
 
@@ -92,7 +96,12 @@ export class PluginManager {
 
     this.reloadInFlight = (async () => {
       const previous = this.loadedPlugins;
-      this.loadedPlugins = await loadPlugins({ ...this.options, runtime: this.runtime, previous });
+      this.loadedPlugins = await loadPlugins({
+        ...this.options,
+        runtime: this.runtime,
+        previous,
+        trustWorkspace: this.trustWorkspace,
+      });
       await this.stampLoadedPlugins(this.loadedPlugins);
       this.updateLocalEntryWatchers(this.loadedPlugins);
       this.updateGithubPoller(this.loadedPlugins);

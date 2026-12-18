@@ -210,6 +210,7 @@ describe('parseHeadlessArgs', () => {
       maxTurns: 8,
       permissionMode: 'deny',
       continue_: false,
+      trustWorkspace: false,
       thread: 't-9',
       title: 'Full run',
       cloneThread: true,
@@ -299,6 +300,7 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
 
     expect(lifecycleMocks.createMastraCode).toHaveBeenCalledWith({
       settingsPath: undefined,
+      trustWorkspace: false,
       coAuthor: { name: 'mastracode' },
       subagents: [],
       planApprovalStartsGoal: false,

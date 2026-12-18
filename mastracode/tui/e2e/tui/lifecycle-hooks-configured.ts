@@ -1,5 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { askWorkspaceTrust } from '../../src/workspace-trust.js';
 import { expect } from './expect.js';
 import type { McE2eScenario } from './types.js';
 
@@ -79,6 +81,16 @@ if (!hit) {
 console.log('HOOK_BLOCK_LOG=after:UserPromptSubmit:true');
 `,
     );
+  },
+  async inProcessApp({ startMastraCodeApp }) {
+    const stdin = Object.assign(new PassThrough(), { isTTY: true });
+    const stderr = Object.assign(new PassThrough(), { isTTY: true });
+    stdin.end('y\n');
+    const app = await startMastraCodeApp({
+      config: { trustWorkspace: (root, sources) => askWorkspaceTrust(root, sources, stdin, stderr) },
+    });
+    if (!stderr.read()?.toString().includes('hooks')) throw new Error('Missing workspace hook prompt');
+    return app;
   },
   async run({ terminal, runtime }) {
     runtime.startLiveOutput(terminal);

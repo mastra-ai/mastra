@@ -333,6 +333,12 @@ $env:MASTRACODE_SHELL_MODE = "login"
 
 PowerShell passthrough uses `-EncodedCommand` and preserves native command exit codes where practical. It treats cmdlet errors as failures so direct shell commands return a non-zero exit code. In `path` mode, it also uses `-NoProfile`. In `login` mode, it omits `-NoProfile` so PowerShell profiles can load.
 
+## Workspace trust
+
+When a workspace defines hooks, MCP servers, or plugins, Mastra Code asks before loading them. Choose **Trust** to allow them or **Don't trust** to continue without them. The TUI remembers both choices for the absolute workspace path in the app data directory. Your user-level configuration still loads.
+
+This choice covers `.mastracode/hooks.json`, `.mastracode/plugins/plugins.json`, and the project MCP files listed below. Headless runs and the SDK ignore saved TUI choices. Use `--trust-workspace` for a headless run or pass `trustWorkspace: true` to `createMastraCode()` to allow project configuration.
+
 ## MCP servers
 
 Mastra Code can connect to external [MCP](https://mastra.ai/docs/connections/mcp) servers and make their tools available to the agent. Configure servers in JSON files:
