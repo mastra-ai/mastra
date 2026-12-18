@@ -7,11 +7,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { SidebarNavFold } from './sidebar-nav-fold';
 import { SidebarNavHeader } from './sidebar-nav-header';
+import type { SidebarNavHeaderProps } from './sidebar-nav-header';
 import { SidebarNavLink } from './sidebar-nav-link';
 
 afterEach(() => cleanup());
 
-function AgentsSection({ action }: { action?: React.ReactNode }) {
+function AgentsSection({ action }: Pick<SidebarNavHeaderProps, 'action'>) {
   const [open, setOpen] = useState(true);
   return (
     <section>

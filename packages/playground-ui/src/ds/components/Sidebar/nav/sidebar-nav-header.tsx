@@ -104,14 +104,13 @@ export function SidebarNavHeader({
               children
             )}
           </header>
-          {/* A closed section keeps its action's room, so the title doesn't move as it folds. */}
-          {open ? (
-            action
-          ) : (
-            <span inert className="invisible flex">
+          {/* One wrapper either way, so the action keeps its state as the section folds. Closed, the section keeps
+              its action's room, so the title doesn't move, but out of sight and reach. */}
+          {action ? (
+            <span inert={!open} className={cn('contents', !open && 'invisible')}>
               {action}
             </span>
-          )}
+          ) : null}
         </>
       ) : (
         <>

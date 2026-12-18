@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-Sidebar sections can fold, and "Show more" can sit as a row in the list. Both are opt-in; existing sidebars look the same.
+Added opt-in foldable sidebar sections, group rows that unfold their pages, and a row-style "Show more". Existing sidebars look the same.
 
 - `Sidebar.NavHeader` takes `open`, `onOpenChange` and `controls`: its title becomes a toggle with a chevron, and a closed section hides its action.
 - `Sidebar.NavFold` holds a section's rows and opens and closes them in place, animated. Closed rows can't take focus.
