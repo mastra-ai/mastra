@@ -49,7 +49,9 @@ describe('retention dry run', () => {
           pinned: false,
           handled: false,
           manifest: 'digest',
-          members: [{ entity: { kind: 'page', id }, version: removed.version }],
+          members: [
+            { entity: { kind: 'page', id }, version: removed.version, deletedAt: removed.deletedAt!.getTime() },
+          ],
         },
       ],
     };
@@ -58,6 +60,41 @@ describe('retention dry run', () => {
     const { previewRetention } = await import('../../storage/domains/knowledge/retention');
     return store.transaction(tx => previewRetention(tx, snapshot, cutoff));
   }
+  it('starts retention at tree completion and verifies each earlier tombstone separately', async () => {
+    const { scope } = await store.materializeScope({
+      address: 'org:tree',
+      declaration: 'org:$orgId',
+      name: 'Tree',
+      provenance,
+    });
+    const parent = await store.createPage({ parentId: scope.id, name: 'Parent', provenance });
+    const child = await store.createPage({ parentId: parent.id, name: 'Child', provenance });
+    const remove = async (page: typeof parent) => {
+      const row = await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: provenance.author });
+      return {
+        entity: { kind: 'page' as const, id: row.id },
+        version: row.version,
+        deletedAt: row.deletedAt!.getTime(),
+      };
+    };
+    const first = await remove(child);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const last = await remove(parent);
+    expect(last.deletedAt).toBeGreaterThan(first.deletedAt);
+    const completion = last.deletedAt + 1;
+    const group = snapshot.groups[0]!;
+    group.members = [first, last];
+    group.eventAt = completion;
+    snapshot.now = completion + day;
+    expect((await scan(snapshot.now - 1)).groups[0]?.reason).toBe('waiting');
+    expect((await scan(snapshot.now)).groups[0]?.reason).toBe('candidate');
+    group.eventAt = first.deletedAt;
+    expect((await scan(snapshot.now)).groups[0]?.reason).toBe('stale');
+  });
+  it('rejects a mismatched member time even when the stored time matches completion', async () => {
+    snapshot.groups[0]!.members[0]!.deletedAt = deletedAt - 1;
+    expect((await scan()).groups[0]?.reason).toBe('stale');
+  });
   it('uses the exact cutoff without changing retained rows or the stamp', async () => {
     expect((await scan(deletedAt + day - 1)).groups[0]?.reason).toBe('waiting');
     const first = await scan();
@@ -161,7 +198,9 @@ describe('retention dry run', () => {
         ...snapshot.groups[0]!,
         eventAt,
         notBefore: eventAt + day,
-        members: [{ entity: { kind: 'note', id: note.id }, version: removed.version }],
+        members: [
+          { entity: { kind: 'note', id: note.id }, version: removed.version, deletedAt: removed.deletedAt!.getTime() },
+        ],
       },
     ];
     const preview = await scan(snapshot.now);
