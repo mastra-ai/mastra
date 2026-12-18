@@ -36,60 +36,60 @@ You can omit the constructor parameters if the required environment variables (`
 
 <PropertiesTable
   content={[
-  {
-    name: 'apiKey',
-    type: 'string',
-    description:
-      'Your WorkOS API key. This is used to authenticate with the WorkOS API for user verification and organization management.',
-    isOptional: true,
-    defaultValue: 'process.env.WORKOS_API_KEY',
-  },
-  {
-    name: 'clientId',
-    type: 'string',
-    description:
-      'Your WorkOS Client ID. This identifies your application when exchanging authorization codes for access tokens.',
-    isOptional: true,
-    defaultValue: 'process.env.WORKOS_CLIENT_ID',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Custom name for the auth provider instance.',
-    isOptional: true,
-    defaultValue: '"workos"',
-  },
-  {
-    name: 'redirectUri',
-    type: 'string',
-    description: 'OAuth redirect URI used by WorkOS AuthKit. Set this when you use the built-in WorkOS sign-in flow.',
-    isOptional: true,
-    defaultValue: 'process.env.WORKOS_REDIRECT_URI',
-  },
-  {
-    name: 'fetchMemberships',
-    type: 'boolean',
-    description:
-      'Loads organization memberships during authentication. Set this to `true` when you use `MastraFGAWorkos` so FGA checks can resolve the correct organization membership ID.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'trustJwtClaims',
-    type: 'boolean',
-    description:
-      'Trusts verified bearer-token claims enough to construct a `WorkOSUser` even when `workos.userManagement.getUser()` does not apply. Use this for service-account or machine-to-machine tokens backed by a WorkOS custom JWT template.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'jwtClaims',
-    type: '{ userId?: string; workosId?: string; email?: string; name?: string; organizationId?: string; organizationMembershipId?: string }',
-    description:
-      'Maps verified bearer JWT claims into the authenticated `WorkOSUser`. Useful for custom JWT templates that include `organizationMembershipId` or other FGA-specific claims.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'apiKey',
+      type: 'string',
+      description:
+        'Your WorkOS API key. This is used to authenticate with the WorkOS API for user verification and organization management.',
+      isOptional: true,
+      defaultValue: 'process.env.WORKOS_API_KEY',
+    },
+    {
+      name: 'clientId',
+      type: 'string',
+      description:
+        'Your WorkOS Client ID. This identifies your application when exchanging authorization codes for access tokens.',
+      isOptional: true,
+      defaultValue: 'process.env.WORKOS_CLIENT_ID',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Custom name for the auth provider instance.',
+      isOptional: true,
+      defaultValue: '"workos"',
+    },
+    {
+      name: 'redirectUri',
+      type: 'string',
+      description: 'OAuth redirect URI used by WorkOS AuthKit. Set this when you use the built-in WorkOS sign-in flow.',
+      isOptional: true,
+      defaultValue: 'process.env.WORKOS_REDIRECT_URI',
+    },
+    {
+      name: 'fetchMemberships',
+      type: 'boolean',
+      description:
+        'Loads organization memberships during authentication. Set this to `true` when you use `MastraFGAWorkos` so FGA checks can resolve the correct organization membership ID.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'trustJwtClaims',
+      type: 'boolean',
+      description:
+        'Trusts verified bearer-token claims enough to construct a `WorkOSUser` even when `workos.userManagement.getUser()` does not apply. Use this for service-account or machine-to-machine tokens backed by a WorkOS custom JWT template.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'jwtClaims',
+      type: '{ userId?: string; workosId?: string; email?: string; name?: string; organizationId?: string; organizationMembershipId?: string }',
+      description:
+        'Maps verified bearer JWT claims into the authenticated `WorkOSUser`. Useful for custom JWT templates that include `organizationMembershipId` or other FGA-specific claims.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Environment variables
@@ -98,25 +98,25 @@ The following environment variables are automatically used when constructor opti
 
 <PropertiesTable
   content={[
-  {
-    name: 'WORKOS_API_KEY',
-    type: 'string',
-    description: 'Your WorkOS API key. Can be found in your WorkOS Dashboard under API Keys.',
-    isOptional: true,
-  },
-  {
-    name: 'WORKOS_CLIENT_ID',
-    type: 'string',
-    description: 'Your WorkOS Client ID. Can be found in your WorkOS Dashboard under Applications.',
-    isOptional: true,
-  },
-  {
-    name: 'WORKOS_REDIRECT_URI',
-    type: 'string',
-    description: 'OAuth redirect URI used by WorkOS AuthKit when you use the built-in session-based flow.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'WORKOS_API_KEY',
+      type: 'string',
+      description: 'Your WorkOS API key. Can be found in your WorkOS Dashboard under API Keys.',
+      isOptional: true,
+    },
+    {
+      name: 'WORKOS_CLIENT_ID',
+      type: 'string',
+      description: 'Your WorkOS Client ID. Can be found in your WorkOS Dashboard under Applications.',
+      isOptional: true,
+    },
+    {
+      name: 'WORKOS_REDIRECT_URI',
+      type: 'string',
+      description: 'OAuth redirect URI used by WorkOS AuthKit when you use the built-in session-based flow.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Default authorization behavior
@@ -218,60 +218,60 @@ const { token } = await identity.getToken({ agentId: 'support' })
 
 <PropertiesTable
   content={[
-  {
-    name: 'workos',
-    type: 'WorkOS',
-    isOptional: true,
-    description: 'Existing WorkOS client to reuse. When set, `apiKey` and `clientId` are ignored.',
-  },
-  {
-    name: 'apiKey',
-    type: 'string',
-    isOptional: true,
-    description: 'WorkOS API key.',
-    defaultValue: 'process.env.WORKOS_API_KEY',
-  },
-  {
-    name: 'clientId',
-    type: 'string',
-    isOptional: true,
-    description: 'WorkOS client ID.',
-    defaultValue: 'process.env.WORKOS_CLIENT_ID',
-  },
-  {
-    name: 'organizationId',
-    type: 'string',
-    isOptional: true,
-    description: 'Default organization for autonomous tokens and required organization for incoming tokens.',
-  },
-  {
-    name: 'blueprints',
-    type: 'Record<string, string>',
-    isOptional: true,
-    description:
-      "Existing blueprint IDs keyed by Mastra agent ID. A deployment with more than one process must pass these IDs. First use creates a blueprint only when neither a configured ID nor an existing blueprint named `mastra:<agentId>` is found. A successful create in one process isn't merged with a successful create in another. WorkOS returns 409 when the name is already in use, and this process then looks up that blueprint. It uses the blueprint when the lookup finds it, and throws the 409 error when the lookup doesn't.",
-  },
-  {
-    name: 'permissions',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Permission ceiling for blueprints that Mastra creates.',
-  },
-  {
-    name: 'sessionSettings',
-    type: '{ maxAgeSeconds: number; accessTokenTtlSeconds: number; refreshTokenTtlSeconds: number }',
-    isOptional: true,
-    description: 'Session settings for blueprints that Mastra creates.',
-  },
-  {
-    name: 'checkForRevoked',
-    type: 'boolean',
-    isOptional: true,
-    description:
-      'Ask WorkOS whether each verified token session was revoked. Without this, an access token is usable until `expiresAt` even after `revoke()`. Adds one API call per verification.',
-    defaultValue: 'false',
-  },
-]}
+    {
+      name: 'workos',
+      type: 'WorkOS',
+      isOptional: true,
+      description: 'Existing WorkOS client to reuse. When set, `apiKey` and `clientId` are ignored.',
+    },
+    {
+      name: 'apiKey',
+      type: 'string',
+      isOptional: true,
+      description: 'WorkOS API key.',
+      defaultValue: 'process.env.WORKOS_API_KEY',
+    },
+    {
+      name: 'clientId',
+      type: 'string',
+      isOptional: true,
+      description: 'WorkOS client ID.',
+      defaultValue: 'process.env.WORKOS_CLIENT_ID',
+    },
+    {
+      name: 'organizationId',
+      type: 'string',
+      isOptional: true,
+      description: 'Default organization for autonomous tokens and required organization for incoming tokens.',
+    },
+    {
+      name: 'blueprints',
+      type: 'Record<string, string>',
+      isOptional: true,
+      description:
+        "Existing blueprint IDs keyed by Mastra agent ID. A deployment with more than one process must pass these IDs. First use creates a blueprint only when neither a configured ID nor an existing blueprint named `mastra:<agentId>` is found. A successful create in one process isn't merged with a successful create in another. WorkOS returns 409 when the name is already in use, and this process then looks up that blueprint. It uses the blueprint when the lookup finds it, and throws the 409 error when the lookup doesn't.",
+    },
+    {
+      name: 'permissions',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Permission ceiling for blueprints that Mastra creates.',
+    },
+    {
+      name: 'sessionSettings',
+      type: '{ maxAgeSeconds: number; accessTokenTtlSeconds: number; refreshTokenTtlSeconds: number }',
+      isOptional: true,
+      description: 'Session settings for blueprints that Mastra creates.',
+    },
+    {
+      name: 'checkForRevoked',
+      type: 'boolean',
+      isOptional: true,
+      description:
+        'Ask WorkOS whether each verified token session was revoked. Without this, an access token is usable until `expiresAt` even after `revoke()`. Adds one API call per verification.',
+      defaultValue: 'false',
+    },
+  ]}
 />
 
 ## Related

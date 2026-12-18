@@ -34,6 +34,12 @@
         "values": ["low", "high"]
       }
     ],
+    "qwen3.8-27b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
     "gpt-oss-20b": [
       {
         "type": "effort",
@@ -62,12 +68,6 @@
       {
         "type": "effort",
         "values": ["none", "high"]
-      }
-    ],
-    "qwen3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
     "deepseek-v4.1-flash": [

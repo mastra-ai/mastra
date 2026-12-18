@@ -609,12 +609,14 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   async materializeScope(input: MaterializeKnowledgeScopeInput): Promise<MaterializeKnowledgeScopeResult> {
     // Two racing materializations can both pass their existence checks and then collide on a unique
     // index (scope address or live sibling key) or deadlock on its gap locks. The loser's transaction rolls back; running it again
-    // sees the winner's committed rows and treats them as already there.
+    // sees the winner's committed rows and treats them as already there. Retrying at once lets the same writers
+    // deadlock again, so each retry waits a random, growing delay first.
     for (let attempt = 1; ; attempt++) {
       try {
         return await this.#materializeScopeOnce(input);
       } catch (error) {
         if (attempt >= 5 || !isRetryableRace(error)) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.random() * 10 * 2 ** attempt));
       }
     }
   }

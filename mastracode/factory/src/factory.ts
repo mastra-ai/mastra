@@ -70,8 +70,8 @@ import type { FactoryAuthUser } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
-import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
+import { createWorkflowBoardEngine } from './board-engine/workflow-engine.js';
 import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
 import { projectModelPacksOf } from './boards/board-model-packs.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
@@ -91,6 +91,15 @@ import type { IntegrationBoardSetup } from './boards/integration-board-setup.js'
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
 import type { ProjectBoardSource } from './boards/project-boards.js';
 import { publishDispatchWake, subscribeDispatchWakes } from './dispatch-wake.js';
+import {
+  continuationOnItsWay,
+  continueRunsParkedOnPlainEngine,
+  ENGINE_UPGRADE_CONTINUE,
+  UNSENT_GRACE_MS,
+} from './engine-upgrade.js';
+
+/** Passes at continuing runs parked before the engine upgrade, a boot's included. */
+const PARKED_RUN_PASSES = 5;
 import { EnvironmentBuildRunner } from './environment/build-runner.js';
 import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
@@ -479,8 +488,9 @@ export interface MastraFactoryConfig {
   /**
    * Builds the board engine every stage move goes through: a person's move, the chat move tool,
    * card creation, a run start, an agent's move or verdict and tool-result rules. Defaults to
-   * `createDispatcherBoardEngine`, which commits each move at once and runs its follow-up work on
-   * the decision dispatcher.
+   * `createWorkflowBoardEngine`, which runs each card on a `factory-board` workflow run of its own
+   * and records what the card is doing. `createDispatcherBoardEngine`, which keeps no such record,
+   * still works but is deprecated.
    */
   boardEngine?: FactoryBoardEngineFactory;
   /**
@@ -691,6 +701,22 @@ async function reportPendingMigrations(storage: FactoryStorage): Promise<void> {
   }
 }
 
+/**
+ * Sessions run evented: a run continues after its process stops only when the pubsub hands the
+ * step that process held to another one.
+ */
+function warnUnlessRunsSurviveRestart(pubsub: PubSub): void {
+  if (pubsub.redeliversUnacked) return;
+  const singleProcess = pubsub.deliversAcrossProcesses
+    ? ''
+    : ' It also delivers only within this process, so run a single Factory process.';
+  console.warn(
+    `[factory] The pubsub (${pubsub.constructor.name}) does not redeliver messages a stopped process never acknowledged, ` +
+      `so a session or phase run whose process stops mid-run fails instead of continuing.${singleProcess} ` +
+      "Pass a pubsub that redelivers, such as RedisStreamsPubSub from '@mastra/redis-streams'.",
+  );
+}
+
 function warnIgnoredMcpConfig(): void {
   const mcpPath = getGlobalMcpPath();
   if (!existsSync(mcpPath)) return;
@@ -807,6 +833,9 @@ export class MastraFactory {
   #stopSweeps: (() => Promise<void>) | undefined;
   /** Puts the open cards no board run holds yet on one; set when the engine can adopt cards. */
   #adoptOpenCards: ((signal: AbortSignal) => Promise<AdoptOpenCardsResult>) | undefined;
+  /** Ends runs parked on an approval before Factory ran its agent on the evented engine, and continues them. */
+  #continuePlainParkedRuns: (() => Promise<{ continued: number; leftParked: number }>) | undefined;
+  #continuePlainParkedRunsRetry: ReturnType<typeof setTimeout> | undefined;
   #stopAdoption: (() => Promise<void>) | undefined;
   /** The background session resource migration; resolves `true` when it moved run bindings. */
   #sessionResourceMigration: Promise<boolean> | undefined;
@@ -1040,6 +1069,7 @@ export class MastraFactory {
     // One bus for board events: a second fallback instance would leave SSE
     // subscribers and producers on different emitters in single-process runs.
     const eventBus = pubsub ?? new EventEmitterPubSub();
+    warnUnlessRunsSurviveRestart(eventBus);
     // Default auth: honor an explicitly-passed provider (including `null` to
     // disable auth) as-is; otherwise fall back to `MastraAuthStudio`
     // (platform-proxied identity). The default derives its cookie domain
@@ -1660,6 +1690,43 @@ export class MastraFactory {
           }),
       };
     };
+    this.#continuePlainParkedRuns = async () => {
+      const messaging = await factoryMessaging();
+      if (!messaging) return { continued: 0, leftParked: 0 };
+      return continueRunsParkedOnPlainEngine({
+        storage: messaging.controller.getMastra()?.getStorage(),
+        agent: messaging.agent,
+        continueRun: async run => {
+          const thread = await messaging.controller.queryThreadById({ threadId: run.threadId });
+          const stamp = thread?.metadata?.factorySessionId;
+          const result = await deliverFactorySessionNotification({
+            controller: messaging.controller,
+            sessions: sourceControlSessions,
+            runs: workItemsStorage,
+            target: { sessionId: typeof stamp === 'string' ? stamp : run.threadId, threadId: run.threadId },
+            notification: {
+              kind: 'engine-upgrade',
+              priority: 'high',
+              summary: ENGINE_UPGRADE_CONTINUE,
+              payload: { message: ENGINE_UPGRADE_CONTINUE },
+              sourceId: run.runId,
+              idempotencyKey: `factory-engine-upgrade:${run.runId}`,
+            },
+          });
+          if (result.delivered !== 'skipped') return;
+          if (result.reason !== 'duplicate' || !result.notificationId) {
+            throw new Error(`its session could not be woken (${result.reason})`);
+          }
+          // Stored by an earlier attempt: the run ends only once that continuation is sure to be sent.
+          const onItsWay = await continuationOnItsWay({
+            storage: messaging.controller.getMastra()?.getStorage(),
+            threadId: run.threadId,
+            id: result.notificationId,
+          });
+          if (!onItsWay) throw new Error('its continuation, stored moments ago, is not sent yet');
+        },
+      });
+    };
     const integrationsRunEnd = async (input: FactoryRunEndInput) => {
       await Promise.all(
         integrations.map(integration =>
@@ -1804,13 +1871,14 @@ export class MastraFactory {
     const workflowStorageVersion = this.#config.experimentalWorkflowStorageV2 ? 2 : 1;
     let boardEngineEra: string | undefined;
     const boardEngine = transitionService
-      ? (this.#config.boardEngine ?? createDispatcherBoardEngine)({
+      ? (this.#config.boardEngine ?? createWorkflowBoardEngine)({
           transitionService,
           workItems: workItemsStorage,
           boards,
           workflowStorageVersion,
           audit: auditDomain,
           era: () => boardEngineEra,
+          startsQueued: () => this.#dispatcher?.wake(),
           // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
           runs: {
             inFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,
@@ -2204,6 +2272,9 @@ export class MastraFactory {
     const prepared = await timedPhase('prepare.controllerMount', () =>
       prepareAgentControllerMount({
         controllerId: CONTROLLER_ID,
+        // Each agent step is a pubsub message, so on a pubsub that redelivers what a dead
+        // process held, another process continues the run.
+        agentEngine: 'evented',
         browser: this.#config.browser,
         coAuthor: this.#config.coAuthor ?? { name: 'mastra-platform[bot]' },
         ...(this.#config.disableBuiltinTools?.length ? { disableBuiltinTools: this.#config.disableBuiltinTools } : {}),
@@ -3273,6 +3344,8 @@ export class MastraFactory {
     await timedPhase('finalize.controller', () => this.#prepared!.finalize());
     await this.#environmentBuilds?.probeSchedules();
     await this.#warnIfDeferredNotificationsCannotDispatch();
+    // In the background: waking sessions must not hold boot up.
+    this.#continueParkedRunsInBackground();
     // Results written while no process was watching are caught up by the
     // dispatcher's first tick, in the background. Awaiting that walk here held
     // boot for one sequential pass over every active binding.
@@ -3408,8 +3481,39 @@ export class MastraFactory {
   }
 
   /** Stop Factory-owned background work and channel transports before the host process shuts down. */
+  /**
+   * Continues the runs parked before the engine upgrade, in the background. A pass that left runs
+   * parked (a continuation that failed, or another process's not yet sent) or could not list them
+   * goes again after the time a stored continuation gets before this process sends it itself, up
+   * to `passesLeft` passes in all; whatever is still parked then waits for the next boot.
+   */
+  #continueParkedRunsInBackground(passesLeft = PARKED_RUN_PASSES): void {
+    const again = () => {
+      if (passesLeft <= 1 || this.#shutdownPromise) return;
+      this.#continuePlainParkedRunsRetry = setTimeout(() => {
+        this.#continuePlainParkedRunsRetry = undefined;
+        this.#continueParkedRunsInBackground(passesLeft - 1);
+      }, UNSENT_GRACE_MS);
+      this.#continuePlainParkedRunsRetry.unref?.();
+    };
+    void this.#continuePlainParkedRuns?.().then(
+      ({ continued, leftParked }) => {
+        if (continued > 0) console.info(`[factory] continued ${continued} run(s) parked before the engine upgrade`);
+        if (leftParked > 0) again();
+      },
+      error => {
+        console.warn(
+          `[factory] continuing runs parked before the engine upgrade failed: ${error instanceof Error ? error.message : error}`,
+        );
+        again();
+      },
+    );
+  }
+
   async shutdown(): Promise<void> {
     if (this.#shutdownPromise) return this.#shutdownPromise;
+    clearTimeout(this.#continuePlainParkedRunsRetry);
+    this.#continuePlainParkedRunsRetry = undefined;
 
     const channelShutdowns = this.#channelShutdowns;
     this.#channelShutdowns = [];

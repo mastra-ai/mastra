@@ -510,15 +510,16 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
     const bridge = new DatadogBridge({ mlApp: 'compliance', apiKey: 'fake-key', agentless: true });
     const spans: { name: string; meta: Record<string, string> }[] = [];
     const sdk = (tracer as any)._tracer;
-    const styles = sdk._config.tracePropagationStyle;
-    const original = styles.extract;
+    const propagation = sdk._config.propagation;
+    const original = propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT;
+    expect(original).toEqual(expect.any(Array));
     // Capture dd-trace's formatted APM spans before the agent transport sends them.
     const transport: { export(chunk: typeof spans): void } = sdk._exporter;
     const apm = vi.spyOn(transport, 'export').mockImplementation(chunk => {
       spans.push(...chunk);
     });
     try {
-      styles.extract = [style];
+      propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = [style];
       await tracer.trace('web.request', async () => {
         const agent = bridge.createSpan({ type: SpanType.AGENT_RUN, name: 'agent run' })!;
         await bridge.exportTracingEvent(
@@ -537,7 +538,7 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
         expect(JSON.parse(links ?? '[]')).toMatchObject([{ trace_id: targetTraceId, span_id: targetSpanId }]);
       });
     } finally {
-      styles.extract = original;
+      propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = original;
       apm.mockRestore();
     }
   });
