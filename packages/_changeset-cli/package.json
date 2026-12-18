@@ -7,7 +7,7 @@
   "types": "dist/src/index.d.ts",
   "private": true,
   "scripts": {
-    "start": "tsx --env-file=./.env.dev src/index.ts",
+    "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit --incremental",
     "lint": "oxlint --type-aware .",
     "lint:fix": "oxlint --type-aware --fix ."
@@ -16,12 +16,13 @@
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
-    "@changesets/assemble-release-plan": "^6.0.10",
-    "@changesets/config": "^3.1.4",
-    "@changesets/git": "^3.0.4",
-    "@changesets/read": "^0.6.7",
-    "@changesets/types": "^6.1.0",
-    "@changesets/write": "^0.4.0",
+    "@changesets/assemble-release-plan": "^7.1.0",
+    "@changesets/cli": "^3.2.0",
+    "@changesets/config": "^4.1.0",
+    "@changesets/git": "^4.0.2",
+    "@changesets/parse": "^1.1.0",
+    "@changesets/types": "^7.1.0",
+    "@changesets/write": "^1.1.1",
     "@clack/prompts": "^1.8.1",
     "@manypkg/get-packages": "^3.1.0",
     "@manypkg/tools": "^2.1.2",

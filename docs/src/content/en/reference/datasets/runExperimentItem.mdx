@@ -41,93 +41,93 @@ Calling it on a target-less experiment throws `EXPERIMENT_HAS_NO_TARGET`. Use [`
 
 <PropertiesTable
   content={[
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of an experiment created with a target.',
-  },
-  {
-    name: 'itemId',
-    type: 'string',
-    description: 'ID of the dataset item to execute. Must be visible at the pinned dataset version.',
-  },
-  {
-    name: 'attempt',
-    type: 'number',
-    isOptional: true,
-    description:
-      'Attempt number for repeated trials. Defaults to `0`. Same `(experimentId, itemId, attempt)` upserts the existing row.',
-  },
-  {
-    name: 'requestContext',
-    type: 'Record<string, unknown>',
-    isOptional: true,
-    description: "Request context merged with the item's own request context (item values win).",
-  },
-  {
-    name: 'agentModel',
-    type: 'string | object',
-    isOptional: true,
-    description:
-      "Model to run an agent target with, instead of the agent's own model. Accepts the same values as `agentModel` in [`startExperiment()`](/reference/datasets/startExperiment). Throws for non-agent targets.",
-  },
-  {
-    name: 'itemTimeout',
-    type: 'number',
-    isOptional: true,
-    description:
-      "Timeout in milliseconds for the item, covering every retry. A timed-out item records an error and isn't retried.",
-  },
-  {
-    name: 'maxRetries',
-    type: 'number',
-    isOptional: true,
-    description:
-      "Retries after a failed execution. Defaults to `0`. Uses exponential backoff. Aborts, timeouts, and tool mock errors aren't retried. The result row records `retryCount`.",
-  },
-  {
-    name: 'unmockedToolPolicy',
-    type: "'allow' | 'deny'",
-    isOptional: true,
-    description:
-      "Handling for agent tool calls that the item's `toolMocks` don't declare. Defaults to `'allow'`. The item's own `unmockedToolPolicy` wins.",
-  },
-  {
-    name: 'versions',
-    type: 'VersionOverrides',
-    isOptional: true,
-    description: 'Version overrides for sub-agents the target delegates to.',
-  },
-]}
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of an experiment created with a target.',
+    },
+    {
+      name: 'itemId',
+      type: 'string',
+      description: 'ID of the dataset item to execute. Must be visible at the pinned dataset version.',
+    },
+    {
+      name: 'attempt',
+      type: 'number',
+      isOptional: true,
+      description:
+        'Attempt number for repeated trials. Defaults to `0`. Same `(experimentId, itemId, attempt)` upserts the existing row.',
+    },
+    {
+      name: 'requestContext',
+      type: 'Record<string, unknown>',
+      isOptional: true,
+      description: "Request context merged with the item's own request context (item values win).",
+    },
+    {
+      name: 'agentModel',
+      type: 'string | object',
+      isOptional: true,
+      description:
+        "Model to run an agent target with, instead of the agent's own model. Accepts the same values as `agentModel` in [`startExperiment()`](/reference/datasets/startExperiment). Throws for non-agent targets.",
+    },
+    {
+      name: 'itemTimeout',
+      type: 'number',
+      isOptional: true,
+      description:
+        "Timeout in milliseconds for the item, covering every retry. A timed-out item records an error and isn't retried.",
+    },
+    {
+      name: 'maxRetries',
+      type: 'number',
+      isOptional: true,
+      description:
+        "Retries after a failed execution. Defaults to `0`. Uses exponential backoff. Aborts, timeouts, and tool mock errors aren't retried. The result row records `retryCount`.",
+    },
+    {
+      name: 'unmockedToolPolicy',
+      type: "'allow' | 'deny'",
+      isOptional: true,
+      description:
+        "Handling for agent tool calls that the item's `toolMocks` don't declare. Defaults to `'allow'`. The item's own `unmockedToolPolicy` wins.",
+    },
+    {
+      name: 'versions',
+      type: 'VersionOverrides',
+      isOptional: true,
+      description: 'Version overrides for sub-agents the target delegates to.',
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<object>',
-    description: 'The persisted result and its scores.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'result',
-            type: 'ExperimentResult',
-            description: 'The persisted result row, including `output`, `error`, `traceId`, `attempt`, and timestamps.',
-          },
-          {
-            name: 'scores',
-            type: 'ScorerResult[]',
-            description: 'Scores produced by the resolved scorers for this item.',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<object>',
+      description: 'The persisted result and its scores.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'result',
+              type: 'ExperimentResult',
+              description: 'The persisted result row, including `output`, `error`, `traceId`, `attempt`, and timestamps.',
+            },
+            {
+              name: 'scores',
+              type: 'ScorerResult[]',
+              description: 'Scores produced by the resolved scorers for this item.',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Related

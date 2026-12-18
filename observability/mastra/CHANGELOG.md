@@ -1,5 +1,21 @@
 # @mastra/observability
 
+## 1.26.0-alpha.0
+
+### Minor Changes
+
+- Fixed spans that stayed open in storage when `spanFilter` kept the start of a span and dropped its end. Studio showed these spans as running. With the `realtime` and `batch-with-updates` storage strategies, the span now gets its end time. Stores that use the `event-sourced` strategy, such as DuckDB, are not changed. See #29693. ([#33752](https://github.com/mastra-ai/mastra/pull/33752))
+
+  Exporters built on `TrackingExporter` can add the optional `_closeFilteredSpan` method to close such a span in their platform.
+
+### Patch Changes
+
+- Update bundled model pricing with the latest prices from models.dev ([`dc5aa11`](https://github.com/mastra-ai/mastra/commit/dc5aa115ffb7ae2e3e8fe32ce600bf0da4db627a))
+
+- Fixed orphaned child spans when `spanFilter` or a span output processor drops a span in the middle of a trace. The children now attach to the nearest exported ancestor. Before, they pointed to a span that exporters never received. With a bridge, spans from other instrumentation that run inside a dropped span, such as an HTTP call recorded by OpenTelemetry, attach to that ancestor too. Token usage from internal model calls is no longer lost when it was added to a span that is never exported. See #29693. ([#33739](https://github.com/mastra-ai/mastra/pull/33739))
+- Updated dependencies [[`dc5aa11`](https://github.com/mastra-ai/mastra/commit/dc5aa115ffb7ae2e3e8fe32ce600bf0da4db627a), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`2e1c7ac`](https://github.com/mastra-ai/mastra/commit/2e1c7accf47f9559aadec46bf11fbe4a24c1ca15), [`fde1399`](https://github.com/mastra-ai/mastra/commit/fde13992e3124342e90e2658b05f8508999d6cd4), [`e032722`](https://github.com/mastra-ai/mastra/commit/e032722c8ef0838d27ffe8d7486bd2ac03cf4753), [`76d964a`](https://github.com/mastra-ai/mastra/commit/76d964a2f81a272a91fd511d619847f166428d39), [`cc96d62`](https://github.com/mastra-ai/mastra/commit/cc96d623e91996af4b8cdb756d3a7ebccfd097c1), [`01428fd`](https://github.com/mastra-ai/mastra/commit/01428fd0e1ebc075f1f66dd4442fd12d64cd9f0c)]:
+  - @mastra/core@1.92.0-alpha.0
+
 ## 1.25.3
 
 ### Patch Changes

@@ -1,5 +1,140 @@
 # @mastra/core
 
+## 1.92.0-alpha.0
+
+### Minor Changes
+
+- Vault credential sources now declare the hosts they serve and confirm grant ownership. A source grant can omit `hosts` to use the source's list, or pass a subset to narrow it. Hosts outside the source's list are refused when the grant is created and on every request. Each source's `authorize()` runs once at grant creation and must return `true` before the grant is stored. Source credentials are reused for at most 60 seconds. ([#33821](https://github.com/mastra-ai/mastra/pull/33821))
+
+  ```ts
+  const vault = new Vault({
+    storage,
+    signer,
+    sources: [
+      {
+        id: 'github',
+        hosts: ['api.github.com'],
+        authorize: async ({ owner, params }) => connections.isOwnedBy(params.connectionId, owner),
+        resolve: async ({ grant }) => ({ headers: { authorization: `Bearer ${await tokenFor(grant)}` } }),
+      },
+    ],
+  });
+
+  await vault.grants.create({
+    orgId,
+    userId,
+    label: 'GitHub',
+    credential: { type: 'source', source: 'github', params: { connectionId } },
+  });
+  ```
+
+- Vault grants can now be owned by an agent, and a user-owned grant can name one agent allowed to use it. ([#33821](https://github.com/mastra-ai/mastra/pull/33821))
+
+  ```ts
+  // Alice lets her PR reviewer agent use her GitHub connection
+  await vault.grants.create({
+    orgId: 'org_1',
+    userId: 'user_alice',
+    delegateAgentId: 'agent_pr_reviewer',
+    label: 'GitHub for PR Reviewer',
+    hosts: ['api.github.com'],
+    credential: { type: 'source', source: 'mastra-connect', params: { connectionId: 'conn_1' } },
+  });
+
+  // The deploy bot has its own credential
+  await vault.grants.create({
+    orgId: 'org_1',
+    agentId: 'agent_deploy_bot',
+    label: 'Deploy',
+    hosts: ['api.github.com'],
+    credential,
+  });
+  ```
+
+  A user-owned grant without `delegateAgentId` is usable only by that user; agents acting for the user are refused. The delegate agent can use it only while acting for the owner. To allow another agent, create another grant; revoking one leaves the others intact. Agent-owned grants are usable only by that agent. Org-owned grants are removed. `delegateAgentId` is covered by the grant's integrity MAC, and `VAULT_GRANTS_SCHEMA` gains a nullable `delegateAgentId` column that storage adapters must persist.
+
+- Evented agents now store new runs in workflow storage version 2 by default. Version 2 writes only what changed at each step, so an evented run publishes far fewer bytes. For one tool call followed by text, the `workflows` topic carried about 1.7 MB on version 1 and about 230 KB on version 2 (#30236). ([#33797](https://github.com/mastra-ai/mastra/pull/33797))
+
+  This applies to `new Agent({ durable: { executionEngine: 'evented' } })`, to agents that get the evented engine from `Mastra`'s `durable` default, and to `createEventedAgent`. Agents on the default engine still store new runs as version 1. Runs keep the version they were created with, so suspended version 1 runs resume as before. On a storage adapter without version 2 support, new runs are stored as version 1 without a warning. A warning is only logged when you set `storageVersion: 2` yourself.
+
+  `createDurableAgent` and `createEventedAgent` now also take `storageVersion` from `Mastra`'s `durable` option when they don't set their own, as native agents already did.
+
+  **Upgrade every process first.** Every process that shares the storage must run `@mastra/core` 1.84.0 or later, the first release that can run evented agents on storage version 2 (#29370). Older processes can't continue version 2 runs, so a rolling deploy from an older version, or a rollback below 1.84.0, can leave runs that their workers can't finish. Keep `storageVersion: 1` until every process is upgraded:
+
+  ```ts
+  const agent = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'You write articles.',
+    model: 'openai/gpt-6.2-sol',
+    durable: { executionEngine: 'evented', storageVersion: 1 },
+  });
+
+  // Or for every agent that doesn't set its own:
+  const mastra = new Mastra({ durable: { storageVersion: 1 } });
+  ```
+
+  Deprecated `createDurableAgent` and `createEventedAgent`. Set `durable.executionEngine` on the agent instead. The `durable` option takes the same `pubsub`, `cache`, `maxSteps`, `cleanupTimeoutMs`, `shouldCache`, `shouldPersistSnapshot` and `storageVersion` settings.
+
+  ```ts
+  // Before
+  const durableAgent = createDurableAgent({ agent, maxSteps: 10 });
+  const eventedAgent = createEventedAgent({ agent });
+
+  // After
+  const durableAgent = new Agent({ ...config, durable: { executionEngine: 'default', maxSteps: 10 } });
+  const eventedAgent = new Agent({ ...config, durable: { executionEngine: 'evented' } });
+  ```
+
+  `stream()` on the agent returns the model output itself, so read `stream.text` where the wrapper gave you `result.output.text`.
+
+- Added the optional `onSpanFilteredEvent` hook for observability exporters. Mastra calls it when a span ends and its end is not exported, after its start was exported. A custom exporter that opens a span on its start event can use the hook to close that span. ([#33752](https://github.com/mastra-ai/mastra/pull/33752))
+
+  ```ts
+  class MyExporter extends BaseExporter {
+    async onSpanFilteredEvent(event: SpanFilteredEvent) {
+      this.openSpans.get(event.spanId)?.end(event.endTime);
+    }
+  }
+  ```
+
+- Added a per-tool `description` option to workspace tool config, so you can change the text the model reads for a built-in workspace tool without rewriting tools in a processor. Pass a string to replace the built-in description, or a function that receives `defaultDescription` (plus `requestContext` and `workspace`) to trim or extend it. ([#33727](https://github.com/mastra-ai/mastra/pull/33727))
+
+  ```ts
+  new Workspace({
+    sandbox,
+    tools: {
+      [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+        description: 'Run a shell command in the sandbox. It has no network access.',
+      },
+      [WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES]: {
+        description: ({ defaultDescription }) => defaultDescription.split('\n\n')[0],
+      },
+    },
+  });
+  ```
+
+  Also corrected the background `execute_command` description: leaving `timeout` out no longer claims the process keeps running, since sandboxes such as Docker apply their own default timeout.
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`dc5aa11`](https://github.com/mastra-ai/mastra/commit/dc5aa115ffb7ae2e3e8fe32ce600bf0da4db627a))
+
+- Fixed two problems with evented agent runs stored in workflow storage version 2 that fail in a worker process. ([#33807](https://github.com/mastra-ai/mastra/pull/33807))
+
+  - A message sent to the run while its failing step ran now starts the thread's next turn. Before, the run kept the thread's messages, so the message waited until the user sent another one.
+  - The model step span of the failed iteration now ends with an error. Before, it stayed open in traces.
+
+- Reduced how much a nested workflow run publishes when it ends on the evented engine with `storageVersion: 2`. The end event used to carry the run's whole state twice. It now carries the changes since the state the run last stored, which is usually nothing. For an evented or durable agent the state holds the conversation, so this was a full copy of the transcript twice per model step. In a 20-step turn with a 200 KB transcript, the `workflows` topic goes from 33.9 MB to 17.1 MB. ([#33802](https://github.com/mastra-ai/mastra/pull/33802))
+
+  A copy of a nested run's end that arrives after the run was deleted (for example a broker redelivery once the end was handled) no longer hands its result to the parent workflow a second time.
+
+  **Rolling upgrades:** while workers on an older release still run, such a late copy can reach one of them. That worker reports the nested run's final state as `{}` in the nested run's finish event: to `onWorkflowTerminal`, and on the `workflows-finish` topic unless the workflow sets `publishNestedFinish: false`. This applies only to nested workflows that don't keep their snapshot on success, such as an agent's model steps. The parent workflow's state and result are not affected. Once every worker runs this release, it no longer happens.
+
+  Related to #30236.
+
+- Fixed `publishNestedFinish: false` being ignored on the evented engine when a nested workflow's end is delivered in the publishing process without serialization. This includes `localOnly` events on a broker such as `@mastra/redis-streams` with a store that has no step guards, where each nested finish was written to the broker's `workflows-finish` topic. ([#33801](https://github.com/mastra-ai/mastra/pull/33801))
+
 ## 1.91.0
 
 ### Minor Changes
