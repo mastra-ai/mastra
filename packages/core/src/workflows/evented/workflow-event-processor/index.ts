@@ -295,7 +295,7 @@ export class WorkflowEventProcessor extends EventProcessor {
   // Run spans this processor opened (see `processWorkflowStart`), by run id, while another process can
   // handle the run's end. See `#endOnFinish`.
   #openedRunSpans = new Map<string, AnySpan>();
-  #finishSubscription?: { pubsub: PubSub; callback: EventCallback; ready: Promise<unknown> };
+  #finishSubscription?: { pubsub: PubSub; callback: EventCallback; ready: Promise<boolean> };
   // This processor's single ungrouped subscription to WORKFLOW_CONTROL_TOPIC,
   // opened on its first step and held for the processor's lifetime. See
   // ensureControlSubscription. `isReady` flips once subscribe() resolved;
@@ -792,7 +792,8 @@ export class WorkflowEventProcessor extends EventProcessor {
   /**
    * Another worker can handle the end of a run whose span this processor opened, and it has no live span
    * to end. `workflows-finish` reaches every process, so the span is ended from there, by the process that
-   * holds it. The subscription lives only while this processor holds such a span.
+   * holds it. The subscription lives only while this processor holds such a span. Without the subscription
+   * the span cannot wait for the run, so it ends here.
    */
   async #endOnFinish(runId: string, span: AnySpan) {
     const pubsub = this.mastra.pubsub;
@@ -818,17 +819,24 @@ export class WorkflowEventProcessor extends EventProcessor {
       const subscription = {
         pubsub,
         callback,
-        ready: pubsub.subscribe('workflows-finish', callback, { startFrom: 'latest' }).catch(error => {
-          // Dropped so the next run subscribes again.
-          if (this.#finishSubscription === subscription) this.#finishSubscription = undefined;
-          this.mastra
-            .getLogger()
-            ?.warn('Failed to subscribe to workflows-finish; a run span may stay open', { runId, error });
-        }),
+        ready: pubsub.subscribe('workflows-finish', callback, { startFrom: 'latest' }).then(
+          () => true,
+          error => {
+            // Dropped so the next run subscribes again.
+            if (this.#finishSubscription === subscription) this.#finishSubscription = undefined;
+            this.mastra
+              .getLogger()
+              ?.warn('Failed to subscribe to workflows-finish; the run span ends before the run', { runId, error });
+            return false;
+          },
+        ),
       };
       this.#finishSubscription = subscription;
     }
-    await this.#finishSubscription.ready;
+    if (await this.#finishSubscription.ready) return;
+    completeWorkflowSpan(span, { end: workflowTermination({ status: 'pending' }) });
+    this.mastra.__unregisterRunTracingContext(runId);
+    this.#forgetOpenedRunSpan(runId);
   }
 
   #forgetOpenedRunSpan(runId: string) {
