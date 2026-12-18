@@ -78,7 +78,7 @@ export class IntakeDeliveries {
               payload,
               // Pending rows carry the preceding watermark independently of receipt retention.
               revision: last?.status === 'done' || last?.status === 'failed' ? last.revision : null,
-              status: !last || last.status === 'done' ? 'ready' : 'queued',
+              status: !last || last.status === 'done' || last.status === 'failed' ? 'ready' : 'queued',
             });
             return row.id;
           },
