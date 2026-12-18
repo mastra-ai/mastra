@@ -6,6 +6,8 @@ Added opt-in foldable sidebar sections, group rows that unfold their pages, and 
 
 - `Sidebar.NavHeader` takes `open`, `onOpenChange` and `controls`: its title becomes a toggle with a chevron, and a closed section hides its action.
 - `Sidebar.NavFold` holds a section's rows and opens and closes them in place, animated. Closed rows can't take focus.
+- `Sidebar.NavFoldAround` folds a section's rows but keeps the current one in sight while closed.
+- `useSidebarSectionOpen(key, { defaultOpen, openOnMount })` keeps a section's or group's open state in this browser.
 - `Sidebar.NavGroup` is a row that unfolds its pages in place under it, along a thin line under its icon. Closed, it lights up when one of its pages is current.
 - `Sidebar.NavShowMore` takes `variant="row"`: a quiet nav row with a small ellipsis in the icon slot, so "Show N more" lines up with the labels above it.
 

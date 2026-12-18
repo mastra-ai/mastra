@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useId, useRef, useState } from 'react';
-import { Sidebar, useSidebar } from './index';
+import { Sidebar, useSidebar, useSidebarSectionOpen } from './index';
 import { Avatar } from '@/ds/components/Avatar';
 import {
   Dialog,
@@ -441,17 +441,19 @@ const AGENTS = ['Researcher', 'Planner', 'Writer', 'Reviewer', 'Deployer', 'Supp
 const SHOWN_AGENTS = 5;
 
 function CollapsibleSectionStory() {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useSidebarSectionOpen('story-agents', { defaultOpen: true });
   const [all, setAll] = useState(false);
   const id = useId();
-  const shown = all ? AGENTS : AGENTS.slice(0, SHOWN_AGENTS);
+  // The agent you're on stays listed when it's past the first five, and in sight while the section is closed.
+  const current = 'Analyst';
+  const shown = all ? AGENTS : AGENTS.filter((name, index) => index < SHOWN_AGENTS || name === current);
   return (
     <div className="flex h-screen">
       <Sidebar>
         <Sidebar.Nav>
           <Sidebar.NavSection aria-label="Project">
             <Sidebar.NavList>
-              <Sidebar.NavLink link={{ name: 'Overview', url: '#', icon: <IconHome /> }} isActive />
+              <Sidebar.NavLink link={{ name: 'Overview', url: '#', icon: <IconHome /> }} />
               <Sidebar.NavLink link={{ name: 'Traces', url: '#', icon: <TraceIcon /> }} />
               <Sidebar.NavLink link={{ name: 'Logs', url: '#', icon: <LogsIcon /> }} />
             </Sidebar.NavList>
@@ -469,19 +471,23 @@ function CollapsibleSectionStory() {
             >
               Agents
             </Sidebar.NavHeader>
-            <Sidebar.NavFold id={id} open={open}>
-              {shown.map(name => (
-                <Sidebar.NavLink key={name} link={{ name, url: '#', icon: <IconAgents /> }} />
-              ))}
-              <li>
-                <Sidebar.NavShowMore
-                  variant="row"
-                  foldedCount={AGENTS.length - SHOWN_AGENTS}
-                  expanded={all}
-                  onExpandedChange={setAll}
-                />
-              </li>
-            </Sidebar.NavFold>
+            <Sidebar.NavFoldAround
+              id={id}
+              open={open}
+              rows={shown.map(name => ({
+                key: name,
+                isActive: name === current,
+                row: <Sidebar.NavLink link={{ name, url: '#', icon: <IconAgents /> }} isActive={name === current} />,
+              }))}
+            />
+            {open ? (
+              <Sidebar.NavShowMore
+                variant="row"
+                foldedCount={AGENTS.length - SHOWN_AGENTS}
+                expanded={all}
+                onExpandedChange={setAll}
+              />
+            ) : null}
           </Sidebar.NavSection>
         </Sidebar.Nav>
       </Sidebar>
@@ -495,7 +501,7 @@ export const CollapsibleSection: Story = {
     docs: {
       description: {
         story:
-          'A NavHeader given `open` and `onOpenChange` becomes a toggle with a chevron, and its rows sit in a NavFold that opens and closes in place. Closed, the header hides its action.',
+          'A NavHeader given `open` and `onOpenChange` becomes a toggle with a chevron, and its rows sit in a NavFold that opens and closes in place. NavFoldAround keeps the current agent (Analyst) in sight while closed, and useSidebarSectionOpen keeps the choice in this browser.',
       },
     },
   },

@@ -8,6 +8,12 @@ export { SidebarHeader, type SidebarHeaderProps } from './header/sidebar-header'
 export { SidebarMeter, type SidebarMeterProps, type SidebarMeterTone } from './footer/sidebar-meter';
 export { SidebarNav, type SidebarNavProps } from './nav/sidebar-nav';
 export { SidebarNavFold, type SidebarNavFoldProps } from './nav/sidebar-nav-fold';
+export {
+  SidebarNavFoldAround,
+  type SidebarNavFoldAroundProps,
+  type SidebarNavFoldRow,
+} from './nav/sidebar-nav-fold-around';
+export { useSidebarSectionOpen, type SidebarSectionOpenOptions } from './nav/use-sidebar-section-open';
 export { SidebarNavGroup, type SidebarNavGroupProps } from './nav/sidebar-nav-group';
 export { SidebarNavHeader, type SidebarNavHeaderProps } from './nav/sidebar-nav-header';
 export { SidebarNavAction, SidebarNavLink, type SidebarLink, type SidebarNavLinkProps } from './nav/sidebar-nav-link';
