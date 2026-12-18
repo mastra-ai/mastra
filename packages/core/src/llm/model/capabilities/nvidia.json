@@ -10,7 +10,6 @@
     "nvidia/ising-calibration-1.5-31b",
     "nvidia/magpie-tts-zeroshot",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-    "nvidia/nemotron-3.5-content-safety",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "nvidia/sparsedrive",
     "nvidia/streampetr",
@@ -30,7 +29,6 @@
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-bolt-e4b",
-    "nvidia/nemotron-3.5-content-safety",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "nvidia/riva-translate-4b-instruct-v2",
@@ -55,37 +53,28 @@
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "thinkingmachines/inkling-2-small": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "thinkingmachines/inkling-2-mini": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "z-ai/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "stepfun-ai/step-5-preview": [
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
       }
     ],
-    "qwen/qwen4-35b-a3b": [
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": -1,
+        "max": 32768
+      }
+    ],
+    "nvidia/nemotron-3.5-bolt-e4b": [
       {
         "type": "toggle"
       }
@@ -106,35 +95,39 @@
         "max": 32768
       }
     ],
-    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
+    "thinkingmachines/inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/inkling-2-mini": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "qwen/qwen4-35b-a3b": [
       {
         "type": "toggle"
       }
     ],
-    "nvidia/nemotron-3.5-content-safety": [
+    "z-ai/glm-5.3-flash": [
       {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/nemotron-3.5-bolt-e4b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": -1,
-        "max": 32768
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "minimaxai/minimax-m3.1-flash": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "stepfun-ai/step-5-preview": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ]
   }

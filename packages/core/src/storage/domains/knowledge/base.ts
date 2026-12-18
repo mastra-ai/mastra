@@ -1,3 +1,9 @@
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeIndexRecord,
+} from '@internal/core/knowledge-compat';
 import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations';
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
@@ -31,7 +37,7 @@ import type {
 } from './sequences';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
-export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
+export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
@@ -39,6 +45,8 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 export interface KnowledgeStorageCapabilities {
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
+  /** @experimental Atomic revision manifests for semantic indexing. Check `supportsIndexRecords === true` before use. */
+  supportsIndexRecords?: boolean;
   supportsSchemaInspection: boolean;
   supportsExplicitReset: boolean;
   /**
@@ -328,6 +336,23 @@ export function createKnowledgeUlid(now = Date.now()): string {
 }
 
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
+  /** @experimental Reads share the surrounding transaction view. Results follow input order; missing keys are omitted. */
+  readIndexRecords(_input: KnowledgeIndexRead): Promise<KnowledgeIndexRecord[]> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
+  }
+  /** @experimental Lists share the surrounding transaction view. Returns at most limit records by ascending key after the exclusive cursor. */
+  listIndexRecords(_input: KnowledgeIndexList): Promise<KnowledgeIndexRecord[]> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
+  }
+  /**
+   * Commits up to 1,000 changes atomically (64 KiB UTF-8 per value, no U+0000). A conflict returns false without changing records.
+   * On a transaction view, changes roll back with the surrounding transaction. Indexing must use the root store
+   * outside page transactions: commit the pending record before upserting vectors, which cannot roll back with pages.
+   * @experimental
+   */
+  commitIndexRecords(_input: KnowledgeIndexCommit): Promise<boolean> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
+  }
   readonly #storageIsolationKey: unknown;
 
   constructor(config: { storageIsolationKey?: unknown } = {}) {
@@ -968,6 +993,13 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   ): ReturnType<KnowledgePageStore['listPageActivity']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPageActivity'));
   }
+  /**
+   * @experimental Last visible position of `listPageActivity({ read, order: 'asc' })`, or
+   * `undefined` for an empty feed. Pass the opaque position as `after` on the same feed.
+   * When absent, walk the ascending feed to its last event instead.
+   */
+  getPageActivityBoundary?(input: { read: KnowledgeReadScope }): Promise<string | undefined>;
+
   addPinAudience(
     _input: Parameters<KnowledgePageStore['addPinAudience']>[0],
   ): ReturnType<KnowledgePageStore['addPinAudience']> {

@@ -25,7 +25,7 @@ import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { AnyExportedSpan, ExportedFeedback, TracingEvent } from '@mastra/core/observability';
 import { SpanType, TracingEventType } from '@mastra/core/observability';
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import type { DatadogBridge } from './bridge';
 import { __setObservabilityFeaturesForTest } from './features';
 import type { DatadogExporter } from './tracing';
@@ -401,19 +401,15 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
 
   it('keeps the Mastra trace ID when the app extracts only W3C trace headers', async () => {
     const tracer = (await import('dd-trace')).default;
-    // dd-trace 5.135 and 6.24 moved the extract styles to another config field.
-    const config = (tracer as any)._tracer._config;
-    const [holder, key] = config.propagation?.DD_TRACE_PROPAGATION_STYLE_EXTRACT
-      ? [config.propagation, 'DD_TRACE_PROPAGATION_STYLE_EXTRACT']
-      : [config.tracePropagationStyle, 'extract'];
-    const extract = holder[key];
-    expect(extract).toContain('datadog');
-    holder[key] = ['tracecontext'];
+    const propagation = (tracer as any)._tracer._config.propagation;
+    const extract = propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT;
+    expect(extract).toEqual(expect.any(Array));
+    propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = ['tracecontext'];
     try {
       const traceId = hexId(16);
       expect((await emit(makeSpan({ traceId, type: SpanType.AGENT_RUN }))).trace_id).toBe(traceId);
     } finally {
-      holder[key] = extract;
+      propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = extract;
     }
   });
 
@@ -505,6 +501,45 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
         ['down', undefined],
         ['down', undefined],
       ]);
+    }
+  });
+
+  it.each(['datadog', 'tracecontext'])('exports a separate linked scorer trace with %s extraction', async style => {
+    const { DatadogBridge } = await import('./bridge');
+    const tracer = (await import('dd-trace')).default;
+    const bridge = new DatadogBridge({ mlApp: 'compliance', apiKey: 'fake-key', agentless: true });
+    const spans: { name: string; meta: Record<string, string> }[] = [];
+    const sdk = (tracer as any)._tracer;
+    const propagation = sdk._config.propagation;
+    const original = propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT;
+    expect(original).toEqual(expect.any(Array));
+    // Capture dd-trace's formatted APM spans before the agent transport sends them.
+    const transport: { export(chunk: typeof spans): void } = sdk._exporter;
+    const apm = vi.spyOn(transport, 'export').mockImplementation(chunk => {
+      spans.push(...chunk);
+    });
+    try {
+      propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = [style];
+      await tracer.trace('web.request', async () => {
+        const agent = bridge.createSpan({ type: SpanType.AGENT_RUN, name: 'agent run' })!;
+        await bridge.exportTracingEvent(
+          ended(makeSpan({ type: SpanType.AGENT_RUN, name: 'agent run', id: agent.spanId, traceId: agent.traceId })),
+        );
+
+        const { traceId: targetTraceId, spanId: targetSpanId } = agent;
+        const name = 'scorer run';
+        const type = SpanType.SCORER_RUN;
+        const scorer = bridge.createSpan({ type, name, metadata: { targetTraceId, targetSpanId } })!;
+        await bridge.exportTracingEvent(ended(makeSpan({ type, name, id: scorer.spanId, traceId: scorer.traceId })));
+
+        expect(scorer.traceId).not.toBe(targetTraceId);
+        expect(scorer.externalParentSpanId).toBeUndefined();
+        const links = spans.find(span => span.name === name)?.meta['_dd.span_links'];
+        expect(JSON.parse(links ?? '[]')).toMatchObject([{ trace_id: targetTraceId, span_id: targetSpanId }]);
+      });
+    } finally {
+      propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = original;
+      apm.mockRestore();
     }
   });
 

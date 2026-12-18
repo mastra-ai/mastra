@@ -13,6 +13,7 @@
   "integrations/opencode/e2e/contract": "loads the built plugin into an in-process OpenCode host",
   "integrations/opencode/e2e/gui": "runs the built desktop bundle in jsdom",
   "observability/_test-utils/import.test.ts": "imports the built package entry points",
+  "observability/datadog/src/bundled-consumer.test.ts": "bundles the built package into a consumer app with esbuild",
   "observability/deepeval/src/tracing.test.ts": "a third-party dependency requires @mastra/core's CJS build",
   "observability/mastra/src/error-count.compat.test.ts": "loads the built CJS output",
   "observability/mastra/src/execution-outcomes.compat.test.ts": "loads the built CJS output",

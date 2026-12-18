@@ -22,6 +22,7 @@ import type {
   SandboxCloneOptions,
   SandboxProcessManager,
   SandboxInfo,
+  SandboxComputer,
   SandboxNetworking,
   SandboxStartResult,
   SpawnProcessOptions,
@@ -30,8 +31,11 @@ import { MastraSandbox, SandboxError, SandboxNotReadyError } from '@mastra/core/
 import { AuthenticationError, SandboxNotRunningError, SandboxUnreachableError, TimeoutError } from 'e2b';
 import type { PlatformClientOptions, PlatformRequestOptions } from './client.js';
 import { PlatformApiError, PlatformClient } from './client.js';
+import { COMPUTER_VIEWER_PORT, createLazyPlatformComputer } from './computer-loader.js';
+import type { PlatformComputer } from './computer.js';
 import type { E2BCommandsFactory, E2BFiles, E2BFilesFactory, ExecLease } from './e2b-exec.js';
 import { commandsForLease, e2bFilesForLease } from './e2b-exec.js';
+import { experimentalComputerEnabled } from './experimental.js';
 import { isBrokenSandboxError, PlatformSandboxFilesystem } from './sandbox-filesystem.js';
 import type { SandboxTemplateBuilder, SerializedSandboxTemplate } from './template.js';
 import { getSandboxTemplateBuildEnvs, serializeSandboxTemplate } from './template.js';
@@ -89,6 +93,21 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
   e2bFilesFactory?: E2BFilesFactory;
   /** Injected E2B commands-API handle used by {@link PlatformSandbox.processes} in tests. */
   e2bCommandsFactory?: E2BCommandsFactory;
+  /**
+   * Give the agent the Linux desktop booted by a template built with
+   * `.desktop()`: screenshots, mouse, keyboard and the accessibility tree,
+   * exposed as `sandbox.computer` and the workspace
+   * `mastra_workspace_computer_*` tools. Needs a `template` (a builder with
+   * `.desktop()` or a template resolver that returns one; a
+   * `seedCheckpointName` alone is not enough); E2B only.
+   * `sandbox.computer.streamUrl()` returns a noVNC viewer link for a human.
+   *
+   * Give the agent `defaultOptions: { toolCallConcurrency: 1 }`: by default the tool calls of
+   * one model step run concurrently and can reach the desktop out of order.
+   *
+   * @experimental Ignored unless `MASTRA_EXPERIMENTAL_COMPUTER=true`.
+   */
+  computer?: boolean;
 }
 
 interface ExecLeaseResponse {
@@ -539,6 +558,12 @@ export class PlatformSandbox extends MastraSandbox {
    * signing in to the platform, and anyone else is turned away. The URL
    * doesn't expire, so it's the one to share.
    */
+  /**
+   * The agent's desktop, present when the sandbox was created with
+   * `computer: true` and `MASTRA_EXPERIMENTAL_COMPUTER=true`.
+   */
+  declare readonly computer?: SandboxComputer;
+
   readonly networking: SandboxNetworking = {
     getPortUrl: async (port: number): Promise<string | null> => (await this._previewGrant(port))?.url ?? null,
   };
@@ -596,6 +621,8 @@ export class PlatformSandbox extends MastraSandbox {
   private readonly _publicPorts?: boolean;
   private readonly _env: Record<string, string>;
   private readonly _timeout?: number;
+  private readonly _computerEnabled: boolean;
+  private _platformComputer?: PlatformComputer;
   private readonly _instructionsOverride?: InstructionsOption;
   private _createdAt: Date | null = null;
   private readonly _e2bFilesFactory: E2BFilesFactory;
@@ -640,6 +667,37 @@ export class PlatformSandbox extends MastraSandbox {
     });
     this.id = options.id ?? this.generateId();
     this._client = new PlatformClient(options);
+    this._computerEnabled = options.computer === true && experimentalComputerEnabled();
+    if (this._computerEnabled) {
+      const template = options.template;
+      // The desktop env is set at create time from the template's desktop op, so a checkpoint alone is not enough.
+      if (template === undefined) {
+        throw new Error('PlatformSandbox computer needs a template with the desktop: template: Template().desktop()');
+      }
+      // A resolver is checked lazily: without `.desktop()` the first computer call reports a missing desktop.
+      if (
+        typeof template !== 'function' &&
+        !serializeSandboxTemplate(template).operations.some(op => op.method === 'desktop')
+      ) {
+        throw new Error('PlatformSandbox computer needs the desktop in its template: add .desktop() to the template');
+      }
+      this.computer = createLazyPlatformComputer(
+        {
+          exec: (command, args, opts) => this.executeCommand(command, args, { timeout: opts.timeout, env: opts.env }),
+          viewerUrl: async () => {
+            const base = await this.networking.getPortUrl(COMPUTER_VIEWER_PORT);
+            if (!base) return null;
+            const url = new URL('vnc.html', base);
+            url.searchParams.set('autoconnect', '1');
+            url.searchParams.set('resize', 'scale');
+            url.searchParams.set('path', 'websockify');
+            return url.toString();
+          },
+          template: template !== undefined && typeof template !== 'function' ? 'builder' : 'prebuilt',
+        },
+        computer => (this._platformComputer = computer),
+      );
+    }
     this._environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID ?? '';
     if (!this._environmentId && !options.sandboxId) throw new Error('environmentId is required');
     this._sandboxId = options.sandboxId;
@@ -784,6 +842,7 @@ export class PlatformSandbox extends MastraSandbox {
       ...(this._instructionsOverride !== undefined && { instructions: this._instructionsOverride }),
       e2bFilesFactory: this._e2bFilesFactory,
       e2bCommandsFactory: this._e2bCommandsFactory,
+      ...(this._computerEnabled && { computer: true }),
     });
     clone._templateDefinition = this._templateDefinition ? structuredClone(this._templateDefinition) : undefined;
     clone._templateBuildEnvs = this._templateBuildEnvs ? { ...this._templateBuildEnvs } : undefined;
@@ -888,6 +947,8 @@ export class PlatformSandbox extends MastraSandbox {
     const requestMs = Date.now() - requestStartedAt;
     const json = (await response.json()) as CreateSandboxResponse;
     this._sandboxId = json.id;
+    // A new VM: its desktop has not been checked yet.
+    this._platformComputer?.resetReadiness();
     this._createdAt = json.createdAt ? new Date(json.createdAt) : new Date();
     this.templatePending = json.templatePending;
     this._logStartComplete(json.id, startedAt, requestMs, 'provision');
@@ -973,6 +1034,7 @@ export class PlatformSandbox extends MastraSandbox {
     // Drop only what is tied to this process: the exec lease. The next exec
     // mints a fresh one.
     this._lease = null;
+    this._platformComputer?.resetReadiness();
   }
 
   /**
@@ -1016,6 +1078,8 @@ export class PlatformSandbox extends MastraSandbox {
     // The exec lease was minted for the sandbox before the reboot; the next exec mints a fresh one.
     this._lease = null;
     this._awake = undefined;
+    // The reboot starts a new desktop: check it again before the next computer action.
+    this._platformComputer?.resetReadiness();
     (this.processes as PlatformCommandsProcessManager)._handleSandboxRestart();
   }
 

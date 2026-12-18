@@ -38,6 +38,7 @@ import {
   INTERNAL_APPROVAL_KEYS,
   runBeforeApprovalChecks,
 } from '../../../../loop/workflows/agentic-execution/tool-approval-verdict';
+import { formatToolNotFoundMessage } from '../../../../loop/workflows/errors';
 import type { Mastra } from '../../../../mastra';
 import type { MastraMemory } from '../../../../memory/memory';
 import type { MemoryConfig } from '../../../../memory/types';
@@ -1139,16 +1140,21 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       };
 
       if (!tool || isHiddenByActiveTools) {
-        const availableToolNames =
-          effectiveActiveTools ??
-          Object.keys(
-            hasAuthoritativeToolSnapshot ? (registryEntry?.tools ?? {}) : (rebuiltTools ?? registryEntry?.tools ?? {}),
-          );
-        const availableToolsStr =
-          availableToolNames.length > 0 ? ` Available tools: ${availableToolNames.join(', ')}` : '';
+        // Only name tools this step actually offers: an activeTools allowlist can
+        // list tools (such as load_tool in auto-load mode) that are not in the tool map.
+        // Without a tool map (no run registry, tool resolved through mastra), keep the allowlist.
+        const stepToolMap = hasAuthoritativeToolSnapshot
+          ? registryEntry?.tools
+          : (rebuiltTools ?? registryEntry?.tools);
+        const offeredToolNames = Object.keys(stepToolMap ?? {});
+        const availableToolNames = effectiveActiveTools
+          ? stepToolMap
+            ? effectiveActiveTools.filter(name => offeredToolNames.includes(name))
+            : effectiveActiveTools
+          : offeredToolNames;
         const error = {
           name: 'ToolNotFoundError',
-          message: `Tool "${toolName}" not found.${availableToolsStr}. Call tools by their exact name only — never add prefixes, namespaces, or colons.`,
+          message: formatToolNotFoundMessage(toolName, availableToolNames),
         };
         await publishUnrunToolError(error);
         return {

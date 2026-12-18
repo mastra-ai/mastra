@@ -1,7 +1,7 @@
 {
   "name": "@mastra/playground-ui",
   "type": "module",
-  "version": "75.0.0-alpha.13",
+  "version": "75.1.0",
   "description": "Mastra Playground components",
   "sideEffects": [
     "**/*.css"
@@ -200,7 +200,7 @@
     "@hello-pangea/dnd": "^18.0.1",
     "@json-render/core": "^0.22.0",
     "@json-render/react": "^0.22.0",
-    "@lezer/common": "^1.5.4",
+    "@lezer/common": "^1.5.7",
     "@lezer/highlight": "^1.2.5",
     "@lukeed/uuid": "^2.0.1",
     "@mastra/json-render": "workspace:^",
@@ -227,7 +227,7 @@
     "react-hook-form": "^7.91.0",
     "react-markdown": "^9.1.0",
     "react-resizable-panels": "^4.15.0",
-    "recharts": "^3.10.1",
+    "recharts": "^3.11.3",
     "remark-gfm": "^4.0.1",
     "remend": "^1.4.0",
     "sonner": "catalog:",
@@ -278,7 +278,7 @@
     "@types/d3-force": "^3.0.10",
     "@types/json-schema": "^7.0.15",
     "@types/mdast": "^4.0.4",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@types/papaparse": "^5.5.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

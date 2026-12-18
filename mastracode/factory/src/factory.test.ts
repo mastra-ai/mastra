@@ -14,6 +14,7 @@ import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { MastraBrowser } from '@mastra/core/browser';
 import { AgentControllerChannels } from '@mastra/core/channels';
+import { EventEmitterPubSub } from '@mastra/core/events';
 import { Knowledge } from '@mastra/core/knowledge';
 import { MastraGateway } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
@@ -989,14 +990,15 @@ describe('MastraFactory.prepare', () => {
       storage: fakeStorage(),
       sandbox: new PlainSandbox(),
     }).prepare();
-    expect(plain).not.toHaveProperty('workflows');
+    // The default board engine's `factory-board` workflow is registered either way.
+    expect(Object.keys(plain.workflows ?? {})).toEqual(['factory-board']);
 
     const building = await new MastraFactory({
       secretEncryption,
       storage: fakeStorage(),
       sandbox: new BuildingSandbox(),
     }).prepare();
-    expect(Object.keys(building.workflows ?? {})).toEqual(['factory-environment-build']);
+    expect(Object.keys(building.workflows ?? {}).sort()).toEqual(['factory-board', 'factory-environment-build']);
     expect(building.workflows?.['factory-environment-build']?.id).toBe('factory-environment-build');
   });
 
@@ -1488,6 +1490,61 @@ describe('MastraFactory.prepare', () => {
     const config = await prepareFactory({ storage: fakeStorage(), pubsub });
     expect(config.pubsub).toBe(pubsub);
     expect(config.crossProcessPubSub).toBe(true);
+  });
+
+  // A Factory sets agentEngine whatever MASTRACODE_EXPERIMENTAL_AGENT says; the code SDK's
+  // tests cover that the option wins over the environment.
+  it('mounts sessions on the evented agent engine', async () => {
+    const config = await prepareFactory({ storage: fakeStorage() });
+    expect(config.agentEngine).toBe('evented');
+  });
+
+  describe('startup warning about runs a stopped process held', () => {
+    const warnings = () =>
+      vi
+        .mocked(console.warn)
+        .mock.calls.map(call => String(call[0]))
+        .filter(message => message.includes('does not redeliver'));
+
+    beforeEach(() => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      vi.mocked(console.warn).mockRestore();
+    });
+
+    it('warns on the default in-process pubsub that runs fail when their process stops, and to run one process', async () => {
+      await prepareFactory({ storage: fakeStorage() });
+      expect(warnings()).toEqual([
+        expect.stringMatching(
+          /EventEmitterPubSub.*fails instead of continuing.*run a single Factory process.*@mastra\/redis-streams/,
+        ),
+      ]);
+    });
+
+    it('warns without the single-process advice on a cross-process pubsub that does not redeliver', async () => {
+      class CrossProcessPubSub extends EventEmitterPubSub {
+        override get deliversAcrossProcesses() {
+          return true;
+        }
+      }
+      await prepareFactory({ storage: fakeStorage(), pubsub: new CrossProcessPubSub() });
+      expect(warnings()).toEqual([expect.not.stringContaining('single Factory process')]);
+      expect(warnings()).toHaveLength(1);
+    });
+
+    it('does not warn on a pubsub that redelivers', async () => {
+      class RedeliveringPubSub extends EventEmitterPubSub {
+        override get deliversAcrossProcesses() {
+          return true;
+        }
+        override get redeliversUnacked() {
+          return true;
+        }
+      }
+      await prepareFactory({ storage: fakeStorage(), pubsub: new RedeliveringPubSub() });
+      expect(warnings()).toEqual([]);
+    });
   });
 
   it('calls provider.init once with the factory context', async () => {
@@ -2437,7 +2494,7 @@ describe('MastraFactory.prepare', () => {
         'review',
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       // Head validation still runs as the App; only the published review changes identity.
       expect(getPullRequest).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2450,7 +2507,7 @@ describe('MastraFactory.prepare', () => {
     it('falls back to the worker PAT when no reviewer PAT is configured', async () => {
       const { createReview, review } = await reviewFactory({ pat: 'ghp_worker' }, 'review');
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_worker' } }),
       );
@@ -2459,7 +2516,7 @@ describe('MastraFactory.prepare', () => {
     it('posts as the App in a review session when the org has no PAT configured', async () => {
       const { createReview, settingsGet, review } = await reviewFactory({}, 'review');
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2472,7 +2529,7 @@ describe('MastraFactory.prepare', () => {
         'builder',
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2485,7 +2542,7 @@ describe('MastraFactory.prepare', () => {
         null,
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2499,7 +2556,7 @@ describe('MastraFactory.prepare', () => {
         { interactive: true },
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' } }),
       );
@@ -2540,7 +2597,7 @@ describe('MastraFactory.prepare', () => {
         { settingsError: new Error('integration settings storage is unavailable') },
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toMatchObject({ id: 'review-1' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -3389,6 +3446,20 @@ describe('MastraFactory.prepare', () => {
         isOrganizationAdmin: vi.fn(async (_orgId: string, userId: string) => admins.has(userId)),
       }),
       publicUrl: 'https://factory.example.com',
+      // A service issues come in from, so the intake settings routes are served.
+      integrations: [
+        fakeIntegration({
+          id: 'tracker',
+          intake: {
+            listSources: async () => [{ id: 'team-1', name: 'Platform', type: 'team' }],
+            listItems: async () => ({ items: [], nextCursor: null }),
+            listIssues: async () => ({ issues: [], nextCursor: null }),
+            getIssue: async () => null,
+            createComment: async () => null,
+            updateIssue: async () => null,
+          },
+        }),
+      ],
       tools: ({ requestContext }) => {
         toolsResolvedFor.push(requestContext.get('user'));
         return { deploy_preview: { description: 'Deploy a preview.', execute: async () => ({}) } };
@@ -3637,6 +3708,35 @@ describe('MastraFactory.prepare', () => {
     const ownMemory = JSON.parse((await callTool('member', 'factory_memory_settings_get')).text);
     expect(ownMemory.config).toMatchObject({ observationThreshold: 30_000, observer: { model: 'auto' } });
     expect(ownMemory).toEqual(await servedTo('member', '/web/config/om'));
+
+    // Intake: anyone reads it; only an admin picks sources and binds them to the Factory.
+    const intakeWrites = [
+      'factory_intake_config_update',
+      'factory_intake_binding_set',
+      'factory_intake_binding_delete',
+    ];
+    expect(viewerTools).toEqual(
+      expect.arrayContaining([
+        'factory_intake_config_get',
+        'factory_intake_binding_list',
+        'factory_intake_source_list',
+        'factory_intake_item_list',
+      ]),
+    );
+    for (const name of intakeWrites) expect(memberTools).not.toContain(name);
+    const ownerTools = await listTools('owner');
+    expect(ownerTools.map(tool => tool.name)).toEqual(expect.arrayContaining(intakeWrites));
+    const bindingTool = ownerTools.find(tool => tool.name === 'factory_intake_binding_set');
+    expect(JSON.stringify(bindingTool?.inputSchema)).toContain('factory_project_get');
+    expect(JSON.parse((await callTool('viewer', 'factory_intake_config_get')).text)).toEqual(
+      await servedTo('viewer', '/web/intake/config'),
+    );
+    expect(JSON.parse((await callTool('viewer', 'factory_intake_binding_list')).text)).toEqual(
+      await servedTo('viewer', '/web/intake/bindings'),
+    );
+    expect(JSON.parse((await callTool('viewer', 'factory_intake_source_list')).text)).toEqual(
+      await servedTo('viewer', '/web/intake/sources'),
+    );
 
     // An admin-only setting changes for an admin; access is looked up on every request,
     // so once the provider stops naming them admin, the tool is gone.
