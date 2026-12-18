@@ -51,9 +51,9 @@ interface SessionFacts {
 async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScope): Promise<SessionFacts> {
   const project = { orgId: scope.orgId, factoryProjectId: scope.factoryProjectId };
   await deps.workItems.ensureReady();
-  const [sessions, [cards, isolatedSessionIds], boards, { decisions }] = await Promise.all([
+  const [sessions, [cards, runResources], boards, { decisions }] = await Promise.all([
     deps.projectSessions({ ...project, viewerUserId: scope.userId }),
-    deps.sessionCards(project).then(async cards => [cards, await isolatedSessions(deps, project, cards)] as const),
+    deps.sessionCards(project).then(async cards => [cards, await cardRunResources(deps, project, cards)] as const),
     deps.boards.load(project),
     deps.workItems.listDeferredDecisionPage({
       ...project,
@@ -69,7 +69,7 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
     viewerUserId: scope.userId,
     seen,
     cardSessionIds,
-    isolatedSessionIds,
+    runResources,
     session: sessionId => sessions.get(sessionId),
   });
   const { parked } = live;
@@ -91,18 +91,18 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
   };
 }
 
-/** The cards' sessions whose runs keep their own id as resource (untrusted content), as their bindings record. */
-async function isolatedSessions(
+/** The resource each card's session runs on, as its latest run binding records. */
+async function cardRunResources(
   deps: SessionRowRouteDependencies,
   { orgId, factoryProjectId }: ProjectScope,
   cards: readonly Card[],
-): Promise<ReadonlySet<string>> {
+): Promise<ReadonlyMap<string, string>> {
   const bindings = await deps.workItems.listRunBindings(
     orgId,
     factoryProjectId,
     cards.map(card => card.id),
   );
-  return new Set(bindings.flatMap(binding => (binding.resourceId === binding.sessionId ? [binding.sessionId] : [])));
+  return new Map(bindings.map(binding => [binding.sessionId, binding.resourceId]));
 }
 
 export function sessionRowOperations(deps: SessionRowRouteDependencies): FactoryOperation[] {

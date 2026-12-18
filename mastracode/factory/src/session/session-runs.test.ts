@@ -30,11 +30,11 @@ function row(
 
 /**
  * What the session routes ask for one reader: the sessions it sees, the sessions the project's cards name,
- * and those of them isolated under their own id.
+ * and the resource their run bindings put them on.
  */
 function query(
   rows: RowSession[],
-  { viewer = 'u1', cards = [], isolated = [] }: { viewer?: string; cards?: string[]; isolated?: string[] } = {},
+  { viewer = 'u1', cards = [], bound = {} }: { viewer?: string; cards?: string[]; bound?: Record<string, string> } = {},
 ) {
   const sessions = new ProjectSessions(rows);
   return {
@@ -43,7 +43,7 @@ function query(
     viewerUserId: viewer,
     seen: sessions.seenBy(viewer),
     cardSessionIds: new Set(cards),
-    isolatedSessionIds: new Set(isolated),
+    runResources: new Map(Object.entries(bound)),
     session: (sessionId: string) => sessions.get(sessionId),
   };
 }
@@ -135,12 +135,23 @@ describe('a Factory session on a real controller', () => {
         expect(await readSessionRuns(sources, reader), host).toEqual(facts(['chat'], ['chat'])),
       );
     }
+
+    // No event says the gate was answered, so Factory announces the gated call's end: no one waits by then.
+    const readOnAnswer = new Promise(resolve => {
+      const stop = session.subscribe(event => {
+        if (event.type !== 'tool_end') return;
+        stop();
+        resolve(Promise.all(Object.values(hosts).map(sources => readSessionRuns(sources, reader))));
+      });
+    });
+    expect(session.respondToToolApproval({ decision: 'approve', toolCallId: 'call-1' })).toEqual({ accepted: true });
+    await expect(readOnAnswer).resolves.toEqual(Object.values(hosts).map(() => facts(['chat'], [])));
   });
 
   it('shows a session isolated for untrusted work waiting, though its run sits under its own id', async () => {
     // A run on a pull request keeps its own resource, so it neither reads nor plants the project's memory.
     const { session, events, ask, hosts } = await sessionAsking({ sessionId: 'review', resourceId: 'review' });
-    const reader = query([row('review'), row('quiet')], { cards: ['review'], isolated: ['review'] });
+    const reader = query([row('review'), row('quiet')], { cards: ['review'], bound: { review: 'review' } });
 
     void session.sendMessage({ content: 'review the pull request' }).catch(() => {});
     await vi.waitFor(() => expect(session.run.isRunning()).toBe(true));
@@ -310,12 +321,37 @@ describe('readSessionRuns', () => {
     await expect(readSessionRuns(sources(workflows, runs), reader)).resolves.toEqual(facts(['their-card', 'old'], []));
   });
 
-  it("lists parked runs only under the project's, the reader's and isolated sessions' resources, so others' parked runs cost the read nothing", async () => {
+  it("reaches a private session a person put on a card where its binding put the run, but no other name under that person's resource", async () => {
+    const workflows = await workflowsStore();
+    // A trusted run keeps the resource its session already had: its owner's, for a private session.
+    await park(workflows, 'their-card-asks', { threadId: 'their-card', resourceId: 'u2' });
+    const runs = [
+      { runId: 'their-card-asks', threadId: 'their-card', resourceId: 'u2' },
+      { runId: 'a', threadId: 'their-other', resourceId: 'u2' },
+      { runId: 'b', threadId: 'planted', resourceId: 'u2' },
+    ];
+    const sessions = [
+      row('their-card', { userId: 'u2', visibility: 'private' }),
+      row('their-other', { userId: 'u2', visibility: 'private' }),
+      row('her-card', { userId: 'u3', visibility: 'private' }),
+    ];
+    const cards = { cards: ['their-card', 'her-card'], bound: { 'their-card': 'u2', 'her-card': 'u3' } };
+    const source = sources(workflows, runs, { planted: 'her-card' });
+
+    await expect(readSessionRuns(source, query(sessions, { ...cards, viewer: 'u2' }))).resolves.toEqual(
+      facts(['their-card', 'their-other'], ['their-card']),
+    );
+    await expect(readSessionRuns(source, query(sessions, cards))).resolves.toEqual(
+      facts(['their-card'], ['their-card']),
+    );
+  });
+
+  it("lists parked runs only under the project's, the reader's and the cards' bound resources, so others' parked runs cost the read nothing", async () => {
     const workflows = await workflowsStore();
     await park(workflows, 'shared-asks', { threadId: 'chat', resourceId: PROJECT });
     await park(workflows, 'review-asks', { threadId: 'review', resourceId: 'review' });
     const listings = vi.spyOn(workflows, 'listWorkflowRuns');
-    const reader = query([row('chat'), row('review')], { cards: ['review'], isolated: ['review'] });
+    const reader = query([row('chat'), row('review')], { cards: ['review'], bound: { review: 'review' } });
 
     await expect(readSessionRuns(sources(workflows, []), reader)).resolves.toEqual(facts([], ['chat', 'review']));
     const before = listings.mock.calls.length;
