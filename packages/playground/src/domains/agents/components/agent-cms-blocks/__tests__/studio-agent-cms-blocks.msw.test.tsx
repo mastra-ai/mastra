@@ -1,13 +1,17 @@
 import { EditorView } from '@codemirror/view';
+import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  activatedVersion,
   agentsBeforeTone,
   agentsUsingTone,
   emptyStoredAgents,
+  firstVersionOf,
+  greetingPromptBlock,
   ordersPromptBlock,
   promptBlock,
   storedPromptBlockList,
@@ -52,6 +56,33 @@ const stubLookups = ({ agents = emptyStoredAgents, published = storedPromptBlock
     http.get(`${TEST_BASE_URL}/api/stored/agents`, () => HttpResponse.json(agents)),
     http.get(BLOCKS_URL, () => HttpResponse.json(published)),
   );
+
+/**
+ * Answers a new block's create and the publish that follows it, recording each request in `calls`. Pass `answerCreate`
+ * to hold the create's response until the test lets it through.
+ */
+const stubCreateAndPublish = (
+  block: StoredPromptBlockResponse,
+  { calls, answerCreate }: { calls: unknown[]; answerCreate?: Promise<void> },
+) => {
+  const version = firstVersionOf(block);
+  const versionId = version.versions[0].id;
+  server.use(
+    http.post(BLOCKS_URL, async ({ request }) => {
+      calls.push({ create: await request.json() });
+      await answerCreate;
+      return HttpResponse.json(block);
+    }),
+    http.get(`${BLOCKS_URL}/${block.id}/versions`, () => {
+      calls.push('list versions');
+      return HttpResponse.json(version);
+    }),
+    http.post(`${BLOCKS_URL}/${block.id}/versions/${versionId}/activate`, () => {
+      calls.push(`activate ${versionId}`);
+      return HttpResponse.json(activatedVersion(versionId));
+    }),
+  );
+};
 
 const stubBlock = (block: ReturnType<typeof promptBlock>) =>
   server.use(http.get(`${BLOCKS_URL}/${block.id}`, () => HttpResponse.json(block)));
@@ -429,16 +460,77 @@ describe('StudioAgentCMSBlocks', () => {
     });
   });
 
+  describe('creating the first shared block from the picker', () => {
+    const createGreeting = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+      choose(await screen.findByRole('menuitem', { name: 'Shared block' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'New shared block' }));
+      const form = await screen.findByRole('dialog', { name: 'New shared block' });
+      fireEvent.change(within(form).getByRole('textbox', { name: 'Name' }), { target: { value: 'Greeting' } });
+      fireEvent.change(within(form).getByRole('textbox', { name: 'Instructions' }), {
+        target: { value: 'Greet {{customer}} by name.' },
+      });
+      fireEvent.click(within(form).getByRole('button', { name: 'Create' }));
+    };
+
+    it('creates and publishes the block, then references it at the end', async () => {
+      stubLookups();
+      const calls: unknown[] = [];
+      stubCreateAndPublish(greetingPromptBlock, { calls });
+      const orders = createInstructionBlock('Answer questions about orders.');
+      renderBlocks([orders]);
+
+      await createGreeting();
+
+      await waitFor(() =>
+        expect(onChange).toHaveBeenCalledWith([
+          orders,
+          expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'greeting' }),
+        ]),
+      );
+      expect(calls).toEqual([
+        { create: { name: 'Greeting', content: 'Greet {{customer}} by name.' } },
+        'list versions',
+        'activate greeting-v1',
+      ]);
+    });
+
+    it('adds the reference to the instructions as they are once the create answers', async () => {
+      stubLookups();
+      let letCreateThrough: () => void = () => {};
+      const answerCreate = new Promise<void>(resolve => {
+        letCreateThrough = resolve;
+      });
+      const calls: unknown[] = [];
+      stubCreateAndPublish(greetingPromptBlock, { calls, answerCreate });
+      const orders = createInstructionBlock('Answer questions about orders.');
+      const { rerender } = renderBlocks([orders]);
+
+      await createGreeting();
+      await waitFor(() => expect(calls).toHaveLength(1));
+      rerender(
+        <TestLinkProvider>
+          <TooltipProvider>
+            <StudioAgentCMSBlocks items={[]} onChange={onChange} />
+          </TooltipProvider>
+        </TestLinkProvider>,
+      );
+      letCreateThrough();
+
+      await waitFor(() =>
+        expect(onChange).toHaveBeenCalledWith([
+          expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'greeting' }),
+        ]),
+      );
+      expect(onChange).not.toHaveBeenCalledWith(expect.arrayContaining([orders]));
+    });
+  });
+
   describe('saving a text block as a prompt block', () => {
     it('creates the prompt block and references it in the block’s place', async () => {
       stubLookups();
-      const created: unknown[] = [];
-      server.use(
-        http.post(BLOCKS_URL, async ({ request }) => {
-          created.push(await request.json());
-          return HttpResponse.json(ordersPromptBlock);
-        }),
-      );
+      const calls: unknown[] = [];
+      stubCreateAndPublish(ordersPromptBlock, { calls });
       renderBlocks([createInstructionBlock('Answer questions about orders.')]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Actions for Block 1' }));
@@ -452,7 +544,12 @@ describe('StudioAgentCMSBlocks', () => {
           expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'orders' }),
         ]),
       );
-      expect(created).toEqual([expect.objectContaining({ name: 'Orders', content: 'Answer questions about orders.' })]);
+      // Published, so the agent can be saved with the reference.
+      expect(calls).toEqual([
+        { create: expect.objectContaining({ name: 'Orders', content: 'Answer questions about orders.' }) },
+        'list versions',
+        'activate orders-v1',
+      ]);
     });
   });
 });
