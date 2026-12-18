@@ -33,12 +33,19 @@ const FEED_LIMIT = 200;
 /** Activity this recent counts as the agent being active. */
 const ACTIVE_MS = 10 * 60_000;
 const OPERATOR = 'operator';
+/** Failed runs this recent mark an agent as failing. */
+export const FAILURE_WINDOW_MS = 24 * 60 * 60_000;
+/** Failed traces read per load to count each agent's failures. */
+export const FAILURE_SCAN = 100;
 
 export interface FleetHandlers {
   onOpenAgent: (agentId: string) => void;
   onOpenThread: (agentId: string, threadId: string) => void;
   /** The Operator row: the Workstation section, where coding runs report. */
   onOpenOperator: () => void;
+  /** Hands an agent with recent failed runs to Operator to diagnose. */
+  /** `uncounted` when Fleet's capped scan found none of the agent's failures, so Operator looks past it. */
+  onDiagnose: (agent: { id: string; name: string; uncounted?: boolean }) => void;
   openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
   /** This session's coding runs, newest first. */
   codingRuns: () => readonly CodingRunRecord[];
@@ -53,6 +60,8 @@ interface FleetAgent {
   open: number;
   due: number;
   schedules: { active: number; paused: number };
+  /** Failed runs in the last `FAILURE_WINDOW_MS`; undefined when the traces couldn't be read. */
+  failed?: number;
   /** Set when the agent's threads couldn't be read. */
   error?: string;
   /** Set when the agent hadn't answered by the time the rest of the fleet had; its last read is shown. */
@@ -76,6 +85,10 @@ interface Fleet {
   events: FleetEvent[];
   /** Why the schedules column is empty, when the read failed. */
   schedulesError?: string;
+  /** Why failures aren't counted, when the traces read failed. */
+  failuresError?: string;
+  /** More failed runs than one read covers: the counts are a floor. */
+  failuresCapped?: boolean;
 }
 
 /** One agent's part of a fleet read. */
@@ -250,13 +263,35 @@ export async function readFleet(
     maxAge: Infinity,
   },
 ): Promise<Fleet> {
-  // Both lists take the read's signal, so a read given up on or left behind closes its requests.
-  const [listed, schedules] = await Promise.all([
+  // The lists take the read's signal, so a read given up on or left behind closes its requests.
+  const [listed, schedules, failures] = await Promise.all([
     project.listAgents({ signal }),
     project.schedules.list({}, { signal }).then(
       rows => ({ rows, error: undefined as string | undefined }),
       (error: unknown) => ({ rows: [], error: describeError(error) }),
     ),
+    // One read of recent failed traces, across environments, counted per agent.
+    project
+      .getObservability({ signal })
+      .then(observability =>
+        observability.listTraces({
+          status: 'error',
+          startedAfter: new Date(Date.now() - FAILURE_WINDOW_MS),
+          allEnvironments: true,
+          perPage: FAILURE_SCAN,
+          signal,
+        }),
+      )
+      .then(
+        page => {
+          const counts = new Map<string, number>();
+          for (const trace of page.items)
+            if (trace.entityType === 'agent' && trace.entityId)
+              counts.set(trace.entityId, (counts.get(trace.entityId) ?? 0) + 1);
+          return { counts, capped: page.hasMore, error: undefined as string | undefined };
+        },
+        (error: unknown) => ({ counts: undefined, capped: false, error: describeError(error) }),
+      ),
   ]);
   const entries = Object.entries(listed);
   // Reads carried for agents no longer shown are given up.
@@ -282,6 +317,7 @@ export async function readFleet(
         model: safeText([summary.provider, summary.modelId].filter(Boolean).join('/') || '—'),
         open: 0,
         due: 0,
+        ...(failures.counts ? { failed: failures.counts.get(id) ?? 0 } : {}),
         schedules: {
           active: scheduled.filter(row => row.status === 'active').length,
           paused: scheduled.filter(row => row.status === 'paused').length,
@@ -317,21 +353,25 @@ export async function readFleet(
         pending = started;
         carry.pending.set(id, pending);
       }
+      // What this read knows afresh wins over a carried or earlier read's threads.
+      const current = ({ failed: _failed, slow: _slow, ...threads }: FleetAgent): FleetAgent => ({
+        ...threads,
+        name: agent.name,
+        model: agent.model,
+        schedules: agent.schedules,
+        ...(agent.failed === undefined ? {} : { failed: agent.failed }),
+      });
       // A read that settled since the last fleet read stays carried until a fleet read shows it,
       // so a slow agent's answer is never dropped between polls.
       const entry = pending;
       const outcome = await Promise.race([entry.read, patient]);
       if (outcome !== 'late') {
         if (!signal.aborted && carry.pending.get(id) === entry) carry.pending.delete(id);
-        return { agent: { ...outcome.agent, schedules: agent.schedules }, events: outcome.events };
+        return { agent: current(outcome.agent), events: outcome.events };
       }
       const before = carry.previous?.agents.find(row => row.id === id);
       return {
-        agent: {
-          ...(before && !before.error ? { ...before, slow: undefined } : agent),
-          schedules: agent.schedules,
-          slow: note,
-        },
+        agent: { ...current(before && !before.error ? before : agent), slow: note },
         events: before ? (carry.previous?.events ?? []).filter(event => event.agentId === id) : [],
       };
     }),
@@ -342,6 +382,8 @@ export async function readFleet(
     total: entries.length,
     events: events.slice(0, FEED_LIMIT),
     ...(schedules.error ? { schedulesError: schedules.error } : {}),
+    ...(failures.error ? { failuresError: failures.error } : {}),
+    ...(failures.capped ? { failuresCapped: true } : {}),
   };
 }
 
@@ -621,6 +663,8 @@ export class FleetView extends Screen {
         ? { text: 'running', color: theme.success }
         : { text: 'idle', color: theme.muted };
     if (agent.error) return { text: 'read failed', color: theme.error };
+    if (agent.failed)
+      return { text: `${agent.failed}${this.#fleet?.failuresCapped ? '+' : ''} failed`, color: theme.error };
     if (agent.slow) return { text: 'slow', color: theme.warning };
     if (agent.due) return { text: `owes ${agent.due}`, color: theme.warning };
     if (agent.lastActivity && now - agent.lastActivity < ACTIVE_MS) return { text: 'active', color: theme.success };
@@ -637,7 +681,7 @@ export class FleetView extends Screen {
       this.changed();
     }
     // The selected row left in a refresh: show where the cursor is now rather than act on it.
-    if (lost && (isKey(data, 'enter') || data === 'd')) {
+    if (lost && (isKey(data, 'enter') || data === 'd' || data === 'f')) {
       this.#notice = `The ${lost === 'agents' ? 'agent' : 'event'} you had selected is gone after a refresh; the cursor moved.`;
       this.changed();
       return true;
@@ -659,6 +703,23 @@ export class FleetView extends Screen {
     }
     if (isKey(data, 'enter')) {
       this.#open(this.#pane, this.#pane === 'agents' ? this.#agentCursor : this.#feedCursor);
+      return true;
+    }
+    if (data === 'f') {
+      const agentId = this.#pane === 'agents' ? agents[this.#agentCursor]?.id : events[this.#feedCursor]?.agentId;
+      const agent = agents.find(row => row.id === agentId);
+      if (!agent || agent.id === OPERATOR) return true;
+      if (agent.failed) this.handlers.onDiagnose({ id: agent.id, name: agent.name });
+      // The scan stopped at the project's newest failures; Operator reads this agent's own.
+      else if (agent.failed === 0 && this.#fleet?.failuresCapped)
+        this.handlers.onDiagnose({ id: agent.id, name: agent.name, uncounted: true });
+      else {
+        this.#notice =
+          agent.failed === 0
+            ? `${agent.name} has no failed runs in the last 24 hours.`
+            : `Failed runs couldn't be read: ${this.#fleet?.failuresError ?? 'no traces yet'}`;
+        this.changed();
+      }
       return true;
     }
     if (data === 'd') {
@@ -733,10 +794,12 @@ export class FleetView extends Screen {
 
     const owing = agents.filter(agent => agent.due).length;
     const scheduled = agents.filter(agent => agent.schedules.active).length;
+    const failing = agents.filter(agent => agent.failed).length;
     const summary = fleet
       ? [
           `${fleet.total} ${fleet.total === 1 ? 'agent' : 'agents'}`,
           fleet.total > fleet.agents.length ? `reading the first ${fleet.agents.length}` : '',
+          failing ? `${failing} with failed runs in 24h` : '',
           owing ? `${owing} ${owing === 1 ? 'owes' : 'owe'} a reply` : '',
           scheduled ? `${scheduled} on a schedule` : '',
         ]

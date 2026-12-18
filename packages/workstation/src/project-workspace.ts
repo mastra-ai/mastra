@@ -25,7 +25,7 @@ import type { AssistantGatewayOptions } from './screens/assistant.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
 import { EditorView } from './screens/editor.js';
-import { FleetView } from './screens/fleet.js';
+import { FAILURE_SCAN, FleetView } from './screens/fleet.js';
 import { Infrastructure } from './screens/infrastructure.js';
 import { Knowledge } from './screens/knowledge.js';
 import { Memory } from './screens/memory.js';
@@ -49,8 +49,9 @@ const keyHelp = [
   ['Ctrl+D', 'Diff what the latest coding run changed, in the editor'],
   ['Ctrl+A', 'Managed agents'],
   ['Ctrl+N', 'New conversation in the open agent; in the agent list, a new agent'],
-  ['Ctrl+T', 'The open agent’s schedules: standing work on a cadence'],
+  ['Ctrl+T', 'The open agent’s schedules: recurring work on a cadence'],
   ['Ctrl+O', 'In Workstation, open the thread of the latest delegation'],
+  ['f', 'In Traces or Fleet, have Operator diagnose the failed trace or agent'],
   ['Ctrl+R', 'Refresh the visible data'],
   ['Ctrl+P', 'Projects: ↑↓ then Enter switches; each keeps its place'],
   ['Ctrl+Q', 'Quit: agent runs keep going on Platform; a coding run is stopped'],
@@ -323,7 +324,15 @@ export class ProjectWorkspace extends Screen {
   #choose(next: DomainId, focusContent = true, category?: InfrastructureCategory) {
     this.#domain = next;
     this.#railPart = 'sections';
-    if (next === 'traces' && !this.#traces) this.#traces = new Traces(this.env, this.project, this.#scope);
+    if (next === 'traces' && !this.#traces)
+      this.#traces = new Traces(this.env, this.project, this.#scope, trace =>
+        this.#diagnose(
+          // The trace id alone: span names are telemetry, so they reach the model only through the
+          // diagnosis tools, which redact what they read.
+          `Diagnose trace ${trace.traceId}: why did it fail?`,
+          `Enter asks Operator to diagnose ${trace.traceId}; its diagnosis tools only read.`,
+        ),
+      );
     if (next === 'infrastructure' && !this.#infrastructure) {
       this.#infrastructure = new Infrastructure(this.env, this.project, this.#scope);
       this.#infrastructure.environments = this.#environments;
@@ -344,6 +353,13 @@ export class ProjectWorkspace extends Screen {
           this.#openAgent(agentId, { threadId });
         },
         onOpenOperator: () => this.#choose('assistant'),
+        onDiagnose: agent =>
+          this.#diagnose(
+            `Diagnose agent ${agent.id}: why have its runs failed in the last 24 hours?`,
+            agent.uncounted
+              ? `${agent.name} has none of the project's ${FAILURE_SCAN} newest failed runs; Enter asks Operator to read its own. Its diagnosis tools only read.`
+              : `Enter asks Operator to diagnose ${agent.name}; its diagnosis tools only read.`,
+          ),
         openDialog: options => this.handlers.openDialog(options),
         codingRuns: () => this.#assistant?.codingRuns ?? [],
       });
@@ -516,6 +532,13 @@ export class ProjectWorkspace extends Screen {
     return this.#editor;
   }
 
+  /** Opens the Workstation thread with a diagnosis prompt ready to send. */
+  #diagnose(prompt: string, notice: string) {
+    this.#editing = false;
+    this.#choose('assistant');
+    this.#assistant!.prefill(prompt, notice);
+  }
+
   /** Shows the editor in the Workstation section (opening Neovim, or a diff, the first time) or the thread. */
   #showEditor(show: boolean, diff = false) {
     this.#choose('assistant');
@@ -646,7 +669,7 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'agents')
       return 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
     if (this.#domain === 'fleet')
-      return '↑↓ move · Tab agents/activity · Enter open · d delegate · Esc back · Ctrl+R refresh · Ctrl+Q quit';
+      return '↑↓ move · Tab agents/activity · Enter open · d delegate · f diagnose · Esc back · Ctrl+R refresh · Ctrl+Q quit';
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
       return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
     if (this.#editing) return `${EDITOR_LEAVE} · Ctrl+Q quit`;

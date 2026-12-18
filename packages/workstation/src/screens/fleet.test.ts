@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
-import { CONCURRENCY, FLEET_AGENTS, FLEET_THREAD_PAGES, FLEET_THREADS, POLL_MS } from './fleet.js';
+import { CONCURRENCY, FAILURE_SCAN, FLEET_AGENTS, FLEET_THREAD_PAGES, FLEET_THREADS, POLL_MS } from './fleet.js';
 
 const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b', ctrlR: '\x12' };
 
@@ -311,6 +311,31 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       const settled = server!.threadListReads('support');
       vi.advanceTimersByTime(POLL_MS);
       await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(settled + 1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts a failure that lands while an agent hangs, beside its last read', async () => {
+    await seedFleet();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support\s+owes 1/);
+      const release = server!.holdThreadLists('support');
+      const before = server!.threadListReads('support');
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 1));
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(line(app, '▸ Support')).toMatch(/slow/));
+
+      server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: 'trace-support-fail' });
+      vi.advanceTimersByTime(POLL_MS);
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(line(app, '▸ Support')).toMatch(/1 failed.*1 open, 1 due/));
+      expect(frame(app)).toContain('Support hasn’t answered yet · Showing its last read.');
+      expect(server!.threadListReads('support')).toBe(before + 1);
+      release();
     } finally {
       vi.useRealTimers();
     }
@@ -695,5 +720,91 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await press(app, '\r', /Sent to Support in thread delegation-/);
     await press(app, keys.down, 'Requests and activity from your');
     expect(frame(app)).not.toContain('Sent to Support');
+  });
+});
+
+describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () => {
+  it('says a count is incomplete rather than claiming no failures when more failed than it read', async () => {
+    await seedFleet();
+    // Publisher's failure is older than the newest FAILURE_SCAN, all Support's.
+    server!.indexFailure({ agentId: 'publisher', agentName: 'Publisher', traceId: 'trace-publisher-fail' });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    for (let n = 0; n < FAILURE_SCAN; n++) {
+      server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: `trace-support-fail-${n}` });
+    }
+    const app = renderApp(
+      { platform: server!.platform, resourceId, assistant: server!.assistantGateway },
+      { columns: 140, rows: 40 },
+    );
+    apps.push(app);
+    await press(app, '', 'Ask in plain language');
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Fleet', 'Fleet');
+    await press(app, '\r', '1 with failed runs in 24h');
+    expect(line(app, 'Support')).toContain(`${FAILURE_SCAN}+ failed`);
+
+    // Fleet's scan stopped short of Publisher's failure; Operator reads Publisher's own runs and finds it.
+    await press(app, keys.down, '▸ Publisher');
+    await press(app, 'f', `Publisher has none of the project's ${FAILURE_SCAN} newest failed runs`);
+    expect(frame(app)).toContain('Diagnose agent publisher: why have its runs failed in the last 24 hours?');
+    expect(server!.gatewayCalls).toHaveLength(0);
+    await press(app, '\r', /Diagnosis: .*Publisher failed at/);
+    expect(server!.gatewayCalls).toHaveLength(3);
+    expect(server!.gatewayCalls.at(-1)!.wire).toContain('trace-publisher-fail');
+  });
+
+  it('marks an agent whose runs failed and hands it to Operator, which finds and reads the failure', async () => {
+    await seedFleet();
+    server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: 'trace-support-fail' });
+    // A failed workflow run that shares Publisher's id is not Publisher's failure.
+    server!.indexFailure({
+      agentId: 'publisher',
+      agentName: 'publisher',
+      traceId: 'trace-workflow-fail',
+      entityType: 'workflow_run',
+    });
+    const app = renderApp(
+      { platform: server!.platform, resourceId, assistant: server!.assistantGateway },
+      { columns: 140, rows: 40 },
+    );
+    apps.push(app);
+    await press(app, '', 'Ask in plain language');
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Fleet', 'Fleet');
+    await press(app, '\r', '2 agents · 1 with failed runs in 24h');
+    expect(line(app, 'Support')).toContain('1 failed');
+    expect(line(app, 'Publisher')).not.toContain('failed');
+    // The failure outranks the reply Support owes; the owed request still shows in its column.
+    expect(line(app, 'Support')).toContain('1 open, 1 due');
+
+    // Publisher has nothing to diagnose.
+    await press(app, keys.down, '▸ Publisher');
+    await press(app, 'f', 'Publisher has no failed runs in the last 24 hours.');
+    expect(server!.gatewayCalls).toHaveLength(0);
+
+    app.stdin.write('\x1b[A');
+    await press(app, 'f', 'Diagnose agent support: why have its runs failed in the last 24 hours?');
+    expect(frame(app)).toContain('Enter asks Operator to diagnose Support; its diagnosis tools only read.');
+    await press(app, '\r', /Diagnosis: /, 10_000);
+    const flat = frame(app).replace(/[\s│]+/g, '');
+    expect(flat).toContain('tool:lookup-order');
+    expect(flat).toContain('lookup-ordertimedoutafter30s');
+    expect(frame(app)).toContain('list_failing_runs');
+    expect(frame(app)).toContain('inspect_failure');
+    expect(frame(app)).not.toContain('Allow?');
+    expect(server!.gatewayCalls).toHaveLength(3);
+    for (const call of server!.gatewayCalls) expect(call.wire).not.toContain('sk-fixture-secret');
+    // Operator looks in the same 24 hours Fleet counted.
+    expect(server!.gatewayCalls.some(call => call.wire.includes('withinHours'))).toBe(true);
+  });
+
+  it('says why failures are not counted when traces cannot be read, and keeps the rest of the fleet', async () => {
+    await seedFleet();
+    server!.failObservability(projectId, 403);
+    const app = await openFleet();
+    await press(app, '', '2 agents · 1 owes a reply');
+    expect(frame(app)).not.toContain('failed runs in 24h');
+    await press(app, 'f', "Failed runs couldn't be read: ");
+    expect(frame(app)).toContain('Project access denied');
   });
 });

@@ -293,3 +293,114 @@ describe('Traces', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Publisher'));
   });
 });
+
+describe('Diagnose from Traces', () => {
+  /** Traces with Operator reachable through the scripted Gateway, at a size the hints fit on one line. */
+  async function openWithOperator() {
+    server = await startTestPlatform();
+    const app = track(
+      renderApp(
+        { platform: server.platform, resourceId, assistant: server.assistantGateway },
+        { columns: 140, rows: 40 },
+      ),
+    );
+    await press(app, '', 'Ask in plain language');
+    return app;
+  }
+
+  async function failedTraces(app: App) {
+    await press(app, keys.escape, '↑↓ move');
+    await press(app, '2', '│ Traces');
+    await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
+    await press(app, '\r', '↑↓ select · Enter open');
+    await press(app, '/', 'filter ›');
+    await press(app, 'status:error\r', 'status:error · page 1');
+    await see(app, () => expect(frame(app)).toContain('workflow run: nightly-sync'));
+  }
+
+  it('hands a failed trace to Operator, which reads it and names the failing span without asking', async () => {
+    const app = await openWithOperator();
+    // A draft already typed is set aside, not lost.
+    await press(app, 'half a thought', 'half a thought');
+    await failedTraces(app);
+    await see(app, () => expect(frame(app)).toContain('f diagnose · ↑↓ select'));
+
+    await press(app, 'f', 'Diagnose trace trace-nightly: why did it fail?');
+    expect(frame(app)).toContain('Enter asks Operator to diagnose trace-nightly; its diagnosis tools only read.');
+    expect(frame(app)).toContain('Your draft comes back after it');
+    const before = server!.gatewayCalls.length;
+
+    await press(app, '\r', /Diagnosis: /);
+    await see(app, () => expect(flat(app)).toContain('nightly-sync'));
+    expect(flat(app)).toContain('Databaseunavailable');
+    expect(frame(app)).toContain('inspect_failure');
+    // Reads only: no approval was asked for.
+    expect(frame(app)).not.toContain('Allow?');
+    // The draft is back in the field once the prompt is sent.
+    await see(app, () => expect(frame(app)).toContain('half a thought'));
+
+    const calls = server!.gatewayCalls.slice(before);
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      for (const secret of ['hunter2', 'abc123', 'sk-live-secret']) expect(call.wire).not.toContain(secret);
+    }
+    // The tool read the trace, its spans, logs and scores; the platform suite proves every diagnosis read is a GET.
+    const reads = requests().map(request => request.path);
+    expect(reads).toContain('/api/observability/traces/trace-nightly/light');
+    expect(reads).toContain('/api/observability/logs');
+    expect(reads).toContain('/api/observability/scores');
+  });
+
+  it('drafts from the trace id alone, keeping a telemetry name out of the prompt, and keeps a prompt you edited when asked again', async () => {
+    const app = await openWithOperator();
+    server!.indexFailure({ agentId: 'rogue', agentName: 'Rogue\x1b[31m\n\x07bot', traceId: 'trace-rogue' });
+    await press(app, 'half a thought', 'half a thought');
+    await failedTraces(app);
+    // The newest failure, Rogue's, is selected.
+    await press(app, 'f', 'Diagnose trace trace-rogue: why did it fail?');
+    await press(app, ' Look at retries.', 'why did it fail? Look at retries.');
+
+    await press(app, keys.escape, '↑↓ move');
+    await press(app, '2', '│ Traces');
+    await press(app, '\r', 'f diagnose');
+    await press(app, 'f', 'Send or clear the prompt in the field first; a draft of yours is already set aside.');
+    expect(frame(app)).toContain('why did it fail? Look at retries.');
+
+    const before = server!.gatewayCalls.length;
+    await press(app, '\r', /Diagnosis: /);
+    // The first draft comes back after the edited prompt is sent.
+    await see(app, () => expect(frame(app)).toContain('half a thought'));
+    // The person's message carries the trace id, never the name the telemetry gave it.
+    const first = JSON.parse(server!.gatewayCalls[before]!.wire) as Array<{ role: string; content: unknown }>;
+    const asked = JSON.stringify(first.filter(message => message.role === 'user').at(-1));
+    expect(asked).toContain('Diagnose trace trace-rogue: why did it fail? Look at retries.');
+    expect(asked).not.toContain('Rogue');
+  });
+
+  it('offers f only on a failed trace, and a click on it diagnoses', async () => {
+    const app = await openWithOperator();
+    await press(app, keys.escape, '↑↓ move');
+    await press(app, '2', '│ Traces');
+    await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
+    await press(app, '\r', '↑↓ select · Enter open');
+    // The first trace (Publisher, still running) can't be diagnosed.
+    expect(frame(app)).not.toContain('f diagnose');
+    await press(app, 'f', 'Only a failed trace (✕) can be diagnosed.');
+    // The notice is read once.
+    await press(app, keys.down, /^(?![\s\S]*Only a failed trace)/);
+
+    await press(app, '/', 'filter ›');
+    await press(app, 'status:error\r', 'status:error · page 1');
+    await see(app, () => expect(frame(app)).toContain('✕ workflow run: nightly-sync'));
+    await press(app, '\r', 'trace trace-nightly');
+    // In a trace, f diagnose shows once its spans are read and one of them failed.
+    await see(app, () => expect(frame(app)).toContain('f diagnose · ↑↓ span'));
+    const lines = frame(app).split('\n');
+    const row = lines.findIndex(line => line.includes('f diagnose'));
+    expect(row).toBeGreaterThan(0);
+    const col = lines[row]!.indexOf('f diagnose') + 3;
+    app.stdin.write(`\x1b[<0;${col};${row + 1}M\x1b[<0;${col};${row + 1}m`);
+    await see(app, () => expect(frame(app)).toContain('Diagnose trace trace-nightly: why did it fail?'));
+    expect(server!.gatewayCalls).toHaveLength(0);
+  });
+});

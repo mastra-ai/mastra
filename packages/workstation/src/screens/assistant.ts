@@ -122,6 +122,10 @@ export class Assistant extends Screen {
   /** The thread the latest delegation went to; Ctrl+O opens it. */
   #delegated?: { agentId: string; threadId: string };
   readonly #field: TextField;
+  /** The draft a prefilled prompt took the place of; it comes back once that prompt is sent. */
+  #setAside?: string;
+  /** The last prompt put in the field from outside, while it's still unsent and unedited. */
+  #prefilled?: string;
 
   constructor(
     env: Env,
@@ -276,6 +280,29 @@ export class Assistant extends Screen {
     return entry;
   }
 
+  /**
+   * Puts `prompt` in the field for the person to send (or edit first). A draft already there is set
+   * aside rather than lost, and comes back after the prompt is sent.
+   */
+  prefill(prompt: string, notice: string): void {
+    // An earlier prompt still unsent is replaced; only the person's own draft is kept, and only one is.
+    const draft = this.#field.value;
+    const own = draft.trim() !== '' && draft !== this.#prefilled;
+    if (own && this.#setAside !== undefined) {
+      this.#notice = 'Send or clear the prompt in the field first; a draft of yours is already set aside.';
+      this.changed();
+      return;
+    }
+    if (own) this.#setAside = draft;
+    // Names in the prompt come from telemetry: one line, no terminal control sequences.
+    const line = safeText(prompt).replace(/\s+/g, ' ').trim();
+    this.#field.value = line;
+    this.#prefilled = line;
+    this.env.dirty.set('assistant', 'an assistant prompt');
+    this.#notice = this.#setAside ? `${notice} Your draft comes back after it's sent.` : notice;
+    this.changed();
+  }
+
   #submit(value: string) {
     const text = value.trim();
     if (!text) return;
@@ -284,8 +311,11 @@ export class Assistant extends Screen {
       this.changed();
       return;
     }
-    this.#field.value = '';
-    this.env.dirty.set('assistant', undefined);
+    const setAside = this.#setAside;
+    this.#setAside = undefined;
+    this.#prefilled = undefined;
+    this.#field.value = setAside ?? '';
+    this.env.dirty.set('assistant', setAside ? 'an assistant prompt' : undefined);
     this.#notice = '';
     this.#scroll = 0;
     void this.#run(text);

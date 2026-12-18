@@ -332,7 +332,7 @@ export async function startTestPlatform({
       return next();
     });
     const data = (project: string | undefined) =>
-      (project ? traces[region][project] : undefined) ?? { spans: [], logs: [] };
+      (project ? traces[region][project] : undefined) ?? { spans: [], logs: [], scores: [] };
     const query = (url: string) => {
       const values: Record<string, unknown> = {};
       for (const [key, value] of new URL(url).searchParams) {
@@ -377,6 +377,14 @@ export async function startTestPlatform({
         row => row.traceId === c.req.param('traceId') && row.spanId === c.req.param('spanId'),
       );
       return span ? c.json({ span }) : c.json({ error: 'Span not found' }, 404);
+    });
+    app.get(`/${region}/api/observability/scores`, c => {
+      const { page, perPage, filters } = query(c.req.url);
+      const scores = (data(c.req.header('x-mastra-project-id')).scores ?? []).filter(score =>
+        matches(score, filters, 'timestamp'),
+      );
+      const { pagination, rows } = paged(scores, page, perPage);
+      return c.json({ pagination, scores: rows });
     });
     app.get(`/${region}/api/observability/logs`, c => {
       const { page, perPage, filters } = query(c.req.url);
@@ -618,6 +626,29 @@ export async function startTestPlatform({
             : /declin|denied|not approved|rejected/i.test(results)
               ? { text: 'Left `src/sum.ts` unchanged.' }
               : { text: 'Fixed `sum` in `src/sum.ts`: it subtracted instead of adding.' };
+    } else if (/^diagnose (trace|agent) /i.test(asked) && turnTools.length) {
+      // Narrates the evidence the diagnosis tools returned, as a model would: never past it.
+      const results = turnTools.map(message => {
+        const content = message.content;
+        const text = Array.isArray(content)
+          ? JSON.stringify((content as { output?: { value?: unknown } }[])[0]?.output?.value ?? content)
+          : String(content);
+        try {
+          return JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          return {};
+        }
+      });
+      const last = results.at(-1)!;
+      const failed = (last.runs as { rows?: { traceId?: string }[] } | undefined)?.rows;
+      turn =
+        failed && failed[0]?.traceId
+          ? { tool: 'inspect_failure', args: { traceId: failed[0].traceId } }
+          : failed
+            ? { text: 'No failed runs for that agent in that window.' }
+            : typeof last.finding === 'string'
+              ? { text: `Diagnosis: ${last.finding}` }
+              : { text: `I couldn't read that trace: ${String(last.message ?? 'no evidence came back')}` };
     } else if (turnTools.length) {
       const results = JSON.stringify(turnTools);
       turn = results.includes('declined')
@@ -637,6 +668,16 @@ export async function startTestPlatform({
                     : results.includes('saved')
                       ? { text: 'Done — I updated the Support agent description.' }
                       : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+    } else if (/^diagnose (trace|agent) /i.test(asked)) {
+      // `diagnose trace <id>` inspects it; `diagnose agent <id>` lists its failures, then inspects the newest.
+      const [, kind, target] = /^diagnose (trace|agent) (\S+?):?(?:\s|$)/i.exec(asked)!;
+      turn =
+        kind!.toLowerCase() === 'trace'
+          ? { tool: 'inspect_failure', args: { traceId: target } }
+          : {
+              tool: 'list_failing_runs',
+              args: { agentId: target, ...(/24 hours/.test(asked) ? { withinHours: 24 } : {}) },
+            };
     } else if (/^code:/i.test(asked)) {
       // Operator hands coding to Mastra Code: `code: <task> [repo <url>] [autonomously]`.
       // A bare name is a repository this fixture serves.
@@ -917,6 +958,102 @@ export async function startTestPlatform({
         holds.delete(id);
         resume();
       };
+    },
+    /**
+     * Indexes a failed run of `agentId` now: the agent run, its model call, and a tool call that
+     * timed out with `error`, plus the error log and a low score a scorer gave the run.
+     */
+    indexFailure: (options: {
+      agentId: string;
+      agentName: string;
+      traceId: string;
+      tool?: string;
+      error?: string;
+      /** Another kind of run that happens to share the agent's id, such as a workflow. */
+      entityType?: string;
+    }) => {
+      const { agentId, agentName, traceId } = options;
+      const tool = options.tool ?? 'lookup-order';
+      const error = options.error ?? 'lookup-order timed out after 30s';
+      const now = Date.now();
+      const at = (ms: number) => new Date(now - 4_000 + ms).toISOString();
+      const rows = traces.us[projectId]!;
+      const base = {
+        traceId,
+        isEvent: false,
+        entityType: options.entityType ?? 'agent',
+        entityId: agentId,
+        entityName: agentName,
+        environment: null,
+        attributes: null,
+        metadata: null,
+      };
+      rows.spans.push(
+        {
+          ...base,
+          spanId: `${traceId}-root`,
+          parentSpanId: null,
+          name: `agent run: ${agentName}`,
+          spanType: 'agent_run',
+          startedAt: at(0),
+          endedAt: at(3_500),
+          error: { message: error, category: 'TOOL' },
+          input: { messages: [{ role: 'user', content: 'Where is order A-2002?' }] },
+          output: null,
+          runId: `${traceId}-run`,
+          threadId: null,
+          resourceId,
+        },
+        {
+          ...base,
+          spanId: `${traceId}-llm`,
+          parentSpanId: `${traceId}-root`,
+          name: 'llm: gpt-5-mini',
+          spanType: 'model_generation',
+          startedAt: at(100),
+          endedAt: at(600),
+          error: null,
+          input: null,
+          output: null,
+          attributes: { model: 'gpt-5-mini', provider: 'openai', usage: { inputTokens: 812, outputTokens: 41 } },
+        },
+        {
+          ...base,
+          spanId: `${traceId}-tool`,
+          parentSpanId: `${traceId}-root`,
+          name: `tool: ${tool}`,
+          spanType: 'tool_call',
+          startedAt: at(700),
+          endedAt: at(3_400),
+          error: { message: error, category: 'TOOL' },
+          input: { orderId: 'A-2002', apiKey: 'sk-fixture-secret' },
+          output: null,
+        },
+      );
+      rows.logs.push({
+        logId: `${traceId}-log`,
+        timestamp: at(3_400),
+        level: 'error',
+        message: `${tool} failed: Authorization: Bearer sk-fixture-secret rejected upstream`,
+        data: null,
+        traceId,
+        spanId: `${traceId}-tool`,
+        entityName: agentName,
+        environment: null,
+      });
+      (rows.scores ??= []).push({
+        scoreId: `${traceId}-score`,
+        timestamp: at(3_600),
+        traceId,
+        spanId: `${traceId}-root`,
+        scorerId: 'answer-relevancy',
+        scorerName: 'Answer relevancy',
+        score: 0.1,
+        reason: 'The run ended without answering.',
+        entityType: 'agent',
+        entityName: agentName,
+        environment: null,
+      });
     },
     /** The thread IDs that have sent messages, newest last. */
     threads: () => [...runsByThread.keys()],
