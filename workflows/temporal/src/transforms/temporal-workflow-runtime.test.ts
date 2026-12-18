@@ -569,6 +569,24 @@ describe('temporal workflow runtime helper module', () => {
     });
   });
 
+  it('starts a parallel child workflow before a later step when the run has no tracing', async () => {
+    const activity = vi.fn(async () => ({}));
+    proxyActivities.mockReturnValue({ activity });
+    executeChild.mockResolvedValue({ result: {} });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('ordered-parallel-workflow')
+      .parallel([
+        { type: 'childWorkflow', workflowType: 'childWorkflow' },
+        { type: 'step', step: { id: 'activity' } },
+      ])
+      .commit();
+    await workflow({ inputData: {} });
+
+    // Temporal replays a run by the order of its commands, and runs from before tracing started the child first.
+    expect(executeChild.mock.invocationCallOrder[0]).toBeLessThan(activity.mock.invocationCallOrder[0]!);
+  });
+
   it('executes foreach entries with configured concurrency', async () => {
     const map = vi.fn(async ({ inputData }) => ({ value: inputData.value + 10 }));
     proxyActivities.mockReturnValue({ map });

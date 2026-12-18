@@ -362,7 +362,7 @@ function createTemporalActivitiesHelperStatements(
       return executeTemporalStep(args, { ...withRequestContext(params, args), mastra });
     `
     : hasMastraBinding
-      ? 'return executeTemporalStep(args, { ...withRequestContext(params, args), mastra });'
+      ? 'return executeTemporalStep(args, { ...withRequestContext(params, args), mastra: params.mastra ?? mastra });'
       : 'return executeTemporalStep(args, withRequestContext(params, args));';
 
   const helperSource = `
@@ -415,6 +415,8 @@ function createTemporalActivitiesHelperStatements(
         },
       };
     }
+
+    ${hasMastraBinding ? 'export const __getTemporalMastra = () => mastra;' : ''}
   `;
 
   return parse(helperSource, {
