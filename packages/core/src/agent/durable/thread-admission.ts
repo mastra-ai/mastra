@@ -396,9 +396,15 @@ export interface ThreadAdmissionRouting {
     held: ThreadExecution,
   ): Promise<'retired' | 'contended' | 'continues'>;
   /** See {@link runWhileThreadIdle}. */
-  whileIdle(threadId: string, resourceId: string, work: () => Promise<void>): Promise<'done' | 'busy'>;
+  whileIdle(threadId: string, resourceId: string, work: () => Promise<void>): Promise<IdleThreadTurn | 'busy'>;
   /** Whether `held` is another sender's short idle turn rather than a run. */
   isIdleTurn(held: ThreadExecution): boolean;
+}
+
+/** A short idle turn that holds the thread. */
+export interface IdleThreadTurn {
+  /** Settles with `work` once the turn gave the thread back; rejects when `work` failed or its write was fenced. */
+  written: Promise<void>;
 }
 
 const IDLE_TURN_RUN_ID_PREFIX = 'mastra:idle-turn:';
@@ -409,10 +415,11 @@ export function isIdleThreadTurn(held: ThreadExecution): boolean {
 
 /**
  * Run `work` while the thread records a short turn of its own, taken only from an idle thread: a run that starts
- * meanwhile waits for it, as for any turn, and sees what `work` wrote. Resolves `busy`, without running `work`, when
- * the thread is not idle. The turn has a claim like a run, renewed while `work` runs, so one whose process dies is
- * retired once the claim lapses. Memory is fenced to the claim: once another sender retired the turn, its writes are
- * rejected instead of landing after the next run read the conversation.
+ * meanwhile waits for it, as for any turn, and sees what `work` wrote. Resolves once the thread records the turn, with
+ * `work` running behind it, or `busy`, without running `work`, when the thread is not idle. The turn has a claim like
+ * a run, renewed while `work` runs, so one whose process dies is retired once the claim lapses. Memory is fenced to
+ * the claim: once another sender retired the turn, its writes are rejected instead of landing after the next run read
+ * the conversation.
  */
 export async function runWhileThreadIdle({
   mastra,
@@ -428,7 +435,7 @@ export async function runWhileThreadIdle({
   resourceId: string;
   agentId: string;
   work: () => Promise<void>;
-}): Promise<'done' | 'busy'> {
+}): Promise<IdleThreadTurn | 'busy'> {
   const workflowsStore = await mastra.getStorage()?.getStore('workflows');
   if (!workflowsStore) throw new Error('Thread admission needs a workflows store');
   const runId = `${IDLE_TURN_RUN_ID_PREFIX}${crypto.randomUUID()}`;
@@ -440,21 +447,32 @@ export async function runWhileThreadIdle({
     mode: 'acquire',
     logger: mastra.getLogger(),
   });
+  const settle = () => fence.settle(async () => {}).catch(() => {});
+  const execution = threadExecutionOf({ runId, agentId, ...fence.claim });
+  if (!execution) {
+    await settle();
+    throw new Error('Thread admission needs a workflows store that fences runs');
+  }
+  let admitted = false;
   try {
-    const execution = threadExecutionOf({ runId, agentId, ...fence.claim });
-    if (!execution) throw new Error('Thread admission needs a workflows store that fences runs');
     await fence.coverMemory(store);
-    const admitted = await transitionAnswered(store, { threadId, resourceId, expected: null, next: execution });
-    if (admitted.status !== 'applied') return 'busy';
+    const transition = await transitionAnswered(store, { threadId, resourceId, expected: null, next: execution });
+    admitted = transition.status === 'applied';
+  } finally {
+    if (!admitted) await settle();
+  }
+  if (!admitted) return 'busy';
+  // The turn holds the thread, and the claim, until the write ended either way.
+  const written = (async () => {
     try {
       await fence.run(work);
     } finally {
       await closeThreadExecution({ store, threadId, resourceId, execution, consumedIds: [] });
+      await settle();
     }
-    return 'done';
-  } finally {
-    await fence.settle(async () => {}).catch(() => {});
-  }
+  })();
+  void written.catch(() => {});
+  return { written };
 }
 
 /**

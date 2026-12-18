@@ -223,6 +223,65 @@ describeForAllEngines(
       expect(JSON.stringify(messages)).toContain('note: for later');
     }, 30_000);
 
+    // Technical: on a server with no record of the thread, the idle persist runs under a short turn of its own.
+    // `accepted` resolves once that turn holds the thread; only `persisted` waits for, and reports, the write.
+    it('a note sent to an idle conversation is accepted before slow storage saves it, and a failed save rejects only persisted', async () => {
+      const { serverA, serverB, memory } = await twoServers();
+      const thread = randomUUID();
+      const resource = randomUUID();
+      expect(
+        (await drain(await serverA.agent.stream('second: hello', { memory: { thread, resource }, maxSteps: 3 }))).text,
+      ).toBe('You are welcome.');
+      const store = (await memory.storage.getStore('memory'))!;
+      await expect
+        .poll(() => store.getThreadExecution({ threadId: thread, resourceId: resource }))
+        .toEqual({ status: 'found', current: { kind: 'idle' } });
+
+      const saving = gate();
+      const saveReleased = gate();
+      const save = store.saveMessages.bind(store);
+      store.saveMessages = async args => {
+        if (!JSON.stringify(args.messages).includes('note:')) return save(args);
+        saving.release();
+        await saveReleased.promise;
+        throw new Error('disk full');
+      };
+      try {
+        const sent = serverB.agent.sendMessage('note: for later', {
+          resourceId: resource,
+          threadId: thread,
+          ifIdle: { behavior: 'persist' },
+        });
+        const persisted = sent.persisted!.then(
+          () => 'saved',
+          (error: Error) => error.message,
+        );
+        await saving.promise;
+        const receipt = await Promise.race([
+          sent.accepted,
+          new Promise(resolve => setTimeout(() => resolve('still waiting for storage'), 5_000)),
+        ]);
+        expect(receipt).toEqual({ action: 'persist' });
+        saveReleased.release();
+        expect(await persisted).toBe('disk full');
+      } finally {
+        saveReleased.release();
+        store.saveMessages = save;
+      }
+      const { messages } = await store.listMessages({ threadId: thread, perPage: false });
+      expect(JSON.stringify(messages)).not.toContain('note: for later');
+      // The failed write gave the conversation back: the next note is saved.
+      const retry = serverB.agent.sendMessage('note: try again', {
+        resourceId: resource,
+        threadId: thread,
+        ifIdle: { behavior: 'persist' },
+      });
+      expect(await retry.accepted).toEqual({ action: 'persist' });
+      await retry.persisted;
+      const after = await store.listMessages({ threadId: thread, perPage: false });
+      expect(JSON.stringify(after.messages)).toContain('note: try again');
+    }, 30_000);
+
     /** Two servers whose reply asks the customer a question and parks on server A until it is answered. */
     async function parkedOnQuestion() {
       const llm = getMock();

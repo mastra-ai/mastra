@@ -11030,8 +11030,9 @@ export class AgentThreadStreamRuntime {
             }
             // Saved while the thread records a short turn of its own, so no run starts and reads the conversation
             // before the message is in it; a run that started first gets the active behavior on the next pass.
+            // Accepted once the turn holds the thread; the write settles `persisted`.
             const idleRunId = globalThis.crypto.randomUUID();
-            const outcome = await routing.whileIdle(threadId, resourceId, () =>
+            const turn = await routing.whileIdle(threadId, resourceId, () =>
               this.#persistAndBroadcastIdleSignal(
                 state,
                 pubsub,
@@ -11044,8 +11045,8 @@ export class AgentThreadStreamRuntime {
                 inputTarget.ifIdle?.streamOptions?.requestContext,
               ),
             );
-            if (outcome === 'busy') continue;
-            followPersisted(undefined);
+            if (turn === 'busy') continue;
+            followPersisted(turn.written);
             return { action: 'persist' };
           }
           // A wake is admitted against storage when it starts.

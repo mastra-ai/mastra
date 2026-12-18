@@ -585,7 +585,8 @@ describe('thread admission', () => {
     const order: string[] = [];
     const started = Promise.withResolvers<void>();
     let release!: () => void;
-    const writing = runWhileThreadIdle({
+    // The turn is answered once it holds the thread, while its write still runs.
+    const turn = await runWhileThreadIdle({
       mastra,
       store: memory,
       threadId,
@@ -597,6 +598,7 @@ describe('thread admission', () => {
         await new Promise<void>(resolve => (release = resolve));
       },
     });
+    if (turn === 'busy') throw new Error('the thread was idle');
     await started.promise;
     const next = await runningExecution('run-2');
     const admitted = admit(next).then(() => order.push('admitted'));
@@ -604,7 +606,7 @@ describe('thread admission', () => {
       runWhileThreadIdle({ mastra, store: memory, threadId, resourceId, agentId: AGENT_ID, work: async () => {} }),
     ).resolves.toBe('busy');
     release();
-    await expect(writing).resolves.toBe('done');
+    await turn.written;
     await admitted;
     expect(order).toEqual(['persist', 'admitted']);
     await expect(
@@ -629,7 +631,7 @@ describe('thread admission', () => {
           await gate.promise;
           await memory.saveMessages({ messages: [note.toDBMessage({ threadId, resourceId })] });
         },
-      });
+      }).then(turn => (turn === 'busy' ? Promise.reject(new Error('the thread was idle')) : turn.written));
       void writing.catch(() => {});
       return { entered: entered.promise, release: gate.resolve, writing };
     };
@@ -655,7 +657,7 @@ describe('thread admission', () => {
       expect(await retireEndedThreadExecution({ mastra, store: memory, threadId, resourceId, held })).toBe('continues');
       expect(await current()).toEqual({ kind: 'managed', execution: held });
       release();
-      await expect(writing).resolves.toBe('done');
+      await writing;
       expect(await savedNotes()).toHaveLength(1);
       expect(await current()).toEqual({ kind: 'idle' });
     });
