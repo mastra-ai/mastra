@@ -2,6 +2,7 @@ import { coreFeatures } from '@mastra/core/features';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
 import { KnowledgePG } from './index';
@@ -267,5 +268,22 @@ it('keeps fresh installs on legacy limits with older Core, including verificatio
   } finally {
     spy.mockRestore();
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+  }
+});
+
+it('allows manual Knowledge init with disableInit but verifies activated schemas on access', async () => {
+  const schemaName = `manual_init_${process.pid}`;
+  const open = () => new PostgresStore({ id: 'manual', pool, schemaName, disableInit: true }).getStore('knowledge');
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    const domain = await open();
+    expect(domain!.knowledgeLimits).toBeUndefined();
+    await domain!.init();
+    expect(domain!.knowledgeLimits?.pageDepth).toBe(100);
+    expect((await open())!.knowledgeLimits?.pageDepth).toBe(100);
+    await pool.query(`DROP INDEX "${schemaName}".mastra_knowledge_item_ref_prefix`);
+    await expect(open()).rejects.toThrow('Missing or invalid');
+  } finally {
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
   }
 });
