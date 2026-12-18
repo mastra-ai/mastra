@@ -1745,7 +1745,11 @@ export class Memory extends MastraMemory {
             }
             generatedLowerBoundByThread.set(message.threadId, lowerBound);
           }
-          const previousAccepted = latestTupleByThread.get(message.threadId);
+          // A branch tree keeps caller order. Elsewhere only earlier generated rows bound this one: input
+          // rows such as a message delivered mid-step are saved first but may be newer than this output.
+          const previousAccepted = participatesInBranchTree
+            ? latestTupleByThread.get(message.threadId)
+            : latestGeneratedTupleByThread.get(message.threadId);
           const minimumTimestamp = Math.max(
             generatedLowerBoundByThread.get(message.threadId)! + 1,
             (previousAccepted?.createdAt.getTime() ?? -Infinity) + 1,
