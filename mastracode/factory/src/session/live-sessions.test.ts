@@ -56,6 +56,10 @@ function fakeSession(
       pendingSuspensions.delete(toolCallId);
       emit({ type: 'tool_suspension_cancelled', toolCallId, toolName: 'ask_user', reason: 'answered' });
     },
+    /** An approval gate: core stores the run parked but keeps it in flight, and lists no suspension. */
+    gate: (toolCallId: string) => emit({ type: 'tool_approval_required', toolCallId, toolName: 'deploy', args: {} }),
+    /** A tool call ending, as a gated call does once its gate is answered either way. */
+    toolEnd: (toolCallId: string) => emit({ type: 'tool_end', toolCallId, result: {}, isError: false }),
     start: () => emit({ type: 'agent_start' }),
     end: (reason: 'complete' | 'suspended') => {
       if (reason !== 'suspended') pendingSuspensions.clear();
@@ -173,6 +177,27 @@ describe('LiveSessions', () => {
     expect(changed).toHaveBeenCalledTimes(6);
     fake.park('call-2', 'ask_user');
     expect(changed).toHaveBeenCalledTimes(6);
+  });
+
+  it('announces an approval gate and its answer, but no other tool call ending', () => {
+    const controller = fakeController();
+    const registry = new LiveSessions(controller);
+    const fake = fakeSession('session-1');
+    controller.create(fake.session);
+    const changed = vi.fn();
+    registry.onRunChanged(changed);
+
+    fake.start();
+    fake.toolEnd('read-1');
+    expect(changed).toHaveBeenCalledTimes(1);
+    // Core stores the gated run parked, so readers re-read it waiting.
+    fake.gate('deploy-1');
+    expect(changed).toHaveBeenCalledTimes(2);
+    // The gated call ends once a person approves or declines it, and its run goes on.
+    fake.toolEnd('deploy-1');
+    expect(changed).toHaveBeenCalledTimes(3);
+    fake.toolEnd('deploy-1');
+    expect(changed).toHaveBeenCalledTimes(3);
   });
 
   it('announces a parked session going away, so the inbox drops its item', () => {

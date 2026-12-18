@@ -84,11 +84,18 @@ export class LiveSessions {
 
   #track(session: LiveSession): void {
     const suspendedAt = new Map<string, number>();
+    // An approval gate parks its run in storage too. No event says it was answered: the gated call's end does.
+    const gated = new Set<string>();
     const unsubscribe = session.subscribe(event => {
       if (event.type === 'tool_suspended') suspendedAt.set(event.toolCallId, this.#nextParkStamp());
       else if (event.type === 'tool_suspension_cancelled') suspendedAt.delete(event.toolCallId);
-      else if (event.type === 'agent_end' && event.reason !== 'suspended') suspendedAt.clear();
-      else if (!RUN_MAY_HAVE_CHANGED.has(event.type)) return;
+      else if (event.type === 'tool_approval_required') gated.add(event.toolCallId);
+      else if (event.type === 'tool_end') {
+        if (!gated.delete(event.toolCallId)) return;
+      } else if (event.type === 'agent_end' && event.reason !== 'suspended') {
+        suspendedAt.clear();
+        gated.clear();
+      } else if (!RUN_MAY_HAVE_CHANGED.has(event.type)) return;
       for (const listener of this.#runListeners) listener(session);
     });
     this.#byId.set(session.identity.getId(), { session, seenAt: Date.now(), suspendedAt, unsubscribe });
@@ -122,7 +129,10 @@ export class LiveSessions {
     return parked;
   }
 
-  /** Fires when a session starts a run, parks, is answered, finishes a turn, or leaves its thread: whoever shows runs re-reads. */
+  /**
+   * Fires when a session starts a run, parks or reaches an approval gate, is answered, finishes a turn, or leaves
+   * its thread: whoever shows runs re-reads.
+   */
   onRunChanged(listener: (session: LiveSession) => void): () => void {
     this.#runListeners.add(listener);
     return () => this.#runListeners.delete(listener);

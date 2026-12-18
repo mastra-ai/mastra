@@ -7,6 +7,8 @@ Session statuses no longer depend on the live sessions the agent controller hold
 Changes in the deployed Factory:
 
 - A session waiting for an approval shows as waiting after a restart and across instances, even before anyone opens it again.
+- A session shows as waiting as soon as its run reaches an approval gate, and as working again once someone answers it.
+- A private session a person put on a card shows as waiting to its owner and to everyone who sees the card.
 - A run that a session parked before its memory resource migration does not show the session as waiting, because no one can answer that run after the migration. Sessions created since the migration are not affected.
 
 `sessionActivity()` from `@mastra/factory/session/session-row-view` takes `cardSessionIds` in place of `cards`.

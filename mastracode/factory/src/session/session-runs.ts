@@ -27,10 +27,11 @@ export interface SessionRunsQuery {
   /** Every session the project's cards name, whoever may see it, by the id its row goes by. */
   cardSessionIds: ReadonlySet<string>;
   /**
-   * The cards' sessions that keep their threads under their own id: runs on untrusted content, as their run
-   * bindings record. Every other session keeps its threads under the project's resource or its owner's.
+   * The resource each card's session runs on, as its run binding records: the project's, its own id for
+   * untrusted content, or its owner's for a private session a person put on a card. Every other session keeps
+   * its threads under the project's resource or its owner's.
    */
-  isolatedSessionIds?: ReadonlySet<string>;
+  runResources?: ReadonlyMap<string, string>;
   /** Any of the project's sessions, seen by the reader or not. */
   session(sessionId: string): RowSession | undefined;
 }
@@ -107,12 +108,13 @@ const PAGE_SIZE = 100;
  *
  * A thread belongs to a session when it is the session's own thread, sits under the session's id, or names
  * the session (`sessionOfThread`), and only under a resource the reader's sessions use: the project's
- * shared one, the reader's own, or a session's id. Parked runs are only listed under the project's resource,
- * the reader's and the isolated sessions' ids, so other projects' runs cost the read nothing. A session still
- * under its own id from before resources were shared shows running. Once the resource migration has moved it,
- * it shows waiting on the runs it parks, but not on one it parked before the move: core answers a stored
- * approval under the thread's current resource, so no one can answer that run. The same goes for a run a
- * session parked before its owner shared it or made it private. Rejects when parked runs can't be listed.
+ * shared one, the reader's own, a session's id, or the one a card's run binding names. Parked runs are only
+ * listed under the project's resource, the reader's and the cards' bound ones, so other projects' runs cost the
+ * read nothing. A session still under its own id from before resources were shared shows running. Once the
+ * resource migration has moved it, it shows waiting on the runs it parks, but not on one it parked before the
+ * move: core answers a stored approval under the thread's current resource, so no one can answer that run. The
+ * same goes for a run a session parked before its owner shared it or made it private. Rejects when parked runs
+ * can't be listed.
  */
 export async function readSessionRuns(sources: SessionRunSources, query: SessionRunsQuery): Promise<SessionRunFacts> {
   const shared = sources.sharedResource(query.factoryProjectId);
@@ -120,22 +122,22 @@ export async function readSessionRuns(sources: SessionRunSources, query: Session
   const facts = { running: new Set<string>(), parked: new Set<string>() };
   if (asked.size === 0) return facts;
 
-  const isolated = new Set([...(query.isolatedSessionIds ?? [])].filter(sessionId => asked.has(sessionId)));
-  // A card's run sits under the project's resource, as a shared session's does, unless it was isolated.
+  const bound = new Map([...(query.runResources ?? [])].filter(([sessionId]) => asked.has(sessionId)));
+  // A card's run sits where its binding put it, else under the project's resource, as a shared session's does.
   const ownResource = (sessionId: string): string => {
-    if (isolated.has(sessionId)) return sessionId;
+    const boundTo = bound.get(sessionId);
+    if (boundTo) return boundTo;
     const session = query.session(sessionId);
     if (session?.visibility === 'private' && !query.cardSessionIds.has(sessionId)) return session.userId;
     return shared;
   };
   const ownThreads = [...asked].map(sessionId => ({ threadId: sessionId, resourceId: ownResource(sessionId) }));
-  const reaches = (resourceId: string) =>
-    resourceId === shared || resourceId === query.viewerUserId || asked.has(resourceId);
-  // Only these resources hold a parked run the reader may see: a private session parks on its owner alone.
-  const parkedUnder = new Set([shared, query.viewerUserId, ...isolated]);
+  // Only these resources hold a run the reader may see: a private session runs on its owner's unless a card names it.
+  const readable = new Set([shared, query.viewerUserId, ...bound.values()]);
+  const reaches = (resourceId: string) => readable.has(resourceId) || asked.has(resourceId);
   const [runs, parked] = await Promise.all([
     sources.runs(ownThreads),
-    Promise.resolve(sources.workflows()).then(workflows => parkedRunsByThread(workflows, parkedUnder)),
+    Promise.resolve(sources.workflows()).then(workflows => parkedRunsByThread(workflows, readable)),
   ]);
 
   const sessionOf = async (thread: RunThread): Promise<string | undefined> => {
@@ -144,8 +146,10 @@ export async function readSessionRuns(sources: SessionRunSources, query: Session
     if (asked.has(thread.resourceId)) return thread.resourceId;
     const named = await sources.sessionOfThread?.(thread);
     if (!named || !asked.has(named)) return undefined;
-    // Anyone in the project can write a thread under its resource, so only a shared session's name counts there.
-    if (thread.resourceId === shared && query.session(named)?.visibility === 'private') return undefined;
+    // Anyone in the project writes under its resource, and a card's owner under theirs: a private name counts
+    // under its owner's resource alone.
+    const session = query.session(named);
+    if (session?.visibility === 'private' && thread.resourceId !== session.userId) return undefined;
     return named;
   };
 
