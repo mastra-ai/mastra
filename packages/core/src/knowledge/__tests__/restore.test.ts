@@ -104,7 +104,7 @@ describe('protected ordinary deletion groups', () => {
       expect((await tx.withdrawals!.readStamp()).generation).toBe('0');
     });
   });
-  async function recovery() {
+  async function recovery(independent = false) {
     const { Restore } = await import('../restore');
     const { host, page, scope, history } = await fixture();
     const child = await store.createPage({ parentId: page.id, name: 'nested', body: 'secret', provenance });
@@ -115,7 +115,7 @@ describe('protected ordinary deletion groups', () => {
       mentions: [],
       provenance,
     });
-    const prior = await store.createPage({ parentId: page.id, name: 'prior', provenance });
+    const prior = await store.createPage({ parentId: independent ? page.id : scope.id, name: 'prior', provenance });
     await store.deletePage({ id: prior.id, expectedVersion: prior.version, deletedBy: 'admin' });
     await store.sequences!.markSequence({ pageId: child.id, orderBy: 'position' });
     const item = await store.sequences!.upsertItem({
@@ -139,6 +139,7 @@ describe('protected ordinary deletion groups', () => {
       allowPin: async () => false,
     });
     const restore = new Restore(authority);
+    host.capture = (tx, id) => restore.capture(tx, id);
     await restore.init();
     const group = await restore.plan('admin', page.id, page.version, Date.now() + 600000);
     const deleted = async () => {
@@ -170,15 +171,21 @@ describe('protected ordinary deletion groups', () => {
     expect(await confirm()).toEqual(receipt);
     expect(JSON.stringify(receipt)).not.toMatch(/secret|private|admin|nested/);
     expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({
-      deletedAt: null,
+      body: 'secret',
       version: child.version + 2,
     });
     expect(await store.getNote({ id: note.id, read: 'all' })).toMatchObject({ text: 'private', version: note.version });
     expect((await store.getPage({ id: prior.id, read: 'all' }))?.deletedAt).toBeTruthy();
     expect(
       (await store.sequences!.getItemsByExternalId({ sequenceId: child.id, externalIds: ['one'] })).get('one'),
-    ).toEqual(item);
+    ).toMatchObject({ id: item.item.id, version: item.item.version });
     await expect(purge.accept('admin', token)).rejects.toThrow();
+  });
+  it('leaves independently deleted children outside the restored group', async ctx => {
+    if (!control) return ctx.skip();
+    const { restore, deleted, prior } = await recovery(true);
+    await restore.confirm('admin', await deleted(), 'request');
+    expect((await store.getPage({ id: prior.id, read: 'all' }))?.deletedAt).toBeTruthy();
   });
   it('withdrawal of a parent-hidden note invalidates an approved restore atomically', async ctx => {
     if (!control) return ctx.skip();

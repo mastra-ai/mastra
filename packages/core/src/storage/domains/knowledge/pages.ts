@@ -890,6 +890,7 @@ export type KnowledgePageActivityAction =
   | 'page-moved'
   | 'page-merged'
   | 'page-deleted'
+  | 'page-restored'
   | 'note-added'
   | 'note-restamped'
   | 'note-removed'
