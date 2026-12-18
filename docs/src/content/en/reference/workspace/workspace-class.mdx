@@ -249,6 +249,13 @@ Per-tool overrides accept the following options:
     isOptional: true,
   },
   {
+    name: 'description',
+    type: 'string | ((context: ToolDescriptionContext) => string | Promise<string>)',
+    description:
+      'Description exposed to the model. A string replaces the built-in text. Functions are evaluated when Mastra lists tools and receive `defaultDescription`, `requestContext`, and `workspace`. See Tool descriptions below.',
+    isOptional: true,
+  },
+  {
     name: 'requireReadBeforeWrite',
     type: 'boolean | ((context: ToolConfigWithArgsContext) => boolean | Promise<boolean>)',
     description:
@@ -306,6 +313,28 @@ const workspace = new Workspace({
 ```
 
 Tool names must be unique across all workspace tools. Setting a custom name that conflicts with another tool's default or custom name throws an error.
+
+### Tool descriptions
+
+Set `description` on an individual tool config to change the description the agent reads. Use a string to replace the built-in text, or a function to adapt it. The function runs when tools are listed and receives `defaultDescription` (the built-in text of the variant actually registered, for example `execute_command` with or without background support), plus `requestContext` and `workspace`. Only the description changes: the tool's name, input schema, and behavior stay the same.
+
+```typescript {7-13}
+import { Workspace, LocalFilesystem, LocalSandbox, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  sandbox: new LocalSandbox({ workingDirectory: './workspace' }),
+  tools: {
+    [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+      description:
+        'Run a shell command in the workspace directory to process documents and data files.',
+    },
+    [WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES]: {
+      description: ({ defaultDescription }) => defaultDescription.split('\n\n')[0],
+    },
+  },
+})
+```
 
 ### Read-before-write tracking
 

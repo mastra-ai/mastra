@@ -31,7 +31,7 @@ export function SidebarNavShowMore({
       onClick={() => onExpandedChange(!expanded)}
       className={cn(
         textStyle({ variant: 'caption', tone: 'muted' }),
-        'self-start rounded-md pl-3 text-left hover:text-foreground',
+        'self-start rounded-md pl-(--sidebar-inside) text-left hover:text-foreground',
         focusRing,
         className,
       )}
