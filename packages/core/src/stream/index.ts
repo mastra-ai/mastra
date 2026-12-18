@@ -17,6 +17,7 @@ export type {
   ThreadRunStatusChunk,
   DataChunkType,
   UserMessagePendingChunk,
+  PromptSuggestionChunk,
   UserMessageCancelledChunk,
   NetworkChunkType,
   WorkflowStreamEvent,

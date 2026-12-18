@@ -26,6 +26,7 @@ import { stripModelSnapshots } from '../stream/strip-model-snapshots';
 import { ChunkFrom } from '../stream/types';
 import type {
   ChunkType,
+  PromptSuggestionChunk,
   ThreadHistoryChunk,
   ThreadRunStatusChunk,
   UserMessagePendingChunk,
@@ -1163,6 +1164,8 @@ type AgentThreadStreamRuntimeEvent =
   | { type: 'signals-cancelled'; signalIds: string[] }
   // runId is the run whose trim removes the entry; a cancellation has no owning run.
   | { type: 'user-message-presentation'; runId?: string; chunk: UserMessagePendingChunk | UserMessageCancelledChunk }
+  /** The user's predicted next message, saved on the thread after a run. Subscribers get it as a transient chunk. */
+  | { type: 'prompt-suggestion'; threadId: string; text: string; afterMessageId: string }
   | { type: 'user-message-delivered'; signalId: string }
   // The owner admitted a forwarded message on admittedRunId. Unlike the presentation, it carries no runId of its own, so
   // the run's trim keeps it for a forwarder that reads the thread after that run ended.
@@ -1651,6 +1654,23 @@ export class AgentThreadStreamRuntime {
     if (isFallback) return undefined;
     const owner = await this.#readLeaseOwnerInTime(provider, this.#threadKey(options.resourceId, options.threadId));
     return owner ? forwardedSignalRunId(owner) : undefined;
+  }
+
+  /**
+   * Push the user's predicted next message to the thread's subscribers in every process.
+   * Subscribers receive it as a transient `data-prompt-suggestion` chunk.
+   */
+  publishPromptSuggestion(
+    pubsub: PubSub | undefined,
+    options: AgentThreadIdentityOptions,
+    suggestion: { text: string; afterMessageId: string },
+  ): Promise<void> {
+    return this.#publishAndWait(this.#getPubSub(pubsub), this.#threadKey(options.resourceId, options.threadId), {
+      type: 'prompt-suggestion',
+      threadId: options.threadId,
+      text: suggestion.text,
+      afterMessageId: suggestion.afterMessageId,
+    });
   }
 
   /**
@@ -9085,7 +9105,7 @@ export class AgentThreadStreamRuntime {
     const settledRunIds = new Map<string, string>();
     const reportedSuspensions = new Set<string>();
     const reportedInterruptions = new Set<string>();
-    const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk> = [];
+    const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk | PromptSuggestionChunk> = [];
     const presentedSignalIds = new Set<string>();
     const settledSignalIds = new Set<string>();
     const waiters: Array<() => void> = [];
@@ -9555,6 +9575,15 @@ export class AgentThreadStreamRuntime {
       if (!data) return;
       if (data.type === 'user-message-presentation') {
         enqueuePresentation(data.chunk);
+        return;
+      }
+      if (data.type === 'prompt-suggestion') {
+        presentations.push({
+          type: 'data-prompt-suggestion',
+          data: { threadId: data.threadId, text: data.text, afterMessageId: data.afterMessageId },
+          transient: true,
+        });
+        wake();
         return;
       }
       if (data.type === 'user-message-delivered') {
@@ -10296,6 +10325,10 @@ export class AgentThreadStreamRuntime {
     function* takePresentations() {
       while (presentations.length) {
         const chunk = presentations.shift()!;
+        if (chunk.type === 'data-prompt-suggestion') {
+          yield chunk;
+          continue;
+        }
         if (chunk.type === 'data-user-message-pending' && settledSignalIds.has(chunk.data.id)) continue;
         if (!isSignalChunkExcluded(chunk, options.hideSignals)) yield chunk;
       }

@@ -1114,6 +1114,16 @@ export interface RunRegistryEntry {
   /** `memory.onTitleGenerated` from the call options. Non-serializable, like generateThreadTitle. */
   onTitleGenerated?: (title: string) => void | Promise<void>;
   /**
+   * Set when the run's `suggestNextPrompt` is on: predicts, saves and pushes the user's next
+   * message after the run, then calls `onPromptSuggestion`. Non-serializable, like
+   * generateThreadTitle, so cross-process engines skip prompt suggestions.
+   */
+  startPromptSuggestion?: (args: {
+    threadId: string;
+    resourceId: string;
+    requestContext: RequestContext;
+  }) => Promise<void>;
+  /**
    * Signal messages already present in the `messageList` at run start (from
    * persisted history). These are echoed as `data-signal` stream data parts
    * so the client sees them without re-fetching history. The array is spliced
@@ -1301,6 +1311,17 @@ export interface DurableAgentStreamOptions<OUTPUT = undefined> {
   context?: AgentExecutionOptions<OUTPUT>['context'];
   /** Memory configuration for conversation persistence and retrieval */
   memory?: AgentExecutionOptions<OUTPUT>['memory'];
+  /**
+   * Predict the user's next message once the run ends. See `AgentExecutionOptions.suggestNextPrompt`.
+   * Cross-process engines skip it.
+   * @experimental
+   */
+  suggestNextPrompt?: AgentExecutionOptions<OUTPUT>['suggestNextPrompt'];
+  /**
+   * Called when the predicted next message is saved on the thread. Needs `suggestNextPrompt`.
+   * @experimental
+   */
+  onPromptSuggestion?: AgentExecutionOptions<OUTPUT>['onPromptSuggestion'];
   /** Scopes this run acts with. See `AgentExecutionOptions.scopes`. */
   scopes?: string[];
   /** Unique identifier for this execution run */

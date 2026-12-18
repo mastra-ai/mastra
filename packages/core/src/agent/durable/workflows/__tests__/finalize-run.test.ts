@@ -234,6 +234,59 @@ describe('runDurableFinishSideEffects', () => {
     expect(generateThreadTitle).not.toHaveBeenCalled();
   });
 
+  // Same as the title: the suggestion is a thread write, checked after the OM turn is saved.
+  it('makes no suggestion for an observational-memory run when memory writes are denied', async () => {
+    authorizeDurableMemory.mockImplementation(async (_checks, input) => {
+      if (input.permission === 'memory:write') throw new Error('memory write denied');
+    });
+    const startPromptSuggestion = vi.fn().mockResolvedValue(undefined);
+    globalRunRegistry.set('run-1', {
+      isPlaceholder: false,
+      outputProcessors: [],
+      startPromptSuggestion,
+    } as unknown as RunRegistryEntry);
+
+    await runDurableFinishSideEffects({
+      runId: 'run-1',
+      initData: makeInitData({
+        threadId: 'thread-1',
+        resourceId: 'resource-1',
+        threadExists: true,
+        observationalMemory: true,
+      }),
+      messageListState: makeMessageListState(),
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(startPromptSuggestion).not.toHaveBeenCalled();
+  });
+
+  it('makes a suggestion for an observational-memory run the principal may write', async () => {
+    const startPromptSuggestion = vi.fn().mockResolvedValue(undefined);
+    globalRunRegistry.set('run-1', {
+      isPlaceholder: false,
+      outputProcessors: [],
+      startPromptSuggestion,
+    } as unknown as RunRegistryEntry);
+
+    await runDurableFinishSideEffects({
+      runId: 'run-1',
+      initData: makeInitData({
+        threadId: 'thread-1',
+        resourceId: 'resource-1',
+        threadExists: true,
+        observationalMemory: true,
+      }),
+      messageListState: makeMessageListState(),
+    });
+
+    await vi.waitFor(() =>
+      expect(startPromptSuggestion).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: 'thread-1', resourceId: 'resource-1' }),
+      ),
+    );
+  });
+
   // #30478: the OM processor has already persisted the turn, so the run is titled like a regular Agent run.
   it('generates a title for an observational-memory run without flushing messages', async () => {
     const generateThreadTitle = vi.fn().mockResolvedValue(undefined);

@@ -642,6 +642,61 @@ const stream = await agent.stream('message for agent')
               'When true, all tool calls require explicit approval before execution. The stream will emit `tool-call-approval` chunks and pause until `approveToolCall()` or `declineToolCall()` is called.',
           },
           {
+            name: 'suggestNextPrompt',
+            type: 'boolean | PromptSuggestionsConfig',
+            isOptional: true,
+            description:
+              "**Experimental.** Predicts the user's next message after the run ends and saves it on the memory thread. Pass `true` for the defaults or an object to set the model and limits. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+            properties: [
+              {
+                type: 'PromptSuggestionsConfig',
+                parameters: [
+                  {
+                    name: 'model',
+                    type: "'auto' | MastraModelConfig | ({ requestContext, mastra }) => 'auto' | MastraModelConfig | Promise<'auto' | MastraModelConfig>",
+                    isOptional: true,
+                    defaultValue: "'auto'",
+                    description:
+                      "Model that writes the suggestion. `'auto'` picks a low-cost model from the agent's provider.",
+                  },
+                  {
+                    name: 'instructions',
+                    type: 'string | ({ requestContext, mastra }) => string | Promise<string>',
+                    isOptional: true,
+                    description: 'System prompt for the suggestion call. Replaces the built-in prompt.',
+                  },
+                  {
+                    name: 'providerOptions',
+                    type: 'ProviderOptions',
+                    isOptional: true,
+                    description: 'Provider options for the suggestion call. Replaces the default of minimal thinking.',
+                  },
+                  {
+                    name: 'maxTurns',
+                    type: 'number',
+                    isOptional: true,
+                    defaultValue: '12',
+                    description: 'Number of recent conversation turns the model reads.',
+                  },
+                  {
+                    name: 'maxLength',
+                    type: 'number',
+                    isOptional: true,
+                    defaultValue: '200',
+                    description: 'Longest suggestion, in characters. A longer one is discarded.',
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            name: 'onPromptSuggestion',
+            type: '(suggestion: PromptSuggestion) => void | Promise<void>',
+            isOptional: true,
+            description:
+              "**Experimental.** Called when the user's predicted next message is saved on the thread, with `{ text, afterMessageId }`. Runs in the background after the run ends. Needs `suggestNextPrompt`.",
+          },
+          {
             name: 'autoResumeSuspendedTools',
             type: 'boolean',
             isOptional: true,

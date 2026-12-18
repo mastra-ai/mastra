@@ -1,4 +1,5 @@
 import { Agent } from '../agent';
+import type { PromptSuggestion } from '../agent';
 import { DurableStepIds } from '../agent/durable/constants';
 import { MessageList } from '../agent/message-list';
 import type { MastraDBMessage, MastraMessageContentV2 } from '../agent/message-list/state/types';
@@ -2855,6 +2856,10 @@ export class AgentController<TState = {}> {
         onTitleGenerated: (title: string) =>
           session.emit({ type: 'thread_title_updated', threadId: runThreadId, title }),
       },
+      // Same for the suggested next message: it names the run's thread, not the current one. The
+      // agent's `suggestNextPrompt` decides whether one is made.
+      onPromptSuggestion: ({ text, afterMessageId }: PromptSuggestion) =>
+        session.emit({ type: 'prompt_suggestion', threadId: runThreadId, text, afterMessageId }),
       abortSignal: abortSignal ?? session.run.ensureAbortController().signal,
       requestContext,
       outputWriter: async (chunk: { type?: string; data?: unknown }) => {
