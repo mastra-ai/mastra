@@ -727,14 +727,14 @@ const DEFAULT_API_URL = 'https://knowledge-api.mastra.ai';
 export class PlatformKnowledge extends Knowledge {
   readonly #app?: RemoteKnowledgeStorage;
   readonly sequences: Pick<
-    KnowledgeSequencesStorage,
+    NonNullable<KnowledgeStorage['sequences']>,
     'getSequence' | 'getItem' | 'getItemsByExternalId' | 'listItems' | 'searchItems' | 'upsertItems'
   >;
   readonly writeSequenceItems: KnowledgeStorage['writeSequenceItems'];
   readonly getPage: KnowledgeStorage['getPage'];
   readonly getNote: KnowledgeStorage['getNote'];
   readonly listPageActivity: KnowledgeStorage['listPageActivity'];
-  override createTools(options?: Parameters<Knowledge['createTools']>[0]) {
+  override createTools(options?: Parameters<Knowledge['createTools']>[0]): ReturnType<Knowledge['createTools']> {
     const app = this.#app;
     if (!app) return super.createTools(options);
     const tools = super.createTools({
