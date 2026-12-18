@@ -899,6 +899,28 @@ describe('GithubRules', () => {
     },
   );
 
+  it.each(['maintainer', undefined])('verifies the snapshot author, not the sender (%s)', async author => {
+    const seen: FactoryGithubRuleContext[] = [];
+    const env = await setup('write', {
+      issueOpened(context) {
+        seen.push(context);
+        return defaultGithubRules.issueOpened(context);
+      },
+    });
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const opened = issueOpened();
+    const adapter = new GithubIntake(
+      { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
+      receipts,
+      async () => ({ state: 'open', title: 'Issue 42', url: opened.payload.issue.html_url, author }),
+    );
+    await adapter.accept(opened, true);
+    const [id] = await receipts.claim(1);
+    const pending = await receipts.resolve(id!);
+    await adapter.evaluate(pending!.event, null);
+    expect(seen[0]?.actor).toMatchObject({ login: author ?? '__unknown__', trusted: !!author, human: false });
+  });
+
   it('preserves queued opening and edit facts but files the current issue', async () => {
     const seen: FactoryGithubRuleContext[] = [];
     const env = await setup('write', {

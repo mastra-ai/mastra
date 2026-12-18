@@ -47,7 +47,19 @@ export function createIntakeWorkflow(deliveries: IntakeDeliveries, evaluate: Int
             recordIntakeReplay(event.integrationId, event.reconciliation);
         }
         return result.status;
-      } catch {
+      } catch (error) {
+        if (retryCount === 2) {
+          const status = error instanceof Error && 'status' in error ? error.status : undefined;
+          console.warn('Intake evaluation exhausted retries', {
+            runId,
+            cause:
+              typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 600
+                ? status
+                : error instanceof TypeError
+                  ? 'TypeError'
+                  : 'Error',
+          });
+        }
         if (retryCount === 2 && source) recordIntakeEvent(source, 'error');
         // Provider errors can contain private issue data. Only persist a safe failure.
         throw new Error('Intake evaluation failed');
@@ -142,6 +154,11 @@ export class IntakeWorker extends MastraWorker {
     const results = await Promise.allSettled(
       ids.map(async id => {
         const existing = await this.workflow.getWorkflowRunById(id, { withNestedWorkflows: false });
+        if (existing && !['pending', 'failed', 'canceled'].includes(existing.status)) return;
+        if (!(await this.deliveries.reserveLaunch(id))) {
+          this.deps?.logger.warn('Intake launch limit reached', { runId: id });
+          return;
+        }
         if (existing && ['failed', 'canceled'].includes(existing.status)) {
           await store.deleteWorkflowRunById({
             workflowName: this.workflow.id,
@@ -149,7 +166,7 @@ export class IntakeWorker extends MastraWorker {
             expectedStatus: existing.status,
           });
           if (await store.getWorkflowRunById({ workflowName: this.workflow.id, runId: id })) return;
-        } else if (existing && existing.status !== 'pending') return;
+        }
         const run = await this.workflow.createRun({ runId: id });
         await run.start({ inputData: { id } });
       }),

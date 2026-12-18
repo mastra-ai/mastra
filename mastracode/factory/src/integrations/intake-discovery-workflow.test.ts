@@ -176,3 +176,31 @@ it('retains a Connect repair request arriving during a scan without changing cad
   for (let n = 0; n < 3; n++) expect((await launch(true)).status).toBe('success');
   expect(calls).toBe(2);
 });
+
+it('backs off after failed target enumeration without delaying other clocks', async () => {
+  const { source, launch, left } = await pair();
+  source.targets = vi.fn().mockRejectedValue(Error('private'));
+  expect((await launch(true)).status).toBe('failed');
+  expect((await left.clock('github'))?.next.issues).toBeGreaterThan(Date.now());
+  await launch(true);
+  expect(source.targets).toHaveBeenCalledTimes(3);
+});
+
+it.each([{ issues: 3600000 }, { merge_close: 3600000, issues: 3600000, open: 300000 }])(
+  'schedules initial and subsequent Platform repairs independently of polling: %o', async intervals => {
+    const { source, launch, left } = await pair();
+    source.intervals = { ...intervals };
+    source.targets = async () => ['repo'];
+    const seen: string[] = [];
+    source.scan = async operation => { seen.push(operation); };
+    const start = Date.now();
+    await launch(true);
+    await launch(true);
+    expect(seen.sort()).toEqual(Object.keys(intervals).sort());
+    const clock = await left.clock('github');
+    for (const [op, interval] of Object.entries(intervals)) {
+      expect(clock?.next[op]).toBeGreaterThanOrEqual(start + interval);
+      expect(clock?.next[op]).toBeLessThanOrEqual(Date.now() + interval);
+    }
+  },
+);
