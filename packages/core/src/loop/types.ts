@@ -164,6 +164,8 @@ export type StreamInternal = {
   // Transform policy for display/transcript tool payloads.
   /** @deprecated Use `runScope.get(TOOL_PAYLOAD_TRANSFORM_KEY)` from `loop/run-scope-keys`. */
   toolPayloadTransform?: ToolPayloadTransformPolicy;
+  /** `false` when the agent sends tool schemas without provider schema compat. Read `runScope.get(TOOL_SCHEMA_COMPAT_KEY)`. */
+  toolSchemaCompat?: boolean;
   // Manager-level background task config
   /** @deprecated Use `runScope.get(BACKGROUND_TASK_MANAGER_CONFIG_KEY)` from `loop/run-scope-keys`. */
   backgroundTaskManagerConfig?: BackgroundTaskManagerConfig;

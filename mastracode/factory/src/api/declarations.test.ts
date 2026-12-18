@@ -7,6 +7,7 @@ import { ConfigRoutes } from '../routes/config.js';
 import { FACTORY_ROUTE_CONTRACTS } from '../routes/contracts.js';
 import type { FactoryRouteContractKey } from '../routes/contracts.js';
 import { IntakeRouteRoutes } from '../routes/intake-routes.js';
+import { IntakeRoutes } from '../routes/intake.js';
 import { ProjectRoutes } from '../routes/projects.js';
 import { SandboxEnvRoutes } from '../routes/sandbox-envs.js';
 import { SkillRoutes } from '../routes/skills.js';
@@ -40,6 +41,7 @@ function servedOperations(): FactoryOperation[] {
     ...buildSourceControlSessionRoutes({ auth: {}, sourceControls: [] } as never),
     buildToolCatalogRoute({} as never, { builtins: () => [] }),
     ...new ConfigRoutes({ auth: {}, controller: {} } as never).routes(),
+    ...new IntakeRoutes({ auth: {} } as never).routes(),
   ];
   return routes.flatMap(route => operationOf(route) ?? []);
 }
@@ -54,7 +56,7 @@ describe('operation declarations', () => {
   const keys = Object.keys(FACTORY_ROUTE_CONTRACTS) as FactoryRouteContractKey[];
 
   it('serves every contract by exactly one operation', () => {
-    expect(keys).toHaveLength(83);
+    expect(keys).toHaveLength(94);
     for (const key of keys) {
       expect(
         operations.filter(operation => operation.key === key),
