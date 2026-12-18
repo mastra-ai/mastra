@@ -89,6 +89,7 @@ import { getCallerPermissions } from './authorship';
 import { handleError } from './error';
 import { exportPersistedEvent, persistedFeedbackEvent, persistedScoreEvent } from './observability-export';
 import { paginationArgsSchema } from './observability-list-query-schemas';
+import { refuseWithObservabilityReader, withObservabilityReader } from './observability-reader';
 import {
   isTraceQueryUnsupportedError,
   assertObservabilityDeltaSupported,
@@ -141,6 +142,10 @@ import {
 import type { RouteDetails } from './observability-shared';
 import { resolveSignalContext } from './observability-signal-context';
 
+// For the POST routes that take their input in the body. Without a query schema, the caller's raw query
+// would reach the handler next to the body fields, unvalidated.
+const noQueryParams = z.object({});
+
 function createNewRoute<
   TPathSchema extends z.ZodTypeAny | undefined = undefined,
   TQuerySchema extends z.ZodTypeAny | undefined = undefined,
@@ -159,11 +164,13 @@ function createNewRoute<
     preserveHttpExceptions?: boolean;
     isCoreSupported?: () => boolean;
     onUnsupportedCore?: () => never;
+    /** The app's observability reader answers this route. Without it, the route's own handler answers. */
+    reader?: boolean;
     handler: ServerRouteHandler<InferParams<TPathSchema, TQuerySchema, TBodySchema>>;
   },
 ) {
-  const { handler, preserveHttpExceptions, isCoreSupported, onUnsupportedCore, ...schemas } = config;
-  return createRoute({
+  const { handler, preserveHttpExceptions, isCoreSupported, onUnsupportedCore, reader, ...schemas } = config;
+  const route = createRoute({
     ...def,
     ...schemas,
     responseType: 'json' as const,
@@ -189,6 +196,7 @@ function createNewRoute<
       'json'
     >,
   });
+  return reader ? withObservabilityReader(route) : route;
 }
 
 // ============================================================================
@@ -324,6 +332,8 @@ function resolveTraceQueryScope(
 }
 
 export const QUERY_TRACES = createNewRoute(NEW_ROUTE_DEFS.QUERY_TRACES, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'query_traces',
@@ -518,6 +528,8 @@ const traceAggregateValidationError: ValidationErrorHook = error => ({
 });
 
 export const AGGREGATE_TRACES = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_TRACES, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'aggregate_traces',
@@ -667,6 +679,8 @@ const spanAggregateValidationError: ValidationErrorHook = error => ({
 });
 
 export const AGGREGATE_SPANS = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_SPANS, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'aggregate_spans',
@@ -807,6 +821,8 @@ const spanQueryValidationError: ValidationErrorHook = error => ({
 });
 
 export const QUERY_SPANS = createNewRoute(NEW_ROUTE_DEFS.QUERY_SPANS, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'query_spans',
@@ -937,6 +953,8 @@ if (QUERY_SPANS.openapi) {
 }
 
 export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_FIELDS, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_fields',
@@ -1034,6 +1052,8 @@ export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QU
 });
 
 export const GET_TRACE_QUERY_VALUES = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_VALUES, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_values',
@@ -1108,6 +1128,8 @@ for (const route of [GET_TRACE_QUERY_FIELDS, GET_TRACE_QUERY_VALUES]) {
 }
 
 export const QUERY_THREADS = createNewRoute(NEW_ROUTE_DEFS.QUERY_THREADS, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability',
     name: 'query_threads',
@@ -1257,6 +1279,7 @@ if (QUERY_THREADS.openapi) {
 // ============================================================================
 
 export const LIST_LOGS = createNewRoute(NEW_ROUTE_DEFS.LIST_LOGS, {
+  reader: true,
   mcp: {
     toolset: 'observability',
     name: 'list_logs',
@@ -1292,6 +1315,7 @@ export const LIST_LOGS = createNewRoute(NEW_ROUTE_DEFS.LIST_LOGS, {
 // ============================================================================
 
 export const LIST_SCORES = createNewRoute(NEW_ROUTE_DEFS.LIST_SCORES, {
+  reader: true,
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_scores',
@@ -1344,7 +1368,9 @@ export const CREATE_SCORE = createNewRoute(NEW_ROUTE_DEFS.CREATE_SCORE, {
 export const DELETE_SCORES = createNewRoute(NEW_ROUTE_DEFS.DELETE_SCORES, {
   bodySchema: deleteScoresArgsSchema,
   responseSchema: deleteScoresResponseSchema,
+  preserveHttpExceptions: true,
   handler: async ({ mastra, ...params }) => {
+    refuseWithObservabilityReader(mastra, NEW_ROUTE_DEFS.DELETE_SCORES);
     if (!coreFeatures.has('observability-signal-deletion')) {
       throw new HTTPException(501, {
         message: 'Score deletion requires a newer @mastra/core with observability signal deletion support.',
@@ -1358,6 +1384,7 @@ export const DELETE_SCORES = createNewRoute(NEW_ROUTE_DEFS.DELETE_SCORES, {
 });
 
 export const GET_SCORE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE, {
+  reader: true,
   pathParamSchema: z.object({ scoreId: z.string() }),
   responseSchema: z.object({ score: scoreRecordSchema.nullable() }),
   handler: async ({ mastra, scoreId }) => {
@@ -1368,6 +1395,8 @@ export const GET_SCORE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE, {
 });
 
 export const GET_SCORE_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_AGGREGATE, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1384,6 +1413,8 @@ export const GET_SCORE_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_AGGRE
 });
 
 export const GET_SCORE_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_BREAKDOWN, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1400,6 +1431,8 @@ export const GET_SCORE_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_BREAK
 });
 
 export const GET_SCORE_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_TIME_SERIES, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1416,6 +1449,8 @@ export const GET_SCORE_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_TIM
 });
 
 export const GET_SCORE_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_PERCENTILES, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1436,6 +1471,7 @@ export const GET_SCORE_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_PER
 // ============================================================================
 
 export const GET_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK, {
+  reader: true,
   pathParamSchema: z.object({ feedbackId: z.string() }),
   responseSchema: z.object({ feedback: feedbackResponseSchema.nullable() }),
   handler: async ({ mastra, requestContext, request, feedbackId }) => {
@@ -1459,6 +1495,7 @@ export const GET_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK, {
 });
 
 export const LIST_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.LIST_FEEDBACK, {
+  reader: true,
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_feedback',
@@ -1557,6 +1594,7 @@ export const REPLACE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.REPLACE_FEEDBACK, 
   responseSchema: createFeedbackResponseSchema,
   preserveHttpExceptions: true,
   handler: async ({ mastra, requestContext, feedbackId: pathId, feedback, contextMode }) => {
+    refuseWithObservabilityReader(mastra, NEW_ROUTE_DEFS.REPLACE_FEEDBACK);
     if (pathId !== feedback.feedbackId) throw new HTTPException(400, { message: 'URL and body feedbackId must match' });
     const user = requestContext.get(MASTRA_USER_KEY);
     const authenticatedId = user && typeof user === 'object' && 'id' in user ? user.id : undefined;
@@ -1638,7 +1676,9 @@ export const REPLACE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.REPLACE_FEEDBACK, 
 export const DELETE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.DELETE_FEEDBACK, {
   bodySchema: deleteFeedbackArgsSchema,
   responseSchema: deleteFeedbackResponseSchema,
+  preserveHttpExceptions: true,
   handler: async ({ mastra, ...params }) => {
+    refuseWithObservabilityReader(mastra, NEW_ROUTE_DEFS.DELETE_FEEDBACK);
     if (!coreFeatures.has('observability-signal-deletion')) {
       throw new HTTPException(501, {
         message: 'Feedback deletion requires a newer @mastra/core with observability signal deletion support.',
@@ -1657,6 +1697,7 @@ export const UPDATE_FEEDBACK_REVIEW_STATUS = createNewRoute(NEW_ROUTE_DEFS.UPDAT
   responseSchema: feedbackRecordSchema,
   preserveHttpExceptions: true,
   handler: async ({ mastra, requestContext, feedbackId, reviewStatus }) => {
+    refuseWithObservabilityReader(mastra, NEW_ROUTE_DEFS.UPDATE_FEEDBACK_REVIEW_STATUS);
     const observabilityStore = await getObservabilityStore(mastra);
     if (
       typeof observabilityStore.getFeedbackById !== 'function' ||
@@ -1683,6 +1724,8 @@ export const UPDATE_FEEDBACK_REVIEW_STATUS = createNewRoute(NEW_ROUTE_DEFS.UPDAT
 });
 
 export const GET_FEEDBACK_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_AGGREGATE, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1699,6 +1742,8 @@ export const GET_FEEDBACK_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK
 });
 
 export const GET_FEEDBACK_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_BREAKDOWN, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1715,6 +1760,8 @@ export const GET_FEEDBACK_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK
 });
 
 export const GET_FEEDBACK_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_TIME_SERIES, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1731,6 +1778,8 @@ export const GET_FEEDBACK_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBA
 });
 
 export const GET_FEEDBACK_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_PERCENTILES, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1751,6 +1800,7 @@ export const GET_FEEDBACK_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBA
 // ============================================================================
 
 export const LIST_METRICS = createNewRoute(NEW_ROUTE_DEFS.LIST_METRICS, {
+  reader: true,
   queryParamSchema: createObservabilityListQuerySchema(metricsFilterSchema, metricsOrderBySchema),
   responseSchema: listMetricsResponseSchema,
   handler: async ({ mastra, mode, after, limit, ...params }) => {
@@ -1776,6 +1826,8 @@ export const LIST_METRICS = createNewRoute(NEW_ROUTE_DEFS.LIST_METRICS, {
 });
 
 export const GET_METRIC_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_AGGREGATE, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1793,6 +1845,8 @@ export const GET_METRIC_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_AGG
 });
 
 export const GET_METRIC_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_BREAKDOWN, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1810,6 +1864,8 @@ export const GET_METRIC_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_BRE
 });
 
 export const GET_METRIC_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_TIME_SERIES, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1827,6 +1883,8 @@ export const GET_METRIC_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_T
 });
 
 export const GET_METRIC_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_PERCENTILES, {
+  reader: true,
+  queryParamSchema: noQueryParams,
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1848,6 +1906,7 @@ export const GET_METRIC_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_P
 // ============================================================================
 
 export const GET_METRIC_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_NAMES, {
+  reader: true,
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_metric_names',
@@ -1865,6 +1924,7 @@ export const GET_METRIC_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_NAMES, 
 });
 
 export const GET_METRIC_LABEL_KEYS = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_LABEL_KEYS, {
+  reader: true,
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_metric_names',
@@ -1882,6 +1942,7 @@ export const GET_METRIC_LABEL_KEYS = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_LA
 });
 
 export const GET_METRIC_LABEL_VALUES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_LABEL_VALUES, {
+  reader: true,
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_metric_names',
@@ -1899,6 +1960,7 @@ export const GET_METRIC_LABEL_VALUES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_
 });
 
 export const GET_ENTITY_TYPES = createNewRoute(NEW_ROUTE_DEFS.GET_ENTITY_TYPES, {
+  reader: true,
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -1914,6 +1976,7 @@ export const GET_ENTITY_TYPES = createNewRoute(NEW_ROUTE_DEFS.GET_ENTITY_TYPES, 
 });
 
 export const GET_ENTITY_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_ENTITY_NAMES, {
+  reader: true,
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -1931,6 +1994,7 @@ export const GET_ENTITY_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_ENTITY_NAMES, 
 });
 
 export const GET_SERVICE_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_SERVICE_NAMES, {
+  reader: true,
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -1946,6 +2010,7 @@ export const GET_SERVICE_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_SERVICE_NAMES
 });
 
 export const GET_ENVIRONMENTS = createNewRoute(NEW_ROUTE_DEFS.GET_ENVIRONMENTS, {
+  reader: true,
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -1961,6 +2026,7 @@ export const GET_ENVIRONMENTS = createNewRoute(NEW_ROUTE_DEFS.GET_ENVIRONMENTS, 
 });
 
 export const GET_TAGS = createNewRoute(NEW_ROUTE_DEFS.GET_TAGS, {
+  reader: true,
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -1991,34 +2057,36 @@ const getObservabilityCapabilitiesResponseSchema = z.object({
 
 // Uses createRoute (not createNewRoute) so clients can ask what is supported
 // even on an @mastra/core too old for the newer observability endpoints.
-export const GET_CAPABILITIES = createRoute({
-  ...NEW_ROUTE_DEFS.GET_CAPABILITIES,
-  // Only the observability explorer MCP App calls it (as an app-only tool), to learn which views the store supports.
-  mcp: {
-    toolset: 'observability',
-    name: 'get_observability_capabilities',
-    description: 'Which optional observability APIs the observability store supports.',
-    requires: capabilities => capabilities.observability !== null,
-  },
-  responseType: 'json',
-  responseSchema: getObservabilityCapabilitiesResponseSchema,
-  tags: ['Observability'],
-  requiresAuth: true,
-  handler: async ({ mastra }) => {
-    try {
-      const observabilityStore = await mastra.getStorage()?.getStore('observability');
-      if (!observabilityStore) {
-        return { observabilityStorageType: null, capabilities: NO_OBSERVABILITY_STORAGE_CAPABILITIES };
+export const GET_CAPABILITIES = withObservabilityReader(
+  createRoute({
+    ...NEW_ROUTE_DEFS.GET_CAPABILITIES,
+    // Only the observability explorer MCP App calls it (as an app-only tool), to learn which views the store supports.
+    mcp: {
+      toolset: 'observability',
+      name: 'get_observability_capabilities',
+      description: 'Which optional observability APIs the observability store supports.',
+      requires: capabilities => capabilities.observability !== null,
+    },
+    responseType: 'json',
+    responseSchema: getObservabilityCapabilitiesResponseSchema,
+    tags: ['Observability'],
+    requiresAuth: true,
+    handler: async ({ mastra }) => {
+      try {
+        const observabilityStore = await mastra.getStorage()?.getStore('observability');
+        if (!observabilityStore) {
+          return { observabilityStorageType: null, capabilities: NO_OBSERVABILITY_STORAGE_CAPABILITIES };
+        }
+        return {
+          observabilityStorageType: observabilityStore.constructor.name,
+          capabilities: getObservabilityStorageCapabilities(observabilityStore),
+        };
+      } catch (error) {
+        return handleError(error, "Error calling: 'get observability capabilities'");
       }
-      return {
-        observabilityStorageType: observabilityStore.constructor.name,
-        capabilities: getObservabilityStorageCapabilities(observabilityStore),
-      };
-    } catch (error) {
-      return handleError(error, "Error calling: 'get observability capabilities'");
-    }
-  },
-});
+    },
+  }),
+);
 
 export const NEW_ROUTES = {
   QUERY_TRACES,

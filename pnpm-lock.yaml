@@ -5822,6 +5822,9 @@ importers:
       '@mastra/memory':
         specifier: workspace:*
         version: link:../memory
+      '@mastra/observability':
+        specifier: workspace:*
+        version: link:../../observability/mastra
       '@mastra/pg':
         specifier: workspace:*
         version: link:../../stores/pg
@@ -6628,6 +6631,9 @@ importers:
       '@mastra/memory':
         specifier: workspace:*
         version: link:../memory
+      '@mastra/observability':
+        specifier: workspace:*
+        version: link:../../observability/mastra
       '@types/node':
         specifier: 22.20.8
         version: 22.20.8

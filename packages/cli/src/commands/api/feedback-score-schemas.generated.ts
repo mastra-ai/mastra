@@ -1894,6 +1894,12 @@ export const FEEDBACK_SCORE_SCHEMAS = {
     }
   },
   "POST /observability/scores/aggregate": {
+    "queryParamSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "bodySchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -2187,6 +2193,12 @@ export const FEEDBACK_SCORE_SCHEMAS = {
     }
   },
   "POST /observability/scores/breakdown": {
+    "queryParamSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "bodySchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -2489,6 +2501,12 @@ export const FEEDBACK_SCORE_SCHEMAS = {
     }
   },
   "POST /observability/scores/timeseries": {
+    "queryParamSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "bodySchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -2812,6 +2830,12 @@ export const FEEDBACK_SCORE_SCHEMAS = {
     }
   },
   "POST /observability/scores/percentiles": {
+    "queryParamSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "bodySchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -6078,6 +6102,12 @@ export const FEEDBACK_SCORE_SCHEMAS = {
     }
   },
   "POST /observability/feedback/aggregate": {
+    "queryParamSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "bodySchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -6366,6 +6396,12 @@ export const FEEDBACK_SCORE_SCHEMAS = {
     }
   },
   "POST /observability/feedback/breakdown": {
+    "queryParamSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "bodySchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -6663,6 +6699,12 @@ export const FEEDBACK_SCORE_SCHEMAS = {
     }
   },
   "POST /observability/feedback/timeseries": {
+    "queryParamSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "bodySchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -6981,6 +7023,12 @@ export const FEEDBACK_SCORE_SCHEMAS = {
     }
   },
   "POST /observability/feedback/percentiles": {
+    "queryParamSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "bodySchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
