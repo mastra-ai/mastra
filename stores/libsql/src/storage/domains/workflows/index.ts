@@ -59,6 +59,7 @@ import {
   WorkflowsStorage,
 } from '@mastra/core/storage';
 import type { WorkflowRunState, WorkflowRunStatus, StepResult } from '@mastra/core/workflows';
+import { readsAreGated } from '../../../shared/single-connection-client';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
 import type {
@@ -572,7 +573,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
   /**
    * A client passed in by the caller may be a raw single-connection client (`:memory:` or an
    * embedded replica) that fails a call with `TRANSACTION_ACTIVE` while a store transaction is
-   * open, instead of waiting. Clients built from a url are already gated.
+   * open, instead of waiting. Clients the store built (gated local clients, remote clients) don't
+   * need this, so their reads stay unlocked.
    */
   #gateReads: boolean;
   private readonly executeWithRetry: <T>(operationFn: () => Promise<T>, operationDescription: string) => Promise<T>;
@@ -584,7 +586,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     const initialBackoffMs = config.initialBackoffMs ?? 500;
 
     this.#client = client;
-    this.#gateReads = 'client' in config;
+    this.#gateReads = !readsAreGated(client);
     this.#db = new LibSQLDB({ client, maxRetries, initialBackoffMs, getLogger: () => this.logger });
     this.executeWithRetry = createExecuteWriteOperationWithRetry({
       getLogger: () => this.logger,
@@ -2112,12 +2114,15 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     check: RunFenceCheck | undefined,
     extraSet: { sql: string; args: InValue[] } = { sql: '', args: [] },
   ): Promise<boolean> {
-    let statement: SqliteStatement = {
-      sql: `UPDATE ${table} SET ${column} = jsonb(?), updatedAt = ?${extraSet.sql} WHERE workflow_name = ? AND run_id = ? AND json(${column}) = ?`,
-      args: [next, new Date().toISOString(), ...extraSet.args, workflowName, runId, previous],
-    };
-    if (check) statement = gateOnRunFence(statement, check);
-    const result = await withClientWriteLock(this.#client, () => this.#client.execute(statement));
+    // `updatedAt` is taken once the lock is held, so a queued write cannot move it backward.
+    const result = await withClientWriteLock(this.#client, () => {
+      let statement: SqliteStatement = {
+        sql: `UPDATE ${table} SET ${column} = jsonb(?), updatedAt = ?${extraSet.sql} WHERE workflow_name = ? AND run_id = ? AND json(${column}) = ?`,
+        args: [next, new Date().toISOString(), ...extraSet.args, workflowName, runId, previous],
+      };
+      if (check) statement = gateOnRunFence(statement, check);
+      return this.#client.execute(statement);
+    });
     if (result.rowsAffected > 0) return true;
     if (check) await this.#read(() => assertRunFence(this.#client, check));
     return false;
@@ -2244,16 +2249,24 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
               { sql: ', status = ?', args: [header.status] },
             );
             if (!written) continue;
-            // One statement, so the returned run's header and entries come from the same stored state.
-            const stored = await this.#read(() =>
-              this.#client.execute({
-                sql: `SELECT json(r.header) AS header, ${entriesSql('r')} AS entries
-                  FROM ${TABLE_WORKFLOW_RUNS} r WHERE r.workflow_name = ? AND r.run_id = ?`,
-                args: [workflowName, runId],
-              }),
-            );
-            const storedRow = stored.rows[0]!;
-            return this.#materializeRun(this.#client, storedRow.header as string, storedRow.entries as string);
+            // One read transaction, so the returned run's header, entries and inherited state all
+            // come from the same stored state. The write has committed either way.
+            return this.#read(async () => {
+              const tx = await this.#client.transaction('read');
+              try {
+                const stored = await tx.execute({
+                  sql: `SELECT json(r.header) AS header, ${entriesSql('r')} AS entries
+                    FROM ${TABLE_WORKFLOW_RUNS} r WHERE r.workflow_name = ? AND r.run_id = ?`,
+                  args: [workflowName, runId],
+                });
+                const storedRow = stored.rows[0];
+                // Deleted after our write: there is no run left to return.
+                if (!storedRow) return undefined;
+                return await this.#materializeRun(tx, storedRow.header as string, storedRow.entries as string);
+              } finally {
+                tx.close();
+              }
+            });
           }
           if (storageVersion === 2) return undefined;
         }

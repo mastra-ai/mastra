@@ -4,7 +4,11 @@ import { MastraCompositeStore } from '@mastra/core/storage';
 import { createClient } from '../shared/create-client';
 import { gateIfLocalFile } from '../shared/file-transaction-gate';
 import { resetConnectionsAfterBusy } from '../shared/reset-after-busy-client';
-import { gateSingleConnectionClient, isSingleConnectionDatabase } from '../shared/single-connection-client';
+import {
+  gateSingleConnectionClient,
+  isSingleConnectionDatabase,
+  markReadsGated,
+} from '../shared/single-connection-client';
 import { DEFAULT_CONNECTION_TIMEOUT_MS } from './db';
 import { isRemoteClient } from './db/client';
 import type { SqliteClient as Client } from './db/client';
@@ -255,7 +259,7 @@ export class LibSQLStore extends MastraCompositeStore {
               config.url,
               { maxWaitMs: this.connectionTimeoutMs },
             )
-          : client;
+          : markReadsGated(client);
       this.pragmasReady = this.isLocalDb ? this.applyLocalPragmas() : Promise.resolve();
     } else {
       this.client = config.client;

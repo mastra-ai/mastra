@@ -285,3 +285,101 @@ describe('WorkflowsLibSQL — updateWorkflowState on a storage v2 run', () => {
     otherClient.close();
   });
 });
+
+describe('WorkflowsLibSQL — returning a storage v2 run after updateWorkflowState', () => {
+  const step = { status: 'success' as const, output: {}, payload: {}, startedAt: 1, endedAt: 2 };
+  const { context, value: _value, ...header } = snapshotWith('running');
+
+  it('reads an inherited state base without failing on a raw single-connection client', async () => {
+    const raw = createClient({ url: ':memory:' });
+    // A store transaction opens on the client right before the state-base read reaches it.
+    let release: (() => void) | undefined;
+    const client: Client = new Proxy(raw, {
+      get(target, prop) {
+        if (prop === 'execute') {
+          return async (stmt: InStatement) => {
+            const sql = typeof stmt === 'string' ? stmt : stmt.sql;
+            if (!release && sql.trimStart().startsWith('SELECT (SELECT json_group_array')) {
+              const held = new Promise<void>(resolve => (release = resolve));
+              await new Promise<void>(opened => {
+                void withClientWriteLock(client, async () => {
+                  const tx = await target.transaction('write');
+                  opened();
+                  await held;
+                  await tx.commit();
+                });
+              });
+              setTimeout(() => release!(), 20);
+            }
+            return target.execute(stmt);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const workflows = new WorkflowsLibSQL({ client });
+    await workflows.init();
+    const { lastSeq } = await workflows.writeWorkflowRunCheckpoint({
+      workflowName,
+      runId: 'parent',
+      header: { ...header, runId: 'parent' },
+      steps: {},
+      state: { list: ['a'] },
+    });
+    await workflows.writeWorkflowRunCheckpoint({
+      workflowName,
+      runId,
+      header,
+      steps: { ...context, a: step },
+      stateBase: { workflowName, runId: 'parent', seq: lastSeq },
+      statePatch: [{ op: 'set', path: ['c'], value: 1 }],
+    });
+
+    const returned = await workflows.updateWorkflowState({
+      workflowName,
+      runId,
+      opts: { status: 'success' },
+      storageVersion: 2,
+    });
+
+    expect(returned).toMatchObject({ status: 'success', value: { list: ['a'], c: 1 } });
+    release?.();
+    raw.close();
+  });
+
+  it('returns undefined when the run is deleted right after the write', async () => {
+    const raw = createClient({ url: ':memory:' });
+    let workflows!: WorkflowsLibSQL;
+    let deleted = false;
+    const client: Client = new Proxy(raw, {
+      get(target, prop) {
+        if (prop === 'execute') {
+          return async (stmt: InStatement) => {
+            const result = await target.execute(stmt);
+            const sql = typeof stmt === 'string' ? stmt : stmt.sql;
+            if (!deleted && sql.startsWith('UPDATE mastra_workflow_runs SET header')) {
+              deleted = true;
+              await target.execute({
+                sql: 'DELETE FROM mastra_workflow_runs WHERE workflow_name = ? AND run_id = ?',
+                args: [workflowName, runId],
+              });
+            }
+            return result;
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    workflows = new WorkflowsLibSQL({ client });
+    await workflows.init();
+    await workflows.writeWorkflowRunCheckpoint({ workflowName, runId, header, steps: { ...context }, state: {} });
+
+    await expect(
+      workflows.updateWorkflowState({ workflowName, runId, opts: { status: 'success' }, storageVersion: 2 }),
+    ).resolves.toBeUndefined();
+    expect(deleted).toBe(true);
+    raw.close();
+  });
+});
