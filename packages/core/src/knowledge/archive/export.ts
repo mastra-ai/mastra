@@ -1,26 +1,27 @@
 import type { KeyObject } from 'node:crypto';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { collect } from './collect';
+import type { Ref, Stamp, Entity, Config } from './evidence';
+import { receiptReader } from './evidence';
+
 import { check, frame, sameIdentity, sha } from './v1';
 import type { KnowledgeArchiveIdentity, KnowledgeArchiveReceipt, Row } from './v1';
-
-export type Entity = ({ kind: 'page' | 'note'; id: string } | { kind: 'item'; id: string; externalId: string }) & {
-  version: number;
-};
-type State = 'live' | 'withdrawn' | 'deleted';
 export interface KnowledgeArchiveAuthority {
-  /** Trusted host only. Authorize the entire store. Drain and fence ALL writers (including config and direct writes) until read resolves. Throw on lease loss. */
-  withFence<T>(store: KnowledgeStorage, read: (identity: KnowledgeArchiveIdentity) => Promise<T>): Promise<T>;
-  /** From the independent lifecycle authority. Reject pending intents and revoked access. */
+  /** Trusted host. Drain all writers and bind config, policy and tenant/store registration until release or automatic expiry. */
+  acquire(
+    store: KnowledgeStorage,
+    expiresAt: number,
+  ): Promise<{ identity: KnowledgeArchiveIdentity; assertHeld(): Promise<void>; release(): Promise<void> }>;
+  authorize(store: KnowledgeStorage, identity: KnowledgeArchiveIdentity, config: Config): Promise<boolean>;
   current(): Promise<KnowledgeArchiveIdentity>;
-  /** Ordered transaction-local projection of direct markers AND all linked source markers. No ledger is not an empty ledger. */
-  ledger?(tx: KnowledgeStorage, entities: readonly Entity[]): Promise<State[]>;
-  /** Affirmative receipts at the requested version, including all material dependencies, key rotations and purge state. */
+  /** Additional purge and lineage coverage, never a substitute for store receipts. */
   lineage(
     tx: KnowledgeStorage,
     entities: readonly Entity[],
-  ): Promise<Array<{ origin: 'local' | 'imported' | 'mixed'; complete: boolean; state: State }>>;
-  /** Required content review, separate from lifecycle eligibility. Never replace suspect bytes. */
+    stamp: Stamp,
+  ): Promise<
+    Array<Ref & { complete: boolean; keyCoverage: boolean; dependenciesComplete: boolean; purge: 'clear' | 'unknown' }>
+  >;
   inspect(record: Row): Promise<'clear' | 'suspect'>;
 }
 export interface KnowledgeArchiveOptions {
@@ -28,80 +29,156 @@ export interface KnowledgeArchiveOptions {
   privateKey: KeyObject;
   authority: KnowledgeArchiveAuthority;
   sink: {
-    /** Private conditional create, acknowledging only durable identical bytes; reject conflicting replays. */
-    put(archiveId: string, ordinal: number, bytes: Uint8Array): Promise<void>;
+    /** Conditional private write. Enforce the stamp and schedule orphan sweeping at expiry even if the host crashes. */
+    put(archiveId: string, ordinal: number, bytes: Uint8Array, stamp: Stamp, expiresAt: number): Promise<void>;
     checkpoint(checkpoint: {
+      identity: KnowledgeArchiveIdentity;
       archiveId: string;
+      snapshotId: string;
+      format: string;
+      major: number;
+      minor: number;
+      last: Pick<Row, 'kind' | 'key'>;
       manifestDigest: string;
       ordinal: number;
       sha256: string;
     }): Promise<void>;
-    /** Atomically compare current authorization and identity with expected before making the signed manifest visible. */
+    /** Revoke visibility immediately and enqueue deletion of the entire staging prefix. */
+    invalidate(archiveId: string): Promise<void>;
+    /** Atomically check authorization, active lease and stamp with the visibility change. Recheck under a release fence on every retrieval. */
     publish(expected: KnowledgeArchiveIdentity, receipt: KnowledgeArchiveReceipt): Promise<void>;
   };
 }
 export interface KnowledgeArchiveSnapshot {
-  /** Retry from the last acknowledged complete record. Losing this handle requires a new capture and archive ID. */
   resume(): Promise<KnowledgeArchiveReceipt>;
+  abort(): Promise<void>;
 }
 export async function captureArchive(
   store: KnowledgeStorage,
-  config: { scopes: Record<string, unknown>; schemas: Record<string, unknown> },
+  readConfig: () => Config,
   options: KnowledgeArchiveOptions,
 ): Promise<KnowledgeArchiveSnapshot> {
   const { authority, sink, privateKey, keyId } = options;
   check(
     privateKey &&
       [
-        authority?.ledger,
-        authority?.lineage,
-        authority?.inspect,
+        authority?.authorize,
+        authority?.acquire,
         authority?.current,
-        authority?.withFence,
+        authority?.inspect,
+        authority?.lineage,
+        sink?.invalidate,
         sink?.publish,
-        sink?.checkpoint,
         sink?.put,
+        sink?.checkpoint,
+        store.archiveSnapshot,
       ].every(fn => typeof fn === 'function'),
   );
-  const { parsed, payloads, receipt } = await authority.withFence(store, async binding => {
-    const identity = structuredClone(binding);
-    sameIdentity(identity, await authority.current());
+  const deadlineAt = Date.now() + 60000;
+  const lease = await authority.acquire(store, deadlineAt);
+  try {
+    const identity = structuredClone(lease.identity);
+    const stamp = {
+      namespaceId: identity.sourceNamespace,
+      generation: identity.generation,
+      withdrawalWatermark: identity.withdrawalWatermark,
+    };
+    async function current() {
+      check(Date.now() < deadlineAt);
+      await lease.assertHeld();
+      sameIdentity(identity, await authority.current());
+      check((await authority.authorize(store, structuredClone(identity), structuredClone(readConfig()))) === true);
+    }
+    async function checkStamp(tx: KnowledgeStorage) {
+      const reader = tx.withdrawals;
+      receiptReader(reader);
+      const actual = await reader.readStamp();
+      check(
+        actual.namespaceId === stamp.namespaceId &&
+          actual.generation === stamp.generation &&
+          actual.withdrawalWatermark === stamp.withdrawalWatermark,
+      );
+      await reader.assertCurrent({ ...stamp });
+    }
+    await current();
     const capturedAt = new Date().toISOString();
-    const deadlineAt = Date.now() + 60_000;
-    const { rows, omissions } = await store.transaction(tx => collect(tx, authority, config, deadlineAt), {
-      deadlineAt,
-    });
-    check(Date.now() < deadlineAt);
-    sameIdentity(identity, await authority.current());
-    return frame(rows, { capturedAt, identity, keyId, omissions }, privateKey);
-  });
-  const manifestDigest = sha(receipt.manifest);
-  let next = 0,
-    busy = false,
-    done = false;
-  return {
-    async resume() {
-      check(!busy && !done);
-      busy = true;
+    const { rows, omissions } = await store.archiveSnapshot(
+      async tx => {
+        await checkStamp(tx);
+        return collect(tx, authority, stamp, structuredClone(readConfig()), deadlineAt);
+      },
+      { deadlineAt },
+    );
+    await current();
+    const { parsed, payloads, receipt, ends } = frame(rows, { capturedAt, identity, keyId, omissions }, privateKey);
+    const manifestDigest = sha(receipt.manifest);
+    let next = 0,
+      busy = false,
+      done = false;
+    async function invalidate() {
+      done = true;
       try {
-        const current = async () => sameIdentity(parsed.identity, await authority.current());
-        await current();
-        for (let i = next; i < payloads.length; i++) {
-          const part = parsed.parts[i]!;
-          await current();
-          await sink.put(parsed.archiveId, i, Buffer.from(payloads[i]!));
-          if (part.encoding === 'ndjson' || part.last) {
-            await sink.checkpoint({ archiveId: parsed.archiveId, manifestDigest, ordinal: i, sha256: part.sha256 });
-            next = i + 1;
-          }
-        }
-        await current();
-        await sink.publish(structuredClone(parsed.identity), structuredClone(receipt));
-        done = true;
-        return receipt;
+        await sink.invalidate(parsed.archiveId);
       } finally {
-        busy = false;
+        await lease.release();
       }
-    },
-  };
+    }
+    return {
+      async abort() {
+        check(!busy);
+        if (!done) await invalidate();
+      },
+      async resume() {
+        check(!busy && !done);
+        busy = true;
+        try {
+          for (let i = next; i < payloads.length; i++) {
+            await current();
+            const part = parsed.parts[i]!;
+            try {
+              await sink.put(parsed.archiveId, i, Buffer.from(payloads[i]!), { ...stamp }, deadlineAt);
+              if (part.encoding === 'ndjson' || part.last) {
+                await sink.checkpoint(
+                  structuredClone({
+                    identity,
+                    archiveId: parsed.archiveId,
+                    snapshotId: parsed.snapshotId,
+                    format: parsed.format,
+                    major: parsed.major,
+                    minor: parsed.minor,
+                    last: ends[i]!,
+                    manifestDigest,
+                    ordinal: i,
+                    sha256: part.sha256,
+                  }),
+                );
+                next = i + 1;
+              }
+            } catch (error) {
+              await current();
+              throw new RetryUpload(error);
+            }
+          }
+          await store.archiveSnapshot(checkStamp, { deadlineAt });
+          await current();
+          await sink.publish(structuredClone(identity), structuredClone(receipt));
+          done = true;
+        } catch (error) {
+          if (error instanceof RetryUpload) throw error.cause;
+          await invalidate();
+          throw error;
+        } finally {
+          busy = false;
+        }
+        await lease.release();
+        return receipt;
+      },
+    };
+  } catch (error) {
+    await lease.release();
+    throw error;
+  }
+}
+class RetryUpload {
+  constructor(readonly cause: unknown) {}
 }

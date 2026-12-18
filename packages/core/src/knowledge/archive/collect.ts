@@ -1,32 +1,73 @@
-import type { KnowledgeStorage, KnowledgePage, KnowledgeItemLinkEnd } from '../../storage/domains/knowledge';
-import { MAX_KNOWLEDGE_PAGE_LINKS } from '../../storage/domains/knowledge';
-import type { KnowledgeArchiveAuthority, Entity } from './export';
+import type { KnowledgeStorage, KnowledgePage } from '../../storage/domains/knowledge';
+import { KnowledgeWithdrawnError } from '../../storage/domains/knowledge';
+import type { Entity, Stamp } from './evidence';
+import { receiptReader } from './evidence';
+import type { KnowledgeArchiveAuthority } from './export';
 import type { Encoded, Row } from './v1';
 import { check } from './v1';
 async function eligible(
   tx: KnowledgeStorage,
   authority: KnowledgeArchiveAuthority,
+  stamp: Stamp,
   entities: Entity[],
   omissions: Record<'withdrawn' | 'deleted', number>,
 ) {
-  check(authority.ledger);
-  const status = await authority.ledger(tx, entities);
-  const receipts = await authority.lineage(tx, entities);
+  const ledger = tx.withdrawals;
+  receiptReader(ledger);
+  const refs = entities.map(({ version, ...entity }) => ({ namespaceId: stamp.namespaceId, version, entity }));
+  const status = await ledger.readReceipts({ stamp: { ...stamp }, refs });
+  const receipts = await authority.lineage(tx, entities, { ...stamp });
   check(status.length === entities.length && receipts.length === entities.length);
-  return entities.map((_, i) => {
+  const result: boolean[] = [];
+  for (const [i, entity] of entities.entries()) {
+    let withdrawn = false;
+    try {
+      await ledger.check([entity]);
+    } catch (error) {
+      if (!(error instanceof KnowledgeWithdrawnError)) throw error;
+      withdrawn = true;
+    }
     const receipt = receipts[i],
-      marker = status[i];
-    check(receipt?.complete === true && ['local', 'imported', 'mixed'].includes(receipt.origin));
+      evidence = status[i],
+      marker = evidence?.state;
+    check(marker === 'live' || marker === 'withdrawn' || marker === 'deleted');
+    if (withdrawn || marker !== 'live') {
+      omissions[withdrawn || marker === 'withdrawn' ? 'withdrawn' : 'deleted']++;
+      result.push(false);
+      continue;
+    }
+    check(evidence?.state === 'live');
+    const source = evidence.receipt;
+    check(Number.isSafeInteger(entity.version) && entity.version > 0);
     check(
-      marker &&
-        ['live', 'withdrawn', 'deleted'].includes(marker) &&
-        ['live', 'withdrawn', 'deleted'].includes(receipt.state),
+      source.namespaceId === stamp.namespaceId &&
+        source.version === entity.version &&
+        source.entity.id === entity.id &&
+        source.entity.kind === entity.kind &&
+        (entity.kind !== 'item' || (source.entity.kind === 'item' && source.entity.externalId === entity.externalId)),
     );
-    const state = marker === 'live' ? receipt.state : marker;
-    if (state === 'live') return true;
-    omissions[state]++;
-    return false;
-  });
+    check(
+      source.origin === 'native' ||
+        (source.origin === 'imported' && source.sources.length > 0) ||
+        (source.origin === 'derived' && source.derivedFrom.length > 0),
+    );
+    check(
+      receipt &&
+        receipt.namespaceId === stamp.namespaceId &&
+        receipt.version === entity.version &&
+        receipt.entity.id === entity.id &&
+        receipt.entity.kind === entity.kind &&
+        (entity.kind !== 'item' || (receipt.entity.kind === 'item' && receipt.entity.externalId === entity.externalId)),
+    );
+    check(
+      receipt.complete === true &&
+        receipt.keyCoverage === true &&
+        receipt.dependenciesComplete === true &&
+        receipt.purge === 'clear',
+    );
+    result.push(true);
+  }
+  return result;
 }
 // A host content review is mandatory even when these high-confidence patterns don't match.
 function inspect(value: unknown): void {
@@ -72,11 +113,12 @@ async function* pages<T extends { nextCursor?: string | null }>(read: (cursor?: 
 export async function collect(
   tx: KnowledgeStorage,
   authority: KnowledgeArchiveAuthority,
+  stamp: Stamp,
   config: { scopes: Record<string, unknown>; schemas: Record<string, unknown> },
   deadline: number,
 ) {
   const sequences = tx.sequences;
-  check(sequences && authority.ledger);
+  check(sequences);
   const rows: Encoded[] = [];
   let total = 0;
   const omissions = { withdrawn: 0, deleted: 0, dependent: 0 };
@@ -90,7 +132,12 @@ export async function collect(
     rows.push({ kind: row.kind, key: row.key, bytes });
   }
   // Even an empty store must attest that its ledger is initialized.
-  await eligible(tx, authority, [], omissions);
+  check(tx.withdrawals);
+  await tx.withdrawals.lock();
+  await eligible(tx, authority, stamp, [], omissions);
+  const metadata = await tx.getArchiveMetadata();
+  check(Number.isSafeInteger(metadata.deleted) && metadata.deleted >= 0 && metadata.links.length <= 100000);
+  omissions.deleted = metadata.deleted;
   const scopes = { ...(await tx.getScopeDeclarations()), ...config.scopes };
   const schemas = { ...(await tx.getSchemas()), ...config.schemas };
   for (const [pattern, data] of Object.entries(scopes)) await add({ kind: 'declaration', key: [pattern], data });
@@ -103,12 +150,14 @@ export async function collect(
     const allowed = await eligible(
       tx,
       authority,
+      stamp,
       batch.map(p => ({ kind: 'page', id: p.id, version: p.version })),
       omissions,
     );
     for (const [i, p] of batch.entries()) {
       if (!allowed[i]) continue;
-      if (p.deletedAt || p.mergedInto) {
+      if (p.deletedAt) continue;
+      if (p.mergedInto) {
         omissions.deleted++;
         continue;
       }
@@ -165,6 +214,7 @@ export async function collect(
       const allowed = await eligible(
         tx,
         authority,
+        stamp,
         batch.notes.map(n => ({ kind: 'note', id: n.id, version: n.version })),
         omissions,
       );
@@ -202,6 +252,7 @@ export async function collect(
       const allowed = await eligible(
         tx,
         authority,
+        stamp,
         records.map(it => ({ kind: 'item', id, externalId: it.externalId, version: it.version })),
         omissions,
       );
@@ -250,53 +301,26 @@ export async function collect(
       });
     }
   }
-  for (const id of visible) {
-    const links = await tx.listPageLinks({
-      pageIds: [id],
-      read,
-      direction: 'out',
-      kinds: ['body'],
-      limit: MAX_KNOWLEDGE_PAGE_LINKS,
-    });
-    check(links.length < MAX_KNOWLEDGE_PAGE_LINKS);
-    for (const link of links) {
-      if (!visible.has(link.toPageId)) {
-        omissions.dependent++;
-        continue;
-      }
-      await add({ kind: 'edge', key: ['page', id, 'body', 'page', link.toPageId], data: link });
+  // Aggregated page links erase the item endpoint and the original ref key.
+  const ordinals = new Map<string, number>();
+  const end = (page: string, item: string | null | undefined) => (item == null ? ['page', page] : ['item', page, item]);
+  metadata.links.sort((a, b) => Buffer.compare(Buffer.from(a.ref), Buffer.from(b.ref)));
+  for (const { fromPageId, fromItemId, ref, toPageId, toItemId, count } of metadata.links) {
+    if (
+      !visible.has(fromPageId) ||
+      (fromItemId != null && items.get(fromItemId)?.[0] !== fromPageId) ||
+      !toPageId ||
+      !visible.has(toPageId) ||
+      (toItemId != null && items.get(toItemId)?.[0] !== toPageId)
+    ) {
+      omissions.dependent++;
+      continue;
     }
-  }
-  for (const [pageId, itemId] of items.values()) {
-    let after: Record<string, { in?: KnowledgeItemLinkEnd; out?: KnowledgeItemLinkEnd }> | undefined;
-    do {
-      const [window] = await tx.listItemLinkWindow({ pageId, itemIds: [itemId], read, after });
-      check(window);
-      const next: { in?: KnowledgeItemLinkEnd; out?: KnowledgeItemLinkEnd } = {};
-      for (const direction of ['in', 'out'] as const) {
-        if (after && !after[itemId]?.[direction]) continue;
-        const side = window[direction];
-        for (const edge of side.edges) {
-          if (direction === 'in' && edge.from.itemId) continue;
-          if (
-            ![edge.from, edge.to].every(
-              e => visible.has(e.pageId) && (!e.itemId || items.get(e.itemId)?.[0] === e.pageId),
-            )
-          ) {
-            omissions.dependent++;
-            continue;
-          }
-          const end = (p: KnowledgeItemLinkEnd) => (p.itemId ? ['item', p.pageId, p.itemId] : ['page', p.pageId]);
-          await add({ kind: 'edge', key: [...end(edge.from), 'body', ...end(edge.to)], data: edge });
-        }
-        if (side.more) {
-          const last = side.edges.at(-1);
-          check(last);
-          next[direction] = direction === 'in' ? last.from : last.to;
-        }
-      }
-      after = next.in || next.out ? { [itemId]: next } : undefined;
-    } while (after);
+    const key = [...end(fromPageId, fromItemId), 'body', ...end(toPageId, toItemId)];
+    const pair = JSON.stringify(key);
+    const ordinal = ordinals.get(pair) ?? 0;
+    ordinals.set(pair, ordinal + 1);
+    await add({ kind: 'edge', key: [...key, String(ordinal)], data: { ref, toPageId, toItemId, count } });
   }
   return { rows, omissions };
 }

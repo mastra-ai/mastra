@@ -20,6 +20,7 @@ import type {
   KnowledgeListedPin,
   KnowledgeNote,
   KnowledgePage,
+  KnowledgePageBodyLink,
   KnowledgePageStore,
   KnowledgePageWrite,
   KnowledgeProvenance,
@@ -388,6 +389,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    *
    * @experimental
    */
+  archiveSnapshot<T>(_read: (tx: KnowledgeStorage) => Promise<T>, _options: KnowledgeTransactionOptions): Promise<T> {
+    throw new KnowledgeUnsupportedCapabilityError('archiveSnapshot');
+  }
+  async getArchiveMetadata(): Promise<{
+    deleted: number;
+    links: (KnowledgePageBodyLink & { fromPageId: string; fromItemId: string | null })[];
+  }> {
+    throw new KnowledgeUnsupportedCapabilityError('getArchiveMetadata');
+  }
+
   transaction<T>(_operation: (tx: KnowledgeStorage) => Promise<T>, _options?: KnowledgeTransactionOptions): Promise<T> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('transactions'));
   }

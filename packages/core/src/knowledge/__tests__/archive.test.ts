@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
+import type { Ref } from '../archive/evidence';
 import { Knowledge, verifyKnowledgeArchive } from '../index';
 import type { KnowledgeArchiveOptions, KnowledgeArchiveIdentity } from '../index';
 
@@ -47,6 +48,40 @@ async function fixture() {
     configRevision: '1',
     policyRevision: '2',
   };
+  await store.withdrawals!.init();
+  await store.transaction(async tx =>
+    tx.withdrawals!.mark({
+      groupId: 'removed',
+      entities: [{ kind: 'item', id: page.id, externalId: 'withdrawn' }],
+      sources: [],
+    }),
+  );
+  // Only the stage-two reads are synthetic. Stage-one markers come from the actual adapter.
+  const proto = Object.getPrototypeOf(store.withdrawals!);
+  const stamp = {
+    namespaceId: identity.sourceNamespace,
+    generation: identity.generation,
+    withdrawalWatermark: identity.withdrawalWatermark,
+  };
+  const reader = {
+    async readStamp() {
+      return stamp;
+    },
+    async assertCurrent(value: typeof stamp) {
+      expect(value).toEqual(stamp);
+    },
+    async readReceipts({ refs }: { refs: Ref[] }) {
+      return refs.map(ref => ({ state: 'live', receipt: { ...ref, origin: 'native', sources: [], derivedFrom: [] } }));
+    },
+  };
+  const previous = Object.getOwnPropertyDescriptors(proto);
+  Object.assign(proto, reader);
+  onTestFinished(() => {
+    for (const name of Object.keys(reader)) {
+      if (previous[name]) Object.defineProperty(proto, name, previous[name]!);
+      else Reflect.deleteProperty(proto, name);
+    }
+  });
   const parts = new Map<number, Buffer>();
   const writes: number[] = [];
   let published = false;
@@ -55,19 +90,25 @@ async function fixture() {
     keyId: 'test-v1',
     privateKey,
     authority: {
-      async withFence(_store, read) {
-        return read({ ...identity });
+      async acquire() {
+        return { identity: { ...identity }, async assertHeld() {}, async release() {} };
+      },
+      async authorize() {
+        return true;
       },
       async current() {
         return { ...identity };
       },
-      async ledger(_tx, entities) {
-        return entities.map(entity =>
-          entity.kind === 'item' && entity.externalId === 'withdrawn' ? 'withdrawn' : 'live',
-        );
-      },
       async lineage(_tx, entities) {
-        return entities.map(() => ({ origin: 'local', complete: true, state: 'live' }));
+        return entities.map(({ version, ...entity }) => ({
+          entity,
+          version,
+          namespaceId: stamp.namespaceId,
+          complete: true,
+          keyCoverage: true,
+          dependenciesComplete: true,
+          purge: 'clear' as const,
+        }));
       },
       async inspect() {
         return 'clear';
@@ -96,7 +137,20 @@ async function fixture() {
     identity: { ...identity },
     read: async (ordinal: number) => parts.get(ordinal)!,
   };
-  return { knowledge, store, options, identity, trust, parts, writes, published: () => published, scope, page, note };
+  return {
+    proto,
+    knowledge,
+    store,
+    options,
+    identity,
+    trust,
+    parts,
+    writes,
+    published: () => published,
+    scope,
+    page,
+    note,
+  };
 }
 
 describe('portable Knowledge snapshot', () => {
@@ -128,8 +182,8 @@ describe('portable Knowledge snapshot', () => {
     async reason => {
       const f = await fixture();
       const a = f.options.authority;
-      if (reason === 'absent') delete a.ledger;
-      if (reason === 'unknown') a.ledger = async () => [];
+      if (reason === 'absent') Reflect.deleteProperty(f.proto, 'readStamp');
+      if (reason === 'unknown') f.proto.readReceipts = async () => [];
       if (reason === 'legacy') a.lineage = async () => [];
       if (reason === 'suspect') a.inspect = async () => 'suspect';
       if (reason === 'secret')
@@ -215,11 +269,11 @@ describe('portable Knowledge snapshot', () => {
     async reason => {
       const f = await fixture();
       const lineage = f.options.authority.lineage;
-      f.options.authority.lineage = async (tx, entities) =>
-        (await lineage(tx, entities)).map(receipt => ({
+      f.options.authority.lineage = async (tx, entities, stamp) =>
+        (await lineage(tx, entities, stamp)).map(receipt => ({
           ...receipt,
           ...(reason === 'missing-version'
-            ? { version: undefined }
+            ? { version: Number.NaN }
             : reason === 'retired-key'
               ? { keyCoverage: false }
               : reason === 'unknown-purge'

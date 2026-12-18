@@ -124,6 +124,8 @@ export function frame(
   const parts: KnowledgeArchiveManifest['parts'] = [],
     payloads: Buffer[] = [];
   const counts = Object.fromEntries(families.map(k => [k, 0])) as KnowledgeArchiveManifest['counts'];
+  const ends: Pick<Row, 'kind' | 'key'>[] = [];
+  let last: Encoded | undefined;
   let pending: Buffer[] = [],
     size = 0;
   function flush() {
@@ -131,6 +133,8 @@ export function frame(
     const bytes = Buffer.concat(pending);
     parts.push({ ordinal: parts.length, encoding: 'ndjson', bytes: size, sha256: sha(bytes) });
     payloads.push(bytes);
+    check(last);
+    ends.push({ kind: last.kind, key: last.key });
     pending = [];
     size = 0;
   }
@@ -142,6 +146,7 @@ export function frame(
     check(data.length <= recordLimit);
     if (size + data.length > partLimit) flush();
     if (data.length <= partLimit) {
+      last = row;
       pending.push(data);
       size += data.length;
       continue;
@@ -165,6 +170,7 @@ export function frame(
         recordSha256,
         last: index === total - 1,
       });
+      ends.push({ kind: row.kind, key: row.key });
       payloads.push(bytes);
     }
   }
@@ -191,7 +197,7 @@ export function frame(
       signature: sign(null, manifest, privateKey).toString('base64url'),
     },
   };
-  return { receipt, payloads, parsed };
+  return { receipt, payloads, parsed, ends };
 }
 
 /** Authenticate the original bytes against a separately provisioned public key before reading any part. */

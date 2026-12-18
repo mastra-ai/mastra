@@ -118,6 +118,30 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return KNOWLEDGE_IMPORTER_DDL.map(statement => `${statement};`);
   }
 
+  override archiveSnapshot<T>(read: (tx: KnowledgeStorage) => Promise<T>) {
+    if (this.#inTransaction) throw Error('Archive requires a new transaction');
+    return this.transaction(read);
+  }
+  override async getArchiveMetadata() {
+    const prefix = '';
+    if (!this.#inTransaction) throw Error('Archive requires a transaction');
+    const db = this.#inTransaction;
+    const count = `SELECT (SELECT count(*) FROM ${prefix}mastra_knowledge_pages WHERE "deletedAt" IS NOT NULL) + (SELECT count(*) FROM ${prefix}mastra_knowledge_notes WHERE "deletedAt" IS NOT NULL) + (SELECT count(*) FROM ${prefix}mastra_knowledge_sequence_items WHERE "deletedAt" IS NOT NULL AND "pageId" IS NULL) AS n`;
+    const query = `SELECT "fromPageId",NULL AS "fromItemId","ref","toPageId","toItemId","count" FROM ${prefix}mastra_knowledge_page_links UNION ALL SELECT "sequenceId","itemId","ref","toPageId","toItemId","count" FROM ${prefix}mastra_knowledge_sequence_item_links LIMIT 100001`;
+    const [total] = (await db.execute(count)).rows;
+    const rows = (await db.execute(query)).rows;
+    return {
+      deleted: Number(total?.n),
+      links: rows.map(r => ({
+        fromPageId: String(r.fromPageId),
+        fromItemId: r.fromItemId == null ? null : String(r.fromItemId),
+        ref: String(r.ref),
+        toPageId: r.toPageId == null ? null : String(r.toPageId),
+        toItemId: r.toItemId == null ? null : String(r.toItemId),
+        count: Number(r.count),
+      })),
+    };
+  }
   override get withdrawals() {
     const db = this.#inTransaction ?? this.#client;
     return new KnowledgeWithdrawalLedger({

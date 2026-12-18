@@ -185,6 +185,27 @@ export class KnowledgePG extends KnowledgeStorage {
     return pgKnowledgeImportersDDL(schemaName).map(statement => `${statement};`);
   }
 
+  override async getArchiveMetadata() {
+    const prefix = this.#schemaName ? `"${this.#schemaName.replaceAll('"', '""')}".` : '';
+    const count = `SELECT (SELECT count(*) FROM ${prefix}mastra_knowledge_pages WHERE "deletedAt" IS NOT NULL) + (SELECT count(*) FROM ${prefix}mastra_knowledge_notes WHERE "deletedAt" IS NOT NULL) + (SELECT count(*) FROM ${prefix}mastra_knowledge_sequence_items WHERE "deletedAt" IS NOT NULL AND "pageId" IS NULL) AS n`;
+    const query = `SELECT "fromPageId",NULL AS "fromItemId","ref","toPageId","toItemId","count" FROM ${prefix}mastra_knowledge_page_links UNION ALL SELECT "sequenceId","itemId","ref","toPageId","toItemId","count" FROM ${prefix}mastra_knowledge_sequence_item_links LIMIT 100001`;
+    const [total] = await this.#client.manyOrNone<{ n: string }>(count);
+    const rows =
+      await this.#client.manyOrNone<Awaited<ReturnType<KnowledgeStorage['getArchiveMetadata']>>['links'][number]>(
+        query,
+      );
+    return {
+      deleted: Number(total?.n),
+      links: rows.map(r => ({
+        fromPageId: String(r.fromPageId),
+        fromItemId: r.fromItemId == null ? null : String(r.fromItemId),
+        ref: String(r.ref),
+        toPageId: r.toPageId == null ? null : String(r.toPageId),
+        toItemId: r.toItemId == null ? null : String(r.toItemId),
+        count: Number(r.count),
+      })),
+    };
+  }
   override get withdrawals() {
     const table =
       (this.#schemaName ? `"${this.#schemaName.replaceAll('"', '""')}".` : '') + '"mastra_knowledge_withdrawals"';
@@ -304,6 +325,17 @@ export class KnowledgePG extends KnowledgeStorage {
     operation: (tx: KnowledgeStorage) => Promise<T>,
     options?: KnowledgeTransactionOptions,
   ): Promise<T> {
+    return this.#runTransaction(operation, options);
+  }
+  override archiveSnapshot<T>(read: (tx: KnowledgeStorage) => Promise<T>, options: KnowledgeTransactionOptions) {
+    if (transactionClients.has(this)) throw new Error('Archive requires a new transaction');
+    return this.#runTransaction(read, options, 'repeatable read');
+  }
+  async #runTransaction<T>(
+    operation: (tx: KnowledgeStorage) => Promise<T>,
+    options?: KnowledgeTransactionOptions,
+    isolationLevel?: 'repeatable read',
+  ): Promise<T> {
     // A view joins its own transaction through a savepoint, under the outer deadline.
     if (transactionClients.has(this)) return this.#client.tx(() => operation(this));
     try {
@@ -318,7 +350,7 @@ export class KnowledgePG extends KnowledgeStorage {
           transactionClients.set(view, tx);
           return operation(view);
         },
-        { deadlineAt: options?.deadlineAt },
+        { deadlineAt: options?.deadlineAt, isolationLevel },
       );
     } catch (error) {
       if (!(error instanceof TransactionDeadlineError)) throw error;

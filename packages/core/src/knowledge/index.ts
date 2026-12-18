@@ -783,14 +783,19 @@ export class Knowledge extends MastraBase {
   async captureArchive(options: KnowledgeArchiveOptions): Promise<KnowledgeArchiveSnapshot> {
     return captureArchive(
       await this.getStorage(),
-      { scopes: this.#runtime.archiveConfig(), schemas: this.#schemas.archiveConfig() },
+      () => ({ scopes: this.#runtime.archiveConfig(), schemas: this.#schemas.archiveConfig() }),
       options,
     );
   }
 
   /** Host-only: capture and publish once. For resumable uploads keep the captureArchive handle. @experimental */
   async exportArchive(options: KnowledgeArchiveOptions) {
-    return (await this.captureArchive(options)).resume();
+    const snapshot = await this.captureArchive(options);
+    try {
+      return await snapshot.resume();
+    } finally {
+      await snapshot.abort();
+    }
   }
 
   async getStorage(): Promise<KnowledgeStorage> {
