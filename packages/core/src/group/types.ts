@@ -28,6 +28,8 @@ export type Participant = {
   participation?: Participation;
   /** Decides whether an observer replies, before its agent runs. Addressed observers always reply. */
   shouldReply?: ReplyCheck;
+  /** How the agent posts. `text` (default): its text output is the post. `tool`: only `group_reply` calls post, one post each; a turn without a call is silent. */
+  reply?: 'text' | 'tool';
 };
 export type Participants = Record<string, Agent | Participant>;
 export type Config = {

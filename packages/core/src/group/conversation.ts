@@ -51,14 +51,14 @@ const RUN_STATE_TYPE = 'run';
 function participant(
   handle: string,
   entry: Participants[string],
-): Required<Omit<Participant, 'shouldReply'>> & Pick<Participant, 'shouldReply'> {
+): Required<Omit<Participant, 'shouldReply' | 'reply'>> & Pick<Participant, 'shouldReply' | 'reply'> {
   if (!('agent' in entry)) return { agent: entry, participation: 'mention' };
   const participation = entry.participation ?? (entry.shouldReply ? 'observe' : 'mention');
   if (entry.shouldReply && participation !== 'observe')
     throw new Error(
       `@${handle} sets shouldReply but participation is '${participation}'; shouldReply only applies to observers`,
     );
-  return { agent: entry.agent, participation, shouldReply: entry.shouldReply };
+  return { agent: entry.agent, participation, shouldReply: entry.shouldReply, reply: entry.reply };
 }
 const list = (stop?: StopCondition | StopCondition[]) => (stop === undefined ? undefined : [stop].flat());
 /** Experimental. The host authorizes membership changes and authenticates human senders. Use one writer per room. */
@@ -78,6 +78,7 @@ export class Conversation {
   #policies = new Map<string, Participation>();
   #replyChecks = new Map<string, ReplyCheck>();
   #resolveClassifier?: (id: string) => Classifier;
+  #replies = new Map<string, 'text' | 'tool'>();
   #router: Router = routers.mentions();
   #stopWhen: StopCondition[] = [maxTurns(8)];
   #resolved = false;
@@ -127,11 +128,12 @@ export class Conversation {
     this.#resolveClassifier = resolveClassifier;
     this.#stopWhen = list(stopWhen) ?? this.#stopWhen;
     for (const [handle, entry] of Object.entries(participants)) {
-      const { agent, participation, shouldReply } = participant(handle, entry);
+      const { agent, participation, shouldReply, reply } = participant(handle, entry);
       this.#validate(handle);
       this.#agents.set(handle, agent);
       if (participation !== 'mention') this.#policies.set(handle, participation);
       if (shouldReply) this.#replyChecks.set(handle, shouldReply);
+      if (reply) this.#replies.set(handle, reply);
     }
     for (const [handle, agent] of Object.entries(agents)) {
       this.#validate(handle);
@@ -254,6 +256,7 @@ export class Conversation {
       const mode = state.policies?.[handle];
       if (mode === 'observe' || mode === 'always') room.#policies.set(handle, mode);
       if (configured?.shouldReply) room.#replyChecks.set(handle, configured.shouldReply);
+      if (configured?.reply) room.#replies.set(handle, configured.reply);
       if (!agent || agent.id !== id) throw new Error(`Missing agent for @${handle}`);
       room.#validate(handle);
       room.#agents.set(handle, agent);
@@ -349,6 +352,8 @@ export class Conversation {
       child.#policies.set(handle, this.participation(handle));
       const check = this.#replyChecks.get(handle);
       if (check) child.#replyChecks.set(handle, check);
+      const reply = this.#replies.get(handle);
+      if (reply) child.#replies.set(handle, reply);
     }
     child.#groupId = this.#groupId;
     child.#parent = Object.freeze({ threadId: this.id, messageId });
@@ -371,15 +376,19 @@ export class Conversation {
   createTask({
     actor,
     content,
+    brief,
+    briefing,
     activeForm,
     assignee,
   }: {
     actor: string;
     content: string;
+    brief?: string;
+    briefing?: ConversationTask['briefing'];
     activeForm?: string;
     assignee?: string;
   }) {
-    return this.#changeTask(actor, { content, activeForm, assignee });
+    return this.#changeTask(actor, { content, brief, briefing, activeForm, assignee });
   }
 
   /** Update a shared task. The host authenticates `actor`. */
@@ -397,15 +406,33 @@ export class Conversation {
     return this.#changeTask(actor, { id: taskId, status, result });
   }
 
-  async #changeTask(actor: string, change: TaskChange) {
+  /** Completing a task closes its thread. For a task being worked, `#work` closes it after reporting back. */
+  async #changeTask(actor: string, change: TaskChange, working?: ReadonlySet<string>) {
     await this.#ready;
     if (!actor.trim()) throw new Error('Actor is required');
     if ('assignee' in change && change.assignee !== undefined && !this.#agents.has(change.assignee))
       throw new Error(`Unknown participant: ${change.assignee}`);
-    return this.#taskBoard().apply(actor, change);
+    const task = await this.#taskBoard().apply(actor, change);
+    if (task.status === 'completed' && task.threadId && !working?.has(task.id)) await this.#close(task.threadId);
+    return task;
   }
 
-  /** An assigned task gets its own thread off the message that created it; the result comes back as the task card. */
+  async #close(threadId: string) {
+    const thread = threadId === this.id ? this : this.#children.find(c => c.id === threadId);
+    if (thread) {
+      if (!thread.#resolved) await thread.#resolve();
+      return;
+    }
+    const state = await this.#stores?.state.getState<State>({ threadId, type: 'conversation' });
+    if (!state || state.resolved) return;
+    await this.#stores!.state.setState<State>({ threadId, type: 'conversation', value: { ...state, resolved: true } });
+    this.#events.emit({ type: 'thread.resolved', threadId });
+  }
+
+  /**
+   * An assigned task gets its own thread off the message that created it; the result comes back as the task card.
+   * The thread stays open for later posts until the task is completed.
+   */
   async #work(task: ConversationTask, anchor: ConversationMessage, turn: Run) {
     const assignee = task.assignee!;
     turn.working.add(task.id);
@@ -417,28 +444,27 @@ export class Conversation {
     await this.#changeTask(task.createdBy, { id: task.id, threadId: child.id });
     const opening = {
       author: task.createdBy,
-      text: `@${assignee} Task: ${task.content}`,
+      text: `@${assignee} Task: ${task.briefing === 'private' ? task.content : (task.brief ?? task.content)}`,
       target: assignee,
       taskId: task.id,
     };
     await this.#discuss(child, opening, turn, async last => {
       const done = this.#taskBoard().tasks.find(t => t.id === task.id);
       const content = done?.status === 'completed' && done.result ? done.result : last?.content;
-      if (!content) return;
-      // The assignee's final reply is their deliverable even if they never marked the task done.
-      if (done?.status !== 'completed')
-        await this.#changeTask(assignee, { id: task.id, status: 'completed', result: content });
-      turn.messages.push(await this.#bringBack(child, last, { sender: assignee, content, taskId: task.id }));
+      if (content)
+        turn.messages.push(await this.#bringBack(child, last, { sender: assignee, content, taskId: task.id }));
+      // The thread stays open for later posts until the task is completed.
+      return done?.status === 'completed';
     }).finally(() => turn.working.delete(task.id));
     await turn.checkpoint?.();
   }
 
-  /** Runs a side thread from its opening post. Unless the thread resolves itself, `conclude` reports back and the thread is resolved. */
+  /** Runs a side thread from its opening post. Unless the thread resolves itself, `conclude` reports back and the thread is resolved, unless `conclude` returns false. */
   async #discuss(
     child: Conversation,
     { author, text, target, taskId }: { author: string; text: string; target: string; taskId?: string },
     turn: Run,
-    conclude: (last: ConversationMessage | undefined) => Promise<void>,
+    conclude: (last: ConversationMessage | undefined) => Promise<boolean | void>,
   ) {
     await child.#exclusive(async () => {
       const opening = await child.#append('agent', author, text, undefined, taskId);
@@ -446,8 +472,8 @@ export class Conversation {
       await child.#run([target], turn, opening, this);
       // Resolving the thread already reported its outcome back here.
       if (child.#resolved) return;
-      await conclude(child.#messages.findLast(m => m.role === 'agent' && m.id !== opening.id) ?? undefined);
-      await child.#resolve();
+      const resolve = await conclude(child.#messages.findLast(m => m.role === 'agent' && m.id !== opening.id) ?? undefined);
+      if (resolve !== false) await child.#resolve();
     });
   }
 
@@ -538,6 +564,7 @@ export class Conversation {
     const message = Object.freeze({ id, role, sender, content, ...(source && { source }), ...(taskId && { taskId }) });
     this.#messages.push(message);
     this.#events.emit({ type: 'message.created', message });
+    if (this.#owner) this.#owner.#events.emit({ type: 'thread.message.created', threadId: this.id, message });
     return message;
   }
 
@@ -683,6 +710,7 @@ export class Conversation {
     const handles = this.handles;
     const input: RouteInput = {
       message,
+      conversation: { id: this.id, parent: this.#parent },
       handles,
       transcript: [...this.#context, ...this.#messages.filter(m => m.id !== message.id)],
       spoke,
@@ -746,6 +774,8 @@ export class Conversation {
       const handoffs: { to: string; reason?: string }[] = [];
       let taskId: string | undefined;
       const inThread = !!(owner ?? this.#owner);
+      const posting = this.#replies.get(handle) === 'tool';
+      const replies: string[] = [];
       const board = this.#taskBoard();
       await board.ready;
       const tools = actions(
@@ -765,7 +795,7 @@ export class Conversation {
               if (holder && holder !== handle)
                 throw new Error(`Task ${change.id} belongs to @${holder}; only they can update it.`);
             }
-            const task = await this.#changeTask(handle, change);
+            const task = await this.#changeTask(handle, change, turn.working);
             taskId ??= task.id;
             if (!('id' in change) && task.assignee && task.assignee !== handle) assigned.push(task);
             if ('id' in change && task.status === 'completed' && task.result)
@@ -778,6 +808,7 @@ export class Conversation {
           if (!this.#agents.has(to) || to === handle) throw new Error('Invalid handoff target');
           if (!handoffs.some(h => h.to === to)) handoffs.push({ to, reason });
         },
+        posting ? content => replies.push(content) : undefined,
       );
       const previous = this.#slots.get(handle);
       let release: () => void;
@@ -791,6 +822,9 @@ export class Conversation {
       try {
         turn.signal?.throwIfAborted();
         if (this.#resolved) return;
+        const tasks = board.tasks.map(({ brief, ...task }) =>
+          task.briefing === 'private' && task.assignee !== handle ? task : { ...task, brief },
+        );
         const run = (retry: boolean) =>
           deliver({
             agent,
@@ -807,12 +841,13 @@ export class Conversation {
                   handles: this.handles,
                   addressed: !!requested,
                   thread: inThread,
+                  posting,
                   transcript: this.context,
-                  tasks: board.tasks,
+                  tasks,
                   respondTo: latest.id,
                 }),
             onText: text => {
-              if (requested) {
+              if (requested && !posting) {
                 turn.onDelta?.({ handle, text, conversation: this, replace: false });
                 this.#events.emit({ type: 'message.delta', handle, text });
               }
@@ -820,8 +855,8 @@ export class Conversation {
           });
         const result = await run(false);
         if (result === undefined) continue;
-        reply = result;
-        if (requested && !selected.length && !reply.trim()) reply = (await run(true)) ?? '';
+        reply = posting ? '' : result;
+        if (requested && !posting && !selected.length && !reply.trim()) reply = (await run(true)) ?? '';
       } finally {
         release!();
         if (this.#slots.get(handle) === slot) this.#slots.delete(handle);
@@ -830,6 +865,14 @@ export class Conversation {
       const action = selected[0];
       // A completed task's result is the deliverable; posting the free-text reply too would show two divergent answers.
       const delivered = !action && completed.length ? completed.join('\n\n') : undefined;
+      // Posting through the tool: the last post is the turn's reply, the ones before it go first.
+      if (!action && !delivered) reply = replies.pop() ?? reply;
+      for (const content of replies) {
+        turn.onDelta?.({ handle, text: content, conversation: this, replace: true });
+        latest = await this.#append('agent', handle, content);
+        if (!owner) turn.messages.push(latest);
+        spoke.add(handle);
+      }
       const text = delivered ?? action?.content ?? reply.trim();
       for (const h of handoffs) this.#events.emit({ type: 'handoff', from: handle, ...h });
       if (!text || (!delivered && action?.kind !== 'thread' && /^pass\.?$/i.test(text))) {
@@ -847,7 +890,7 @@ export class Conversation {
         });
         continue;
       }
-      if (!requested || action) turn.onDelta?.({ handle, text, conversation: this, replace: true });
+      if (!requested || action || posting) turn.onDelta?.({ handle, text, conversation: this, replace: true });
       const message = await this.#append('agent', handle, text, undefined, action ? undefined : taskId);
       latest = message;
       if (!owner) turn.messages.push(message);

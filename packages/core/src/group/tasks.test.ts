@@ -155,34 +155,6 @@ it('does not run the assignee again in the main conversation when the creator al
   expect(writerTurns).toBe(1);
 });
 
-it('completes an assigned task with the final reply when the assignee never marks it done', async () => {
-  const scout = new Agent({
-    id: 'scout',
-    name: 'Scout',
-    instructions: 'Research',
-    model: scripted([
-      () => call('group_task_create', { content: 'List competitors', assignee: 'writer' }),
-      () => text('Logged.'),
-    ]),
-  });
-  const writer = new Agent({
-    id: 'writer',
-    name: 'Writer',
-    instructions: 'Write',
-    model: scripted([() => text('GDB, LLDB, WinDbg.')]),
-  });
-  const room = await Conversation.create({
-    storage: new InMemoryStore(),
-    resourceId: 'team',
-    agents: { scout, writer },
-  });
-  const replies = await room.post({ sender: 'abhi', content: '@scout plan it', wait: true });
-  expect(replies.at(-1)).toMatchObject({ sender: 'writer', content: 'GDB, LLDB, WinDbg.' });
-  expect(await room.listTasks()).toEqual([
-    expect.objectContaining({ status: 'completed', result: 'GDB, LLDB, WinDbg.' }),
-  ]);
-});
-
 it('keeps tasks across updates when the conversation has no storage', async () => {
   const room = new Conversation({
     agents: { writer: new Agent({ id: 'w', name: 'w', instructions: 'w', model: 'openai/gpt-4.1-mini' }) },
@@ -252,4 +224,108 @@ it("does not let a participant complete another participant's task", async () =>
   expect(replies.map(m => m.sender)).toEqual(['abhi', 'writer']);
   expect(await room.listTasks()).toMatchObject([{ createdBy: 'writer', status: 'pending' }]);
   expect(replies.filter(m => m.taskId).map(m => m.sender)).toEqual(['writer']);
+});
+
+it("keeps a task's thread open for later posts until the task is completed", async () => {
+  const lead = new Agent({
+    id: 'lead',
+    name: 'Lead',
+    instructions: 'Lead',
+    model: scripted([
+      () => call('group_task_create', { content: 'Draft the report', assignee: 'writer' }),
+      () => text('On it.'),
+    ]),
+  });
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: scripted([() => text('Which format?'), () => text('Here is the PDF.')]),
+  });
+  const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { lead, writer } };
+  const room = await Conversation.create(options);
+  const replies = await room.post({ sender: 'abhi', content: '@lead we need a report', wait: true });
+  expect(replies.map(m => [m.sender, m.content])).toEqual([
+    ['abhi', '@lead we need a report'],
+    ['lead', 'On it.'],
+    ['writer', 'Which format?'],
+  ]);
+  const [task] = await room.listTasks();
+  const thread = await Conversation.load({ ...options, id: task!.threadId! });
+  expect(thread.resolved).toBe(false);
+  const answer = await thread.post({ sender: 'abhi', content: 'PDF please', wait: true });
+  expect(answer.map(m => [m.sender, m.content])).toEqual([
+    ['abhi', 'PDF please'],
+    ['writer', 'Here is the PDF.'],
+  ]);
+
+  const channel = await Conversation.load({ ...options, id: room.id });
+  await channel.updateTask({ actor: 'abhi', taskId: task!.id, status: 'completed' });
+  const closed = await Conversation.load({ ...options, id: task!.threadId! });
+  expect(closed.resolved).toBe(true);
+  await expect(closed.post({ sender: 'abhi', content: 'one more' })).rejects.toThrow('Conversation resolved');
+});
+
+it('opens a task thread with its brief and keeps the content as the title', async () => {
+  const lead = new Agent({
+    id: 'lead',
+    name: 'Lead',
+    instructions: 'Lead',
+    model: scripted([
+      () =>
+        call('group_task_create', {
+          content: 'Draft the report',
+          brief: 'Two pages on Q3 churn, PDF, for the board.',
+          assignee: 'writer',
+        }),
+      () => text('On it.'),
+    ]),
+  });
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: scripted([() => text('Draft.')]),
+  });
+  const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { lead, writer } };
+  const room = await Conversation.create(options);
+  await room.post({ sender: 'abhi', content: '@lead we need a report', wait: true });
+  const [task] = await room.listTasks();
+  expect(task).toMatchObject({ content: 'Draft the report', brief: 'Two pages on Q3 churn, PDF, for the board.' });
+  const thread = await Conversation.load({ ...options, id: task!.threadId! });
+  expect(thread.messages[0]!.content).toBe('@writer Task: Two pages on Q3 churn, PDF, for the board.');
+});
+
+it('gives a private brief only to the assignee and opens the thread with the title', async () => {
+  const brief = 'Two pages on Q3 churn, PDF, for the board.';
+  const lead = new Agent({
+    id: 'lead',
+    name: 'Lead',
+    instructions: 'Lead',
+    model: scripted([
+      () => call('group_task_create', { content: 'Draft the report', brief, briefing: 'private', assignee: 'writer' }),
+      () => text('On it.'),
+    ]),
+  });
+  const prompts: string[] = [];
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: scripted([
+      prompt => {
+        prompts.push(prompt);
+        return text('Draft.');
+      },
+    ]),
+  });
+  const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { lead, writer } };
+  const room = await Conversation.create(options);
+  await room.post({ sender: 'abhi', content: '@lead we need a report', wait: true });
+  const [task] = await room.listTasks();
+  expect(task).toMatchObject({ brief, briefing: 'private' });
+  expect(prompts[0]).toContain(brief);
+  const thread = await Conversation.load({ ...options, id: task!.threadId! });
+  expect(thread.messages[0]!.content).toBe('@writer Task: Draft the report');
+  expect(thread.messages.some(m => m.content.includes(brief))).toBe(false);
 });

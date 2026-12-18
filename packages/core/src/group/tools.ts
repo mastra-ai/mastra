@@ -9,6 +9,7 @@ export function actions(
   observing: boolean,
   team: { change: (change: TaskChange) => Promise<ConversationTask[]>; list: () => ConversationTask[] },
   handoff: (to: string, reason?: string) => void,
+  reply?: (content: string) => void,
 ) {
   const content = z.string().trim().min(1);
   const handle = z.string().regex(/^[a-z][a-z0-9_-]*$/);
@@ -41,6 +42,13 @@ export function actions(
         'Add a task to the team board for work someone commits to doing. Assign it to a participant handle to ask them to do it, or leave assignee empty to take it yourself. The team board is shared; keep your own step-by-step checklist in task_write.',
       inputSchema: z.object({
         content: content.describe("Task description in imperative form (e.g., 'Research competitors')"),
+        brief: content
+          .optional()
+          .describe("Full instructions for the assignee. Their thread opens with it; content stays the task's title."),
+        briefing: z
+          .enum(['thread', 'private'])
+          .optional()
+          .describe("'private' gives the brief only to the assignee and opens the thread with content instead"),
         activeForm: z.string().min(1).optional().describe("Present continuous form (e.g., 'Researching competitors')"),
         assignee: handle.optional().describe('Participant handle who should do it'),
       }),
@@ -84,7 +92,22 @@ export function actions(
       'thread',
       'Open a separate thread about the latest message with target. Use only when asked to open a thread or when a sub-topic needs its own discussion. Include the issue and ask for a response.',
     ),
-    ...(observing ? { group_reply: post('reply', 'Post a public response here.') } : {}),
+    ...(reply
+      ? {
+          group_reply: createTool({
+            id: 'group_reply',
+            description:
+              'Post a message here. Each call is one post; call it again to post more. Your plain text is not posted.',
+            inputSchema: z.object({ content }),
+            execute: async input => {
+              reply(input.content);
+              return 'Posted';
+            },
+          }),
+        }
+      : observing
+        ? { group_reply: post('reply', 'Post a public response here.') }
+        : {}),
     ...(child
       ? {}
       : {

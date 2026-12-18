@@ -2671,6 +2671,11 @@ export type GroupConversationEvent =
   | { type: 'ready' }
   | { type: 'turn.completed' | 'turn.failed'; messageId: string }
   | { type: 'message.created'; message: RouteResponse<'POST /groups/:groupId/conversations/:conversationId/posts'> }
+  | {
+      type: 'thread.message.created';
+      threadId: string;
+      message: RouteResponse<'POST /groups/:groupId/conversations/:conversationId/posts'>;
+    }
   | { type: 'message.delta'; handle: string; text: string }
   | { type: 'participant.started' | 'participant.finished'; handle: string }
   | { type: 'thread.created' | 'thread.resolved'; threadId: string }
