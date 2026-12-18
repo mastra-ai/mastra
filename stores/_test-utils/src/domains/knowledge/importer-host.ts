@@ -3461,6 +3461,39 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect(items.map(i => [i.externalId, !!i.deletedAt])).toEqual([['m1', true]]);
       });
 
+      it('clears a refused declaration when the source removes the page', async () => {
+        const { knowledge, run } = sequenceSetup();
+        await run([channel({ itemSchema: 'gone' })]);
+        expect((await knowledge.importers!.refusals('b1')).items).toMatchObject([
+          { sourceId: 'general', field: 'sequence' },
+        ]);
+        expect(await run([{ op: 'remove', sourceId: 'general' }])).toMatchObject({
+          outcome: 'succeeded',
+          counts: { removed: 1 },
+        });
+        expect((await knowledge.importers!.refusals('b1')).items).toEqual([]);
+      });
+
+      it('keeps a repeated declaration refusal when the page and its corrected item land together', async () => {
+        const { knowledge, run } = sequenceSetup({ slack });
+        await run([channel({ orderBy: 'timeline', itemSchema: 'slack' })]);
+        const invalid = channel({ orderBy: 'timeline', itemSchema: 'gone' });
+        await run([invalid, deploy('m1', {})]);
+        const before = await knowledge.importers!.refusals('b1');
+        expect(before.items).toMatchObject([{ field: 'sequence' }, { externalId: 'm1' }]);
+        const retry = await run([invalid, deploy('m1', { env: 'prod' })]);
+        expect(retry).toMatchObject({ outcome: 'succeeded', counts: { refused: 1, items: { created: 1 } } });
+        expect((await knowledge.importers!.refusals('b1')).items).toMatchObject([
+          {
+            sourceId: 'general',
+            externalId: null,
+            field: 'sequence',
+            runId: retry.runId,
+            firstRefusedAt: before.items[0]!.firstRefusedAt,
+          },
+        ]);
+      });
+
       it('keeps the earlier schema when a later declaration names an unknown one', async () => {
         const { run, sequencePage } = sequenceSetup({ slack });
         await run([channel({ orderBy: 'timeline', itemSchema: 'slack' })]);
