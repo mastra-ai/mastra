@@ -1,6 +1,7 @@
 import { UniqueViolationError } from '@mastra/core/storage';
 
 import type {
+  ChangeBranchRewrite,
   ConfiguredExternalRepositoryKey,
   CreateProjectSourceControlConnectionInput,
   CreateSourceControlSessionInput,
@@ -640,6 +641,11 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
         row => row.sessionId === input.sessionId && row.projectRepositoryId === input.projectRepositoryId,
       );
       if (existing) {
+        if (
+          (input.branch !== undefined && input.branch !== existing.branch) ||
+          (input.changeRequestId !== undefined && input.changeRequestId !== existing.changeRequestId)
+        )
+          delete existing.branchRewrite;
         if (input.branch !== undefined) {
           existing.branch = input.branch;
           existing.pushedAt = input.pushedAt ?? now;
@@ -649,7 +655,7 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
         if (input.changeRequestId !== undefined) existing.changeRequestId = input.changeRequestId;
         if (input.changeRequestUrl !== undefined) existing.changeRequestUrl = input.changeRequestUrl;
         existing.updatedAt = now;
-        return existing;
+        return structuredClone(existing);
       }
       const branch = input.branch ?? input.fallbackBranch;
       if (!branch) throw new Error('A session repository row needs a branch when it is first recorded.');
@@ -665,9 +671,25 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
         createdAt: now,
       };
       this.sessionRepositoriesRows.push(created);
-      return created;
+      return structuredClone(created);
+    },
+    changeBranchRewrite: async ({ id, branch, changeRequestId, expectedId, next, binding }: ChangeBranchRewrite) => {
+      // This standalone adapter has no run bindings against which to authorize a worker.
+      if (binding) return false;
+      const row = this.sessionRepositoriesRows.find(candidate => candidate.id === id);
+      if (
+        !row ||
+        row.branch !== branch ||
+        row.changeRequestId !== changeRequestId ||
+        (row.branchRewrite?.id ?? null) !== expectedId
+      )
+        return false;
+      if (next) row.branchRewrite = structuredClone(next);
+      else delete row.branchRewrite;
+      row.updatedAt = new Date();
+      return true;
     },
     listBySession: async ({ sessionId }: { sessionId: string }): Promise<SourceControlSessionRepository[]> =>
-      this.sessionRepositoriesRows.filter(row => row.sessionId === sessionId),
+      structuredClone(this.sessionRepositoriesRows.filter(row => row.sessionId === sessionId)),
   };
 }

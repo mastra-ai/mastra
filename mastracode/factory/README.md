@@ -1415,6 +1415,14 @@ In Platform mode, issue, note, merge request and push events reach Factory by po
 
 These sit next to `MASTRA_PLATFORM_GITHUB_POLLING_ENABLED` and `MASTRA_PLATFORM_GITHUB_POLLING_INTERVAL_MS` and follow the same rules. The reads are done by the deployment's Platform Connect event poller, which every Platform integration that reads a connection event log shares; it reads at the shortest interval any of them asks for. One replica polls at a time. Each connection's cursor is stored in the integration settings table and advances past an event once its handler finishes. A handler that still fails after three attempts is skipped and its integration reconciles. A connection read for the first time starts at the present, and its integration reconciles once to cover what came before. `diagnostics()` reports `pollingEnabled` and `pollingIntervalMs`.
 
+#### Repairing a GitLab merge request branch
+
+A session can rebase its own branch when Factory tracks an open merge request from the same GitLab project. The agent calls `source_control_fetch_branch` to fetch the source and target without moving the local branch. Git credentials are scoped to the transfer. When `rewritePrepared` is true, the agent saves `expectedHead` and rebases onto `targetHead` in the session checkout. It can resolve conflicts, stage fixes and run `git rebase --continue`, or use `git rebase --abort` to return to the previous state.
+
+Use `source_control_push_branch` for fast-forward updates. Publishing rewritten history takes `source_control_rewrite_branch` with the original `expectedHead` and the full local `commit`. GitLab can still reject protected branches. If the remote moved or `includesRemote` is false, keep local commits, inspect the fetched history and reconcile the changes before trying again.
+
+In an interactive session, the owner or an authorized organization admin must approve that specific update. Private sessions require the owner. With authentication disabled, only the local owner can answer a rewrite for a local session. The prompt survives a restart and each answer applies once, even with automatic approvals enabled. The session form sends the displayed proposal’s `id` as `resumeData.proposalId`. Clients using the parked approval endpoint send it as `proposalId` alongside `toolCallId` and `decision`. A stale prompt cannot approve a later proposal with the same tool call ID. A worker needs an explicit `source_control_rewrite_branch` entry in the active authoring phase's `tools` list. No default board grants it. Planning, review and side sessions cannot rewrite branches.
+
 ### incident.io intake
 
 Use `IncidentioIntegration` with an incident.io API key to intake active incidents and outstanding follow-ups:

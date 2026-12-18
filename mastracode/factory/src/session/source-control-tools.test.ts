@@ -875,7 +875,17 @@ describe('createSourceControlTools', () => {
       audit: setup.audit,
     });
     const listed = FACTORY_SESSION_TOOLS.filter(tool => tool.group === 'source_control').map(tool => tool.id);
-    expect(Object.keys(tools).sort()).toEqual([...listed].sort());
+    const author = await fixture('gitlab');
+    const { workItems } = await createFactoryStorageForTests();
+    const authorTools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [{ id: 'gitlab', storage: author.storage, versionControl: author.versionControl }],
+      audit: author.audit,
+      workItems,
+    });
+    expect(tools).not.toHaveProperty('source_control_rewrite_branch');
+    expect(authorTools).toHaveProperty('source_control_rewrite_branch');
+    expect([...new Set([...Object.keys(tools), ...Object.keys(authorTools)])].sort()).toEqual([...listed].sort());
   });
 
   it('refreshes a bound GitLab merge-request checkout to the provider-reported head', async () => {

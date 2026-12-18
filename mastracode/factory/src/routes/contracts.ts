@@ -1015,6 +1015,8 @@ const sessionRowFields = {
   runByFactory: z.literal(true).optional(),
   /** A followed card's session waiting on a person. */
   waitingSessionId: z.string().optional(),
+  /** The displayed rewrite must travel with the decision, even if the session parks again. */
+  waitingRewrite: z.object({ toolCallId: z.string(), proposalId: z.string().uuid(), reason: z.string() }).optional(),
 };
 
 const sessionRowSchema = z.object({
@@ -1402,6 +1404,7 @@ export const sessionApprovalAnswerBodySchema = z
     decision: z.enum(['approve', 'decline']),
     reason: z.string().trim().min(1).max(1000).optional(),
     toolCallId: z.string().trim().min(1).max(200).optional(),
+    proposalId: z.string().uuid().optional(),
   })
   .strict();
 const toolCatalogResponseSchema = z.object({

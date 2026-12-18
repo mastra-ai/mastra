@@ -1,4 +1,6 @@
 import { SLACK_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
+import { AlertDialog } from '@mastra/playground-ui/components/AlertDialog';
+import { Button } from '@mastra/playground-ui/components/Button';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
@@ -43,7 +45,11 @@ export function SessionListItem({
   const [renaming, setRenaming] = useState(false);
   const { regenerate, regenerating } = useRegenerateSessionTitle(factoryId, row.session.sessionId);
   const { changeVisibility, changing } = useSessionVisibility(factoryId, row.session.sessionId);
-  const { answer, answering } = useAnswerParkedApproval(factoryId, row.waitingSessionId);
+  const { answer, answering, review, dismiss, confirm } = useAnswerParkedApproval(
+    factoryId,
+    row.waitingSessionId,
+    row.waitingRewrite,
+  );
   const ownUserSession = row.origin === 'user' && row.ownedByViewer;
 
   async function handleVisibilityChange(visibility: UserSessionVisibility) {
@@ -57,6 +63,31 @@ export function SessionListItem({
 
   return (
     <>
+      {review?.rewrite && (
+        <AlertDialog
+          open
+          onOpenChange={open => {
+            if (!open) dismiss();
+          }}
+        >
+          <AlertDialog.Content>
+            <AlertDialog.Header>
+              <AlertDialog.Title>Review branch rewrite</AlertDialog.Title>
+              <AlertDialog.Description>{review.rewrite.reason}</AlertDialog.Description>
+            </AlertDialog.Header>
+            <AlertDialog.Footer>
+              <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
+              <Button
+                variant={review.decision === 'approve' ? 'destructive' : 'default'}
+                onClick={confirm}
+                disabled={answering}
+              >
+                {review.decision === 'approve' ? 'Approve rewrite' : 'Decline rewrite'}
+              </Button>
+            </AlertDialog.Footer>
+          </AlertDialog.Content>
+        </AlertDialog>
+      )}
       {renaming ? (
         <RenameSessionDialog
           factoryId={factoryId}

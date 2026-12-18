@@ -14,6 +14,8 @@ import type { WorkspaceSandbox } from '@mastra/core/workspace';
 
 import { z } from 'zod';
 import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../auth.js';
+import type { ProjectBoardSource } from '../boards/project-boards.js';
+import type { BoardRegistry } from '../boards/registry.js';
 import { boardForWorkItem } from '../boards/semantics.js';
 import type { IntegrationConnection } from '../capabilities/connection.js';
 import type { CommitCheck, CommitCheckStatus, PullRequest, VersionControl } from '../capabilities/version-control.js';
@@ -41,6 +43,7 @@ import type {
   SourceControlStorageHandle,
 } from '../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { createBranchRewriteTools } from './branch-rewrite-tools.js';
 import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories } from './environment-repositories.js';
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
 import { slackPullRequestRequester, pullRequestAssigneeUserId } from './pull-request-assignees.js';
@@ -49,6 +52,7 @@ import { isPerson, resolveWorkItemHumanUserId } from './work-item-human.js';
 import { resolveWorkItemRepository } from './work-item-repository.js';
 
 type RepositorySessionState = {
+  untrustedCheckout?: boolean;
   factoryProjectId?: string;
   projectRepositoryId?: string;
 };
@@ -59,7 +63,7 @@ export interface SourceControlToolProvider {
   versionControl: VersionControl;
 }
 
-interface SessionTarget {
+export interface SessionTarget {
   context: AgentControllerRequestContext<RepositorySessionState>;
   provider: SourceControlToolProvider;
   session: SourceControlSession;
@@ -70,6 +74,7 @@ interface SessionTarget {
   factoryProjectId: string;
   /** True when this is the session's own repository. */
   ownRepository: boolean;
+  connectionInstallationId?: string;
 }
 
 type ReviewEvent = 'approve' | 'request-changes' | 'comment';
@@ -226,6 +231,7 @@ async function resolveSessionTarget(
     userId,
     factoryProjectId: ownConnection.factoryProjectId,
     ownRepository: true,
+    connectionInstallationId: ownConnection.installationId,
   };
 }
 
@@ -323,15 +329,19 @@ export async function createSourceControlTools({
   providers,
   audit,
   workItems,
+  boards,
+  sessionSandbox,
   intake,
   workItem,
 }: {
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   audit: AuditAgentEmitter;
+  boards?: BoardRegistry | ProjectBoardSource;
+  sessionSandbox?: (sessionId: string) => Promise<WorkspaceSandbox | undefined>;
   workItems?: Pick<
     WorkItemsStorage,
-    'findActiveRunBindingByThread' | 'get' | 'getForProject' | 'listSessionSubscriptions'
+    'findActiveRunBindingByThread' | 'get' | 'getForProject' | 'listSessionSubscriptions' | 'hasRunBindingForSession'
   >;
   intake?: Pick<IntakeStorage, 'getConfig'>;
   /** The session's card, when it is bound to one. */
@@ -608,6 +618,32 @@ export async function createSourceControlTools({
 
   return {
     ...(offersCheckoutRefresh ? { source_control_refresh_change_request_checkout: createRefreshCheckoutTool() } : {}),
+    ...(sessionMatch?.provider.id === 'gitlab' &&
+    !offersCheckoutRefresh &&
+    !sessionMatch.session.originSessionId &&
+    workItems
+      ? createBranchRewriteTools({
+          requestContext,
+          resolve: withTarget,
+          policy: { workItems, boards },
+          checkout: async (candidate, target) => {
+            // A restored tool call may have no workspace, or only a serialized snapshot.
+            const sandbox = executableSandbox(
+              sessionSandbox ? await sessionSandbox(target.session.sessionId) : candidate,
+            );
+            return {
+              sandbox,
+              workdir: await resolveSessionWorkdir(target.session.id, sandbox, target.repository.slug),
+            };
+          },
+          record: (target, metadata) =>
+            emitAgentAudit(audit, requestContext, {
+              action: 'factory.agent.push',
+              targets: [{ type: 'repository', id: target.repository.slug }],
+              metadata: { provider: target.provider.id, repository: target.repository.slug, ...metadata },
+            }),
+        })
+      : {}),
     source_control_push_branch: createTool({
       id: 'source_control_push_branch',
       description: `Push the active Factory session branch to its connected source-control provider. Credentials are resolved and scrubbed server-side; this tool takes no token, remote, or branch arguments. Pass the UUID of a Work card this session follows as workItem to fast-forward its existing same-repository GitHub PR instead. Returns the pushed \`commit\`; \`upToDate: true\` means the remote already had it and nothing new was pushed, so check that commit is the one you meant to push. Commit before pushing, not in parallel with it. ${repositoryArgument}`,

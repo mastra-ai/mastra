@@ -37,6 +37,16 @@ const factory = (id: string, label: string, description: string) => tool('factor
  * keeps them, and a phase's exit tool decides the ones that end it.
  */
 export const FACTORY_SESSION_TOOLS: readonly FactoryCatalogTool[] = [
+  sourceControl(
+    'source_control_fetch_branch',
+    'Fetches GitLab branches',
+    'Fetch the session merge request source and target.',
+  ),
+  sourceControl(
+    'source_control_rewrite_branch',
+    'Rewrites GitLab branches',
+    'Allow a working session to publish rebased history on its own merge request branch.',
+  ),
   sourceControl('source_control_push_branch', 'Pushes branches', "Push the session's branch."),
   sourceControl(
     'source_control_refresh_change_request_checkout',

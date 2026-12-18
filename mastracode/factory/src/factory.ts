@@ -238,6 +238,7 @@ import { hasResolvedOrg } from './session/org-seed.js';
 import { guardPhaseTools } from './session/phase-tool-guard.js';
 import { FactoryReplyCredentialProcessor } from './session/reply-credential-processor.js';
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
+import { rewriteApprovalContext } from './session/rewrite-approval.js';
 import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
 import {
@@ -2498,6 +2499,9 @@ export class MastraFactory {
               await createSourceControlTools({
                 requestContext,
                 providers: sourceControlToolProviders,
+                boards,
+                sessionSandbox: async id =>
+                  (await this.#prepared?.base.controller.getSession(id))?.getWorkspace()?.sandbox,
                 audit: auditDomain,
                 workItems: workItemsStorage,
                 intake: intakeStorage,
@@ -3041,6 +3045,11 @@ export class MastraFactory {
               ? { enabled: false }
               : { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } },
           };
+          const approvalContext = rewriteApprovalContext(
+            auth ?? undefined,
+            sourceControlToolProviders.find(provider => provider.id === 'gitlab')?.storage,
+            (sessionId, callId) => liveSessions?.parked(sessionId, callId)?.toolName,
+          );
           if (!auth) {
             // Auth disabled: no gate. Still prime the sentinel-local custom
             // provider snapshot so model calls see DB rows, then SPA + CORS.
@@ -3052,6 +3061,7 @@ export class MastraFactory {
                 sessionActivity,
                 runStopMarker,
                 createFactoryInteractiveMarker(),
+                approvalContext,
                 createCustomProvidersPrimer({ auth: routeAuth, storage: customProvidersStorage, authEnabled: false }),
                 ...spa,
               ],
@@ -3094,6 +3104,7 @@ export class MastraFactory {
                 },
                 controller: () => this.#prepared?.base.controller,
               }),
+              approvalContext,
               runStopMarker,
               sessionActivity,
               createTenantCredentialPrimer({ auth: routeAuth, credentials: modelCredentialsStorage }),

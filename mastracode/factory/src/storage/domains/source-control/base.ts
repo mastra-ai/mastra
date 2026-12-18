@@ -210,6 +210,8 @@ export const SOURCE_CONTROL_SCHEMAS: CollectionSchema[] = [
       branch: { type: 'text' },
       change_request_id: { type: 'text', nullable: true },
       change_request_url: { type: 'text', nullable: true },
+      branch_rewrite_id: { type: 'text', nullable: true },
+      branch_rewrite: { type: 'json', nullable: true },
       pushed_at: { type: 'timestamp' },
       created_at: { type: 'timestamp' },
       updated_at: { type: 'timestamp' },
@@ -358,9 +360,8 @@ export interface SourceControlSession {
    * The repository link the session is filed under (the position-1 link by
    * default). The PR tools default to it, and subscriptions, audit and the
    * work-item check still read it; `sessionRepositories` records each
-   * repository the session pushed to or opened a change request in, but
-   * nothing reads those rows back yet. Moving the readers to them is a
-   * follow-up; nullable now so that deletion is a column change only.
+   * repository the session pushed to or opened a change request in.
+   * Branch repair verifies the tracked change request on that row.
    */
   projectRepositoryId: string | null;
   /** The factory the session belongs to. Null only on rows the backfill could not resolve. */
@@ -413,6 +414,31 @@ export interface CreateSourceControlSessionInput {
   baseBranch: string;
 }
 
+/** Verified before the local rebase. A new fetch or approval request rotates the id. */
+export interface BranchRewrite {
+  id: string;
+  expectedHead: string;
+  targetHead: string;
+  baseBranch: string;
+  repositoryId: string;
+  connectionId: string;
+  installationId: string;
+  externalId: string;
+  cloneUrl: string;
+  ownerId: string;
+  pending?: { toolCallId: string; commit: string };
+}
+
+export interface ChangeBranchRewrite {
+  id: string;
+  branch: string;
+  changeRequestId: string;
+  expectedId: string | null;
+  next: BranchRewrite | null;
+  /** A worker may only consume a proposal while this run still owns its session. */
+  binding?: { id: string; orgId: string; sessionId: string };
+}
+
 /** One repository a session pushed to; the branch and change request it holds there. */
 export interface SourceControlSessionRepository {
   id: string;
@@ -421,6 +447,7 @@ export interface SourceControlSessionRepository {
   branch: string;
   changeRequestId: string | null;
   changeRequestUrl: string | null;
+  branchRewrite?: BranchRewrite;
   pushedAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -607,6 +634,8 @@ export interface SourceControlStorageHandle {
   readonly sessionRepositories: {
     /** Insert, or on `(session, link)` conflict update branch, change request and push time. */
     upsert(input: UpsertSessionRepositoryInput): Promise<SourceControlSessionRepository>;
+    /** Compare and swap. Exactly one caller may consume a prepared rewrite. */
+    changeBranchRewrite(input: ChangeBranchRewrite): Promise<boolean>;
     listBySession(args: { sessionId: string }): Promise<SourceControlSessionRepository[]>;
   };
 }
@@ -764,6 +793,8 @@ interface SessionRepositoryDbRow extends Record<string, unknown> {
   branch: string;
   change_request_id: string | null;
   change_request_url: string | null;
+  branch_rewrite_id: string | null;
+  branch_rewrite: Omit<BranchRewrite, 'id'> | null;
   pushed_at: Date;
   created_at: Date;
   updated_at: Date;
@@ -777,6 +808,9 @@ function toSessionRepository(row: SessionRepositoryDbRow): SourceControlSessionR
     branch: row.branch,
     changeRequestId: row.change_request_id,
     changeRequestUrl: row.change_request_url,
+    ...(row.branch_rewrite && row.branch_rewrite_id
+      ? { branchRewrite: { ...row.branch_rewrite, id: row.branch_rewrite_id } }
+      : {}),
     pushedAt: row.pushed_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1890,8 +1924,16 @@ export class SourceControlStorage extends FactoryStorageDomain {
           if (input.changeRequestId !== undefined) changes.change_request_id = input.changeRequestId;
           if (input.changeRequestUrl !== undefined) changes.change_request_url = input.changeRequestUrl;
           const update = async () => {
-            await db().updateMany(SESSION_REPOSITORIES, key, changes);
-            const row = await db().findOne<SessionRepositoryDbRow>(SESSION_REPOSITORIES, key);
+            const row = await db().updateAtomic<SessionRepositoryDbRow>(SESSION_REPOSITORIES, key, current => {
+              if (
+                (input.branch !== undefined && input.branch !== current.branch) ||
+                (input.changeRequestId !== undefined && input.changeRequestId !== current.change_request_id)
+              ) {
+                changes.branch_rewrite_id = null;
+                changes.branch_rewrite = null;
+              }
+              return changes;
+            });
             if (!row) throw new Error('Session repository row vanished during upsert.');
             return toSessionRepository(row);
           };
@@ -1914,6 +1956,28 @@ export class SourceControlStorage extends FactoryStorageDomain {
             if (!(error instanceof UniqueViolationError)) throw error;
             return update();
           }
+        },
+        changeBranchRewrite: async ({ id, branch, changeRequestId, expectedId, next, binding }) => {
+          // Compare in the UPDATE predicate so two independent DB clients cannot both consume a call.
+          const { id: nextId, ...details } = next ?? { id: null };
+          const change = async (ops: FactoryStorageOps) => {
+            if (binding) {
+              // Hold the binding row lock until the proposal write commits, serializing with revocation.
+              const active = await ops.updateAtomic(
+                'factory_run_bindings',
+                { id: binding.id, org_id: binding.orgId, session_id: binding.sessionId, status: 'active' },
+                () => null,
+              );
+              if (!active) return false;
+            }
+            const count = await ops.updateMany(
+              SESSION_REPOSITORIES,
+              { id, branch, change_request_id: changeRequestId, branch_rewrite_id: expectedId },
+              { branch_rewrite_id: nextId, branch_rewrite: next ? details : null, updated_at: new Date() },
+            );
+            return count === 1;
+          };
+          return binding ? this.storage.withTransaction(change) : change(db());
         },
         listBySession: async ({ sessionId }) =>
           (

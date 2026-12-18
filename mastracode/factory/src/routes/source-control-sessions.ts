@@ -583,16 +583,23 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         access: 'write',
         effect: 'change',
         handle: async (input, ctx) => {
-          const tenant = orgTenant(ctx.tenant);
           const body = FACTORY_ROUTE_CONTRACTS.sessionApprovalAnswer.bodySchema.safeParse(
             await input.json().catch(() => null),
           );
           if (!body.success) {
             return json(
-              { error: 'Send a decision of "approve" or "decline", and optionally a reason and toolCallId.' },
+              {
+                error:
+                  'Send a decision of "approve" or "decline". Branch rewrites also require the toolCallId and proposalId.',
+              },
               400,
             );
           }
+          // Open-mode HTTP rewrites use the same local owner as the approval middleware.
+          const tenant =
+            !ctx.authEnabled && ctx.surface === 'web' && body.data.proposalId && body.data.toolCallId
+              ? { orgId: 'local', userId: 'local' }
+              : orgTenant(ctx.tenant);
           const match = await resolveSession(options.sourceControls, sessionIdOf(input));
           const session = match?.session;
           if (!session) return json({ error: 'Session not found' }, 404);
@@ -622,6 +629,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
               {
                 session,
                 ...(body.data.toolCallId ? { toolCallId: body.data.toolCallId } : {}),
+                ...(body.data.proposalId ? { proposalId: body.data.proposalId } : {}),
                 decision,
                 declineReason: reason ?? (ctx.surface === 'mcp' ? 'Declined over MCP.' : 'Declined from the card.'),
               },

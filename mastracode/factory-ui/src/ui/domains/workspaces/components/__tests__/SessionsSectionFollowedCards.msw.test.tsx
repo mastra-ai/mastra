@@ -229,6 +229,67 @@ describe("Sessions sidebar links a card's phase sessions to the session that ask
     );
   });
 
+  it.each(['Approve', 'Decline'] as const)(
+    'reviews a specific rewrite before sending %s from a followed card',
+    async decision => {
+      const user = userEvent.setup();
+      const rewrite = {
+        toolCallId: 'call-rewrite',
+        proposalId: '403debb1-2ed0-4da4-a40a-604e47e1e59a',
+        reason: 'Replace acme/app branch feature (!17) from abc to def? This rewrites published history.',
+      };
+      let current = rewrite;
+      server.use(
+        http.get(TEST_BASE_URL + '/web/factory/projects/' + factoryId + '/session-rows', () =>
+          HttpResponse.json({
+            total: 1,
+            matching: 1,
+            owners: [],
+            boards: [],
+            groups: [
+              {
+                key: 'all',
+                total: 1,
+                rows: [
+                  {
+                    session: requesterSession,
+                    origin: 'user',
+                    status: 'waiting',
+                    pinned: false,
+                    updatedAt: requesterSession.updatedAt,
+                    waitingSessionId: planSession.sessionId,
+                    waitingRewrite: current,
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      const { client } = renderSection();
+      await user.click(await screen.findByRole('button', { name: 'Session actions for Ask for a login fix' }));
+      await user.click(await screen.findByRole('menuitem', { name: decision }));
+      const review = await screen.findByRole('alertdialog');
+      expect(within(review).getByText(rewrite.reason)).toBeInTheDocument();
+      expect(answers).toHaveLength(0);
+      // A feed refresh must not silently retarget the open confirmation.
+      current = { ...rewrite, proposalId: 'da6af51b-c43e-4ee9-8ad9-22c6cd58c495', reason: 'Different proposal' };
+      await client.refetchQueries({ type: 'active' });
+      await user.click(within(review).getByRole('button', { name: decision + ' rewrite' }));
+      await waitForMutationsIdle(client);
+      expect(answers).toEqual([
+        {
+          sessionId: 'plan-session',
+          body: {
+            decision: decision.toLowerCase(),
+            toolCallId: rewrite.toolCallId,
+            proposalId: rewrite.proposalId,
+          },
+        },
+      ]);
+    },
+  );
+
   it("declines it from the same menu, answering the card's phase session", async () => {
     parkedSessionIds = [planSession.sessionId];
     const user = userEvent.setup();
