@@ -39,5 +39,4 @@ new SessionRowRoutes({
 Changes in the deployed Factory:
 
 - A session waiting for an approval shows as waiting after a restart and across instances, even before anyone opens it again.
-- A suspended run that still holds its thread's lease is no longer listed in `runningSessionIds`. Its session still shows as waiting.
 - A run that a session parked before its memory resource migration does not show the session as waiting, because no one can answer that run after the migration. Sessions created since the migration are not affected.

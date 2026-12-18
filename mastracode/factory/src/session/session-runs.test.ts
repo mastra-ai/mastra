@@ -129,7 +129,11 @@ describe('a Factory session on a real controller', () => {
     ask();
     await vi.waitFor(() => expect(events.some(event => event.type === 'tool_approval_required')).toBe(true));
     for (const [host, sources] of Object.entries(hosts)) {
-      await vi.waitFor(async () => expect(await readSessionRuns(sources, reader), host).toEqual(facts([], ['chat'])));
+      // The parked run still holds its thread, so the session stays listed as running: a reader that
+      // watches for a run's end does not take the wait for one.
+      await vi.waitFor(async () =>
+        expect(await readSessionRuns(sources, reader), host).toEqual(facts(['chat'], ['chat'])),
+      );
     }
   });
 
@@ -147,7 +151,9 @@ describe('a Factory session on a real controller', () => {
     ask();
     await vi.waitFor(() => expect(events.some(event => event.type === 'tool_approval_required')).toBe(true));
     for (const [host, sources] of Object.entries(hosts)) {
-      await vi.waitFor(async () => expect(await readSessionRuns(sources, reader), host).toEqual(facts([], ['review'])));
+      await vi.waitFor(async () =>
+        expect(await readSessionRuns(sources, reader), host).toEqual(facts(['review'], ['review'])),
+      );
     }
   });
 
@@ -231,13 +237,13 @@ describe('readSessionRuns', () => {
         query([row('chat')]),
       ),
     ).resolves.toEqual(facts(['chat'], []));
-    // A parked run keeps its thread's lease while it stays warm.
+    // A parked run keeps its thread's lease while it stays warm: its session waits, and still holds a run.
     await expect(
       readSessionRuns(
         sources(workflows, [{ runId: 'old', threadId: 'chat', resourceId: PROJECT }]),
         query([row('chat')]),
       ),
-    ).resolves.toEqual(facts([], ['chat']));
+    ).resolves.toEqual(facts(['chat'], ['chat']));
   });
 
   it("shows a session's later thread, which names it, and leaves a thread naming a private session under the project's resource out", async () => {

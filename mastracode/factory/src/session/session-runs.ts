@@ -123,8 +123,9 @@ export function processSessionRuns({
  * Which of the reader's sessions run and which wait on a person, from where core writes it.
  *
  * A thread is parked while a run on it is stored waiting on a person (a submitted plan included). A parked
- * run keeps its thread's lease while it stays warm, so its lease is a wait, not work; a newer run holding
- * the thread past a parked one is work. A session with one thread running and another parked is in both.
+ * run keeps its thread's lease while it stays warm: its session is in both, as a host's run list always had
+ * it, and reads waiting. A newer run holding the thread past a parked one is work alone. A session with one
+ * thread running and another parked is in both too.
  *
  * A thread belongs to a session when it is the session's own thread, sits under the session's id, or names
  * the session (`sessionOfThread`), and only under a resource the reader's sessions use: the project's
@@ -173,8 +174,7 @@ export async function readSessionRuns(sources: SessionRunSources, query: Session
   const working = new Set<string>();
   await Promise.all(
     runs.map(async run => {
-      if (parked.get(threadKey(run))?.runIds.has(run.runId)) return;
-      working.add(threadKey(run));
+      if (!parked.get(threadKey(run))?.runIds.has(run.runId)) working.add(threadKey(run));
       const sessionId = await sessionOf(run);
       if (sessionId) facts.running.add(sessionId);
     }),
