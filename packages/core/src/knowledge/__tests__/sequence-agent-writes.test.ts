@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { standardSchemaToJSONSchema } from '../../schema';
 import type { KnowledgeStorage, KnowledgeSequencesStorage } from '../../storage/domains/knowledge';
 import {
@@ -340,12 +340,13 @@ describe('knowledge_sequence: agents write their own items', () => {
 
   it('writes nothing when the page ref for the response cannot be read', async () => {
     const log = await sequence('Deploys');
-    const getPages = store.getPages.bind(store);
-    store.getPages = async () => {
-      throw new Error('read failed');
-    };
-    await expect(sam()('knowledge_sequence', { op: 'append', in: log.id, body: 'x' })).rejects.toThrow(/read failed/);
-    store.getPages = getPages;
+    const chains = vi.spyOn(store, 'getPageChains').mockRejectedValueOnce(new Error('read failed'));
+    try {
+      await expect(sam()('knowledge_sequence', { op: 'append', in: log.id, body: 'x' })).rejects.toThrow(/read failed/);
+      expect(chains).toHaveBeenCalledOnce();
+    } finally {
+      chains.mockRestore();
+    }
     expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toEqual([]);
   });
 

@@ -192,11 +192,11 @@ describe('Knowledge.movePage (host)', () => {
 
   it('refuses a move past the depth limit', async () => {
     const { knowledge } = setup();
-    const deep = Array.from({ length: 9 }, (_, i) => `k${i}`).join('/');
+    const deep = Array.from({ length: 99 }, (_, i) => `k${i}`).join('/');
     await knowledge.upsertPage({ scope: 'org:acme', path: deep, name: 'Deep' });
     await knowledge.upsertPage({ scope: 'org:acme', path: 'x/y', name: 'Y' });
     await expect(knowledge.movePage({ scope: 'org:acme', path: 'x', parent: deep })).rejects.toThrow(
-      /more than 10 levels/,
+      /more than 100 levels/,
     );
   });
 
