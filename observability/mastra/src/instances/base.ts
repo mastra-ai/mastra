@@ -968,6 +968,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
         ? this.getProcessedSpanForExport(processedSpan)
         : undefined
       : this.getSpanForExport(span);
+    if (span instanceof BaseSpan) span.endExported = Boolean(exportedSpan);
     if (exportedSpan) {
       const event: TracingEvent = { type: TracingEventType.SPAN_ENDED, exportedSpan };
       this.emitTracingEvent(event);
@@ -1136,14 +1137,19 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    *
    * Note: this does not preemptively run `spanFilter` — that filter can be
    * async and have side effects. `passOnInternalUsage` handles an ancestor
-   * that the filter drops.
+   * that the filter drops. An ancestor that already ended with no event
+   * exported is skipped when a later ancestor can take the usage.
    */
   private findExportedAncestor(span: AnySpan): AnySpan | undefined {
-    let ancestor: AnySpan | undefined = span.parent;
-    while (ancestor && this.isFilteredFromExport(ancestor)) {
-      ancestor = ancestor.parent;
+    let nearest: AnySpan | undefined;
+    for (let ancestor = span.parent; ancestor; ancestor = ancestor.parent) {
+      if (this.isFilteredFromExport(ancestor)) continue;
+      nearest ??= ancestor;
+      const neverExported =
+        ancestor instanceof BaseSpan && ancestor.startExported === false && ancestor.endExported === false;
+      if (!neverExported) return ancestor;
     }
-    return ancestor;
+    return nearest;
   }
 
   /**

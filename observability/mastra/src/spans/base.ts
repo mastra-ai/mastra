@@ -326,6 +326,8 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
    * is emitted, on event spans, and on spans rebuilt from older snapshots.
    */
   public startExported?: boolean;
+  /** False when this span ended and its end event never reached exporters. Unset until the span ends. */
+  public endExported?: boolean;
   /** Cached canonical correlation context for this live span */
   protected correlationContext?: CorrelationContext;
   /**
@@ -895,7 +897,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
   private getBridgeContextSpanId(): string {
     const nearest = (this.isInternal || this.isExcluded ? this.getParentSpan(false) : this) as AnyBaseSpan | undefined;
     let span = nearest;
-    while (span && (span.startExported === false || (span !== nearest && span.endTime))) {
+    while (span && (span.startExported === false || (span !== this && span.endTime))) {
       span = span.getParentSpan(false) as AnyBaseSpan | undefined;
     }
     return (span ?? nearest)?.id ?? this.id;
