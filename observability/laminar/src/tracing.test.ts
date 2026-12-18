@@ -161,6 +161,41 @@ describe('LaminarExporter', () => {
     expect(body.spanId).toBe(otelSpanIdToUUID('0000000000000002'));
     expect(body.metadata).toMatchObject({ foo: 'bar', reason: 'ok' });
   });
+
+  it('gives spans started under a span rebuilt from another process the full path', async () => {
+    const rootSpan = {
+      id: '0000000000000001',
+      traceId: '00000000000000000000000000000001',
+      type: SpanType.WORKFLOW_RUN,
+      name: 'root',
+      startTime: new Date(),
+      isEvent: false,
+      isRootSpan: true,
+    } as unknown as AnyExportedSpan;
+    const child = {
+      id: '0000000000000002',
+      traceId: rootSpan.traceId,
+      parentSpanId: rootSpan.id,
+      type: SpanType.WORKFLOW_STEP,
+      name: 'step',
+      startTime: new Date(),
+      endTime: new Date(),
+      isEvent: false,
+      isRootSpan: false,
+    } as unknown as AnyExportedSpan;
+
+    // The other process exported the root's start; only its snapshot is rebuilt here.
+    await exporter.onSpanRebuilt(rootSpan);
+    await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: child });
+    await exporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: child });
+
+    const exportedChild = (exporter as any).processor.onEnd.mock.calls[0][0];
+    expect(exportedChild.attributes['lmnr.span.path']).toEqual(['root', 'step']);
+    expect(exportedChild.attributes['lmnr.span.ids_path']).toEqual([
+      otelSpanIdToUUID(rootSpan.id),
+      otelSpanIdToUUID(child.id),
+    ]);
+  });
 });
 
 describe('stripTrailingSlash', () => {

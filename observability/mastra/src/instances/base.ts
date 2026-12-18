@@ -417,7 +417,27 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     // Wire up lifecycle events (but skip SPAN_STARTED since it was already emitted)
     this.wireSpanLifecycle(span);
 
+    // The process that started this span exported its start, so exporters that track parents in
+    // memory must learn about it here before the spans created under it reach them.
+    this.notifySpanRebuilt(span);
+
     return span;
+  }
+
+  /** Tell every exporter with `onSpanRebuilt` about a rebuilt span (filters and processors applied). */
+  private notifySpanRebuilt(span: AnySpan): void {
+    const exportedSpan = this.getSpanForExport(span);
+    if (!exportedSpan) return;
+    for (const exporter of this.exporters) {
+      if (typeof exporter.onSpanRebuilt !== 'function') continue;
+      try {
+        void Promise.resolve(exporter.onSpanRebuilt(exportedSpan)).catch(error => {
+          this.logger.error(`[Observability] onSpanRebuilt error [target=${exporter.name}]`, error);
+        });
+      } catch (error) {
+        this.logger.error(`[Observability] onSpanRebuilt error [target=${exporter.name}]`, error);
+      }
+    }
   }
 
   /**

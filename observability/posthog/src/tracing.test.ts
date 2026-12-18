@@ -59,6 +59,27 @@ describe('PosthogExporter', () => {
     vi.useRealTimers();
   });
 
+  describe('Spans rebuilt from another process', () => {
+    it('nests the children of a rebuilt root under the trace', async () => {
+      exporter = new TestPosthogExporter(validConfig);
+      const root = createSpan({ id: 'root', traceId: 'trace-1', type: SpanType.WORKFLOW_RUN });
+      const child = createSpan({ id: 'step', traceId: 'trace-1', type: SpanType.WORKFLOW_STEP, parentSpanId: 'root' });
+
+      await exporter.onSpanRebuilt(root);
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: child });
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: child });
+
+      // The other process captured the $ai_trace; a child of the root points at the trace id, not at the root span id
+      expect(mockCapture).toHaveBeenCalledTimes(1);
+      expect(mockCapture).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: '$ai_span',
+          properties: expect.objectContaining({ $ai_span_id: 'step', $ai_parent_id: 'trace-1' }),
+        }),
+      );
+    });
+  });
+
   // --- Initialization Tests ---
   describe('Initialization', () => {
     it('should initialize with valid config', () => {

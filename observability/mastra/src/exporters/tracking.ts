@@ -312,6 +312,16 @@ export class TraceData<TRootData, TSpanData, TEventData, TMetadata> {
   }
 
   /**
+   * Register a span this exporter never saw start (another process did) so children can attach
+   * to it. It is never active here: nothing finishes or aborts it.
+   * @param args.spanId - The span ID
+   * @param args.spanData - The vendor-specific stand-in for the span
+   */
+  addRemoteSpan(args: { spanId: string; spanData: TSpanData }): void {
+    this.#spans.set(args.spanId, args.spanData);
+  }
+
+  /**
    * Check if a span exists (regardless of active state).
    * @param args.spanId - The span ID to check
    * @returns True if the span exists
@@ -1056,6 +1066,23 @@ export abstract class TrackingExporter<
   }): Promise<TSpanData | undefined>;
 
   /**
+   * Build a stand-in for a span rebuilt from a snapshot: it started in another process, which
+   * exported it, so here it only has to act as the parent of the spans started in this process.
+   * It is never finished or aborted. Return undefined (the default) when the vendor cannot attach
+   * children to a span it did not start here; those children are then dropped as before.
+   *
+   * @param args.span - The rebuilt span data
+   * @param args.traceData - The trace data container
+   * @returns The vendor-specific stand-in, or undefined
+   */
+  protected async _buildRemoteSpan(_args: {
+    span: AnyExportedSpan;
+    traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>;
+  }): Promise<TSpanData | undefined> {
+    return undefined;
+  }
+
+  /**
    * Update a span with new data (called on span_updated events).
    * Should update the vendor span with any new attributes, metrics, etc.
    *
@@ -1134,6 +1161,59 @@ export abstract class TrackingExporter<
         // Exhaustive check - TypeScript will error if new TracingEventType values are added
         const _exhaustiveCheck: never = eventType;
         throw new Error(`Unhandled event type: ${_exhaustiveCheck}`);
+      }
+    }
+  }
+
+  /**
+   * Register a span rebuilt from a snapshot (see `_buildRemoteSpan`). Spans started under it in
+   * this process then build normally instead of waiting for a start that already happened elsewhere.
+   */
+  async onSpanRebuilt(span: AnyExportedSpan): Promise<void> {
+    if (this.isDisabled || this.#shutdownStarted) {
+      return;
+    }
+    const { exportedSpan } = await this.applySpanFormatter({ type: TracingEventType.SPAN_STARTED, exportedSpan: span });
+    const traceId = exportedSpan.traceId;
+    const traceData = this.getTraceData({ traceId, method: 'onSpanRebuilt' });
+    try {
+      // Rebuilt in the process that started it: already tracked.
+      if (traceData.hasSpan({ spanId: exportedSpan.id })) {
+        return;
+      }
+      let rootAdded = false;
+      if (!this.skipBuildRootTask && !traceData.hasRoot()) {
+        // The root started elsewhere too; the rebuilt span's trace object stands in for it.
+        const rootData = await this._buildRoot({ span: exportedSpan, traceData });
+        if (!rootData) {
+          return;
+        }
+        traceData.addRoot({ rootId: exportedSpan.id, rootData });
+        rootAdded = true;
+      }
+      traceData.addBranch({ spanId: exportedSpan.id, parentSpanId: exportedSpan.parentSpanId });
+      const spanData = await this._buildRemoteSpan({ span: exportedSpan, traceData });
+      if (!spanData) {
+        this.logger.debug(`${this.name}: cannot attach children to a span started in another process`, {
+          traceId,
+          spanId: exportedSpan.id,
+        });
+        return;
+      }
+      traceData.addRemoteSpan({ spanId: exportedSpan.id, spanData });
+      if (exportedSpan.isRootSpan) {
+        traceData.markRootSpanProcessed();
+      }
+      if (rootAdded || exportedSpan.isRootSpan) {
+        this.#scheduleProcessWaitingForRoot(traceId);
+      }
+      this.#scheduleProcessWaitingFor(traceId, exportedSpan.id);
+    } catch (error) {
+      this.logger.error(`${this.name}: error registering rebuilt span`, { error, traceId, spanId: exportedSpan.id });
+    } finally {
+      // getTraceData cancelled any pending cleanup; nothing is active until a child starts.
+      if (traceData.activeSpanCount() === 0) {
+        this.#scheduleCleanup(traceId);
       }
     }
   }
