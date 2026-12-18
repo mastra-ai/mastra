@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { InMemoryStore } from '../../storage/mock';
 import { withWithdrawalChecks } from '../../storage/domains/knowledge/withdrawal';
+import { InMemoryStore } from '../../storage/mock';
 import { Knowledge, verifyKnowledgeArchive } from '../index';
 import type { KnowledgeArchiveOptions, KnowledgeArchiveIdentity } from '../index';
 

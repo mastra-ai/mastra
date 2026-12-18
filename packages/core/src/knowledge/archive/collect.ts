@@ -1,5 +1,4 @@
 import type { KnowledgeStorage, KnowledgePage } from '../../storage/domains/knowledge';
-import { KnowledgeWithdrawnError } from '../../storage/domains/knowledge';
 import type { Entity, Stamp } from './evidence';
 import { receiptReader } from './evidence';
 import type { KnowledgeArchiveAuthority } from './export';
@@ -12,27 +11,19 @@ async function eligible(
   entities: Entity[],
   omissions: Record<'withdrawn' | 'deleted', number>,
 ) {
-  const ledger = tx.withdrawals;
-  receiptReader(ledger);
+  const ledger = receiptReader(tx);
   const refs = entities.map(({ version, ...entity }) => ({ namespaceId: stamp.namespaceId, version, entity }));
   const status = await ledger.readReceipts({ stamp: { ...stamp }, refs });
   const receipts = await authority.lineage(tx, entities, { ...stamp });
   check(status.length === entities.length && receipts.length === entities.length);
   const result: boolean[] = [];
   for (const [i, entity] of entities.entries()) {
-    let withdrawn = false;
-    try {
-      await ledger.check([entity]);
-    } catch (error) {
-      if (!(error instanceof KnowledgeWithdrawnError)) throw error;
-      withdrawn = true;
-    }
     const receipt = receipts[i],
       evidence = status[i],
       marker = evidence?.state;
     check(marker === 'live' || marker === 'withdrawn' || marker === 'deleted');
-    if (withdrawn || marker !== 'live') {
-      omissions[withdrawn || marker === 'withdrawn' ? 'withdrawn' : 'deleted']++;
+    if (marker !== 'live') {
+      omissions[marker === 'withdrawn' ? 'withdrawn' : 'deleted']++;
       result.push(false);
       continue;
     }
@@ -132,8 +123,6 @@ export async function collect(
     rows.push({ kind: row.kind, key: row.key, bytes });
   }
   // Even an empty store must attest that its ledger is initialized.
-  check(tx.withdrawals);
-  await tx.withdrawals.lock();
   await eligible(tx, authority, stamp, [], omissions);
   const metadata = await tx.getArchiveMetadata();
   check(Number.isSafeInteger(metadata.deleted) && metadata.deleted >= 0 && metadata.links.length <= 100000);

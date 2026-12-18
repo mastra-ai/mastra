@@ -90,8 +90,8 @@ export async function captureArchive(
       check((await authority.authorize(store, structuredClone(identity), structuredClone(readConfig()))) === true);
     }
     async function checkStamp(tx: KnowledgeStorage) {
-      const reader = tx.withdrawals;
-      receiptReader(reader);
+      await tx.lockStructure();
+      const reader = receiptReader(tx);
       const actual = await reader.readStamp();
       check(
         actual.namespaceId === stamp.namespaceId &&
