@@ -838,6 +838,18 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
     });
   });
 
+  it.each(['definitions', '$defs'])('round trips a map defined in %s', async keyword => {
+    const schema = {
+      ...rootFor({ $ref: `#/${keyword}/tags` }),
+      [keyword]: { tags: { type: 'object', additionalProperties: S } },
+    };
+    expect(sentRoot(schema, true)[keyword].tags).toEqual(entries(S));
+    const compat = layer(true).processToCompatSchema(schema);
+    expect(await compat['~standard'].validate({ v: [{ key: 'color', value: 'red' }] })).toEqual({
+      value: { v: { color: 'red' } },
+    });
+  });
+
   it('sends a z.record() field as entries in strict mode, and as written without it', () => {
     const schema = z.object({ tags: z.record(z.string(), z.string()) });
     const sent = sentRoot(schema, true);
