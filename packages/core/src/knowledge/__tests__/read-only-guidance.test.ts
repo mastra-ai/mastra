@@ -260,7 +260,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
       '9ad28734ea5dbfd752f82ce291cf73bbefaab5c2ec70396b7cec4809b44d86fa',
     );
     expect(sha(tools.knowledge_page!.description!)).toBe(
-      '3967b4fb4cce10cccbb67254ab53cdeee32d558095fb359e9265052879c66a9f',
+      '416d72394927e6192e71e750fe49a34ff789ff1537951fe98906b0a68c1ba709',
     );
     const pageSchema = '31bd52260381adae037cf9820c06327cba5a9eeefeeff499205a2ee724d358b0';
     expect(
