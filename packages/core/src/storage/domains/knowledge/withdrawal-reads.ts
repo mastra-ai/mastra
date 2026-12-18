@@ -264,8 +264,16 @@ async function checkedRead(
     case 'listChildPages':
     case 'listChildScopes':
       return checkedPage('pages', page, params => read(tx, key, params));
-    case 'getNote':
-      return single(await read(tx, key), note);
+    case 'getNote': {
+      const lookup = args[0] as Parameters<KnowledgeStorage['getNote']>[0];
+      // Keep the caller's scope: only a readable tombstone can establish withdrawal.
+      const row = await tx.getNote({ ...lookup, includeDeleted: true });
+      if (row?.deletedAt && !lookup.includeDeleted) {
+        await ledger.check([{ kind: 'note', id: row.id }]);
+        return null;
+      }
+      return single(row, note);
+    }
     case 'listNotes':
     case 'listNotesMentioning':
       return checkedPage('notes', note, params => read(tx, key, params));
