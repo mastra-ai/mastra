@@ -9,7 +9,7 @@ import type { RequestContext } from '../../request-context';
 import type { WorkflowsStorage } from '../../storage';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
 import type { WorkflowRunState } from '../../workflows/types';
-import { pendingSignalsStoreOf } from '../stored-signals';
+import { memoryStorageOf, pendingSignalsStoreOf } from '../stored-signals';
 import { DurableStepIds } from './constants';
 
 /**
@@ -77,7 +77,8 @@ export function threadAdmissionStore(agent: unknown): AdmissionAnswer | Promise<
   const mastraStorage = owner.getMastraInstance?.()?.getStorage();
   if (!memory || !mastraStorage || typeof owner.getMemory !== 'function') return undefined;
   // A memory without storage of its own reads Mastra's, which `getMemory` gives it.
-  const memoryStorage: object = memory.hasOwnStorage ? memory.storage : mastraStorage;
+  const memoryStorage = memory.hasOwnStorage ? memoryStorageOf(memory) : mastraStorage;
+  if (!memoryStorage) return undefined;
   let answers = admissionAnswers.get(mastraStorage);
   if (!answers) admissionAnswers.set(mastraStorage, (answers = new WeakMap()));
   const known = answers.get(memoryStorage);
