@@ -1560,12 +1560,17 @@ export interface DurableAgentConfig<
    * on every write. `2` stores a run header plus per-step entries, and each
    * write sends only what changed.
    *
+   * The version comes from this option, then `durable.storageVersion` on the
+   * `Mastra` instance the agent is registered on, then the engine's default:
+   * 2 for evented agents and 1 for the default engine.
+   *
    * Where the storage adapter doesn't support version 2, new runs are stored
    * as version 1. A warning is logged only when `storageVersion: 2` is set
-   * explicitly. Runs keep the version they were created with: a run resumed
-   * after this option or its default changes continues in its stored version.
+   * here or on `Mastra`. Runs keep the version they were created with: a run
+   * resumed after this option or its default changes continues in its stored
+   * version.
    *
-   * @default 2 for evented agents, 1 otherwise
+   * @default Mastra's `durable.storageVersion`, else 2 for evented agents and 1 otherwise
    * @experimental
    */
   storageVersion?: 1 | 2;

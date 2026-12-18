@@ -111,7 +111,9 @@ export const eventedWriter = new Agent({
 })
 ```
 
-Evented agents store new runs in workflow storage version 2, which writes only what changed at each step, and use version 1 on a storage adapter that doesn't support version 2. To choose the version yourself, set `durable.storageVersion`. A run keeps the version it was created with, even after you change this setting.
+Evented agents store new runs in workflow storage version 2, which writes only what changed at each step, and use version 1 on a storage adapter that doesn't support version 2. To choose the version yourself, set `durable.storageVersion` on the agent, or on `Mastra` for every agent that doesn't set its own. The version comes from the agent's setting, then the one on `Mastra`, then the engine default: 2 for evented agents and 1 for the default engine. A run keeps the version it was created with, even after you change this setting.
+
+Every process that shares the storage must run `@mastra/core` 1.84.0 or later, because older versions can't continue version 2 runs. Until they all do, set `storageVersion: 1`.
 
 In one process, an evented agent runs on the default PubSub backend with no extra setup, which is how you try it locally. To run its steps on several processes, such as dedicated [workers](/docs/deployment/workers), configure a PubSub backend that redelivers unacknowledged events, a storage adapter with workflow step guards, and a server cache that every process shares. `EventEmitterPubSub` and `UnixSocketPubSub` don't qualify. Messages sent to a running evented agent reach a run on another process only when the agent's memory uses [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent). See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents) for the supported backends and adapters.
 

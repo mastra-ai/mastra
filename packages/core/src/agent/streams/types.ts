@@ -83,8 +83,10 @@ export interface AgentStreamsConfig {
   /**
    * Storage version for new durable runs. Version 2 uses the run journal when supported,
    * otherwise new runs are stored as version 1. The agent logs a warning only when
-   * `storageVersion: 2` is set explicitly. Existing runs keep their stored version.
-   * @default 2 with executionEngine 'evented', 1 otherwise
+   * `storageVersion: 2` is set on the agent or on Mastra. Existing runs keep their stored version.
+   * The version comes from the agent's `storageVersion`, then Mastra's `durable.storageVersion`, then the
+   * engine's default: 2 for the evented engine and 1 for the default engine.
+   * @default Mastra's `durable.storageVersion`, else 2 with executionEngine 'evented' and 1 otherwise
    * @experimental
    */
   storageVersion?: 1 | 2;

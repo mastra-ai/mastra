@@ -779,7 +779,8 @@ export class DurableAgent<
       this.executionEngine.workflow ??
       this.executionEngine.getWorkflow({
         maxSteps: this.#maxSteps,
-        storageVersion: this.#storageVersion,
+        // Built on registration, once the host is known: a wrapper inherits its host's version as native agents do.
+        storageVersion: this.#storageVersion ?? this.#mastra?.__getDurableStorageVersion?.(),
         shouldPersistSnapshot: this.userShouldPersistSnapshot,
         logger: this.logger,
         guardrailLogger: this.guardrailLogger,

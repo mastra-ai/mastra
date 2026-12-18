@@ -6,7 +6,9 @@ Evented agents now store new runs in workflow storage version 2 by default. Vers
 
 This applies to `new Agent({ durable: { executionEngine: 'evented' } })`, to agents that get the evented engine from `Mastra`'s `durable` default, and to `createEventedAgent`. Agents on the default engine still store new runs as version 1. Runs keep the version they were created with, so suspended version 1 runs resume as before. On a storage adapter without version 2 support, new runs are stored as version 1 without a warning. A warning is only logged when you set `storageVersion: 2` yourself.
 
-To keep version 1, set it explicitly:
+`createDurableAgent` and `createEventedAgent` now also take `storageVersion` from `Mastra`'s `durable` option when they don't set their own, as native agents already did.
+
+**Upgrade every process first.** Every process that shares the storage must run `@mastra/core` 1.84.0 or later, the first release that can run evented agents on storage version 2 (#29370). Older processes can't continue version 2 runs, so a rolling deploy from an older version, or a rollback below 1.84.0, can leave runs that their workers can't finish. Keep `storageVersion: 1` until every process is upgraded:
 
 ```ts
 const agent = new Agent({
@@ -16,6 +18,9 @@ const agent = new Agent({
   model: 'openai/gpt-6.2-sol',
   durable: { executionEngine: 'evented', storageVersion: 1 },
 });
+
+// Or for every agent that doesn't set its own:
+const mastra = new Mastra({ durable: { storageVersion: 1 } });
 ```
 
 Deprecated `createDurableAgent` and `createEventedAgent`. Set `durable.executionEngine` on the agent instead. The `durable` option takes the same `pubsub`, `cache`, `maxSteps`, `cleanupTimeoutMs`, `shouldCache`, `shouldPersistSnapshot` and `storageVersion` settings.

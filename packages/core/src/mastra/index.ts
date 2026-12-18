@@ -4385,6 +4385,15 @@ export class Mastra<
   }
 
   /**
+   * The `storageVersion` of this instance's `durable` defaults. Durable agent wrappers don't take those defaults at
+   * registration as native agents do, so they read this one.
+   * @internal
+   */
+  __getDurableStorageVersion(): 1 | 2 | undefined {
+    return this.#durable?.storageVersion;
+  }
+
+  /**
    * Idempotently allocate a runScope for a runId. Used by call sites (like
    * `loop()`) that need to populate the scope *before* the internal workflow
    * registration lands. The scope is held until the matching internal-workflow

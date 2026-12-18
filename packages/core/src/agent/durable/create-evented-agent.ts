@@ -73,7 +73,7 @@ export interface CreateEventedAgentOptions<
    * How the agent's new runs are stored (`1` or `2`). See
    * {@link DurableAgentConfig.storageVersion}.
    *
-   * @default 2
+   * @default Mastra's `durable.storageVersion`, else 2
    * @experimental
    */
   storageVersion?: 1 | 2;

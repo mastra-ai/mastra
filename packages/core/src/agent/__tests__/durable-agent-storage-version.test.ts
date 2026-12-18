@@ -18,6 +18,7 @@ import { DurableStepIds } from '../durable/constants';
 import { createDurableAgent } from '../durable/create-durable-agent';
 import { createEventedAgent } from '../durable/create-evented-agent';
 import { globalRunRegistry } from '../durable/run-registry';
+import type { ExecutionEngineDefaults } from '../streams/execution-policy';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
@@ -84,25 +85,42 @@ afterEach(async () => {
   globalRunRegistry.clear();
 });
 
-/** Registers an agent of `kind` on a new Mastra over `storage`, as a process would at startup. */
+/**
+ * Registers an agent of `kind` on a new Mastra over `storage`, as a process would at startup. `storageVersion` is the
+ * agent's own setting, `mastraStorageVersion` the one in Mastra's `durable` defaults.
+ */
 function registerAgent(
   kind: AgentKind,
   {
     storage,
     storageVersion,
+    mastraStorageVersion,
+    mastraDurableDefaults,
     answerAfterTool,
     execute = async () => 'approved',
   }: {
     storage: InMemoryStore;
     storageVersion?: 1 | 2;
+    mastraStorageVersion?: 1 | 2;
+    /** Other keys of Mastra's `durable` defaults. */
+    mastraDurableDefaults?: ExecutionEngineDefaults;
     answerAfterTool?: boolean;
     execute?: () => Promise<string>;
   },
 ) {
   const pubsub = new EventEmitterPubSub();
   const executionEngine = kind === 'native-default' ? 'default' : kind === 'native-evented' ? 'evented' : undefined;
+  const mastraDurable: ExecutionEngineDefaults = {
+    ...mastraDurableDefaults,
+    ...(kind === 'inherited-evented' ? { executionEngine: 'evented' as const } : {}),
+    ...(mastraStorageVersion ? { storageVersion: mastraStorageVersion } : {}),
+  };
   const agent = new Agent({
-    durable: executionEngine ? { executionEngine, storageVersion } : undefined,
+    durable: executionEngine
+      ? { executionEngine, storageVersion }
+      : kind === 'inherited-evented' && storageVersion
+        ? { storageVersion }
+        : undefined,
     id: 'version-agent',
     name: 'Version Agent',
     instructions: 'Use the tool.',
@@ -129,9 +147,7 @@ function registerAgent(
     storage,
     pubsub,
     agents: { versionAgent: wrapper ?? agent },
-    ...(kind === 'inherited-evented'
-      ? { durable: { executionEngine: 'evented' as const, ...(storageVersion ? { storageVersion } : {}) } }
-      : {}),
+    ...(Object.keys(mastraDurable).length ? { durable: mastraDurable } : {}),
   });
   cleanups.push(
     () => mastra.shutdown(),
@@ -149,12 +165,27 @@ async function storeOneRun(
   {
     storage = new InMemoryStore(),
     storageVersion,
+    mastraStorageVersion,
+    mastraDurableDefaults,
     journal = true,
     answerAfterTool,
-  }: { storage?: InMemoryStore; storageVersion?: 1 | 2; journal?: boolean; answerAfterTool?: boolean } = {},
+  }: {
+    storage?: InMemoryStore;
+    storageVersion?: 1 | 2;
+    mastraStorageVersion?: 1 | 2;
+    mastraDurableDefaults?: ExecutionEngineDefaults;
+    journal?: boolean;
+    answerAfterTool?: boolean;
+  } = {},
 ) {
   if (!journal) vi.spyOn(storage.stores!.workflows!, 'supportsRunJournal').mockReturnValue(false);
-  const { agent, logger } = registerAgent(kind, { storage, storageVersion, answerAfterTool });
+  const { agent, logger } = registerAgent(kind, {
+    storage,
+    storageVersion,
+    mastraStorageVersion,
+    mastraDurableDefaults,
+    answerAfterTool,
+  });
 
   const onSuspended = vi.fn();
   const stream: any = await agent.stream('Go', { onSuspended });
@@ -191,6 +222,48 @@ describe.each(['durable', 'evented', 'native-default', 'native-evented', 'inheri
 
     it('stores new runs as version 1 with a warning when storageVersion: 2 is set and the store has no version 2 support', async () => {
       const { storedVersion, warnings } = await storeOneRun(kind, { storageVersion: 2, journal: false });
+      expect(storedVersion).toBe(1);
+      expect(warnings.filter(w => w.includes('storageVersion: 2'))).toEqual([
+        expect.stringMatching(/'version-agent' sets storageVersion: 2, .*storing new runs as version 1/),
+      ]);
+    });
+  },
+);
+
+// Mastra's `durable.storageVersion` applies to every agent that doesn't set its own, wrappers included, ahead of the
+// engine's default.
+describe.each(['durable', 'evented', 'native-default', 'native-evented', 'inherited-evented'] as const)(
+  "%s agent storage version from Mastra's durable defaults",
+  kind => {
+    // Only a storageVersion the user wrote on Mastra counts: its other durable defaults leave the engine's default.
+    it.each([{ executionEngine: 'evented' }, { executionEngine: 'evented', maxSteps: 5 }] as const)(
+      `stores new runs as version ${defaultVersion[kind]} when Mastra's durable defaults are %j`,
+      async mastraDurableDefaults => {
+        const { storedVersion } = await storeOneRun(kind, { mastraDurableDefaults });
+        expect(storedVersion).toBe(defaultVersion[kind]);
+      },
+    );
+
+    it.each([1, 2] as const)('stores new runs as version %i when Mastra sets it', async mastraStorageVersion => {
+      const { storedVersion, warnings } = await storeOneRun(kind, { mastraStorageVersion });
+      expect(storedVersion).toBe(mastraStorageVersion);
+      expect(warnings.filter(w => w.includes('storageVersion'))).toEqual([]);
+    });
+
+    it.each([
+      { storageVersion: 1, mastraStorageVersion: 2 },
+      { storageVersion: 2, mastraStorageVersion: 1 },
+    ] as const)(
+      "stores new runs as version $storageVersion when the agent sets it over Mastra's $mastraStorageVersion",
+      async ({ storageVersion, mastraStorageVersion }) => {
+        const { storedVersion } = await storeOneRun(kind, { storageVersion, mastraStorageVersion });
+        expect(storedVersion).toBe(storageVersion);
+      },
+    );
+
+    // Mastra's setting is the user's own config, so asking it for version 2 warns like the agent's own would.
+    it('stores new runs as version 1 with a warning when Mastra sets storageVersion: 2 and the store has no version 2 support', async () => {
+      const { storedVersion, warnings } = await storeOneRun(kind, { mastraStorageVersion: 2, journal: false });
       expect(storedVersion).toBe(1);
       expect(warnings.filter(w => w.includes('storageVersion: 2'))).toEqual([
         expect.stringMatching(/'version-agent' sets storageVersion: 2, .*storing new runs as version 1/),

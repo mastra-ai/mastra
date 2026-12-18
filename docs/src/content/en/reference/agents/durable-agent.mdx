@@ -73,7 +73,7 @@ Native `stream()` and `resumeStream()` return `MastraModelOutput`. When durable 
 `durable: true` enables resumable-stream publication and inherits any Mastra execution default. `durable: false` opts out of both publication and inherited execution defaults. Without a Mastra execution default, neither boolean form enables checkpoint execution. Set `executionEngine` explicitly to select an execution backend.
 
 - `durable.maxSteps` sets the agent's durable step limit. A call's `maxSteps` takes precedence over `defaultOptions.maxSteps`, which takes precedence over `durable.maxSteps`. If none is set, the limit is five steps.
-- `durable.storageVersion` is experimental. Version `1` saves a full snapshot. Version `2` saves only what changed using the run journal. It defaults to `2` on the evented engine and `1` on the default engine. On a workflow store without journal support, Mastra starts new runs on version `1`, and logs a warning only when you set `storageVersion: 2` yourself. Existing runs keep the version they started with.
+- `durable.storageVersion` is experimental. Version `1` saves a full snapshot. Version `2` saves only what changed using the run journal. The version comes from the agent's `storageVersion`, then `durable.storageVersion` on `Mastra`, then the engine default: `2` for the evented engine and `1` for the default engine. On a workflow store without journal support, Mastra starts new runs on version `1`, and logs a warning only when you set `storageVersion: 2` yourself, on the agent or on `Mastra`. Existing runs keep the version they started with. Every process that shares the storage must run `@mastra/core` 1.84.0 or later to continue version `2` runs.
 - `durable.shouldPersistSnapshot` controls [which checkpoints are saved](/docs/harness/durable-agents#snapshot-persistence). Set `recovery.durableAgents: 'auto'` on `Mastra` to save running checkpoints under the default policy and recover orphaned runs on restart.
 
 Before switching engines, stop accepting new runs and let existing runs finish on their original engine. Resolve suspended runs there too. Don't rely on the new engine to resume or recover runs started by the old one.
@@ -156,8 +156,8 @@ Returns: `DurableAgent`
     type: '1 | 2',
     isOptional: true,
     description:
-      'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent logs a warning and stores new runs as version 1. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
-    defaultValue: '1',
+      'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
+    defaultValue: "Mastra's `durable.storageVersion`, else 1",
   },
 ]}
 />
@@ -228,8 +228,8 @@ Returns: `EventedAgent` (a subclass of `DurableAgent`)
     type: '1 | 2',
     isOptional: true,
     description:
-      'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent stores new runs as version 1, and logs a warning only when `storageVersion: 2` is set explicitly. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
-    defaultValue: '2',
+      'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
+    defaultValue: "Mastra's `durable.storageVersion`, else 2",
   },
 ]}
 />
@@ -301,7 +301,7 @@ The `DurableAgent` class accepts the following options.
     isOptional: true,
     description:
       'Experimental. How new runs of this agent are stored. See `storageVersion` in [native agent execution](#native-agent-execution).',
-    defaultValue: '1, or 2 on `EventedAgent`',
+    defaultValue: "Mastra's `durable.storageVersion`, else 1, or 2 on `EventedAgent`",
   },
   {
     name: 'cleanupTimeoutMs',
