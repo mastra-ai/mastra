@@ -2,25 +2,24 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import * as React from 'react';
 
 import { Button } from '../Button';
+import { DataPanel } from '../DataPanel';
 import { Field, FieldLabel } from '../Field';
 import { Input } from '../Input';
+import { TooltipProvider } from '../Tooltip';
 import { createDrawerHandle } from './create-drawer-handle';
 import {
   Drawer,
-  DrawerBackdrop,
   DrawerBody,
   DrawerClose,
   DrawerContent,
   DrawerDescription,
   DrawerFooter,
   DrawerHeader,
-  DrawerPopup,
-  DrawerPortal,
   DrawerSwipeArea,
   DrawerTitle,
   DrawerTrigger,
-  DrawerViewport,
 } from './drawer';
+import type { DrawerSize } from './drawer';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof Drawer> = {
@@ -122,14 +121,16 @@ export const Sides: Story = {
 type RepositoryPanelProps = {
   title?: string;
   description?: string;
+  size?: DrawerSize;
 };
 
 function RepositoryPanel({
   title = 'Repository setup',
   description = 'Select the repository and branch to attach to this project.',
+  size,
 }: RepositoryPanelProps) {
   return (
-    <DrawerContent>
+    <DrawerContent size={size}>
       <DrawerHeader>
         <DrawerTitle>{title}</DrawerTitle>
         <DrawerDescription>{description}</DrawerDescription>
@@ -213,33 +214,23 @@ function WorkspaceSurface({ children }: { children: React.ReactNode }) {
   );
 }
 
-export const FloatingOverlayModes: Story = {
+export const Modality: Story = {
   render: () => (
     <WorkspaceSurface>
-      <Drawer side="right" variant="floating">
+      <Drawer side="right">
         <DrawerTrigger asChild>
-          <Button>No overlay</Button>
+          <Button>Modal</Button>
         </DrawerTrigger>
-        <RepositoryPanel title="No overlay" description="The workspace remains available while the panel is open." />
+        <RepositoryPanel title="Modal" description="Dims the page; a click outside closes the panel." />
       </Drawer>
 
-      <Drawer side="right" variant="floating" overlay="transparent">
+      <Drawer side="right" modal={false}>
         <DrawerTrigger asChild>
-          <Button>Transparent overlay</Button>
+          <Button>Non-modal</Button>
         </DrawerTrigger>
         <RepositoryPanel
-          title="Transparent overlay"
-          description="Outside clicks dismiss the panel without drawing a dimmed backdrop."
-        />
-      </Drawer>
-
-      <Drawer side="right" variant="floating" overlay="visible">
-        <DrawerTrigger asChild>
-          <Button>Visible overlay</Button>
-        </DrawerTrigger>
-        <RepositoryPanel
-          title="Visible overlay"
-          description="The floating panel uses the standard modal backdrop treatment."
+          title="Non-modal"
+          description="The workspace stays usable while the panel is open; close it with its X."
         />
       </Drawer>
     </WorkspaceSurface>
@@ -250,20 +241,21 @@ export const FloatingOverlayModes: Story = {
 };
 
 const sizeOptions = [
-  { size: 'md', label: 'Medium', description: 'The default width: 32rem for floating drawers.' },
-  { size: 'lg', label: 'Large', description: '42rem, for side panels with code blocks or wide forms.' },
-  { size: 'xl', label: 'Extra large', description: '56rem, for detail views that need the room.' },
+  { size: 'md', label: 'Medium', description: 'The default width: 36rem, for a detail panel or a form.' },
+  { size: 'half', label: 'Half', description: 'Half the screen, for content with two columns.' },
+  { size: 'wide', label: 'Wide', description: '80% of the screen, for a tree beside its details.' },
+  { size: 'full', label: 'Full', description: 'The whole screen, inset like the others.' },
 ] as const;
 
 export const Sizes: Story = {
   render: () => (
     <WorkspaceSurface>
       {sizeOptions.map(({ size, label, description }) => (
-        <Drawer key={size} side="right" variant="floating" size={size}>
+        <Drawer key={size} side="right">
           <DrawerTrigger asChild>
             <Button>{label}</Button>
           </DrawerTrigger>
-          <RepositoryPanel title={label} description={description} />
+          <RepositoryPanel title={label} description={description} size={size} />
         </Drawer>
       ))}
     </WorkspaceSurface>
@@ -437,44 +429,10 @@ export const SnapPoints: Story = {
   ),
 };
 
-// Escape hatch: no backdrop + viewport opts out of pointer events.
-export const NonModal: Story = {
-  render: () => (
-    <Drawer side="right" modal={false} disablePointerDismissal>
-      <DrawerTrigger asChild>
-        <Button>Open non-modal drawer</Button>
-      </DrawerTrigger>
-      <DrawerPortal>
-        <DrawerViewport className="pointer-events-none">
-          <DrawerPopup className="pointer-events-auto">
-            <DrawerHeader>
-              <DrawerTitle>Non-modal drawer</DrawerTitle>
-              <DrawerDescription>
-                Does not trap focus or dim the page. Outside clicks are ignored — use the close button.
-              </DrawerDescription>
-            </DrawerHeader>
-            <DrawerFooter>
-              <DrawerClose asChild>
-                <Button>Close</Button>
-              </DrawerClose>
-            </DrawerFooter>
-          </DrawerPopup>
-        </DrawerViewport>
-      </DrawerPortal>
-    </Drawer>
-  ),
-};
-
-// Escape hatch: portal scoped to a parent box instead of `document.body`.
 function SwipeToOpenExample() {
-  const [container, setContainer] = React.useState<HTMLDivElement | null>(null);
-
   return (
-    <div
-      ref={setContainer}
-      className="relative h-80 w-96 overflow-hidden rounded-xl border border-border bg-background"
-    >
-      <Drawer side="right" modal={false}>
+    <div className="relative h-80 w-96 overflow-hidden rounded-xl border border-border bg-background">
+      <Drawer side="right">
         <DrawerSwipeArea className="absolute inset-y-0 right-0 z-10 w-10">
           {/* The swipe area is invisible; this marks where it is for the demo. */}
           <div aria-hidden className="h-full border-l border-dashed border-border-strong bg-muted/40" />
@@ -482,22 +440,17 @@ function SwipeToOpenExample() {
         <div className="flex h-full items-center justify-center px-12 text-center">
           <p className="text-caption text-muted-foreground">Swipe from the right edge to open the drawer.</p>
         </div>
-        <DrawerPortal container={container}>
-          <DrawerBackdrop className="absolute" />
-          <DrawerViewport className="absolute">
-            <DrawerPopup className="h-full w-3/4 max-w-xs">
-              <DrawerHeader>
-                <DrawerTitle>Library</DrawerTitle>
-                <DrawerDescription>Swipe from the edge to jump back into your playlists.</DrawerDescription>
-              </DrawerHeader>
-              <DrawerFooter>
-                <DrawerClose asChild>
-                  <Button>Close</Button>
-                </DrawerClose>
-              </DrawerFooter>
-            </DrawerPopup>
-          </DrawerViewport>
-        </DrawerPortal>
+        <DrawerContent>
+          <DrawerHeader>
+            <DrawerTitle>Library</DrawerTitle>
+            <DrawerDescription>Swipe from the edge to jump back into your playlists.</DrawerDescription>
+          </DrawerHeader>
+          <DrawerFooter>
+            <DrawerClose asChild>
+              <Button>Close</Button>
+            </DrawerClose>
+          </DrawerFooter>
+        </DrawerContent>
       </Drawer>
     </div>
   );
@@ -669,4 +622,114 @@ function DetachedTriggersExample() {
 
 export const DetachedTriggers: Story = {
   render: () => <DetachedTriggersExample />,
+};
+
+function DataPanelDrawerExample() {
+  const [open, setOpen] = React.useState(false);
+
+  return (
+    <Drawer side="right" open={open} onOpenChange={setOpen}>
+      <DrawerTrigger asChild>
+        <Button>Open span details</Button>
+      </DrawerTrigger>
+      <DrawerContent aria-label="Span details" showCloseButton={false}>
+        <DataPanel.Header>
+          <DataPanel.HeaderContent>
+            <DataPanel.Heading>
+              <b>Span</b> agent.generate
+            </DataPanel.Heading>
+            <DataPanel.Metadata>
+              <DataPanel.Meta tooltip="Duration 1,234ms">1.2s</DataPanel.Meta>
+            </DataPanel.Metadata>
+          </DataPanel.HeaderContent>
+          <DataPanel.HeaderActions>
+            <DataPanel.NextPrevNav onPrevious={() => {}} onNext={() => {}} />
+            <DataPanel.CloseButton onClick={() => setOpen(false)} />
+          </DataPanel.HeaderActions>
+        </DataPanel.Header>
+        <DataPanel.Content>
+          <p className="text-caption text-muted-foreground">
+            A detail drawer: the <code>DataPanel</code> parts go straight into <code>DrawerContent</code>, with the X in
+            the header.
+          </p>
+        </DataPanel.Content>
+      </DrawerContent>
+    </Drawer>
+  );
+}
+
+export const WithDataPanel: Story = {
+  render: () => (
+    <TooltipProvider>
+      <DataPanelDrawerExample />
+    </TooltipProvider>
+  ),
+};
+
+function SiblingsWithDepthExample() {
+  const [resultOpen, setResultOpen] = React.useState(false);
+  const [scoreOpen, setScoreOpen] = React.useState(false);
+
+  const closeResult = () => {
+    setScoreOpen(false);
+    setResultOpen(false);
+  };
+
+  return (
+    <>
+      <Button onClick={() => setResultOpen(true)}>Open result</Button>
+
+      <Drawer
+        side="right"
+        open={resultOpen}
+        onOpenChange={open => {
+          if (!open) closeResult();
+        }}
+      >
+        <DrawerContent aria-label="Result" depth={1} showCloseButton={false}>
+          <DataPanel.Header>
+            <DataPanel.Heading>
+              <b>Result</b> item-42
+            </DataPanel.Heading>
+            <DataPanel.HeaderActions>
+              <DataPanel.CloseButton onClick={closeResult} />
+            </DataPanel.HeaderActions>
+          </DataPanel.Header>
+          <DataPanel.Content>
+            <p className="text-caption text-muted-foreground">
+              The score drawer is a <b>sibling</b> (not nested in the DOM) rendered after this one with a higher{' '}
+              <code>depth</code>, so it is narrower and this one peeks out on the left.
+            </p>
+            <Button onClick={() => setScoreOpen(true)}>Open score</Button>
+          </DataPanel.Content>
+        </DrawerContent>
+      </Drawer>
+
+      <Drawer side="right" open={scoreOpen} onOpenChange={setScoreOpen}>
+        <DrawerContent aria-label="Score" depth={2} showCloseButton={false}>
+          <DataPanel.Header>
+            <DataPanel.Heading>
+              <b>Score</b> answer-relevancy
+            </DataPanel.Heading>
+            <DataPanel.HeaderActions>
+              <DataPanel.CloseButton onClick={() => setScoreOpen(false)} />
+            </DataPanel.HeaderActions>
+          </DataPanel.Header>
+          <DataPanel.Content>
+            <p className="text-caption text-muted-foreground">
+              Escape closes this drawer first; the result stays open beneath.
+            </p>
+          </DataPanel.Content>
+        </DrawerContent>
+      </Drawer>
+    </>
+  );
+}
+
+export const SiblingsWithDepth: Story = {
+  render: () => (
+    <TooltipProvider>
+      <SiblingsWithDepthExample />
+    </TooltipProvider>
+  ),
 };

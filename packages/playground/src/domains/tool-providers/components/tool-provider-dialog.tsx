@@ -1,5 +1,6 @@
 import { Button } from '@mastra/playground-ui/components/Button';
-import { SideDialog } from '@mastra/playground-ui/components/SideDialog';
+import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
+import { Drawer, DrawerContent } from '@mastra/playground-ui/components/Drawer';
 import { ToolsIcon } from '@mastra/playground-ui/icons/ToolsIcon';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
@@ -62,56 +63,58 @@ export function ToolProviderDialog({ provider, onClose, selectedToolIds, onSubmi
   const selectionCount = localSelection.size;
 
   return (
-    <SideDialog
-      isOpen={!!provider}
-      onClose={onClose}
-      dialogTitle={provider?.name ?? ''}
-      dialogDescription={provider?.description ?? 'Browse tools from this provider'}
-      level={1}
+    <Drawer
+      side="right"
+      open={!!provider}
+      onOpenChange={open => {
+        if (!open) onClose();
+      }}
     >
-      {/* The header sits straight in the dialog, not in a SideDialog.Content, so it brings the inset itself. */}
-      <div className="pt-2 pl-8">
-        <SideDialog.Header>
-          <SideDialog.Heading>{provider?.name}</SideDialog.Heading>
-          {onSubmit && (
-            <Button icon={<ToolsIcon />} variant="primary" size="sm" onClick={handleSubmit}>
-              {selectionCount > 0 ? `Add ${selectionCount} tool${selectionCount !== 1 ? 's' : ''}` : 'Add tools'}
-            </Button>
-          )}
-        </SideDialog.Header>
-      </div>
+      <DrawerContent aria-label={provider?.name ?? ''} size="wide" showCloseButton={false}>
+        <DataPanel.Header>
+          <DataPanel.Heading>{provider?.name}</DataPanel.Heading>
+          <DataPanel.HeaderActions>
+            {onSubmit && (
+              <Button icon={<ToolsIcon />} variant="primary" size="sm" onClick={handleSubmit}>
+                {selectionCount > 0 ? `Add ${selectionCount} tool${selectionCount !== 1 ? 's' : ''}` : 'Add tools'}
+              </Button>
+            )}
+            <DataPanel.CloseButton onClick={onClose} />
+          </DataPanel.HeaderActions>
+        </DataPanel.Header>
 
-      <div className="grid h-full grid-cols-[220px_1fr] overflow-hidden">
-        <div className="overflow-hidden border-r border-border">
-          {provider && (
-            <ToolkitList
-              providerId={provider.id}
-              selectedToolkit={selectedToolkit}
-              onSelectToolkit={setSelectedToolkit}
-              selectedCount={localSelection.size}
-            />
-          )}
-        </div>
-
-        <div className="overflow-hidden">
-          {provider && selectedToolkit === SELECTED_TOOLKIT_SENTINEL ? (
-            <SelectedToolList
-              providerId={provider.id}
-              selectedTools={localSelection}
-              onToggle={onSubmit ? handleToggle : undefined}
-            />
-          ) : (
-            provider && (
-              <ToolList
+        <div className="grid min-h-0 flex-1 grid-cols-[220px_1fr] overflow-hidden">
+          <div className="overflow-hidden border-r border-border">
+            {provider && (
+              <ToolkitList
                 providerId={provider.id}
-                toolkit={selectedToolkit}
-                selectedIds={selectedIdSet}
+                selectedToolkit={selectedToolkit}
+                onSelectToolkit={setSelectedToolkit}
+                selectedCount={localSelection.size}
+              />
+            )}
+          </div>
+
+          <div className="overflow-hidden">
+            {provider && selectedToolkit === SELECTED_TOOLKIT_SENTINEL ? (
+              <SelectedToolList
+                providerId={provider.id}
+                selectedTools={localSelection}
                 onToggle={onSubmit ? handleToggle : undefined}
               />
-            )
-          )}
+            ) : (
+              provider && (
+                <ToolList
+                  providerId={provider.id}
+                  toolkit={selectedToolkit}
+                  selectedIds={selectedIdSet}
+                  onToggle={onSubmit ? handleToggle : undefined}
+                />
+              )
+            )}
+          </div>
         </div>
-      </div>
-    </SideDialog>
+      </DrawerContent>
+    </Drawer>
   );
 }

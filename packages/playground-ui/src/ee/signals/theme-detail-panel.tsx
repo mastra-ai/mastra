@@ -92,9 +92,8 @@ export function ThemeDetailPanel({
         }
       }}
       open={selection !== undefined}
-      overlay="none"
       side="right"
-      variant="floating"
+      modal={false}
     >
       <DrawerContent>
         <DrawerHeader divided>

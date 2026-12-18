@@ -116,7 +116,7 @@ const DropdownMenuSubContent = React.forwardRef<HTMLDivElement, DropdownMenuSubC
     },
     ref,
   ) => {
-    // Default to the nearest SideDialog/Drawer popup so the submenu stays
+    // Default to the nearest Drawer popup so the submenu stays
     // interactive inside a modal drawer.
     const resolvedContainer = usePortalContainer();
     const positionerProps: DropdownMenuContentPositionerProps = {
@@ -182,7 +182,7 @@ const DropdownMenuContent = React.forwardRef<HTMLDivElement, DropdownMenuContent
     },
     ref,
   ) => {
-    // Default to the nearest SideDialog/Drawer popup so the menu stays
+    // Default to the nearest Drawer popup so the menu stays
     // interactive inside a modal drawer; an explicit `container` still wins.
     const resolvedContainer = usePortalContainer(container);
     const positionerProps: DropdownMenuContentPositionerProps = {

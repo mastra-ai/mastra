@@ -9,8 +9,8 @@ export type PortalContainer =
   | null
   | undefined;
 
-// Why: modal SideDialog/Drawer traps focus+clicks inside its region. Popups portal to
-// document.body by default → land outside the trap → unclickable. SideDialog publishes a
+// Why: a modal Drawer traps focus+clicks inside its region. Popups portal to
+// document.body by default → land outside the trap → unclickable. `DrawerContent` publishes a
 // node inside the trap; popups portal there instead.
 //
 // Sentinel is `undefined`, never `null`: Base UI reads container={undefined} as "portal to

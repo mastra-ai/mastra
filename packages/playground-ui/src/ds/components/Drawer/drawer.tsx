@@ -1,202 +1,22 @@
 import { Drawer as DrawerPrimitive } from '@base-ui/react/drawer';
-import { cva } from 'class-variance-authority';
-import type { VariantProps } from 'class-variance-authority';
 import * as React from 'react';
 
 import { Button } from '@/ds/components/Button';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
-import { dialogSurfaceStyle } from '@/ds/primitives/raised-surface';
+import { PortalContainerProvider } from '@/ds/primitives/portal-container';
+import { dialogSurfaceStyle, frameFillStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
 // Swipe/stack transforms live in drawer.css — unreadable as Tailwind arbitrary values.
 import './drawer.css';
 
 export type DrawerSide = 'top' | 'right' | 'bottom' | 'left';
-// Width of left/right drawers: `md` keeps each variant's width (20rem default, 32rem floating).
-export type DrawerSize = 'md' | 'lg' | 'xl';
-
-const drawerBackdropVariants = cva('drawer-backdrop fixed inset-0 z-50', {
-  variants: {
-    overlay: {
-      visible: 'bg-scrim backdrop-blur-xs',
-      transparent: 'bg-transparent',
-      none: 'hidden',
-    },
-  },
-  defaultVariants: {
-    overlay: 'visible',
-  },
-});
-
-const drawerViewportVariants = cva('fixed z-50 flex', {
-  variants: {
-    side: {
-      top: 'items-start justify-center',
-      bottom: 'items-end justify-center',
-      left: 'items-stretch justify-start',
-      right: 'items-stretch justify-end',
-    },
-    layout: {
-      default: 'inset-0',
-      floating: 'p-2 sm:p-3',
-      floatingOverlay: 'inset-0 p-2 sm:p-3',
-    },
-    size: {
-      md: '',
-      lg: '',
-      xl: '',
-    },
-  },
-  // A floating drawer without an overlay sizes its viewport to the popup plus the `p-2 sm:p-3` gutter.
-  compoundVariants: [
-    {
-      side: 'right',
-      layout: 'floating',
-      className: 'inset-y-0 right-0 max-w-full',
-    },
-    {
-      side: 'left',
-      layout: 'floating',
-      className: 'inset-y-0 left-0 max-w-full',
-    },
-    {
-      side: ['left', 'right'],
-      layout: 'floating',
-      size: 'md',
-      className: 'w-[calc(32rem+1.5rem)] sm:w-[calc(32rem+2rem)]',
-    },
-    {
-      side: ['left', 'right'],
-      layout: 'floating',
-      size: 'lg',
-      className: 'w-[calc(42rem+1.5rem)] sm:w-[calc(42rem+2rem)]',
-    },
-    {
-      side: ['left', 'right'],
-      layout: 'floating',
-      size: 'xl',
-      className: 'w-[calc(56rem+1.5rem)] sm:w-[calc(56rem+2rem)]',
-    },
-    {
-      side: 'bottom',
-      layout: 'floating',
-      className: 'inset-x-0 bottom-0 h-[calc(85dvh+1.5rem)] max-h-full sm:h-[calc(85dvh+2rem)]',
-    },
-    {
-      side: 'top',
-      layout: 'floating',
-      className: 'inset-x-0 top-0 h-[calc(85dvh+1.5rem)] max-h-full sm:h-[calc(85dvh+2rem)]',
-    },
-  ],
-  defaultVariants: {
-    side: 'bottom',
-    layout: 'default',
-    size: 'md',
-  },
-});
-
-// `drawer-popup` hooks into drawer.css for swipe/stack transforms; `::after` dims under nested drawers.
-// `overflow-y-auto` makes the x axis `auto` too: `overscroll-x-none` stops Chrome's sideways trackpad bounce.
-const drawerPopupVariants = cva(
-  cn(
-    'drawer-popup group/popup relative z-50 box-border flex [touch-action:auto] flex-col overflow-y-auto overscroll-x-none overscroll-y-contain will-change-transform outline-none',
-    'text-foreground',
-    dialogSurfaceStyle,
-    'data-[swiping]:select-none',
-    "after:pointer-events-none after:absolute after:inset-0 after:bg-transparent after:transition-[background-color] after:duration-[450ms] after:content-['']",
-    'data-[nested-drawer-open]:after:bg-black/25',
-  ),
-  {
-    variants: {
-      side: {
-        bottom: '',
-        top: '',
-        left: '',
-        right: '',
-      },
-      variant: {
-        default: '',
-        floating: 'drawer-popup-floating pointer-events-auto rounded-lg',
-      },
-      size: {
-        md: '',
-        lg: '',
-        xl: '',
-      },
-    },
-    compoundVariants: [
-      {
-        side: 'bottom',
-        variant: 'default',
-        className: '-mb-12 h-[var(--drawer-height,auto)] max-h-[calc(85vh_+_3rem)] w-full rounded-t-xl pb-12',
-      },
-      {
-        side: 'top',
-        variant: 'default',
-        className: '-mt-12 h-[var(--drawer-height,auto)] max-h-[calc(85vh_+_3rem)] w-full rounded-b-xl pt-12',
-      },
-      {
-        side: 'left',
-        variant: 'default',
-        className: 'h-full max-w-[85vw] rounded-r-xl',
-      },
-      {
-        side: 'right',
-        variant: 'default',
-        className: 'h-full max-w-[85vw] rounded-l-xl',
-      },
-      {
-        side: ['left', 'right'],
-        variant: 'floating',
-        className:
-          'h-[calc(100dvh-1.5rem)] max-w-[calc(100vw-1.5rem)] sm:h-[calc(100dvh-2rem)] sm:max-w-[calc(100vw-2rem)]',
-      },
-      {
-        side: ['top', 'bottom'],
-        variant: 'floating',
-        className:
-          'max-h-[calc(85dvh-1.5rem)] w-[calc(100vw-1.5rem)] sm:max-h-[calc(85dvh-2rem)] sm:w-[calc(100vw-2rem)]',
-      },
-      {
-        side: ['left', 'right'],
-        variant: 'default',
-        size: 'md',
-        className: 'w-[20rem]',
-      },
-      {
-        side: ['left', 'right'],
-        variant: 'floating',
-        size: 'md',
-        className: 'w-[32rem]',
-      },
-      {
-        side: ['left', 'right'],
-        size: 'lg',
-        className: 'w-2xl',
-      },
-      {
-        side: ['left', 'right'],
-        size: 'xl',
-        className: 'w-4xl',
-      },
-    ],
-    defaultVariants: {
-      side: 'bottom',
-      variant: 'default',
-      size: 'md',
-    },
-  },
-);
-
-type DrawerBackdropVariantsProps = VariantProps<typeof drawerBackdropVariants>;
-type DrawerViewportClassVariantsProps = VariantProps<typeof drawerViewportVariants>;
-type DrawerPopupVariantsProps = VariantProps<typeof drawerPopupVariants>;
-export type DrawerVariant = NonNullable<DrawerPopupVariantsProps['variant']>;
-type DrawerViewportLayout = NonNullable<DrawerViewportClassVariantsProps['layout']>;
-type DrawerViewportVariantsProps = Pick<DrawerViewportClassVariantsProps, 'side' | 'size'> & {
-  variant?: DrawerVariant;
-};
-export type DrawerOverlay = 'auto' | NonNullable<DrawerBackdropVariantsProps['overlay']>;
+/**
+ * Width of a left/right drawer. `md` is a detail panel (36rem) that narrows with `depth`; `half`, `wide` (80%) and
+ * `full` are for multi-column content, each `depth` level trimming them so a same-size parent still peeks out.
+ */
+export type DrawerSize = 'md' | 'half' | 'wide' | 'full';
+export type DrawerDepth = 1 | 2 | 3;
 
 // `side` = anchor edge; Base UI's `swipeDirection` = dismissal gesture (bottom sheet swipes `down`).
 const sideToSwipeDirection: Record<DrawerSide, 'up' | 'down' | 'left' | 'right'> = {
@@ -206,79 +26,45 @@ const sideToSwipeDirection: Record<DrawerSide, 'up' | 'down' | 'left' | 'right'>
   right: 'right',
 };
 
+type DrawerModal = NonNullable<DrawerPrimitive.Root.Props['modal']>;
+
 type DrawerContextValue = {
   side: DrawerSide;
-  variant: DrawerVariant;
-  size: DrawerSize;
-  resolvedOverlay: NonNullable<DrawerBackdropVariantsProps['overlay']>;
+  modal: DrawerModal;
 };
 
-const resolveDrawerOverlay = (
-  overlay: DrawerOverlay,
-  variant: DrawerVariant,
-): NonNullable<DrawerBackdropVariantsProps['overlay']> => {
-  if (overlay !== 'auto') {
-    return overlay;
-  }
-
-  return variant === 'floating' ? 'none' : 'visible';
-};
-
-const DrawerContext = React.createContext<DrawerContextValue>({
-  side: 'bottom',
-  variant: 'default',
-  size: 'md',
-  resolvedOverlay: 'visible',
-});
+const DrawerContext = React.createContext<DrawerContextValue>({ side: 'bottom', modal: true });
 
 const useDrawerContext = () => React.useContext(DrawerContext);
 
-const resolveDrawerViewportLayout = (
-  variant: DrawerVariant,
-  overlay: NonNullable<DrawerBackdropVariantsProps['overlay']>,
-): DrawerViewportLayout => {
-  if (variant !== 'floating') {
-    return 'default';
-  }
-
-  return overlay === 'none' ? 'floating' : 'floatingOverlay';
-};
-
-export type DrawerProps<Payload = unknown> = Omit<DrawerPrimitive.Root.Props<Payload>, 'swipeDirection'> & {
-  /** Edge the drawer is anchored to. Defaults to `bottom`. */
+export type DrawerProps<Payload = unknown> = Omit<DrawerPrimitive.Root.Props<Payload>, 'swipeDirection' | 'modal'> & {
+  /**
+   * Edge the drawer is anchored to. Defaults to `bottom`. A left/right drawer is a floating panel inset from the
+   * page edges; a top/bottom drawer is a sheet attached to its edge.
+   */
   side?: DrawerSide;
-  /** Visual treatment for the drawer panel. Defaults to `default`. */
-  variant?: DrawerVariant;
-  /** Width of left/right drawers: `md` (20rem, or 32rem floating), `lg` (42rem) or `xl` (56rem). No effect on top/bottom drawers. Defaults to `md`. */
-  size?: DrawerSize;
-  /** Backdrop behavior. `auto` renders a visible backdrop for default drawers and no backdrop for floating drawers. */
-  overlay?: DrawerOverlay;
+  /**
+   * `false` leaves the page behind interactive: no backdrop, and a click outside doesn't close the drawer. For a
+   * panel that follows a selection on the page, like the details of the row the user clicks. Defaults to `true`.
+   */
+  modal?: DrawerModal;
 };
 
 function Drawer<Payload = unknown>({
   side = 'bottom',
-  variant = 'default',
-  size = 'md',
-  overlay = 'auto',
-  modal,
+  modal = true,
   disablePointerDismissal,
   children,
   ...props
 }: DrawerProps<Payload>) {
-  const resolvedOverlay = resolveDrawerOverlay(overlay, variant);
-  const resolvedModal = modal ?? (resolvedOverlay === 'none' ? false : undefined);
-  const resolvedDisablePointerDismissal = disablePointerDismissal ?? (resolvedOverlay === 'none' ? true : undefined);
-  const contextValue = React.useMemo<DrawerContextValue>(
-    () => ({ side, variant, size, resolvedOverlay }),
-    [side, variant, size, resolvedOverlay],
-  );
+  const contextValue = React.useMemo<DrawerContextValue>(() => ({ side, modal }), [side, modal]);
 
   return (
     <DrawerContext.Provider value={contextValue}>
       <DrawerPrimitive.Root
         swipeDirection={sideToSwipeDirection[side]}
-        modal={resolvedModal}
-        disablePointerDismissal={resolvedDisablePointerDismissal}
+        modal={modal}
+        disablePointerDismissal={disablePointerDismissal ?? modal === false}
         {...props}
       >
         {children}
@@ -321,98 +107,51 @@ const DrawerClose = React.forwardRef<HTMLButtonElement, DrawerCloseProps>(({ asC
 });
 DrawerClose.displayName = 'DrawerClose';
 
-const DrawerPortal = DrawerPrimitive.Portal;
 const DrawerProvider = DrawerPrimitive.Provider;
 const DrawerIndent = DrawerPrimitive.Indent;
 const DrawerIndentBackground = DrawerPrimitive.IndentBackground;
 const DrawerSwipeArea = DrawerPrimitive.SwipeArea;
-// Inner region where pointer drags select text / scroll instead of swiping the drawer closed.
+// Inner region of a sheet where pointer drags select text / scroll instead of swiping the drawer closed.
 const DrawerInteractive = DrawerPrimitive.Content;
-
-type DrawerBackdropProps = Omit<DrawerPrimitive.Backdrop.Props, 'className'> & {
-  className?: string;
-} & DrawerBackdropVariantsProps;
-
-// The `drawer-backdrop` class (drawer.css) fades the overlay with the swipe gesture.
-const DrawerBackdrop = React.forwardRef<HTMLDivElement, DrawerBackdropProps>(
-  ({ className, overlay, ...props }, ref) => {
-    const { resolvedOverlay } = useDrawerContext();
-    const resolvedBackdropOverlay = overlay ?? resolvedOverlay;
-
-    return (
-      <DrawerPrimitive.Backdrop
-        ref={ref}
-        data-slot="drawer-backdrop"
-        data-overlay={resolvedBackdropOverlay}
-        className={cn(drawerBackdropVariants({ overlay: resolvedBackdropOverlay }), className)}
-        {...props}
-      />
-    );
-  },
-);
-DrawerBackdrop.displayName = 'DrawerBackdrop';
-
-type DrawerViewportProps = Omit<DrawerPrimitive.Viewport.Props, 'className'> & {
-  className?: string;
-} & DrawerViewportVariantsProps;
-
-// Keep the viewport pointer-interactive: Base UI wires native drag-to-dismiss to it.
-// Floating drawers without an overlay constrain the viewport so the page behind stays interactive.
-// Floating drawers with an overlay keep a full-screen viewport so overlay-start drags stay native.
-const DrawerViewport = React.forwardRef<HTMLDivElement, DrawerViewportProps>(
-  ({ className, side, variant, size, ...props }, ref) => {
-    const context = useDrawerContext();
-    const resolvedSide = side ?? context.side;
-    const resolvedVariant = variant ?? context.variant;
-    const resolvedSize = size ?? context.size;
-    const layout = resolveDrawerViewportLayout(resolvedVariant, context.resolvedOverlay);
-
-    return (
-      <DrawerPrimitive.Viewport
-        ref={ref}
-        data-slot="drawer-viewport"
-        data-variant={resolvedVariant}
-        className={cn(drawerViewportVariants({ side: resolvedSide, layout, size: resolvedSize }), className)}
-        {...props}
-      />
-    );
-  },
-);
-DrawerViewport.displayName = 'DrawerViewport';
-
-type DrawerPopupProps = Omit<DrawerPrimitive.Popup.Props, 'className'> & {
-  className?: string;
-} & DrawerPopupVariantsProps;
-
-const DrawerPopup = React.forwardRef<HTMLDivElement, DrawerPopupProps>(
-  ({ className, side, variant, size, ...props }, ref) => {
-    const context = useDrawerContext();
-    const resolvedSide = side ?? context.side;
-    const resolvedVariant = variant ?? context.variant;
-    const resolvedSize = size ?? context.size;
-
-    return (
-      <DrawerPrimitive.Popup
-        ref={ref}
-        data-slot="drawer-popup"
-        data-variant={resolvedVariant}
-        data-size={resolvedSize}
-        className={cn(
-          drawerPopupVariants({ side: resolvedSide, variant: resolvedVariant, size: resolvedSize }),
-          className,
-        )}
-        {...props}
-      />
-    );
-  },
-);
-DrawerPopup.displayName = 'DrawerPopup';
 
 // Inner-content fade while a nested drawer covers the parent. Off the popup itself so border/shadow stay crisp.
 const nestedFadeClass = cn(
   'transition-opacity duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:duration-0',
   'group-data-[nested-drawer-open]/popup:opacity-0',
 );
+
+// A top/bottom sheet: attached to its edge, with a 3rem bleed past it (drawer.css) so a swipe never shows a gap.
+const sheetPopupClass = cn(
+  'drawer-popup group/popup relative z-50 box-border flex w-full [touch-action:auto] flex-col overflow-y-auto overscroll-x-none overscroll-y-contain will-change-transform outline-none',
+  'text-foreground',
+  dialogSurfaceStyle,
+  'h-[var(--drawer-height,auto)] max-h-[calc(85vh_+_3rem)]',
+  'data-[swiping]:select-none',
+  "after:pointer-events-none after:absolute after:inset-0 after:bg-transparent after:transition-[background-color] after:duration-[450ms] after:content-['']",
+  'data-[nested-drawer-open]:after:bg-black/25',
+);
+
+const sheetSideClass = {
+  bottom: '-mb-12 rounded-t-xl pb-12',
+  top: '-mt-12 rounded-b-xl pt-12',
+} as const;
+
+const SIDE_DEPTH_WIDTH = { 1: 'w-xl', 2: 'w-lg', 3: 'w-md' } as const;
+const SIDE_SIZE_WIDTH = { half: 'w-1/2', wide: 'w-4/5', full: 'w-full' } as const;
+const SIDE_SIZE_PERCENT = { half: '50%', wide: '80%', full: '100%' } as const;
+// Each extra depth level trims a stacked non-`md` drawer so the parent peeks out beneath it.
+const DEPTH_PEEK_REM = 1.5;
+
+/** The side panel's width: a host's own `width`, else the `size` class, trimmed by `depth`. */
+function sidePanelWidth(size: DrawerSize, depth: DrawerDepth, width: string | undefined) {
+  if (width) return { style: width };
+  if (size === 'md') return { className: SIDE_DEPTH_WIDTH[depth] };
+  if (depth === 1) return { className: SIDE_SIZE_WIDTH[size] };
+  return {
+    className: SIDE_SIZE_WIDTH[size],
+    style: `calc(${SIDE_SIZE_PERCENT[size]} - ${(depth - 1) * DEPTH_PEEK_REM}rem)`,
+  };
+}
 
 const DrawerHandleBar = () => (
   <div
@@ -423,90 +162,181 @@ const DrawerHandleBar = () => (
 );
 DrawerHandleBar.displayName = 'DrawerHandleBar';
 
-type DrawerFloatingSideHandleProps = {
-  side: DrawerSide;
-  variant: DrawerVariant;
-};
+// The panel itself is swipe-exempt (text selection, scrolling, controls), so a touch screen swipes it closed from
+// this grip on its inner edge.
+const DrawerSideHandle = ({ side }: { side: 'left' | 'right' }) => (
+  <div
+    aria-hidden
+    data-slot="drawer-side-handle"
+    className={cn(
+      'pointer-events-auto absolute top-1/2 z-10 flex h-20 w-5 -translate-y-1/2 cursor-ew-resize touch-none items-center justify-center select-none lg:hidden',
+      side === 'right' ? 'left-0' : 'right-0',
+    )}
+  >
+    <div className="h-10 w-1 rounded-full bg-border-strong" />
+  </div>
+);
+DrawerSideHandle.displayName = 'DrawerSideHandle';
 
-const DrawerFloatingSideHandle = ({ side, variant }: DrawerFloatingSideHandleProps) => {
-  if (variant !== 'floating' || (side !== 'left' && side !== 'right')) {
-    return null;
-  }
-
-  return (
-    <div
-      aria-hidden
-      data-slot="drawer-side-handle"
-      className={cn(
-        'absolute top-1/2 z-10 flex h-20 w-5 -translate-y-1/2 cursor-ew-resize touch-none items-center justify-center select-none lg:hidden',
-        side === 'right' ? '-left-2' : '-right-2',
-      )}
-    >
-      <div className="h-10 w-1 rounded-full bg-border-strong" />
-    </div>
-  );
-};
-DrawerFloatingSideHandle.displayName = 'DrawerFloatingSideHandle';
-
-type DrawerContentProps = Omit<DrawerPrimitive.Popup.Props, 'className' | 'children'> & {
+type DrawerContentProps = Omit<DrawerPrimitive.Popup.Props, 'className' | 'children' | 'style'> & {
+  /** Classes for the panel (left/right) or the sheet (top/bottom). */
   className?: string;
+  style?: React.CSSProperties;
   children?: React.ReactNode;
   /** Shows the built-in top-right close button. Defaults to `true`. */
   showCloseButton?: boolean;
+  /** Keeps the drawer's content mounted while it's closed. */
+  keepMounted?: boolean;
   /**
    * Keeps the last row of a bottom sheet clear of the phone's home indicator: the bottom inset becomes the
    * safe-area inset, at least 12px. For content that runs to the bottom edge, like a list of options.
    */
   safeArea?: boolean;
-} & Pick<DrawerPopupVariantsProps, 'variant' | 'size'>;
+  /** Width of a left/right drawer. Defaults to `md`. Changing it while open animates the width. */
+  size?: DrawerSize;
+  /**
+   * A CSS width in place of the one `size` sets, for content that needs a given room, e.g. `56rem` for a header
+   * row or `max(50%, 86rem)`. `depth` doesn't trim it, and the drawer never outgrows the screen.
+   */
+  width?: string;
+  /**
+   * Elevation when several sibling drawers are open at once (not nested in the React tree, so Base UI's own
+   * stacking doesn't apply). A deeper drawer is narrower so the one beneath peeks out. Siblings stack in mount
+   * order: render the deeper drawer after the shallower one.
+   */
+  depth?: DrawerDepth;
+};
 
-// Opinionated bundle: Portal + Backdrop + Viewport + Popup, with handle on top/bottom sheets.
-// Drop to the primitives for non-modal pages, custom portal targets, or chrome outside the popup.
+// Portal + backdrop + viewport + popup. A left/right drawer is a panel floating 16px off the page edges; a
+// top/bottom drawer is a sheet with a grab handle.
 const DrawerContent = React.forwardRef<HTMLDivElement, DrawerContentProps>(
-  ({ className, children, variant, size, showCloseButton = true, safeArea = false, ...props }, ref) => {
-    const { side, variant: contextVariant, size: contextSize, resolvedOverlay } = useDrawerContext();
-    const resolvedVariant = variant ?? contextVariant;
-    const resolvedSize = size ?? contextSize;
-    const showHandle = side === 'top' || side === 'bottom';
-    // The default bottom sheet pads its 3rem swipe bleed below the screen edge; this swaps that padding for
-    // the safe-area inset and fills the bleed with an element instead.
-    const clearsHomeIndicator = safeArea && side === 'bottom' && resolvedVariant === 'default';
+  (
+    {
+      className,
+      style,
+      children,
+      showCloseButton = true,
+      keepMounted,
+      safeArea = false,
+      size = 'md',
+      width,
+      depth = 1,
+      ...props
+    },
+    ref,
+  ) => {
+    const { side, modal } = useDrawerContext();
+    // Mount point for nested popups (Select, Popover, …): inside Base UI's modal focus region, so a
+    // `document.body` portal can't leave them unclickable, and swipe-exempt, so a `pointerdown` on an option
+    // doesn't start a drawer swipe that swallows the click. See `portal-container.tsx`.
+    const [portalHost, setPortalHost] = React.useState<HTMLDivElement | null>(null);
+    const portalTarget = (
+      <DrawerInteractive render={<div ref={setPortalHost} className="pointer-events-auto absolute" />} />
+    );
+    const closeButton = showCloseButton && <DrawerCloseButton className="absolute top-3 right-3 z-10" />;
+
+    if (side === 'left' || side === 'right') {
+      const panelWidth = sidePanelWidth(size, depth, width);
+
+      return (
+        <DrawerPrimitive.Portal keepMounted={keepMounted}>
+          {/* Lighter than the shared `--scrim`: a side panel keeps the page beneath readable. */}
+          {modal !== false && <DrawerPrimitive.Backdrop className="drawer-backdrop fixed inset-0 z-50 bg-scrim/30" />}
+          <DrawerPrimitive.Viewport data-slot="drawer-viewport" className="pointer-events-none fixed inset-0 z-50">
+            <DrawerPrimitive.Popup
+              ref={ref}
+              data-slot="drawer-popup"
+              data-side={side}
+              data-depth={depth}
+              data-size={width ? undefined : size}
+              className={cn(
+                'drawer-popup drawer-popup-side fixed inset-y-0 z-50 flex max-w-full p-2 outline-none sm:p-4',
+                side === 'right' ? 'right-0' : 'left-0',
+                panelWidth.className,
+              )}
+              style={{ ...style, width: panelWidth.style }}
+              {...props}
+            >
+              {portalTarget}
+              <DrawerSideHandle side={side} />
+              <PortalContainerProvider container={portalHost}>
+                <DrawerInteractive
+                  render={<section />}
+                  data-slot="drawer-content"
+                  className={cn(
+                    'pointer-events-auto relative flex max-h-full w-full flex-col overflow-hidden rounded-xl p-px text-foreground shadow-overlay',
+                    frameFillStyle,
+                    '[&>form]:flex [&>form]:min-h-0 [&>form]:flex-1 [&>form]:flex-col [&>form]:gap-0',
+                    className,
+                  )}
+                >
+                  {closeButton}
+                  {children}
+                </DrawerInteractive>
+              </PortalContainerProvider>
+            </DrawerPrimitive.Popup>
+          </DrawerPrimitive.Viewport>
+        </DrawerPrimitive.Portal>
+      );
+    }
+
+    // The sheet pads its 3rem swipe bleed below the screen edge; `safeArea` swaps that padding for the safe-area
+    // inset and fills the bleed with an element instead.
+    const clearsHomeIndicator = safeArea && side === 'bottom';
 
     return (
-      <DrawerPortal>
-        {resolvedOverlay !== 'none' && <DrawerBackdrop />}
-        <DrawerViewport variant={resolvedVariant} size={resolvedSize}>
-          <DrawerPopup
+      <DrawerPrimitive.Portal keepMounted={keepMounted}>
+        {modal !== false && (
+          <DrawerPrimitive.Backdrop className="drawer-backdrop fixed inset-0 z-50 bg-scrim backdrop-blur-xs" />
+        )}
+        <DrawerPrimitive.Viewport
+          data-slot="drawer-viewport"
+          className={cn(
+            'fixed inset-0 z-50 flex justify-center',
+            side === 'top' ? 'items-start' : 'items-end',
+            modal === false && 'pointer-events-none',
+          )}
+        >
+          <DrawerPrimitive.Popup
             ref={ref}
-            variant={resolvedVariant}
-            size={resolvedSize}
-            className={cn(clearsHomeIndicator && 'pb-[max(0.75rem,env(safe-area-inset-bottom))]', className)}
+            data-slot="drawer-popup"
+            data-side={side}
+            className={cn(
+              sheetPopupClass,
+              sheetSideClass[side],
+              modal === false && 'pointer-events-auto',
+              clearsHomeIndicator && 'pb-[max(0.75rem,env(safe-area-inset-bottom))]',
+              className,
+            )}
+            style={style}
             {...props}
           >
-            {showHandle && side === 'bottom' && <DrawerHandleBar />}
-            <DrawerFloatingSideHandle side={side} variant={resolvedVariant} />
-            <div
-              data-slot="drawer-content"
-              className={cn(
-                'relative flex min-h-0 flex-1 flex-col',
-                '[&>form]:flex [&>form]:min-h-0 [&>form]:flex-1 [&>form]:flex-col [&>form]:gap-0',
-                nestedFadeClass,
-              )}
-            >
-              {showCloseButton && <DrawerCloseButton className="absolute top-3 right-3 z-10" />}
-              {children}
-            </div>
+            {portalTarget}
+            {side === 'bottom' && <DrawerHandleBar />}
+            <PortalContainerProvider container={portalHost}>
+              <div
+                data-slot="drawer-content"
+                className={cn(
+                  'relative flex min-h-0 flex-1 flex-col',
+                  '[&>form]:flex [&>form]:min-h-0 [&>form]:flex-1 [&>form]:flex-col [&>form]:gap-0',
+                  nestedFadeClass,
+                )}
+              >
+                {closeButton}
+                {children}
+              </div>
+            </PortalContainerProvider>
             {clearsHomeIndicator && <div aria-hidden data-slot="drawer-bleed" className="h-12 shrink-0" />}
-            {showHandle && side === 'top' && <DrawerHandleBar />}
-          </DrawerPopup>
-        </DrawerViewport>
-      </DrawerPortal>
+            {side === 'top' && <DrawerHandleBar />}
+          </DrawerPrimitive.Popup>
+        </DrawerPrimitive.Viewport>
+      </DrawerPrimitive.Portal>
     );
   },
 );
 DrawerContent.displayName = 'DrawerContent';
 
-/** The drawer's X. Goes at the right end of a hand-built `DrawerHeader`; `DrawerContent` already renders one. */
+/** The drawer's X. Goes at the right end of a hand-built header; `DrawerContent` already renders one. */
 const DrawerCloseButton = ({ className }: { className?: string }) => (
   <DrawerClose asChild>
     <Button type="button" variant="ghost" size="icon-sm" className={cn('shrink-0', className)} aria-label="Close">
@@ -579,10 +409,6 @@ export {
   DrawerTrigger,
   DrawerClose,
   DrawerCloseButton,
-  DrawerPortal,
-  DrawerBackdrop,
-  DrawerViewport,
-  DrawerPopup,
   DrawerContent,
   DrawerHeader,
   DrawerFooter,
@@ -596,13 +422,4 @@ export {
   DrawerInteractive,
 };
 
-export type {
-  DrawerTriggerProps,
-  DrawerCloseProps,
-  DrawerBackdropProps,
-  DrawerViewportProps,
-  DrawerPopupProps,
-  DrawerContentProps,
-  DrawerTitleProps,
-  DrawerDescriptionProps,
-};
+export type { DrawerTriggerProps, DrawerCloseProps, DrawerContentProps, DrawerTitleProps, DrawerDescriptionProps };

@@ -1707,7 +1707,7 @@ export function KnowledgePageExplorer({
               data-state={treeClosed ? 'closed' : 'open'}
               className={`absolute top-[calc(var(--knowledge-toolbar-inset)+0.5rem)] bottom-2 left-2 z-10 flex w-72 transition duration-slow ease-out-custom motion-reduce:transition-none ${treeClosed ? 'pointer-events-none -translate-x-4 opacity-0' : 'translate-x-0 opacity-100'}`}
             >
-              <DataPanel variant="inline" title="Pages">
+              <DataPanel title="Pages">
                 {treeHeader}
                 {treeBody}
               </DataPanel>
@@ -1874,7 +1874,7 @@ export function KnowledgePageExplorer({
                   className={`absolute top-[calc(var(--knowledge-toolbar-inset)+0.5rem)] right-2 bottom-2 z-10 flex w-96 transition duration-slow ease-out-custom motion-reduce:transition-none ${drawerPageId ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-4 opacity-0'}`}
                 >
                   {drawerShownId ? (
-                    <DataPanel variant="inline" title="Page details">
+                    <DataPanel title="Page details">
                       <DataPanel.Header>
                         <DataPanel.Heading className="min-w-0 flex-1 shrink">
                           <span className="truncate">{drawerPage?.name ?? 'Page'}</span>
@@ -1930,7 +1930,7 @@ export function KnowledgePageExplorer({
                   aria-label="Selected page"
                   className="absolute inset-y-2 right-2 left-[calc(var(--knowledge-tree-inset)+0.5rem)] z-20 flex transition-[left] duration-slow ease-out-custom motion-reduce:transition-none"
                 >
-                  <DataPanel variant="inline" title="Page">
+                  <DataPanel title="Page">
                     <DataPanel.Header>
                       <DataPanel.Heading>Page</DataPanel.Heading>
                       <DataPanel.HeaderActions>
