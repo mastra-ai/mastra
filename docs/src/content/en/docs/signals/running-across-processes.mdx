@@ -12,7 +12,7 @@ packages:
 
 When you run more than one Mastra process, a signal may arrive at a different process from the one running the agent. The processes need to pass input to each other and agree on which one may run a [thread](/docs/memory/message-history#threads-and-resources).
 
-Mastra carries signals between processes over a shared [PubSub](/docs/server/pubsub) backend and keeps the conversation history in shared storage. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, tells the processes which one is responsible for a thread. [Some durable agents](#durable-agents-on-shared-storage) record that in shared PostgreSQL or LibSQL storage instead.
+Mastra carries signals between processes over a shared [PubSub](/docs/server/pubsub) backend and keeps the conversation history in shared storage. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, tells the processes which one is responsible for a thread. [Some durable agents](#durable-agents-on-postgresql) record that in shared PostgreSQL or LibSQL storage instead.
 
 ## Why you need a shared backend
 
@@ -43,7 +43,7 @@ This table covers signal delivery and thread leases. Evented workflows and agent
 
 ## Thread ownership and leases
 
-A run on a thread takes the thread's lease, except for the runs described in [durable agents on shared storage](#durable-agents-on-shared-storage). Other processes route signals to the holder.
+A run on a thread takes the thread's lease, except for the runs described in [durable agents on shared storage](#durable-agents-on-postgresql). Other processes route signals to the holder.
 
 The lease doesn't prevent every overlap. A direct `stream()` or `generate()` call can start its run before it takes the lease, and the run can continue when another process holds the lease.
 
@@ -53,7 +53,7 @@ If renewal fails and the local deadline passes, the owner stops the run. It can 
 
 [Durable agents](/docs/harness/durable-agents#run-ownership) use the same lease when their workflows store doesn't support run fencing. Stores that support fencing record the claim and reject writes from an execution that lost it. The [`LeaseProvider` reference](/reference/pubsub/lease-provider) documents the contract.
 
-## Durable agents on shared storage
+## Durable agents on shared storage {/* #durable-agents-on-postgresql */}
 
 A durable agent run takes no thread lease when all of these are true:
 
@@ -176,6 +176,6 @@ The lease settings are environment variables:
 - `MASTRA_AGENT_THREAD_LEASE_TTL_MS` sets the lease lifetime. The default is `15000` milliseconds.
 - `MASTRA_AGENT_THREAD_LEASE_RENEW_INTERVAL_MS` sets the renewal interval. The default is one third of the TTL, and a value that isn't shorter than the TTL falls back to it.
 
-Runs described in [durable agents on shared storage](#durable-agents-on-shared-storage) take no thread lease, but `MASTRA_AGENT_THREAD_LEASE_TTL_MS` still sets when their run claim lapses.
+Runs described in [durable agents on shared storage](#durable-agents-on-postgresql) take no thread lease, but `MASTRA_AGENT_THREAD_LEASE_TTL_MS` still sets when their run claim lapses.
 
 Keep both values consistent across instances. A shorter TTL frees a crashed owner's thread sooner but leaves less room for a slow renewal. A longer TTL does the opposite. Leave the defaults unless your deployment has a reason to change them. See the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams) for other backends.
