@@ -457,6 +457,10 @@ describe('sessionActivity', () => {
         ['shipped', { status: 'done', held: false }],
         ['coming', { status: 'initializing', held: true }],
       ]),
+      sessionStatuses: new Map([
+        ['listed', 'working'],
+        ['coming', 'initializing'],
+      ] as const),
     });
 
     expect(activity).toEqual({
@@ -464,8 +468,10 @@ describe('sessionActivity', () => {
       parkedSessionIds: ['parked'],
       cardStatuses: { coming: 'initializing', proposed: 'waiting', waiting: 'waiting', working: 'working' },
       sessionHeldCardIds: ['coming', 'waiting', 'working'],
+      sessionStatuses: { coming: 'initializing', listed: 'working' },
       cards: { working: 1, waiting: 2 },
     });
     expect(Object.keys(activity.cardStatuses)).toEqual(['coming', 'proposed', 'waiting', 'working']);
+    expect(Object.keys(activity.sessionStatuses)).toEqual(['coming', 'listed']);
   });
 });

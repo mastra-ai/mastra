@@ -159,6 +159,8 @@ export function sessionActivity(facts: {
   runningSessionIds: ReadonlySet<string>;
   parkedSessionIds: ReadonlySet<string>;
   cardStatuses: ReadonlyMap<string, CardSessionStatus>;
+  /** Each session's own status, for the sessions neither idle nor done. */
+  sessionStatuses: ReadonlyMap<string, SessionActivityResponse['sessionStatuses'][string]>;
 }): SessionActivityResponse {
   const known = new Set([
     ...facts.sessions.map(session => session.sessionId),
@@ -174,6 +176,7 @@ export function sessionActivity(facts: {
       inFlight.toSorted(([a], [b]) => a.localeCompare(b)).map(([id, { status }]) => [id, status]),
     ),
     sessionHeldCardIds: sorted(cards.flatMap(([id, { held }]) => (held ? [id] : []))),
+    sessionStatuses: Object.fromEntries([...facts.sessionStatuses].toSorted(([a], [b]) => a.localeCompare(b))),
     cards: liveSessionCounts(inFlight.map(([, { status }]) => status)),
   };
 }
