@@ -1,27 +1,6 @@
 /**
  * Factory function to create a DurableAgent that wraps an existing Agent.
- *
- * This is the recommended way to add durable execution capabilities to an agent.
  * The factory creates a DurableAgent instance with resumable streams.
- *
- * @example
- * ```typescript
- * import { Agent } from '@mastra/core/agent';
- * import { createDurableAgent } from '@mastra/core/agent/durable';
- *
- * const agent = new Agent({
- *   id: 'my-agent',
- *   name: 'My Agent',
- *   instructions: 'You are a helpful assistant',
- *   model: openai('gpt-4'),
- * });
- *
- * const durableAgent = createDurableAgent({ agent });
- *
- * const mastra = new Mastra({
- *   agents: { myAgent: durableAgent },
- * });
- * ```
  */
 
 import type { MastraServerCache } from '../../cache/base';
@@ -86,9 +65,10 @@ export interface CreateDurableAgentOptions<
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
 
   /**
-   * How the agent's new runs are stored (`1` or `2`). Defaults to `1`. See
+   * How the agent's new runs are stored (`1` or `2`). See
    * {@link DurableAgentConfig.storageVersion}.
    *
+   * @default Mastra's `durable.storageVersion`, else 1
    * @experimental
    */
   storageVersion?: 1 | 2;
@@ -109,10 +89,6 @@ export interface CreateDurableAgentOptions<
 /**
  * Create a DurableAgent that wraps an existing Agent.
  *
- * This factory function is the recommended way to add checkpoint-backed durable
- * execution to an agent. The `durable` option on `AgentConfig` only configures
- * resumable streams and never wraps the agent.
- *
  * Wrapping does not change the wrapped Agent's direct runs, including runs already
  * in flight. Without explicit stream settings, the wrapper shares the Agent's
  * stream bus; pubsub, cache, cleanupTimeoutMs, and shouldCache overrides apply
@@ -122,32 +98,24 @@ export interface CreateDurableAgentOptions<
  * @param options - Configuration options
  * @returns A DurableAgent instance
  *
+ * @deprecated Use `new Agent({ ..., durable: { executionEngine: 'default' } })`. The `durable`
+ * option also takes `pubsub`, `cache`, `maxSteps`, `cleanupTimeoutMs`, `shouldCache`,
+ * `shouldPersistSnapshot` and `storageVersion`.
+ *
  * @example
  * ```typescript
  * const agent = new Agent({
  *   id: 'my-agent',
+ *   name: 'My Agent',
  *   instructions: 'You are helpful',
- *   model: openai('gpt-4'),
+ *   model: 'openai/gpt-6.2-sol',
+ *   durable: { executionEngine: 'default' },
  * });
- *
- * const durableAgent = createDurableAgent({ agent });
  *
  * const mastra = new Mastra({
- *   agents: { myAgent: durableAgent },
+ *   agents: { myAgent: agent },
+ *   storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
  * });
- * ```
- *
- * @example
- * ```typescript
- * // Equivalent, using the durable config flag:
- * const agent = new Agent({
- *   id: 'my-agent',
- *   instructions: 'You are helpful',
- *   model: openai('gpt-4'),
- *   durable: true,
- * });
- *
- * const mastra = new Mastra({ agents: { myAgent: agent } });
  * ```
  */
 export function createDurableAgent<

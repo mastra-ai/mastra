@@ -12,6 +12,7 @@ import { createBoardRegistry, defineBoard } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
 import { PHASE_OUTCOME_METADATA_KEY } from '../boards/phase-outcomes.js';
+import { reportedReviewWorkBoard } from '../boards/test-utils.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { observeSessionPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
@@ -1802,8 +1803,9 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
   });
 
   it("asks for no second run of a phase that doesn't name how it ends, since the dispatcher runs none", async () => {
-    const { storage, engine, item, binding } = await setup();
-    // The Work board's review phase runs a skill, with neither a goal nor an exit tool.
+    // A Work board stored before its review ended with the review tool: the review phase runs a
+    // skill, with neither a goal nor an exit tool.
+    const { storage, engine, item, binding } = await setup({ boards: new Map([['work', reportedReviewWorkBoard]]) });
     await storage.update({ orgId: ORG, id: item.id, userId: 'user-1', patch: { stages: ['pr-review'] } });
     const review = { ...binding, role: 'review' };
 

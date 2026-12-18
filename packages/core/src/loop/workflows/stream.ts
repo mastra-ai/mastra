@@ -14,6 +14,7 @@ import { safeClose, safeEnqueue } from '../../stream/base';
 import { getChunkProducedAt, stampChunkProducedAt } from '../../stream/base/produced-at';
 import type { ChunkType } from '../../stream/types';
 import { ChunkFrom, isDataChunk } from '../../stream/types';
+import { findProviderToolByName, withInferredProviderExecuted } from '../../tools/provider-tool-utils';
 import { refreshStepToolsForCaller } from '../../utils';
 import { hydrateRunScopeFromInternal } from '../hydrate-run-scope';
 import { CONTINUATION_STOP_CAUSE_KEY, STEP_TOOLS_KEY } from '../run-scope-keys';
@@ -59,6 +60,10 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
   const loopSource = {
     start: async (streamController: ReadableStreamDefaultController<ChunkType<OUTPUT>>) => {
       let totalTimeoutSignal: AbortSignal | undefined;
+      const resolveStepTool = (toolName: string) => {
+        const tools = rest.mastra?.__getRunScope(runId)?.get(STEP_TOOLS_KEY) ?? rest.tools;
+        return tools?.[toolName] ?? findProviderToolByName(tools, toolName);
+      };
       // Stamp and trace chunks when the loop produces them; consumers may read them much later.
       const controller: ReadableStreamDefaultController<ChunkType<OUTPUT>> = {
         enqueue: chunk => {
@@ -73,12 +78,15 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
             return;
           }
           if (getChunkProducedAt(chunk) === undefined) stampChunkProducedAt(chunk, Date.now());
-          streamController.enqueue(chunk);
+          // Trace before enqueueing: on Node 22 and Node 24 before 24.15, a waiting pipeThrough reader
+          // handles a tripwire inside enqueue() and ends the run's span tree, which would close the open
+          // model step before it records its outcome.
           try {
-            rest.modelSpanTracker?.recordChunk?.(chunk);
+            rest.modelSpanTracker?.recordChunk?.(withInferredProviderExecuted(chunk, resolveStepTool));
           } catch {
             // Optional tracing must not prevent accepted output from reaching the caller.
           }
+          streamController.enqueue(chunk);
           streamPublisher?.publish(chunk, messageList);
         },
         close: () => {

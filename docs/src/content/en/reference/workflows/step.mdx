@@ -160,20 +160,20 @@ const agentStep = createStep(testAgent, {
 
 <PropertiesTable
   content={[
-  {
-    name: 'structuredOutput',
-    type: '{ schema: StandardJSONSchemaV1 }',
-    description:
-      "When provided, the agent returns structured data matching this schema instead of plain text. The step's outputSchema is set to the provided schema.",
-    required: false,
-  },
-  {
-    name: 'onFinish',
-    type: '(result: AgentResult) => void',
-    description: 'Callback invoked when the agent completes generation.',
-    required: false,
-  },
-]}
+    {
+      name: 'structuredOutput',
+      type: '{ schema: StandardJSONSchemaV1 }',
+      description:
+        "When provided, the agent returns structured data matching this schema instead of plain text. The step's outputSchema is set to the provided schema.",
+      required: false,
+    },
+    {
+      name: 'onFinish',
+      type: '(result: AgentResult) => void',
+      description: 'Callback invoked when the agent completes generation.',
+      required: false,
+    },
+  ]}
 />
 
 ## Creating steps from classifiers
@@ -223,181 +223,181 @@ A classifier without constructor-configured questions can't be used as a workflo
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for the step',
-    required: true,
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Optional description of what the step does',
-    required: false,
-  },
-  {
-    name: 'inputSchema',
-    type: 'StandardJSONSchemaV1',
-    description: 'Standard JSON Schema defining the input structure',
-    required: true,
-  },
-  {
-    name: 'outputSchema',
-    type: 'StandardJSONSchemaV1',
-    description: 'Standard JSON Schema defining the output structure',
-    required: true,
-  },
-  {
-    name: 'resumeSchema',
-    type: 'StandardJSONSchemaV1',
-    description: 'Optional Standard JSON Schema for resuming the step',
-    required: false,
-  },
-  {
-    name: 'suspendSchema',
-    type: 'StandardJSONSchemaV1',
-    description: 'Optional Standard JSON Schema for suspending the step',
-    required: false,
-  },
-  {
-    name: 'stateSchema',
-    type: 'StandardJSONSchemaV1',
-    description:
-      "Optional Standard JSON Schema for the step state. Automatically injected when using Mastra's state system. The stateSchema must be a subset of the workflow's stateSchema. If not specified, type is 'any'.",
-    required: false,
-  },
-  {
-    name: 'requestContextSchema',
-    type: 'StandardJSONSchemaV1',
-    description:
-      "Standard JSON Schema for validating request context values. When provided, the context is validated before the step's execute() runs, failing the step if validation fails.",
-    required: false,
-  },
-  {
-    name: 'execute',
-    type: '(params: ExecuteParams) => Promise<any>',
-    description: 'Async function containing step logic',
-    required: true,
-    properties: [
-      {
-        type: 'ExecuteParams',
-        parameters: [
-          {
-            name: 'inputData',
-            type: 'z.infer<TStepInput>',
-            description: 'The input data matching the inputSchema',
-          },
-          {
-            name: 'resumeData',
-            type: 'z.infer<TResumeSchema>',
-            description:
-              'The resume data matching the resumeSchema, when resuming the step from a suspended state. Only exists if the step is being resumed.',
-          },
-          {
-            name: 'suspendData',
-            type: 'z.infer<TSuspendSchema>',
-            description:
-              'The suspend data that was originally passed to suspend() when the step was suspended. Only exists if the step is being resumed and was previously suspended with data.',
-          },
-          {
-            name: 'mastra',
-            type: 'Mastra',
-            description: 'Access to Mastra services (agents, tools, etc.)',
-          },
-          {
-            name: 'getStepResultAsync',
-            type: '(step: Step | string) => Promise<any>',
-            description:
-              "Function to access results from other steps. Resolves to the step's output, or `null` if the step hasn't completed successfully.",
-          },
-          {
-            name: 'getStepResult',
-            type: '(step: Step | string) => any',
-            description:
-              'Deprecated. Use `await getStepResultAsync(step)` instead. `getStepResult` will be removed in a future major release.',
-          },
-          {
-            name: 'getInitData',
-            type: '() => any',
-            description: 'Function to access the initial input data of the workflow in any step',
-          },
-          {
-            name: 'suspend',
-            type: '(suspendPayload: any, suspendOptions?: { resumeLabel?: string | string[] }) => Promise<void>',
-            description: 'Function to pause workflow execution',
-          },
-          {
-            name: 'state',
-            type: 'z.infer<TState>',
-            description:
-              "The current workflow state. Contains shared values that persist across all steps and suspend/resume cycles. The structure is defined by the step's stateSchema. Reading it in a run stored with `storageVersion: 2` throws; use `await getState()` instead.",
-          },
-          {
-            name: 'getState',
-            type: '{ (): Promise<z.infer<TState>>; <K extends keyof z.infer<TState>>(keys: readonly K[]): Promise<Pick<z.infer<TState>, K>> }',
-            description:
-              "Resolves to the current workflow state, including this step's own `setState` changes. Pass top-level keys to get a `Pick` of the state containing only those keys. When the step has no state schema, both forms resolve to `Record<string, any>`. Works on every engine and storage version.",
-          },
-          {
-            name: 'setState',
-            type: '(state: z.infer<TState>) => Promise<void>',
-            description:
-              "Replaces the step's pending state with the value you pass, which is validated on its own against the step's `stateSchema`, so it must contain every field that schema requires. Top-level keys you leave out keep their current value. A second call in the same step replaces the first. On the evented engine, `setState` instead merges the keys you pass into the state without validating them, and a second call adds to the first. Await it, so the update is applied before the step returns and a validation error fails the step.",
-          },
-          {
-            name: 'updateState',
-            type: '(state: Partial<z.infer<TState>>) => Promise<void>',
-            description:
-              "Merges the top-level keys it's given into the workflow state and validates the merged state against the step's `stateSchema`. Pass only the keys that change: spreading a state you read earlier can overwrite changes that parallel steps made. A key set to `undefined` is removed. Await it, so the update is applied before the step returns and a validation error fails the step.",
-          },
-          {
-            name: 'runId',
-            type: 'string',
-            description: 'Current run id',
-          },
-          {
-            name: 'requestContext',
-            type: 'RequestContext',
-            description: 'Request Context for dependency injection and contextual information.',
-          },
-          {
-            name: 'retryCount',
-            type: 'number',
-            description:
-              'The retry count for this specific step, it automatically increases each time the step is retried',
-          },
-          {
-            name: 'metrics',
-            type: 'MetricsContext',
-            isOptional: true,
-            description:
-              "Emits custom metrics correlated with this step, such as `metrics?.emit('orders_processed', 1, { status: 'ok' })`. A no-op when observability isn't configured. See the [MetricsContext reference](/reference/observability/metrics/metrics-context).",
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'scorers',
-    type: 'MastraScorers | (({ requestContext }) => MastraScorers | Promise<MastraScorers>)',
-    description:
-      "Scorers that run automatically after the step completes successfully. Each scorer evaluates the step's own input and output, and the results are stored and attached to the step's trace. Provide a map of `{ [name]: { scorer, sampling? } }`, or a function that returns one. Scoring runs asynchronously and doesn't block the workflow. See [Scoring step output](#scoring-step-output).",
-    required: false,
-  },
-  {
-    name: 'retries',
-    type: 'number',
-    description: "Number of times to retry the step's `execute` function if it throws.",
-    required: false,
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>',
-    description:
-      'Optional key-value pairs for storing additional step information. Values must be serializable (no functions, circular references, etc.).',
-    required: false,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for the step',
+      required: true,
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Optional description of what the step does',
+      required: false,
+    },
+    {
+      name: 'inputSchema',
+      type: 'StandardJSONSchemaV1',
+      description: 'Standard JSON Schema defining the input structure',
+      required: true,
+    },
+    {
+      name: 'outputSchema',
+      type: 'StandardJSONSchemaV1',
+      description: 'Standard JSON Schema defining the output structure',
+      required: true,
+    },
+    {
+      name: 'resumeSchema',
+      type: 'StandardJSONSchemaV1',
+      description: 'Optional Standard JSON Schema for resuming the step',
+      required: false,
+    },
+    {
+      name: 'suspendSchema',
+      type: 'StandardJSONSchemaV1',
+      description: 'Optional Standard JSON Schema for suspending the step',
+      required: false,
+    },
+    {
+      name: 'stateSchema',
+      type: 'StandardJSONSchemaV1',
+      description:
+        "Optional Standard JSON Schema for the step state. Automatically injected when using Mastra's state system. The stateSchema must be a subset of the workflow's stateSchema. If not specified, type is 'any'.",
+      required: false,
+    },
+    {
+      name: 'requestContextSchema',
+      type: 'StandardJSONSchemaV1',
+      description:
+        "Standard JSON Schema for validating request context values. When provided, the context is validated before the step's execute() runs, failing the step if validation fails.",
+      required: false,
+    },
+    {
+      name: 'execute',
+      type: '(params: ExecuteParams) => Promise<any>',
+      description: 'Async function containing step logic',
+      required: true,
+      properties: [
+        {
+          type: 'ExecuteParams',
+          parameters: [
+            {
+              name: 'inputData',
+              type: 'z.infer<TStepInput>',
+              description: 'The input data matching the inputSchema',
+            },
+            {
+              name: 'resumeData',
+              type: 'z.infer<TResumeSchema>',
+              description:
+                'The resume data matching the resumeSchema, when resuming the step from a suspended state. Only exists if the step is being resumed.',
+            },
+            {
+              name: 'suspendData',
+              type: 'z.infer<TSuspendSchema>',
+              description:
+                'The suspend data that was originally passed to suspend() when the step was suspended. Only exists if the step is being resumed and was previously suspended with data.',
+            },
+            {
+              name: 'mastra',
+              type: 'Mastra',
+              description: 'Access to Mastra services (agents, tools, etc.)',
+            },
+            {
+              name: 'getStepResultAsync',
+              type: '(step: Step | string) => Promise<any>',
+              description:
+                "Function to access results from other steps. Resolves to the step's output, or `null` if the step hasn't completed successfully.",
+            },
+            {
+              name: 'getStepResult',
+              type: '(step: Step | string) => any',
+              description:
+                'Deprecated. Use `await getStepResultAsync(step)` instead. `getStepResult` will be removed in a future major release.',
+            },
+            {
+              name: 'getInitData',
+              type: '() => any',
+              description: 'Function to access the initial input data of the workflow in any step',
+            },
+            {
+              name: 'suspend',
+              type: '(suspendPayload: any, suspendOptions?: { resumeLabel?: string | string[] }) => Promise<void>',
+              description: 'Function to pause workflow execution',
+            },
+            {
+              name: 'state',
+              type: 'z.infer<TState>',
+              description:
+                "The current workflow state. Contains shared values that persist across all steps and suspend/resume cycles. The structure is defined by the step's stateSchema. Reading it in a run stored with `storageVersion: 2` throws; use `await getState()` instead.",
+            },
+            {
+              name: 'getState',
+              type: '{ (): Promise<z.infer<TState>>; <K extends keyof z.infer<TState>>(keys: readonly K[]): Promise<Pick<z.infer<TState>, K>> }',
+              description:
+                "Resolves to the current workflow state, including this step's own `setState` changes. Pass top-level keys to get a `Pick` of the state containing only those keys. When the step has no state schema, both forms resolve to `Record<string, any>`. Works on every engine and storage version.",
+            },
+            {
+              name: 'setState',
+              type: '(state: z.infer<TState>) => Promise<void>',
+              description:
+                "Replaces the step's pending state with the value you pass, which is validated on its own against the step's `stateSchema`, so it must contain every field that schema requires. Top-level keys you leave out keep their current value. A second call in the same step replaces the first. On the evented engine, `setState` instead merges the keys you pass into the state without validating them, and a second call adds to the first. Await it, so the update is applied before the step returns and a validation error fails the step.",
+            },
+            {
+              name: 'updateState',
+              type: '(state: Partial<z.infer<TState>>) => Promise<void>',
+              description:
+                "Merges the top-level keys it's given into the workflow state and validates the merged state against the step's `stateSchema`. Pass only the keys that change: spreading a state you read earlier can overwrite changes that parallel steps made. A key set to `undefined` is removed. Await it, so the update is applied before the step returns and a validation error fails the step.",
+            },
+            {
+              name: 'runId',
+              type: 'string',
+              description: 'Current run id',
+            },
+            {
+              name: 'requestContext',
+              type: 'RequestContext',
+              description: 'Request Context for dependency injection and contextual information.',
+            },
+            {
+              name: 'retryCount',
+              type: 'number',
+              description:
+                'The retry count for this specific step, it automatically increases each time the step is retried',
+            },
+            {
+              name: 'metrics',
+              type: 'MetricsContext',
+              isOptional: true,
+              description:
+                "Emits custom metrics correlated with this step, such as `metrics?.emit('orders_processed', 1, { status: 'ok' })`. A no-op when observability isn't configured. See the [MetricsContext reference](/reference/observability/metrics/metrics-context).",
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'scorers',
+      type: 'MastraScorers | (({ requestContext }) => MastraScorers | Promise<MastraScorers>)',
+      description:
+        "Scorers that run automatically after the step completes successfully. Each scorer evaluates the step's own input and output, and the results are stored and attached to the step's trace. Provide a map of `{ [name]: { scorer, sampling? } }`, or a function that returns one. Scoring runs asynchronously and doesn't block the workflow. See [Scoring step output](#scoring-step-output).",
+      required: false,
+    },
+    {
+      name: 'retries',
+      type: 'number',
+      description: "Number of times to retry the step's `execute` function if it throws.",
+      required: false,
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>',
+      description:
+        'Optional key-value pairs for storing additional step information. Values must be serializable (no functions, circular references, etc.).',
+      required: false,
+    },
+  ]}
 />
 
 ## Scoring step output

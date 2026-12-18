@@ -1,5 +1,43 @@
 # create-mastra
 
+## 1.44.1
+
+## 1.44.1-alpha.1
+
+## 1.44.1-alpha.0
+
+## 1.44.0
+
+### Patch Changes
+
+- `mastra init` and `create-mastra` now use the same newer default models: `openai/gpt-6.2-sol` for OpenAI and `google/gemini-4-neon` for Google. The Anthropic default stays `anthropic/claude-sonnet-5-5`. ([#33279](https://github.com/mastra-ai/mastra/pull/33279))
+
+- New projects from `create-mastra` and `mastra create` now include a short `AGENTS.md`. It tells coding agents not to write Mastra code from memory, and to load the `mastra` skill and the docs bundled in `node_modules/@mastra/<package>/dist/docs/` first. An `AGENTS.md` that a template already has is kept. ([#33285](https://github.com/mastra-ai/mastra/pull/33285))
+
+- Improved startup speed and made version checks faster. ([#33420](https://github.com/mastra-ai/mastra/pull/33420))
+
+- `create-mastra` now says where your project will appear while it is being set up. The project is prepared in a temporary folder and moved to `./<name>` only after dependencies install, so tools and coding agents that check `./<name>` mid-install no longer find an empty directory without explanation: ([#33416](https://github.com/mastra-ai/mastra/pull/33416))
+
+  ```
+  ●  Preparing files in a temporary folder. Your project will appear at ./demo when setup finishes.
+  ```
+
+- Clarified what `--no-skills` costs in `create-mastra --help` and `mastra create --help`. Mastra skills give coding agents current Mastra APIs and model IDs, so the option now says to keep them unless you install skills another way. ([#33286](https://github.com/mastra-ai/mastra/pull/33286))
+
+- Fixed three rough edges in projects created with `create-mastra --empty`: ([#33273](https://github.com/mastra-ai/mastra/pull/33273))
+
+  - `process.env` now type-checks out of the box. The generated `tsconfig.json` sets `"types": ["node"]`, which TypeScript 6 needs to load `@types/node`.
+  - `.env.example` is no longer ignored by the generated `.gitignore`, so it can be committed.
+  - When Mastra skills are installed, the final message now tells coding agents where to find them, for example `Coding agents: read my-app/.agents/skills/mastra/SKILL.md before writing Mastra code.`
+
+## 1.44.0-alpha.17
+
+## 1.44.0-alpha.16
+
+## 1.44.0-alpha.15
+
+## 1.44.0-alpha.14
+
 ## 1.44.0-alpha.13
 
 ### Patch Changes

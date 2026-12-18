@@ -45,40 +45,40 @@ const agent = new Agent({
 
 <PropertiesTable
   content={[
-  {
-    name: 'knowledgeBaseId',
-    type: 'string',
-    description: 'The ID of the Amazon Bedrock Knowledge Base to query.',
-    isOptional: false,
-  },
-  {
-    name: 'region',
-    type: 'string',
-    description:
-      'AWS region where the Knowledge Base is deployed. Defaults to AWS_REGION environment variable or us-east-1.',
-    isOptional: true,
-  },
-  {
-    name: 'numberOfResults',
-    type: 'number',
-    description: 'Maximum number of results to return. Defaults to 5.',
-    isOptional: true,
-  },
-  {
-    name: 'useAgenticRetrieval',
-    type: 'boolean',
-    description:
-      'Use AgenticRetrieveStream for complex queries with query decomposition and managed reranking. Falls back to standard Retrieve on failure. Defaults to true (disable with USE_AGENTIC_RETRIEVAL=false env var).',
-    isOptional: true,
-  },
-  {
-    name: 'userId',
-    type: 'string',
-    description:
-      'Default AWS user ID for document-level access control. A userId in the Mastra request context takes precedence.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'knowledgeBaseId',
+      type: 'string',
+      description: 'The ID of the Amazon Bedrock Knowledge Base to query.',
+      isOptional: false,
+    },
+    {
+      name: 'region',
+      type: 'string',
+      description:
+        'AWS region where the Knowledge Base is deployed. Defaults to AWS_REGION environment variable or us-east-1.',
+      isOptional: true,
+    },
+    {
+      name: 'numberOfResults',
+      type: 'number',
+      description: 'Maximum number of results to return. Defaults to 5.',
+      isOptional: true,
+    },
+    {
+      name: 'useAgenticRetrieval',
+      type: 'boolean',
+      description:
+        'Use AgenticRetrieveStream for complex queries with query decomposition and managed reranking. Falls back to standard Retrieve on failure. Defaults to true (disable with USE_AGENTIC_RETRIEVAL=false env var).',
+      isOptional: true,
+    },
+    {
+      name: 'userId',
+      type: 'string',
+      description:
+        'Default AWS user ID for document-level access control. A userId in the Mastra request context takes precedence.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Input schema
@@ -87,13 +87,13 @@ The tool accepts the following input when called by an agent:
 
 <PropertiesTable
   content={[
-  {
-    name: 'queryText',
-    type: 'string',
-    description: 'The search query to find relevant documents in the knowledge base.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'queryText',
+      type: 'string',
+      description: 'The search query to find relevant documents in the knowledge base.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Output schema
@@ -102,14 +102,14 @@ The tool returns an object with:
 
 <PropertiesTable
   content={[
-  {
-    name: 'results',
-    type: 'BedrockKBResult[]',
-    description:
-      'Array of retrieval results. Standard retrieval includes source and score when Bedrock provides them; agentic retrieval may omit those fields.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'results',
+      type: 'BedrockKBResult[]',
+      description:
+        'Array of retrieval results. Standard retrieval includes source and score when Bedrock provides them; agentic retrieval may omit those fields.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ### BedrockKBResult

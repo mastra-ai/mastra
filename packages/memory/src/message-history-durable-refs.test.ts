@@ -93,9 +93,10 @@ describe('durable history refs with a token budget (#27987)', () => {
         },
         memory,
       });
+      // The snapshots are read through the version 1 store methods above.
       const durable =
         engine === 'evented'
-          ? createEventedAgent({ agent, pubsub: new EventEmitterPubSub() })
+          ? createEventedAgent({ agent, pubsub: new EventEmitterPubSub(), storageVersion: 1 })
           : createDurableAgent({ agent });
       const mastra = new Mastra({ storage, logger: false, agents: { agent: durable } });
       try {

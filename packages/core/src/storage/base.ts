@@ -23,6 +23,7 @@ import type {
   ChannelsStorage,
   HarnessStorage,
   ToolProviderConnectionsStorage,
+  VaultStorage,
   NotificationsStorage,
   ThreadStateStorage,
   WorkflowDefinitionsStorage,
@@ -59,6 +60,7 @@ export type StorageDomains = {
   toolProviderConnections?: ToolProviderConnectionsStorage;
   threadState?: ThreadStateStorage;
   knowledge?: KnowledgeStorage;
+  vault?: VaultStorage;
 };
 
 /**
@@ -109,6 +111,7 @@ export const DOMAIN_KEYS = [
   'notifications',
   'threadState',
   'knowledge',
+  'vault',
 ] as const satisfies ReadonlyArray<keyof StorageDomains>;
 
 /**

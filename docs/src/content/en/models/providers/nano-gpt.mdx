@@ -7,7 +7,7 @@ description: "Browse NanoGPT model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/nano-gpt.svg" alt="NanoGPT logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />NanoGPT
 
-Access 607 NanoGPT models through Mastra's model router. Authentication is handled automatically using the `NANO_GPT_API_KEY` environment variable.
+Access 599 NanoGPT models through Mastra's model router. Authentication is handled automatically using the `NANO_GPT_API_KEY` environment variable.
 
 Learn more in the [NanoGPT documentation](https://docs.nano-gpt.com).
 
@@ -781,11 +781,11 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "nano-gpt/bytedance-seed/seed-2.0-code",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
+    "videoInput": false,
+    "toolUsage": false,
     "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 131072,
+    "contextWindow": 62000,
+    "maxOutput": 32000,
     "inputCost": 0.5,
     "outputCost": 3
   },
@@ -896,6 +896,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 65536,
     "inputCost": 0.099,
     "outputCost": 0.594
+  },
+  {
+    "model": "nano-gpt/dealignai/deepseek-v4.1-flash-1214-uncensored",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 128000,
+    "inputCost": 0.15,
+    "outputCost": 0.6
+  },
+  {
+    "model": "nano-gpt/dealignai/deepseek-v4.1-flash-1214-uncensored:thinking",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 128000,
+    "inputCost": 0.15,
+    "outputCost": 0.6
   },
   {
     "model": "nano-gpt/dealignai/qwen4-35b-a3b-abliterated",
@@ -1122,7 +1146,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 393216,
-    "inputCost": 0.1,
+    "inputCost": 0.15,
     "outputCost": 0.6
   },
   {
@@ -1338,8 +1362,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 256000,
-    "inputCost": 0.15,
-    "outputCost": 0.6
+    "inputCost": 0.165,
+    "outputCost": 0.66
   },
   {
     "model": "nano-gpt/deepseek/deepseek-v4.1-flash-1214-uncensored:thinking",
@@ -1350,8 +1374,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 256000,
-    "inputCost": 0.15,
-    "outputCost": 0.6
+    "inputCost": 0.165,
+    "outputCost": 0.66
   },
   {
     "model": "nano-gpt/deepseek/deepseek-v4.1-flash-1214:thinking",
@@ -1583,49 +1607,13 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "nano-gpt/gemma-4-12b-it",
-    "imageInput": true,
+    "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": false,
-    "contextWindow": 131072,
-    "maxOutput": 32768,
-    "inputCost": 0.05,
-    "outputCost": 0.25
-  },
-  {
-    "model": "nano-gpt/gemma-4-12b-it-semancer",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 32768,
-    "inputCost": 0.05,
-    "outputCost": 0.25
-  },
-  {
-    "model": "nano-gpt/gemma-4-12b-it-starry-ocean",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 131072,
-    "inputCost": 0.05,
-    "outputCost": 0.25
-  },
-  {
-    "model": "nano-gpt/gemma-4-12b-it-station-keeper",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 32768,
+    "contextWindow": 32768,
+    "maxOutput": 29491,
     "inputCost": 0.05,
     "outputCost": 0.25
   },
@@ -2098,18 +2086,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.5
   },
   {
-    "model": "nano-gpt/google/diffusiongemma",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.05,
-    "outputCost": 0.15
-  },
-  {
     "model": "nano-gpt/google/gemini-3-flash-preview",
     "imageInput": true,
     "audioInput": true,
@@ -2316,14 +2292,14 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   {
     "model": "nano-gpt/google/gemini-flash-latest",
     "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
+    "audioInput": true,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "nano-gpt/google/gemini-flash-lite-latest",
@@ -2338,6 +2314,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2.5
   },
   {
+    "model": "nano-gpt/google/gemini-nano-banana-3",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 65536,
+    "maxOutput": 32768,
+    "inputCost": 1.5,
+    "outputCost": 7.5
+  },
+  {
     "model": "nano-gpt/google/gemini-pro-latest",
     "imageInput": true,
     "audioInput": true,
@@ -2346,8 +2334,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 2,
-    "outputCost": 12
+    "inputCost": 4,
+    "outputCost": 20
   },
   {
     "model": "nano-gpt/google/gemma-4-26b-a4b-it",
@@ -2382,8 +2370,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 131072,
-    "inputCost": 0.07,
-    "outputCost": 0.24
+    "inputCost": 0.0765,
+    "outputCost": 0.2295
   },
   {
     "model": "nano-gpt/google/gemma-4-31b-it",
@@ -2408,18 +2396,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.1,
     "outputCost": 0.34
-  },
-  {
-    "model": "nano-gpt/google/gemma4-31b-splituntied",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 32768,
-    "maxOutput": 32768,
-    "inputCost": 0.1,
-    "outputCost": 0.3
   },
   {
     "model": "nano-gpt/Gryphe/MythoMax-L2-13b",
@@ -2682,8 +2658,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 32768,
-    "inputCost": 0.06,
-    "outputCost": 0.18
+    "inputCost": 0.08,
+    "outputCost": 0.24
   },
   {
     "model": "nano-gpt/inclusionai/ling-3.0-flash:thinking",
@@ -2914,30 +2890,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 15
   },
   {
-    "model": "nano-gpt/lyber/ling-3.1-flash-abliterated",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 262144,
-    "inputCost": 0.29,
-    "outputCost": 0.99
-  },
-  {
-    "model": "nano-gpt/lyber/ling-3.2-flash-abliterated",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 262144,
-    "inputCost": 0.232,
-    "outputCost": 0.792
-  },
-  {
     "model": "nano-gpt/meganova-ai/manta-flash-1.0",
     "imageInput": false,
     "audioInput": false,
@@ -3096,7 +3048,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   {
     "model": "nano-gpt/meta/muse-ember-1.1",
     "imageInput": true,
-    "audioInput": false,
+    "audioInput": true,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
@@ -3142,18 +3094,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.25
   },
   {
-    "model": "nano-gpt/meta/muse-spark-1.2-contributor",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 65536,
-    "inputCost": 0.1,
-    "outputCost": 0.2
-  },
-  {
     "model": "nano-gpt/meta/muse-spark-1.3",
     "imageInput": true,
     "audioInput": true,
@@ -3164,18 +3104,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 943718,
     "inputCost": 1.25,
     "outputCost": 4.25
-  },
-  {
-    "model": "nano-gpt/meta/muse-spark-1.3-contributor",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 943718,
-    "inputCost": 0.1,
-    "outputCost": 0.2
   },
   {
     "model": "nano-gpt/meta/muse-spark-open",
@@ -3217,13 +3145,13 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "nano-gpt/minimax/minimax-latest",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 512000,
-    "maxOutput": 80000,
-    "inputCost": 0.3,
-    "outputCost": 1.2
+    "contextWindow": 1000000,
+    "maxOutput": 524288,
+    "inputCost": 0.8,
+    "outputCost": 3.1
   },
   {
     "model": "nano-gpt/minimax/minimax-m2.1",
@@ -4396,10 +4324,10 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1050000,
+    "contextWindow": 922000,
     "maxOutput": 128000,
-    "inputCost": 10,
-    "outputCost": 50
+    "inputCost": 8,
+    "outputCost": 40
   },
   {
     "model": "nano-gpt/openai/gpt-chat-latest",
@@ -4408,7 +4336,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1050000,
+    "contextWindow": 922000,
     "maxOutput": 128000,
     "inputCost": 2,
     "outputCost": 10
@@ -4420,10 +4348,10 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1050000,
+    "contextWindow": 922000,
     "maxOutput": 128000,
-    "inputCost": 10,
-    "outputCost": 50
+    "inputCost": 8,
+    "outputCost": 40
   },
   {
     "model": "nano-gpt/openai/gpt-luna-latest",
@@ -4480,7 +4408,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1050000,
+    "contextWindow": 922000,
     "maxOutput": 128000,
     "inputCost": 2,
     "outputCost": 10
@@ -4808,6 +4736,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 8192,
     "inputCost": 0.15,
     "outputCost": 1.5
+  },
+  {
+    "model": "nano-gpt/perplexity/hydra-1-flash",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 32768,
+    "inputCost": 0.15,
+    "outputCost": 0.5
   },
   {
     "model": "nano-gpt/phi-4-mini-instruct",
@@ -5326,18 +5266,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.16
   },
   {
-    "model": "nano-gpt/qwen/qwen3.6-max-preview",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 245760,
-    "maxOutput": 65536,
-    "inputCost": 1.04,
-    "outputCost": 6.24
-  },
-  {
     "model": "nano-gpt/qwen/qwen3.6-plus",
     "imageInput": true,
     "audioInput": false,
@@ -5458,18 +5386,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.6
   },
   {
-    "model": "nano-gpt/qwen/qwen3.8-27b-darkidol",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.1,
-    "outputCost": 0.6
-  },
-  {
     "model": "nano-gpt/qwen/qwen3.8-27b-fable",
     "imageInput": true,
     "audioInput": false,
@@ -5507,18 +5423,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "nano-gpt/qwen/qwen3.8-27b-kiwen",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.1,
-    "outputCost": 0.6
-  },
-  {
-    "model": "nano-gpt/qwen/qwen3.8-27b-novelist",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -5754,8 +5658,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.15,
-    "outputCost": 1.875
+    "inputCost": 0.2,
+    "outputCost": 2.5
   },
   {
     "model": "nano-gpt/ReadyArt/MS3.2-The-Omega-Directive-24B-Unslop-v2.0",
@@ -6546,8 +6450,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 524288,
     "maxOutput": 131072,
-    "inputCost": 0.01,
-    "outputCost": 0.04
+    "inputCost": 0.03,
+    "outputCost": 0.12
   },
   {
     "model": "nano-gpt/upstage/solar-mini-4-5:thinking",
@@ -6558,8 +6462,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 524288,
     "maxOutput": 131072,
-    "inputCost": 0.01,
-    "outputCost": 0.04
+    "inputCost": 0.03,
+    "outputCost": 0.12
   },
   {
     "model": "nano-gpt/upstage/solar-pro-4-contributor",
@@ -7319,15 +7223,15 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "nano-gpt/z-ai/glm-latest",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.6,
-    "outputCost": 1.1
+    "inputCost": 1.4,
+    "outputCost": 4.4
   }
 ]}
 />
