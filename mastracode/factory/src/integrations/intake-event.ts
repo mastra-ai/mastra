@@ -13,7 +13,7 @@ export const intakeTarget = z.object({
 
 export const intakeEvent = z
   .object({
-    integrationId: z.enum(['github', 'gitlab', 'linear', 'jira', 'incidentio']),
+    integrationId: z.enum(['github', 'gitlab', 'linear', 'jira', 'incidentio', 'vanta']),
     trackedCardId: identity.optional(),
     jira: z
       .object({
@@ -87,7 +87,7 @@ export const intakeEvent = z
     reconciliation: z.enum(['issues', 'open', 'merge_close']).optional(),
     installationId: identity,
     sourceId: identity,
-    kind: z.enum(['issue', 'pull-request']),
+    kind: z.enum(['issue', 'pull-request', 'vulnerability']),
     pullRequest: z
       .object({
         headBranch: z.string(),
@@ -150,6 +150,7 @@ export const intakeEvent = z
         event.targets.length === 1
       : (event.integrationId === 'gitlab') === Boolean(event.gitlab),
   )
+  .refine(event => (event.integrationId === 'vanta') === (event.kind === 'vulnerability'))
   .refine(event => (event.integrationId === 'incidentio' && !event.trackedCardId) === Boolean(event.incidentio))
   .refine(event => (event.integrationId === 'jira' && !event.trackedCardId) === Boolean(event.jira))
   .refine(event => (event.integrationId === 'linear' && !event.trackedCardId) === Boolean(event.linear))

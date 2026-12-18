@@ -3311,6 +3311,18 @@ export class MastraFactory {
         continue;
       }
       if (
+        integration.id === 'vanta' &&
+        integration instanceof (await import('./integrations/platform/vanta/integration.js')).PlatformVantaIntegration
+      ) {
+        const { vantaIntake } = await import('./integrations/vanta/event-intake.js');
+        const adapter = vantaIntake(integration, context, deliveries);
+        if (!adapter) continue;
+        integration.requestDiscovery = () => requests.requestScan(integration.id);
+        sources.set(integration.id, adapter.source);
+        evaluators.set(integration.id, adapter.evaluate);
+        continue;
+      }
+      if (
         integration.id === 'jira' &&
         (integration instanceof (await import('./integrations/jira/integration.js')).JiraIntegration ||
           integration instanceof (await import('./integrations/platform/jira/integration.js')).PlatformJiraIntegration)
