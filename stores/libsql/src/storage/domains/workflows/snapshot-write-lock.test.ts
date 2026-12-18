@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createClient } from '@libsql/client';
-import type { Client, InStatement } from '@libsql/client';
+import type { Client, InStatement, TransactionMode } from '@libsql/client';
 import type { WorkflowRunState } from '@mastra/core/workflows';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -292,26 +292,26 @@ describe('WorkflowsLibSQL — returning a storage v2 run after updateWorkflowSta
 
   it('reads an inherited state base without failing on a raw single-connection client', async () => {
     const raw = createClient({ url: ':memory:' });
-    // A store transaction opens on the client right before the state-base read reaches it.
-    let release: (() => void) | undefined;
+    // Right after the header write, a store transaction queues on the write lock. It is not awaited
+    // here, since the header write itself runs under that lock.
+    const order: string[] = [];
+    let competitor: Promise<void> | undefined;
     const client: Client = new Proxy(raw, {
       get(target, prop) {
         if (prop === 'execute') {
           return async (stmt: InStatement) => {
+            const result = await target.execute(stmt);
             const sql = typeof stmt === 'string' ? stmt : stmt.sql;
-            if (!release && sql.trimStart().startsWith('SELECT (SELECT json_group_array')) {
-              const held = new Promise<void>(resolve => (release = resolve));
-              await new Promise<void>(opened => {
-                void withClientWriteLock(client, async () => {
-                  const tx = await target.transaction('write');
-                  opened();
-                  await held;
-                  await tx.commit();
-                });
+            if (!competitor && /^\s*UPDATE\b/i.test(sql) && sql.includes('header')) {
+              competitor = withClientWriteLock(client, async () => {
+                const tx = await target.transaction('write');
+                order.push('opened');
+                await new Promise(resolve => setTimeout(resolve, 20));
+                await tx.commit();
+                order.push('committed');
               });
-              setTimeout(() => release!(), 20);
             }
-            return target.execute(stmt);
+            return result;
           };
         }
         const value = Reflect.get(target, prop);
@@ -343,8 +343,12 @@ describe('WorkflowsLibSQL — returning a storage v2 run after updateWorkflowSta
       storageVersion: 2,
     });
 
+    order.push('returned');
+
+    expect(competitor).toBeDefined();
+    await competitor;
+    expect(order).toEqual(['opened', 'committed', 'returned']);
     expect(returned).toMatchObject({ status: 'success', value: { list: ['a'], c: 1 } });
-    release?.();
     raw.close();
   });
 
@@ -380,6 +384,53 @@ describe('WorkflowsLibSQL — returning a storage v2 run after updateWorkflowSta
       workflows.updateWorkflowState({ workflowName, runId, opts: { status: 'success' }, storageVersion: 2 }),
     ).resolves.toBeUndefined();
     expect(deleted).toBe(true);
+    raw.close();
+  });
+
+  it('does not re-run a committed write when the return read hits a lock error', async () => {
+    const raw = createClient({ url: ':memory:' });
+    let failNextRead = false;
+    let failed = false;
+    const client: Client = new Proxy(raw, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return async (mode: TransactionMode) => {
+            if (failNextRead && mode === 'read') {
+              failNextRead = false;
+              failed = true;
+              throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+            }
+            return target.transaction(mode);
+          };
+        }
+        if (prop === 'execute') {
+          return async (stmt: InStatement) => {
+            const result = await target.execute(stmt);
+            const sql = typeof stmt === 'string' ? stmt : stmt.sql;
+            if (!failed && sql.startsWith('UPDATE mastra_workflow_runs SET header')) failNextRead = true;
+            return result;
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const workflows = new WorkflowsLibSQL({ client });
+    await workflows.init();
+    await workflows.writeWorkflowRunCheckpoint({ workflowName, runId, header, steps: { ...context }, state: {} });
+
+    // Retrying the whole update would find the status already changed and report a lost transition.
+    await expect(
+      workflows.updateWorkflowState({
+        workflowName,
+        runId,
+        opts: { status: 'success' },
+        expectedStatus: header.status,
+        storageVersion: 2,
+      }),
+    ).rejects.toMatchObject({ code: 'SQLITE_BUSY' });
+    expect(failed).toBe(true);
+    await expect(workflows.loadWorkflowSnapshot({ workflowName, runId })).resolves.toMatchObject({ status: 'success' });
     raw.close();
   });
 });

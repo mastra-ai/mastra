@@ -2221,7 +2221,10 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
   }): Promise<WorkflowRunState | undefined> {
     const check = this.#runFenceCheck(explicitFence, runId, 'updateWorkflowState');
     const { expectedStatus, ...patch } = opts;
-    return this.executeWithRetry(async () => {
+    // Set once a v2 header write commits. The returned run is read after the retried section, so a
+    // lock error on that read can't re-run a write that already committed.
+    let committedV2 = false;
+    const result = await this.executeWithRetry(async () => {
       for (let attempt = 0; attempt < MAX_SNAPSHOT_WRITE_ATTEMPTS; attempt++) {
         if (check) await this.#read(() => assertRunFence(this.#client, check));
 
@@ -2249,24 +2252,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
               { sql: ', status = ?', args: [header.status] },
             );
             if (!written) continue;
-            // One read transaction, so the returned run's header, entries and inherited state all
-            // come from the same stored state. The write has committed either way.
-            return this.#read(async () => {
-              const tx = await this.#client.transaction('read');
-              try {
-                const stored = await tx.execute({
-                  sql: `SELECT json(r.header) AS header, ${entriesSql('r')} AS entries
-                    FROM ${TABLE_WORKFLOW_RUNS} r WHERE r.workflow_name = ? AND r.run_id = ?`,
-                  args: [workflowName, runId],
-                });
-                const storedRow = stored.rows[0];
-                // Deleted after our write: there is no run left to return.
-                if (!storedRow) return undefined;
-                return await this.#materializeRun(tx, storedRow.header as string, storedRow.entries as string);
-              } finally {
-                tx.close();
-              }
-            });
+            committedV2 = true;
+            return undefined;
           }
           if (storageVersion === 2) return undefined;
         }
@@ -2303,6 +2290,30 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       }
       throw new Error(`updateWorkflowState kept conflicting with concurrent writes (run ${runId})`);
     }, 'updateWorkflowState');
+    return committedV2 ? this.#readStoredRun(workflowName, runId) : result;
+  }
+
+  /**
+   * Reads a storage v2 run back after a committed write, in one read transaction so its header,
+   * entries and inherited state all come from the same stored state. `undefined` if the run was
+   * deleted since.
+   */
+  #readStoredRun(workflowName: string, runId: string): Promise<WorkflowRunState | undefined> {
+    return this.#read(async () => {
+      const tx = await this.#client.transaction('read');
+      try {
+        const stored = await tx.execute({
+          sql: `SELECT json(r.header) AS header, ${entriesSql('r')} AS entries
+            FROM ${TABLE_WORKFLOW_RUNS} r WHERE r.workflow_name = ? AND r.run_id = ?`,
+          args: [workflowName, runId],
+        });
+        const row = stored.rows[0];
+        if (!row) return undefined;
+        return await this.#materializeRun(tx, row.header as string, row.entries as string);
+      } finally {
+        tx.close();
+      }
+    });
   }
 
   async persistWorkflowSnapshot({
