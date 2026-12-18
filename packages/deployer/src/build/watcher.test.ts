@@ -1,6 +1,14 @@
-import { posix } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, posix } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { getInputOptions } from './watcher';
+
+vi.mock('node:module', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:module')>();
+  return { ...actual, createRequire: vi.fn(actual.createRequire) };
+});
 
 // Mock bundler module at the top level
 vi.mock('./bundler', () => ({
@@ -54,6 +62,112 @@ vi.mock('empathic/package', () => ({
 describe('watcher', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each([
+    ['node', true, true],
+    ['node', false, false],
+    ['neutral', true, false],
+    ['browser', false, false],
+  ] as const)('resolves #server for %s (dev: %s)', async (platform, isDev, external) => {
+    const { rollup } = await import('rollup');
+    const bundler = await vi.importActual<typeof import('./bundler')>('./bundler');
+    const options = await bundler.getInputOptions(
+      'entry.js',
+      { dependencies: new Map(), externalDependencies: new Map(), workspaceMap: new Map() },
+      platform,
+      undefined,
+      { isDev, externalServer: true, projectRoot: process.cwd() },
+    );
+    const bundle = await rollup({
+      ...options,
+      input: '\0entry',
+      plugins: [
+        {
+          name: 'probe-server-resolution',
+          resolveId: id => (id === '\0entry' ? id : null),
+          load: id =>
+            id === '\0entry'
+              ? `export { createNodeServer } from '#server';`
+              : `export const createNodeServer = 'inline';`,
+        },
+        options.plugins,
+      ],
+    });
+    try {
+      const {
+        output: [chunk],
+      } = await bundle.generate({ format: 'es' });
+      if (external) {
+        expect(chunk.imports).toEqual([import.meta.resolve('@mastra/deployer/server')]);
+        expect(chunk.imports[0]).toMatch(/^file:\/\//);
+        expect(Object.keys(chunk.modules)).toEqual(['\0entry']);
+      } else {
+        expect(chunk.imports).toEqual([]);
+        expect(chunk.code).toContain('inline');
+      }
+    } finally {
+      await bundle.close();
+    }
+  });
+
+  it.each(['node', 'neutral'] as const)('analyzes and inlines the server for workspace core on %s', async platform => {
+    const { analyzeBundle } = await import('./analyze');
+    const bundler = await import('./bundler');
+    await getInputOptions('entry.js', platform, undefined, { devServerOutputDir: '.mastra/output' });
+    expect(vi.mocked(analyzeBundle).mock.lastCall?.[0]).toContainEqual(expect.stringContaining('#server'));
+    expect(vi.mocked(bundler.getInputOptions).mock.lastCall?.[4]).toMatchObject({ externalServer: false });
+  });
+
+  it('falls back before analysis for tool-local core aliases and transpiled dependencies', async () => {
+    const { getWorkspaceInformation } = await import('../bundler/workspaceDependencies');
+    const { analyzeBundle } = await import('./analyze');
+    const bundler = await import('./bundler');
+    const dir = mkdtempSync(join(tmpdir(), 'tool-config-'));
+    const tool = join(dir, 'tool.ts');
+    const check = async (transpilePackages: string[] = []) => {
+      vi.mocked(getWorkspaceInformation).mockResolvedValueOnce({
+        workspaceMap: new Map(),
+        workspaceRoot: undefined,
+        isWorkspacePackage: false,
+      });
+      await getInputOptions('entry.js', 'node', undefined, {
+        devServerOutputDir: join(dir, '.mastra/output'),
+        analysisEntries: ['entry.js', tool],
+        transpilePackages,
+      });
+      return vi.mocked(bundler.getInputOptions).mock.lastCall?.[4]?.externalServer;
+    };
+    const node = await vi.importActual<typeof import('node:module')>('node:module');
+    try {
+      // Source-only CI has no workspace dist exports. Redirect only the server base.
+      const modules = join(dir, 'node_modules', '@mastra');
+      const server = import.meta.resolve('@mastra/deployer/server');
+      vi.mocked(createRequire).mockImplementation(origin =>
+        node.createRequire(origin === server ? join(modules, 'deployer/server.js') : origin),
+      );
+      mkdirSync(join(modules, 'server'), { recursive: true });
+      writeFileSync(join(modules, 'server/server-adapter.js'), '');
+      writeFileSync(tool, 'export const tool = 1;');
+      mkdirSync(join(modules, 'core'));
+      writeFileSync(
+        join(modules, 'core/package.json'),
+        JSON.stringify({ exports: { './request-context': './request-context.js' } }),
+      );
+      expect(await check()).toBe(false);
+      writeFileSync(join(modules, 'core/request-context.js'), '');
+      expect(await check()).toBe(true);
+      expect(await check(['@mastra/core'])).toBe(false);
+      writeFileSync(
+        join(dir, 'tsconfig.json'),
+        JSON.stringify({ compilerOptions: { paths: { '@mastra/core/*': ['./core/*'] } } }),
+      );
+      expect(await check()).toBe(false);
+      expect(vi.mocked(analyzeBundle).mock.lastCall?.[0]).toContainEqual(expect.stringContaining('#server'));
+    } finally {
+      vi.mocked(createRequire).mockReset();
+      rmSync(dir, { recursive: true });
+    }
   });
 
   describe('getInputOptions', () => {
