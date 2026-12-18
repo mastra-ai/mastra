@@ -3462,6 +3462,43 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect(items.map(i => [i.externalId, !!i.deletedAt])).toEqual([['m1', true]]);
       });
 
+      it('keeps a refused declaration across a path refusal and a plain page update', async () => {
+        const { knowledge, run } = sequenceSetup();
+        await run([channel({ itemSchema: 'gone' })]);
+        const before = await knowledge.importers!.refusals('b1');
+        expect(before.items).toMatchObject([{ sourceId: 'general', field: 'sequence' }]);
+        const item = { sourceId: 'general', title: 'General', body: 'edited' };
+        const storage = await knowledge.getStorage();
+        const path = Array.from(
+          { length: storage.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH },
+          (_, i) => `p${i}`,
+        );
+        const retry = await run([{ op: 'upsert', item: { ...item, path } }]);
+        expect(retry).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });
+        expect(await run([{ op: 'upsert', item }])).toMatchObject({
+          outcome: 'succeeded',
+          counts: { refused: 0, updated: 1 },
+        });
+        expect((await knowledge.importers!.refusals('b1')).items).toMatchObject([
+          {
+            sourceId: 'general',
+            field: 'sequence',
+            firstRefusedAt: before.items[0]!.firstRefusedAt,
+            runId: retry.runId,
+          },
+        ]);
+      });
+
+      it('isolates refusal timestamps from callers', async () => {
+        const { knowledge, run } = sequenceSetup();
+        await run([channel({ itemSchema: 'gone' })]);
+        const [row] = (await knowledge.importers!.refusals('b1')).items;
+        const original = structuredClone(row!);
+        row!.firstRefusedAt.setTime(0);
+        row!.refusedAt.setTime(1);
+        expect((await knowledge.importers!.refusals('b1')).items).toEqual([original]);
+      });
+
       it('clears a refused declaration when the source removes the page', async () => {
         const { knowledge, run } = sequenceSetup();
         await run([channel({ itemSchema: 'gone' })]);
