@@ -43,11 +43,22 @@ describe('evented workflow tracing across processes', () => {
       .then(step('first'))
       .then(step('second'))
       .commit();
+    const approval = createStep({
+      id: 'approval',
+      inputSchema: empty,
+      outputSchema: empty,
+      resumeSchema: z.object({ approved: z.boolean() }),
+      execute: async ({ resumeData, suspend }) => (resumeData ? {} : suspend({})),
+    });
+    const paused = createWorkflow({ id: 'paused', inputSchema: empty, outputSchema: empty })
+      .then(approval)
+      .then(step('after'))
+      .commit();
     const mastra = new Mastra({
       logger: false,
       storage,
       pubsub: new UnixSocketPubSub(join(socketDir, 'pubsub.sock')),
-      workflows: { split: workflow },
+      workflows: { split: workflow, paused },
       ...(workers ? {} : { workers: false as const }),
       observability: new Observability({
         configs: { default: { serviceName: 'split-process', exporters: [exporter] } },
@@ -61,7 +72,54 @@ describe('evented workflow tracing across processes', () => {
   const ended = () =>
     exporter.getByEventType(TracingEventType.SPAN_ENDED).map(event => event.exportedSpan as AnyExportedSpan);
 
-  it('ends the run span of a startAsync() run when another worker finishes the run', async () => {
+  /** One trace per run: a run span ended once, with both steps under it. */
+  const expectWholeTraces = async (runs: number) => {
+    await expect
+      .poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length, { timeout: 10_000 })
+      .toBe(runs);
+    const spans = ended();
+    const runSpans = spans.filter(span => span.type === SpanType.WORKFLOW_RUN);
+    expect(new Set(runSpans.map(span => span.id)).size).toBe(runs);
+    expect(runSpans.map(span => span.outcome)).toEqual(Array(runs).fill('success'));
+    for (const runSpan of runSpans) {
+      const steps = spans.filter(span => span.type === SpanType.WORKFLOW_STEP && span.parentSpanId === runSpan.id);
+      expect(steps.map(span => span.name).sort()).toEqual(["workflow step: 'first'", "workflow step: 'second'"]);
+      expect(steps.every(span => span.traceId === runSpan.traceId)).toBe(true);
+    }
+    expect(new Set(spans.map(span => span.traceId)).size).toBe(runs);
+  };
+
+  it('nests the steps a worker runs under the run span of the start() caller', async () => {
+    const api = await startProcess(false);
+    await startProcess(true);
+
+    const run = await api.getWorkflow('split').createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('success');
+
+    await expectWholeTraces(1);
+  });
+
+  it('nests the steps of a resumed run under the run span of the resume() caller', async () => {
+    const api = await startProcess(false);
+    await startProcess(true);
+
+    const run = await api.getWorkflow('paused').createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('suspended');
+    const resumed = await run.resume({ step: 'approval', resumeData: { approved: true } });
+    expect(resumed.status).toBe('success');
+
+    await expect.poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length).toBe(2);
+    const [first, second] = ended().filter(span => span.type === SpanType.WORKFLOW_RUN);
+    expect(second).toMatchObject({ traceId: first!.traceId, parentSpanId: first!.id, outcome: 'success' });
+    const parentOf = (name: string) =>
+      ended()
+        .filter(span => span.name === name)
+        .map(span => span.parentSpanId);
+    expect(parentOf("workflow step: 'approval'")).toEqual([first!.id, second!.id]);
+    expect(parentOf("workflow step: 'after'")).toEqual([second!.id]);
+  });
+
+  it('keeps one trace per startAsync() run when several workers share the run', async () => {
     const api = await startProcess(false);
     await startProcess(true);
     await startProcess(true);
@@ -72,11 +130,6 @@ describe('evented workflow tracing across processes', () => {
       await run.startAsync({ inputData: {} });
     }
 
-    await expect
-      .poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length, { timeout: 10_000 })
-      .toBe(runs);
-    const runSpans = ended().filter(span => span.type === SpanType.WORKFLOW_RUN);
-    expect(new Set(runSpans.map(span => span.id)).size).toBe(runs);
-    expect(runSpans.map(span => span.outcome)).toEqual(Array(runs).fill('success'));
+    await expectWholeTraces(runs);
   });
 });
