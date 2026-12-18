@@ -363,7 +363,7 @@ describe('runDurableFinishSideEffects', () => {
   describe('structured output on a recovered run (persisted config only)', () => {
     const jsonSchema = {
       type: 'object',
-      properties: { name: { type: 'string' }, age: { type: 'number' } },
+      properties: { name: { type: 'string' }, age: { type: 'number' }, nickname: { type: 'string' } },
       required: ['name', 'age'],
       additionalProperties: false,
     };
@@ -372,10 +372,12 @@ describe('runDurableFinishSideEffects', () => {
       text,
       finishReason = 'stop',
       structuredOutput = {},
+      lastResponse,
     }: {
       text: string;
       finishReason?: string;
       structuredOutput?: Record<string, unknown>;
+      lastResponse?: { nullToUndefined?: boolean };
     }) {
       let flushed: MessageList | undefined;
       const flushMessages = vi.fn(async (list: MessageList) => {
@@ -399,6 +401,7 @@ describe('runDurableFinishSideEffects', () => {
         messageListState: list.serialize(),
         mastra: { getLogger: () => undefined } as any,
         outputResult: { text, finishReason } as any,
+        lastResponse,
       });
 
       expect(globalRunRegistry.get('run-1')?.structuredOutput).toBeUndefined();
@@ -424,6 +427,28 @@ describe('runDurableFinishSideEffects', () => {
           structuredOutput: { errorStrategy: 'fallback', fallbackValue: { name: 'Fallback', age: 1 } },
         }),
       ).resolves.toEqual({ name: 'Fallback', age: 1 });
+    });
+
+    // Earlier versions decided once per run whether the model answers omitted optional fields with null,
+    // and saved that flag with the structured output config. Responses they saved carry no decision.
+    it("validates the nulls of a response saved without a decision with the run's saved flag", async () => {
+      await expect(
+        finishRecovered({
+          text: JSON.stringify({ name: 'Alice', age: 30, nickname: null }),
+          structuredOutput: { nullToUndefined: true },
+          lastResponse: {},
+        }),
+      ).resolves.toEqual({ name: 'Alice', age: 30 });
+    });
+
+    it("keeps the nulls of a response whose model doesn't convert them, despite the run's saved flag", async () => {
+      await expect(
+        finishRecovered({
+          text: JSON.stringify({ name: 'Alice', age: 30, nickname: null }),
+          structuredOutput: { nullToUndefined: true },
+          lastResponse: { nullToUndefined: false },
+        }),
+      ).resolves.toBeUndefined();
     });
 
     it.each(['length', 'content-filter'])('does not validate truncated output (%s)', async finishReason => {

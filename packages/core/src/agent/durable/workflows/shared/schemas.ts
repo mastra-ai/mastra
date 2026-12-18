@@ -127,13 +127,18 @@ export const accumulatedUsageSchema = z.object({
 
 /**
  * One response: the provider's id and model for it, the configured model that
- * answered, and the cost the provider reported for it.
+ * answered, the cost the provider reported for it, whether the nulls of its
+ * structured output's optional fields validate as undefined, and the object the
+ * step built with a schema or error handling it set itself (prepareStep, input
+ * processors), which readers keep as is.
  */
 export const responseRecordSchema = z.object({
   id: z.string().optional(),
   modelId: z.string().optional(),
   servedBy: z.object({ provider: z.string(), modelId: z.string() }).optional(),
   reportedCost: z.custom<ProviderMetadata>().optional(),
+  nullToUndefined: z.boolean().optional(),
+  stepObject: z.unknown().optional(),
 });
 
 export type ResponseRecord = z.infer<typeof responseRecordSchema>;

@@ -159,6 +159,9 @@ export function createStepStartChunk(
 /**
  * Publish a `step-start` chunk. `outputProcessed` marks a chunk the producer
  * already ran through output processors, so consumers don't run them again.
+ * `structuredOutputNullToUndefined` says whether the step's model answers omitted optional fields with
+ * `null`. A run with structured output always says so, so readers can tell it from a step an earlier
+ * version recorded without that decision.
  */
 export async function publishStepStartChunk(
   pubsub: PubSub,
@@ -166,6 +169,7 @@ export async function publishStepStartChunk(
   chunk: ChunkType,
   outputProcessed?: boolean,
   stepIndex?: number,
+  structuredOutputNullToUndefined?: boolean,
 ): Promise<void> {
   await pubsub.publish(AGENT_STREAM_TOPIC(runId), {
     type: AgentStreamEventTypes.STEP_START,
@@ -173,6 +177,7 @@ export async function publishStepStartChunk(
     data: chunk,
     ...(stepIndex === undefined ? {} : { stepIndex }),
     ...(outputProcessed ? { outputProcessed } : {}),
+    ...(structuredOutputNullToUndefined === undefined ? {} : { structuredOutputNullToUndefined }),
     ...generationTag(runId),
   });
 }

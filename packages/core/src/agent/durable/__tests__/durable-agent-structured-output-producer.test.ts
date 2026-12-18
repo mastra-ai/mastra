@@ -65,6 +65,14 @@ function answerModel(text: string, parts = 3) {
   return new MockLanguageModelV2({ doStream: async () => modelStream(answerParts(text, parts)) }) as LanguageModelV2;
 }
 
+/** A model on an OpenAI provider, whose structured output answers omitted optional fields with `null`. */
+function strictAnswerModel(text: string) {
+  return new MockLanguageModelV2({
+    provider: 'openai.chat',
+    doStream: async () => modelStream(answerParts(text)),
+  }) as LanguageModelV2;
+}
+
 /** Collects the run stream's chunk events as a plain subscriber of the run topic receives them. */
 async function tailRunStream(pubsub: EventEmitterPubSub, runId: string) {
   const events: AgentStreamEvent<any>[] = [];
@@ -131,6 +139,7 @@ async function runTurn(
     prepareStep,
     abortSignal,
     cache,
+    storage,
   }: {
     model: LanguageModelV2;
     structuredOutput: PublicStructuredOutputOptions<any>;
@@ -142,6 +151,7 @@ async function runTurn(
     /** Cancels the run when aborted. */
     abortSignal?: AbortSignal;
     cache?: InMemoryServerCache;
+    storage?: InMemoryStore;
   },
 ) {
   const pubsub = new JsonEventEmitterPubSub();
@@ -153,7 +163,7 @@ async function runTurn(
     ...(outputProcessors ? { outputProcessors } : {}),
     ...(inputProcessors ? { inputProcessors } : {}),
   });
-  const wrapper = host(engine, agent, pubsub, { cache });
+  const wrapper = host(engine, agent, pubsub, { cache, storage });
 
   const runId = `so-producer-run-${engine}-${Math.random().toString(36).slice(2)}`;
   const tail = await tailRunStream(pubsub, runId);
@@ -188,7 +198,7 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(results).toHaveLength(1);
     expect(results[0]!.data.object).toEqual(answer);
     // The raw value travels with it, for a reader that validates with its own schema.
-    expect(results[0]!.objectResultRaw).toEqual({ value: answer });
+    expect(results[0]!.objectResultRaw).toEqual({ value: answer, nullToUndefined: false });
     expect(tail.ofType('object').length).toBeGreaterThan(0);
 
     // Published before the step-finish the loop predicate publishes, as plain orders them.
@@ -274,7 +284,10 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     });
 
     expect(full.object).toEqual({ city: 'Paris!' });
-    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({ value: { city: 'Paris' } });
+    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({
+      value: { city: 'Paris' },
+      nullToUndefined: false,
+    });
   });
 
   // The final result waits for processOutputStep. A caller that cancels while a processor judges
@@ -409,7 +422,7 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(full.object).toEqual({ when: new Date(when) });
     // What crossed the pubsub: the producer's transformed value, as JSON, and the raw value.
     expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([{ when }]);
-    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({ value: { when } });
+    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({ value: { when }, nullToUndefined: false });
   });
 
   // A per-step schema from an input processor is not what the run-level schema says. Plain
@@ -462,7 +475,7 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     });
 
     expect(full.object).toEqual({ when: new Date(when) });
-    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({ value: { when } });
+    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({ value: { when }, nullToUndefined: false });
   });
 
   // A reader in another process that has neither the run's live schema nor its stored workflow
@@ -494,6 +507,61 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
 
     expect(observedOutput.error).toBeUndefined();
     expect(observedOutput.object).toEqual(answer);
+  });
+
+  // Earlier versions decided once per run whether the model answers omitted optional fields with null,
+  // saved that flag with the run's structured output config, and logged steps and answers without a
+  // decision of their own. A reader in another process replays such a run with the saved flag.
+  it("validates the nulls of an answer an earlier version logged with the run's saved flag", async () => {
+    const cache = new InMemoryServerCache();
+    const storage = new InMemoryStore();
+    const { runId, pubsub, full } = await runTurn(engine, {
+      model: strictAnswerModel(JSON.stringify({ city: 'Paris', note: null })),
+      structuredOutput: { schema: z.object({ city: z.string(), note: z.string().optional() }) },
+      cache,
+      storage,
+    });
+    expect(full.object).toEqual({ city: 'Paris' });
+
+    const log = (await cache.listFromTo(`pubsub:${AGENT_STREAM_TOPIC(runId)}`, 0)) as AgentStreamEvent<any>[];
+    const decided = log.filter(
+      event =>
+        event.structuredOutputNullToUndefined !== undefined || event.objectResultRaw?.nullToUndefined !== undefined,
+    );
+    expect(decided.length).toBeGreaterThan(1);
+    for (const event of decided) {
+      delete event.structuredOutputNullToUndefined;
+      delete event.objectResultRaw?.nullToUndefined;
+    }
+    const workflows = (await storage.getStore('workflows'))!;
+    let savedFlag = false;
+    for (const workflowName of [DurableStepIds.AGENTIC_LOOP, DurableStepIds.AGENTIC_EXECUTION]) {
+      const run = await workflows.getWorkflowRunById({ runId, workflowName });
+      const snapshot = run && (typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : run.snapshot);
+      if (snapshot?.context?.input?.__workflowKind !== 'durable-agent') continue;
+      snapshot.context.input.options.structuredOutput.nullToUndefined = true;
+      await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot });
+      savedFlag = true;
+    }
+    expect(savedFlag).toBe(true);
+
+    const observer = host(
+      engine,
+      new Agent({
+        id: `so-producer-${engine}`,
+        name: 'Structured Output Observer Agent',
+        instructions: 'Observe.',
+        model: answerModel('unused'),
+      }),
+      pubsub,
+      { cache, storage },
+    );
+    const observed = await observer.observe(runId, { offset: 0 });
+    const observedOutput = await observed.output.getFullOutput();
+    observed.detach();
+
+    expect(observedOutput.error).toBeUndefined();
+    expect(observedOutput.object).toEqual({ city: 'Paris' });
   });
 
   // The caller's reader holds the live schema, so it replaces the logged object-result with the one
@@ -661,7 +729,7 @@ describe('structured output built on a worker in another process', () => {
     const results = tail.ofType('object-result');
     expect(results).toHaveLength(1);
     expect(results[0]!.data.object).toEqual({ when });
-    expect(results[0]!.objectResultRaw).toEqual({ value: { when } });
+    expect(results[0]!.objectResultRaw).toEqual({ value: { when }, nullToUndefined: false });
   }, 30_000);
 
   // Call-time outputProcessors are not serialized, so B cannot run them; the caller's reader does. B

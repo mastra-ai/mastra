@@ -59,6 +59,15 @@ export interface DurableFinishSideEffectsOptions {
   logger?: IMastraLogger;
   outputResult?: OutputResult;
   /**
+   * The run's last model response (`lastResponse` of the loop state). Its `nullToUndefined` says
+   * whether the model that answered sends null for omitted optional fields, so the saved object
+   * validates those nulls as the step did; a response an earlier version saved without it falls back
+   * to the run-wide flag that version saved with the structured output config. Its `stepObject` is
+   * the object the step built with a schema or error handling it set itself, which readers keep as
+   * is, so it is saved as is.
+   */
+  lastResponse?: { nullToUndefined?: boolean; stepObject?: unknown };
+  /**
    * The current response message id. Signals, goals and isTaskComplete rotate it during
    * the run, so `initData.messageId` can name an earlier reply. Defaults to that id.
    */
@@ -159,6 +168,7 @@ export async function runDurableFinishSideEffects({
   tracingContext,
   logger,
   outputResult,
+  lastResponse,
   messageId = initData.messageId,
 }: DurableFinishSideEffectsOptions): Promise<DurableFinishSideEffectsResult> {
   const effectiveLogger = logger ?? mastra?.getLogger?.() ?? noopLogger;
@@ -261,11 +271,10 @@ export async function runDurableFinishSideEffects({
   const structuredOutput = initData.options?.structuredOutput;
   const structuredOutputText = resolveOutputText(messageList);
   const liveStructuredOutput = registryEntry?.structuredOutput;
-  const structuredOutputSchema =
-    liveStructuredOutput?.schema ??
-    (structuredOutput?.schema
-      ? toLiveStructuredOutputSchema(structuredOutput.schema, structuredOutput.nullToUndefined)
-      : undefined);
+  const runSchema = liveStructuredOutput?.schema ?? structuredOutput?.schema;
+  const structuredOutputSchema = runSchema
+    ? toLiveStructuredOutputSchema(runSchema, lastResponse?.nullToUndefined ?? structuredOutput?.nullToUndefined)
+    : undefined;
   let structuredOutputChunks: ChunkType[] | undefined;
   let object: unknown;
   // The structuring model reads tool calls and results too, so a tool-only answer still qualifies.
@@ -305,6 +314,9 @@ export async function runDurableFinishSideEffects({
       } else if (!structuringModel) {
         effectiveLogger.warn('[DurableAgent] structuredOutput.model is not available on this worker', { runId });
       }
+    } else if (lastResponse?.stepObject !== undefined) {
+      // Like plain, which saves the object its step built: the step's own schema or error handling settled it.
+      value = lastResponse.stepObject;
     } else {
       const result = truncated
         ? undefined

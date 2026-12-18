@@ -1,6 +1,6 @@
 import { TransformStream } from 'node:stream/web';
 import { isDeepEqualData, parsePartialJson } from '@internal/ai-sdk-v5';
-import { isZodType } from '@mastra/schema-compat';
+import { isZodType, wrapSchemaWithNullTransform } from '@mastra/schema-compat';
 import type { StructuredOutputOptions } from '../../agent/types';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import type { IMastraLogger } from '../../logger';
@@ -710,16 +710,34 @@ export function isStructuredOutputBuilt(chunk: unknown): boolean {
   return typeof chunk === 'object' && chunk !== null && structuredOutputBuiltChunks.has(chunk);
 }
 
+/**
+ * The value another process parsed before validation (absent when the text did not parse), and
+ * whether the model that answered sends `null` for omitted optional fields, so they validate as undefined.
+ */
+type ProducedObjectResultRaw = { value?: unknown; nullToUndefined?: boolean };
+
 /** The parsed value before validation, for `object-result` chunks another process built. */
-const producedObjectResults = new WeakMap<object, { value?: unknown }>();
+const producedObjectResults = new WeakMap<object, ProducedObjectResultRaw>();
 
 /**
  * Records that another process built this `object-result` chunk, with the value it parsed before
- * validation (absent when the text did not parse). The object transformer then validates that
- * value with its own live schema instead of trusting the producer's `object`.
+ * validation. The object transformer then validates that value with its own live schema instead
+ * of trusting the producer's `object`.
  */
-export function markProducedObjectResult(chunk: object, raw: { value?: unknown }): void {
+export function markProducedObjectResult(chunk: object, raw: ProducedObjectResultRaw): void {
   producedObjectResults.set(chunk, raw);
+}
+
+/** `step-start` chunks of steps whose model answers omitted optional fields with `null`. */
+const nullToUndefinedSteps = new WeakSet<object>();
+
+/**
+ * Marks a `step-start` chunk whose model sends `null` for the optional fields it omits (OpenAI strict
+ * mode). The object transformer then validates those nulls as undefined for that step, like the
+ * process that ran the step decided for it.
+ */
+export function markStructuredOutputNullToUndefined(chunk: object): void {
+  nullToUndefinedSteps.add(chunk);
 }
 
 /**
@@ -826,6 +844,8 @@ export interface StructuredOutputFinalization<OUTPUT = undefined> {
  */
 export class StructuredOutputAccumulator<OUTPUT = undefined> {
   readonly #handler: ReturnType<typeof createOutputHandler<OUTPUT>>;
+  #nullConvertingHandler: ReturnType<typeof createOutputHandler<OUTPUT>> | undefined;
+  #stepConvertsNulls = false;
   readonly #structuredOutput: StreamTransformerStructuredOutput<OUTPUT> | undefined;
   readonly #logger: IMastraLogger | undefined;
   #accumulatedText = '';
@@ -858,7 +878,10 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
   observe(chunk: ChunkType<OUTPUT>): void {
     if (chunk.runId) this.#runId = chunk.runId;
 
-    if (chunk.type === 'step-start') this.reset();
+    if (chunk.type === 'step-start') {
+      this.reset();
+      this.#stepConvertsNulls = nullToUndefinedSteps.has(chunk);
+    }
 
     if (chunk.type === 'tool-call' && !chunk.payload?.providerExecuted) {
       this.#hasPendingToolCalls = true;
@@ -884,7 +907,7 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
     if (typeof chunk.payload?.text !== 'string') return undefined;
     this.#accumulatedText += chunk.payload.text;
 
-    const result = await this.#handler.processPartialChunk({
+    const result = await this.#handlerFor(this.#stepConvertsNulls).processPartialChunk({
       accumulatedText: this.#accumulatedText,
       previousObject: this.#previousObject,
     });
@@ -934,15 +957,24 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
       return this.#settle({ success: false, error });
     }
 
-    const parsed = await this.#handler.parseFinal(this.#accumulatedText);
+    const handler = this.#handlerFor(this.#stepConvertsNulls);
+    const parsed = await handler.parseFinal(this.#accumulatedText);
     if (!parsed.success) return this.#settle(parsed);
     // A copy taken before validation: a schema step that mutates its input (a preprocess) would
     // otherwise change the raw value a reader validates again, and apply twice there.
     const raw = { value: structuredClone(parsed.value) };
     return {
-      ...this.#settle(await this.#handler.validateParsed(parsed.value, parsed.diagnosticValue)),
+      ...this.#settle(await handler.validateParsed(parsed.value, parsed.diagnosticValue)),
       raw,
     };
+  }
+
+  /** The handler that validates with this instance's schema, turning optional fields' nulls into undefined first when asked. */
+  #handlerFor(convertsNulls: boolean | undefined): ReturnType<typeof createOutputHandler<OUTPUT>> {
+    if (!convertsNulls || !this.#structuredOutput?.schema) return this.#handler;
+    return (this.#nullConvertingHandler ??= createOutputHandler<OUTPUT>({
+      schema: wrapSchemaWithNullTransform(toStandardSchema(this.#structuredOutput.schema)) as PublicSchema<OUTPUT>,
+    }));
   }
 
   /**
@@ -950,17 +982,19 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
    * Validates that value with this instance's schema and applies this instance's `errorStrategy`.
    * @param chunk - The producer's `object-result`
    * @param raw - The producer's parsed value; without `value` the text did not parse, and only a
-   * fallback result is possible
+   * fallback result is possible. With `nullToUndefined`, the nulls of optional fields validate as undefined.
    * @returns The chunks to emit in place of the producer's
    */
   async revalidate(
     chunk: Extract<ChunkType<OUTPUT>, { type: 'object-result' }>,
-    raw: { value?: unknown },
+    raw: ProducedObjectResultRaw,
   ): Promise<ChunkType<OUTPUT>[]> {
     if ('value' in raw) {
       // Validates a copy: on a pubsub that passes events by reference, every reader in the process
       // shares this raw value, and a mutating schema step must not change it for the next one.
-      const { chunks } = this.#settle(await this.#handler.validateParsed(structuredClone(raw.value)));
+      const { chunks } = this.#settle(
+        await this.#handlerFor(raw.nullToUndefined).validateParsed(structuredClone(raw.value)),
+      );
       return chunks.map(resolved => carryLogPosition(chunk, resolved));
     }
     // The producer's text never parsed (a truncated answer), so it published its fallback. Use this
