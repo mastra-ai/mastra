@@ -6,6 +6,7 @@ import { createPlaintextFactorySecretEncryption } from '../../../secret-encrypti
 import { IntakeDeliveries } from '../../../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../../../storage/test-utils.js';
 import type { IntegrationContext } from '../../base.js';
+import { createIntakeWorkflow } from '../../intake-workflow.js';
 import type { IssueReconcileSummary } from '../../issue-reconciler.js';
 import { vantaIntake } from '../../vanta/event-intake.js';
 import { VANTA_VULNERABILITIES_SOURCE_ID } from '../../vanta/sync.js';
@@ -248,6 +249,33 @@ describe('Vanta sync through the Factory project connections', () => {
       };
     };
   }
+
+  it('reads one snapshot per scan and files unchanged active vulnerabilities only once across batches', async () => {
+    const platform = await startFakePlatform();
+    platform.orgConnections = [{ id: 'conn-vanta', integrationId: 'vanta', status: 'active' }];
+    platform.linked.add('conn-vanta');
+    const pages = [{ id: 'vuln-filed' }, ...Array.from({ length: 10 }, (_, i) => ({ id: `new-${i}` }))];
+    platform.proxy = vulnerabilityPages(pages);
+    const { vanta, ctx, commits, seeded } = await setup(platform);
+    await vanta.binding.ensureBootLinked();
+    const reads = vi.spyOn(vanta, 'listVulnerabilities');
+    const deliveries = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const adapter = vantaIntake(vanta, ctx, deliveries)!;
+    const workflow = createIntakeWorkflow(deliveries, adapter.evaluate);
+    const [target] = await adapter.source.targets();
+    const scan = (runId: string) => adapter.source.scan('issues', target!, async () => {}, runId);
+    await scan('first');
+    for (let ids = await deliveries.claim(8); ids.length; ids = await deliveries.claim(8))
+      for (const id of ids) {
+        const run = await workflow.createRun({ runId: id });
+        expect((await run.start({ inputData: { id } })).status).toBe('success');
+      }
+    expect(commits).toHaveBeenCalledTimes(pages.length);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await scan('second');
+    expect(await deliveries.claim(8)).toEqual([]);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
 
   it.each(['active', 'resolved', 'detached', 'partial'])(
     'checks the complete current snapshot before processing a delayed vulnerability: %s',

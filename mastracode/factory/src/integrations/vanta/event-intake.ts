@@ -14,6 +14,7 @@ export function vantaIntake(vanta: PlatformVantaIntegration, ctx: IntegrationCon
   const rules = new VantaRules({ projects, storage: workItems, boards, configVersion });
   const sourceId = VANTA_VULNERABILITIES_SOURCE_ID;
   const key = (orgId: string) => createHash('sha256').update(orgId).digest('hex');
+  const fingerprint = (connections: { id: string }[]) => key(JSON.stringify(connections.map(c => c.id).sort()));
   async function scope(orgId: string) {
     const config = await intake.getConfig({ orgId, integrationIds: ['vanta'] });
     if (!vantaVulnerabilitiesSelected(config.vanta)) return;
@@ -35,16 +36,19 @@ export function vantaIntake(vanta: PlatformVantaIntegration, ctx: IntegrationCon
       if (!bound) return;
       const selected = all.filter(p => p.orgId === orgId && bound(p.id));
       if (!selected.length) return;
-      const snapshot = await vanta.listVulnerabilitiesForOrg(orgId, all);
-      if (!snapshot) return;
+      const connections = await vanta.intakeConnections(orgId, all);
+      if (!connections?.length) return;
+      const connectionId = fingerprint(connections);
+      const snapshot = new Map((await vanta.listVulnerabilities(connections)).map(v => [v.id, toVantaIngress(v)]));
       for (const { id: projectId } of selected) {
-        const ids = new Set(snapshot.map(v => v.id));
+        const ids = new Set(snapshot.keys());
         for (const card of await workItems.listShared({ orgId, factoryProjectId: projectId })) {
           const ref = card.externalSource;
           if (ref?.integrationId === 'vanta' && ref.type === 'vulnerability' && card.metadata?.state !== 'resolved')
             ids.add(ref.externalId);
         }
         for (const externalId of ids) {
+          const active = snapshot.get(externalId);
           await check();
           await deliveries.accept({
             integrationId: 'vanta',
@@ -52,9 +56,10 @@ export function vantaIntake(vanta: PlatformVantaIntegration, ctx: IntegrationCon
             sourceId,
             kind: 'vulnerability',
             externalId,
-            deliveryId: runId,
+            deliveryId: active ? 'open' : runId,
+            vanta: active && { ...active, state: 'open', labels: [...active.labels] },
             item: {},
-            targets: [{ orgId, projectId, connectionId: id, linkId: bound(projectId)! }],
+            targets: [{ orgId, projectId, connectionId, linkId: bound(projectId)! }],
           });
         }
       }
@@ -73,14 +78,25 @@ export function vantaIntake(vanta: PlatformVantaIntegration, ctx: IntegrationCon
       (await scope(orgId))?.(projectId) !== linkId ||
       !(await vanta.activeConnections()).length
     )
-      return { status: 'missing', revision };
+      return { status: 'missing', revision, rediscover: true };
+    if (event.vanta) {
+      const current = await vanta.intakeConnections(orgId, all);
+      if (!current?.length || fingerprint(current) !== event.targets[0]!.connectionId)
+        return { status: 'missing', revision, rediscover: true };
+      const status = await rules.observe(
+        { orgId, factoryProjectId: projectId, userId: 'factory-rule-dispatcher' },
+        event.externalId,
+        event.vanta,
+      );
+      return { status, revision };
+    }
     let read = reads.get(orgId);
     if (!read) {
       read = vanta.listVulnerabilitiesForOrg(orgId, all).finally(() => reads.delete(orgId));
       reads.set(orgId, read);
     }
     const snapshot = await read;
-    if (!snapshot) return { status: 'missing', revision };
+    if (!snapshot) return { status: 'missing', revision, rediscover: true };
     const active = snapshot.find(row => row.id === event.externalId);
     const status = await rules.observe(
       { orgId, factoryProjectId: projectId, userId: 'factory-rule-dispatcher' },
