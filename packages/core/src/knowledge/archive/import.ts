@@ -192,15 +192,15 @@ export async function importKnowledgeArchive(options: KnowledgeImportOptions): P
           for (const [k, v] of Object.entries(await tx.getSchemas()))
             if (!Object.hasOwn(config.schemas, k) || digest(config.schemas[k]) !== digest(v))
               return refuse('schema_mismatch');
-          const binding = digest({
+          const checkpoint = digest({
             manifestDigest,
             current,
             dest,
             limits,
             config,
             catalog: digest(JSON.stringify(catalog)),
-            epoch: fence.epoch,
           });
+          const binding = digest({ checkpoint, epoch: fence.epoch });
           const existing = await stage.read(targetId);
           const proof = structuredClone(
             await coordinator.checkIncoming({
@@ -229,7 +229,9 @@ export async function importKnowledgeArchive(options: KnowledgeImportOptions): P
             check(keys && keys.length && keys.every(k => typeof k === 'string' && k.length > 0));
             await reader.check([p.entity], keys);
           }
-          const hash = digest({ binding, proof });
+          // The grant and approval expire with the fence. Journal identity retains all other proof fields.
+          const hash = digest({ ...proof, binding: checkpoint });
+          const approvalDigest = digest({ binding, hash });
           const projections = catalog.projections.length;
           const payloads = [
             ...catalog.projections.map(data => ({ kind: 'projection', data })),
@@ -254,7 +256,7 @@ export async function importKnowledgeArchive(options: KnowledgeImportOptions): P
           if (!matches(existing)) return refuse('stage_conflict');
           let end = existing.length;
           if (approval !== undefined) {
-            if (approval !== hash) return refuse('stale_preview');
+            if (approval !== approvalDigest) return refuse('stale_preview');
             end = Math.min(entries.length, end + batchSize);
             code = 'stage_conflict';
             for (let i = existing.length; i < end; i++) {
@@ -270,7 +272,7 @@ export async function importKnowledgeArchive(options: KnowledgeImportOptions): P
           check(Date.now() < deadlineAt);
           return {
             status: approval === undefined ? 'preview' : end === entries.length ? 'staged' : 'pending',
-            digest: hash,
+            digest: approvalDigest,
             imported: 0,
             refused: 0,
             skipped: rows.length - records.length,
