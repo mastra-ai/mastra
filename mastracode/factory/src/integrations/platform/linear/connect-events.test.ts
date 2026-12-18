@@ -502,12 +502,12 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
     return { linear, observed, route: route!, deliveries, adapter };
   }
 
-  it.each([false, true])(
+  it.each([false, true, 'detached', 'rebound'] as const)(
     "routes a linear event to Linear's handler, which updates the tracked card (durable: %s)",
     async durable => {
       const fake = await startFakeLinear();
       const connectionId = fake.connect(linearWorkspace());
-      const { observed, deliveries, adapter } = await start(fake, durable);
+      const { linear, observed, deliveries, adapter } = await start(fake, !!durable);
       // The poller starts a connection it hasn't read before at the present moment.
       await vi.waitFor(() => expect(eventReads(fake, connectionId)).toBeGreaterThan(0));
 
@@ -526,6 +526,15 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
         expect(observed).toEqual([]);
         const workflow = createIntakeWorkflow(deliveries, adapter!.evaluate);
         const run = await workflow.createRun({ runId: id });
+        if (typeof durable === 'string') {
+          const workspace = await linear.intake.connectionWorkspace(connectionId);
+          vi.spyOn(linear.intake, 'connectionWorkspace').mockResolvedValue(
+            durable === 'detached' ? null : { ...workspace!, linearWorkspaceId: 'new-workspace' },
+          );
+          expect(await run.start({ inputData: { id } })).toMatchObject({ result: 'missing' });
+          expect(observed).toEqual([]);
+          return;
+        }
         expect((await run.start({ inputData: { id } })).status).toBe('success');
         expect(await deliveries.resolve(id)).toBeFalsy();
       }

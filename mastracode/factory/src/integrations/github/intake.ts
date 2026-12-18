@@ -220,6 +220,7 @@ export class GithubIntake {
       if (!pr && !fetched && (revision === null || revision === previous || previous === null)) {
         fetched = true;
         const live = await this.fetchIssue({ installationId, repository: repo.slug, number });
+        if (live === null) return { status: 'ignored' as const, revision: previous };
         if (!live) throw Error('Issue unavailable');
         const liveRevision = live.updatedAt ? Date.parse(live.updatedAt) : null;
         // Opening is an edge, not a snapshot. An edit before the first drain must
@@ -292,7 +293,9 @@ export class GithubIntake {
           action,
           installation: { id: installationId },
           repository: { id: repo.externalId, full_name: repo.slug },
-          sender: change?.actor ?? { login: '__unknown__' },
+          sender: change?.actor ?? {
+            login: action === 'opened' && !patch ? (item.author ?? '__unknown__') : '__unknown__',
+          },
           changes: { ...(change?.bodyChanged ? { body: {} } : {}), ...(change?.titleChanged ? { title: {} } : {}) },
           label: change?.label ? { name: change.label } : undefined,
           assignee: change?.assignee ? { login: change.assignee } : undefined,
