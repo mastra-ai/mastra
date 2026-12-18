@@ -21,4 +21,4 @@ new MastraFactory({
 });
 ```
 
-In the Factory web server, set `FACTORY_BOARD_ENGINE=dispatcher`; unset now means `workflow`. Switching either way keeps every card's stage, queued runs and approvals.
+Switching either way keeps every card's stage, queued runs and approvals.

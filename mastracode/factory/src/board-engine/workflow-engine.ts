@@ -232,8 +232,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (next.state !== 'running' && next.state !== 'probing') return rest;
     // An input that sets a deadline of its own (a sweep giving a live run more time) keeps it.
     if (set !== undefined && set !== previous.deadlineAt) return next;
-    // The same state of the same run keeps its deadline; a run started again in the phase gets its own.
+    // The same state of the same run keeps its deadline; a run started again in the phase gets its own,
+    // and so does a run taken on again after another engine ran the card.
+    const era = this.#context.era?.();
     const stays =
+      (era === undefined || (previous.era ?? FIRST_RECORDS_ERA) === era) &&
       previous.state === next.state &&
       previous.deadlineAt !== undefined &&
       previous.runKey === next.runKey &&
@@ -539,6 +542,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     card: CardAddress,
     role: string,
     skill: string | undefined,
+    entered: number | undefined,
   ): Promise<{ state: 'running' | 'awaiting_approval' | 'awaiting_start'; runKey?: string }> {
     if (await this.#context.runs?.parked?.({ ...card, role })) return { state: 'awaiting_approval' };
     const decisions =
@@ -561,7 +565,15 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (starts?.length) {
       const seats = await this.#context.workItems.listRunBindings?.(card.orgId, card.factoryProjectId, card.workItemId);
       const seat = seats?.find(binding => binding.status === 'active' && binding.role === role);
-      const start = seat && starts.find(record => record.bindingId === seat.id && record.message !== null);
+      // A role's seat outlives a phase: only a kickoff queued since the card entered this phase is this phase's.
+      const start =
+        seat &&
+        starts.find(
+          record =>
+            record.bindingId === seat.id &&
+            record.message !== null &&
+            (entered === undefined || record.createdAt.getTime() >= entered),
+        );
       if (start) return { state: 'running', runKey: start.kickoffKey };
     }
     // A run with no decision behind it (a person's turn with the phase's session) has no key to
@@ -589,7 +601,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const role = definition.contextForPhase(phase);
     const spec = definition.phases[phase];
     const skill = spec?.kind === 'working' ? spec.runner.skill : undefined;
-    const run = role ? await this.#adoptedRun(card, role, skill) : { state: 'awaiting_start' as const };
+    const entry = item.stageHistory?.findLast(visit => visit.stage === phase && visit.exitedAt === undefined);
+    const entered = entry ? Date.parse(entry.enteredAt) : undefined;
+    const run = role ? await this.#adoptedRun(card, role, skill, entered) : { state: 'awaiting_start' as const };
     return { ...heard, ...run, phase, board, probes: 0 };
   }
 
