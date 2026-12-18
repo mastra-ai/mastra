@@ -290,10 +290,19 @@ export class SemanticManifest {
       if (record) await this.clean(record);
     }
   }
-  async publish(revision: Revision, embeddings: number[][], live: () => Promise<boolean>, offset = 0) {
+  async publish(
+    revision: Revision,
+    embeddings: number[][],
+    live: () => Promise<boolean>,
+    offset = 0,
+    expectedGeneration?: string,
+  ) {
     const dimension = embeddings[0]!.length;
     if (embeddings.some(e => e.length !== dimension)) throw new Error('Inconsistent embedding dimensions');
-    const state = await this.open(dimension);
+    // A reconciler's prefix belongs only to the generation it inspected. Never reopen it on a replacement.
+    const state = expectedGeneration ? (await this.state())?.state : await this.open(dimension);
+    if (!state || (expectedGeneration && state.generation !== expectedGeneration)) return;
+    if (state.dimension !== dimension) throw new Error(MIGRATE);
     if (this.scan) this.scan.first = false;
     const { indexName } = state;
     if (state.ready) await this.maintain();
@@ -313,8 +322,10 @@ export class SemanticManifest {
         add(pending, next),
         ...ids.map(id => add('hit:' + indexName + ':' + id, revision)),
       ]))
-    )
+    ) {
+      if (expectedGeneration && (await this.state())?.state.generation !== expectedGeneration) return;
       throw new Error('Index reservation failed');
+    }
     const [reservation] = await this.read([pending]);
     if (!reservation) throw new Error('Index reservation expired');
     const returned = await this.vector.upsert({
@@ -325,7 +336,10 @@ export class SemanticManifest {
     });
     const verifyPublication = async () => {
       if (!(await live())) return;
-      if ((await this.state())?.state.indexName !== indexName) throw new Error(MIGRATE);
+      if ((await this.state())?.state.indexName !== indexName) {
+        if (expectedGeneration) return;
+        throw new Error(MIGRATE);
+      }
       const winner = (await this.active(revision.source, indexName)).batch;
       if (winner?.digest !== revision.digest || winner.ids.length < offset + embeddings.length)
         throw new Error('Failed to publish the live Knowledge revision. Retry indexing.');

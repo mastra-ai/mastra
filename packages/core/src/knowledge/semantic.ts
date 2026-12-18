@@ -111,6 +111,7 @@ export class KnowledgeSemanticIndex {
     index.initiallyEmpty = full ? false : this.initiallyEmpty;
     return index;
   }
+  private inspectedGeneration?: string;
   private currentSource?: () => Promise<boolean>;
 
   private async sourceInput(source: Source) {
@@ -156,6 +157,7 @@ export class KnowledgeSemanticIndex {
       overChunkCap: count > needed,
     });
     const offset = prefix(active?.batch);
+    this.inspectedGeneration = state?.state.generation;
     this.currentSource = async () => (await isCurrent()) && (await this.sourceInput(source))?.digest === digest;
     if (!(await this.currentSource())) return result('retry', 0);
     if (input && offset === needed) {
@@ -168,6 +170,7 @@ export class KnowledgeSemanticIndex {
     else if (state && active?.row)
       await manifest.retire(source, state.state.indexName, active.row.version, this.currentSource);
     const end = await manifest.state();
+    if (state && end?.state.generation !== state.state.generation) return result('retry', 0);
     const batch = end && (await manifest.active(source, end.state.indexName)).batch;
     const stored = prefix(batch);
     if (!(await this.currentSource())) return result('retry', 0);
@@ -226,7 +229,7 @@ export class KnowledgeSemanticIndex {
       const item = await store.sequences?.getItem({ sequenceId: source.sequenceId, id: source.id, read: 'all' });
       return !!item && !item.deletedAt && digest === itemDigest(item);
     };
-    await this.#retry(() => manifest.publish(revision, embeddings, live, offset));
+    await this.#retry(() => manifest.publish(revision, embeddings, live, offset, this.inspectedGeneration));
   }
   async #retire(source: Source) {
     const manifest = await this.manifest();
