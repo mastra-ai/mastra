@@ -691,8 +691,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     await this.#client.tx(async tx => {
       if (landed.length)
         await tx.none(
-          `DELETE FROM ${this.#t.refusals} r USING jsonb_to_recordset($2::jsonb) AS a("sourceId" text,"externalId" text)
-        WHERE r.binding_id=$1 AND r.source_id=a."sourceId" AND r.external_id=coalesce(a."externalId",'')`,
+          `DELETE FROM ${this.#t.refusals} r USING jsonb_to_recordset($2::jsonb) AS a("sourceId" text,"externalId" text,declared boolean)
+        WHERE (r.external_id <> '' OR r.field IS DISTINCT FROM 'sequence' OR a.declared) AND r.binding_id=$1 AND r.source_id=a."sourceId" AND r.external_id=coalesce(a."externalId",'')`,
           [bindingId, JSON.stringify(landed)],
         );
       if (open.size)

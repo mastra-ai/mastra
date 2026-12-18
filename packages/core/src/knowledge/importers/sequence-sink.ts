@@ -49,6 +49,8 @@ export interface KnowledgeImportSequenceSinkInput {
 export interface KnowledgeImportSequenceSinkResult {
   items: KnowledgeImportItemCounts;
   refused: KnowledgeImportRefusal[];
+  /** Only markSequence success can resolve a refused declaration. */
+  declared: Set<string>;
   /** Items whose upsert or remove landed, written or found unchanged. */
   accepted: { sourceId: string; externalId: string }[];
   /** Whether anything was written: a declaration or an item. */
@@ -103,6 +105,7 @@ export async function applyKnowledgeImportSequenceOps(
     items: { created: 0, updated: 0, unchanged: 0, removed: 0, refused: 0 },
     refused: [],
     accepted: [],
+    declared: new Set(),
     applied: false,
     embeds: [],
   };
@@ -146,13 +149,14 @@ export async function applyKnowledgeImportSequenceOps(
         );
       }
       const { status } = await sequences.markSequence({ pageId, ...marked });
+      result.declared.add(declaration.sourceId);
       if (status !== 'unchanged') result.applied = true;
     } catch (error) {
       if (!declarationRefused(error)) throw error;
       // The page sink skips the upsert of a page someone merged away; its declaration goes with it,
       // whatever it was refused for (the schema is checked before the page is looked up).
       if ((await storage.getPage({ id: pageId, read: 'all' }))?.mergedInto) continue;
-      result.refused.push({ sourceId: declaration.sourceId, reason: 'invalid' });
+      result.refused.push({ sourceId: declaration.sourceId, reason: 'invalid', field: 'sequence' });
     }
   }
 

@@ -877,7 +877,11 @@ export function createLocalKnowledgeImporterHost(
                     field: r.field ?? null,
                   })),
                   accepted: [
-                    ...applied.accepted.map(sourceId => ({ sourceId, externalId: null })),
+                    ...applied.accepted.map(sourceId => ({
+                      sourceId,
+                      externalId: null,
+                      declared: sequenced.declared.has(sourceId),
+                    })),
                     ...sequenced.accepted,
                   ],
                 });

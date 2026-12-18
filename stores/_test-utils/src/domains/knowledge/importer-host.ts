@@ -3999,7 +3999,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         keys.push(...page.items.map(r => `${r.sourceId}/${r.externalId ?? ''}:${r.field ?? ''}`));
         after = page.next ?? undefined;
       } while (after);
-      expect(keys).toEqual(['general/:', 'general/m000:', 'general/m001:', 'general/m002:']);
+      expect(keys).toEqual(['general/:sequence', 'general/m000:', 'general/m001:', 'general/m002:']);
     });
 
     it("drops a binding's refusals when the binding is retired, and keeps other bindings' rows", async () => {

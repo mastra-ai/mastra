@@ -194,7 +194,8 @@ export abstract class KnowledgeImporterBase<TSettings = any, TSlot extends strin
  */
 export interface KnowledgeImporterReplayRecord {
   sourceId: string;
-  externalId?: string;
+  /** Listed page refusals use null; the parser normalizes it to an omitted ID. */
+  externalId?: string | null;
 }
 
 /** Most records one replay re-reads. @experimental */

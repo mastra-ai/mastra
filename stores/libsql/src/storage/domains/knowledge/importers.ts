@@ -787,8 +787,13 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       if (landed.length)
         await tx.execute({
           sql: `DELETE FROM "${T.refusals}" WHERE bindingId=? AND (sourceId,externalId) IN
-        (SELECT json_extract(value,'$.sourceId'),coalesce(json_extract(value,'$.externalId'),'') FROM json_each(?))`,
-          args: [bindingId, JSON.stringify(landed)],
+        (SELECT json_extract(value,'$.sourceId'),coalesce(json_extract(value,'$.externalId'),'') FROM json_each(?))
+        AND (externalId <> '' OR field IS NOT 'sequence' OR sourceId IN (SELECT value FROM json_each(?)))`,
+          args: [
+            bindingId,
+            JSON.stringify(landed),
+            JSON.stringify(landed.filter(r => r.declared).map(r => r.sourceId)),
+          ],
         });
       if (open.size)
         await tx.execute({
