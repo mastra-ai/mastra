@@ -60,7 +60,13 @@ export function SidebarNavGroup({
       isActive={isActive && (!open || isCollapsed)}
       state={state}
       render={
-        <button type="button" aria-expanded={open} aria-controls={id} onClick={toggle}>
+        <button
+          type="button"
+          // The rail renders no pages, so there it reports none.
+          aria-expanded={!isCollapsed && open}
+          aria-controls={isCollapsed ? undefined : id}
+          onClick={toggle}
+        >
           {icon}
           <SidebarNavLabel state={state}>{title}</SidebarNavLabel>
           {isCollapsed ? null : (

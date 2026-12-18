@@ -43,15 +43,17 @@ export function useSidebarSectionOpen(
     () => readStored(key),
     () => undefined,
   );
-  const [openedOnMount, setOpenedOnMount] = useState(openOnMount);
-  const open = openedOnMount || (stored ?? defaultOpen);
+  // What this visit shows over what's kept: `openOnMount`, or a choice storage couldn't keep.
+  const [override, setOverride] = useState<boolean | undefined>(openOnMount ? true : undefined);
+  const open = override ?? stored ?? defaultOpen;
 
   const setOpen = (next: boolean) => {
-    setOpenedOnMount(false);
     try {
       localStorage.setItem(storageKey(key), next ? 'open' : 'closed');
+      setOverride(undefined);
     } catch {
-      // Unavailable storage keeps nothing; the section follows its default.
+      // Unavailable storage keeps the choice for this visit only.
+      setOverride(next);
     }
     listeners.forEach(listener => listener());
   };

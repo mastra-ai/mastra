@@ -109,6 +109,8 @@ describe('SidebarNavGroup', () => {
       render(<CollapsedObservability />);
 
       expect(screen.getByLabelText('Sidebar').textContent).toBe('collapsed');
+      expect(trigger().getAttribute('aria-expanded')).toBe('false');
+      expect(trigger().hasAttribute('aria-controls')).toBe(false);
       await user.click(trigger());
       expect(screen.getByLabelText('Sidebar').textContent).toBe('default');
       expect(trigger().getAttribute('aria-expanded')).toBe('true');

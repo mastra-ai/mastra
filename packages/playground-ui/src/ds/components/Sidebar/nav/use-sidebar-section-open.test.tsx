@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useSidebarSectionOpen } from './use-sidebar-section-open';
 
-afterEach(() => localStorage.clear());
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
 
 describe('useSidebarSectionOpen', () => {
   it('starts from the default until someone toggles it', () => {
@@ -31,5 +34,17 @@ describe('useSidebarSectionOpen', () => {
       true,
     );
     expect(renderHook(() => useSidebarSectionOpen('observability')).result.current[0]).toBe(false);
+  });
+
+  it('still opens and closes when storage cannot keep the choice', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    const { result } = renderHook(() => useSidebarSectionOpen('resources'));
+
+    act(() => result.current[1](true));
+    expect(result.current[0]).toBe(true);
+    act(() => result.current[1](false));
+    expect(result.current[0]).toBe(false);
   });
 });
