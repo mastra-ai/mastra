@@ -143,6 +143,20 @@ export const FLAGS: FlagSpec[] = [
     ],
   },
   {
+    key: 'approvals-file',
+    type: 'string',
+    field: 'approvalsFile',
+    coerce: validate.string,
+    placeholder: '<path>',
+    help: [
+      'Turn YOLO off and wait for each tool approval (edits, commands, MCP)',
+      'to be answered in this file, one JSON line per answer:',
+      '{"toolCallId":"…","decision":"approve"|"deny"}.',
+      'Project hooks, MCP servers and plugins are not loaded.',
+      'Suspensions still follow --permission-mode',
+    ],
+  },
+  {
     key: 'output',
     short: 'o',
     type: 'string',

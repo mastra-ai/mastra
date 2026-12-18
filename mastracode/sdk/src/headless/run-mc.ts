@@ -20,7 +20,11 @@ import { THREAD_ACTIVE_MODEL_PACK_ID_KEY } from '../onboarding/settings.js';
 import { parseCodexModelSelection } from '../providers/model-ids.js';
 
 import { autoApprovePolicy } from './policy.js';
-import type { MCRun, ResolutionPolicy, RunMCOptions, RunMCResult, RunMCStatus } from './types.js';
+import type { MCRun, ResolutionPolicy, RunMCOptions, RunMCResult, RunMCStatus, ToolApprovalDecision } from './types.js';
+
+function isThenable<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
+  return typeof (value as PromiseLike<T> | null)?.then === 'function';
+}
 
 function exitCodeForStatus(status: RunMCStatus): number {
   switch (status) {
@@ -295,18 +299,33 @@ export function runMC<TState extends Record<string, unknown>>(options: RunMCOpti
       if (goal) armTimeout();
 
       if (event.type === 'tool_approval_required') {
-        let decision: 'approve' | 'deny';
+        let decision: ToolApprovalDecision | Promise<ToolApprovalDecision>;
         try {
           decision = policy.onToolApproval(event);
         } catch (err) {
           fail(`Resolution policy failed: ${(err as Error).message}`);
           return;
         }
-        session.respondToToolApproval({
-          decision: decision === 'approve' ? 'approve' : 'decline',
-          toolCallId: event.toolCallId,
-        });
+        const respond = (answer: ToolApprovalDecision) =>
+          session.respondToToolApproval({
+            decision: answer === 'approve' ? 'approve' : 'decline',
+            toolCallId: event.toolCallId,
+          });
+        if (!isThenable(decision)) {
+          respond(decision);
+          queue.push(event);
+          return;
+        }
+        // Deferred decision: show what is waiting first, answer once it settles.
         queue.push(event);
+        decision.then(
+          answer => {
+            if (!settled) respond(answer);
+          },
+          (err: unknown) => {
+            if (!settled) fail(`Resolution policy failed: ${(err as Error).message}`);
+          },
+        );
         return;
       }
 

@@ -107,7 +107,9 @@ const assistant = project.getAssistant({
 const run = await assistant.agent.stream('Which agents does this project have?');
 ```
 
-Inference runs on the Mastra Gateway: `gatewayUrl` and `gatewayApiKey` fall back to `MASTRA_GATEWAY_URL` and `MASTRA_GATEWAY_API_KEY`, and a missing key throws `PlatformAssistantSetupError` instead of calling anything. `model` defaults to `openai/gpt-5-mini`. A change the `confirm` callback declines (or that throws) is reported back to the model as declined; nothing is written, and the run continues.
+Inference runs on the Mastra Gateway: `gatewayUrl` and `gatewayApiKey` fall back to `MASTRA_GATEWAY_URL` and `MASTRA_GATEWAY_API_KEY`, and a missing key throws `PlatformAssistantSetupError` instead of calling anything. `model` defaults to `openai/gpt-5-mini`. A change the `confirm` callback declines (or that throws) is reported back to the model as declined; nothing is written, and the run continues. The agent is named Operator.
+
+Pass `coding`, a `WorkstationCodingHost`, to let Operator take coding tasks. It adds three tools: `start_coding_task` (guarded by `confirm`, with the task, an optional repository URL and whether the run may proceed without asking), `list_coding_runs` (read-only) and `stop_coding_task` (guarded). The host decides where and how the work runs; its results pass through the same redaction before reaching the model, and a host that throws reaches the model as a failure carrying the error's message. `assistant.gatewayUrl` and `assistant.modelId` expose the resolved Gateway so a host can run on the same one.
 
 ### Background conversations
 

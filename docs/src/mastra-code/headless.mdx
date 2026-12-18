@@ -41,6 +41,7 @@ echo "Summarize the repo" | mastracode --prompt -
 | `--timeout <seconds>` | Exit with code 2 if not complete within the timeout |
 | `--max-turns <n>` | Abort after N agentic turns (exit code 1) |
 | `--permission-mode <mode>` | How tool approvals/suspensions resolve: `auto` (default) approves everything; `deny` refuses approvals and aborts on suspension |
+| `--approvals-file <path>` | Turn YOLO off and wait for each tool approval (edits, commands, MCP tools) to be answered in this file, one JSON line per answer. Project hooks, MCP servers, and plugins aren't loaded. Suspensions still follow `--permission-mode`. See [Answering approvals from another process](#answering-approvals-from-another-process) |
 | `--output`, `-o <mode>` | Output mode: `human` (default), `json`, or `jsonl` |
 | `--model`, `-m <id>` | Model override (e.g. a `provider/model` id). Takes precedence over the pack's model for the active mode |
 | `--pack <id>` | Start with a model pack: a built-in pack id (e.g. `anthropic`, `openai`), `custom:<name>`, or a bare custom-pack name. Applies the pack like `/models` → Activate (mode models, subagent models, model route) and makes it the default pack; also takes precedence over `MASTRACODE_MODEL_ID` |
@@ -184,6 +185,7 @@ The package exports a resolver and these built-in policies:
 | `autoApprovePolicy` | Approve every tool; auto-resolve suspensions (default) |
 | `denyPolicy` | Refuse every tool approval; abort on any suspension |
 | `permissionModeToPolicy(mode)` | Resolve a `PermissionMode` (`'auto'` or `'deny'`) to a built-in policy |
+| `approvalsFilePolicy(path, options?)` | Wait for each tool approval to be answered in a file; settle suspensions with `options.base` (defaults to `autoApprovePolicy`) |
 
 The CLI `--permission-mode` flag maps directly onto these via `permissionModeToPolicy`.
 
@@ -218,7 +220,22 @@ const run = runMC({
 const result = await run.result
 ```
 
-`onToolApproval` returns `'approve'` or `'deny'`. `onSuspension` returns either `{ resumeData }` to resume the suspended tool or `{ abort: true }` to abort the run.
+`onToolApproval` returns `'approve'` or `'deny'`, or a promise of one. `onSuspension` returns either `{ resumeData }` to resume the suspended tool or `{ abort: true }` to abort the run.
+
+### Answering approvals from another process
+
+When `onToolApproval` returns a promise, the tool waits until the promise settles. The run emits the `tool_approval_required` event first, so a process watching the event stream sees what's waiting. A rejected promise fails the run.
+
+`--approvals-file` builds on this: a supervising process reads `tool_approval_required` events from the JSONL stream and appends one answer per line to the file. Only `"approve"` runs the tool; `"deny"` declines it, and malformed lines are ignored.
+
+Headless runs otherwise start in YOLO mode, where no tool asks. With `--approvals-file`, YOLO is off and the default permission rules apply: reads such as `view` and `search_content` run, while file edits, shell commands, and MCP tools wait for an answer. The project's hooks, MCP servers, and plugins aren't loaded, since they would run the project's code before the first answer. Anything that can write to the file can answer, including a command you approved earlier in the run. Keep the file where only the supervisor writes, and treat an approved command as trusted for the rest of the run.
+
+```sh
+mastracode --prompt "Fix the failing test" --output jsonl --approvals-file /tmp/run/approvals.jsonl > /tmp/run/events.jsonl &
+
+# After reading {"type":"tool_approval_required","toolCallId":"call-1",...} from events.jsonl:
+echo '{"toolCallId":"call-1","decision":"approve"}' >> /tmp/run/approvals.jsonl
+```
 
 ## Next steps
 

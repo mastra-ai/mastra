@@ -25,13 +25,20 @@ export const VALID_THINKING_LEVELS = ['off', 'low', 'medium', 'high', 'xhigh', '
 export type PermissionMode = 'auto' | 'deny';
 export const VALID_PERMISSION_MODES = ['auto', 'deny'] as const;
 
+export type ToolApprovalDecision = 'approve' | 'deny';
+
 /** How `runMC` should resume `tool_approval_required` and `tool_suspended` events. */
 export interface ResolutionPolicy {
   /**
    * Called for every `tool_approval_required` event. Return the decision; the
-   * runner forwards it to `session.respondToToolApproval`.
+   * runner forwards it to `session.respondToToolApproval`. Return a promise to
+   * decide later (e.g. when a person answers from another process): the tool
+   * stays parked until it settles, and the event is emitted before then so the
+   * caller can see what is waiting.
    */
-  onToolApproval(event: Extract<AgentControllerEvent, { type: 'tool_approval_required' }>): 'approve' | 'deny';
+  onToolApproval(
+    event: Extract<AgentControllerEvent, { type: 'tool_approval_required' }>,
+  ): ToolApprovalDecision | Promise<ToolApprovalDecision>;
   /**
    * Called for every `tool_suspended` event. Return `resumeData` to resume the
    * tool, or `{ abort: true }` to abort the run.

@@ -544,6 +544,83 @@ describe('runMC', () => {
     expect(result.toolCalls.map(c => c.name)).toContain('readFile');
   });
 
+  it('waits for a deferred tool approval, emitting the request before it settles', async () => {
+    let call = 0;
+    const { controller, session } = await makeHarness({
+      withReadFileTool: true,
+      readFileNeedsApproval: true,
+      doStream: async () => {
+        call++;
+        return { stream: call === 1 ? toolCallStream() : textStream('Done reading') };
+      },
+    });
+
+    let answer!: (decision: 'approve' | 'deny') => void;
+    const policy: ResolutionPolicy = {
+      onToolApproval: () => new Promise(resolve => (answer = resolve)),
+      onSuspension: () => ({ resumeData: 'Yes' }),
+    };
+
+    const run = runMC({ controller, session, prompt: 'Read test.txt', policy });
+    const seen: string[] = [];
+    let answered = false;
+    for await (const event of run) {
+      seen.push(event.type);
+      // The tool only runs once the answer is in, however long that takes.
+      if (event.type === 'tool_end') expect(answered).toBe(true);
+      if (event.type === 'tool_approval_required') {
+        setTimeout(() => {
+          answered = true;
+          answer('approve');
+        }, 200);
+      }
+    }
+    const result = await run.result;
+
+    expect(result.status).toBe('completed');
+    expect(seen.indexOf('tool_approval_required')).toBeLessThan(seen.indexOf('tool_end'));
+    expect(result.toolResults).toEqual([
+      expect.objectContaining({ name: 'readFile', isError: false, result: { content: 'file contents' } }),
+    ]);
+  });
+
+  it('declines a tool when a deferred approval resolves to deny', async () => {
+    let call = 0;
+    const { controller, session } = await makeHarness({
+      withReadFileTool: true,
+      readFileNeedsApproval: true,
+      doStream: async () => {
+        call++;
+        return { stream: call === 1 ? toolCallStream() : textStream('Not allowed') };
+      },
+    });
+    const policy: ResolutionPolicy = {
+      onToolApproval: () => new Promise(resolve => setTimeout(() => resolve('deny'), 20)),
+      onSuspension: () => ({ resumeData: 'Yes' }),
+    };
+
+    const result = await runMC({ controller, session, prompt: 'Read test.txt', policy }).result;
+
+    expect(result.toolResults).not.toContainEqual(expect.objectContaining({ result: { content: 'file contents' } }));
+  });
+
+  it('fails the run when a deferred approval rejects', async () => {
+    const { controller, session } = await makeHarness({
+      withReadFileTool: true,
+      readFileNeedsApproval: true,
+      doStream: async () => ({ stream: toolCallStream() }),
+    });
+    const policy: ResolutionPolicy = {
+      onToolApproval: () => Promise.reject(new Error('answers file vanished')),
+      onSuspension: () => ({ resumeData: 'Yes' }),
+    };
+
+    const result = await runMC({ controller, session, prompt: 'Read test.txt', policy }).result;
+
+    expect(result.status).toBe('error');
+    expect(result.error?.message).toBe('Resolution policy failed: answers file vanished');
+  });
+
   it('reports a cancelled startup as aborted without a startup error', async () => {
     const { controller, session } = await makeHarness({ doStream: async () => ({ stream: textStream('unused') }) });
     vi.spyOn(session, 'sendMessage').mockRejectedValueOnce(new SessionStartupCancelledError());

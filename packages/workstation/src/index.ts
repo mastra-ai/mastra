@@ -406,12 +406,34 @@ export class Workstation implements Component {
     });
   }
 
+  /**
+   * Stops every project's coding run, so none keeps running in its sandbox after the app.
+   * `stopped` resolves with why any couldn't be stopped; `detach` stops following those still going.
+   */
+  stopCoding(): { stopped: Promise<string[]>; detach: () => void } {
+    const workspaces = [...this.#slots.values()].map(slot => slot.workspace);
+    return {
+      stopped: Promise.allSettled(workspaces.map(workspace => workspace.stopCoding())).then(results =>
+        results.flatMap(result =>
+          result.status === 'rejected'
+            ? [result.reason instanceof Error ? result.reason.message : String(result.reason)]
+            : [],
+        ),
+      ),
+      detach: () => {
+        for (const workspace of workspaces) workspace.detachCoding();
+      },
+    };
+  }
+
   dispose(): void {
     this.#disposed = true;
     for (const slot of this.#slots.values()) slot.workspace.dispose();
     this.#slots.clear();
   }
 }
+
+const QUIT_WAIT_MS = 10_000;
 
 /** Runs the workspace on `terminal` until the user quits. Exposed for tests; use `launchWorkstation`. */
 export function startWorkstation(
@@ -425,9 +447,21 @@ export function startWorkstation(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    const coding = app.stopCoding();
     app.dispose();
     tui.stop();
-    finish();
+    // Wait for coding runs to stop, but never hold the terminal for long on a slow sandbox. What
+    // couldn't be stopped is said once the terminal is back, and no longer followed.
+    const timeout = new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), QUIT_WAIT_MS).unref());
+    void Promise.race([coding.stopped, timeout])
+      .then(problems => {
+        if (problems === 'timeout') {
+          coding.detach();
+          problems = ['Mastra Code was still stopping at quit; it may still be running in the coding sandbox.'];
+        }
+        for (const problem of problems) process.stderr.write(`${problem}\n`);
+      })
+      .finally(finish);
   };
   const app = new Workstation(options, {
     rows: () => terminal.rows,

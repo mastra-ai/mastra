@@ -33,6 +33,36 @@ export interface WorkstationAssistantOptions {
   gatewayApiKey?: string;
   /** Gateway model as `provider/model`. Defaults to `openai/gpt-5-mini`. */
   model?: string;
+  /**
+   * Where coding tasks run. With it the assistant gets `start_coding_task`, `list_coding_runs` and
+   * `stop_coding_task`; starting and stopping ask through `confirm` like every other change.
+   */
+  coding?: WorkstationCodingHost;
+}
+
+/** A coding task as the person asked for it. */
+export interface WorkstationCodingTask {
+  /** What Mastra Code should do, in the person's words. */
+  task: string;
+  /** An HTTPS repository to clone or fetch first; without one the run works in the sandbox's workspace. */
+  repoUrl?: string;
+  /** Approve every tool without asking. Only when the person asked for it. */
+  autonomous: boolean;
+}
+
+/**
+ * Runs Mastra Code for the assistant. Results reach the model after redaction; a throw reaches it
+ * as a failure with the error's message.
+ */
+export interface WorkstationCodingHost {
+  /** Where runs happen, named in the approval, e.g. `sandbox mastra-workstation-coding`. */
+  describe(): string;
+  /** Starts a run and returns once it is running; the run reports itself as it goes. */
+  start(task: WorkstationCodingTask): Promise<Record<string, unknown>>;
+  /** The sandbox and the runs this session started, the active one first. */
+  list(): Promise<Record<string, unknown>>;
+  /** Stops the run in progress. */
+  stop(): Promise<Record<string, unknown>>;
 }
 
 const DEFAULT_GATEWAY_URL = 'https://gateway-api.mastra.ai';
@@ -79,7 +109,7 @@ function failure(error: unknown): { failed: true; message: string } {
 const pageInput = z.number().int().min(0).max(1000).default(0);
 const id = z.string().trim().min(1).max(200);
 
-const INSTRUCTIONS = `You are the Mastra Workstation assistant for one Platform project.
+const INSTRUCTIONS = `You are Operator, the Mastra Workstation's agent for one Platform project.
 You answer questions about the project's agents, traces, infrastructure, knowledge, memory and
 connections using your tools, and you make the changes the person asks for.
 Rules:
@@ -88,6 +118,11 @@ Rules:
   declined, accept that and say so; never retry a declined change.
 - Connection sign-in links must be shown to the person as text; you cannot open them.
 - Keep answers short and concrete; name the IDs you acted on.`;
+
+const CODING_INSTRUCTIONS = `Coding: start_coding_task runs Mastra Code in this project's coding sandbox. It returns once
+the run starts; the run shows its own progress and asks the person before each edit or command.
+Pass repoUrl when the person names a repository. Set autonomous only when the person asked for the
+run to proceed without asking. Use list_coding_runs to report how a run went.`;
 
 /**
  * A prompt-driven assistant over this project's SDK surface. Its model runs through the project's
@@ -99,6 +134,8 @@ export class WorkstationAssistant {
   readonly agent: Agent;
   /** The Gateway model the assistant runs on, as `provider/model`. */
   readonly modelId: string;
+  /** The Gateway base URL inference goes to, without a trailing slash. */
+  readonly gatewayUrl: string;
 
   constructor(project: MastraProject, options: WorkstationAssistantOptions) {
     const gatewayApiKey = options.gatewayApiKey ?? process.env.MASTRA_GATEWAY_API_KEY;
@@ -113,6 +150,7 @@ export class WorkstationAssistant {
       '',
     );
     this.modelId = options.model ?? DEFAULT_MODEL;
+    this.gatewayUrl = gatewayUrl;
     const confirm = options.confirm;
 
     const guard = async (
@@ -594,8 +632,8 @@ export class WorkstationAssistant {
 
     this.agent = new Agent({
       id: 'workstation-assistant',
-      name: 'Workstation assistant',
-      instructions: INSTRUCTIONS,
+      name: 'Operator',
+      instructions: options.coding ? `${INSTRUCTIONS}\n\n${CODING_INSTRUCTIONS}` : INSTRUCTIONS,
       // Not 'mastra': with MASTRA_GATEWAY_API_KEY in the environment the model router would match
       // that id to its built-in Gateway and drop the provider prefix (`openai/gpt-5-mini` would be
       // sent as `gpt-5-mini`). The explicit URL and key already point at the Gateway.
@@ -605,7 +643,67 @@ export class WorkstationAssistant {
         url: `${gatewayUrl}/v1`,
         apiKey: gatewayApiKey,
       },
-      tools,
+      tools: options.coding ? { ...tools, ...codingTools(options.coding, guard) } : tools,
     });
   }
+}
+
+function codingTools(
+  host: WorkstationCodingHost,
+  guard: (
+    action: WorkstationAssistantAction,
+    run: () => Promise<Record<string, unknown>>,
+  ) => Promise<Record<string, unknown>>,
+) {
+  const safely = async (run: () => Promise<Record<string, unknown>>) => {
+    try {
+      return redactForModel(await run()) as Record<string, unknown>;
+    } catch (error) {
+      return failure(error);
+    }
+  };
+  return {
+    start_coding_task: createTool({
+      id: 'start_coding_task',
+      description:
+        "Run Mastra Code on a coding task in this project's coding sandbox. Returns once the run has started.",
+      inputSchema: z.object({
+        task: z.string().trim().min(1).max(4000),
+        repoUrl: z.string().trim().url().max(500).optional(),
+        autonomous: z.boolean().default(false),
+      }),
+      execute: async input =>
+        guard(
+          {
+            tool: 'start_coding_task',
+            summary: `Run Mastra Code in ${host.describe()}${input.repoUrl ? ` on ${input.repoUrl}` : ''}, ${
+              input.autonomous
+                ? 'approving every tool itself (inside the sandbox only)'
+                : 'asking before each edit and command'
+            }`,
+            details: redactForModel({
+              task: input.task,
+              ...(input.repoUrl ? { repoUrl: input.repoUrl } : {}),
+              autonomous: input.autonomous,
+            }) as Record<string, unknown>,
+          },
+          () => safely(() => host.start(input)),
+        ),
+    }),
+    list_coding_runs: createTool({
+      id: 'list_coding_runs',
+      description: "The coding sandbox and this session's coding runs: status, outcome and what the agent reported.",
+      inputSchema: z.object({}),
+      execute: async () => safely(() => host.list()),
+    }),
+    stop_coding_task: createTool({
+      id: 'stop_coding_task',
+      description: 'Stop the coding run in progress, and everything it started in the sandbox.',
+      inputSchema: z.object({}),
+      execute: async () =>
+        guard({ tool: 'stop_coding_task', summary: `Stop the coding run in ${host.describe()}`, details: {} }, () =>
+          safely(() => host.stop()),
+        ),
+    }),
+  };
 }

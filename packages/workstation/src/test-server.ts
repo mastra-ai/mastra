@@ -17,6 +17,7 @@ import { mountKnowledge } from './test-knowledge.js';
 import { chatMemory, mountMemoryExplorer } from './test-memory.js';
 import { observabilityRows } from './test-observability.js';
 import type { ObservabilityRow } from './test-observability.js';
+import { mountSandboxes } from './test-sandboxes.js';
 
 export const reply = 'The managed agent is connected.';
 /** Support replies in markdown after a lookup, so the transcript shows rendered emphasis and code. */
@@ -371,6 +372,7 @@ export async function startTestPlatform({
     });
   }
   const infrastructure = mountInfrastructure(app, resourceRows, 'local-demo');
+  const sandboxes = mountSandboxes(app, 'local-demo');
   app.get(`/v1/server/projects/${secondProjectId}/agents/setup`, c => c.json({ status: 'none' }));
   const prefix = `/v1/server/projects/${projectId}`;
   // The project's agents keep their conversations in the `agents` Memory instance.
@@ -431,10 +433,20 @@ export async function startTestPlatform({
     gatewayKeys.accepted.add(apiKey);
     return c.json({ keyId: `wk-${gatewayKeys.created.length}`, apiKey });
   });
+  // Mastra Code reads the Gateway's model catalog before its first turn.
+  app.get('/gateway/v1/models', c => {
+    const bearer = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
+    if (!gatewayKeys.accepted.has(bearer)) return c.json({ error: { message: 'A Gateway API key is required.' } }, 401);
+    return c.json({ data: [{ id: 'openai/gpt-5-mini', endpoints: ['chat'] }] });
+  });
   app.post('/gateway/v1/chat/completions', async c => {
     const bearer = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
     if (!gatewayKeys.accepted.has(bearer)) return c.json({ error: { message: 'A Gateway API key is required.' } }, 401);
-    const body = (await c.req.json()) as { model: string; messages: Array<{ role: string; content: unknown }> };
+    const body = (await c.req.json()) as {
+      model: string;
+      messages: Array<{ role: string; content: unknown }>;
+      tools?: Array<{ function?: { name?: string } }>;
+    };
     const wire = JSON.stringify(body.messages);
     gatewayCalls.push({ authorization: c.req.header('authorization'), model: body.model, wire });
     const lastUserAt = body.messages.map(message => message.role).lastIndexOf('user');
@@ -443,13 +455,49 @@ export async function startTestPlatform({
     // Only tool results after the last user message belong to this turn; earlier ones are history.
     const turnTools = body.messages.slice(lastUserAt + 1).filter(message => message.role === 'tool');
     let turn: { tool: string; args: Record<string, unknown> } | { text: string };
-    if (turnTools.length) {
+    // Mastra Code (it has `string_replace_lsp`) fixes the demo repo's `sum`: read, edit, report.
+    if (body.tools?.some(tool => tool.function?.name === 'string_replace_lsp')) {
+      const results = JSON.stringify(turnTools);
+      turn =
+        turnTools.length === 0
+          ? { tool: 'view', args: { path: 'src/sum.ts' } }
+          : turnTools.length === 1
+            ? { tool: 'string_replace_lsp', args: { path: 'src/sum.ts', old_string: 'a - b', new_string: 'a + b' } }
+            : /declin|denied|not approved|rejected/i.test(results)
+              ? { text: 'Left `src/sum.ts` unchanged.' }
+              : { text: 'Fixed `sum` in `src/sum.ts`: it subtracted instead of adding.' };
+    } else if (turnTools.length) {
       const results = JSON.stringify(turnTools);
       turn = results.includes('declined')
         ? { text: 'Understood — I left it unchanged.' }
-        : results.includes('saved')
-          ? { text: 'Done — I updated the Support agent description.' }
-          : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+        : results.includes('\\"started\\":true')
+          ? { text: 'Mastra Code is working on it in the coding sandbox.' }
+          : results.includes('\\"started\\":false')
+            ? { text: 'The coding run did not start; see the reason above.' }
+            : results.includes('\\"runs\\"')
+              ? { text: `Coding runs: ${/\\"reported\\":\\"([^"\\\\]*)/.exec(results)?.[1] ?? 'none'}` }
+              : results.includes('\\"stopped\\"')
+                ? { text: 'The coding run is stopped.' }
+                : results.includes('saved')
+                  ? { text: 'Done — I updated the Support agent description.' }
+                  : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+    } else if (/^code:/i.test(asked)) {
+      // Operator hands coding to Mastra Code: `code: <task> [repo <url>] [autonomously]`.
+      // A bare name is a repository this fixture serves.
+      const repo = /\brepo (\S+)/.exec(asked)?.[1];
+      const repoUrl = repo && !/^https?:/.test(repo) ? `${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/${repo}` : repo;
+      turn = {
+        tool: 'start_coding_task',
+        args: {
+          task: asked.replace(/^code:\s*/i, '').replace(/\s*\brepo \S+/, ''),
+          ...(repoUrl ? { repoUrl } : {}),
+          autonomous: /autonomously/i.test(asked),
+        },
+      };
+    } else if (/how did the coding run go/i.test(asked)) {
+      turn = { tool: 'list_coding_runs', args: {} };
+    } else if (/stop the coding run/i.test(asked)) {
+      turn = { tool: 'stop_coding_task', args: {} };
     } else if (/description/i.test(asked)) {
       const description = /[“"]([^”"]+)[”"]/.exec(asked)?.[1] ?? 'Updated by the assistant.';
       turn = { tool: 'update_agent_config', args: { agentId: 'support', changes: { description } } };
@@ -528,6 +576,8 @@ export async function startTestPlatform({
     gatewayKeys,
     /** The resource stand-ins: their request log, failures, holds and rows. */
     infrastructure,
+    /** Coding sandboxes: real directories and `sh`, a scripted runner, and Git repositories. */
+    sandboxes,
     /** The Memory explorer and observational-memory reads: their log, failures and holds. */
     memory,
     /** The Knowledge service stand-in: its log, failures and holds. */

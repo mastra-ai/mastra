@@ -103,7 +103,12 @@ export type { PlatformSignalEvent, PlatformSignalRequest, PlatformSignalRequests
 export { PlatformOwnedConnections } from './connections';
 export type { PlatformConnectLaunch, PlatformConnectProvider, PlatformOwnedConnection } from './connections';
 export { WorkstationAssistant, PlatformAssistantSetupError, redactForModel } from './assistant/index';
-export type { WorkstationAssistantOptions, WorkstationAssistantAction } from './assistant/index';
+export type {
+  WorkstationAssistantOptions,
+  WorkstationAssistantAction,
+  WorkstationCodingHost,
+  WorkstationCodingTask,
+} from './assistant/index';
 export type {
   PlatformThreadChunk,
   PlatformThreadSubscription,
