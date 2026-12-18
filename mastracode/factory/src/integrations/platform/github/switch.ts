@@ -150,11 +150,18 @@ export function ownedScans(input: {
 }): GithubAppInstallationScan[] {
   const accounts = new Set(input.legacy.map(row => legacyAccount(row).toLowerCase()));
   const recorded = new Set((input.recorded ?? []).map(installation => installation.installationId));
+  // A recorded connection that now reports another installation on the same account is that account's reinstall.
+  const recordedAccounts = new Set(
+    (input.recorded ?? []).map(installation => `${installation.connectionId}\u0000${installation.accountLogin.toLowerCase()}`),
+  );
   return input.scans.filter(
     scan =>
       input.claimed.has(scan.connectionId) ||
       (scan.installationId !== null && recorded.has(scan.installationId)) ||
-      (scan.error === undefined && scan.accountLogin !== null && accounts.has(scan.accountLogin.toLowerCase())),
+      (scan.error === undefined &&
+        scan.accountLogin !== null &&
+        (accounts.has(scan.accountLogin.toLowerCase()) ||
+          recordedAccounts.has(`${scan.connectionId}\u0000${scan.accountLogin.toLowerCase()}`))),
   );
 }
 
@@ -349,22 +356,30 @@ export class PlatformGithubSwitch {
           const current = found.find(candidate => candidate.installationId === installation.installationId);
           return current ? { ...installation, connectionId: current.connectionId } : installation;
         });
-        // A new installation on an account the org already recorded is a reinstall: GitHub has one per account.
-        const replaced = new Map<string, string>();
         for (const installation of found) {
-          if (recorded.some(candidate => candidate.installationId === installation.installationId)) continue;
-          merged.push(installation);
-          const account = installation.accountLogin.toLowerCase();
-          for (const previous of recorded) {
-            if (previous.accountLogin.toLowerCase() === account) {
-              replaced.set(String(previous.installationId), String(installation.installationId));
-            }
+          if (!recorded.some(candidate => candidate.installationId === installation.installationId)) {
+            merged.push(installation);
           }
         }
-        const moved =
-          replaced.size > 0 && (await this.#moveReinstalled(ops, integrations, sourceControl, scope, replaced));
-        // GitHub dropped a replaced installation; keeping it would bring back the row just moved off it.
-        const kept = merged.filter(installation => !replaced.has(String(installation.installationId)));
+        // A recorded installation GitHub no longer reports, on an account it now reports another installation
+        // for, was reinstalled: GitHub has one per account. That holds on later refreshes too, so a move that
+        // conflicted is tried again.
+        const replaced = new Map<string, string>();
+        for (const previous of recorded) {
+          if (found.some(candidate => candidate.installationId === previous.installationId)) continue;
+          const account = previous.accountLogin.toLowerCase();
+          const replacement = found.find(candidate => candidate.accountLogin.toLowerCase() === account);
+          if (replacement) replaced.set(String(previous.installationId), String(replacement.installationId));
+        }
+        const move =
+          replaced.size > 0 ? await this.#moveReinstalled(ops, integrations, sourceControl, scope, replaced) : 'none';
+        const moved = move === 'moved';
+        // GitHub dropped a replaced installation; keeping it would bring back the row just moved off it. One whose
+        // move conflicted stays, so the next refresh moves it once the conflict is cleared.
+        const kept =
+          move === 'conflict'
+            ? merged
+            : merged.filter(installation => !replaced.has(String(installation.installationId)));
         const changed =
           kept.length !== recorded.length ||
           kept.some(
@@ -393,7 +408,8 @@ export class PlatformGithubSwitch {
    * Re-points the org's installation rows from each reinstalled installation
    * to its replacement, and its pull request subscriptions with them, as the
    * switch does. A move that would put something on an installation twice is
-   * skipped: repository access still recovers on its first refused token.
+   * skipped and reported as a conflict, so the next refresh tries it again;
+   * repository access still recovers on its first refused token meanwhile.
    */
   async #moveReinstalled(
     ops: FactoryStorageOps,
@@ -401,7 +417,7 @@ export class PlatformGithubSwitch {
     sourceControl: SourceControlStorage,
     scope: { integrationId: string; orgId: string },
     replaced: ReadonlyMap<string, string>,
-  ): Promise<boolean> {
+  ): Promise<'moved' | 'none' | 'conflict'> {
     const rows = await sourceControl.installationsWithLinkedRepositories(ops, { ...scope, lock: true });
     const moves = new Map<string, SourceControlInstallationMove>();
     for (const row of rows) {
@@ -411,11 +427,11 @@ export class PlatformGithubSwitch {
       move.installationIds.push(row.installation.id);
       moves.set(externalId, move);
     }
-    if (moves.size === 0) return false;
+    if (moves.size === 0) return 'none';
     const { conflicts } = await sourceControl.moveInstallations(ops, { ...scope, moves: [...moves.values()] });
     if (conflicts.length > 0) {
       logPlatformWarn("Could not move a reinstalled GitHub app installation's links", { orgId: scope.orgId, conflicts });
-      return false;
+      return 'conflict';
     }
     await integrations
       .forIntegration<unknown, unknown, GithubSignalSubscriptionData>(scope.integrationId, ops)
@@ -425,7 +441,7 @@ export class PlatformGithubSwitch {
         const data = { ...row.data, installationExternalId };
         return { targetKey: changeRequestTargetKey(data), data };
       });
-    return true;
+    return 'moved';
   }
 
   #transactionModes(integrations: IntegrationStorage, ops: FactoryStorageOps): PlatformGithubModes {

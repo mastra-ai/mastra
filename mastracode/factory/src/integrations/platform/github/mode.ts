@@ -108,6 +108,17 @@ export class PlatformGithubModes {
   ): Promise<PlatformGithubModeRecord> {
     const next: PlatformGithubModeRecord = { version: 1, mode: 'connect', ...record };
     const storage = this.#storage();
+    // The org leaves the claims of installations its new record drops, and only those.
+    const kept = new Set(record.installations.map(installation => installation.installationId));
+    const previous = normalize(await storage.settings.get(orgId, MODE_USER_ID)).installations ?? [];
+    const dropped = [...new Set(previous.map(installation => installation.installationId))].filter(id => !kept.has(id));
+    for (const installationId of dropped) {
+      const key = indexUserId(installationId);
+      const orgIds = claims(await storage.settings.get(INDEX_ORG_ID, key));
+      if (orgIds.includes(orgId)) {
+        await storage.settings.save(INDEX_ORG_ID, key, { version: 2, orgIds: orgIds.filter(id => id !== orgId) });
+      }
+    }
     for (const installation of record.installations) {
       const key = indexUserId(installation.installationId);
       const orgIds = claims(await storage.settings.get(INDEX_ORG_ID, key));
@@ -118,7 +129,7 @@ export class PlatformGithubModes {
     await storage.settings.save(orgId, MODE_USER_ID, { ...next });
     this.#generation++;
     this.#cache.set(orgId, { record: next, at: this.#now() });
-    for (const installation of record.installations) this.#index.delete(installation.installationId);
+    for (const installationId of [...kept, ...dropped]) this.#index.delete(installationId);
     return next;
   }
 
@@ -132,10 +143,9 @@ export class PlatformGithubModes {
     const settings = this.#storage().settings;
     const key = ownerUserId(connectionId);
     const owner = ownerOf(await settings.get(INDEX_ORG_ID, key));
-    if (owner === orgId) return true;
-    if (owner) return false;
-    await settings.save(INDEX_ORG_ID, key, { version: 1, orgId });
-    // Two orgs claiming at once both write; the read-back settles on one.
+    if (owner) return owner === orgId;
+    // Insert-only, so of two orgs claiming at once one wins and the other never replaces it.
+    if (await settings.create(INDEX_ORG_ID, key, { version: 1, orgId })) return true;
     return ownerOf(await settings.get(INDEX_ORG_ID, key)) === orgId;
   }
 

@@ -269,7 +269,6 @@ describe('Connect GitHub events', () => {
     await legacy(
       {
         id: 'legacy-1',
-        timestamp: SWITCHED_AT + 1,
         event: 'issue_comment',
         deliveryId: 'legacy-delivery-1',
         payload: pullRequestPayload('created', 7),
@@ -289,14 +288,14 @@ describe('Connect GitHub events', () => {
       ];
       const storage = modeStorage({ 'org-1': switched });
       const reads = vi.fn();
-      const failing = { reads: 0 };
+      const failing = { reads: 0, orgId: 'org-2' };
       const counted = {
         ...storage,
         settings: {
           ...storage.settings,
           get: async (orgId: string, userId: string) => {
             reads(orgId);
-            if (orgId === 'org-2' && failing.reads > 0) {
+            if (orgId === failing.orgId && failing.reads > 0) {
               failing.reads -= 1;
               throw new Error('storage unavailable');
             }
@@ -321,13 +320,11 @@ describe('Connect GitHub events', () => {
         getRepositoryCollaboratorPermission: vi.fn(async () => 'none' as const),
       } as unknown as GithubWebhookDispatchIntegration;
       const clock = { now: 100_000 };
-      const scheduled: { run: () => void; delayMs: number }[] = [];
       const handle = connectGithubEventHandler({
         delivery: { controller: {} as never, github, ingestFactoryEvent, dispatch },
         repositories,
         modes,
         now: () => clock.now,
-        schedule: (run, delayMs) => void scheduled.push({ run, delayMs }),
       });
       await expect(modes.get('org-2')).resolves.toMatchObject({ mode: 'legacy' });
       const switchOrg2 = async () => {
@@ -347,7 +344,6 @@ describe('Connect GitHub events', () => {
         modes,
         links,
         storage,
-        scheduled,
         failing,
       };
     }
@@ -361,49 +357,55 @@ describe('Connect GitHub events', () => {
       expect(orgsOf(0)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
     });
 
-    it('re-reads a legacy org that links the repository at most once per interval, never holding events', async () => {
+    it("re-reads a legacy org that links the repository in line, and never its links", async () => {
       const { handle, clock, orgsOf, org2Reads, repositories } = await lagging();
       const invalidate = vi.spyOn(repositories, 'invalidate');
       const before = org2Reads();
 
       for (let i = 0; i < 10; i++) {
         clock.now += 100;
-        await handle(
-          connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 10 }),
-        );
+        await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 10 }));
       }
 
-      expect(org2Reads() - before).toBe(1);
+      // One stored row per event it's left out of.
+      expect(org2Reads() - before).toBe(10);
       // A still-legacy org never sends the replica back for its links.
       expect(invalidate).not.toHaveBeenCalled();
       expect(orgsOf(9)).toEqual(['org-1']);
-      expect(clock.now).toBe(101_000);
     });
 
-    it('delivers later to an org the interval left out, once it can re-read it, without waking the others again', async () => {
-      const { handle, clock, switchOrg2, orgsOf, ingestFactoryEvent, scheduled } = await lagging();
-      await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 }));
+    it('delivers at once, and in order, to an org that switched right after its last re-read', async () => {
+      const { handle, clock, switchOrg2, orgsOf, ingestFactoryEvent } = await lagging();
+      await handle(connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 100 }));
       expect(orgsOf(0)).toEqual(['org-1']);
-      // A still-legacy org left out of a re-read event needs nothing more.
-      expect(scheduled).toEqual([]);
 
-      // A second later org-2 switches on another replica, and an event follows before its broadcast arrives:
-      // it goes out at once to org-1, and org-2's share waits out the interval instead of holding the connection.
-      clock.now += 1_000;
+      // Moments later org-2 switches on another replica, and a reopen follows before its broadcast arrives.
+      clock.now += 50;
       await switchOrg2();
-      await handle(
-        connectEvent('pull_request.closed', pullRequestPayload('closed'), { timestamp: clock.now - 10 }),
-      );
-      expect(orgsOf(1)).toEqual(['org-1']);
-      expect(scheduled).toEqual([{ run: expect.any(Function), delayMs: 4_000 }]);
+      await handle(connectEvent('pull_request.reopened', pullRequestPayload('reopened'), { timestamp: clock.now - 10 }));
 
-      clock.now += 4_000;
-      scheduled[0]!.run();
-      await vi.waitFor(() => expect(ingestFactoryEvent).toHaveBeenCalledTimes(3));
-      expect(orgsOf(2)).toEqual(['org-2']);
-      expect((ingestFactoryEvent.mock.calls[2]?.[0] as { payload: { action: string } }).payload.action).toBe(
-        'closed',
+      expect(orgsOf(1)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
+      expect(ingestFactoryEvent).toHaveBeenCalledTimes(2);
+    });
+
+    it("re-reads links for an org another connection's copy found switched, so the serving copy reaches it", async () => {
+      const { handle, clock, switchOrg2, orgsOf, ingestFactoryEvent, repositories } = await lagging();
+      await expect(repositories.forRepository(101)).resolves.toHaveLength(2);
+      await switchOrg2();
+      const timestamp = clock.now - 100;
+
+      // The copy through a connection that serves no org comes first, and reads org-2's switch.
+      await handle(
+        connectEvent('pull_request.opened', pullRequestPayload(), {
+          timestamp,
+          connectionId: 'conn-other',
+          sourceEventId: 'delivery-x',
+        }),
       );
+      expect(ingestFactoryEvent).not.toHaveBeenCalled();
+      await handle(connectEvent('pull_request.opened', pullRequestPayload(), { timestamp, sourceEventId: 'delivery-x' }));
+
+      expect(orgsOf(0)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
     });
 
     it('reads the org again on the retry after its re-read failed', async () => {
@@ -418,6 +420,21 @@ describe('Connect GitHub events', () => {
       await handle(event);
 
       expect(org2Reads()).toBe(before + 1);
+      expect(orgsOf(0)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
+    });
+
+    it("keeps a switched org's link re-read when another org's read fails, so the retry still reaches it", async () => {
+      const { handle, clock, switchOrg2, orgsOf, links, failing, repositories } = await lagging();
+      links.push({ installationId: 8, repositoryId: 101, orgId: 'org-3' });
+      repositories.invalidate();
+      await expect(repositories.forRepository(101)).resolves.toHaveLength(3);
+      await switchOrg2();
+      const event = connectEvent('pull_request.opened', pullRequestPayload(), { timestamp: clock.now - 100 });
+      Object.assign(failing, { orgId: 'org-3', reads: 1 });
+
+      await expect(handle(event)).rejects.toThrow('storage unavailable');
+      await handle(event);
+
       expect(orgsOf(0)).toEqual(expect.arrayContaining(['org-1', 'org-2']));
     });
 

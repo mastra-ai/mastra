@@ -188,6 +188,12 @@ const INSTALLATION_REPOS_CACHE_TTL_MS = 30_000;
  */
 const REPOSITORY_ACCESS_CACHE_TTL_MS = 20 * 60_000;
 /**
+ * How long a token handed to a sandbox stays valid at least: the session
+ * re-mints after `GITHUB_TOKEN_REFRESH_AFTER_MS` (30 minutes), plus a margin.
+ * A cached grant is dropped, and a cached token re-minted, before less is left.
+ */
+const SANDBOX_TOKEN_LIFETIME_MS = 35 * 60_000;
+/**
  * How long a collaborator permission lookup may be reused. The reconcile
  * sweep re-stamps every open card's author and the event tail gates every
  * human-authored event on it, so one login can cost dozens of identical
@@ -284,7 +290,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   }));
   /** installationId → cached repository listing (TTL-bounded). */
   readonly #installationReposCache = new Map<number, { repos: RepoSummary[]; expiresAt: number }>();
-  /** `orgId:repositoryId` → cached repository access (TTL-bounded). */
+  /** `mode:orgId:kind:installation:repositories` → cached repository access (TTL-bounded). */
   readonly #repositoryAccessCache = new Map<string, { access: RepositoryAccess; expiresAt: number }>();
   /**
    * In-flight mints by the same key as `#repositoryAccessCache`. Sessions that
@@ -300,6 +306,19 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   async #accessCacheKey(orgId: string, repositories: string): Promise<string> {
     const mode = this.#integrationStorage ? (await this.#modes.get(orgId)).mode : 'legacy';
     return `${mode}:${orgId}:${repositories}`;
+  }
+
+  /**
+   * Reuses a grant for at most `REPOSITORY_ACCESS_CACHE_TTL_MS`, and never once less than
+   * `SANDBOX_TOKEN_LIFETIME_MS` of its token's life is left, so each sandbox gets a token
+   * that outlives its own refresh.
+   */
+  #cacheAccess(cacheKey: string, access: RepositoryAccess, tokenExpiresAt: number | undefined): void {
+    const now = Date.now();
+    const reuseUntil = now + REPOSITORY_ACCESS_CACHE_TTL_MS;
+    const expiresAt =
+      tokenExpiresAt === undefined ? reuseUntil : Math.min(reuseUntil, tokenExpiresAt - SANDBOX_TOKEN_LIFETIME_MS);
+    if (expiresAt > now) setBounded(this.#repositoryAccessCache, cacheKey, { access, expiresAt });
   }
 
   #mintOnce<T extends RepositoryAccess | undefined>(cacheKey: string, mint: () => Promise<T>): Promise<T> {
@@ -455,31 +474,24 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     },
     getRepositoryAccess: async ({ orgId, repositoryId }) => {
       // Every session materialization requests access; reuse a recent grant
-      // instead of re-minting through the Platform each time. The TTL keeps
-      // a wide margin under GitHub's ~60min installation-token lifetime.
-      const cacheKey = await this.#accessCacheKey(orgId, repositoryId);
+      // instead of re-minting through the Platform each time. The key names
+      // the repository's installation now, so a grant for the installation it
+      // moved off is never handed out, nor a mint that started before the move.
+      const repository = await this.storage.repositories.get({ orgId, id: repositoryId });
+      if (!repository) throw new Error('Version-control repository not found.');
+      const cloneUrl = `https://github.com/${repository.slug}.git`;
+      const installation = await this.storage.installations.get({ orgId, id: repository.installationId });
+      if (!installation) throw new Error('Version-control installation not found.');
+      const installationId = parsePositiveInteger(installation.externalId);
+      if (installationId === null) throw new Error('GitHub installation id is invalid.');
+      const repositoryName = splitRepository(repository.slug).repo;
+      const accessKey = (externalId: string) => this.#accessCacheKey(orgId, `one:${externalId}:${repositoryId}`);
+      const cacheKey = await accessKey(installation.externalId);
       return this.#mintOnce(cacheKey, async () => {
-        const repository = await this.storage.repositories.get({ orgId, id: repositoryId });
-        if (!repository) throw new Error('Version-control repository not found.');
-        const cloneUrl = `https://github.com/${repository.slug}.git`;
-        const installation = await this.storage.installations.get({ orgId, id: repository.installationId });
-        if (!installation) throw new Error('Version-control installation not found.');
-        const installationId = parsePositiveInteger(installation.externalId);
-        if (installationId === null) throw new Error('GitHub installation id is invalid.');
-        const repositoryName = splitRepository(repository.slug).repo;
-
         try {
-          const token = {
-            token: await this.#repositoryToken({ orgId, installationId }, [repositoryName]),
-          };
-          const access: RepositoryAccess = {
-            cloneUrl,
-            authorization: { scheme: 'bearer', token: token.token },
-          };
-          setBounded(this.#repositoryAccessCache, cacheKey, {
-            access,
-            expiresAt: Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS,
-          });
+          const grant = await this.#repositoryGrant({ orgId, installationId }, [repositoryName]);
+          const access: RepositoryAccess = { cloneUrl, authorization: { scheme: 'bearer', token: grant.token } };
+          this.#cacheAccess(cacheKey, access, grant.expiresAt);
           return access;
         } catch (err) {
           // Recover from stale installation: when a GitHub App is uninstalled and reinstalled,
@@ -500,13 +512,9 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
             const candidateInstallationId = parsePositiveInteger(candidate.externalId);
             if (candidateInstallationId === null) continue;
 
-            let token: { token: string };
+            let grant: { token: string; expiresAt: number | undefined };
             try {
-              token = {
-                token: await this.#repositoryToken({ orgId, installationId: candidateInstallationId }, [
-                  repositoryName,
-                ]),
-              };
+              grant = await this.#repositoryGrant({ orgId, installationId: candidateInstallationId }, [repositoryName]);
             } catch (candidateErr) {
               if (isDeadInstallation(candidateErr)) continue;
               throw candidateErr;
@@ -519,14 +527,8 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
               newInstallationId: candidate.id,
             });
 
-            const access: RepositoryAccess = {
-              cloneUrl,
-              authorization: { scheme: 'bearer', token: token.token },
-            };
-            setBounded(this.#repositoryAccessCache, cacheKey, {
-              access,
-              expiresAt: Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS,
-            });
+            const access: RepositoryAccess = { cloneUrl, authorization: { scheme: 'bearer', token: grant.token } };
+            this.#cacheAccess(await accessKey(candidate.externalId), access, grant.expiresAt);
             return access;
           }
           throw err;
@@ -536,28 +538,25 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     getRepositoriesAccess: async ({ orgId, repositoryIds }) => {
       const ids = [...new Set(repositoryIds)];
       if (ids.length === 0 || ids.length > MAX_REPOSITORIES_PER_TOKEN) return undefined;
-      const cacheKey = await this.#accessCacheKey(orgId, [...ids].sort().join(','));
+      const repositories = await Promise.all(ids.map(id => this.storage.repositories.get({ orgId, id })));
+      if (repositories.some(repository => !repository)) throw new Error('Version-control repository not found.');
+      const found = repositories as NonNullable<(typeof repositories)[number]>[];
+      // One token covers one installation; an environment spanning several
+      // cannot be served by a single credential.
+      const installationIds = new Set(found.map(repository => repository.installationId));
+      if (installationIds.size !== 1) return undefined;
+      const installation = await this.storage.installations.get({ orgId, id: found[0]!.installationId });
+      if (!installation) throw new Error('Version-control installation not found.');
+      const installationId = parsePositiveInteger(installation.externalId);
+      if (installationId === null) throw new Error('GitHub installation id is invalid.');
+      // Its own kind of key: a set's grant carries every repository's access, a single repository's doesn't.
+      const cacheKey = await this.#accessCacheKey(orgId, `set:${installation.externalId}:${[...ids].sort().join(',')}`);
       return this.#mintOnce(cacheKey, async () => {
-        const repositories = await Promise.all(ids.map(id => this.storage.repositories.get({ orgId, id })));
-        if (repositories.some(repository => !repository)) throw new Error('Version-control repository not found.');
-        const found = repositories as NonNullable<(typeof repositories)[number]>[];
-        // One token covers one installation; an environment spanning several
-        // cannot be served by a single credential.
-        const installationIds = new Set(found.map(repository => repository.installationId));
-        if (installationIds.size !== 1) return undefined;
-        const installation = await this.storage.installations.get({ orgId, id: found[0]!.installationId });
-        if (!installation) throw new Error('Version-control installation not found.');
-        const installationId = parsePositiveInteger(installation.externalId);
-        if (installationId === null) throw new Error('GitHub installation id is invalid.');
-
-        const token = {
-          token: await this.#repositoryToken(
-            { orgId, installationId },
-            found.map(repository => splitRepository(repository.slug).repo),
-          ),
-        };
-        const authorization = { scheme: 'bearer' as const, token: token.token };
-        const expiresAt = Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS;
+        const grant = await this.#repositoryGrant(
+          { orgId, installationId },
+          found.map(repository => splitRepository(repository.slug).repo),
+        );
+        const authorization = { scheme: 'bearer' as const, token: grant.token };
         // Each repository's access under the shared token, handed only to the
         // caller that asked for the set. It is never cached under a single
         // repository's key, where it would widen that repository's own token.
@@ -571,14 +570,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
             ]),
           ),
         };
-        setBounded(this.#repositoryAccessCache, cacheKey, { access, expiresAt });
+        this.#cacheAccess(cacheKey, access, grant.expiresAt);
         return access;
       });
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
     isFactoryAuthor: async ({ login }) => this.isFactoryCommentAuthor(login),
-    getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
+    getPullRequestAssigneeLogins: ({ orgId, userIds }) => this.#orgAssigneeLogins(orgId, userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#updatePullRequest({ ...input, state: 'closed' }),
@@ -707,10 +706,25 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     return this.storage;
   }
 
-  /** A Factory org that starts an app connection claims it, so only that org switches to it. */
+  /**
+   * The app connection serves a whole org, so only its admin connects or
+   * reconnects one. A Factory org that starts an app connection claims it, so
+   * only that org switches to it, lists it or reconnects it.
+   */
   platformConnectProviders(): PlatformConnectProviderRegistration[] {
     return super.platformConnectProviders().map(provider => ({
       ...provider,
+      organizationAdminOnly: true,
+      orgConnections: async ({ orgId, connectionIds }) => {
+        const [owners, record] = await Promise.all([
+          this.#modes.connectionOwners(connectionIds),
+          this.#modes.get(orgId),
+        ]);
+        // An org also uses a connection it switched to without claiming it: one on an account it held on the
+        // legacy app.
+        const recorded = new Set(record.installations?.map(installation => installation.connectionId));
+        return new Set(connectionIds.filter(id => owners.get(id) === orgId || recorded.has(id)));
+      },
       onConnectSession: async ({ orgId, connectionId }) => {
         // A new session's connection id is fresh, so only a storage race can leave another owner.
         if (!(await this.#modes.claimConnection(orgId, connectionId))) {
@@ -827,12 +841,16 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
           this.#syncInstallations(tenant.orgId, tenant.userId),
           mode === 'connect'
             ? this.#ownGithub(tenant.orgId, tenant.userId).then(
-                own => ({
+                own =>
+                  // Writes look the connection up first, so while that lookup fails they can't run as the user.
+                  'connectionError' in own
+                    ? { connected: false, githubUsername: null }
+                    : {
                   connected: own.connection?.status === 'active' || own.pat.configured,
                   // Writes run as the active connection first, then the token, so name the identity they use.
                   githubUsername:
                     (own.connection?.status === 'active' ? own.connection.accountLabel : own.pat.login) ?? null,
-                }),
+                      },
                 () => ({ connected: false, githubUsername: null }),
               )
             : this.#fetchUserConnection(tenant.userId),
@@ -1928,7 +1946,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     for (const userId of new Set(userIds)) {
       let login: string | null | undefined;
       if (github instanceof ConnectGithubTransport) {
-        login = await github.userLogin(userId);
+        // One person's rejected credential leaves the others to resolve.
+        login = await github.userLogin(userId).catch((error: unknown) => {
+          logPlatformWarn("Platform GitHub: could not read a participant's GitHub login", {
+            userId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return null;
+        });
       } else {
         const user = await this.#fetchUserConnection(userId);
         login = user.connected ? user.githubUsername : undefined;
@@ -1936,6 +1961,15 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
       if (login) logins.set(login.toLowerCase(), login);
     }
     return [...logins.values()];
+  }
+
+  /** An org's people's logins, read the way its mode reads them: a switched org through its Mastra Factory app. */
+  async #orgAssigneeLogins(orgId: string, userIds: string[]): Promise<string[]> {
+    const record = this.#integrationStorage ? await this.#modes.get(orgId) : undefined;
+    if (record?.mode !== 'connect') return this.#pullRequestAssigneeLogins(userIds);
+    const installation = record.installations?.[0];
+    if (!installation) return [];
+    return this.#pullRequestAssigneeLogins(userIds, this.#transportFor(orgId, installation));
   }
 
   /**
@@ -2221,6 +2255,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
    * sandboxes get these, never an installation-wide token.
    */
   async #repositoryToken(target: { installationId: number; orgId?: string }, repositories: string[]): Promise<string> {
+    return (await this.#repositoryGrant(target, repositories)).token;
+  }
+
+  /** `#repositoryToken`, with when the token expires (epoch ms) when the platform says. */
+  async #repositoryGrant(
+    target: { installationId: number; orgId?: string },
+    repositories: string[],
+  ): Promise<{ token: string; expiresAt: number | undefined }> {
     const org = await this.#connectOrg({ type: 'app-installation', ...target });
     if (!org) {
       return this.#legacy.mintRepositoryToken(target.installationId, repositories, REPOSITORY_TOKEN_PERMISSIONS);
@@ -2233,10 +2275,11 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     );
     if (!installation) throw new PlatformGithubInstallationNotFoundError(org.orgId, undefined);
     await this.#requireActive(installation);
-    return this.#tokens.repositoryToken(installation.connectionId, {
-      repositories,
-      permissions: REPOSITORY_TOKEN_PERMISSIONS,
-    });
+    return this.#tokens.repositoryGrant(
+      installation.connectionId,
+      { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
+      { minLifetimeMs: SANDBOX_TOKEN_LIFETIME_MS },
+    );
   }
 
   /** The installations an org's repositories come from: its switched installations, or the legacy app's usable ones. */
@@ -2559,8 +2602,10 @@ function isNotFound(error: unknown): boolean {
 // Platform answers 404 when the installation row is gone, 409 when it is suspended or soft-deleted.
 // A 502 also covers a dead installation but is indistinguishable from a transient GitHub outage.
 function isDeadInstallation(error: unknown): boolean {
-  // A switched org's stale installation can have an inactive connection: dead too, so the replacement is tried.
+  // A switched org's stale installation can have an inactive connection, or be gone from its record once a
+  // reinstall replaced it: dead too, so the replacement is tried.
   if (error instanceof PlatformGithubConnectionInactiveError) return true;
+  if (error instanceof PlatformGithubInstallationNotFoundError) return true;
   const status = githubErrorStatus(error);
   return status === 404 || status === 409;
 }

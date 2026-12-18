@@ -9,6 +9,8 @@ const EXPIRY_SKEW_MS = 60_000;
 const UNDATED_TOKEN_TTL_MS = 10 * 60_000;
 /** How long a user's pasted token, or their having no token, is remembered. */
 const USER_LOOKUP_TTL_MS = 60_000;
+/** Each token cache holds at most this many entries; expired ones go first, then the oldest. */
+const MAX_CACHED_TOKENS = 1000;
 
 /** Repository and permission narrowing for an installation token. */
 export interface GithubTokenScope {
@@ -30,10 +32,11 @@ export type GithubUserPatSource = (orgId: string, userId: string) => Promise<str
 
 type Cached<T> = { value: T; expiresAt: number };
 
-/** An installation token, and the GitHub App installation it was minted for. */
+/** An installation token, the GitHub App installation it was minted for, and when it expires (epoch ms). */
 export interface InstallationGrant {
   token: string;
   installationId: number;
+  expiresAt: number;
 }
 
 /** Thrown when a GitHub App connection's context does not name its installation. */
@@ -92,10 +95,22 @@ export class GithubConnectTokens {
 
   /** A token for only `scope.repositories`, with only `scope.permissions`. Agent sandboxes get these. */
   repositoryToken(connectionId: string, scope: GithubTokenScope): Promise<string> {
+    return this.repositoryGrant(connectionId, scope).then(grant => grant.token);
+  }
+
+  /**
+   * `repositoryToken`, with the installation it was minted for and when it expires. With
+   * `minLifetimeMs`, a cached token with less life left is minted again.
+   */
+  repositoryGrant(
+    connectionId: string,
+    scope: GithubTokenScope,
+    options: { minLifetimeMs?: number } = {},
+  ): Promise<InstallationGrant> {
     const repositories = [...new Set(scope.repositories)].sort();
     const permissions = Object.fromEntries(Object.entries(scope.permissions).sort(([a], [b]) => a.localeCompare(b)));
     const key = `${connectionId}\u0000${repositories.join(',')}\u0000${JSON.stringify(permissions)}`;
-    return this.#mint(connectionId, key, { repositories, permissions }).then(grant => grant.token);
+    return this.#mint(connectionId, key, { repositories, permissions }, options.minLifetimeMs ?? 0);
   }
 
   /** Drops every cached token of the connection, scoped or not. A moved installation is found by the next mint. */
@@ -105,9 +120,17 @@ export class GithubConnectTokens {
     }
   }
 
-  #mint(connectionId: string, key: string, body: Partial<GithubTokenScope>): Promise<InstallationGrant> {
+  #mint(
+    connectionId: string,
+    key: string,
+    body: Partial<GithubTokenScope>,
+    minLifetimeMs = 0,
+  ): Promise<InstallationGrant> {
     const cached = this.#installations.get(key);
-    if (cached && cached.expiresAt > this.#now()) return Promise.resolve(cached.value);
+    const now = this.#now();
+    if (cached && cached.expiresAt > now && cached.value.expiresAt - now >= minLifetimeMs) {
+      return Promise.resolve(cached.value);
+    }
     return this.#once(`installation:${key}`, async () => {
       const cachedId = this.#installationIds.get(connectionId);
       let minted: MintedInstallationToken;
@@ -125,8 +148,9 @@ export class GithubConnectTokens {
         if (installationId === cachedId) throw error;
         minted = await this.#request(connectionId, installationId, body);
       }
-      const grant = { token: minted.token, installationId };
-      this.#installations.set(key, { value: grant, expiresAt: this.#expiry(minted.expires_at) });
+      const expiresAt = this.#expiresAt(minted.expires_at);
+      const grant = { token: minted.token, installationId, expiresAt };
+      this.#remember(this.#installations, key, { value: grant, expiresAt: expiresAt - EXPIRY_SKEW_MS });
       return grant;
     });
   }
@@ -164,9 +188,10 @@ export class GithubConnectTokens {
     if (cached && cached.expiresAt > this.#now()) return Promise.resolve(cached.value);
     const generation = this.#userGenerations.get(key) ?? 0;
     const cache = (entry: Cached<GithubUserToken | null>) => {
-      if ((this.#userGenerations.get(key) ?? 0) === generation) this.#users.set(key, entry);
+      if ((this.#userGenerations.get(key) ?? 0) === generation) this.#remember(this.#users, key, entry);
     };
-    return this.#once(`user:${key}:${generation}`, async () => {
+    const lookups = `user:${key}:`;
+    return this.#once(`${lookups}${generation}`, async () => {
       const scoped = this.#connect.withResource(userId);
       const connection = (await scoped.listConnections({ providerKeys: [FACTORY_GITHUB_PROVIDER_KEY] })).find(
         candidate => candidate.status === 'active' && candidate.resourceId === userId,
@@ -181,13 +206,19 @@ export class GithubConnectTokens {
       const value: GithubUserToken | null = pat ? { source: 'pat', token: pat } : null;
       cache({ value, expiresAt: this.#now() + USER_LOOKUP_TTL_MS });
       return value;
+    }).finally(() => {
+      // With no lookup left in flight, none can write back, so the user's generation can be forgotten.
+      if (![...this.#inflight.keys()].some(pending => pending.startsWith(lookups))) this.#userGenerations.delete(key);
     });
   }
 
   invalidateUser(orgId: string, userId: string): void {
     const key = userKey(orgId, userId);
     this.#users.delete(key);
-    this.#userGenerations.set(key, (this.#userGenerations.get(key) ?? 0) + 1);
+    // Only a lookup still in flight could write back what it read before this.
+    if ([...this.#inflight.keys()].some(pending => pending.startsWith(`user:${key}:`))) {
+      this.#userGenerations.set(key, (this.#userGenerations.get(key) ?? 0) + 1);
+    }
   }
 
   #oauth(connectionId: string, credential: ConnectionCredential): { token: string; expiresAt: number } {
@@ -198,6 +229,24 @@ export class GithubConnectTokens {
   #expiry(expiresAt: string | null | undefined): number {
     const expires = expiresAt ? Date.parse(expiresAt) : Number.NaN;
     return Number.isFinite(expires) ? expires - EXPIRY_SKEW_MS : this.#now() + UNDATED_TOKEN_TTL_MS;
+  }
+
+  /** When a token expires; one without an expiry is treated as expiring once its reuse would end. */
+  #expiresAt(expiresAt: string | null | undefined): number {
+    const expires = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+    return Number.isFinite(expires) ? expires : this.#now() + UNDATED_TOKEN_TTL_MS + EXPIRY_SKEW_MS;
+  }
+
+  #remember<T>(cache: Map<string, Cached<T>>, key: string, entry: Cached<T>): void {
+    cache.delete(key);
+    cache.set(key, entry);
+    if (cache.size <= MAX_CACHED_TOKENS) return;
+    const now = this.#now();
+    for (const [stale, cached] of cache) if (cached.expiresAt <= now) cache.delete(stale);
+    for (const oldest of cache.keys()) {
+      if (cache.size <= MAX_CACHED_TOKENS) break;
+      cache.delete(oldest);
+    }
   }
 
   #once<T>(key: string, load: () => Promise<T>): Promise<T> {

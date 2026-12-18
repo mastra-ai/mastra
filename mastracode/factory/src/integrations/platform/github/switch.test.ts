@@ -2,9 +2,12 @@ import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../../boards/registry.js';
+import { fakeRouteAuth } from '../../../routes/test-utils.js';
+import type { TestAuthUser } from '../../../routes/test-utils.js';
 import type { IntegrationContext } from '../../base.js';
 import { listPullRequestSubscriptionsForWebhook, subscribeToPullRequest } from '../../github/subscriptions.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
+import { buildPlatformConnectRoutes } from '../connect/routes.js';
 import { startFakePlatform } from '../foundation/test-utils.js';
 import type { FakePlatform } from '../foundation/test-utils.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
@@ -12,7 +15,7 @@ import { FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
 import { PlatformGithubIntegration } from './integration.js';
 import { PlatformGithubModes } from './mode.js';
 import type { PlatformGithubModeStorage } from './mode.js';
-import { planGithubSwitch } from './switch.js';
+import { ownedScans, planGithubSwitch } from './switch.js';
 import { startFakeGithub } from './test-utils.js';
 
 const FUTURE = '2099-01-01T00:00:00.000Z';
@@ -139,6 +142,7 @@ async function setup(
 
   return {
     platform,
+    github,
     seed,
     sourceControl,
     legacy,
@@ -184,6 +188,17 @@ async function setup(
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
       }),
+    /** The shared Platform connect routes, as `user` of their org, an admin unless `admins` leaves them out. */
+    connectRoutes: (user: TestAuthUser, admins: readonly string[] = [user.workosId]) => {
+      const routes = new Hono();
+      routes.use('*', async (c, next) => {
+        c.set('factoryAuthUser' as never, user as never);
+        await next();
+      });
+      const auth = fakeRouteAuth({ isOrganizationAdmin: async (_orgId, userId) => admins.includes(userId) });
+      mountApiRoutes(routes as never, buildPlatformConnectRoutes({ auth, providers: integration.platformConnectProviders() }));
+      return routes;
+    },
     status: () => app.request('/web/integrations/platform/github/switch'),
     githubStatus: () => app.request('/web/github/status'),
     switchApps: () => app.request('/web/integrations/platform/github/switch', { method: 'POST' }),
@@ -497,7 +512,7 @@ describe('GitHub app switch', () => {
   });
 
   it('picks up the accounts the app is installed on after the switch, like the legacy app does', async () => {
-    const { switchApps, githubStatus, install, modes, platform } = await setup();
+    const { switchApps, githubStatus, install, modes, github } = await setup();
     expect((await switchApps()).status).toBe(200);
     await install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', {
       installationId: 910,
@@ -525,10 +540,10 @@ describe('GitHub app switch', () => {
     await expect(modes.orgsForInstallation(910)).resolves.toEqual(['org-1']);
 
     // The apps are re-read at most every few minutes, not on every status check.
-    const contextReads = () => platform.requests.filter(request => request.path.endsWith('/context')).length;
-    const before = contextReads();
+    const scans = () => github.calls('/installation/repositories', 'GET').length;
+    const before = scans();
     expect((await githubStatus()).status).toBe(200);
-    expect(contextReads()).toBe(before);
+    expect(scans()).toBe(before);
   });
 
   it("never records another org's installation when it picks up new ones", async () => {
@@ -704,6 +719,99 @@ describe('GitHub app switch', () => {
       );
     expect((await target('910')).map(row => row.orgId)).toEqual(['org-1']);
     expect(await target('900')).toEqual([]);
+  });
+
+  it("moves a reinstalled account's links once a conflict that held the move back is cleared", async () => {
+    const { switchApps, githubStatus, install, linked, linkRepository, sourceControl, modes } = await setup();
+    expect((await switchApps()).status).toBe(200);
+    // The project is also linked through a row for the new installation, so the move would link it twice.
+    const duplicate = await sourceControl.installations.upsert({
+      orgId: 'org-1',
+      connectedByUserId: 'admin-1',
+      externalId: '910',
+      accountName: 'acme',
+      accountType: 'Organization',
+    });
+    const conflicting = await linkRepository(duplicate.id, '102', 'acme/docs');
+    await install('conn-github-acme', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-acme', {
+      installationId: 910,
+      account: 'acme',
+      repositories: [101, 102],
+    });
+    const recorded = async () => (await modes.get('org-1')).installations?.map(installation => installation.installationId);
+
+    expect((await githubStatus()).status).toBe(200);
+    // Kept, so the next refresh can still move it.
+    expect(await recorded()).toEqual([900, 910]);
+    expect((await sourceControl.installations.get({ orgId: 'org-1', id: linked.connection.installationId }))?.externalId).toBe(
+      '900',
+    );
+
+    // An admin clears the duplicate, and the apps are next re-read.
+    await sourceControl.projectRepositories.unlink({ orgId: 'org-1', id: conflicting.link.id });
+    await sourceControl.connections.delete({ orgId: 'org-1', id: conflicting.connection.id });
+    const later = Date.now() + 6 * 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    expect((await githubStatus()).status).toBe(200);
+
+    expect(await recorded()).toEqual([910]);
+    const rows = await sourceControl.installations.list({ orgId: 'org-1' });
+    expect(rows.map(row => row.externalId)).toEqual(['910']);
+    expect((await sourceControl.connections.list({ orgId: 'org-1', factoryProjectId: linked.connection.factoryProjectId }))
+      .map(connection => connection.installationId)).toEqual([rows[0]!.id]);
+  });
+
+  it("keeps a recorded connection's reinstall on the same account, even unclaimed, and nothing else unclaimed", () => {
+    const recorded = [{ accountLogin: 'acme', installationId: 900, connectionId: 'conn-github' }];
+    const scan = (connectionId: string, installationId: number, accountLogin: string) => ({
+      connectionId,
+      installationId,
+      accountLogin,
+      accountType: 'Organization',
+      repositoryIds: new Set<string>(),
+    });
+
+    expect(
+      ownedScans({
+        scans: [scan('conn-github', 910, 'Acme'), scan('conn-github', 920, 'globex'), scan('conn-other', 930, 'acme')],
+        claimed: new Set(),
+        legacy: [],
+        recorded,
+      }).map(owned => owned.installationId),
+    ).toEqual([910]);
+  });
+
+  it("lists and reconnects only an org's own app connections, and only an admin connects or reconnects", async () => {
+    const { install, connectRoutes, platform, switchApps } = await setup();
+    await install('conn-org-1', FACTORY_GITHUB_PROVIDER_KEY, 'tok-org-1', { installationId: 910, account: 'globex', repositories: [201] });
+    await install('conn-org-2', FACTORY_GITHUB_PROVIDER_KEY, 'tok-org-2', { installationId: 920, account: 'initech', repositories: [301] }, 'org-2');
+    const admin1 = connectRoutes({ workosId: 'admin-1', organizationId: 'org-1' });
+    const admin2 = connectRoutes({ workosId: 'admin-2', organizationId: 'org-2' });
+    const ids = async (routes: Hono) =>
+      ((await (await routes.request('/web/integrations/platform/github/connections')).json()) as {
+        connections: Array<{ id: string }>;
+      }).connections.map(connection => connection.id);
+    const reconnect = (routes: Hono, id: string) =>
+      routes.request(`/web/integrations/platform/github/connections/${id}/reconnect-session`, { method: 'POST' });
+
+    // conn-github is unclaimed and on no org's record yet, so neither lists it.
+    expect(await ids(admin1)).toEqual(['conn-org-1']);
+    expect(await ids(admin2)).toEqual(['conn-org-2']);
+    expect((await reconnect(admin2, 'conn-org-1')).status).toBe(404);
+    expect((await reconnect(admin1, 'conn-github')).status).toBe(404);
+    expect((await reconnect(admin1, 'conn-org-1')).status).toBe(201);
+
+    const member = connectRoutes({ workosId: 'member-1', organizationId: 'org-1' }, []);
+    const refused = await member.request('/web/integrations/platform/github/connect-session', { method: 'POST' });
+    expect(refused.status).toBe(403);
+    await expect(refused.json()).resolves.toMatchObject({ error: 'organization_admin_required' });
+    expect((await reconnect(member, 'conn-org-1')).status).toBe(403);
+    expect(platform.requests.filter(request => request.path.includes('session'))).toHaveLength(1);
+
+    // Switching on acme, which org-1 holds on the legacy app, makes conn-github org-1's without claiming it.
+    expect((await switchApps()).status).toBe(200);
+    expect(await ids(admin1)).toEqual(['conn-github', 'conn-org-1']);
+    expect(await ids(admin2)).toEqual(['conn-org-2']);
   });
 
   it('lets exactly one of two concurrent switches move the installations', async () => {

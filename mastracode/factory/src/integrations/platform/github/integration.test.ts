@@ -57,6 +57,11 @@ const pullRequest = {
   updatedAt: '2026-07-02T00:00:00Z',
 };
 
+/** A minted token's expiry: GitHub's installation tokens last an hour. */
+function inAnHour(): string {
+  return new Date(Date.now() + 60 * 60_000).toISOString();
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(status === 204 ? null : JSON.stringify(data), {
     status,
@@ -672,7 +677,7 @@ describe('PlatformGithubIntegration', () => {
     const integration = createIntegration(fetchImpl);
 
     await expect(
-      integration.versionControl.getPullRequestAssigneeLogins?.(['user-42', 'user-7', 'user-42']),
+      integration.versionControl.getPullRequestAssigneeLogins?.({ orgId: 'org-1', userIds: ['user-42', 'user-7', 'user-42'] }),
     ).resolves.toEqual(['grace']);
   });
 
@@ -1053,7 +1058,7 @@ describe('PlatformGithubIntegration', () => {
     const { sourceControl } = await createPlatformStorageForTests();
     const fetchImpl = vi
       .fn<typeof fetch>()
-      .mockResolvedValue(json({ token: 'ghs_scoped', expiresAt: '2026-07-21T18:00:00Z' }));
+      .mockResolvedValue(json({ token: 'ghs_scoped', expiresAt: inAnHour() }));
     const integration = createIntegration(fetchImpl);
     integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
     const installation = await integration.versionControl.registerInstallation({
@@ -1112,7 +1117,7 @@ describe('PlatformGithubIntegration', () => {
     it('mints one token naming every repository of a single installation', async () => {
       const fetchImpl = vi
         .fn<typeof fetch>()
-        .mockResolvedValue(json({ token: 'ghs_environment', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockResolvedValue(json({ token: 'ghs_environment', expiresAt: inAnHour() }));
       const { integration, repositories } = await seed(fetchImpl);
 
       const access = await integration.versionControl.getRepositoriesAccess!({
@@ -1148,8 +1153,8 @@ describe('PlatformGithubIntegration', () => {
     it("returns each repository's access under the group token without widening its own token", async () => {
       const fetchImpl = vi
         .fn<typeof fetch>()
-        .mockResolvedValueOnce(json({ token: 'ghs_environment', expiresAt: '2026-07-21T18:00:00Z' }))
-        .mockResolvedValueOnce(json({ token: 'ghs_docs_only', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockResolvedValueOnce(json({ token: 'ghs_environment', expiresAt: inAnHour() }))
+        .mockResolvedValueOnce(json({ token: 'ghs_docs_only', expiresAt: inAnHour() }));
       const { integration, repositories } = await seed(fetchImpl);
       const [app, docs] = repositories;
 
@@ -1213,7 +1218,7 @@ describe('PlatformGithubIntegration', () => {
       let minted = 0;
       const fetchImpl = vi
         .fn<typeof fetch>()
-        .mockImplementation(async () => json({ token: `ghs_${++minted}`, expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockImplementation(async () => json({ token: `ghs_${++minted}`, expiresAt: inAnHour() }));
       const { integration, acme } = await seed(fetchImpl);
       const many = await integration.versionControl.registerRepositories({
         orgId: 'org-1',
@@ -1255,7 +1260,7 @@ describe('PlatformGithubIntegration', () => {
           ],
         }),
       )
-      .mockResolvedValueOnce(json({ token: 'ghs_installation', expiresAt: '2026-07-21T18:00:00Z' }));
+      .mockResolvedValueOnce(json({ token: 'ghs_installation', expiresAt: inAnHour() }));
     const integration = createIntegration(fetchImpl);
 
     await expect(integration.mintInstallationToken(7)).resolves.toBe('ghs_installation');
@@ -1437,7 +1442,7 @@ describe('PlatformGithubIntegration', () => {
       const { sourceControl } = await createPlatformStorageForTests();
       const fetchImpl = vi
         .fn<typeof fetch>()
-        .mockImplementation(async () => json({ token: 'ghs_scoped', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockImplementation(async () => json({ token: 'ghs_scoped', expiresAt: inAnHour() }));
       const integration = createIntegration(fetchImpl);
       integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
       const installation = await integration.versionControl.registerInstallation({
@@ -1459,6 +1464,127 @@ describe('PlatformGithubIntegration', () => {
 
       // Expired grants re-mint through the platform.
       vi.advanceTimersByTime(20 * 60_000 + 1_000);
+      await integration.versionControl.getRepositoryAccess(input);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never hands a set the grant of one of its repositories, nor the other way round', async () => {
+    const { sourceControl } = await createPlatformStorageForTests();
+    let minted = 0;
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => json({ token: `ghs_${++minted}`, expiresAt: inAnHour() }));
+    const integration = createIntegration(fetchImpl);
+    integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
+    const installation = await integration.versionControl.registerInstallation({
+      orgId: 'org-1',
+      userId: 'user-1',
+      installation: { externalId: '7', accountName: 'acme', accountType: 'Organization' },
+    });
+    const [repository] = await integration.versionControl.registerRepositories({
+      orgId: 'org-1',
+      installationId: installation.id,
+      repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+    });
+
+    // Asked at once, so a shared mint would hand one kind's answer to the other.
+    const [one, set] = await Promise.all([
+      integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId: repository!.id }),
+      integration.versionControl.getRepositoriesAccess!({ orgId: 'org-1', repositoryIds: [repository!.id] }),
+    ]);
+    expect(one).not.toHaveProperty('repositories');
+    expect(set).toMatchObject({ repositories: { [repository!.id]: { cloneUrl: 'https://github.com/acme/app.git' } } });
+
+    // And from the cache.
+    const again = await integration.versionControl.getRepositoriesAccess!({
+      orgId: 'org-1',
+      repositoryIds: [repository!.id],
+    });
+    expect(again).toBe(set);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("mints for a repository's new installation once it moved, though its old grant is still cached", async () => {
+    const { sourceControl } = await createPlatformStorageForTests();
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async input => {
+      const installationId = /installations\/(\d+)\/token/.exec(String(input))?.[1];
+      return json({ token: `ghs_${installationId}`, expiresAt: inAnHour() });
+    });
+    const integration = createIntegration(fetchImpl);
+    const storage = sourceControl.forIntegration('github');
+    integration.versionControl.initialize({ storage });
+    const old = await integration.versionControl.registerInstallation({
+      orgId: 'org-1',
+      userId: 'user-1',
+      installation: { externalId: '7', accountName: 'acme', accountType: 'Organization' },
+    });
+    const replacement = await integration.versionControl.registerInstallation({
+      orgId: 'org-1',
+      userId: 'user-1',
+      installation: { externalId: '8', accountName: 'acme', accountType: 'Organization' },
+    });
+    const [repository] = await integration.versionControl.registerRepositories({
+      orgId: 'org-1',
+      installationId: old.id,
+      repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+    });
+    const input = { orgId: 'org-1', repositoryId: repository!.id };
+    const sets = { orgId: 'org-1', repositoryIds: [repository!.id] };
+
+    expect((await integration.versionControl.getRepositoryAccess(input)).authorization).toMatchObject({
+      token: 'ghs_7',
+    });
+    expect((await integration.versionControl.getRepositoriesAccess!(sets))?.authorization).toMatchObject({
+      token: 'ghs_7',
+    });
+    await storage.repositories.migrateInstallation({
+      orgId: 'org-1',
+      id: repository!.id,
+      newInstallationId: replacement.id,
+    });
+
+    expect((await integration.versionControl.getRepositoryAccess(input)).authorization).toMatchObject({
+      token: 'ghs_8',
+    });
+    expect((await integration.versionControl.getRepositoriesAccess!(sets))?.authorization).toMatchObject({
+      token: 'ghs_8',
+    });
+  });
+
+  it('stops reusing a grant before its token has too little life left for a sandbox', async () => {
+    vi.useFakeTimers();
+    try {
+      const { sourceControl } = await createPlatformStorageForTests();
+      // The platform hands out a token it minted a while ago: it expires in 40 minutes.
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () =>
+          json({ token: 'ghs_scoped', expiresAt: new Date(Date.now() + 40 * 60_000).toISOString() }),
+        );
+      const integration = createIntegration(fetchImpl);
+      integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
+      const installation = await integration.versionControl.registerInstallation({
+        orgId: 'org-1',
+        userId: 'user-1',
+        installation: { externalId: '7', accountName: 'acme', accountType: 'Organization' },
+      });
+      const [repository] = await integration.versionControl.registerRepositories({
+        orgId: 'org-1',
+        installationId: installation.id,
+        repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+      });
+      const input = { orgId: 'org-1', repositoryId: repository!.id };
+
+      await integration.versionControl.getRepositoryAccess(input);
+      vi.advanceTimersByTime(4 * 60_000);
+      await integration.versionControl.getRepositoryAccess(input);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      // Five minutes on, a sandbox given it would see it expire before its 30-minute refresh.
+      vi.advanceTimersByTime(60_000 + 1_000);
       await integration.versionControl.getRepositoryAccess(input);
       expect(fetchImpl).toHaveBeenCalledTimes(2);
     } finally {
@@ -1492,7 +1618,7 @@ describe('PlatformGithubIntegration', () => {
     const pending = Array.from({ length: 5 }, () => integration.versionControl.getRepositoryAccess(input));
     await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalled());
     await new Promise(resolve => setTimeout(resolve, 20));
-    for (const mint of mints) mint(json({ token: 'ghs_scoped', expiresAt: '2026-07-21T18:00:00Z' }));
+    for (const mint of mints) mint(json({ token: 'ghs_scoped', expiresAt: inAnHour() }));
     const grants = await Promise.all(pending);
 
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -1504,7 +1630,7 @@ describe('PlatformGithubIntegration', () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(json({ error: 'Per-installation token mint rate limit exceeded.' }, 429))
-      .mockResolvedValueOnce(json({ token: 'ghs_scoped', expiresAt: '2026-07-21T18:00:00Z' }));
+      .mockResolvedValueOnce(json({ token: 'ghs_scoped', expiresAt: inAnHour() }));
     const integration = createIntegration(fetchImpl);
     integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
     const installation = await integration.versionControl.registerInstallation({
@@ -2340,7 +2466,7 @@ describe('PlatformGithubIntegration', () => {
             headers: { 'content-type': 'application/json' },
           }),
         )
-        .mockResolvedValueOnce(json({ token: 'ghs_recovered', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockResolvedValueOnce(json({ token: 'ghs_recovered', expiresAt: inAnHour() }));
 
       const integration = createIntegration(fetchImpl);
       integration.versionControl.initialize({ storage });
@@ -2396,7 +2522,7 @@ describe('PlatformGithubIntegration', () => {
             headers: { 'content-type': 'application/json' },
           }),
         )
-        .mockResolvedValueOnce(json({ token: 'ghs_recovered', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockResolvedValueOnce(json({ token: 'ghs_recovered', expiresAt: inAnHour() }));
 
       const integration = createIntegration(fetchImpl);
       integration.versionControl.initialize({ storage });
@@ -2432,7 +2558,7 @@ describe('PlatformGithubIntegration', () => {
         });
       const fetchImpl = vi.fn<typeof fetch>(async input =>
         String(input).includes('/installations/789/token')
-          ? json({ token: 'ghs_live', expiresAt: '2026-07-21T18:00:00Z' })
+          ? json({ token: 'ghs_live', expiresAt: inAnHour() })
           : dead(),
       );
 
@@ -2470,7 +2596,7 @@ describe('PlatformGithubIntegration', () => {
       await seedThirdInstall(storage);
       const fetchImpl = vi.fn<typeof fetch>(async input =>
         String(input).includes('/installations/456/token')
-          ? json({ token: 'ghs_older_live', expiresAt: '2026-07-21T18:00:00Z' })
+          ? json({ token: 'ghs_older_live', expiresAt: inAnHour() })
           : new Response(JSON.stringify({ error: 'Installation not found' }), {
               status: 404,
               headers: { 'content-type': 'application/json' },
@@ -2496,9 +2622,9 @@ describe('PlatformGithubIntegration', () => {
       const fetchImpl = vi.fn<typeof fetch>(async input => {
         const url = String(input);
         if (url.includes('/installations/789/token'))
-          return json({ token: 'ghs_newest', expiresAt: '2026-07-21T18:00:00Z' });
+          return json({ token: 'ghs_newest', expiresAt: inAnHour() });
         if (url.includes('/installations/456/token'))
-          return json({ token: 'ghs_older', expiresAt: '2026-07-21T18:00:00Z' });
+          return json({ token: 'ghs_older', expiresAt: inAnHour() });
         return new Response(JSON.stringify({ error: 'Installation not found' }), {
           status: 404,
           headers: { 'content-type': 'application/json' },

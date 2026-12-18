@@ -15,6 +15,7 @@ import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../
 import type { PlatformProviderConnection } from '../../../factory/services/platformConnect';
 import type { GithubStatus } from '../../../workspaces/services/github';
 import type { GithubSwitchMissing, GithubSwitchStatus } from '../../../workspaces/services/githubApps';
+import { FACTORY_GITHUB_APP_NAME } from '../GithubAppsSwitch';
 import { SourceControlConnections } from '../SourceControlConnections';
 
 const authCalls: string[] = [];
@@ -410,6 +411,30 @@ describe('Switching GitHub to the GitHub app', () => {
         expect(within(rowOf('acme')).getByRole('link', { name: 'Manage GitHub app connection' })).toBeInTheDocument(),
       );
       expect(calls.switches).toBe(1);
+    });
+
+    it("says what holds the switch back once the app is installed but can't yet reach everything", async () => {
+      const calls = serve({
+        githubStatus: fresh,
+        switchStatus: {
+          mode: 'legacy',
+          switchedAt: null,
+          connections: [{ id: 'conn-github', status: 'active', accountLogin: 'acme' }],
+          available: [],
+          plan: {
+            ready: false,
+            missing: { ...noneMissing(), unreadable: [{ connectionId: 'conn-github', message: 'GitHub is down' }] },
+          },
+        },
+      });
+      renderSourceControl();
+
+      const blockers = await within(sourceControl()).findByRole('list', { name: 'Before you can switch' });
+      expect(
+        within(blockers).getByText(`Couldn't read the ${FACTORY_GITHUB_APP_NAME}: GitHub is down`),
+      ).toBeInTheDocument();
+      expect(within(sourceControl()).queryByText('Switch to the GitHub app')).not.toBeInTheDocument();
+      expect(calls.switches).toBe(0);
     });
 
     it('shows GitHub connected when another admin switched the org after its status was read', async () => {
