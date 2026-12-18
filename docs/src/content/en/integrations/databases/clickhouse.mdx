@@ -287,62 +287,62 @@ Don't point an embedded backend like DuckDB at a path inside an ephemeral contai
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this storage instance.',
-    isOptional: false,
-  },
-  {
-    name: 'url',
-    type: 'string',
-    description:
-      'ClickHouse server URL (for example, `https://your-instance.clickhouse.cloud:8443` or `http://localhost:8123`). Required when not passing a pre-configured `client`.',
-    isOptional: true,
-  },
-  {
-    name: 'username',
-    type: 'string',
-    description: 'ClickHouse username. Required when not passing a pre-configured `client`.',
-    isOptional: true,
-  },
-  {
-    name: 'password',
-    type: 'string',
-    description:
-      'ClickHouse password. Required when not passing a pre-configured `client`. It can be an empty string for the default user on a local instance.',
-    isOptional: true,
-  },
-  {
-    name: 'client',
-    type: 'ClickHouseClient',
-    description:
-      'Pre-configured ClickHouse client from `@clickhouse/client`. Use this when you need custom request settings. Mutually exclusive with the credential fields above.',
-    isOptional: true,
-  },
-  {
-    name: 'ttl',
-    type: 'object',
-    description:
-      'Per-table TTL configuration applied at table creation time. Accepts row-level and column-level TTLs in interval units from `NANOSECOND` through `YEAR`.',
-    isOptional: true,
-  },
-  {
-    name: 'replication',
-    type: '{ cluster?: string; zookeeperPath?: string; replicaName?: string }',
-    description:
-      'Opt-in replicated table configuration for multi-replica ClickHouse clusters. When set, Mastra creates replicated MergeTree tables. When `cluster` is set, Mastra also adds `ON CLUSTER` to Mastra-owned data definition language (DDL).',
-    isOptional: true,
-  },
-  {
-    name: 'disableInit',
-    type: 'boolean',
-    description:
-      'When `true`, the store does not run table creation or migrations on first use. Call `storage.init()` explicitly from your deployment scripts.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+      isOptional: false,
+    },
+    {
+      name: 'url',
+      type: 'string',
+      description:
+        'ClickHouse server URL (for example, `https://your-instance.clickhouse.cloud:8443` or `http://localhost:8123`). Required when not passing a pre-configured `client`.',
+      isOptional: true,
+    },
+    {
+      name: 'username',
+      type: 'string',
+      description: 'ClickHouse username. Required when not passing a pre-configured `client`.',
+      isOptional: true,
+    },
+    {
+      name: 'password',
+      type: 'string',
+      description:
+        'ClickHouse password. Required when not passing a pre-configured `client`. It can be an empty string for the default user on a local instance.',
+      isOptional: true,
+    },
+    {
+      name: 'client',
+      type: 'ClickHouseClient',
+      description:
+        'Pre-configured ClickHouse client from `@clickhouse/client`. Use this when you need custom request settings. Mutually exclusive with the credential fields above.',
+      isOptional: true,
+    },
+    {
+      name: 'ttl',
+      type: 'object',
+      description:
+        'Per-table TTL configuration applied at table creation time. Accepts row-level and column-level TTLs in interval units from `NANOSECOND` through `YEAR`.',
+      isOptional: true,
+    },
+    {
+      name: 'replication',
+      type: '{ cluster?: string; zookeeperPath?: string; replicaName?: string }',
+      description:
+        'Opt-in replicated table configuration for multi-replica ClickHouse clusters. When set, Mastra creates replicated MergeTree tables. When `cluster` is set, Mastra also adds `ON CLUSTER` to Mastra-owned data definition language (DDL).',
+      isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description:
+        'When `true`, the store does not run table creation or migrations on first use. Call `storage.init()` explicitly from your deployment scripts.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
 />
 
 `ClickhouseStore` also accepts every option from `ClickHouseClientConfigOptions` (such as `database`, `request_timeout`, `compression`, `keep_alive`, and `max_open_connections`).

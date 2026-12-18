@@ -155,5 +155,6 @@ export { createKnowledgeImportersStorageTests } from './importers';
 export { createKnowledgeSequenceTests } from './sequences';
 export { createKnowledgeImporterExportDDLTests, createKnowledgeImporterHostTests } from './importer-host';
 export { createKnowledgeHostedImporterHostTests } from './hosted-host';
+export { createKnowledgeImporterReadbackTests } from './importer-readback';
 export type { KnowledgeImporterHostFixture } from './importer-host';
 export type { KnowledgeImportersFixture } from './importers';

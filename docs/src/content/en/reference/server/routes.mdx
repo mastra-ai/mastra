@@ -161,10 +161,10 @@ Both routes return:
 
 <PropertiesTable
   content={[
-  { name: 'resourceId', type: 'string', isOptional: true, description: 'Resource ID for the memory thread.' },
-  { name: 'threadId', type: 'string', description: 'Thread containing the pending signals.' },
-  { name: 'signalIds', type: 'string[]', description: 'Between 1 and 1,000 nonempty signal IDs to cancel.' },
-]}
+    { name: 'resourceId', type: 'string', isOptional: true, description: 'Resource ID for the memory thread.' },
+    { name: 'threadId', type: 'string', description: 'Thread containing the pending signals.' },
+    { name: 'signalIds', type: 'string[]', description: 'Between 1 and 1,000 nonempty signal IDs to cancel.' },
+  ]}
 />
 
 The response is `{ cancelledSignalIds: string[] }`, containing the IDs cancelled by the server process handling the request. For an evented agent whose run keeps its signals in [storage that keeps pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), that includes the signals the process cancelled in storage, in the cases [`Agent.cancelQueuedMessages()`](/reference/agents/agent#cancelqueuedmessagesoptions) lists, and the response waits for that cancellation. When the storage call fails, the route returns an error response, HTTP 500 unless the error carries another status. Duplicates appear once. Unknown IDs and signals already handed to execution or another owner aren't included. Invalid bodies return HTTP 400.

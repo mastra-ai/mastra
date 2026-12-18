@@ -27,6 +27,12 @@
     "gpt-oss-120b"
   ],
   "reasoning": {
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "glm-latest": [
       {
         "type": "effort",
@@ -45,19 +51,13 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "glm-flash-latest": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "glm-flash-latest": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
