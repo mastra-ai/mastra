@@ -2277,6 +2277,41 @@ describe.each(['batch-with-updates', 'realtime'] as const)(
       }
     });
 
+    it('sets the end time of a span that is rebuilt from a snapshot before it ends', async () => {
+      const storage = new InMemoryStore();
+      const observability = new Observability({
+        configs: {
+          default: {
+            serviceName: 'filtered-end',
+            exporters: [new MastraStorageExporter({ strategy, maxBatchWaitMs: 60_000 })],
+            // The tool call's start is stored and its end is dropped. The generic span is never stored.
+            spanFilter: span => span.type !== SpanType.GENERIC && !(span.type === SpanType.TOOL_CALL && span.endTime),
+          },
+        },
+      });
+      const mastra = new Mastra({ storage, observability, logger: false });
+      try {
+        const tracing = observability.getDefaultInstance()!;
+        const tool = tracing.startSpan({ type: SpanType.TOOL_CALL, name: 'tool', input: { city: 'Paris' } });
+        const generic = tracing.startSpan({ type: SpanType.GENERIC, name: 'never stored' });
+        const snapshots = structuredClone([tool.snapshot(), generic.snapshot()]);
+        await tracing.flush();
+
+        const rebuiltTool = tracing.rebuildSpan(snapshots[0]!);
+        rebuiltTool.end({ output: 'not stored' });
+        tracing.rebuildSpan(snapshots[1]!).end();
+        await tracing.flush();
+
+        const observabilityStore = await storage.getStore('observability');
+        const stored = (await observabilityStore?.getSpan({ traceId: tool.traceId, spanId: tool.id }))?.span;
+        expect(stored?.endedAt).toEqual(rebuiltTool.endTime);
+        expect(stored?.output).toBeFalsy();
+        expect(await observabilityStore?.getSpan({ traceId: generic.traceId, spanId: generic.id })).toBeNull();
+      } finally {
+        await mastra.shutdown();
+      }
+    });
+
     it('keeps an update that is retried after a storage failure', async () => {
       const storage = new InMemoryStore();
       const observability = new Observability({
