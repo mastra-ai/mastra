@@ -1,6 +1,53 @@
 import type { KnowledgeStorage } from './base';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 
+export type Resolver = (sourceId: string, externalId?: string) => string | Promise<string>;
+export function withdrawalResolver(
+  key: CryptoKey,
+  config: { tenant: string; provider: string; namespace: string; keyVersion: string },
+): Resolver {
+  const { tenant, provider, namespace, keyVersion } = config;
+  if (
+    key.extractable ||
+    key.algorithm.name !== 'HMAC' ||
+    !('hash' in key.algorithm) ||
+    (key.algorithm.hash as Algorithm).name !== 'SHA-256'
+  )
+    throw new KnowledgeUnsupportedCapabilityError('withdrawal key');
+  const sign = async (kind: string, id: string, externalId?: string) => {
+    const fields = [
+      'withdrawal-v1',
+      keyVersion,
+      tenant,
+      provider,
+      namespace,
+      kind,
+      id,
+      ...(externalId === undefined ? [] : [externalId]),
+    ];
+    if (fields.some(value => !value || /[\uD800-\uDFFF]/u.test(value))) return unsupported();
+    const data = fields.map(value => new TextEncoder().encode(value));
+    const bytes = new Uint8Array(data.reduce((n, b) => n + 4 + b.length, 0));
+    let offset = 0;
+    for (const value of data) {
+      new DataView(bytes.buffer).setUint32(offset, value.length);
+      bytes.set(value, offset + 4);
+      offset += 4 + value.length;
+    }
+    const signature = await crypto.subtle.sign('HMAC', key, bytes);
+    return Array.from(new Uint8Array(signature), b => b.toString(16).padStart(2, '0')).join('');
+  };
+  const pin = sign('pin', 'identity');
+  const resolve: Resolver = async (id, externalId) =>
+    `${await pin}:${await sign(externalId === undefined ? 'page' : 'item', id, externalId)}`;
+  profiles.set(resolve, { tenant, provider, namespace, keyVersion, pin });
+  return resolve;
+}
+const profiles = new WeakMap<
+  Resolver,
+  { tenant: string; provider: string; namespace: string; keyVersion: string; pin: Promise<string> }
+>();
+
 type Entity = { kind: 'page' | 'note'; id: string } | { kind: 'item'; id: string; externalId: string };
 type Ref = { namespaceId: string; entity: Entity; version: number };
 type Stamp = { namespaceId: string; generation: string; withdrawalWatermark: string };
@@ -23,6 +70,7 @@ type Row =
   | 'version'
   | 'parent'
   | 'dependency'
+  | 'resolver'
   | 'binding';
 const entityKey = (entity: Entity) =>
   JSON.stringify([entity.kind, entity.id, entity.kind === 'item' ? entity.externalId : null]);
@@ -52,9 +100,10 @@ export class KnowledgeWithdrawalLedger {
   constructor(
     private readonly rows: KnowledgeWithdrawalRows,
     private readonly store?: KnowledgeStorage,
+    private readonly resolve?: Resolver,
   ) {}
-  inTransaction(store: KnowledgeStorage) {
-    return new KnowledgeWithdrawalLedger(this.rows, store);
+  inTransaction(store: KnowledgeStorage, resolve?: Resolver) {
+    return new KnowledgeWithdrawalLedger(this.rows, store, resolve);
   }
   init() {
     return this.rows.init();
@@ -65,6 +114,10 @@ export class KnowledgeWithdrawalLedger {
   async lock() {
     await this.requireReady();
     await this.rows.lock();
+    const pinned = await this.#single('resolver', await this.#latest('resolver'));
+    const profile = this.resolve && profiles.get(this.resolve);
+    if (pinned && (!profile || pinned !== (await profile.pin))) return unknown();
+    if (!pinned && profile && (await this.#single('namespace', 'id'))) return unknown();
   }
   async #single(kind: Row, key: string) {
     const values = await this.rows.values(kind, key);
@@ -75,9 +128,12 @@ export class KnowledgeWithdrawalLedger {
     await this.lock();
     const current = await this.#single('namespace', 'id');
     if (!namespaceId || (current && current !== namespaceId)) return unknown();
+    const profile = this.resolve && profiles.get(this.resolve);
+    if (profile && profile.tenant !== namespaceId) return unknown();
+    if (!current && profile) await this.rows.append('resolver', '0', await profile.pin);
     await this.rows.append('namespace', 'id', namespaceId);
   }
-  async #latest(kind: 'generation' | 'withdrawal') {
+  async #latest(kind: 'generation' | 'withdrawal' | 'resolver') {
     const events = await this.rows.values(kind, 'log');
     return events.reduce((n, v) => (BigInt(v) > n ? BigInt(v) : n), 0n).toString();
   }
@@ -104,8 +160,25 @@ export class KnowledgeWithdrawalLedger {
     await this.lock();
     return (await this.#latest('withdrawal')) !== '0';
   }
-  async bind(id: string, identity: string) {
+  async #verifySources(sources: string[]) {
+    const profile = this.resolve && profiles.get(this.resolve);
+    if (!profile) return;
+    const pin = await profile.pin;
+    if (
+      (await this.#single('resolver', await this.#latest('resolver'))) !== pin ||
+      sources.some(key => !key.startsWith(pin + ':'))
+    )
+      return unknown();
+  }
+  async requireBinding(id: string, identity: string) {
     await this.lock();
+    if (!identity || (await this.#single('binding', id)) !== identity) return unknown();
+  }
+  async bind(id: string, identity: string) {
+    const profile = this.resolve && profiles.get(this.resolve);
+    if (profile && profile.provider !== identity) return unknown();
+    await this.lock();
+    await this.#verifySources([]);
     const previous = await this.#single('binding', id);
     if (!identity || (previous && identity !== previous)) return unknown();
     await this.rows.append('binding', id, identity);
@@ -115,6 +188,7 @@ export class KnowledgeWithdrawalLedger {
   }
   async check(entities: Entity[], sources: string[] = []) {
     await this.lock();
+    await this.#verifySources(sources);
     const pending = [...entities.map(entityKey), ...sources.map(sourceKey)];
     const seen = new Set<string>();
     while (pending.length) {
@@ -134,8 +208,35 @@ export class KnowledgeWithdrawalLedger {
     await this.rows.append('sources', 'all', key);
     await this.rows.append('link', entityKey(entity), key);
   }
-  /** The trusted host supplies verified old/new pairs. Keep every older key readable. */
+  async rotateResolver(stamp: Stamp, next: Resolver, sources: { sourceId: string; externalId?: string }[]) {
+    await this.assertCurrent(stamp);
+    const current = this.resolve && profiles.get(this.resolve);
+    const replacement = profiles.get(next);
+    if (
+      !this.resolve ||
+      !current ||
+      !replacement ||
+      replacement.tenant !== current.tenant ||
+      replacement.provider !== current.provider ||
+      replacement.namespace !== current.namespace ||
+      replacement.keyVersion === current.keyVersion
+    )
+      return unknown();
+    const pairs = [];
+    for (const { sourceId, externalId } of sources)
+      pairs.push({ from: await this.resolve(sourceId, externalId), to: await next(sourceId, externalId) });
+    const pin = await replacement.pin;
+    await this.#rotate(stamp, pairs);
+    const generation = await this.#latest('generation');
+    await this.rows.append('resolver', generation, pin);
+    await this.rows.append('resolver', 'log', generation);
+  }
+  /** Synthetic resolver fixtures have no host key. */
   async rotate(stamp: Stamp, pairs: { from: string; to: string }[]) {
+    if (!this.resolve || profiles.has(this.resolve)) return unknown();
+    await this.#rotate(stamp, pairs);
+  }
+  async #rotate(stamp: Stamp, pairs: { from: string; to: string }[]) {
     await this.assertCurrent(stamp);
     const uncovered = new Set(await this.rows.values('sources', 'all'));
     const aliases = new Map<string, string>();
@@ -237,6 +338,7 @@ export class KnowledgeWithdrawalLedger {
   }
   async mark(input: { groupId: string; entities: Entity[]; sources: string[]; expected?: Ref[]; rootId?: string }) {
     await this.lock();
+    await this.#verifySources(input.sources);
     if (!input.groupId || !(input.entities.length + input.sources.length) || input.sources.some(s => !s))
       return unknown();
     const keys = new Set([...input.entities.map(entityKey), ...input.sources.map(sourceKey)]);

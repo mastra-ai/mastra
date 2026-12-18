@@ -4,43 +4,8 @@ import type { KnowledgeStorage } from './base';
 import type { KnowledgePageWrite } from './pages';
 import { KnowledgeWithdrawnError, requireLedger } from './withdrawal-ledger';
 
-type Resolver = (sourceId: string, externalId?: string) => string | Promise<string>;
-export function withdrawalResolver(
-  key: CryptoKey,
-  config: { tenant: string; provider: string; namespace: string; keyVersion: string },
-): Resolver {
-  const { tenant, provider, namespace, keyVersion } = config;
-  if (
-    key.extractable ||
-    key.algorithm.name !== 'HMAC' ||
-    !('hash' in key.algorithm) ||
-    (key.algorithm.hash as Algorithm).name !== 'SHA-256'
-  )
-    throw new KnowledgeUnsupportedCapabilityError('withdrawal key');
-  return async (id, externalId) => {
-    const fields = [
-      'withdrawal-v1',
-      keyVersion,
-      tenant,
-      provider,
-      namespace,
-      externalId === undefined ? 'page' : 'item',
-      id,
-      ...(externalId === undefined ? [] : [externalId]),
-    ];
-    if (fields.some(value => !value || /[\uD800-\uDFFF]/u.test(value))) return unsupported();
-    const data = fields.map(value => new TextEncoder().encode(value));
-    const bytes = new Uint8Array(data.reduce((n, b) => n + 4 + b.length, 0));
-    let offset = 0;
-    for (const value of data) {
-      new DataView(bytes.buffer).setUint32(offset, value.length);
-      bytes.set(value, offset + 4);
-      offset += 4 + value.length;
-    }
-    const signature = await crypto.subtle.sign('HMAC', key, bytes);
-    return Array.from(new Uint8Array(signature), b => b.toString(16).padStart(2, '0')).join('');
-  };
-}
+import type { Resolver } from './withdrawal-ledger';
+export { withdrawalResolver } from './withdrawal-ledger';
 const operations = new Set<PropertyKey>([
   'getBinding',
   'setBindingAnchor',
@@ -190,6 +155,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
   await requireLedger(store).requireReady();
   if (typeof resolve !== 'function') return unsupported();
   guarded.add(store.getStorageIsolationKey());
+  const recordsFor = (tx: KnowledgeStorage) => requireLedger(tx).inTransaction(tx, resolve);
   function view(raw: KnowledgeStorage, inside: boolean): KnowledgeStorage {
     const transaction: KnowledgeStorage['transaction'] = (fn, options) =>
       raw.transaction(async tx => {
@@ -198,14 +164,14 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
       }, options);
     const run = <T>(entities: Entity[], write: (tx: KnowledgeStorage) => Promise<T>) => {
       const apply = async (tx: KnowledgeStorage) => {
-        await requireLedger(tx).check(entities);
+        await recordsFor(tx).check(entities);
         for (const entity of entities) {
           if (entity.kind !== 'note') continue;
           const record = await tx.getNote({ id: entity.id, read: 'all', includeDeleted: true });
-          if (record) await requireLedger(tx).check([page(record.pageId)]);
+          if (record) await recordsFor(tx).check([page(record.pageId)]);
         }
         const result = await write(tx);
-        const ledger = requireLedger(tx).inTransaction(tx);
+        const ledger = recordsFor(tx);
         for (const entity of entities) await ledger.capture(entity);
         if (
           entities.length &&
@@ -228,7 +194,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
     };
     const rowLock = <T>(lock: () => Promise<T>) => {
       if (!inside) return unsupported();
-      return requireLedger(raw).lock().then(lock);
+      return recordsFor(raw).lock().then(lock);
     };
     const writes: Partial<KnowledgeStorage> = {
       lockPages: ids => rowLock(() => raw.lockPages(ids)),
@@ -242,8 +208,10 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
         run(input.parentId ? [page(input.parentId)] : [], async tx => {
           if (input.children?.length || input.pages?.length) return unsupported();
           const existing = await tx.getScopesByAddress([input.address]);
-          await requireLedger(tx).check(existing.map(scope => page(scope.id)));
-          return tx.materializeScope(input);
+          await recordsFor(tx).check(existing.map(scope => page(scope.id)));
+          const result = await tx.materializeScope(input);
+          await recordsFor(tx).capture(page(result.scope.id));
+          return result;
         }),
       replacePageBodyLinks: input => run([page(input.pageId)], tx => tx.replacePageBodyLinks(input)),
       transaction,
@@ -289,12 +257,12 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           if (!sequenceReads.has(key)) return unsupported;
           return (...args: unknown[]) =>
             run([], async tx => {
-              if (await requireLedger(tx).hasWithdrawals()) return unsupported();
+              if (await recordsFor(tx).hasWithdrawals()) return unsupported();
               return Reflect.apply(method, tx.sequences, args);
             });
         },
       });
-    const ledger = requireLedger(raw).inTransaction(raw);
+    const ledger = recordsFor(raw);
     const importers =
       raw.importers &&
       new Proxy(raw.importers, {
@@ -305,7 +273,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           if (key === 'registerBinding')
             return (input: { id: string; importer: string; target: string }) =>
               run([], async tx => {
-                await requireLedger(tx).bind(input.id, await resolve(JSON.stringify(['binding', input.importer])));
+                await recordsFor(tx).bind(input.id, input.importer);
                 return tx.importers!.registerBinding(input);
               });
           if (key === 'saveNode' || key === 'writeNodes')
@@ -316,9 +284,12 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
               return run(
                 nodes.map(n => page(n.pageId)),
                 async tx => {
-                  const records = requireLedger(tx);
+                  const records = recordsFor(tx);
                   const keys = [];
                   for (const node of nodes) {
+                    const binding = await tx.importers!.getBinding(node.bindingId);
+                    if (!binding) return unsupported();
+                    await records.requireBinding(node.bindingId, binding.importer);
                     const digest = await resolve(node.sourceId);
                     if (!digest) return unsupported();
                     keys.push(digest);
@@ -332,7 +303,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           if (nodeReads.has(key))
             return (...args: unknown[]) =>
               run([], async tx => {
-                if (await requireLedger(tx).hasWithdrawals()) return unsupported();
+                if (await recordsFor(tx).hasWithdrawals()) return unsupported();
                 return Reflect.apply(method, tx.importers, args);
               });
           return operations.has(key) ? method.bind(target) : unsupported;
@@ -352,7 +323,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           return value.bind(target);
         return (...args: unknown[]) =>
           run([], async tx => {
-            const records = requireLedger(tx);
+            const records = recordsFor(tx);
             if (!(await records.hasWithdrawals())) return Reflect.apply(Reflect.get(tx, key), tx, args);
             if (key === 'getScopesByAddress') {
               const scopes = await tx.getScopesByAddress(args[0] as string[]);
