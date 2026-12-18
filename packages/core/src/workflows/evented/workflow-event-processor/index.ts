@@ -889,7 +889,9 @@ export class WorkflowEventProcessor extends EventProcessor {
       entityId: root.workflowId,
       entityName: root.workflowId,
       metadata: { runId: root.runId },
-      startTime: new Date(),
+      // Exporters derive ids of the spans under this one from its start time. Run records saved by
+      // older versions lack it.
+      startTime: saved?.startTime === undefined ? new Date() : new Date(saved.startTime),
       isEvent: false,
       // The span of a resume is a root whose parent is the span it resumed. The saved ids cannot tell
       // a resume made inside a caller's own span from that; exporters then treat that span as a root.

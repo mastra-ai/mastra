@@ -2134,6 +2134,11 @@ export interface ResumeTracingContext {
    * where the resume call sets none of its own.
    */
   traceState?: TraceState;
+  /**
+   * Start of the span in `spanId`, in epoch milliseconds. A process that rebuilds that span to nest
+   * its own spans under it gives exporters the start time the span has in the process that holds it.
+   */
+  startTime?: number;
 }
 
 /** Options for retrieving an existing span or creating a new one from a tracing context. */

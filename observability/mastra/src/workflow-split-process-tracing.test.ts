@@ -104,6 +104,22 @@ describe('evented workflow tracing across processes', () => {
     await expectWholeTraces(1);
   });
 
+  it('gives exporters the start time of the run span in the worker that rebuilds it', async () => {
+    // Exporters such as LangSmith derive the place of a child in the trace from the start of its root.
+    const rebuilt: AnyExportedSpan[] = [];
+    Object.assign(exporter, { onSpanRebuilt: (span: AnyExportedSpan) => void rebuilt.push(span) });
+    const api = await startProcess(false);
+    await startProcess(true);
+
+    const run = await api.getWorkflow('split').createRun();
+    await run.start({ inputData: {} });
+
+    await expect.poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length).toBe(1);
+    const [runSpan] = ended().filter(span => span.type === SpanType.WORKFLOW_RUN);
+    expect(rebuilt.length).toBeGreaterThan(0);
+    expect(new Set(rebuilt.map(span => span.startTime.getTime()))).toEqual(new Set([runSpan!.startTime.getTime()]));
+  });
+
   /** Start in the API process, suspend in the worker, resume from the API process. */
   const expectResumedUnderCaller = async (workflowId: 'paused' | 'pausedUnsaved') => {
     const api = await startProcess(false);
