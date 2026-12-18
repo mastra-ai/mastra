@@ -78,6 +78,9 @@ async function verify(db: Queryable, schema?: string, phase: 'preflight' | 'rebu
   return rows;
 }
 export async function verifiedLinkIndexes(db: Queryable, schema?: string) {
+  // With disableInit the caller needs the domain before it can create the schema.
+  const table = await db.query('SELECT to_regclass($1) AS relation', [qualify(schema, state)]);
+  if (!table.rows[0]?.relation) return false;
   const result = await db.query(
     `SELECT to_jsonb(s)->>'linkLimits' AS phase FROM ${qualify(schema, state)} s WHERE id='knowledge'`,
   );
