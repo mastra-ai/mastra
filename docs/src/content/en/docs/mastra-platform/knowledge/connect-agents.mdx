@@ -22,7 +22,7 @@ Agents reach hosted Knowledge in three ways:
 | Writes are recorded as | The agent run | The person or app token, the MCP client when it's known, and the `agent:` scope | The person and the MCP client |
 | Pinned pages | Delivered on every turn with `pinnedContext` | Delivered on a session's first prompt only with the Claude Code plugin | Not delivered to the session, but admins and members can pin and unpin pages for an audience |
 
-Use agent tools when the answer depends on who the user is. One agent can serve many customers, and each run sees only its customer's scopes. An MCP session can't do this, because it always acts as one `agent:` scope or as the person's role.
+Use agent tools when the answer depends on who the user is. One agent can serve many customers. Each run sees only one customer's data when your server sets that customer's scopes on the run and your access rules grant those scopes nothing else. An MCP session can't do this, because it always acts as one `agent:` scope or as the person's role.
 
 Use the agent Knowledge MCP when a coding agent should work with Knowledge as an agent does. Use the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp) when a person manages the instance.
 
