@@ -169,6 +169,8 @@ export interface TeamsProviderConfigBase {
   chatOptions?: ChannelConfig['chatOptions'];
   /** Resolve the memory `resourceId` before a channel thread is created. See `ChannelConfig.resolveResourceId`. */
   resolveResourceId?: ChannelConfig['resolveResourceId'];
+  /** Pick the agent that runs each channel thread. See `ChannelConfig.dispatchAgent`. */
+  dispatchAgent?: ChannelConfig['dispatchAgent'];
   /** Resolve `waitUntil` from the request's Hono `Context`. See `ChannelConfig.resolveWaitUntil`. */
   resolveWaitUntil?: ChannelConfig['resolveWaitUntil'];
   /** CORS configuration for the generated Teams webhook route. */

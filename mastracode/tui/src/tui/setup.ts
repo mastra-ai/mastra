@@ -512,6 +512,10 @@ export function setupAutocomplete(state: TUIState): void {
         ].filter(command => command.value.startsWith(argumentPrefix.toLowerCase())),
     },
     {
+      name: 'trust',
+      description: 'Review or change trust for this folder',
+    },
+    {
       name: 'schedules',
       description: 'Create and manage recurring prompts for this thread',
     },

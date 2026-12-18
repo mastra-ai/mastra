@@ -41,7 +41,7 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "zai-org/GLM-5.3-Flash-ultra": [
+    "zai-org/GLM-5.3-Flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -53,7 +53,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "zai-org/GLM-5.3-Flash": [
+    "zai-org/GLM-5.3-Flash-ultra": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

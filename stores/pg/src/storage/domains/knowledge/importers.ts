@@ -4,6 +4,7 @@ import type {
   KnowledgeImporterFlushRecord,
   KnowledgeImporterNodeRecord,
   KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
   KnowledgeImporterRunChangeRecord,
   KnowledgeImporterRunRecord,
   KnowledgeImporterRunStartResult,
@@ -23,6 +24,7 @@ export const PG_KNOWLEDGE_IMPORTER_TABLES = {
   runs: 'mastra_knowledge_importer_runs',
   flushes: 'mastra_knowledge_importer_flushes',
   changes: 'mastra_knowledge_importer_run_changes',
+  refusals: 'mastra_knowledge_importer_refusals',
   guard: 'mastra_knowledge_importer_writer_guard',
 } as const;
 
@@ -119,6 +121,14 @@ export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
       digest text NOT NULL,
       receipt jsonb NOT NULL,
       PRIMARY KEY (run_id, generation, seq)
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${t.refusals} (
+      binding_id text NOT NULL REFERENCES ${t.bindings} (id) ON DELETE CASCADE,
+      source_id text COLLATE "C" NOT NULL,
+      external_id text COLLATE "C" NOT NULL,
+      importer text NOT NULL, run_id text NOT NULL, reason text NOT NULL, field text,
+      first_refused_at timestamptz NOT NULL DEFAULT now(), refused_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (binding_id, source_id, external_id)
     )`,
     `CREATE TABLE IF NOT EXISTS ${t.changes} (
       run_id text NOT NULL REFERENCES ${t.runs} (id) ON DELETE CASCADE,
@@ -228,8 +238,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   async dangerouslyClearAll(): Promise<void> {
     const t = this.#t;
     await this.#client.tx(async tx => {
+      const hasRefusals = await tx.one('SELECT to_regclass($1) AS t', [t.refusals]);
       await tx.query(
-        `TRUNCATE ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+        `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
       );
       await tx.query(`UPDATE ${t.guard} SET active_path = 'new', generation = 1, first_write_at = NULL`);
     });
@@ -244,8 +255,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     const provisioned = await this.#client.oneOrNone(`SELECT to_regclass($1) AS t`, [this.#t.guard]);
     if (!provisioned?.t) return;
     const t = this.#t;
+    const hasRefusals = await this.#client.one('SELECT to_regclass($1) AS t', [t.refusals]);
     await this.#client.query(
-      `TRUNCATE ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+      `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
     );
     await this.#client.query(`UPDATE ${t.guard} SET generation = generation + 1, first_write_at = NULL`);
   }
@@ -264,9 +276,13 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       return { status: 'unchanged' as const, binding: existing };
     });
   }
-  async getBinding(id: string) {
-    const row = await this.#client.oneOrNone(`SELECT * FROM ${this.#t.bindings} WHERE id = $1`, [id]);
-    return row ? toBinding(row) : null;
+  async getBinding(id: string, options?: { checkRefusals?: boolean }) {
+    const check = options?.checkRefusals
+      ? `, EXISTS (SELECT 1 FROM ${this.#t.refusals} WHERE binding_id = $1) AS has_refusals`
+      : '';
+    const row = await this.#client.oneOrNone(`SELECT *${check} FROM ${this.#t.bindings} WHERE id = $1`, [id]);
+    if (!row) return null;
+    return check ? { ...toBinding(row), hasRefusals: row.has_refusals } : toBinding(row);
   }
   async setBindingAnchor(input: { bindingId: string; expected: string | null; pageId: string | null }) {
     const row = await this.#client.oneOrNone(
@@ -669,6 +685,58 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       ],
     );
   }
+  async recordRefusals(input: Parameters<NonNullable<KnowledgeImportersStorage['recordRefusals']>>[0]) {
+    const { bindingId, importer, runId, refused, accepted } = input;
+    if (!refused.length && !accepted.length) return;
+    const key = (r: { sourceId: string; externalId: string | null }) =>
+      JSON.stringify([r.sourceId, r.externalId ?? '']);
+    const open = new Map(refused.map(r => [key(r), r]));
+    const landed = accepted.filter(r => !open.has(key(r)));
+    await this.#client.tx(async tx => {
+      if (landed.length)
+        await tx.none(
+          `DELETE FROM ${this.#t.refusals} r USING jsonb_to_recordset($2::jsonb) AS a("sourceId" text,"externalId" text,declared boolean,removed boolean)
+        WHERE (r.external_id <> '' OR r.field IS DISTINCT FROM 'sequence' OR a.declared OR a.removed) AND r.binding_id=$1 AND r.source_id=a."sourceId" AND r.external_id=coalesce(a."externalId",'')`,
+          [bindingId, JSON.stringify(landed)],
+        );
+      if (open.size)
+        await tx.none(
+          `INSERT INTO ${this.#t.refusals} (binding_id,source_id,external_id,importer,run_id,reason,field)
+        SELECT $1,"sourceId",coalesce("externalId",''),$2,$3,reason,field FROM jsonb_to_recordset($4::jsonb) AS r("sourceId" text,"externalId" text,reason text,field text)
+        ON CONFLICT(binding_id,source_id,external_id) DO UPDATE SET run_id=excluded.run_id, reason=excluded.reason,
+          field=CASE WHEN ${this.#t.refusals}.field='sequence' THEN 'sequence' ELSE excluded.field END, refused_at=now()`,
+          [bindingId, importer, runId, JSON.stringify([...open.values()])],
+        );
+    });
+  }
+
+  async listRefusals(
+    bindingId: string,
+    options: Parameters<NonNullable<KnowledgeImportersStorage['listRefusals']>>[1] = {},
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>> {
+    const limit = options.limit ?? 100;
+    const after = options.after === undefined ? null : JSON.parse(options.after);
+    const rows = await this.#client.any(
+      `SELECT source_id AS "sourceId", external_id AS "externalId", importer,run_id AS "runId",reason,field,first_refused_at AS "firstRefusedAt",refused_at AS "refusedAt" FROM ${this.#t.refusals}
+      WHERE binding_id=$1 AND ($2::text IS NULL OR (source_id,external_id)>($2,$3)) AND ($4::text IS NULL OR run_id=$4) AND ($5::text IS NULL OR reason=$5)
+      ORDER BY source_id,external_id LIMIT $6`,
+      [bindingId, after?.[0] ?? null, after?.[1] ?? null, options.runId ?? null, options.reason ?? null, limit + 1],
+    );
+    const items = rows.slice(0, limit).map(row => ({
+      bindingId,
+      sourceId: String(row.sourceId),
+      externalId: String(row.externalId) || null,
+      importer: String(row.importer),
+      runId: String(row.runId),
+      reason: row.reason as KnowledgeImporterRefusalRecord['reason'],
+      field: row.field === null ? null : String(row.field),
+      firstRefusedAt: new Date(row.firstRefusedAt),
+      refusedAt: new Date(row.refusedAt),
+    }));
+    const last = items[limit - 1];
+    return { items, next: rows.length > limit && last ? JSON.stringify([last.sourceId, last.externalId ?? '']) : null };
+  }
+
   async listRunChanges(
     runId: string,
     options: { after?: string; limit?: number } = {},
