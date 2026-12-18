@@ -54,12 +54,12 @@
     "zai-org/GLM-5.3:peft:262144:serving"
   ],
   "reasoning": {
-    "moonshotai/Kimi-K3.1-Pro:peft:262144": [
+    "moonshotai/Kimi-K2.6": [
       {
         "type": "toggle"
       }
     ],
-    "moonshotai/Kimi-K2.6": [
+    "moonshotai/Kimi-K3.1-Pro:peft:262144": [
       {
         "type": "toggle"
       }
@@ -79,16 +79,6 @@
         "type": "toggle"
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16:peft:262144": [
-      {
-        "type": "toggle"
-      }
-    ],
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16:peft:262144": [
       {
         "type": "toggle"
@@ -99,7 +89,99 @@
         "type": "toggle"
       }
     ],
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16:peft:262144": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "openai/gpt-oss-120b:peft:131072": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "openai/gpt-oss-120b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "thinkingmachines/Inkling-2-Mini:peft:262144": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-Small": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-2-Small:peft:262144:serving": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-2-Small": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-Small:peft:262144": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-2-Mini:peft:262144:serving": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-2-Small:peft:262144": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-2-Mini": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214:peft:262144:serving": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:peft:262144": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017:peft:262144:serving": [
       {
         "type": "toggle"
       },
@@ -122,105 +204,37 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017:peft:262144:serving": [
-      {
-        "type": "toggle"
-      },
+    "zai-org/GLM-5.3:peft:262144:serving": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214:peft:262144:serving": [
-      {
-        "type": "toggle"
-      },
+    "zai-org/GLM-5.3-Flash:peft:262144": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "openai/gpt-oss-120b:peft:131072": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "openai/gpt-oss-120b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "thinkingmachines/Inkling-2-Mini": [
+    "zai-org/GLM-5.3-Flash:peft:262144:serving": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "thinkingmachines/Inkling-2-Small:peft:262144:serving": [
+    "zai-org/GLM-5.3:peft:262144": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "thinkingmachines/Inkling-Small": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "thinkingmachines/Inkling-2-Mini:peft:262144:serving": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "thinkingmachines/Inkling-2-Small:peft:262144": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "thinkingmachines/Inkling-2-Mini:peft:262144": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "thinkingmachines/Inkling-Small:peft:262144": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "thinkingmachines/Inkling-2-Small": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "Qwen/Qwen3.6-35B-A3B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen/Qwen3.8-27B:peft:262144": [
+    "Qwen/Qwen3.8-27B": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
         "values": ["low", "medium", "xhigh"]
-      }
-    ],
-    "Qwen/Qwen3.5-397B-A17B:peft:262144": [
-      {
-        "type": "toggle"
       }
     ],
     "Qwen/Qwen4-35B-A3B:peft:262144:serving": [
@@ -237,20 +251,6 @@
         "type": "toggle"
       }
     ],
-    "Qwen/Qwen3.5-4B:peft:262144": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen/Qwen3.8-27B:peft:262144:serving": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      }
-    ],
     "Qwen/Qwen4-35B-A3B": [
       {
         "type": "toggle"
@@ -260,13 +260,24 @@
         "values": ["low", "high", "xhigh"]
       }
     ],
-    "Qwen/Qwen3.8-27B": [
+    "Qwen/Qwen3.5-397B-A17B:peft:262144": [
       {
         "type": "toggle"
-      },
+      }
+    ],
+    "Qwen/Qwen3.5-397B-A17B": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.5-4B:peft:262144": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.6-35B-A3B:peft:262144": [
+      {
+        "type": "toggle"
       }
     ],
     "Qwen/Qwen3.5-4B": [
@@ -283,38 +294,27 @@
         "values": ["low", "high", "xhigh"]
       }
     ],
-    "Qwen/Qwen3.6-35B-A3B:peft:262144": [
+    "Qwen/Qwen3.6-35B-A3B": [
       {
         "type": "toggle"
       }
     ],
-    "Qwen/Qwen3.5-397B-A17B": [
+    "Qwen/Qwen3.8-27B:peft:262144": [
       {
         "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.3-Flash:peft:262144": [
+      },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "xhigh"]
       }
     ],
-    "zai-org/GLM-5.3:peft:262144": [
+    "Qwen/Qwen3.8-27B:peft:262144:serving": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/GLM-5.3:peft:262144:serving": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/GLM-5.3-Flash:peft:262144:serving": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "xhigh"]
       }
     ]
   }
