@@ -70,6 +70,7 @@ async function setup() {
     sourceControl: () => sourceControl,
     fetchIssueState: async input => {
       reads.push(`issue ${input.installationId} ${input.repository}#${input.number}`);
+      if (input.number === 502) throw Object.assign(new Error('bad gateway'), { status: 502 });
       return issues.get(input.number);
     },
     fetchPullRequestState: async input => {
@@ -107,6 +108,7 @@ describe('githubIntakeLookup', () => {
     // Linked to another project of the organization, or not linked at all: nothing is fetched.
     { url: 'https://github.com/mastra-ai/ship/issues/1', result: { status: 'not_linked' }, reads: [] },
     { url: 'https://github.com/someone/else/pull/1', result: { status: 'not_linked' }, reads: [] },
+    { url: 'https://github.com/mastra-ai/mastra/issues/502', result: { status: 'not_found' }, reads: ['issue 41 mastra-ai/mastra#502', 'pr 41 mastra-ai/mastra#502'] },
     { url: 'https://github.com/mastra-ai/mastra/issues/99', result: { status: 'not_found' } },
     { url: 'https://gitlab.com/mastra-ai/mastra/-/issues/12', result: undefined, reads: [] },
     { url: 'https://linear.app/mastra/issue/ENG-1', result: undefined, reads: [] },

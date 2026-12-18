@@ -41,7 +41,7 @@ export function githubIntakeLookup(deps: GithubIntakeLookupDeps): IntakeItemLook
       const read = { installationId, repository, number };
 
       // An issue URL can name a pull request; GitHub redirects it, and the issue read refuses it.
-      const issue = match[3]?.toLowerCase() === 'issues' ? await deps.fetchIssueState(read) : undefined;
+      const issue = match[3]?.toLowerCase() === 'issues' ? await deps.fetchIssueState(read).catch(() => undefined) : undefined;
       const asPullRequest = issue ? undefined : await deps.fetchPullRequestState(read);
       const item = issue ?? asPullRequest;
       if (!item) return { status: 'not_found' };

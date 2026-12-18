@@ -16,7 +16,7 @@ export interface PlatformConnectEventRoute {
   /** Handles one event. Must be idempotent: delivery is at-least-once. */
   handle(event: PlatformConnectEventDelivery): Promise<void>;
   /** Asks the integration to reconcile once, to cover events that may have been missed. */
-  reconcile(): void;
+  reconcile(): void | Promise<void>;
   /**
    * The provider keys whose connections send events the integration handles.
    * Defaults to every provider key of the binding.

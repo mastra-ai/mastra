@@ -502,7 +502,7 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
     return { linear, observed, route: route!, deliveries, adapter };
   }
 
-  it.each([false, true, 'detached', 'rebound'] as const)(
+  it.each([false, true, 'detached', 'rebound', 'unknown-project'] as const)(
     "routes a linear event to Linear's handler, which updates the tracked card (durable: %s)",
     async durable => {
       const fake = await startFakeLinear();
@@ -529,7 +529,11 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
         if (typeof durable === 'string') {
           const workspace = await linear.intake.connectionWorkspace(connectionId);
           vi.spyOn(linear.intake, 'connectionWorkspace').mockResolvedValue(
-            durable === 'detached' ? null : { ...workspace!, linearWorkspaceId: 'new-workspace' },
+            durable === 'detached'
+              ? null
+              : durable === 'unknown-project'
+                ? { ...workspace!, resourceId: 'deleted-project' }
+                : { ...workspace!, linearWorkspaceId: 'new-workspace' },
           );
           expect(await run.start({ inputData: { id } })).toMatchObject({ result: 'missing' });
           expect(observed).toEqual([]);
