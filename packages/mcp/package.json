@@ -1,6 +1,6 @@
 {
   "name": "@mastra/mcp",
-  "version": "2.13.1-alpha.3",
+  "version": "2.13.2",
   "description": "",
   "type": "module",
   "main": "dist/index.js",
@@ -68,7 +68,7 @@
     }
   },
   "devDependencies": {
-    "@ai-sdk/openai-v5": "npm:@ai-sdk/openai@2.0.139",
+    "@ai-sdk/openai-v5": "npm:@ai-sdk/openai@2.0.146",
     "@copilotkit/aimock": "^1.46.0",
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/lint": "workspace:*",

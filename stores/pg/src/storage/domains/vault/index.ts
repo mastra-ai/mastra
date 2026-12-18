@@ -51,6 +51,7 @@ function rowToGrant(row: Record<string, any>): StorageVaultGrant {
     label: row.label,
     hosts: row.hosts,
     credential: row.credential,
+    delegateAgentId: row.delegateAgentId ?? undefined,
     secretCiphertext: row.secretCiphertext ?? undefined,
     createdAt: new Date(row.createdAtZ ?? row.createdAt),
     revokedAt: (row.revokedAtZ ?? row.revokedAt) ? new Date(row.revokedAtZ ?? row.revokedAt) : undefined,
@@ -186,8 +187,8 @@ export class VaultPG extends VaultStorage {
 
   async insertGrant(g: StorageVaultGrant) {
     await this.#client.none(
-      `INSERT INTO ${this.#grants} ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId","createdAtZ","revokedAtZ","keyId",mac)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+      `INSERT INTO ${this.#grants} ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId","createdAtZ","revokedAtZ","keyId",mac,"delegateAgentId")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [
         g.id,
         g.orgId,
@@ -205,6 +206,7 @@ export class VaultPG extends VaultStorage {
         g.revokedAt?.toISOString() ?? null,
         g.keyId,
         g.mac,
+        g.delegateAgentId ?? null,
       ],
     );
   }

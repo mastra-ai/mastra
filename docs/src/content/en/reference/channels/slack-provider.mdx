@@ -40,195 +40,202 @@ await slack.configure({
 
 ## Constructor parameters
 
-`SlackProviderConfig` combines Slack-specific fields, Slack-adapter overrides (`toolDisplay`, `streaming`, `typingStatus`), and a curated subset of [`ChannelConfig`](/reference/agents/channels) options (such as `handlers`, `inlineMedia`, `state`, `resolveResourceId`, and `resolveThreadId`) forwarded to every connected agent. All fields are optional.
+`SlackProviderConfig` combines Slack-specific fields, Slack-adapter overrides (`toolDisplay`, `streaming`, `typingStatus`), and a curated subset of [`ChannelConfig`](/reference/agents/channels) options (such as `handlers`, `inlineMedia`, `state`, `resolveResourceId`, `resolveThreadId`, and `dispatchAgent`) forwarded to every connected agent. All fields are optional.
 
 <PropertiesTable
   content={[
-  {
-    name: 'refreshToken',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Slack App Configuration refresh token, used for automatic token rotation. Single-use; each rotation returns a new pair. Can also be provided later via `configure()`. If omitted, the provider starts unconfigured and cannot create apps until `configure()` is called or tokens are loaded from storage. Generate it under "Your App Configuration Tokens" at api.slack.com/apps.',
-  },
-  {
-    name: 'token',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Slack App Configuration access token for programmatic app creation. Optional, because the provider rotates to a fresh token using `refreshToken` before each app-management API call.',
-  },
-  {
-    name: 'baseUrl',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Public base URL for webhook and OAuth callbacks. Required when calling `connect()` to create apps. Can also be set via `setBaseUrl()` or auto-detected from the Mastra server config. For local development, use a tunnel such as `cloudflared`.',
-  },
-  {
-    name: 'encryptionKey',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Encryption key for sensitive stored data (client secret, signing secret, bot token). Use a 32+ character random string. Can be set via the `MASTRA_ENCRYPTION_KEY` env var. If omitted, secrets are stored in plaintext (not recommended for production).',
-  },
-  {
-    name: 'redirectPath',
-    type: 'string',
-    isOptional: true,
-    defaultValue: '"/"',
-    description: 'Path to redirect to after OAuth completion.',
-  },
-  {
-    name: 'onInstall',
-    type: '(installation: SlackInstallation) => Promise<void>',
-    isOptional: true,
-    description: 'Called when a workspace successfully installs the app.',
-  },
-  {
-    name: 'streaming',
-    type: 'StreamingConfig | false',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      "Stream agent text deltas to Slack as they're generated. Pass `{ updateIntervalMs }` to customize the post-and-edit interval, or `false` to buffer text until step-finish. Disabling streaming restricts `toolDisplay` to static modes.",
-  },
-  {
-    name: 'textFormat',
-    type: "'markdown' | 'plain'",
-    isOptional: true,
-    defaultValue: "'markdown'",
-    description:
-      "Dialect for the agent's final reply text, forwarded to the Slack adapter. `'markdown'` (the default) posts replies as markdown so Slack renders bold text, links, and tables natively. `'plain'` posts literal plain text, the escape hatch for agents prompted to emit Slack mrkdwn. Applies to buffered replies (`streaming: false`) and the streaming fallback; native streaming is always markdown.",
-  },
-  {
-    name: 'textDisplay',
-    type: "'show' | 'hidden'",
-    isOptional: true,
-    defaultValue: "'show'",
-    description:
-      "Whether the agent's reply text is posted to Slack. `'hidden'` never posts it, so the agent's own messages reach Slack only through tools you give it. Tool display, approval prompts, errors, and typing status are unaffected.",
-  },
-  {
-    name: 'toolDisplay',
-    type: 'ToolDisplay',
-    isOptional: true,
-    defaultValue: "'grouped'",
-    description:
-      "How tool calls are rendered in Slack: `'cards'`, `'text'`, `'timeline'`, `'grouped'`, `'hidden'`, or a function. `'hidden'` suppresses tool call/result rendering entirely. `'timeline'` and `'grouped'` require streaming. With `streaming: false`, only static modes are available and the default is `'cards'`.",
-  },
-  {
-    name: 'toolApprovers',
-    type: "'requester' | 'anyone'",
-    isOptional: true,
-    defaultValue: "'anyone'",
-    description:
-      "Who can approve or deny tool calls. By default, anyone in the Slack channel who can see the card can respond. Set `'requester'` to let only the user whose message triggered the call respond when their identity was recorded; without a recorded requester, another channel member may still respond. The action always requires a pending approval in the same thread.",
-  },
-  {
-    name: 'typingStatus',
-    type: 'boolean | TypingStatusFn',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      'Show a typing indicator while the agent works. Set `false` to disable, or pass a function to return custom status text per stream chunk (return `false`, `null`, or `undefined` to leave the current status unchanged for that chunk).',
-  },
-  {
-    name: 'generativeUI',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      '**Experimental.** Gives the agent a `render_card` tool that posts structured cards to Slack as Block Kit. Requires the optional `@json-render/chat` package. With Mastra Connect, pass it through `providerOptions`. See [Generative UI cards](/reference/agents/channels#generative-ui-cards).',
-  },
-  {
-    name: 'nativeCards',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      "Posts cards that fit as Slack's native [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block): a bordered card with a title, subtitle, body, and up to three buttons, like tool approval cards and cards from `render_card`. Other cards, and native cards Slack refuses, are posted as header and section blocks. Button action IDs and notification text stay the same. Set `false` to post every card as header and section blocks. An approval card saved with [`setApprovalCard`](#slack-tools) is used either way.",
-  },
-  {
-    name: 'waitUntil',
-    type: 'WaitUntilFn',
-    isOptional: true,
-    description:
-      "Returns a `waitUntil` for the current Slack webhook request. Required on serverless runtimes where Hono can't bridge the platform's `ExecutionContext` (Vercel, AWS Lambda). Without it, the invocation freezes after the 200 ack and kills the run mid-flight. Pass the bare `waitUntil(promise)` from your platform SDK (for example, `@vercel/functions`). Cloudflare Workers and Netlify users typically don't need this.",
-  },
-  {
-    name: 'resolveWaitUntil',
-    type: 'WaitUntilResolver',
-    isOptional: true,
-    description:
-      "Resolve `waitUntil` from the request's Hono `Context` when the runtime exposes it through the request and core's default doesn't cover it. Resolution order: `waitUntil` → `resolveWaitUntil` → core default.",
-  },
-  {
-    name: 'handlers',
-    type: 'ChannelHandlers',
-    isOptional: true,
-    description:
-      'Override built-in event handlers (`onDirectMessage`, `onMention`). Forwarded to `AgentChannels` for every agent connected via this provider.',
-  },
-  {
-    name: 'inlineMedia',
-    type: "ChannelConfig['inlineMedia']",
-    isOptional: true,
-    description: 'Which media types to send inline to the model.',
-  },
-  {
-    name: 'inlineLinks',
-    type: "ChannelConfig['inlineLinks']",
-    isOptional: true,
-    description: 'Promote URLs in message text to file parts.',
-  },
-  {
-    name: 'threadContext',
-    type: "ChannelConfig['threadContext']",
-    isOptional: true,
-    description: 'Fetch recent thread messages from Slack when the agent joins mid-conversation.',
-  },
-  {
-    name: 'tools',
-    type: "ChannelConfig['tools']",
-    isOptional: true,
-    description:
-      'Whether the channel exposes channel tools (`add_reaction`, `remove_reaction`) via `AgentChannels.getTools()`. These tools are never added to the agent automatically — pass them explicitly via `tools: { ...channels.getTools() }` to use them.',
-  },
-  {
-    name: 'state',
-    type: "ChannelConfig['state']",
-    isOptional: true,
-    description:
-      "State adapter for message deduplication, locking, and subscriptions. Defaults to the `MastraStateAdapter` backed by the Mastra instance's configured storage, so subscriptions persist across restarts.",
-  },
-  {
-    name: 'chatOptions',
-    type: "ChannelConfig['chatOptions']",
-    isOptional: true,
-    description: 'Additional options passed directly to the Chat SDK.',
-  },
-  {
-    name: 'resolveResourceId',
-    type: "ChannelConfig['resolveResourceId']",
-    isOptional: true,
-    description:
-      'Resolves the memory resource ID before a new Slack thread is created. Omitted, agents store Slack threads under `slack:<Slack user id>` and agent controllers under `channel:<Slack thread id>`; use it to map the sender onto your app user id. Return the `defaultResourceId` it receives to keep the built-in owner. Handler-written request context is visible here. Existing threads keep their stored owner.',
-  },
-  {
-    name: 'resolveThreadId',
-    type: "ChannelConfig['resolveThreadId']",
-    isOptional: true,
-    description:
-      'Resolves the Mastra thread id before a new Slack thread is created, after `resolveResourceId`. The id must be unique in the memory store. Existing threads keep their stored id.',
-  },
-  {
-    name: 'logger',
-    type: "SlackAdapterConfig['logger']",
-    isOptional: true,
-    description: "Logger forwarded to the underlying `SlackAdapter`. Defaults to the adapter's `ConsoleLogger`.",
-  },
-]}
+    {
+      name: 'refreshToken',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Slack App Configuration refresh token, used for automatic token rotation. Single-use; each rotation returns a new pair. Can also be provided later via `configure()`. If omitted, the provider starts unconfigured and cannot create apps until `configure()` is called or tokens are loaded from storage. Generate it under "Your App Configuration Tokens" at api.slack.com/apps.',
+    },
+    {
+      name: 'token',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Slack App Configuration access token for programmatic app creation. Optional, because the provider rotates to a fresh token using `refreshToken` before each app-management API call.',
+    },
+    {
+      name: 'baseUrl',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Public base URL for webhook and OAuth callbacks. Required when calling `connect()` to create apps. Can also be set via `setBaseUrl()` or auto-detected from the Mastra server config. For local development, use a tunnel such as `cloudflared`.',
+    },
+    {
+      name: 'encryptionKey',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Encryption key for sensitive stored data (client secret, signing secret, bot token). Use a 32+ character random string. Can be set via the `MASTRA_ENCRYPTION_KEY` env var. If omitted, secrets are stored in plaintext (not recommended for production).',
+    },
+    {
+      name: 'redirectPath',
+      type: 'string',
+      isOptional: true,
+      defaultValue: '"/"',
+      description: 'Path to redirect to after OAuth completion.',
+    },
+    {
+      name: 'onInstall',
+      type: '(installation: SlackInstallation) => Promise<void>',
+      isOptional: true,
+      description: 'Called when a workspace successfully installs the app.',
+    },
+    {
+      name: 'streaming',
+      type: 'StreamingConfig | false',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        "Stream agent text deltas to Slack as they're generated. Pass `{ updateIntervalMs }` to customize the post-and-edit interval, or `false` to buffer text until step-finish. Disabling streaming restricts `toolDisplay` to static modes.",
+    },
+    {
+      name: 'textFormat',
+      type: "'markdown' | 'plain'",
+      isOptional: true,
+      defaultValue: "'markdown'",
+      description:
+        "Dialect for the agent's final reply text, forwarded to the Slack adapter. `'markdown'` (the default) posts replies as markdown so Slack renders bold text, links, and tables natively. `'plain'` posts literal plain text, the escape hatch for agents prompted to emit Slack mrkdwn. Applies to buffered replies (`streaming: false`) and the streaming fallback; native streaming is always markdown.",
+    },
+    {
+      name: 'textDisplay',
+      type: "'show' | 'hidden'",
+      isOptional: true,
+      defaultValue: "'show'",
+      description:
+        "Whether the agent's reply text is posted to Slack. `'hidden'` never posts it, so the agent's own messages reach Slack only through tools you give it. Tool display, approval prompts, errors, and typing status are unaffected.",
+    },
+    {
+      name: 'toolDisplay',
+      type: 'ToolDisplay',
+      isOptional: true,
+      defaultValue: "'grouped'",
+      description:
+        "How tool calls are rendered in Slack: `'cards'`, `'text'`, `'timeline'`, `'grouped'`, `'hidden'`, or a function. `'hidden'` suppresses tool call/result rendering entirely. `'timeline'` and `'grouped'` require streaming. With `streaming: false`, only static modes are available and the default is `'cards'`.",
+    },
+    {
+      name: 'toolApprovers',
+      type: "'requester' | 'anyone'",
+      isOptional: true,
+      defaultValue: "'anyone'",
+      description:
+        "Who can approve or deny tool calls. By default, anyone in the Slack channel who can see the card can respond. Set `'requester'` to let only the user whose message triggered the call respond when their identity was recorded; without a recorded requester, another channel member may still respond. The action always requires a pending approval in the same thread.",
+    },
+    {
+      name: 'typingStatus',
+      type: 'boolean | TypingStatusFn',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        'Show a typing indicator while the agent works. Set `false` to disable, or pass a function to return custom status text per stream chunk (return `false`, `null`, or `undefined` to leave the current status unchanged for that chunk).',
+    },
+    {
+      name: 'generativeUI',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        '**Experimental.** Gives the agent a `render_card` tool that posts structured cards to Slack as Block Kit. Requires the optional `@json-render/chat` package. With Mastra Connect, pass it through `providerOptions`. See [Generative UI cards](/reference/agents/channels#generative-ui-cards).',
+    },
+    {
+      name: 'nativeCards',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        "Posts cards that fit as Slack's native [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block): a bordered card with a title, subtitle, body, and up to three buttons, like tool approval cards and cards from `render_card`. Other cards, and native cards Slack refuses, are posted as header and section blocks. Button action IDs and notification text stay the same. Set `false` to post every card as header and section blocks. An approval card saved with [`setApprovalCard`](#slack-tools) is used either way.",
+    },
+    {
+      name: 'waitUntil',
+      type: 'WaitUntilFn',
+      isOptional: true,
+      description:
+        "Returns a `waitUntil` for the current Slack webhook request. Required on serverless runtimes where Hono can't bridge the platform's `ExecutionContext` (Vercel, AWS Lambda). Without it, the invocation freezes after the 200 ack and kills the run mid-flight. Pass the bare `waitUntil(promise)` from your platform SDK (for example, `@vercel/functions`). Cloudflare Workers and Netlify users typically don't need this.",
+    },
+    {
+      name: 'resolveWaitUntil',
+      type: 'WaitUntilResolver',
+      isOptional: true,
+      description:
+        "Resolve `waitUntil` from the request's Hono `Context` when the runtime exposes it through the request and core's default doesn't cover it. Resolution order: `waitUntil` → `resolveWaitUntil` → core default.",
+    },
+    {
+      name: 'handlers',
+      type: 'ChannelHandlers',
+      isOptional: true,
+      description:
+        'Override built-in event handlers (`onDirectMessage`, `onMention`). Forwarded to `AgentChannels` for every agent connected via this provider.',
+    },
+    {
+      name: 'inlineMedia',
+      type: "ChannelConfig['inlineMedia']",
+      isOptional: true,
+      description: 'Which media types to send inline to the model.',
+    },
+    {
+      name: 'inlineLinks',
+      type: "ChannelConfig['inlineLinks']",
+      isOptional: true,
+      description: 'Promote URLs in message text to file parts.',
+    },
+    {
+      name: 'threadContext',
+      type: "ChannelConfig['threadContext']",
+      isOptional: true,
+      description: 'Fetch recent thread messages from Slack when the agent joins mid-conversation.',
+    },
+    {
+      name: 'tools',
+      type: "ChannelConfig['tools']",
+      isOptional: true,
+      description:
+        'Whether the channel exposes channel tools (`add_reaction`, `remove_reaction`) via `AgentChannels.getTools()`. These tools are never added to the agent automatically — pass them explicitly via `tools: { ...channels.getTools() }` to use them.',
+    },
+    {
+      name: 'state',
+      type: "ChannelConfig['state']",
+      isOptional: true,
+      description:
+        "State adapter for message deduplication, locking, and subscriptions. Defaults to the `MastraStateAdapter` backed by the Mastra instance's configured storage, so subscriptions persist across restarts.",
+    },
+    {
+      name: 'chatOptions',
+      type: "ChannelConfig['chatOptions']",
+      isOptional: true,
+      description: 'Additional options passed directly to the Chat SDK.',
+    },
+    {
+      name: 'resolveResourceId',
+      type: "ChannelConfig['resolveResourceId']",
+      isOptional: true,
+      description:
+        'Resolves the memory resource ID before a new Slack thread is created. Omitted, agents store Slack threads under `slack:<Slack user id>` and agent controllers under `channel:<Slack thread id>`; use it to map the sender onto your app user id. Return the `defaultResourceId` it receives to keep the built-in owner. Handler-written request context is visible here. Existing threads keep their stored owner.',
+    },
+    {
+      name: 'resolveThreadId',
+      type: "ChannelConfig['resolveThreadId']",
+      isOptional: true,
+      description:
+        'Resolves the Mastra thread id before a new Slack thread is created, after `resolveResourceId`. The id must be unique in the memory store. Existing threads keep their stored id.',
+    },
+    {
+      name: 'dispatchAgent',
+      type: "ChannelConfig['dispatchAgent']",
+      isOptional: true,
+      description:
+        'Picks which agent handles a Slack thread after it is mapped to a Mastra thread. Return `undefined` to use the connected agent. See [Per-thread dispatch agent](/reference/agents/channels#per-thread-dispatch-agent).',
+    },
+    {
+      name: 'logger',
+      type: "SlackAdapterConfig['logger']",
+      isOptional: true,
+      description: "Logger forwarded to the underlying `SlackAdapter`. Defaults to the adapter's `ConsoleLogger`.",
+    },
+  ]}
 />
 
 ## Methods
@@ -261,40 +268,40 @@ interface ChannelConnectResult {
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: true,
-    description: 'Display name for the Slack bot. Defaults to the agent name, then the agent ID.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: true,
-    description: 'Bot description shown in Slack. Defaults to "{name} - Powered by Mastra".',
-  },
-  {
-    name: 'iconUrl',
-    type: 'string',
-    isOptional: true,
-    description:
-      'URL to a square image (min 512x512) for the app icon. Downloaded and uploaded to Slack automatically.',
-  },
-  {
-    name: 'manifest',
-    type: '(defaults: SlackAppManifest) => SlackAppManifest',
-    isOptional: true,
-    description:
-      'Customize the Slack app manifest before it is sent to the Manifest API. Receives the default manifest and returns the final one. Use it for custom scopes, additional events, or interactivity settings.',
-  },
-  {
-    name: 'redirectUrl',
-    type: 'string',
-    isOptional: true,
-    description:
-      "URL to redirect to after successful OAuth completion. Defaults to the provider's `redirectPath` or `/`.",
-  },
-]}
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: true,
+      description: 'Display name for the Slack bot. Defaults to the agent name, then the agent ID.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: true,
+      description: 'Bot description shown in Slack. Defaults to "{name} - Powered by Mastra".',
+    },
+    {
+      name: 'iconUrl',
+      type: 'string',
+      isOptional: true,
+      description:
+        'URL to a square image (min 512x512) for the app icon. Downloaded and uploaded to Slack automatically.',
+    },
+    {
+      name: 'manifest',
+      type: '(defaults: SlackAppManifest) => SlackAppManifest',
+      isOptional: true,
+      description:
+        'Customize the Slack app manifest before it is sent to the Manifest API. Receives the default manifest and returns the final one. Use it for custom scopes, additional events, or interactivity settings.',
+    },
+    {
+      name: 'redirectUrl',
+      type: 'string',
+      isOptional: true,
+      description:
+        "URL to redirect to after successful OAuth completion. Defaults to the provider's `redirectPath` or `/`.",
+    },
+  ]}
 />
 
 #### `disconnect(agentId)`

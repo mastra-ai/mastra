@@ -7,7 +7,7 @@ description: "Browse Nvidia model IDs, capabilities, and context windows. Learn 
 
 # <img src="https://models.dev/logos/nvidia.svg" alt="Nvidia logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Nvidia
 
-Access 32 Nvidia models through Mastra's model router. Authentication is handled automatically using the `NVIDIA_API_KEY` environment variable.
+Access 28 Nvidia models through Mastra's model router. Authentication is handled automatically using the `NVIDIA_API_KEY` environment variable.
 
 Learn more in the [Nvidia documentation](https://docs.api.nvidia.com/nim/).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "nvidia/black-forest-labs/flux.1-dev"
+  model: "nvidia/black-forest-labs/flux_2-klein-4b"
 });
 
 // Generate a response
@@ -46,44 +46,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "nvidia/black-forest-labs/flux_1-kontext-dev",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": null,
-    "maxOutput": null,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
-    "model": "nvidia/black-forest-labs/flux_1-schnell",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": null,
-    "maxOutput": null,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
     "model": "nvidia/black-forest-labs/flux_2-klein-4b",
     "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": null,
-    "maxOutput": null,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
-    "model": "nvidia/black-forest-labs/flux.1-dev",
-    "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": false,
@@ -172,7 +136,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": false,
     "reasoning": false,
-    "contextWindow": 128000,
+    "contextWindow": 8192,
     "maxOutput": 4096,
     "inputCost": null,
     "outputCost": null
@@ -222,18 +186,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 65536,
     "maxOutput": 65536,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
-    "model": "nvidia/nvidia/nemotron-3.5-content-safety",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 8192,
     "inputCost": null,
     "outputCost": null
   },
@@ -447,7 +399,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://integrate.api.nvidia.com/v1",
-    id: "nvidia/black-forest-labs/flux.1-dev",
+    id: "nvidia/black-forest-labs/flux_2-klein-4b",
     apiKey: process.env.NVIDIA_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -469,7 +421,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "nvidia/z-ai/glm-5.3-flash"
-      : "nvidia/black-forest-labs/flux.1-dev";
+      : "nvidia/black-forest-labs/flux_2-klein-4b";
   }
 });
 ```
