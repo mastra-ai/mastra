@@ -1135,7 +1135,22 @@ Each connected service in Settings › Work Intake lists the sources it brings i
 
 Label routes (`GET`/`PUT /web/intake/label-routes`) and a binding's `board` were removed: use an intake route with any condition on the work item instead, such as `item.labels contains release` or `source.repository equals acme/app`. The label-route endpoints answer `410` with `label_routes_removed`, and a `board` an older client still sends on `PUT /web/intake/bindings` is ignored. Their stored rows stay, unread.
 
-### GitHub issue intake
+### Intake workflows
+
+Factory registers `factory-intake` for one observation at a time and `factory-intake-discovery` for finding changes. With an explicit worker allowlist, replace provider intake reconciliation workers with `factory-discovery-<id>` for each enabled integration below. Keep the Connect event poller, Linear migration worker and alert workers where configured. API and worker hosts must enable the same adapters and use the same encryption configuration.
+
+| ID           | Observations and scope                                                                                                                                          |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `github`     | Direct and Platform issues and pull requests, linked backlog, tracked changes and missed openings                                                               |
+| `gitlab`     | Direct and Platform issue and merge request hooks, linked backlog, listings and tracked repairs. Notes stay on the existing handler.                            |
+| `linear`     | Selected team and project listings, tracked refreshes and Platform Connect updates to verified cards. The issue UUID ties observations together across sources. |
+| `jira`       | Direct and Platform issue listings and tracked refreshes. The current binding and label precedence determine eligibility.                                       |
+| `incidentio` | Direct and Platform follow-up listings and tracked refreshes. Discovery doesn't import incidents.                                                               |
+| `vanta`      | Platform active vulnerabilities, every 15 minutes by default. An incomplete snapshot can't resolve a vulnerability.                                             |
+
+When migrating an intake adapter, separate provider reads from decisions. Discovery emits scoped observations through `IntakeDeliveries.accept` instead of calling rule ingest or mutating cards. Await acceptance before acknowledging a delivery or advancing the cursor. Register the provider evaluator and discovery source in Factory preparation, not a second polling worker. The evaluator rechecks the target and invokes existing rules. A snapshot has no webhook actor. Vanta has no comparable revision, so the evaluator reads the current complete snapshot before deciding whether a tracked item is resolved.
+
+#### GitHub delivery
 
 Direct and Platform GitHub issue and pull request delivery now acknowledges durable acceptance, not rule completion. Run the `factory-intake` worker against the same Factory and workflow storage as the API. Include both `factory-intake` and `orchestration` in `MASTRA_WORKERS` on worker-only hosts. The latter enables recovery of interrupted runs. Run `factory-discovery-github` for queued imports and drift checks. Include `scheduler` for cron-aligned checks; the discovery worker uses a timer when the scheduler or schedule storage is unavailable or the configured interval cannot be represented by cron. Keep `platform-github-events` for Platform polling. Links and newly selected sources commit an import request in the same transaction. Periodic discovery checks tracked items and missed openings, not historical backlog.
 
