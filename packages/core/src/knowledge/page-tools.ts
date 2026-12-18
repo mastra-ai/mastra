@@ -2129,7 +2129,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           minLength: 1,
           description: `The page to edit, move, merge or delete. ${pageRefDescription}`,
         },
-        scope: { type: 'string', minLength: 1, description: 'Create: the home scope. Move: the destination scope.' },
+        scope: {
+          type: 'string',
+          minLength: 1,
+          description:
+            "Create: the home scope. Move: the destination scope. Edit: optional, must be the page's own scope.",
+        },
         parent: {
           type: 'string',
           minLength: 1,
@@ -2295,8 +2300,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'write') {
         if (args.page) {
-          if (args.scope || args.parent || args.key) {
-            throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
+          if (args.parent || args.key) {
+            throw new Error('Editing a page takes no parent or key; use op "move" to relocate it.');
           }
           if (
             args.name === undefined &&
@@ -2307,7 +2312,17 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
           const page = await run.page(args.page, 'editor');
-          await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
+          const home = await run.scopeOf(page);
+          await run.require(home, 'editor', 'Editing a page');
+          // A scope naming the page's own home (by address or id) is redundant, so it's ignored; any other is a move.
+          if (args.scope) {
+            const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+            if (!named?.isScope || named.id !== home.id) {
+              throw new Error(
+                `"${args.page}" lives in scope "${home.address ?? home.id}"; editing it takes that scope or none. Use op "move" to relocate it.`,
+              );
+            }
+          }
           if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
             throw new Error(
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
