@@ -261,14 +261,14 @@ function isPrimitive(value: unknown): boolean {
 }
 
 /** Keywords OpenAI rejects with or without strict mode: JavaScript-only regex syntax, and object or array enum values. */
-function prepareInput(node: JSONSchema7, root: JSONSchema7): void {
+function prepareInput(node: JSONSchema7, root: JSONSchema7, nullability = new Map<JSONSchema7, boolean>()): void {
   if (node.$ref?.startsWith('#')) localRefTarget(node.$ref, root);
   // Filtering constants or enums inside a constraint can change whether it accepts null.
   // Record omission on the original properties, before descending into them.
   if (node.properties) {
     const required = new Set(node.required);
     (node as Record<string, unknown>)['x-optional'] = Object.entries(node.properties)
-      .filter(([key, child]) => !required.has(key) && !acceptsNull(child, root))
+      .filter(([key, child]) => !required.has(key) && !acceptsNull(child, root, nullability))
       .map(([key]) => key);
   }
 
@@ -278,7 +278,7 @@ function prepareInput(node: JSONSchema7, root: JSONSchema7): void {
   }
   if (node.const !== undefined && !isPrimitive(node.const)) delete node.const;
   if (Array.isArray(node.enum) && !node.enum.every(isPrimitive)) delete node.enum;
-  forEachSubschema(node, child => prepareInput(child, root));
+  forEachSubschema(node, child => prepareInput(child, root, nullability));
 }
 
 function hasType(node: JSONSchema7, type: JSONSchema7TypeName): boolean {
@@ -312,13 +312,24 @@ export function localRefTarget(ref: string, root: JSONSchema7): unknown {
 }
 
 // Check the input schema before strict mode adds null as an omission sentinel.
-function acceptsNull(schema: JSONSchema7Definition, root: JSONSchema7, refs: string[] = []): boolean {
+function acceptsNull(
+  schema: JSONSchema7Definition,
+  root: JSONSchema7,
+  nullability: Map<JSONSchema7, boolean>,
+): boolean {
   if (typeof schema === 'boolean') return schema;
-  const accepts = (branch: JSONSchema7Definition) => acceptsNull(branch, root, refs);
+  const accepts = (branch: JSONSchema7Definition) => acceptsNull(branch, root, nullability);
   if (schema.$ref) {
-    if (refs.includes(schema.$ref)) return false;
     const target = localRefTarget(schema.$ref, root);
-    return (typeof target === 'boolean' || isSchemaObject(target)) && acceptsNull(target, root, [...refs, schema.$ref]);
+    if (typeof target === 'boolean') return target;
+    if (!isSchemaObject(target)) return false;
+    const cached = nullability.get(target);
+    if (cached !== undefined) return cached;
+    // A reference back to an unfinished definition does not by itself allow null.
+    nullability.set(target, false);
+    const result = accepts(target);
+    nullability.set(target, result);
+    return result;
   }
   if (schema.type !== undefined && !hasType(schema, 'null')) return false;
   if (schema.const !== undefined && schema.const !== null) return false;
@@ -543,12 +554,17 @@ interface MapParts {
 function mapParts(node: JSONSchema7): MapParts | undefined {
   if (!hasType(node, 'object')) return undefined;
   const hasProperties = isSchemaObject(node.properties) && Object.keys(node.properties).length > 0;
-  // Explicit true with no fixed fields is an unrestricted map. Beside fixed fields it is passthrough.
-  const additional =
-    isSchemaObject(node.additionalProperties) || (!hasProperties && node.additionalProperties === true)
-      ? node.additionalProperties
-      : undefined;
   const patterns = isSchemaObject(node.patternProperties) ? Object.entries(node.patternProperties) : [];
+  // propertyNames alone constrains keys but leaves their values unrestricted.
+  const keysOnly =
+    !patterns.length &&
+    node.additionalProperties === undefined &&
+    (node.propertyNames === true || isSchemaObject(node.propertyNames));
+  const additional = isSchemaObject(node.additionalProperties)
+    ? node.additionalProperties
+    : !hasProperties && (node.additionalProperties === true || keysOnly)
+      ? true
+      : undefined;
   if (!additional && (!patterns.length || hasProperties)) return undefined;
 
   const refuse = (what: string) =>
