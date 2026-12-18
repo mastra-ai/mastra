@@ -98,7 +98,7 @@ export async function resolveModelConfig(
   mastra?: Mastra,
 ): Promise<MastraLanguageModel | MastraLegacyLanguageModel> {
   // If it's a function, resolve it first
-  modelConfig = await resolveDynamicArgument(modelConfig, { requestContext, mastra });
+  modelConfig = await resolveDynamicArgument<MastraModelConfig>(modelConfig, { requestContext, mastra });
 
   if (isIdentifiedModelConfig(modelConfig)) {
     const resolved = await resolveModelConfig(modelConfig.model, requestContext, mastra);
