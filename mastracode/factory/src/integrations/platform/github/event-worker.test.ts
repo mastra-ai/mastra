@@ -126,6 +126,30 @@ afterEach(() => {
 });
 
 describe('PlatformGithubEventWorker', () => {
+  it('does not tail events or dispatch when Platform polling is disabled', async () => {
+    const requests: string[] = [];
+    const dispatch = vi.fn<typeof dispatchGithubWebhook>();
+    const worker = createWorker({
+      storage: createSettingsStorage().storage,
+      pollEventsEnabled: false,
+      dispatch,
+      fetchImpl: async input => {
+        const path = new URL(String(input)).pathname;
+        requests.push(path);
+        return json({ events: [], nextCursor: null });
+      },
+    });
+    await worker.init(createDeps());
+    await worker.start();
+    try {
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(requests.filter(path => path.includes('/events'))).toEqual([]);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      await worker.stop();
+    }
+  });
+
   it('polls immediately, isolates malformed events, persists the page cursor, and resumes from it', async () => {
     const settings = createSettingsStorage();
     const dispatch = vi.fn<typeof dispatchGithubWebhook>().mockResolvedValue({

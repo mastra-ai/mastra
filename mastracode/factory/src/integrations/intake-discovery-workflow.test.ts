@@ -2,6 +2,7 @@ import { Mastra } from '@mastra/core/mastra';
 import { expect, it, vi } from 'vitest';
 import { discoveryPair as pair } from './__tests__/intake-discovery.js';
 import { DiscoveryWorker, discoveryCron } from './intake-discovery-workflow.js';
+import { PlatformGithubIntegration } from './platform/github/integration.js';
 
 it('arbitrates one clock across clients and fences writes and release from an expired owner', async () => {
   const { left, right } = await pair();
@@ -186,21 +187,43 @@ it('backs off after failed target enumeration without delaying other clocks', as
   expect(source.targets).toHaveBeenCalledTimes(3);
 });
 
-it.each([{ issues: 3600000 }, { merge_close: 3600000, issues: 3600000, open: 300000 }])(
-  'schedules initial and subsequent Platform repairs independently of polling: %o', async intervals => {
+it.each(['defaults', 'issues-only', 'independent'])(
+  'runs Platform discovery through an hour with polling disabled: %s',
+  async mode => {
     const { source, launch, left } = await pair();
-    source.intervals = { ...intervals };
-    source.targets = async () => ['repo'];
-    const seen: string[] = [];
-    source.scan = async operation => { seen.push(operation); };
     const start = Date.now();
-    await launch(true);
-    await launch(true);
-    expect(seen.sort()).toEqual(Object.keys(intervals).sort());
-    const clock = await left.clock('github');
-    for (const [op, interval] of Object.entries(intervals)) {
-      expect(clock?.next[op]).toBeGreaterThanOrEqual(start + interval);
-      expect(clock?.next[op]).toBeLessThanOrEqual(Date.now() + interval);
+    const time = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      vi.stubEnv('MASTRA_PLATFORM_GITHUB_POLLING_ENABLED', 'false');
+      vi.stubEnv('MASTRA_INTEGRATIONS_API_URL', 'https://platform.example.com');
+      vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', 'fixture');
+      if (mode === 'issues-only') vi.stubEnv('MASTRACODE_PLATFORM_GITHUB_PR_RECONCILE_ENABLED', 'false');
+      if (mode === 'independent') vi.stubEnv('MASTRACODE_PLATFORM_GITHUB_ISSUE_RECONCILE_INTERVAL_MS', '1200000');
+      source.intervals = new PlatformGithubIntegration().discoveryIntervals;
+      const intervals = mode === 'issues-only'
+        ? { issues: 3600000 }
+        : { merge_close: 3600000, issues: mode === 'independent' ? 1200000 : 3600000, open: 300000 };
+      expect(source.intervals).toEqual(intervals);
+      source.targets = async () => ['repo'];
+      const seen: string[] = [];
+      source.scan = async operation => {
+        seen.push(operation);
+        if (mode === 'independent' && operation === 'merge_close' && Date.now() === start) throw Error('unavailable');
+      };
+      expect((await launch(true)).status).toBe(mode === 'independent' ? 'failed' : 'success');
+      const clock = await left.clock('github');
+      for (const [op, interval] of Object.entries(intervals)) expect(clock?.next[op]).toBe(start + interval);
+      expect(seen.sort()).toEqual([...Object.keys(intervals), ...(mode === 'independent' ? ['merge_close', 'merge_close'] : [])].sort());
+      for (const minute of [0, 4, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 59, 60]) {
+        seen.length = 0;
+        time.mockReturnValue(start + minute * 60000);
+        expect((await launch(true)).status).toBe('success');
+        const due = Object.entries(intervals).filter(([, interval]) => minute > 0 && (minute * 60000) % interval === 0);
+        expect(seen.sort()).toEqual(due.map(([op]) => op).sort());
+      }
+    } finally {
+      time.mockRestore();
+      vi.unstubAllEnvs();
     }
   },
 );
