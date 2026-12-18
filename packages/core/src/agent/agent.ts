@@ -210,6 +210,7 @@ import type {
 import type { DelegationRefInput, DelegationRefRegistry } from './delegation-refs';
 import { createDelegationRefRegistry, resolveDelegationRefs } from './delegation-refs';
 import { releaseRemoteAbortListener } from './durable/abort-transport';
+import { admitThreadRun } from './durable/admit-thread-run';
 import {
   AgentStreamEventTypes,
   DurableStepIds,
@@ -286,6 +287,8 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
+import { readThreadHolder, STORED_FOLLOW_UP_INPUT, threadAdmissionStore } from './durable/thread-admission';
+import type { SignalRunAdmissionStore, StoredFollowUpInput } from './durable/thread-admission';
 import type {
   DurableAgentRecoveredRun,
   DurableAgentListActiveRunsOptions,
@@ -3548,6 +3551,15 @@ export class Agent<
    */
   __hasFixedMemory(): boolean {
     return Boolean(this.#memory) && typeof this.#memory !== 'function';
+  }
+
+  /**
+   * The agent's memory when it is a fixed instance (see `__hasFixedMemory`), read without resolving it: thread
+   * admission keys its answer by the storage this memory reads (see `threadAdmissionStore`).
+   * @internal
+   */
+  __getFixedMemory(): MastraMemory | undefined {
+    return this.#memory && typeof this.#memory !== 'function' ? this.#memory : undefined;
   }
 
   /**
@@ -11054,7 +11066,10 @@ export class Agent<
 
   /** Stop the lease owner even when this process has no thread subscription. */
   async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
-    const runId = await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
+    // On a thread its memory store admits runs to, the run it admitted holds the thread instead of a lease owner.
+    const runId = (await threadAdmissionStore(this))
+      ? (await readThreadHolder(this, options))?.runId
+      : await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
@@ -13429,6 +13444,7 @@ export class Agent<
           resolveSignalsStore: workflowInput.signalsStored
             ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: workflowInput, requestContext })
             : undefined,
+          ...(registryEntry.threadAdmitted ? { admitted: true } : {}),
           // The recovering process holds no call-time processors, so only the run's own marker decides.
           ...(this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true)
             ? // Local subscribers get the recovered stream's start from the local copy, as for a produced resume.
@@ -14067,6 +14083,21 @@ export class Agent<
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       await this.#durableRuntime.coverMemory(executionFence, recoveryState.requestContext, true);
+      // After the raise, a writable recovered run must still be (or become) its thread's signal run. One attempt: a
+      // thread another run took is refused, never retired, from here.
+      const recoveredThread = readRunThread(workflowInput);
+      const recoveryAdmission =
+        recoveredThread.threadId && recoveredThread.resourceId && !workflowInput.state?.memoryConfig?.readOnly
+          ? await this.#threadAdmissionStoreFor(executionFence)
+          : undefined;
+      if (recoveryAdmission) {
+        await this.#admitThreadRun(recoveryAdmission, executionFence, 'recovery', {
+          threadId: recoveredThread.threadId!,
+          resourceId: recoveredThread.resourceId!,
+          requestContext: recoveryState.requestContext,
+        });
+        (recoveryState.registryEntry as unknown as RunRegistryEntry).threadAdmitted = true;
+      }
       this.#durableRuntime.trackRecoveredEntry(
         executionFence,
         recoveryState.registryEntry as unknown as RunRegistryEntry,
@@ -14205,7 +14236,14 @@ export class Agent<
       const producedRecovery =
         threadRegistration !== undefined &&
         this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
-      this.#setClaimThreadStream(requestContext, runId, executionFence, threadRegistration, producedRecovery);
+      this.#setClaimThreadStream(
+        requestContext,
+        runId,
+        executionFence,
+        threadRegistration,
+        producedRecovery,
+        registryEntry.threadAdmitted,
+      );
       if (producedRecovery) this.#detachProducedRunOnShutdown(registryEntry, executionFence);
       if (producedRecovery) {
         // A recovered stream is new to followers and has no `start` of its own; the relay used to open a resumed
@@ -14384,6 +14422,10 @@ export class Agent<
     // Preserve the marker when the until-idle wrapper spreads these options.
     Object.defineProperty(scopedOptions, RESOLVED_EXECUTION_OPTIONS, { value: true, enumerable: true });
     Object.defineProperty(scopedOptions, RESOLVED_DEFAULT_OPTIONS, { value: defaultOptions, enumerable: true });
+    // The merge above copies string keys only.
+    const storedInput = (options as { [STORED_FOLLOW_UP_INPUT]?: unknown } | undefined)?.[STORED_FOLLOW_UP_INPUT];
+    if (storedInput)
+      Object.defineProperty(scopedOptions, STORED_FOLLOW_UP_INPUT, { value: storedInput, enumerable: true });
     return scopedOptions;
   }
 
@@ -14453,7 +14495,16 @@ export class Agent<
 
     const workflow = this.getWorkflow();
     await this.executionEngine.beforeStart(
-      { runId, pubsub, executionFence, requestContext: entry?.requestContext, threadId, resourceId, sharedExecution },
+      {
+        runId,
+        pubsub,
+        executionFence,
+        requestContext: entry?.requestContext,
+        threadId,
+        resourceId,
+        sharedExecution,
+        threadAdmitted: entry?.threadAdmitted,
+      },
       this.logger,
     );
     // Evented workers publish on the host bus. A default-engine fallback must
@@ -14527,6 +14578,7 @@ export class Agent<
    * a fenced one names its thread on the claim itself as well, so workers renew the thread lease under the claim.
    * @param stream - The stream the registration (or the continued record) names, with the thread it resolved
    * @param produced - The stream's producers write it to the thread
+   * @param admitted - The run's memory store admitted it to the thread: it has no thread lease to renew
    */
   #setClaimThreadStream(
     requestContext: RequestContext | undefined,
@@ -14534,6 +14586,7 @@ export class Agent<
     executionFence: ExecutionFence,
     stream: { streamId: string; threadId: string; resourceId?: string } | undefined,
     produced = false,
+    admitted = false,
   ): void {
     if (!requestContext || stream === undefined) return;
     const { streamId } = stream;
@@ -14557,7 +14610,7 @@ export class Agent<
       // A fenced produced run is renewed by its workers under the claim, also after a resume or recovery whose
       // starting process may be gone, and settle releases the thread lease for it. A first start gets the same
       // fields in EventedAgentExecutionEngine.beforeStart.
-      ...(thread && claim.generation !== undefined
+      ...(thread && claim.generation !== undefined && !admitted
         ? { threadId: thread.threadId, ...(thread.resourceId ? { resourceId: thread.resourceId } : {}) }
         : {}),
     });
@@ -14891,6 +14944,61 @@ export class Agent<
     }
   }
 
+  /** The store that admits this execution's run to its thread, or `undefined` when it takes the thread lease. */
+  async #threadAdmissionStoreFor(executionFence: ExecutionFence): Promise<SignalRunAdmissionStore | undefined> {
+    return executionFence.generation === undefined ? undefined : threadAdmissionStore(this);
+  }
+
+  /** Makes this execution's run the signal run of its thread through `store`; see `admitThreadRun`. */
+  async #admitThreadRun(
+    store: SignalRunAdmissionStore,
+    executionFence: ExecutionFence,
+    mode: 'start' | 'resume' | 'recovery',
+    target: {
+      threadId: string;
+      resourceId: string;
+      requestContext?: RequestContext;
+      abortSignal?: AbortSignal;
+      storedInput?: StoredFollowUpInput;
+    },
+  ): Promise<void> {
+    const workflowsStore = await this.#mastra?.getStorage()?.getStore('workflows');
+    // `threadAdmissionStore` named a store only where Mastra's workflows store claims runs with generations.
+    if (!workflowsStore || executionFence.generation === undefined) {
+      throw new AgentThreadLeaseConflictError(executionFence.runId, 'an unknown run');
+    }
+    await admitThreadRun({
+      store,
+      workflowsStore,
+      ...target,
+      fence: {
+        runId: executionFence.runId,
+        generation: executionFence.generation,
+        ownerId: executionFence.executionId,
+      },
+      agentId: this.id,
+      committedConsumedIds: this.executionEngine.committedConsumedSignalIds,
+      crashedRunsRecover: this.executionEngine.crashedRunsRecover(),
+      // The existing single-run recovery: nonforced, rebuilt from the crashed run's own stored input and context, and
+      // deduplicated with any recovery of it already running here. A recovery's own admission never starts another.
+      ...(mode !== 'recovery' && this.executionEngine.recoversThreadHolderOnContact()
+        ? { recoverHolder: (runId: string) => this.#recoverThreadHolder(runId) }
+        : {}),
+      logger: this.logger,
+      mode,
+    });
+  }
+
+  /**
+   * Recovers a crashed run that holds a thread, with the existing single-run recovery. Settles once no recovery of the
+   * run is in progress here: one already in progress (a boot recovery, a re-check or another caller's) skips this
+   * attempt, and is the one to wait for.
+   */
+  async #recoverThreadHolder(runId: string): Promise<void> {
+    await this.recoverActiveRuns({ runId });
+    while (this.#durableRuntime.hasRecoveryAttempt(runId)) await new Promise(resolve => setTimeout(resolve, 50));
+  }
+
   async #prepareAndStartDurableRun(
     messages: MessageListInput,
     options: DurableAgentStreamOptions<TOutput>,
@@ -14906,6 +15014,8 @@ export class Agent<
     // 1a. Prepare for durable execution (non-durable phase)
     let preparation: PreparationResult<TOutput>;
     try {
+      const admissionStore = await this.#threadAdmissionStoreFor(executionFence);
+      const storedInput = (options as { [STORED_FOLLOW_UP_INPUT]?: StoredFollowUpInput })[STORED_FOLLOW_UP_INPUT];
       preparation = await prepareForDurableExecution<TOutput>({
         agent: this.agentForExecution as Agent<string, any, TOutput>,
         messages,
@@ -14928,6 +15038,14 @@ export class Agent<
         // A run that holds no thread runs beside the thread's run and leaves its signals to it.
         signalsStored: holdsThread && this.__usesSharedRunLog(),
         durableAgentName: this.name,
+        admitThread: admissionStore
+          ? target =>
+              this.#admitThreadRun(admissionStore, executionFence, 'start', {
+                ...target,
+                abortSignal: options?.abortSignal,
+                storedInput,
+              })
+          : undefined,
       });
     } catch (error) {
       // The run never started: drop its owner record rather than leave it behind.
@@ -15096,6 +15214,7 @@ export class Agent<
           stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
           signalsStore: registryEntry.pendingSignalsStore,
           produced: producedThreadStream,
+          ...(registryEntry.threadAdmitted ? { admitted: true } : {}),
         },
       );
 
@@ -15103,7 +15222,14 @@ export class Agent<
       const workflowExecution = executionFence.run(() =>
         Promise.all([ready, threadRegistration])
           .then(async ([, registered]) => {
-            this.#setClaimThreadStream(requestContext, runId, executionFence, registered, producedThreadStream);
+            this.#setClaimThreadStream(
+              requestContext,
+              runId,
+              executionFence,
+              registered,
+              producedThreadStream,
+              registryEntry.threadAdmitted,
+            );
             if (await this.#durableRuntime.redeliverDeadlineError(registryEntry, executionFence)) return;
             // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
             // Only initial generate()/stream() emits 'start'; resume() does not.
@@ -15766,6 +15892,24 @@ export class Agent<
         }
       }
       if (resumeRequestContext) await this.#durableRuntime.coverMemory(executionFence, resumeRequestContext);
+      // A writable resume makes the run its thread's signal run again, or waits for a live holder or is refused,
+      // before the suspended iteration is loaded and the approval is consumed. A refused resume leaves the run parked.
+      const resumedState = (current?.context?.input as DurableAgenticWorkflowInput | undefined)?.state;
+      const resumeAdmission =
+        memoryInfo?.threadId && memoryInfo.resourceId && !resumedState?.memoryConfig?.readOnly
+          ? await this.#threadAdmissionStoreFor(executionFence)
+          : undefined;
+      if (resumeAdmission) {
+        await this.#admitThreadRun(resumeAdmission, executionFence, 'resume', {
+          threadId: memoryInfo!.threadId!,
+          resourceId: memoryInfo!.resourceId!,
+          requestContext: resumeRequestContext,
+          abortSignal: options?.abortSignal,
+        });
+        for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
+          if (reg) reg.threadAdmitted = true;
+        }
+      }
       ({ toolCalls: initialToolCalls, resumedText } = await this.#durableRuntime.loadSuspendedIteration(runId));
       // Skip events already broadcast by the original run (e.g. the SUSPENDED
       // chunk that paused it). Without this, a resume that closes on suspend
@@ -15781,7 +15925,10 @@ export class Agent<
       // resume instead of running beside it, and the run stays parked.
       // The lease also moves to this resume's claim generation here, before the stream continues and the workflow is
       // dispatched, so the parked renewal is stopped before anything marks the run running again.
-      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub(), executionFence.generation);
+      // An admitted resume holds no lease: its admission above keeps the thread.
+      if (!resumeAdmission) {
+        await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub(), executionFence.generation);
+      }
 
       await this.#durableRuntime.loadRecalledMessages(runId, coldSnapshot, resumeRequestContext);
       // Publish a warm resume's tools only after setup succeeds, so a rejected attempt
@@ -16098,6 +16245,7 @@ export class Agent<
             ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
             : undefined,
           produced,
+          ...(entry.threadAdmitted ? { admitted: true } : {}),
           // Local subscribers get the resumed stream's start from the local copy; followers elsewhere get the copy
           // #publishProducedStart writes. A relayed stream keeps the relay's own rule.
           ...(produced ? { resumes: true } : {}),
@@ -16113,7 +16261,14 @@ export class Agent<
       Promise.all([ready, threadRegistration])
         .then(async ([, threadStream]) => {
           // The claim was set before the stream existed; it now names the stream, still ahead of the dispatch.
-          this.#setClaimThreadStream(resumeRequestContext, runId, executionFence, threadStream, threadStream?.produced);
+          this.#setClaimThreadStream(
+            resumeRequestContext,
+            runId,
+            executionFence,
+            threadStream,
+            threadStream?.produced,
+            entry.threadAdmitted,
+          );
           if (threadStream?.produced) this.#detachProducedRunOnShutdown(entry, executionFence);
           if (threadStream?.produced && !threadStream.continued) {
             // A resume emits no `start` of its own. The relay opens a resumed stream with a synthetic one so followers

@@ -431,6 +431,8 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
     // processor passes the event as its dispatch filled it in from the stored run, before the handler deleted it.
     // The close takes no run fence: one that races a takeover of this run id comes from a run that lost its thread,
     // which the thread lease and the step guards stop, and storage leaves a second live run on a thread unguarded.
+    // An admitted run holds no thread lease, so its close carries the captured claim's fence, which a successor's
+    // memory fence refuses.
     const data = event.data ?? {};
     const closing = closeStoredSignalRun({
       mastra,
@@ -438,6 +440,7 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
       input: data.stepResults?.input,
       requestContext: context,
       state: data.stepResults?.__state ?? data.state,
+      ...(claim.memoryFenced && fence ? { fence } : {}),
     });
     if (closing) await closing;
   }
