@@ -65,6 +65,9 @@ const legacyQueryParamsSchema = z.object({
   entityType: z.preprocess(val => (val === 'workflow' ? 'workflow_run' : val), z.string().optional()),
 });
 
+/** The legacy filters an observability reader doesn't take, with what to use instead. */
+const LEGACY_TRACE_FILTERS = { dateRange: '`startedAt`', name: '`entityId` and `entityType`' };
+
 /**
  * Transforms legacy query parameters to the new format.
  * - dateRange -> startedAt (if startedAt not already set)
@@ -165,6 +168,7 @@ export const LIST_TRACES_ROUTE: ServerRoute = withObservabilityReader(
       }
     },
   }),
+  { unsupportedParams: LEGACY_TRACE_FILTERS },
 );
 
 /** Route: GET /observability/traces/light - paginated lightweight trace listing with filtering and sorting. */
@@ -220,6 +224,7 @@ export const LIST_TRACES_LIGHT_ROUTE = withObservabilityReader(
       }
     },
   }),
+  { unsupportedParams: LEGACY_TRACE_FILTERS },
 );
 
 /** Route: GET /observability/branches - paginated branch-anchor span listing across all traces. */

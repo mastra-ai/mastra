@@ -18,6 +18,7 @@ import {
   GET_TRACE_ROUTE,
   LIST_SCORES_BY_SPAN_ROUTE,
   LIST_SCORES_BY_TRACE_ROUTE,
+  LIST_TRACES_LIGHT_ROUTE,
   LIST_TRACES_ROUTE,
   SCORE_TRACES_ROUTE,
 } from './observability';
@@ -799,6 +800,86 @@ describe('observability reader', () => {
       const s = setup({ auth });
       expect(await callHandler(LIST_SCORES, s)).toEqual({ from: 'reader' });
       expect(s.calls).toHaveLength(1);
+    });
+  });
+
+  describe('legacy trace filters (dateRange, name)', () => {
+    const traceLists = [
+      ['GET /observability/traces', LIST_TRACES_ROUTE],
+      ['GET /observability/traces/light', LIST_TRACES_LIGHT_ROUTE],
+    ] as const;
+    const dateRange = JSON.stringify({ start: '2026-12-01T00:00:00.000Z' });
+
+    it.each(traceLists)('%s answers 501 for dateRange without calling the reader', async (_name, route) => {
+      const s = setup();
+
+      const result = await send(s, route, { query: { dateRange } });
+
+      expect(result).toMatchObject({
+        ok: false,
+        status: 501,
+        body: {
+          code: 'OBSERVABILITY_READER_UNSUPPORTED',
+          message: "The `dateRange` filter isn't supported with an observability reader: use `startedAt`.",
+        },
+      });
+      expect(s.calls).toHaveLength(0);
+    });
+
+    it.each(traceLists)('%s answers 501 for name without calling the reader', async (_name, route) => {
+      const s = setup();
+
+      const result = await send(s, route, { query: { name: "agent run: 'x'" } });
+
+      expect(result).toMatchObject({
+        ok: false,
+        status: 501,
+        body: {
+          code: 'OBSERVABILITY_READER_UNSUPPORTED',
+          message: "The `name` filter isn't supported with an observability reader: use `entityId` and `entityType`.",
+        },
+      });
+      expect(s.calls).toHaveLength(0);
+    });
+
+    it.each(traceLists)('%s reports dateRange first when both are sent', async (_name, route) => {
+      const s = setup();
+
+      const result = await send(s, route, { query: { dateRange, name: "agent run: 'x'" } });
+
+      expect((result as { body: { message: string } }).body.message).toContain('`dateRange`');
+      expect(s.calls).toHaveLength(0);
+    });
+
+    it.each(traceLists)('%s sends the current filters to the reader', async (_name, route) => {
+      const s = setup();
+
+      const result = await send(s, route, {
+        query: { startedAt: dateRange, entityId: 'x', entityType: 'agent' },
+      });
+
+      expect(result).toMatchObject({ ok: true, result: { from: 'reader' } });
+      expect(s.calls).toHaveLength(1);
+      const sent = s.calls[0]!.url.searchParams;
+      expect(JSON.parse(sent.get('startedAt')!)).toEqual({ start: '2026-12-01T00:00:00.000Z' });
+      expect(sent.get('entityId')).toBe('x');
+      expect(sent.get('entityType')).toBe('agent');
+      expect(sent.has('dateRange')).toBe(false);
+      expect(sent.has('name')).toBe(false);
+    });
+
+    it.each(traceLists)("%s still takes them through the app's own handler without a reader", async (_name, route) => {
+      const s = setup({ reader: false });
+      await seed(s);
+      const after = JSON.stringify({ start: '2026-12-02T00:00:00.000Z' });
+
+      const all = await send(s, route, { query: { dateRange } });
+      const later = await send(s, route, { query: { dateRange: after } });
+      const otherAgent = await send(s, route, { query: { name: "agent run: 'other'" } });
+
+      expect(all).toMatchObject({ ok: true, result: { spans: [{ traceId: 't1' }] } });
+      expect(later).toMatchObject({ ok: true, result: { spans: [] } });
+      expect(otherAgent).toMatchObject({ ok: true, result: { spans: [] } });
     });
   });
 

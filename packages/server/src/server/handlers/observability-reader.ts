@@ -45,9 +45,15 @@ export function isObservabilityReaderRoute(route: object): boolean {
  *
  * Routes that can't run while a reader is set call `refuseWithObservabilityReader` first. The others (adding
  * scores and feedback) run their own handler, and the app's exporters carry the write to the reader's source.
+ *
+ * `unsupportedParams` lists params the route's own handler understands but the reader doesn't, each with the
+ * params to use instead: a request carrying one answers 501 rather than an unfiltered result from the reader.
  */
-export function withObservabilityReader<TRoute extends ServerRoute<any, any, any>>(route: TRoute): TRoute {
-  const wrapped = { ...route, handler: readHandler(route) } as TRoute;
+export function withObservabilityReader<TRoute extends ServerRoute<any, any, any>>(
+  route: TRoute,
+  options: { unsupportedParams?: Readonly<Record<string, string>> } = {},
+): TRoute {
+  const wrapped = { ...route, handler: readHandler(route, options.unsupportedParams ?? {}) } as TRoute;
   READER_ROUTES.add(wrapped);
   return wrapped;
 }
@@ -69,7 +75,7 @@ export function refuseWithObservabilityReader(mastra: Mastra, route: { method: s
   throw new HTTPException(501, { message: body.message, res: Response.json(body, { status: 501 }) });
 }
 
-function readHandler(route: ServerRoute<any, any, any>) {
+function readHandler(route: ServerRoute<any, any, any>, unsupportedParams: Readonly<Record<string, string>>) {
   const handler = route.handler;
   const queryFields = declaredQuery(route);
   const bodyShape = declaredBody(route);
@@ -82,6 +88,7 @@ function readHandler(route: ServerRoute<any, any, any>) {
     // auth it answers every caller, like every other route of the app.
     refuseWithoutUser(params.mastra, params.requestContext);
     refuseTenantScope(params.requestContext);
+    refuseUnsupportedParams(unsupportedParams, params);
 
     const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), params);
     const response = await reader.handle(await toReaderRequest(route, path, params, queryFields, bodyShape), {
@@ -214,6 +221,17 @@ function refuseTenantScope(requestContext: RequestContext | undefined) {
     const body = {
       code: 'OBSERVABILITY_READER_UNSUPPORTED',
       message: "The observability reader can't apply this request's organizationId scope.",
+    };
+    throw new HTTPException(501, { message: body.message, res: Response.json(body, { status: 501 }) });
+  }
+}
+
+function refuseUnsupportedParams(unsupportedParams: Readonly<Record<string, string>>, params: ReaderParams) {
+  for (const [name, instead] of Object.entries(unsupportedParams)) {
+    if (params[name] === undefined) continue;
+    const body = {
+      code: 'OBSERVABILITY_READER_UNSUPPORTED',
+      message: `The \`${name}\` filter isn't supported with an observability reader: use ${instead}.`,
     };
     throw new HTTPException(501, { message: body.message, res: Response.json(body, { status: 501 }) });
   }

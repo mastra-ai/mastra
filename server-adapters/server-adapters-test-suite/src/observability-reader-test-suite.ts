@@ -386,6 +386,22 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     expect(JSON.parse(body)).toEqual({ error: 'The observability reader answered /traces with 503 (text/html)' });
   });
 
+  // What client-js's deprecated `getTraces()` sends.
+  it('answers 501 to the legacy trace filters, without calling the reader', async () => {
+    const { url, calls } = await start();
+    const query = new URLSearchParams({
+      dateRange: JSON.stringify({ start: '2026-12-01T00:00:00.000Z' }),
+      name: "agent run: 'x'",
+    });
+    const response = await fetch(`${url}/api/observability/traces?${query}`);
+    expect(response.status).toBe(501);
+    expect(await response.json()).toEqual({
+      code: 'OBSERVABILITY_READER_UNSUPPORTED',
+      message: "The `dateRange` filter isn't supported with an observability reader: use `startedAt`.",
+    });
+    expect(calls).toEqual([]);
+  });
+
   it("answers 502 when the reader's credentials are refused", async () => {
     const { url, respondWith } = await start();
     respondWith(() => Response.json({ error: 'Invalid token' }, { status: 401 }));

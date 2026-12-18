@@ -17,6 +17,8 @@ new Observability({
 
 The POST observability query, aggregate, breakdown, timeseries, percentiles and trace query discovery routes now ignore query params, with or without a reader: send their input in the body. Before, a query param could fill a body field the caller left out, unvalidated.
 
+With a reader, the trace list routes answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED` to the legacy `dateRange` and `name` filters (sent by client-js's deprecated `getTraces()`), rather than an unfiltered list: use `startedAt`, and `entityId` with `entityType`. Without a reader, they work as before.
+
 Reads scoped by the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`, since the reader's source covers the whole project and can't filter by your app's tenants. With auth configured (`server.auth` or `studio.auth`), the reader only answers signed-in users, so the dev playground's auth bypass doesn't reach it. Without auth, it answers every caller, like the app's other routes, and logs a warning the first time.
 
 The built-in MCP server lists its observability tools from the reader's capabilities, so its trace and span query tools are offered when the reader answers them. If the reader doesn't answer within five seconds, the observability tools are left out of that listing, and the next listing asks the reader again. A listing without the `observability` and `observability_analytics` toolsets doesn't ask the reader.
