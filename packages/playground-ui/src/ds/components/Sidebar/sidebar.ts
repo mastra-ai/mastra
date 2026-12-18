@@ -7,6 +7,7 @@ import { SidebarCommandHeader } from './header/sidebar-command-header';
 import { SidebarHeader } from './header/sidebar-header';
 import { SidebarSearchTrigger } from './header/sidebar-search-trigger';
 import { SidebarNav } from './nav/sidebar-nav';
+import { SidebarNavFold } from './nav/sidebar-nav-fold';
 import { SidebarNavHeader } from './nav/sidebar-nav-header';
 import { SidebarNavLabel } from './nav/sidebar-nav-label';
 import { SidebarNavAction, SidebarNavLink } from './nav/sidebar-nav-link';
@@ -31,6 +32,7 @@ export const Sidebar = Object.assign(SidebarRoot, {
   Meter: SidebarMeter,
   MobileTrigger: SidebarMobileTrigger,
   Nav: SidebarNav,
+  NavFold: SidebarNavFold,
   NavHeader: SidebarNavHeader,
   NavAction: SidebarNavAction,
   NavLabel: SidebarNavLabel,

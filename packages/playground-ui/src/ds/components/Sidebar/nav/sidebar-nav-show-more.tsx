@@ -1,6 +1,8 @@
 import type { ComponentProps } from 'react';
 import type { SidebarState } from '../root/sidebar-context';
 import { useMaybeSidebarState } from '../root/sidebar-context';
+import { navItemLayoutClasses } from './sidebar-nav-item-classes';
+import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
 import { textStyle } from '@/ds/primitives/text';
 import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
@@ -10,6 +12,11 @@ export type SidebarNavShowMoreProps = Omit<ComponentProps<'button'>, 'children' 
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
   state?: SidebarState;
+  /**
+   * `inline` (default) is a short caption under the list. `row` takes a nav row's height with a small ellipsis in the
+   * icon slot, so its label lines up with the rows' labels above it.
+   */
+  variant?: 'inline' | 'row';
 };
 
 export function SidebarNavShowMore({
@@ -17,12 +24,37 @@ export function SidebarNavShowMore({
   expanded,
   onExpandedChange,
   state: stateProp,
+  variant = 'inline',
   className,
   ...props
 }: SidebarNavShowMoreProps) {
   const context = useMaybeSidebarState();
   const state = stateProp ?? context?.state ?? 'default';
   if (state === 'collapsed' || foldedCount <= 0) return null;
+
+  const label = expanded ? 'Show less' : `Show ${foldedCount} more`;
+
+  if (variant === 'row') {
+    return (
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => onExpandedChange(!expanded)}
+        className={cn(
+          navItemLayoutClasses({}),
+          'rounded-lg text-muted-foreground hover:bg-fill-subtle hover:text-foreground',
+          className,
+        )}
+        {...props}
+      >
+        {/* A small glyph centred in the row icon's box, so the label starts where the rows' labels do. */}
+        <span aria-hidden="true" className="flex size-icon-md shrink-0 items-center justify-center text-muted-icon">
+          <IconDotGrid1x3Horizontal className="!size-icon-xs" />
+        </span>
+        <span className="truncate">{label}</span>
+      </button>
+    );
+  }
 
   return (
     <button
@@ -37,7 +69,7 @@ export function SidebarNavShowMore({
       )}
       {...props}
     >
-      {expanded ? 'Show less' : `Show ${foldedCount} more`}
+      {label}
     </button>
   );
 }

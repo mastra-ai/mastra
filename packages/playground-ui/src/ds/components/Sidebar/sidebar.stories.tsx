@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Sidebar, useSidebar } from './index';
 import { Avatar } from '@/ds/components/Avatar';
 import {
@@ -27,6 +27,7 @@ import { IconLayoutGrid1 } from '@/ds/icons/central/IconLayoutGrid1';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
 import { IconPlugin1 } from '@/ds/icons/central/IconPlugin1';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { IconTodos } from '@/ds/icons/central/IconTodos';
@@ -428,6 +429,109 @@ export const ShowMore: Story = {
       description: {
         story:
           'NavShowMore folds a long nav list to its first rows. It hides itself when the sidebar collapses to its rail and when nothing is folded.',
+      },
+    },
+  },
+};
+
+const AGENTS = ['Researcher', 'Planner', 'Writer', 'Reviewer', 'Deployer', 'Support', 'Analyst', 'Scheduler'];
+const SHOWN_AGENTS = 5;
+
+function CollapsibleSectionStory() {
+  const [open, setOpen] = useState(true);
+  const [all, setAll] = useState(false);
+  const id = useId();
+  const shown = all ? AGENTS : AGENTS.slice(0, SHOWN_AGENTS);
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavSection aria-label="Project">
+            <Sidebar.NavList>
+              <Sidebar.NavLink link={{ name: 'Overview', url: '#', icon: <IconHome /> }} isActive />
+              <Sidebar.NavLink link={{ name: 'Traces', url: '#', icon: <TraceIcon /> }} />
+              <Sidebar.NavLink link={{ name: 'Logs', url: '#', icon: <LogsIcon /> }} />
+            </Sidebar.NavList>
+          </Sidebar.NavSection>
+          <Sidebar.NavSection aria-label="Agents">
+            <Sidebar.NavHeader
+              open={open}
+              onOpenChange={setOpen}
+              controls={id}
+              action={
+                <Sidebar.NavAction aria-label="New agent">
+                  <IconPlusMedium />
+                </Sidebar.NavAction>
+              }
+            >
+              Agents
+            </Sidebar.NavHeader>
+            <Sidebar.NavFold id={id} open={open}>
+              {shown.map(name => (
+                <Sidebar.NavLink key={name} link={{ name, url: '#', icon: <IconAgents /> }} />
+              ))}
+              <li>
+                <Sidebar.NavShowMore
+                  variant="row"
+                  foldedCount={AGENTS.length - SHOWN_AGENTS}
+                  expanded={all}
+                  onExpandedChange={setAll}
+                />
+              </li>
+            </Sidebar.NavFold>
+          </Sidebar.NavSection>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const CollapsibleSection: Story = {
+  render: () => <CollapsibleSectionStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A NavHeader given `open` and `onOpenChange` becomes a toggle with a chevron, and its rows sit in a NavFold that opens and closes in place. Closed, the header hides its action.',
+      },
+    },
+  },
+};
+
+function ShowMoreRowStory() {
+  const [expanded, setExpanded] = useState(false);
+  const visibleThreads = expanded ? RECENT_THREADS : RECENT_THREADS.slice(0, FOLDED_THREAD_COUNT);
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavHeader>Recent threads</Sidebar.NavHeader>
+          <Sidebar.NavList>
+            {visibleThreads.map(name => (
+              <Sidebar.NavLink key={name} link={{ name, url: '#', icon: <IconTodos /> }} />
+            ))}
+            <li>
+              <Sidebar.NavShowMore
+                variant="row"
+                foldedCount={RECENT_THREADS.length - FOLDED_THREAD_COUNT}
+                expanded={expanded}
+                onExpandedChange={setExpanded}
+              />
+            </li>
+          </Sidebar.NavList>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const ShowMoreRow: Story = {
+  render: () => <ShowMoreRowStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'The `row` variant of NavShowMore is a quiet nav row: a small ellipsis in the icon slot, so "Show N more" lines up with the labels above it.',
       },
     },
   },

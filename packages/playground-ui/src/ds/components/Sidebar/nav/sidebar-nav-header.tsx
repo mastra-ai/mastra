@@ -1,6 +1,8 @@
 import type { ComponentPropsWithoutRef } from 'react';
 import type { SidebarState } from '../root/sidebar-context';
 import { useMaybeSidebarState } from '../root/sidebar-context';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { focusRing } from '@/ds/primitives/transitions';
 import { VisuallyHidden } from '@/ds/primitives/visually-hidden';
 import type { LinkComponent } from '@/ds/types/link-component';
 import { cn } from '@/lib/utils';
@@ -13,6 +15,14 @@ export type SidebarNavHeaderProps = Omit<ComponentPropsWithoutRef<'header'>, 'ch
   href?: string;
   isActive?: boolean;
   LinkComponent?: LinkComponent;
+  /**
+   * Makes the title a toggle that opens and closes the section's rows, with a chevron after it. Pair with `open` and
+   * `controls`, and put the rows in a `Sidebar.NavFold`. A closed section hides its `action`, keeping its room.
+   */
+  onOpenChange?: (open: boolean) => void;
+  open?: boolean;
+  /** The id of the `Sidebar.NavFold` the toggle opens and closes. */
+  controls?: string;
 };
 
 export function SidebarNavHeader({
@@ -24,6 +34,9 @@ export function SidebarNavHeader({
   href,
   isActive,
   LinkComponent: LinkProp,
+  onOpenChange,
+  open = true,
+  controls,
   ...props
 }: SidebarNavHeaderProps) {
   const context = useMaybeSidebarState();
@@ -62,7 +75,22 @@ export function SidebarNavHeader({
               toneClassName,
             )}
           >
-            {href ? (
+            {onOpenChange ? (
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-controls={controls}
+                onClick={() => onOpenChange(!open)}
+                className={cn(
+                  // The button's padding hangs into the inset, so its title starts where a plain title does.
+                  '-ml-1 inline-flex max-w-full items-center gap-1 rounded-md px-1 hover:text-foreground',
+                  focusRing,
+                )}
+              >
+                <span className="truncate">{children}</span>
+                <DisclosureChevron direction="right" className="size-3.5 text-hint-icon" />
+              </button>
+            ) : href ? (
               <Link
                 href={href}
                 className={cn('block min-w-0 truncate', {
@@ -76,7 +104,14 @@ export function SidebarNavHeader({
               children
             )}
           </header>
-          {action}
+          {/* A closed section keeps its action's room, so the title doesn't move as it folds. */}
+          {open ? (
+            action
+          ) : (
+            <span inert className="invisible flex">
+              {action}
+            </span>
+          )}
         </>
       ) : (
         <>
@@ -88,7 +123,7 @@ export function SidebarNavHeader({
             aria-hidden="true"
             className="absolute inset-x-3 top-[3.5px] h-px bg-border motion-safe:animate-[sidebar-rail-in_calc(var(--resize-dur)*0.6)_ease-out_both]"
           />
-          {action ? <VisuallyHidden>{action}</VisuallyHidden> : null}
+          {action && open ? <VisuallyHidden>{action}</VisuallyHidden> : null}
         </>
       )}
     </div>
