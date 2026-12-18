@@ -294,6 +294,56 @@ export class SemanticManifest {
     if (!(await this.commit([drop(record), ...hits.map(drop)]))) throw new Error('Cleanup work changed');
   }
 
+  /** The host has fenced writers. Retire across all generations, not just the active model. */
+  async queueErasure(tx: KnowledgeStorage, inventory: import('../storage/domains/knowledge/erasure-rows').Inventory) {
+    const pages = new Set(inventory.pages.map(p => p.id));
+    const notes = new Set(inventory.notes.map(n => n.id));
+    const namespace = this.namespace;
+    for (const prefix of ['pending:', 'watch:', 'source:']) {
+      let after: string | undefined;
+      for (;;) {
+        const rows = await tx.listIndexRecords({ namespace, prefix, after, limit: 500 });
+        for (const row of rows) {
+          const batch: Batch = JSON.parse(row.value);
+          const source = batch.source;
+          const affected =
+            source.kind === 'note'
+              ? notes.has(source.id) || (!!source.pageId && pages.has(source.pageId))
+              : pages.has(source.kind === 'item' ? source.sequenceId : source.id);
+          if (!affected) continue;
+          if (prefix !== 'source:') throw new Error('Unsettled vector writer');
+          if (
+            !(await tx.commitIndexRecords({
+              namespace,
+              changes: [drop(row), add('debt:' + batch.indexName + ':' + crypto.randomUUID(), batch)],
+            }))
+          )
+            throw new Error('Vector changed during erasure');
+        }
+        if (rows.length < 500) break;
+        after = rows.at(-1)!.key;
+      }
+    }
+  }
+  /** A pending writer, unverified debt or orphan hit is not proof of absence. */
+  async verifyErasure(pages: string[], notes: string[]) {
+    for (const prefix of ['debt:', 'unverified:', 'pending:', 'watch:', 'source:', 'hit:']) {
+      let after: string | undefined;
+      for (;;) {
+        const rows = await this.store.listIndexRecords({ namespace: this.namespace, prefix, after, limit: 500 });
+        for (const row of rows) {
+          const { source }: Revision = JSON.parse(row.value);
+          const page = source.kind === 'item' ? source.sequenceId : source.kind === 'note' ? source.pageId : source.id;
+          if (!(page && pages.includes(page)) && !(source.kind === 'note' && notes.includes(source.id))) continue;
+          if (prefix !== 'debt:' && prefix !== 'unverified:') throw new Error('Unverified vector ownership');
+          await this.clean(row);
+          if ((await this.read([row.key])).length) throw new Error('Unverified vector removal');
+        }
+        if (rows.length < 500) break;
+        after = rows.at(-1)!.key;
+      }
+    }
+  }
   private async expire(row: KnowledgeIndexRecord) {
     const batch: Batch = JSON.parse(row.value);
     if (Date.now() - batch.started < GRACE_MS) return false;

@@ -121,6 +121,11 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   override get withdrawals() {
     const db = this.#inTransaction ?? this.#client;
     return new KnowledgeWithdrawalLedger({
+      erasure: KnowledgeWithdrawalLedger.sqlErasureRows(
+        'sqlite',
+        undefined,
+        async (sql, args) => (await db.execute({ sql, args })).rows,
+      ),
       init: async () => {
         await this.#transaction(async tx => {
           await tx.execute(

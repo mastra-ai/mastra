@@ -7,6 +7,7 @@ import type {
 import { checkIndexRequest, matchesIndexVersions } from '@internal/core/knowledge-compat';
 import type { InMemoryDB } from '../inmemory-db';
 import { KNOWLEDGE_STORAGE_CONTRACT_VERSION, KNOWLEDGE_STORAGE_SCHEMA_VERSION, KnowledgeStorage } from './base';
+import { memoryErasure } from './erasure-rows';
 import { InMemoryKnowledgeImportersStorage } from './importers-inmemory';
 import type { KnowledgePageStore } from './pages';
 import { InMemoryKnowledgePageStore } from './pages-inmemory';
@@ -25,6 +26,16 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     },
     ready: async () => !!this.#ledger,
     lock: async () => {},
+    erasure: async (ids, remove) => {
+      const pages = this.#pageStore.snapshot(),
+        seq = this.#sequences.snapshot();
+      const result = memoryErasure(pages, seq, ids, remove);
+      if (remove) {
+        this.#pageStore.restore(pages);
+        this.#sequences.restore(seq);
+      }
+      return result;
+    },
     values: async (kind, key) => [...(this.#ledger!.get(kind + key) ?? [])],
     append: async (kind, key, value) => {
       const values = this.#ledger!.get(kind + key) ?? new Set<string>();

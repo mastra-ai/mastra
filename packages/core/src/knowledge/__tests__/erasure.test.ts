@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { InMemoryStore } from '../../storage/mock';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
+import { InMemoryStore } from '../../storage/mock';
 import type { PurgeEvent, PurgeHost } from '../erasure';
 
 const provenance = { author: 'host' };

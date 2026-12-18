@@ -1,5 +1,7 @@
 import type { KnowledgeStorage } from './base';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
+import { sqlErasureRows } from './erasure-rows';
+import type { ErasureRows } from './erasure-rows';
 
 export type Resolver = (sourceId: string, externalId?: string) => string | Promise<string>;
 export function withdrawalResolver(
@@ -72,6 +74,9 @@ type Row =
   | 'parent'
   | 'dependency'
   | 'resolver'
+  | 'purge-applied'
+  | 'purge-removed'
+  | 'purge-marker'
   | 'binding';
 const entityKey = (entity: Entity) =>
   JSON.stringify([entity.kind, entity.id, entity.kind === 'item' ? entity.externalId : null]);
@@ -89,6 +94,7 @@ export class KnowledgeWithdrawnError extends Error {
 
 /** Append-only records. No foreign keys to transient importer bindings or nodes. */
 export interface KnowledgeWithdrawalRows {
+  erasure?: ErasureRows;
   init(): Promise<void>;
   ready(): Promise<boolean>;
   lock(): Promise<void>;
@@ -97,12 +103,16 @@ export interface KnowledgeWithdrawalRows {
 }
 
 /** @internal Only use under the transaction's structure and writer fences. */
+export const tenantRows = new WeakMap<KnowledgeWithdrawalLedger, KnowledgeWithdrawalRows>();
 export class KnowledgeWithdrawalLedger {
+  static readonly sqlErasureRows = sqlErasureRows;
   constructor(
     private readonly rows: KnowledgeWithdrawalRows,
     private readonly store?: KnowledgeStorage,
     private readonly resolve?: Resolver,
-  ) {}
+  ) {
+    tenantRows.set(this, rows);
+  }
   inTransaction(store: KnowledgeStorage, resolve?: Resolver) {
     return new KnowledgeWithdrawalLedger(this.rows, store, resolve);
   }
@@ -201,8 +211,18 @@ export class KnowledgeWithdrawalLedger {
       if (seen.has(key)) continue;
       if (seen.size >= 4096) return unknown();
       seen.add(key);
-      if ((await this.rows.values('marker', key)).length) throw new KnowledgeWithdrawnError();
+      if ((await this.rows.values('marker', key)).length || (await this.rows.values('purge-marker', key)).length)
+        throw new KnowledgeWithdrawnError();
       pending.push(...(await this.rows.values('link', key)), ...(await this.rows.values('dependency', key)));
+    }
+  }
+  async suppressPurged(entities: Entity[], job: string) {
+    await this.lock();
+    for (const entity of entities) {
+      const key = await this.#canonical(entityKey(entity));
+      await this.rows.append('purge-marker', key, job);
+      for (const source of await this.rows.values('link', key))
+        await this.rows.append('purge-marker', await this.#canonical(source), job);
     }
   }
   async assertOwner(entity: Entity, source: string, existing = false) {
