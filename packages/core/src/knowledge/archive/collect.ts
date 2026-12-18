@@ -3,13 +3,16 @@ import type { Entity, Stamp } from './evidence';
 import { receiptReader } from './evidence';
 import type { KnowledgeArchiveAuthority } from './export';
 import type { Encoded, Row } from './v1';
-import { check } from './v1';
+import { check, canonical, sha } from './v1';
+type Evidence = Awaited<ReturnType<ReturnType<typeof receiptReader>['readReceipts']>>[number];
+type LiveReceipt = Extract<Evidence, { state: 'live' }>['receipt'];
 async function eligible(
   tx: KnowledgeStorage,
   authority: KnowledgeArchiveAuthority,
   stamp: Stamp,
   entities: Entity[],
   omissions: Record<'withdrawn' | 'deleted', number>,
+  proofs: LiveReceipt[],
 ) {
   const ledger = receiptReader(tx);
   const refs = entities.map(({ version, ...entity }) => ({ namespaceId: stamp.namespaceId, version, entity }));
@@ -56,6 +59,7 @@ async function eligible(
         receipt.dependenciesComplete === true &&
         receipt.purge === 'clear',
     );
+    proofs.push(source);
     result.push(true);
   }
   return result;
@@ -111,6 +115,8 @@ export async function collect(
   const sequences = tx.sequences;
   check(sequences);
   const rows: Encoded[] = [];
+  const projections: import('../../storage/domains/knowledge').KnowledgeSequenceItemRecord[] = [];
+  const proofs: LiveReceipt[] = [];
   let total = 0;
   const omissions = { withdrawn: 0, deleted: 0, dependent: 0 };
   async function add(row: Row) {
@@ -123,7 +129,7 @@ export async function collect(
     rows.push({ kind: row.kind, key: row.key, bytes });
   }
   // Even an empty store must attest that its ledger is initialized.
-  await eligible(tx, authority, stamp, [], omissions);
+  await eligible(tx, authority, stamp, [], omissions, proofs);
   const metadata = await tx.getArchiveMetadata();
   check(Number.isSafeInteger(metadata.deleted) && metadata.deleted >= 0 && metadata.links.length <= 100000);
   omissions.deleted = metadata.deleted;
@@ -142,6 +148,7 @@ export async function collect(
       stamp,
       batch.map(p => ({ kind: 'page', id: p.id, version: p.version })),
       omissions,
+      proofs,
     );
     for (const [i, p] of batch.entries()) {
       if (!allowed[i]) continue;
@@ -212,6 +219,7 @@ export async function collect(
         stamp,
         batch.notes.map(n => ({ kind: 'note', id: n.id, version: n.version })),
         omissions,
+        proofs,
       );
       for (const [i, n] of batch.notes.entries()) {
         if (!allowed[i] || n.deletedAt) continue;
@@ -250,12 +258,14 @@ export async function collect(
         stamp,
         records.map(it => ({ kind: 'item', id, externalId: it.externalId, version: it.version })),
         omissions,
+        proofs,
       );
       for (const [i, it] of records.entries()) {
         if (!allowed[i]) continue;
         check(!it.stampScopeIds || (it.stampScopeIds.length && it.stampScopeIds.every(s => scopeIds.has(s))));
         if (it.pageId) {
           check(visible.has(it.pageId));
+          projections.push(structuredClone(it));
           continue;
         }
         items.set(it.id, [id, it.id]);
@@ -317,5 +327,11 @@ export async function collect(
     ordinals.set(pair, ordinal + 1);
     await add({ kind: 'edge', key: [...key, String(ordinal)], data: { ref, toPageId, toItemId, count } });
   }
-  return { rows, omissions };
+  return {
+    rows,
+    omissions,
+    projections,
+    proofs,
+    receiptDigest: sha(Buffer.from(proofs.map(canonical).sort().join('\n'))),
+  };
 }

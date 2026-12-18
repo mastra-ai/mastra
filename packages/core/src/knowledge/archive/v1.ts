@@ -4,7 +4,7 @@ import { z } from 'zod/v4';
 
 const partLimit = 4 * 1024 * 1024;
 const recordLimit = 64 * 1024 * 1024;
-const manifestLimit = 8 * 1024 * 1024;
+export const manifestLimit = 8 * 1024 * 1024;
 export const families = ['declaration', 'schema', 'scope', 'page', 'note', 'sequence', 'item', 'pin', 'edge'] as const;
 const kind = z.enum(families);
 const counter = z.string().regex(/^(0|[1-9][0-9]{0,39})$/);
@@ -85,7 +85,7 @@ export function sha(bytes: Uint8Array) {
 }
 // RFC 8785: ECMAScript primitive serialization, UTF-16 property order. Do not
 // rebuild a JS object: numeric keys would be reordered by JSON.stringify.
-function canonical(v: unknown): string {
+export function canonical(v: unknown): string {
   if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
   if (v !== null && typeof v === 'object')
     return (
@@ -205,6 +205,12 @@ export async function verifyKnowledgeArchive(
   receipt: KnowledgeArchiveReceipt,
   trust: KnowledgeArchiveTrust,
 ): Promise<KnowledgeArchiveManifest> {
+  return (await readVerifiedArchive(receipt, trust)).manifest;
+}
+export async function readVerifiedArchive(receipt: KnowledgeArchiveReceipt, trust: KnowledgeArchiveTrust) {
+  check(receipt.manifest.byteLength <= manifestLimit);
+  receipt = { manifest: Buffer.from(receipt.manifest), signature: structuredClone(receipt.signature) };
+  const rows: Row[] = [];
   check(
     receipt.manifest.byteLength <= manifestLimit &&
       trust.publicKey.type === 'public' &&
@@ -220,12 +226,18 @@ export async function verifyKnowledgeArchive(
   const manifest = schema.parse(JSON.parse(Buffer.from(receipt.manifest).toString()));
   check(sig.keyId === manifest.keyId && Buffer.from(canonical(manifest)).equals(receipt.manifest));
   sameIdentity(manifest.identity, trust.identity);
+  check(
+    manifest.parts.reduce((n, p) => n + p.bytes, 0) <= 128 * 1024 * 1024 &&
+      Object.values(manifest.counts).reduce((a, b) => a + b, 0) <= 100000,
+  );
   const counts = { ...manifest.counts };
   let previous: Pick<Row, 'key' | 'kind'> | undefined;
   function record(line: string) {
     const row = z.strictObject({ kind, key, data: z.record(z.string(), z.unknown()) }).parse(JSON.parse(line));
     check(!previous || compare(previous, row) < 0);
     previous = { kind: row.kind, key: row.key };
+    check(JSON.stringify(row) === line && counts[row.kind] > 0);
+    rows.push(row);
     counts[row.kind]--;
     return row;
   }
@@ -234,7 +246,9 @@ export async function verifyKnowledgeArchive(
     offset = 0;
   for (const [i, p] of manifest.parts.entries()) {
     check(i === p.ordinal);
-    const data = Buffer.from(await trust.read(i));
+    const part = await trust.read(i);
+    check(part.byteLength === p.bytes);
+    const data = Buffer.from(part);
     check(data.length === p.bytes && sha(data) === p.sha256);
     if (p.encoding === 'ndjson') {
       check(!offset && data.at(-1) === 10);
@@ -268,5 +282,5 @@ export async function verifyKnowledgeArchive(
     }
   }
   check(!offset && Object.values(counts).every(n => n === 0));
-  return manifest;
+  return { manifest, rows };
 }

@@ -18,6 +18,20 @@ const READ_ONLY = /^(get|list|search|count|find)[A-Z]/;
 
 export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   #ledger?: Map<string, Set<string>>;
+  #stage?: Map<string, string[]>;
+  override get archiveStage() {
+    return {
+      init: async () => {
+        this.#stage ??= new Map();
+      },
+      read: async (ns: string) => [...(this.#stage!.get(ns) ?? [])],
+      append: async (ns: string, i: number, entry: string) => {
+        const prior = this.#stage!.get(ns) ?? [];
+        if (prior.length !== i) throw Error('Stale archive checkpoint');
+        this.#stage!.set(ns, [...prior, entry]);
+      },
+    };
+  }
 
   readonly #withdrawals = new KnowledgeWithdrawalLedger({
     init: async () => {
@@ -383,6 +397,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   }
 
   async #savepoint<T>(operation: () => Promise<T>): Promise<T> {
+    const stageBefore = this.#stage && new Map(this.#stage);
     const ledgerBefore = this.#ledger && new Map(this.#ledger);
     const manifestBefore = new Map(this.#manifest);
     const before = this.#pageStore.snapshot();
@@ -391,6 +406,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     try {
       return await operation();
     } catch (error) {
+      this.#stage = stageBefore;
       this.#ledger = ledgerBefore;
       this.#manifest = manifestBefore;
       this.#pageStore.restore(before);

@@ -24,6 +24,13 @@ export interface KnowledgeArchiveAuthority {
   >;
   inspect(record: Row): Promise<'clear' | 'suspect'>;
 }
+/** Private catalog material, not part of the portable v1 envelope. */
+export type KnowledgeArchiveSidecar = {
+  manifestDigest: string;
+  projections: Awaited<ReturnType<typeof collect>>['projections'];
+  proofs: Awaited<ReturnType<typeof collect>>['proofs'];
+  receiptDigest: string;
+};
 export interface KnowledgeArchiveOptions {
   keyId: string;
   privateKey: KeyObject;
@@ -46,7 +53,11 @@ export interface KnowledgeArchiveOptions {
     /** Revoke visibility immediately and enqueue deletion of the entire staging prefix. */
     invalidate(archiveId: string): Promise<void>;
     /** Atomically check authorization, active lease and stamp with the visibility change. Recheck under a release fence on every retrieval. */
-    publish(expected: KnowledgeArchiveIdentity, receipt: KnowledgeArchiveReceipt): Promise<void>;
+    publish(
+      expected: KnowledgeArchiveIdentity,
+      receipt: KnowledgeArchiveReceipt,
+      sidecar: KnowledgeArchiveSidecar,
+    ): Promise<void>;
   };
 }
 export interface KnowledgeArchiveSnapshot {
@@ -102,7 +113,7 @@ export async function captureArchive(
     }
     await current();
     const capturedAt = new Date().toISOString();
-    const { rows, omissions } = await store.archiveSnapshot(
+    const { rows, omissions, projections, proofs, receiptDigest } = await store.archiveSnapshot(
       async tx => {
         await checkStamp(tx);
         return collect(tx, authority, stamp, structuredClone(readConfig()), deadlineAt);
@@ -161,7 +172,12 @@ export async function captureArchive(
           }
           await store.archiveSnapshot(checkStamp, { deadlineAt });
           await current();
-          await sink.publish(structuredClone(identity), structuredClone(receipt));
+          await sink.publish(structuredClone(identity), structuredClone(receipt), {
+            manifestDigest,
+            projections,
+            proofs,
+            receiptDigest,
+          });
           done = true;
         } catch (error) {
           if (error instanceof RetryUpload) throw error.cause;

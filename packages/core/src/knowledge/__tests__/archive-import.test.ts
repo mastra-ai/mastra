@@ -244,7 +244,7 @@ describe('private archive import', () => {
         input.receipt.signature.signature = 'a'.repeat(86);
         break;
       case 'checksum':
-        parts.get(parts.size - 1)![0] ^= 1;
+        parts.get(parts.size - 1)!.fill(0, 0, 1);
         break;
       case 'projection':
         sidecar!.projections[0]!.id = randomUUID();
@@ -269,6 +269,10 @@ describe('private archive import', () => {
     const result = await importKnowledgeArchive({ ...input, approval: digest });
     expect(result).toMatchObject({ status: 'refused', imported: 0 });
     expect(result.code).toBeTruthy();
+    if (reason === 'limits')
+      expect(result.mismatches).toContainEqual(expect.objectContaining({ code: 'depth', required: 2, allowed: 1 }));
+    if (reason === 'schema') expect(result.code).toBe('schema_mismatch');
+    if (reason === 'target') expect(result.code).toBe('withdrawn');
     expect(await read()).toEqual([]);
   });
 });

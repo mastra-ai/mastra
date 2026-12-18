@@ -447,6 +447,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return ids;
   }
 
+  /** Host-only append journal. Provision separately; normal data resets must never clear it. */
+  get archiveStage():
+    | {
+        init(): Promise<void>;
+        read(namespace: string): Promise<string[]>;
+        append(namespace: string, ordinal: number, entry: string): Promise<void>;
+      }
+    | undefined {
+    return undefined;
+  }
   /** @internal The optional withdrawal ledger, on this transaction only. */
   get withdrawals(): KnowledgeWithdrawalLedger | undefined {
     return undefined;
