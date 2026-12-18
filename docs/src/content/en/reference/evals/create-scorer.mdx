@@ -40,107 +40,107 @@ const scorer = createScorer({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: false,
-    description: 'Unique identifier for the scorer. Used as the name if `name` is not provided.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: true,
-    description: 'Name of the scorer. Defaults to `id` if not provided.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: false,
-    description: 'Description of what the scorer does.',
-  },
-  {
-    name: 'judge',
-    type: 'object',
-    isOptional: true,
-    description: 'Optional judge configuration for LLM-based steps.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'model',
-            type: 'LanguageModel',
-            isOptional: false,
-            description: 'The LLM model instance to use for evaluation.',
-          },
-          {
-            name: 'instructions',
-            type: 'SystemMessage | ({ requestContext: RequestContext }) => SystemMessage | Promise<SystemMessage>',
-            isOptional: false,
-            description:
-              'System instructions for the LLM. Can be a string, array of strings, system message object, array of system messages, or a function that returns any of these types.',
-          },
-          {
-            name: 'requestContext',
-            type: 'RequestContext',
-            isOptional: true,
-            description:
-              "Values available to the judge's dynamic instructions, tools, and processors. Values from the run's `requestContext` override these values. `scorer.run` doesn't pass reserved Mastra keys or `MastraMemory` from the run to the judge, because they could put the judge on the caller's memory thread or give it credentials such as the auth token. To give the judge a reserved key, set it on this option. Only the scorer-level `judge` accepts this option.",
-          },
-          {
-            name: 'jsonPromptInjection',
-            type: "boolean | 'system' | 'inline' | 'auto'",
-            isOptional: true,
-            description:
-              "Controls how the judge's structured output schema reaches the model. Defaults to 'auto', which uses native structured output when supported and inline prompt injection otherwise. Explicit values override automatic routing.",
-          },
-          {
-            name: 'inputProcessors',
-            type: 'Processor[]',
-            isOptional: true,
-            description:
-              'Input processors applied to the internal judge agent before its messages reach the model (e.g. redaction, validation).',
-          },
-          {
-            name: 'outputProcessors',
-            type: 'Processor[]',
-            isOptional: true,
-            description:
-              "Output processors applied to the internal judge agent's output before it is returned (e.g. moderation, transformation).",
-          },
-          {
-            name: 'errorProcessors',
-            type: 'Processor[]',
-            isOptional: true,
-            description:
-              'Error processors for judge models that use Mastra’s current generation API. These implement `processAPIError` and can inspect LLM API rejections and signal a retry, e.g. `StreamErrorRetryProcessor`. Legacy model adapters use `generateLegacy()` and do not run error processors.',
-          },
-          {
-            name: 'maxProcessorRetries',
-            type: 'number',
-            isOptional: true,
-            description:
-              'Maximum number of times error processors can retry one judge generation. The runtime defaults to 3 when errorProcessors are configured without this value. Set it explicitly to bound the retry budget.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'type',
-    type: "'agent' | 'trajectory' | { input: z.ZodSchema, output: z.ZodSchema }",
-    isOptional: true,
-    description:
-      "Type specification for input/output. Use 'agent' or 'trajectory' to apply the built-in run types, or pass an object with `input` and `output` Zod schemas to type a custom scorer. You can also type a custom scorer with generics instead.",
-  },
-  {
-    name: 'prepareRun',
-    type: '(run: ScorerRun) => ScorerRun | Promise<ScorerRun>',
-    isOptional: true,
-    description:
-      "Transform the scorer run data before the pipeline executes. Use this to filter messages, limit context size, or drop fields the scorer doesn't need. The [`filterRun()`](/reference/evals/filter-run) utility creates this function from declarative options. Can be async.",
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: false,
+      description: 'Unique identifier for the scorer. Used as the name if `name` is not provided.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: true,
+      description: 'Name of the scorer. Defaults to `id` if not provided.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: false,
+      description: 'Description of what the scorer does.',
+    },
+    {
+      name: 'judge',
+      type: 'object',
+      isOptional: true,
+      description: 'Optional judge configuration for LLM-based steps.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'model',
+              type: 'LanguageModel',
+              isOptional: false,
+              description: 'The LLM model instance to use for evaluation.',
+            },
+            {
+              name: 'instructions',
+              type: 'SystemMessage | ({ requestContext: RequestContext }) => SystemMessage | Promise<SystemMessage>',
+              isOptional: false,
+              description:
+                'System instructions for the LLM. Can be a string, array of strings, system message object, array of system messages, or a function that returns any of these types.',
+            },
+            {
+              name: 'requestContext',
+              type: 'RequestContext',
+              isOptional: true,
+              description:
+                "Values available to the judge's dynamic instructions, tools, and processors. Values from the run's `requestContext` override these values. `scorer.run` doesn't pass reserved Mastra keys or `MastraMemory` from the run to the judge, because they could put the judge on the caller's memory thread or give it credentials such as the auth token. To give the judge a reserved key, set it on this option. Only the scorer-level `judge` accepts this option.",
+            },
+            {
+              name: 'jsonPromptInjection',
+              type: "boolean | 'system' | 'inline' | 'auto'",
+              isOptional: true,
+              description:
+                "Controls how the judge's structured output schema reaches the model. Defaults to 'auto', which uses native structured output when supported and inline prompt injection otherwise. Explicit values override automatic routing.",
+            },
+            {
+              name: 'inputProcessors',
+              type: 'Processor[]',
+              isOptional: true,
+              description:
+                'Input processors applied to the internal judge agent before its messages reach the model (e.g. redaction, validation).',
+            },
+            {
+              name: 'outputProcessors',
+              type: 'Processor[]',
+              isOptional: true,
+              description:
+                "Output processors applied to the internal judge agent's output before it is returned (e.g. moderation, transformation).",
+            },
+            {
+              name: 'errorProcessors',
+              type: 'Processor[]',
+              isOptional: true,
+              description:
+                'Error processors for judge models that use Mastra’s current generation API. These implement `processAPIError` and can inspect LLM API rejections and signal a retry, e.g. `StreamErrorRetryProcessor`. Legacy model adapters use `generateLegacy()` and do not run error processors.',
+            },
+            {
+              name: 'maxProcessorRetries',
+              type: 'number',
+              isOptional: true,
+              description:
+                'Maximum number of times error processors can retry one judge generation. The runtime defaults to 3 when errorProcessors are configured without this value. Set it explicitly to bound the retry budget.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'type',
+      type: "'agent' | 'trajectory' | { input: z.ZodSchema, output: z.ZodSchema }",
+      isOptional: true,
+      description:
+        "Type specification for input/output. Use 'agent' or 'trajectory' to apply the built-in run types, or pass an object with `input` and `output` Zod schemas to type a custom scorer. You can also type a custom scorer with generics instead.",
+    },
+    {
+      name: 'prepareRun',
+      type: '(run: ScorerRun) => ScorerRun | Promise<ScorerRun>',
+      isOptional: true,
+      description:
+        "Transform the scorer run data before the pipeline executes. Use this to filter messages, limit context size, or drop fields the scorer doesn't need. The [`filterRun()`](/reference/evals/filter-run) utility creates this function from declarative options. Can be async.",
+    },
+  ]}
 />
 
 This function returns a scorer builder that you can chain step methods onto. See the [MastraScorer reference](./mastra-scorer) for details on the `.run()` method and its input/output.
@@ -297,39 +297,39 @@ Function: `({ run, results }) => any`
 
 <PropertiesTable
   content={[
-  {
-    name: 'run.input',
-    type: 'any',
-    isOptional: false,
-    description:
-      "Input records provided to the scorer. If the scorer is added to an agent, this will be an array of user messages, e.g. `[{ role: 'user', content: 'hello world' }]`. If the scorer is used in a workflow, this will be the input of the workflow.",
-  },
-  {
-    name: 'run.output',
-    type: 'any',
-    isOptional: false,
-    description:
-      "Output record provided to the scorer. For agents, this is usually the agent's response. For workflows, this is the workflow's output.",
-  },
-  {
-    name: 'run.runId',
-    type: 'string',
-    isOptional: false,
-    description: 'Unique identifier for this scoring run.',
-  },
-  {
-    name: 'run.requestContext',
-    type: 'object',
-    isOptional: true,
-    description: 'Request Context from the agent or workflow step being evaluated (optional).',
-  },
-  {
-    name: 'results',
-    type: 'object',
-    isOptional: false,
-    description: 'Empty object (no previous steps).',
-  },
-]}
+    {
+      name: 'run.input',
+      type: 'any',
+      isOptional: false,
+      description:
+        "Input records provided to the scorer. If the scorer is added to an agent, this will be an array of user messages, e.g. `[{ role: 'user', content: 'hello world' }]`. If the scorer is used in a workflow, this will be the input of the workflow.",
+    },
+    {
+      name: 'run.output',
+      type: 'any',
+      isOptional: false,
+      description:
+        "Output record provided to the scorer. For agents, this is usually the agent's response. For workflows, this is the workflow's output.",
+    },
+    {
+      name: 'run.runId',
+      type: 'string',
+      isOptional: false,
+      description: 'Unique identifier for this scoring run.',
+    },
+    {
+      name: 'run.requestContext',
+      type: 'object',
+      isOptional: true,
+      description: 'Request Context from the agent or workflow step being evaluated (optional).',
+    },
+    {
+      name: 'results',
+      type: 'object',
+      isOptional: false,
+      description: 'Empty object (no previous steps).',
+    },
+  ]}
 />
 
 Returns: `any`\
@@ -339,31 +339,31 @@ The method can return any value. The returned value will be available to subsequ
 
 <PropertiesTable
   content={[
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: false,
-    description: 'Description of what this preprocessing step does.',
-  },
-  {
-    name: 'outputSchema',
-    type: 'StandardJSONSchemaV1',
-    isOptional: false,
-    description: 'Standard JSON Schema for the expected output of the preprocess step.',
-  },
-  {
-    name: 'createPrompt',
-    type: 'function',
-    isOptional: false,
-    description: 'Function: ({ run, results }) => string. Returns the prompt for the LLM.',
-  },
-  {
-    name: 'judge',
-    type: 'object',
-    isOptional: true,
-    description: '(Optional) LLM judge for this step (can override main judge). See Judge Object section.',
-  },
-]}
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: false,
+      description: 'Description of what this preprocessing step does.',
+    },
+    {
+      name: 'outputSchema',
+      type: 'StandardJSONSchemaV1',
+      isOptional: false,
+      description: 'Standard JSON Schema for the expected output of the preprocess step.',
+    },
+    {
+      name: 'createPrompt',
+      type: 'function',
+      isOptional: false,
+      description: 'Function: ({ run, results }) => string. Returns the prompt for the LLM.',
+    },
+    {
+      name: 'judge',
+      type: 'object',
+      isOptional: true,
+      description: '(Optional) LLM judge for this step (can override main judge). See Judge Object section.',
+    },
+  ]}
 />
 
 ### analyze
@@ -375,39 +375,39 @@ Function: `({ run, results }) => any`
 
 <PropertiesTable
   content={[
-  {
-    name: 'run.input',
-    type: 'any',
-    isOptional: false,
-    description:
-      "Input records provided to the scorer. If the scorer is added to an agent, this will be an array of user messages, e.g. `[{ role: 'user', content: 'hello world' }]`. If the scorer is used in a workflow, this will be the input of the workflow.",
-  },
-  {
-    name: 'run.output',
-    type: 'any',
-    isOptional: false,
-    description:
-      "Output record provided to the scorer. For agents, this is usually the agent's response. For workflows, this is the workflow's output.",
-  },
-  {
-    name: 'run.runId',
-    type: 'string',
-    isOptional: false,
-    description: 'Unique identifier for this scoring run.',
-  },
-  {
-    name: 'run.requestContext',
-    type: 'object',
-    isOptional: true,
-    description: 'Request Context from the agent or workflow step being evaluated (optional).',
-  },
-  {
-    name: 'results.preprocessStepResult',
-    type: 'any',
-    isOptional: true,
-    description: 'Result from preprocess step, if defined (optional).',
-  },
-]}
+    {
+      name: 'run.input',
+      type: 'any',
+      isOptional: false,
+      description:
+        "Input records provided to the scorer. If the scorer is added to an agent, this will be an array of user messages, e.g. `[{ role: 'user', content: 'hello world' }]`. If the scorer is used in a workflow, this will be the input of the workflow.",
+    },
+    {
+      name: 'run.output',
+      type: 'any',
+      isOptional: false,
+      description:
+        "Output record provided to the scorer. For agents, this is usually the agent's response. For workflows, this is the workflow's output.",
+    },
+    {
+      name: 'run.runId',
+      type: 'string',
+      isOptional: false,
+      description: 'Unique identifier for this scoring run.',
+    },
+    {
+      name: 'run.requestContext',
+      type: 'object',
+      isOptional: true,
+      description: 'Request Context from the agent or workflow step being evaluated (optional).',
+    },
+    {
+      name: 'results.preprocessStepResult',
+      type: 'any',
+      isOptional: true,
+      description: 'Result from preprocess step, if defined (optional).',
+    },
+  ]}
 />
 
 Returns: `any`\
@@ -417,31 +417,31 @@ The method can return any value. The returned value will be available to subsequ
 
 <PropertiesTable
   content={[
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: false,
-    description: 'Description of what this analysis step does.',
-  },
-  {
-    name: 'outputSchema',
-    type: 'StandardJSONSchemaV1',
-    isOptional: false,
-    description: 'Standard JSON Schema for the expected output of the analyze step.',
-  },
-  {
-    name: 'createPrompt',
-    type: 'function',
-    isOptional: false,
-    description: 'Function: ({ run, results }) => string. Returns the prompt for the LLM.',
-  },
-  {
-    name: 'judge',
-    type: 'object',
-    isOptional: true,
-    description: '(Optional) LLM judge for this step (can override main judge). See Judge Object section.',
-  },
-]}
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: false,
+      description: 'Description of what this analysis step does.',
+    },
+    {
+      name: 'outputSchema',
+      type: 'StandardJSONSchemaV1',
+      isOptional: false,
+      description: 'Standard JSON Schema for the expected output of the analyze step.',
+    },
+    {
+      name: 'createPrompt',
+      type: 'function',
+      isOptional: false,
+      description: 'Function: ({ run, results }) => string. Returns the prompt for the LLM.',
+    },
+    {
+      name: 'judge',
+      type: 'object',
+      isOptional: true,
+      description: '(Optional) LLM judge for this step (can override main judge). See Judge Object section.',
+    },
+  ]}
 />
 
 ### `generateScore`
@@ -455,45 +455,45 @@ Return [`notScorable()`](/reference/evals/not-scorable) instead of a number to f
 
 <PropertiesTable
   content={[
-  {
-    name: 'run.input',
-    type: 'any',
-    isOptional: false,
-    description:
-      "Input records provided to the scorer. If the scorer is added to an agent, this will be an array of user messages, e.g. `[{ role: 'user', content: 'hello world' }]`. If the scorer is used in a workflow, this will be the input of the workflow.",
-  },
-  {
-    name: 'run.output',
-    type: 'any',
-    isOptional: false,
-    description:
-      "Output record provided to the scorer. For agents, this is usually the agent's response. For workflows, this is the workflow's output.",
-  },
-  {
-    name: 'run.runId',
-    type: 'string',
-    isOptional: false,
-    description: 'Unique identifier for this scoring run.',
-  },
-  {
-    name: 'run.requestContext',
-    type: 'object',
-    isOptional: true,
-    description: 'Request Context from the agent or workflow step being evaluated (optional).',
-  },
-  {
-    name: 'results.preprocessStepResult',
-    type: 'any',
-    isOptional: true,
-    description: 'Result from preprocess step, if defined (optional).',
-  },
-  {
-    name: 'results.analyzeStepResult',
-    type: 'any',
-    isOptional: true,
-    description: 'Result from analyze step, if defined (optional).',
-  },
-]}
+    {
+      name: 'run.input',
+      type: 'any',
+      isOptional: false,
+      description:
+        "Input records provided to the scorer. If the scorer is added to an agent, this will be an array of user messages, e.g. `[{ role: 'user', content: 'hello world' }]`. If the scorer is used in a workflow, this will be the input of the workflow.",
+    },
+    {
+      name: 'run.output',
+      type: 'any',
+      isOptional: false,
+      description:
+        "Output record provided to the scorer. For agents, this is usually the agent's response. For workflows, this is the workflow's output.",
+    },
+    {
+      name: 'run.runId',
+      type: 'string',
+      isOptional: false,
+      description: 'Unique identifier for this scoring run.',
+    },
+    {
+      name: 'run.requestContext',
+      type: 'object',
+      isOptional: true,
+      description: 'Request Context from the agent or workflow step being evaluated (optional).',
+    },
+    {
+      name: 'results.preprocessStepResult',
+      type: 'any',
+      isOptional: true,
+      description: 'Result from preprocess step, if defined (optional).',
+    },
+    {
+      name: 'results.analyzeStepResult',
+      type: 'any',
+      isOptional: true,
+      description: 'Result from analyze step, if defined (optional).',
+    },
+  ]}
 />
 
 Returns: `number | NotScorable`\
@@ -503,25 +503,25 @@ Return a numerical score, or `notScorable()` to finish the run without a score.
 
 <PropertiesTable
   content={[
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: false,
-    description: 'Description of what this scoring step does.',
-  },
-  {
-    name: 'createPrompt',
-    type: 'function',
-    isOptional: false,
-    description: 'Function: ({ run, results }) => string. Returns the prompt for the LLM.',
-  },
-  {
-    name: 'judge',
-    type: 'object',
-    isOptional: true,
-    description: '(Optional) LLM judge for this step (can override main judge). See Judge Object section.',
-  },
-]}
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: false,
+      description: 'Description of what this scoring step does.',
+    },
+    {
+      name: 'createPrompt',
+      type: 'function',
+      isOptional: false,
+      description: 'Function: ({ run, results }) => string. Returns the prompt for the LLM.',
+    },
+    {
+      name: 'judge',
+      type: 'object',
+      isOptional: true,
+      description: '(Optional) LLM judge for this step (can override main judge). See Judge Object section.',
+    },
+  ]}
 />
 
 In prompt object mode, don't set `outputSchema`. Mastra asks the judge for structured output of the form `{ score: number }` and uses `score` as the step result.
@@ -535,51 +535,51 @@ Function: `({ run, results, score }) => string`
 
 <PropertiesTable
   content={[
-  {
-    name: 'run.input',
-    type: 'any',
-    isOptional: false,
-    description:
-      "Input records provided to the scorer. If the scorer is added to an agent, this will be an array of user messages, e.g. `[{ role: 'user', content: 'hello world' }]`. If the scorer is used in a workflow, this will be the input of the workflow.",
-  },
-  {
-    name: 'run.output',
-    type: 'any',
-    isOptional: false,
-    description:
-      "Output record provided to the scorer. For agents, this is usually the agent's response. For workflows, this is the workflow's output.",
-  },
-  {
-    name: 'run.runId',
-    type: 'string',
-    isOptional: false,
-    description: 'Unique identifier for this scoring run.',
-  },
-  {
-    name: 'run.requestContext',
-    type: 'object',
-    isOptional: true,
-    description: 'Request Context from the agent or workflow step being evaluated (optional).',
-  },
-  {
-    name: 'results.preprocessStepResult',
-    type: 'any',
-    isOptional: true,
-    description: 'Result from preprocess step, if defined (optional).',
-  },
-  {
-    name: 'results.analyzeStepResult',
-    type: 'any',
-    isOptional: true,
-    description: 'Result from analyze step, if defined (optional).',
-  },
-  {
-    name: 'score',
-    type: 'number',
-    isOptional: false,
-    description: 'Score computed by the generateScore step.',
-  },
-]}
+    {
+      name: 'run.input',
+      type: 'any',
+      isOptional: false,
+      description:
+        "Input records provided to the scorer. If the scorer is added to an agent, this will be an array of user messages, e.g. `[{ role: 'user', content: 'hello world' }]`. If the scorer is used in a workflow, this will be the input of the workflow.",
+    },
+    {
+      name: 'run.output',
+      type: 'any',
+      isOptional: false,
+      description:
+        "Output record provided to the scorer. For agents, this is usually the agent's response. For workflows, this is the workflow's output.",
+    },
+    {
+      name: 'run.runId',
+      type: 'string',
+      isOptional: false,
+      description: 'Unique identifier for this scoring run.',
+    },
+    {
+      name: 'run.requestContext',
+      type: 'object',
+      isOptional: true,
+      description: 'Request Context from the agent or workflow step being evaluated (optional).',
+    },
+    {
+      name: 'results.preprocessStepResult',
+      type: 'any',
+      isOptional: true,
+      description: 'Result from preprocess step, if defined (optional).',
+    },
+    {
+      name: 'results.analyzeStepResult',
+      type: 'any',
+      isOptional: true,
+      description: 'Result from analyze step, if defined (optional).',
+    },
+    {
+      name: 'score',
+      type: 'number',
+      isOptional: false,
+      description: 'Score computed by the generateScore step.',
+    },
+  ]}
 />
 
 Returns: `string`\
@@ -589,25 +589,25 @@ The method must return a string explaining the score.
 
 <PropertiesTable
   content={[
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: false,
-    description: 'Description of what this reasoning step does.',
-  },
-  {
-    name: 'createPrompt',
-    type: 'function',
-    isOptional: false,
-    description: 'Function: ({ run, results, score }) => string. Returns the prompt for the LLM.',
-  },
-  {
-    name: 'judge',
-    type: 'object',
-    isOptional: true,
-    description: '(Optional) LLM judge for this step (can override main judge). See Judge Object section.',
-  },
-]}
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: false,
+      description: 'Description of what this reasoning step does.',
+    },
+    {
+      name: 'createPrompt',
+      type: 'function',
+      isOptional: false,
+      description: 'Function: ({ run, results, score }) => string. Returns the prompt for the LLM.',
+    },
+    {
+      name: 'judge',
+      type: 'object',
+      isOptional: true,
+      description: '(Optional) LLM judge for this step (can override main judge). See Judge Object section.',
+    },
+  ]}
 />
 
 All step functions can be async.

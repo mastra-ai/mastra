@@ -23,60 +23,60 @@ const processor = new MemoryInputFilter({
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'MemoryInputFilterOptions',
-    description: 'Configuration options for the memory input filter processor',
-    isOptional: false,
-    properties: [
-      {
-        type: 'MemoryInputFilterOptions',
-        parameters: [
-          {
-            name: 'storage',
-            type: 'MemoryStorage',
-            description: 'Storage instance for checking whether the thread already has stored messages',
-            isOptional: false,
-          },
-          {
-            name: 'retainFullInput',
-            type: 'boolean',
-            description:
-              "When true, the request input is processed exactly as supplied and is not filtered against stored history. Stored history is still loaded underneath, and every input message that isn't already stored is saved to the thread, including few-shot examples. Set this when you assemble the input yourself and need the message sequence preserved.",
-            isOptional: true,
-            defaultValue: 'false',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'MemoryInputFilterOptions',
+      description: 'Configuration options for the memory input filter processor',
+      isOptional: false,
+      properties: [
+        {
+          type: 'MemoryInputFilterOptions',
+          parameters: [
+            {
+              name: 'storage',
+              type: 'MemoryStorage',
+              description: 'Storage instance for checking whether the thread already has stored messages',
+              isOptional: false,
+            },
+            {
+              name: 'retainFullInput',
+              type: 'boolean',
+              description:
+                "When true, the request input is processed exactly as supplied and is not filtered against stored history. Stored history is still loaded underneath, and every input message that isn't already stored is saved to the thread, including few-shot examples. Set this when you assemble the input yourself and need the message sequence preserved.",
+              isOptional: true,
+              defaultValue: 'false',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: "Processor identifier set to 'memory-input-filter'",
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Processor display name set to 'MemoryInputFilter'",
-    isOptional: false,
-  },
-  {
-    name: 'processInput',
-    type: '(args: { messages: MastraDBMessage[]; messageList: MessageList; abort: (reason?: string) => never; requestContext?: RequestContext }) => Promise<MessageList>',
-    description:
-      'Filters the request input down to what stored history does not already cover, or seeds a thread that has no stored messages',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: "Processor identifier set to 'memory-input-filter'",
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Processor display name set to 'MemoryInputFilter'",
+      isOptional: false,
+    },
+    {
+      name: 'processInput',
+      type: '(args: { messages: MastraDBMessage[]; messageList: MessageList; abort: (reason?: string) => never; requestContext?: RequestContext }) => Promise<MessageList>',
+      description:
+        'Filters the request input down to what stored history does not already cover, or seeds a thread that has no stored messages',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Behavior

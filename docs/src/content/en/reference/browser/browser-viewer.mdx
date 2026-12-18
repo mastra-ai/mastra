@@ -53,109 +53,109 @@ When `cdpUrl` is provided, `BrowserViewer` connects to the existing browser inst
 
 <PropertiesTable
   content={[
-  {
-    name: 'cli',
-    type: "'agent-browser' | 'browser-use' | 'browse' | 'browse-cli'",
-    description: 'Which CLI the agent uses for browser automation. The CLI connects to Chrome via the CDP URL.',
-  },
-  {
-    name: 'headless',
-    type: 'boolean',
-    description: 'Whether to run Chrome in headless mode.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'cdpUrl',
-    type: 'string | (() => string | Promise<string>)',
-    description: 'CDP WebSocket URL for connecting to an existing browser instead of launching one.',
-    isOptional: true,
-  },
-  {
-    name: 'cdpPort',
-    type: 'number',
-    description: 'Port for Chrome remote debugging. Only used when launching Chrome (not when connecting via cdpUrl).',
-    isOptional: true,
-    defaultValue: '0 (auto-assign)',
-  },
-  {
-    name: 'scope',
-    type: "'shared' | 'thread'",
-    description:
-      "Browser instance scope. 'thread' gives each thread its own browser. 'shared' shares one browser across all threads. Defaults to 'shared' when cdpUrl is provided.",
-    isOptional: true,
-    defaultValue: "'thread'",
-  },
-  {
-    name: 'viewport',
-    type: "{ width: number; height: number } | 'window'",
-    description:
-      "Browser viewport dimensions. Pass `'window'` to disable viewport emulation and use the browser window size.",
-    isOptional: true,
-    defaultValue: '{ width: 1280, height: 720 }',
-  },
-  {
-    name: 'executablePath',
-    type: 'string',
-    description: "Path to a Chrome executable. Uses Playwright's bundled Chromium by default.",
-    isOptional: true,
-  },
-  {
-    name: 'onLaunch',
-    type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
-    description: 'Callback invoked after the browser is ready.',
-    isOptional: true,
-  },
-  {
-    name: 'onClose',
-    type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
-    description: 'Callback invoked before the browser closes.',
-    isOptional: true,
-  },
-  {
-    name: 'screencast',
-    type: 'ScreencastOptions',
-    description: 'Configuration for streaming browser frames to Studio.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'cli',
+      type: "'agent-browser' | 'browser-use' | 'browse' | 'browse-cli'",
+      description: 'Which CLI the agent uses for browser automation. The CLI connects to Chrome via the CDP URL.',
+    },
+    {
+      name: 'headless',
+      type: 'boolean',
+      description: 'Whether to run Chrome in headless mode.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'cdpUrl',
+      type: 'string | (() => string | Promise<string>)',
+      description: 'CDP WebSocket URL for connecting to an existing browser instead of launching one.',
+      isOptional: true,
+    },
+    {
+      name: 'cdpPort',
+      type: 'number',
+      description: 'Port for Chrome remote debugging. Only used when launching Chrome (not when connecting via cdpUrl).',
+      isOptional: true,
+      defaultValue: '0 (auto-assign)',
+    },
+    {
+      name: 'scope',
+      type: "'shared' | 'thread'",
+      description:
+        "Browser instance scope. 'thread' gives each thread its own browser. 'shared' shares one browser across all threads. Defaults to 'shared' when cdpUrl is provided.",
+      isOptional: true,
+      defaultValue: "'thread'",
+    },
+    {
+      name: 'viewport',
+      type: "{ width: number; height: number } | 'window'",
+      description:
+        "Browser viewport dimensions. Pass `'window'` to disable viewport emulation and use the browser window size.",
+      isOptional: true,
+      defaultValue: '{ width: 1280, height: 720 }',
+    },
+    {
+      name: 'executablePath',
+      type: 'string',
+      description: "Path to a Chrome executable. Uses Playwright's bundled Chromium by default.",
+      isOptional: true,
+    },
+    {
+      name: 'onLaunch',
+      type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
+      description: 'Callback invoked after the browser is ready.',
+      isOptional: true,
+    },
+    {
+      name: 'onClose',
+      type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
+      description: 'Callback invoked before the browser closes.',
+      isOptional: true,
+    },
+    {
+      name: 'screencast',
+      type: 'ScreencastOptions',
+      description: 'Configuration for streaming browser frames to Studio.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: "Unique identifier for this browser instance. Generated as 'browser-viewer-{timestamp}'.",
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "'BrowserViewer'",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "'browser-viewer'",
-  },
-  {
-    name: 'providerType',
-    type: "'cli'",
-    description: "Always 'cli'. Distinguishes BrowserViewer from SDK-based providers like AgentBrowser.",
-  },
-  {
-    name: 'cli',
-    type: "'agent-browser' | 'browser-use' | 'browse' | 'browse-cli'",
-    description: 'The CLI provider this instance is configured for.',
-  },
-  {
-    name: 'status',
-    type: 'BrowserStatus',
-    description: "Current browser status: 'pending', 'launching', 'ready', 'error', 'closing', or 'closed'.",
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: "Unique identifier for this browser instance. Generated as 'browser-viewer-{timestamp}'.",
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "'BrowserViewer'",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "'browser-viewer'",
+    },
+    {
+      name: 'providerType',
+      type: "'cli'",
+      description: "Always 'cli'. Distinguishes BrowserViewer from SDK-based providers like AgentBrowser.",
+    },
+    {
+      name: 'cli',
+      type: "'agent-browser' | 'browser-use' | 'browse' | 'browse-cli'",
+      description: 'The CLI provider this instance is configured for.',
+    },
+    {
+      name: 'status',
+      type: 'BrowserStatus',
+      description: "Current browser status: 'pending', 'launching', 'ready', 'error', 'closing', or 'closed'.",
+    },
+  ]}
 />
 
 ## Methods

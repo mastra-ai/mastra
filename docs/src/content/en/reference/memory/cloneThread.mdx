@@ -34,119 +34,119 @@ const { thread, clonedMessages } = await memory.cloneThread({
 
 <PropertiesTable
   content={[
-  {
-    name: 'sourceThreadId',
-    type: 'string',
-    description: 'The ID of the thread to clone',
-    isOptional: false,
-  },
-  {
-    name: 'newThreadId',
-    type: 'string',
-    description: 'Optional custom ID for the cloned thread. If not provided, one will be generated.',
-    isOptional: true,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description: "Optional resource ID for the cloned thread. Defaults to the source thread's resourceId.",
-    isOptional: true,
-  },
-  {
-    name: 'title',
-    type: 'string',
-    description:
-      'Optional title for the cloned thread. If omitted, the clone uses `Clone of ${sourceThread.title}` when the source thread has a title. Otherwise, the clone has no title.',
-    isOptional: true,
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description:
-      "Optional metadata for the new thread. The new thread's metadata contains only the supplied metadata plus an automatically added `clone` record with `sourceThreadId`, `clonedAt`, and optional `lastMessageId`. Source-thread metadata isn't copied.",
-    isOptional: true,
-  },
-  {
-    name: 'options',
-    type: 'CloneOptions',
-    description: 'Optional filtering options for the clone operation.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'CloneOptions',
-        parameters: [
-          {
-            name: 'messageLimit',
-            type: 'number',
-            description: 'Maximum number of messages to clone. When set, clones the most recent N messages.',
-            isOptional: true,
-          },
-          {
-            name: 'contextWindowOnly',
-            type: 'boolean',
-            description:
-              "Clone only the messages still in the context window. With Observational Memory configured and a source thread it has observed, that is the messages after `lastObservedAt`. Can't be combined with `messageLimit` or `messageFilter`.",
-            isOptional: true,
-          },
-          {
-            name: 'messageFilter',
-            type: 'MessageFilter',
-            description: 'Filter criteria for selecting which messages to clone.',
-            isOptional: true,
-            properties: [
-              {
-                type: 'MessageFilter',
-                parameters: [
-                  {
-                    name: 'startDate',
-                    type: 'Date',
-                    description: 'Only clone messages created on or after this date.',
-                    isOptional: true,
-                  },
-                  {
-                    name: 'endDate',
-                    type: 'Date',
-                    description: 'Only clone messages created on or before this date.',
-                    isOptional: true,
-                  },
-                  {
-                    name: 'messageIds',
-                    type: 'string[]',
-                    description: 'Only clone messages with these specific IDs.',
-                    isOptional: true,
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'sourceThreadId',
+      type: 'string',
+      description: 'The ID of the thread to clone',
+      isOptional: false,
+    },
+    {
+      name: 'newThreadId',
+      type: 'string',
+      description: 'Optional custom ID for the cloned thread. If not provided, one will be generated.',
+      isOptional: true,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description: "Optional resource ID for the cloned thread. Defaults to the source thread's resourceId.",
+      isOptional: true,
+    },
+    {
+      name: 'title',
+      type: 'string',
+      description:
+        'Optional title for the cloned thread. If omitted, the clone uses `Clone of ${sourceThread.title}` when the source thread has a title. Otherwise, the clone has no title.',
+      isOptional: true,
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description:
+        "Optional metadata for the new thread. The new thread's metadata contains only the supplied metadata plus an automatically added `clone` record with `sourceThreadId`, `clonedAt`, and optional `lastMessageId`. Source-thread metadata isn't copied.",
+      isOptional: true,
+    },
+    {
+      name: 'options',
+      type: 'CloneOptions',
+      description: 'Optional filtering options for the clone operation.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'CloneOptions',
+          parameters: [
+            {
+              name: 'messageLimit',
+              type: 'number',
+              description: 'Maximum number of messages to clone. When set, clones the most recent N messages.',
+              isOptional: true,
+            },
+            {
+              name: 'contextWindowOnly',
+              type: 'boolean',
+              description:
+                "Clone only the messages still in the context window. With Observational Memory configured and a source thread it has observed, that is the messages after `lastObservedAt`. Can't be combined with `messageLimit` or `messageFilter`.",
+              isOptional: true,
+            },
+            {
+              name: 'messageFilter',
+              type: 'MessageFilter',
+              description: 'Filter criteria for selecting which messages to clone.',
+              isOptional: true,
+              properties: [
+                {
+                  type: 'MessageFilter',
+                  parameters: [
+                    {
+                      name: 'startDate',
+                      type: 'Date',
+                      description: 'Only clone messages created on or after this date.',
+                      isOptional: true,
+                    },
+                    {
+                      name: 'endDate',
+                      type: 'Date',
+                      description: 'Only clone messages created on or before this date.',
+                      isOptional: true,
+                    },
+                    {
+                      name: 'messageIds',
+                      type: 'string[]',
+                      description: 'Only clone messages with these specific IDs.',
+                      isOptional: true,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'thread',
-    type: 'StorageThreadType',
-    description: 'The newly created cloned thread with clone metadata.',
-  },
-  {
-    name: 'clonedMessages',
-    type: 'MastraDBMessage[]',
-    description: 'Array of the cloned messages with new IDs assigned to the new thread.',
-  },
-  {
-    name: 'messageIdMap',
-    type: 'Record<string, string>',
-    description: 'A mapping from source message IDs to their corresponding cloned message IDs.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'thread',
+      type: 'StorageThreadType',
+      description: 'The newly created cloned thread with clone metadata.',
+    },
+    {
+      name: 'clonedMessages',
+      type: 'MastraDBMessage[]',
+      description: 'Array of the cloned messages with new IDs assigned to the new thread.',
+    },
+    {
+      name: 'messageIdMap',
+      type: 'Record<string, string>',
+      description: 'A mapping from source message IDs to their corresponding cloned message IDs.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Clone metadata
@@ -155,24 +155,24 @@ The cloned thread's metadata includes a `clone` property with:
 
 <PropertiesTable
   content={[
-  {
-    name: 'sourceThreadId',
-    type: 'string',
-    description: 'The ID of the original thread that was cloned.',
-  },
-  {
-    name: 'clonedAt',
-    type: 'Date',
-    description: 'Timestamp when the clone was created.',
-  },
-  {
-    name: 'lastMessageId',
-    type: 'string',
-    description:
-      'The ID of the last message included in the clone. After filtering or limiting, this can differ from the last message in the source thread.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'sourceThreadId',
+      type: 'string',
+      description: 'The ID of the original thread that was cloned.',
+    },
+    {
+      name: 'clonedAt',
+      type: 'Date',
+      description: 'Timestamp when the clone was created.',
+    },
+    {
+      name: 'lastMessageId',
+      type: 'string',
+      description:
+        'The ID of the last message included in the clone. After filtering or limiting, this can differ from the last message in the source thread.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Extended usage example

@@ -405,6 +405,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       span.restoreEntityLineage(cached);
       span.restoreErrorCount(cached);
       span.requestContext = cached.requestContext;
+      span.startExported = cached.startExported;
     }
 
     // Rebuilding an existing completed segment must not reopen its outcome.
@@ -978,6 +979,16 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     // Tell the bridge directly so it can drop the state it created for this span.
     this.releaseBridgeSpan(span);
     this.passOnInternalUsage(span);
+
+    // Exporters that opened the span on its start event still wait for its end.
+    if (span instanceof BaseSpan && span.startExported && span.endTime) {
+      this.observabilityBus.emitSpanFilteredEvent({
+        type: 'span_filtered',
+        traceId: span.traceId,
+        spanId: span.id,
+        endTime: span.endTime,
+      });
+    }
   }
 
   /**

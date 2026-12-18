@@ -92,37 +92,37 @@ The script prints `Storage works`. If it throws, check that the process can writ
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for the storage instance',
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Name for the storage instance',
-    isOptional: false,
-  },
-  {
-    name: 'uri',
-    type: 'string',
-    description: 'URI to connect to the LanceDB database. Can be a local path, cloud DB URL, or S3 bucket URL',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'ConnectionOptions',
-    description: 'Connection options for LanceDB, such as timeout settings, authentication, etc.',
-    isOptional: true,
-  },
-  {
-    name: 'storageOptions',
-    type: '{ disableInit?: boolean }',
-    description: 'Mastra storage options. Set `disableInit: true` to skip automatic table creation at runtime.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for the storage instance',
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Name for the storage instance',
+      isOptional: false,
+    },
+    {
+      name: 'uri',
+      type: 'string',
+      description: 'URI to connect to the LanceDB database. Can be a local path, cloud DB URL, or S3 bucket URL',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'ConnectionOptions',
+      description: 'Connection options for LanceDB, such as timeout settings, authentication, etc.',
+      isOptional: true,
+    },
+    {
+      name: 'storageOptions',
+      type: '{ disableInit?: boolean }',
+      description: 'Mastra storage options. Set `disableInit: true` to skip automatic table creation at runtime.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Additional notes
