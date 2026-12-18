@@ -4,6 +4,7 @@ import type {
   CreateWorkItemInput,
   FactoryDecisionSummary,
   InstalledBoardInfo,
+  IntakeRefreshResponse,
   IntakeRouteInfo,
   RunQueueResponse,
   SessionRowStatus,
@@ -17,6 +18,7 @@ import { useEffect, useMemo, useRef } from 'react';
 
 import { useAttentionReasons, useInterruptedPhases } from './use-attention-reasons';
 import { useBoardActivity, useCardSessions } from './use-board-activity';
+import { useRefreshIntake } from './use-board-settings';
 import { useBoardAgents, useBoardCatalog, useIntakeRoutesQuery } from './use-boards';
 import { useFactoryDecisionAction, useItemDecisions, useRunQueue } from './use-factory-decisions';
 import {
@@ -83,6 +85,8 @@ export interface BoardContentWrites {
   dismissDecision: (decisionId: string) => Promise<unknown>;
   retryDecision: (decisionId: string) => Promise<unknown>;
   loadMore: (stage: string, listed: number) => Promise<unknown>;
+  /** Reconciles the project's intake sources now; answers with what each integration did. */
+  refreshIntake: () => Promise<IntakeRefreshResponse>;
 }
 
 export interface BoardContentReads {
@@ -148,6 +152,7 @@ export function useBoardContent(
   const approve = useFactoryDecisionAction(factoryProjectId, 'approve');
   const dismiss = useFactoryDecisionAction(factoryProjectId, 'dismiss');
   const retry = useFactoryDecisionAction(factoryProjectId, 'retry');
+  const refresh = useRefreshIntake(factoryProjectId);
   const evaluatingStages = useMemo(
     () => new Map(transition.pendingTransitions.map(({ itemId, stage }) => [itemId, stage])),
     [transition.pendingTransitions],
@@ -189,6 +194,7 @@ export function useBoardContent(
       approveDecision: approve.mutateAsync,
       dismissDecision: dismiss.mutateAsync,
       retryDecision: retry.mutateAsync,
+      refreshIntake: () => refresh.mutateAsync(),
       loadMore: (stage, listed) => {
         // Every phase waits for a changed view's first answer; a phase already listed deeper asks for more.
         const viewAnswering = !snapshotCurrent && Object.keys(request.phases.windows).length === 0;

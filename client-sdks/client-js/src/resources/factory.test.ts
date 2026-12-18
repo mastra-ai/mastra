@@ -187,6 +187,7 @@ describe('Factory resource', () => {
     await factory.setIntakeOrder({} as never);
     await factory.notRouted({ limit: 20, cursor: 'c1' });
     await factory.routeAgain('d1');
+    await factory.refreshIntake();
     await factory.intakeDryRun({} as never);
     const base = 'http://localhost:4111/web/factory/projects/fp-1';
     expect(urls(fetchMock)).toEqual([
@@ -200,6 +201,7 @@ describe('Factory resource', () => {
       `${base}/intake-order`,
       `${base}/intake/not-routed?limit=20&cursor=c1`,
       `${base}/intake/not-routed/d1/route-again`,
+      `${base}/intake/refresh`,
       `${base}/intake/dry-run`,
     ]);
     expect(fetchMock.mock.calls.map(call => call[1]?.method ?? 'GET')).toEqual([
@@ -212,6 +214,7 @@ describe('Factory resource', () => {
       'GET',
       'PUT',
       'GET',
+      'POST',
       'POST',
       'POST',
     ]);

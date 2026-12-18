@@ -67,11 +67,12 @@ let nextId = 0;
 function legacyEvent(
   event: string,
   payload: unknown,
-  options: { deliveryId?: string } = {},
+  options: { timestamp?: number; deliveryId?: string } = {},
 ): LegacyGithubEvent {
   nextId += 1;
   return {
     id: `${nextId}-0`,
+    timestamp: options.timestamp ?? 1_000,
     event,
     deliveryId: options.deliveryId ?? `delivery-${nextId}`,
     payload,
@@ -103,6 +104,8 @@ function setup(
   const { repositories, source } = linkedRepositories(
     options.links ?? [{ installationId: 7, repositoryId: 101, orgId: 'org-1' }],
   );
+  const onDependabotAlert = vi.fn();
+  const onLateSwitchedOrgEvent = vi.fn();
   const delivery: GithubEventDeliveryConfig = {
     controller: options.controller ?? ({} as never),
     github,
@@ -113,6 +116,8 @@ function setup(
     delivery,
     repositories,
     modes: new PlatformGithubModes(() => modeStorage(options.modes)),
+    onDependabotAlert,
+    onLateSwitchedOrgEvent,
   });
   const log = logger();
   return {
@@ -122,6 +127,8 @@ function setup(
     ingestFactoryEvent,
     github,
     source,
+    onDependabotAlert,
+    onLateSwitchedOrgEvent,
     log,
   };
 }
@@ -284,38 +291,59 @@ describe('legacy GitHub App events', () => {
       ],
     };
 
-    it('drops legacy events for a switched org: its Connect `github` connection delivers them', async () => {
-      const { route, dispatch, ingestFactoryEvent } = setup({
-        links: [
-          { installationId: 300, repositoryId: 101, orgId: 'org-1' },
-          { installationId: 7, repositoryId: 101, orgId: 'org-1' },
-        ],
+    it('runs a legacy event published before the switch, attributed to the re-pointed installation, then reconciles', async () => {
+      const { route, dispatch, ingestFactoryEvent, onLateSwitchedOrgEvent } = setup({
+        links: [{ installationId: 300, repositoryId: 101, orgId: 'org-1' }],
         modes: { 'org-1': switched },
       });
-      await route(legacyEvent('pull_request', repositoryPayload('opened')));
+      await route(legacyEvent('pull_request', repositoryPayload('opened'), { timestamp: 4_000 }));
+      expect(ingestFactoryEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ payload: expect.objectContaining({ installation: { id: 300 } }) }),
+        { orgIds: ['org-1'] },
+      );
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      // It may land after the switch's reconcile; another one repairs anything it made stale.
+      expect(onLateSwitchedOrgEvent).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops a legacy event published after the switch: its Connect `github` connection delivers it', async () => {
+      const { route, dispatch, ingestFactoryEvent } = setup({
+        links: [{ installationId: 300, repositoryId: 101, orgId: 'org-1' }],
+        modes: { 'org-1': switched },
+      });
+      await route(legacyEvent('pull_request', repositoryPayload('opened'), { timestamp: 5_000 }));
       expect(dispatch).not.toHaveBeenCalled();
       expect(ingestFactoryEvent).not.toHaveBeenCalled();
     });
 
+    it('drops a pre-switch event from an installation the org did not switch from', async () => {
+      const { route, dispatch } = setup({
+        links: [{ installationId: 300, repositoryId: 101, orgId: 'org-1' }],
+        modes: { 'org-1': switched },
+      });
+      await route(legacyEvent('pull_request', repositoryPayload('opened', {}, 8), { timestamp: 4_000 }));
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
     it('still runs the event for another org that links the repository and has not switched', async () => {
-      const { route, dispatch, ingestFactoryEvent } = setup({
+      const { route, dispatch, onLateSwitchedOrgEvent } = setup({
         links: [
-          { installationId: 7, repositoryId: 101, orgId: 'org-1' },
+          { installationId: 300, repositoryId: 101, orgId: 'org-1' },
           { installationId: 7, repositoryId: 101, orgId: 'org-2' },
         ],
         modes: { 'org-1': switched },
       });
-      await route(legacyEvent('pull_request', repositoryPayload('opened')));
-      expect(ingestFactoryEvent).toHaveBeenCalledWith(expect.anything(), { orgIds: ['org-2'] });
+      await route(legacyEvent('pull_request', repositoryPayload('opened'), { timestamp: 9_000 }));
       expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(onLateSwitchedOrgEvent).not.toHaveBeenCalled();
     });
   });
 
-  it('leaves Dependabot alerts to the worker sync, without dispatching them', async () => {
-    const { route, dispatch, ingestFactoryEvent } = setup();
+  it('asks for a Dependabot sync when an alert changes, without dispatching it', async () => {
+    const { route, onDependabotAlert, dispatch } = setup();
     await route(legacyEvent('dependabot_alert', repositoryPayload('created')));
+    expect(onDependabotAlert).toHaveBeenCalledTimes(1);
     expect(dispatch).not.toHaveBeenCalled();
-    expect(ingestFactoryEvent).not.toHaveBeenCalled();
   });
 
   describe('sender gate', () => {
@@ -399,6 +427,66 @@ describe('legacy GitHub App events', () => {
         expect.objectContaining({ sender: 'openswebot', repository: 'acme/repo', kind: 'review-changes-requested' }),
       );
     });
+  });
+
+  it('hands a pre-switch event to both the legacy org and the org that switched, each under its own installation', async () => {
+    const subscriptions = [
+      { id: 'sub-legacy', orgId: 'org-legacy', status: 'open' },
+      { id: 'sub-switched', orgId: 'org-switched', status: 'open' },
+    ];
+    const woken: { installationId: unknown; subscriptions: string[] }[] = [];
+    const ingested: unknown[] = [];
+    const github = createGithub({
+      integrationStorage: { subscriptions: { listByTarget: async () => subscriptions } } as never,
+    });
+    const { route, dispatch } = setup({
+      github,
+      links: [
+        { installationId: 7, repositoryId: 101, orgId: 'org-legacy' },
+        { installationId: 900, repositoryId: 101, orgId: 'org-switched' },
+      ],
+      modes: {
+        'org-switched': {
+          version: 1,
+          mode: 'connect',
+          switchedAt: 10_000,
+          installations: [
+            {
+              accountLogin: 'acme',
+              installationId: 900,
+              connectionId: 'conn-github',
+              legacyInstallationIds: [7],
+            },
+          ],
+        },
+      },
+      ingestFactoryEvent: async (event, options) => {
+        ingested.push([(event.payload.installation as { id: number }).id, options?.orgIds]);
+        return { status: 'committed' } as never;
+      },
+    });
+    dispatch.mockImplementation(async (event, context) => {
+      const rows = await context.listSubscriptions({} as never, undefined);
+      woken.push({
+        installationId: (event.payload.installation as { id: number }).id,
+        subscriptions: rows.map(row => row.id),
+      });
+      return { delivered: rows.length, failed: 0, skipped: 0, ignored: false };
+    });
+
+    // Published before org-switched's switch, read after it.
+    await route(
+      legacyEvent('pull_request', repositoryPayload('opened', { pull_request: { number: 5 } }), { timestamp: 5_000 }),
+    );
+
+    expect(ingested).toEqual([
+      [7, ['org-legacy']],
+      [900, ['org-switched']],
+    ]);
+    expect(woken).toEqual([
+      { installationId: 7, subscriptions: ['sub-legacy'] },
+      { installationId: 900, subscriptions: ['sub-switched'] },
+    ]);
   });
 
   describe('a comment whose wake fails for one of its sessions', () => {

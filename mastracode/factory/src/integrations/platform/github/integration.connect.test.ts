@@ -1,10 +1,9 @@
-import { Mastra } from '@mastra/core/mastra';
 import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../../boards/index.js';
 import type { IntegrationContext } from '../../base.js';
-import { problem, startFakePlatform } from '../foundation/test-utils.js';
+import { problem, startEventsWorker, startFakePlatform } from '../foundation/test-utils.js';
 import type { FakePlatform } from '../foundation/test-utils.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
 import { FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
@@ -58,8 +57,6 @@ async function setup(
     pats?: Record<string, string>;
     /** Makes the org's recorded `github` connection an end-user one. */
     orgGithubResourceId?: string;
-    /** The events' project; null leaves it to the integration. */
-    eventsProjectId?: string | null;
   } = {},
 ) {
   const platform = await startFakePlatform();
@@ -81,17 +78,7 @@ async function setup(
   for (const [token, login] of Object.entries(options.pats ?? {})) logins.set(token, login);
 
   const seed = await createPlatformStorageForTests();
-  const integration = new PlatformGithubIntegration({
-    connect: platform.connect(),
-    githubApiUrl: github.baseUrl,
-    events: {
-      accessToken: 'platform-secret',
-      ...(options.eventsProjectId === null ? {} : { projectId: options.eventsProjectId ?? platform.projectId }),
-      eventsUrl: platform.baseUrl,
-      reconnectDelayMs: 5,
-      retry: { delayMs: 1 },
-    },
-  });
+  const integration = new PlatformGithubIntegration({ connect: platform.connect(), githubApiUrl: github.baseUrl });
   const generic = seed.integrations.forIntegration('github');
   integration.initialize?.({ storage: generic });
   integration.versionControl.initialize({ storage: seed.sourceControl.forIntegration('github') });
@@ -850,9 +837,9 @@ describe('PlatformGithubIntegration in connect mode', () => {
   });
 
   describe('Connect events', () => {
-    /** Links acme/app (101) on installation 900 to a Factory project of org-1, and starts the integration's Connect event worker. */
-    async function listening(options: Parameters<typeof setup>[0] = {}) {
-      const env = await setup(options);
+    /** Links acme/app (101) on installation 900 to a Factory project of org-1, and starts the events worker on its route. */
+    async function listening() {
+      const env = await setup();
       const { seed, storage, integration, platform, generic } = env;
       const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'App' } });
       const installation = await storage.installations.upsert({
@@ -880,28 +867,11 @@ describe('PlatformGithubIntegration in connect mode', () => {
         storage: { generic, sourceControl: storage },
         runtime: { configVersion: 'test-rules', workItems: seed.workItems, boards: createBoardRegistry() },
       } as unknown as IntegrationContext;
-      const worker = integration.workers(context).find(candidate => candidate.name === 'connect-events')!;
-      worker.__registerMastra(new Mastra({ logger: false }));
-      await worker.start();
-      onTestFinished(() => worker.stop());
-      await vi.waitFor(() => expect(platform.openStreams).toBe(1));
+      await startEventsWorker(platform, [integration.connectEventRoute(context)!]);
       // Pull request events are delivered by listing the pull request's subscriptions.
       const listByTarget = vi.spyOn(integration.integrationStorage!.subscriptions, 'listByTarget');
       return { ...env, listByTarget };
     }
-
-    it("reads the events of the Connect project it switches orgs on, whatever the environment's project", async () => {
-      vi.stubEnv('MASTRA_PROJECT_ID', 'another-project');
-      onTestFinished(() => vi.unstubAllEnvs());
-      // listening() waits for the worker's stream, which the fake serves only for its own project.
-      await listening({ eventsProjectId: null });
-    });
-
-    it('refuses events from a project other than its Connect project', async () => {
-      await expect(setup({ eventsProjectId: 'another-project' })).rejects.toThrow(
-        /events\.projectId \(another-project\) must be the Connect project/,
-      );
-    });
 
     const pullRequestEdited = (sourceEventId: string, extra: { resourceId?: string; integrationId?: string } = {}) => ({
       connectionId: 'conn-github',
@@ -975,11 +945,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
         runtime: { configVersion: 'test-rules', workItems: seed.workItems, boards: createBoardRegistry() },
         hooks: { onRepositoryPush },
       } as unknown as IntegrationContext;
-      const worker = integration.workers(context).find(candidate => candidate.name === 'connect-events')!;
-      worker.__registerMastra(new Mastra({ logger: false }));
-      await worker.start();
-      onTestFinished(() => worker.stop());
-      await vi.waitFor(() => expect(platform.openStreams).toBe(1));
+      await startEventsWorker(platform, [integration.connectEventRoute(context)!]);
 
       platform.publishConnect({
         connectionId: 'conn-github',
@@ -1000,11 +966,6 @@ describe('PlatformGithubIntegration in connect mode', () => {
       expect(onRepositoryPush.mock.calls.map(([event]) => [event.orgId, event.factoryProjectId])).toEqual([
         ['org-1', projectIds['org-1']],
       ]);
-    });
-
-    it('takes no events from the deployment’s per-connection event poller', async () => {
-      const { integration } = await setup();
-      expect(integration.connectEventRoute({} as IntegrationContext)).toBeNull();
     });
   });
 });

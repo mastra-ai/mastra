@@ -13,6 +13,8 @@ export interface ConnectGithubEventsConfig {
   delivery: GithubEventDeliveryConfig;
   repositories: LinkedGithubRepositories;
   modes: PlatformGithubModes;
+  /** A Dependabot alert changed: re-sync alerts soon (requests are debounced). */
+  onDependabotAlert?(): void;
   logger?: GithubEventLogger;
 }
 
@@ -60,8 +62,10 @@ export function connectGithubEventHandler(
       return;
     }
     const name = event.eventType.split('.')[0];
-    // The worker syncs Dependabot alerts on its own cadence.
-    if (name === 'dependabot_alert') return;
+    if (name === 'dependabot_alert') {
+      config.onDependabotAlert?.();
+      return;
+    }
     const parsed = event.payloadParseError
       ? null
       : parseGithubEvent({ event: name, deliveryId: event.dedupeKey, payload: event.payload });

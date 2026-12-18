@@ -4,7 +4,6 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { IntegrationContext } from '../../base.js';
 import type { IssueReconcileSummary } from '../../issue-reconciler.js';
 import { PlatformConnectBinding } from './connect-binding.js';
-import type { PlatformConnectEventDelivery } from './connect-events.js';
 import {
   activeConnectionById,
   connectEventRoute,
@@ -12,6 +11,7 @@ import {
   connectionCredential,
   connectionIdOf,
 } from './connect-source.js';
+import type { PlatformConnectEventDelivery } from './events-worker.js';
 import { startFakePlatform } from './test-utils.js';
 import type { FakePlatform } from './test-utils.js';
 

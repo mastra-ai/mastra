@@ -29,6 +29,7 @@ import {
   cardRuleGroupSchema,
   CLOSE_REASONS,
   INTAKE_ROUTE_RULE_FIELDS,
+  intakeRefreshResponseSchema,
   intakeRouteTargetSchema,
   MODEL_PACK_ID_PATTERN,
   MODEL_THINKING_LEVELS,
@@ -1853,6 +1854,14 @@ export const FACTORY_ROUTE_CONTRACTS = {
     description: 'Run intake again for an item no board took, filing it where the rules now say',
     pathSchema: intakeDecisionPathSchema,
     responseSchema: intakeRouteAgainResponseSchema,
+  },
+  intakeRefresh: {
+    method: 'POST',
+    path: '/web/factory/projects/:id/intake/refresh',
+    description:
+      "Reconcile the project's intake sources now: re-read its cards' items and file what the sources hold, catching anything an event missed",
+    pathSchema: projectPathSchema,
+    responseSchema: intakeRefreshResponseSchema,
   },
   intakeSkippedList: {
     method: 'GET',

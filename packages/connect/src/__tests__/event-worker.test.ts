@@ -856,18 +856,20 @@ describe('ConnectEventWorker', () => {
       expect(saved.at(-1)).toBe('12');
     });
 
-    it('starts at the newest event once the service rejects its cursor', async () => {
+    it('starts at the newest event once the service rejects its cursor, and says so before it does', async () => {
       const service = await endingService(['11'], [rejectCursor, stream('21')]);
       const handled: string[] = [];
       const load = vi.fn(() => ({ eventId: '10' }));
+      const onCursorRejected = vi.fn(() => void handled.push('rejected'));
       const { mastra } = await run(
         service.url,
         { linear: ({ event }) => void handled.push(event.id) },
-        { cursorStore: { load, save: () => {} } },
+        { cursorStore: { load, save: () => {} }, onCursorRejected },
       );
       const error = vi.spyOn(mastra.getLogger(), 'error');
 
-      await vi.waitFor(() => expect(handled).toEqual(['11', '21']));
+      await vi.waitFor(() => expect(handled).toEqual(['11', 'rejected', '21']));
+      expect(onCursorRejected).toHaveBeenCalledTimes(1);
       expect(service.requests[2]!.headers['last-event-id']).toBeUndefined();
       expect(load).toHaveBeenCalledTimes(1);
       expect(error).toHaveBeenCalledWith(
@@ -876,6 +878,26 @@ describe('ConnectEventWorker', () => {
       );
     });
 
+    it('keeps reading when onCursorRejected throws', async () => {
+      const service = await endingService(['11'], [rejectCursor, stream('21')]);
+      const handled: string[] = [];
+      const { mastra } = await run(
+        service.url,
+        { linear: ({ event }) => void handled.push(event.id) },
+        {
+          onCursorRejected: () => {
+            throw new Error('reconcile failed');
+          },
+        },
+      );
+      const error = vi.spyOn(mastra.getLogger(), 'error');
+
+      await vi.waitFor(() => expect(handled).toEqual(['11', '21']));
+      expect(error).toHaveBeenCalledWith(
+        'Connect event worker onCursorRejected failed',
+        expect.objectContaining({ error: expect.objectContaining({ message: 'reconcile failed' }) }),
+      );
+    });
     it('starts at the newest event when its cursor is rejected while the event it names is still being handled', async () => {
       // Any request naming a cursor is rejected; one without streams the newest event.
       const tailOnly: Handler = (req, res) => (req.headers['last-event-id'] ? rejectCursor : stream('21'))(req, res);

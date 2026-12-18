@@ -1169,7 +1169,7 @@ Target:
   const factoryIntake = factory
     .command('intake')
     .description(
-      'Set up intake: which sources sync and which Factory project each feeds (admins only to change), and check the rules against real items',
+      'Set up intake: which sources sync and which Factory project each feeds (admins only to change), check the rules against real items, or re-read the sources now',
     );
   addAction(factoryIntake, 'sources', FACTORY_API_ROUTE_CATALOG.intakeSourceList, {
     description: 'List the sources each connected service offers, by the id intake config and bindings take',
@@ -1261,6 +1261,12 @@ Target:
         command: `mastra api factory intake test <project-id> '{"url":"https://github.com/acme/app/issues/12"}'`,
       },
     ],
+  });
+
+  addAction(factoryIntake, 'refresh', FACTORY_API_ROUTE_CATALOG.intakeRefresh, {
+    description: "Reconcile the project's intake sources now, filing anything an event missed",
+    routePlacement: 'origin',
+    defaultTimeoutMs: 120_000,
   });
 
   addAction(factory, 'metrics', FACTORY_API_ROUTE_CATALOG.metricsGet, {

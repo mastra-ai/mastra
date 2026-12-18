@@ -13,6 +13,7 @@ import type {
   IntakeNotRoutedResponse,
   IntakeSkippedResponse,
   IntakeRouteAgainResponse,
+  IntakeRefreshResponse,
   IntakeDryRunBody,
   IntakeDryRunResponse,
   IntakeTestBody,
@@ -74,6 +75,7 @@ export type {
   IntakeNotRoutedResponse,
   IntakeSkippedResponse,
   IntakeRouteAgainResponse,
+  IntakeRefreshResponse,
   IntakeDryRunBody,
   IntakeDryRunResponse,
   IntakeTestBody,
@@ -639,6 +641,14 @@ export class Factory extends BaseResource {
     return this.request(`${this.project}/intake/not-routed/${encodeURIComponent(decisionId)}/route-again`, {
       method: 'POST',
     });
+  }
+
+  /**
+   * Reconciles the project's intake sources now: each integration re-reads the items behind the project's cards and
+   * files what its sources hold, catching up on anything an event missed. Answers once every integration finished.
+   */
+  refreshIntake(): Promise<IntakeRefreshResponse> {
+    return this.request(`${this.project}/intake/refresh`, { method: 'POST' });
   }
 
   /** Items a rule matched but whose board or phase could not take them. */

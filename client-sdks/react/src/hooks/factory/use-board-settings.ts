@@ -9,6 +9,7 @@ import type {
   IntakeOrderResponse,
   IntakeRerouteApplyResponse,
   IntakeRerouteResponse,
+  IntakeRefreshResponse,
   IntakeRouteAgainResponse,
   IntakeRouteInfo,
   IntakeRouteInput,
@@ -270,6 +271,25 @@ export function useNotRoutedQuery(
   factoryProjectId: string | undefined,
 ): UseInfiniteQueryResult<InfiniteData<IntakeNotRoutedResponse, string | undefined>, FactoryRequestError> {
   return useInfiniteQuery(notRoutedQueryOptions(useFactory(factoryProjectId)));
+}
+
+/**
+ * Reconciles the project's intake sources now. Cards the refresh updated or closed are re-read once it answers, as are
+ * the items it found no rule for.
+ */
+export function useRefreshIntake(
+  factoryProjectId: string | undefined,
+): UseMutationResult<IntakeRefreshResponse, FactoryRequestError, void> {
+  const factory = useFactory(factoryProjectId);
+  const queryClient = useQueryClient();
+  return useMutation<IntakeRefreshResponse, FactoryRequestError, void>({
+    mutationFn: () => factory!.refreshIntake(),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: factoryKeys.workItems(factoryProjectId) }),
+        queryClient.invalidateQueries({ queryKey: factoryKeys.intakeNotRouted(factoryProjectId) }),
+      ]),
+  });
 }
 
 /** Runs intake again for a Not routed item; it is filed once the dispatcher picks it up. */

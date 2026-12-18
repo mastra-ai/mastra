@@ -1,5 +1,3 @@
-import { ConnectEventWorker } from '@mastra/connect';
-import type { ConnectEventWorkerOptions } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
@@ -70,6 +68,7 @@ import type {
 } from '../../github/integration.js';
 import { narrowRepos } from '../../github/integration.js';
 import { attachGithubIssueReconciler } from '../../github/issue-reconciler.js';
+import { GithubReconcileWorker } from '../../github/reconcile-worker.js';
 import { reconcileInterval, reconciliationEnabled } from '../../github/reconciliation-config.js';
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from '../../github/routes.js';
 import {
@@ -88,6 +87,12 @@ import {
 import { settleOrAbort } from '../../github/settle-or-abort.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { parseAuthorizedBotsEnv } from '../../github/webhook.js';
+import {
+  addReconcileSummary,
+  emptyIntakeRefreshSummary,
+  scopeIntegrationContextToProject,
+} from '../../intake-refresh.js';
+import type { IntakeRefreshScope, IntakeRefreshSummary } from '../../intake-refresh.js';
 import type { PlatformConnectProviderRegistration } from '../connect/routes.js';
 import { PlatformConnectIntegration } from '../foundation/index.js';
 import type { PlatformConnectEventDelivery, PlatformConnectEventRoute } from '../foundation/index.js';
@@ -97,8 +102,8 @@ import type { PlatformConnectOption } from '../platform-connect.js';
 import { connectGithubEventHandler, FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
 import { GithubConnectTokens } from './connect-tokens.js';
 import { ConnectGithubTransport, githubErrorStatus, toGithubApiError } from './connect-transport.js';
-import { PlatformGithubEventWorker } from './event-worker.js';
-import type { PlatformGithubEventStorage } from './event-worker.js';
+import { PlatformGithubLegacyEventPoller } from './legacy-event-poller.js';
+import type { PlatformGithubLegacyEventStorage } from './legacy-event-poller.js';
 import { legacyGithubEventHandler } from './legacy-events.js';
 import { LegacyGithubTransport, splitRepository } from './legacy-transport.js';
 import type {
@@ -255,7 +260,6 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   readonly #githubApiUrl: string | undefined;
   readonly #endpointHost: string;
   readonly #slug: string | undefined;
-  readonly #eventsOptions: ConnectEventWorkerOptions;
   /**
    * Factory's own GitHub identity. Platform credentials do not carry the login
    * they post as, so this starts from the configured slug (usually absent on a
@@ -276,6 +280,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   readonly #pollingIntervalMs: number | undefined;
   #integrationStorage: GithubSubscriptionStorage | undefined;
   #ingestFactoryEvent: ReturnType<typeof attachGithubRules>;
+  #reconcileWorker: GithubReconcileWorker | undefined;
   #connectEvents: ((event: PlatformConnectEventDelivery) => Promise<void>) | undefined;
   readonly #linkedRepositories = new LinkedGithubRepositories(() => ({
     listConfiguredExternalKeys: () => this.storage.projectRepositories.listConfiguredExternalKeys(),
@@ -612,8 +617,6 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
       connect?: PlatformConnectOption;
       /** GitHub REST API the Connect GitHub App's tokens call. Defaults to `https://api.github.com`. */
       githubApiUrl?: string;
-      /** How to read the project's Connect events; defaults to the platform environment. */
-      events?: ConnectEventWorkerOptions;
     } = {},
   ) {
     super({
@@ -627,14 +630,6 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     this.#legacy = new LegacyGithubTransport(this.connect);
     this.#endpointHost = new URL(this.connect.baseUrl).host;
     this.#slug = options.slug;
-    // The worker reads the project the switch links connections to, so its webhooks reach the orgs that switched.
-    const projectId = this.connect.projectId;
-    if (options.events?.projectId && projectId && options.events.projectId !== projectId) {
-      throw new Error(
-        `PlatformGithubIntegration: events.projectId (${options.events.projectId}) must be the Connect project (${projectId}).`,
-      );
-    }
-    this.#eventsOptions = { ...options.events, ...(projectId ? { projectId } : {}) };
     this.#githubApiUrl = options.githubApiUrl;
     this.#switch = new PlatformGithubSwitch({
       integrationId: this.id,
@@ -1224,6 +1219,8 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
               error: platformErrorMessage(error),
             });
           }
+          // No gaps at the cutover: sweep what events may have missed.
+          this.#reconcileWorker?.requestRun();
           return c.json({ switched: true, mode: result.record.mode, switchedAt: result.record.switchedAt ?? null });
         },
       }),
@@ -1305,95 +1302,198 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   }
 
   /**
-   * Polls the legacy GitHub App's event log of each linked repository, and
-   * runs the reconcile sweeps. Switched orgs' `github` events arrive from the
-   * events service ({@link #connectEventWorker}).
+   * The legacy GitHub App's event poller, and the reconcile: pull requests and
+   * issues hourly, missed opens every five minutes, Dependabot alerts every
+   * fifteen. Switched orgs' `github` events arrive through the
+   * deployment's Connect event poller ({@link handleConnectEvent}).
    */
   workers(ctx: IntegrationContext): MastraWorker[] {
-    return [...this.#legacyEventWorkers(ctx), ...(ctx.controller ? [this.#connectEventWorker(ctx)] : [])];
+    this.workerContext = ctx;
+    const reconcile = this.#pullRequestReconcileEnabled
+      ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))
+      : undefined;
+    const discover = this.#pullRequestReconcileEnabled
+      ? attachGithubPullRequestDiscovery(this, ctx, openPullRequestLister(this.versionControl))
+      : undefined;
+    const reconcileIssues = this.#issueReconcileEnabled
+      ? attachGithubIssueReconciler(
+          this,
+          ctx,
+          input => this.fetchIssueState(input),
+          input => this.listOpenIssueStates(input),
+        )
+      : undefined;
+    const syncDependabot = this.#issueReconcileEnabled ? this.#dependabotSync(ctx) : undefined;
+    const workers: MastraWorker[] = [];
+    if (this.#pollingEnabled) workers.push(this.#legacyEventPoller(ctx));
+    // Without the Factory runtime there is nothing to reconcile.
+    if (!reconcile && !discover && !reconcileIssues && !syncDependabot) return workers;
+    const worker = new GithubReconcileWorker({
+      name: 'platform-github-reconcile',
+      leaseKey: 'platform-github:reconcile',
+      reconcile,
+      discover,
+      reconcileIssues,
+      syncDependabot,
+      beforeSweep: targets => this.#refreshRepositoryNames(targets),
+      ...(this.#pullRequestReconcileIntervalMs === undefined
+        ? {}
+        : { intervalMs: this.#pullRequestReconcileIntervalMs }),
+      ...(this.#issueReconcileIntervalMs === undefined ? {} : { issueIntervalMs: this.#issueReconcileIntervalMs }),
+      ...(this.#pullRequestDiscoveryIntervalMs === undefined
+        ? {}
+        : { discoveryIntervalMs: this.#pullRequestDiscoveryIntervalMs }),
+      dependabotIntervalMs: DEFAULT_DEPENDABOT_SYNC_INTERVAL_MS,
+      // Resolved lazily: workers are constructed before versionControl
+      // storage is initialized, and the worker only reads these slices once
+      // it is running.
+      sourceControl: {
+        projectRepositories: {
+          listConfiguredExternalKeys: () => this.storage.projectRepositories.listConfiguredExternalKeys(),
+          listByExternalRepository: args => this.storage.projectRepositories.listByExternalRepository(args),
+        },
+        repositories: {
+          findByExternalId: args => this.storage.repositories.findByExternalId(args),
+        },
+      },
+    });
+    this.#reconcileWorker = worker;
+    workers.push(worker);
+    return workers;
   }
 
-  #legacyEventWorkers(ctx: IntegrationContext): MastraWorker[] {
-    if (!this.#pollingEnabled && !this.#pullRequestReconcileEnabled && !this.#issueReconcileEnabled) return [];
-    if (!ctx.controller) {
-      throw new Error('Platform GitHub event polling requires the mounted Mastra Code controller.');
-    }
-    return [
-      new PlatformGithubEventWorker({
-        client: this.connect,
-        handle: legacyGithubEventHandler({
-          delivery: { controller: ctx.controller, github: this, ingestFactoryEvent: attachGithubRules(this, ctx) },
-          repositories: this.#linkedRepositories,
-          modes: this.#modes,
-        }),
-        refreshRepositoryNames: targets => this.#refreshRepositoryNames(targets),
-        storage: ctx.storage.generic as unknown as PlatformGithubEventStorage,
-        reconcileFactoryState: this.#pullRequestReconcileEnabled
-          ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))
-          : undefined,
-        discoverPullRequests: this.#pullRequestReconcileEnabled
-          ? attachGithubPullRequestDiscovery(this, ctx, openPullRequestLister(this.versionControl))
-          : undefined,
-        syncDependabotAlerts: this.#issueReconcileEnabled ? this.#dependabotSync(ctx) : undefined,
-        reconcileIssuesFactoryState: this.#issueReconcileEnabled
-          ? attachGithubIssueReconciler(
-              this,
-              ctx,
-              input => this.fetchIssueState(input),
-              input => this.listOpenIssueStates(input),
-            )
-          : undefined,
-        pollEventsEnabled: this.#pollingEnabled,
-        intervalMs: this.#pollingIntervalMs,
-        pullRequestReconcileIntervalMs: this.#pullRequestReconcileIntervalMs,
-        issueReconcileIntervalMs: this.#issueReconcileIntervalMs,
-        pullRequestDiscoveryIntervalMs: this.#pullRequestDiscoveryIntervalMs,
-        // Resolved lazily: workers are constructed before versionControl
-        // storage is initialized, and the worker only reads these slices once
-        // it is running.
-        sourceControl: {
-          projectRepositories: {
-            listConfiguredExternalKeys: () => this.storage.projectRepositories.listConfiguredExternalKeys(),
-            listByExternalRepository: args => this.storage.projectRepositories.listByExternalRepository(args),
-          },
-          repositories: {
-            findByExternalId: args => this.storage.repositories.findByExternalId(args),
-          },
-        },
-        onRepositoriesChanged: listener => this.storage.onLinkedRepositoriesChanged(listener),
-        repositoryChangesShared: () => this.storage.linkedRepositoryChangesShared(),
-      }),
-    ];
+  override requestReconcile(): void {
+    this.#reconcileWorker?.requestRun();
   }
 
   /**
-   * Reads the project's Connect events and handles `github` webhooks, for
-   * orgs that switched to the Connect GitHub App. Its cursor lives in memory,
-   * so it starts at the newest event: the reconcile sweeps, which run when the
-   * legacy worker starts and on their cadence after, repair what it skipped.
+   * Runs the pull request, issue, discovery and Dependabot sweeps on one
+   * Factory project's linked repositories, now. The sweeps write only to the
+   * project's org: a repository other projects of the org share has its cards
+   * refreshed there too, as a missed webhook would have reached them, and
+   * Dependabot alerts reach this project alone.
    */
-  #connectEventWorker(ctx: IntegrationContext): MastraWorker {
-    return new ConnectEventWorker<Record<string, unknown>>(
-      {
-        [FACTORY_GITHUB_PROVIDER_KEY]: async ({ event }) => {
-          // End-user connections carry users' tokens, not the app's webhooks.
-          if (event.resourceId) return;
-          await this.#handleConnectEvent({ ...event, dedupeKey: event.sourceEventId ?? event.id }, ctx);
-        },
-      },
-      {
-        ...this.#eventsOptions,
-        onGap: gap => {
-          logPlatformWarn('Platform GitHub: missed Connect events; the reconcile sweeps repair what they changed', {
-            ...gap,
-          });
-        },
-      },
-    );
+  override async refreshIntake(scope: IntakeRefreshScope): Promise<IntakeRefreshSummary | null> {
+    if (!this.workerContext) return null;
+    const scoped = await scopeIntegrationContextToProject(this.workerContext, scope);
+    if (!scoped) return null;
+    const ctx = scoped.context;
+    const summary = emptyIntakeRefreshSummary();
+    const targets = await this.#projectTargets(scope);
+    if (targets.length === 0) return summary;
+    await this.#refreshRepositoryNames(targets);
+    const errors = (sweep: { errors: ReadonlyArray<{ repository: string; error: string }> }) =>
+      sweep.errors.map(error => ({ error: `${error.repository}: ${error.error}` }));
+
+    if (this.#pullRequestReconcileEnabled) {
+      const reconcile = attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input));
+      if (reconcile) {
+        const sweep = await reconcile(targets);
+        addReconcileSummary(summary, {
+          checked: sweep.checked,
+          closed: sweep.merged + sweep.closed,
+          failed: sweep.failed,
+          errors: errors(sweep),
+        });
+      }
+      const discover = attachGithubPullRequestDiscovery(this, ctx, openPullRequestLister(this.versionControl));
+      if (discover) {
+        const sweep = await discover(targets);
+        addReconcileSummary(summary, {
+          updated: sweep.repaired,
+          observed: sweep.created,
+          failed: sweep.failed,
+          errors: errors(sweep),
+        });
+      }
+    }
+    if (this.#issueReconcileEnabled) {
+      const reconcileIssues = attachGithubIssueReconciler(
+        this,
+        ctx,
+        input => this.fetchIssueState(input),
+        input => this.listOpenIssueStates(input),
+      );
+      if (reconcileIssues) {
+        const sweep = await reconcileIssues(targets);
+        addReconcileSummary(summary, {
+          checked: sweep.checked,
+          updated: sweep.updated + sweep.relabeled,
+          closed: sweep.closed,
+          observed: sweep.created,
+          failed: sweep.failed,
+          errors: errors(sweep),
+        });
+      }
+      const syncDependabot = this.#dependabotSync(ctx);
+      if (syncDependabot) {
+        const sweep = await syncDependabot(
+          targets.map(target => ({
+            ...target,
+            projects: target.projects?.filter(project => project.factoryProjectId === scope.factoryProjectId),
+          })),
+        );
+        addReconcileSummary(summary, { observed: sweep.alerts, failed: sweep.failed, errors: errors(sweep) });
+      }
+    }
+    return summary;
   }
 
-  /** One `github` webhook, for orgs that switched to the Connect GitHub App. */
-  async #handleConnectEvent(
+  /**
+   * The project's linked repositories, as the reconcile sweeps address them,
+   * each naming the projects of the org it is linked to: the sweeps touch no
+   * other org's cards.
+   */
+  async #projectTargets(scope: IntakeRefreshScope): Promise<ReconcileRepository[]> {
+    const { orgId } = scope;
+    const targets: ReconcileRepository[] = [];
+    for (const link of await this.storage.projectRepositories.listByProject(scope)) {
+      const connection = await this.storage.connections.get({ orgId, id: link.connectionId });
+      const repository = await this.storage.repositories.get({ orgId, id: link.repositoryId });
+      const installation = connection
+        ? await this.storage.installations.get({ orgId, id: connection.installationId })
+        : null;
+      const id = Number(repository?.externalId);
+      const installationId = Number(installation?.externalId);
+      if (!repository?.slug || !Number.isSafeInteger(id) || !Number.isSafeInteger(installationId)) continue;
+      if (targets.some(target => target.id === id)) continue;
+      const linked = await this.storage.projectRepositories.listByExternalRepository({
+        installationExternalId: String(installationId),
+        repositoryExternalId: String(id),
+      });
+      const projects = linked.filter(project => project.orgId === orgId);
+      targets.push({ id, fullName: repository.slug, installationId, projects });
+    }
+    return targets;
+  }
+
+  /** Reads the legacy GitHub App's webhooks from each linked repository's platform event log. */
+  #legacyEventPoller(ctx: IntegrationContext): PlatformGithubLegacyEventPoller {
+    if (!ctx.controller) {
+      throw new Error('Platform GitHub events require the mounted Mastra Code controller.');
+    }
+    const handle = legacyGithubEventHandler({
+      delivery: { controller: ctx.controller, github: this, ingestFactoryEvent: attachGithubRules(this, ctx) },
+      repositories: this.#linkedRepositories,
+      modes: this.#modes,
+      onDependabotAlert: () => this.#reconcileWorker?.requestRun(['dependabot']),
+      onLateSwitchedOrgEvent: () => this.requestReconcile(),
+    });
+    return new PlatformGithubLegacyEventPoller({
+      transport: this.#legacy,
+      storage: ctx.storage.generic as unknown as PlatformGithubLegacyEventStorage,
+      repositoryIds: () => this.#linkedRepositories.repositoryIds(),
+      handle,
+      reconcile: () => this.requestReconcile(),
+      ...(this.#pollingIntervalMs === undefined ? {} : { intervalMs: this.#pollingIntervalMs }),
+    });
+  }
+
+  /**
+   * `github` webhooks from its connections' platform event logs, for orgs
+   * that switched to the Connect GitHub App.
+   */
+  protected override async handleConnectEvent(
     event: PlatformConnectEventDelivery,
     ctx: IntegrationContext,
   ): Promise<void> {
@@ -1404,6 +1504,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
       delivery: { controller: ctx.controller, github: this, ingestFactoryEvent: attachGithubRules(this, ctx) },
       repositories: this.#linkedRepositories,
       modes: this.#modes,
+      onDependabotAlert: () => this.#reconcileWorker?.requestRun(['dependabot']),
       logger: {
         debug: () => {},
         warn: (message: string, fields?: Record<string, unknown>) => logPlatformWarn(message, fields),

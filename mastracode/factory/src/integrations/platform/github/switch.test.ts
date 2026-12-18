@@ -5,6 +5,7 @@ import { createBoardRegistry } from '../../../boards/registry.js';
 import { fakeRouteAuth } from '../../../routes/test-utils.js';
 import type { TestAuthUser } from '../../../routes/test-utils.js';
 import type { IntegrationContext } from '../../base.js';
+import { GithubReconcileWorker } from '../../github/reconcile-worker.js';
 import { listPullRequestSubscriptionsForWebhook, subscribeToPullRequest } from '../../github/subscriptions.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { buildPlatformConnectRoutes } from '../connect/routes.js';
@@ -435,7 +436,8 @@ describe('GitHub app switch', () => {
     });
   });
 
-  it('re-points the installation in place, so bindings keep resolving', async () => {
+  it('re-points the installation in place, so bindings keep resolving, and sweeps once', async () => {
+    const requestRun = vi.spyOn(GithubReconcileWorker.prototype, 'requestRun');
     const { switchApps, sourceControl, legacy, linked, modes, emitAudit } = await setup();
 
     const response = await switchApps();
@@ -468,6 +470,7 @@ describe('GitHub app switch', () => {
       ],
     });
     await expect(modes.orgsForInstallation(900)).resolves.toEqual(['org-1']);
+    expect(requestRun).toHaveBeenCalledTimes(1);
     expect(emitAudit).toHaveBeenCalledTimes(1);
     expect(emitAudit.mock.calls[0]).toMatchObject([
       {

@@ -174,6 +174,23 @@ export const intakeRouteAgainResponseSchema = z.object({
   phaseKey: z.string(),
   routeId: z.string(),
 });
+/** What one integration's refresh did across the project's intake sources. */
+export const intakeRefreshSummarySchema = z.object({
+  checked: z.number().int().nonnegative(),
+  updated: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+  observed: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+});
+export const intakeRefreshResponseSchema = z.object({
+  /** One entry per integration that could refresh the project; an integration without a runtime yet is left out. */
+  integrations: z.array(
+    z.discriminatedUnion('status', [
+      z.object({ integrationId: z.string(), status: z.literal('refreshed'), summary: intakeRefreshSummarySchema }),
+      z.object({ integrationId: z.string(), status: z.literal('failed') }),
+    ]),
+  ),
+});
 /** A board's rules as edited, not saved yet: they stand in for all of that board's rules. */
 export const intakeDraftBoardSchema = z
   .object({
@@ -395,6 +412,7 @@ export type IntakeNotRoutedResponse = z.infer<typeof intakeNotRoutedResponseSche
 export type IntakeDecisionInfo = IntakeNotRoutedResponse['notRouted'][number];
 export type IntakeSkippedResponse = z.infer<typeof intakeSkippedResponseSchema>;
 export type IntakeRouteAgainResponse = z.infer<typeof intakeRouteAgainResponseSchema>;
+export type IntakeRefreshResponse = z.infer<typeof intakeRefreshResponseSchema>;
 export type IntakeDryRunBody = z.input<typeof intakeDryRunBodySchema>;
 export type IntakeDryRunResponse = z.infer<typeof intakeDryRunResponseSchema>;
 export type IntakeTestBody = z.input<typeof intakeTestBodySchema>;

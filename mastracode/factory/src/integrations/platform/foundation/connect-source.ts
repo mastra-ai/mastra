@@ -3,7 +3,7 @@ import type { IntegrationContext } from '../../base.js';
 import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
 import type { PlatformConnectBinding, PlatformConnection } from './connect-binding.js';
-import type { PlatformConnectEventDelivery, PlatformConnectEventRoute } from './connect-events.js';
+import type { PlatformConnectEventDelivery, PlatformConnectEventRoute } from './events-worker.js';
 
 /** The intake connection that names a Platform connection. */
 export function connectionCredential(tokenPrefix: string, connectionId: string): IntegrationConnection {
@@ -57,7 +57,7 @@ export function connectReconcileWorkers(args: {
 }
 
 /**
- * The route the deployment's event poller uses to hand the binding's
+ * The route the deployment's events worker uses to hand the binding's
  * connection events to `handle`. Delivery is at-least-once; with `recentKeys`
  * an event whose connection and `dedupeKey` were already handled is skipped.
  * A key is remembered only after `handle` resolves, so a failed event is

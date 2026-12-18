@@ -189,6 +189,7 @@ describe('api command descriptors', () => {
       'factoryIntakeDry-run': ['intakeDryRun', ['id'], true, false, false],
       factoryIntakeSkipped: ['intakeSkippedList', ['id'], false, false, false],
       factoryIntakeTest: ['intakeTest', ['id'], true, true, false],
+      factoryIntakeRefresh: ['intakeRefresh', ['id'], false, false, false],
       factoryIntakeSources: ['intakeSourceList', [], true, false, false],
       factoryIntakeItems: ['intakeItemList', [], true, false, false],
       'factoryIntake-configGet': ['intakeConfigGet', [], false, false, false],
