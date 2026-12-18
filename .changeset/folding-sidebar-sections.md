@@ -24,5 +24,5 @@ const id = useId();
       <Sidebar.NavShowMore variant="row" foldedCount={hidden} expanded={all} onExpandedChange={setAll} />
     </li>
   </Sidebar.NavFold>
-</Sidebar.NavSection>
+</Sidebar.NavSection>;
 ```
