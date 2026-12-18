@@ -792,7 +792,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
           args: [
             bindingId,
             JSON.stringify(landed),
-            JSON.stringify(landed.filter(r => r.declared).map(r => r.sourceId)),
+            JSON.stringify(landed.filter(r => r.declared || r.removed).map(r => r.sourceId)),
           ],
         });
       if (open.size)

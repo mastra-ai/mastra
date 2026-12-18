@@ -369,8 +369,8 @@ export abstract class KnowledgeImportersStorage {
       reason: KnowledgeImporterRefusalRecord['reason'];
       field: string | null;
     })[];
-    /** A page with field 'sequence' stays refused until the declaration itself succeeds. */
-    accepted: (KnowledgeImporterRefusalKey & { declared?: boolean })[];
+    /** Omitting a declaration does not withdraw it. Only successful declaration or removal clears it. */
+    accepted: (KnowledgeImporterRefusalKey & { declared?: boolean; removed?: boolean })[];
   }): Promise<void>;
   /**
    * The binding's open refusals in UTF-8 byte order of `(sourceId, externalId)`, a page item before

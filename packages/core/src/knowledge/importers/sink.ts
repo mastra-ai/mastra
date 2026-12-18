@@ -99,7 +99,7 @@ export interface KnowledgeImportSinkResult {
   counts: Omit<KnowledgeImportCounts, 'refused' | 'items'>;
   refused: KnowledgeImportRefusal[];
   /** Page ops applied or confirmed unchanged, excluding merged pages. */
-  accepted: string[];
+  accepted: { sourceId: string; removed?: boolean }[];
   changes: KnowledgeImportChange[];
   embeds: KnowledgeImportEmbedJob[];
   /** Whether any op wrote a page or the node map: an empty or all-refused flush applies nothing. */
@@ -1350,7 +1350,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             if (state === 'merged') return;
             if (state === 'gone') {
               await forget(node);
-              result.accepted.push(sourceId);
+              result.accepted.push({ sourceId, removed: true });
               result.applied = true;
               return;
             }
@@ -1413,7 +1413,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
                 path: ref(current.keys),
               });
             }
-            result.accepted.push(sourceId);
+            result.accepted.push({ sourceId, removed: true });
             result.applied = true;
             return;
           }
@@ -1434,7 +1434,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             result.counts.merged++;
             return;
           }
-          result.accepted.push(sourceId);
+          result.accepted.push({ sourceId });
           const { page, change, moved, relinked } = written;
           recordRelinked(relinked, embeds);
           if (change === 'unchanged') {

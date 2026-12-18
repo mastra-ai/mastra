@@ -378,7 +378,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     }
     for (const a of input.accepted) {
       const k = refusalKey(a.sourceId, a.externalId);
-      if (a.externalId === null && !a.declared && this.#s.refusals.get(k)?.field === 'sequence') continue;
+      if (a.externalId === null && !a.declared && !a.removed && this.#s.refusals.get(k)?.field === 'sequence') continue;
       if (!refused.has(k)) this.#s.refusals.delete(k);
     }
   }
