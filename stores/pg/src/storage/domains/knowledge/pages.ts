@@ -180,7 +180,7 @@ export function pgKnowledgePagesDDL(schemaName?: string, fresh = true): string[]
     )`,
     `CREATE TABLE IF NOT EXISTS ${q(t.state)} (
       "id" text PRIMARY KEY,
-      "schemaVersion" integer NOT NULL, "linkLimits" text NOT NULL DEFAULT 'active'
+      "schemaVersion" integer NOT NULL, "linkLimits" text NOT NULL DEFAULT '${coreFeatures.has('knowledge-page-limits') ? 'active' : 'verified'}'
     )`,
     index('mastra_knowledge_pages_address_uq', t.pages, '"address"', '"isScope"', true),
     // Earlier alpha schema-4 databases kept page keys unique per scope; keys are now unique among siblings.

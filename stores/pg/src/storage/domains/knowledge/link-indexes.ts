@@ -43,15 +43,28 @@ function checkIndex(row: Record<string, unknown>, index: (typeof indexes)[number
   if (row.source !== index.table || row.uq !== !!index.unique || !String(row.ddl).endsWith(suffix))
     throw new Error(`Unexpected Knowledge index definition: ${row.ddl}`);
 }
-async function verify(db: Queryable, schema?: string) {
+function legacyIndex(row: Record<string, unknown>) {
+  const ddl = String(row.ddl);
+  if (row.pk)
+    return ddl.endsWith(
+      row.source === page ? ' USING btree ("fromPageId", ref)' : ' USING btree ("sequenceId", "itemId", ref)',
+    );
+  if (row.uq) return false;
+  return row.source === page
+    ? row.name === 'mastra_knowledge_page_links_ref_idx' &&
+        ddl.endsWith(' USING btree (ref) WHERE ("toPageId" IS NULL)')
+    : row.name === 'mastra_knowledge_sequence_item_links_by_ref_c' && ddl.endsWith(' USING btree (ref COLLATE "C")');
+}
+async function verify(db: Queryable, schema?: string, phase: 'preflight' | 'rebuilt' | 'active' = 'active') {
   const rows = await catalog(db, schema);
   for (const index of indexes) {
     const row = rows.find(r => r.name === index.name);
-    if (!row?.valid) throw new Error(`Missing or invalid Knowledge index ${index.name}`);
-    checkIndex(row, index);
+    if (phase !== 'preflight' && !row?.valid) throw new Error(`Missing or invalid Knowledge index ${index.name}`);
+    if (row) checkIndex(row, index);
   }
   for (const row of rows) {
-    if (!indexes.some(i => i.name === row.name) && /\bref\b/.test(row.ddl))
+    if (phase !== 'active' && legacyIndex(row)) continue;
+    if (row.pk || (!indexes.some(i => i.name === row.name) && /\bref\b/.test(row.ddl)))
       throw new Error(`Unexpected Knowledge ref index ${row.name}`);
   }
   const {
@@ -62,6 +75,7 @@ async function verify(db: Queryable, schema?: string) {
   );
   if (!check?.supported)
     throw new Error('Knowledge long refs require text columns and at least 8 KiB PostgreSQL blocks');
+  return rows;
 }
 export async function verifiedLinkIndexes(db: Queryable, schema?: string) {
   const result = await db.query(
@@ -94,6 +108,7 @@ export async function migrateLinkIndexes(db: DbClient, schema: string | undefine
     );
     if (dependencies.rows.length)
       throw new Error('Check foreign keys and replica identity before migrating Knowledge links');
+    const rows = await verify(client, schema, 'preflight');
     const mark = async (phase: string) => {
       const result = await client.query(`UPDATE ${table(state)} SET "linkLimits"=$1 WHERE id='knowledge'`, [phase]);
       if (result.rowCount !== 1) throw new Error('Initialize Knowledge before migrating its link indexes');
@@ -102,7 +117,6 @@ export async function migrateLinkIndexes(db: DbClient, schema: string | undefine
       `ALTER TABLE ${table(state)} ADD COLUMN IF NOT EXISTS "linkLimits" text NOT NULL DEFAULT 'legacy'`,
     );
     await mark('preparing');
-    const rows = await catalog(client, schema);
     for (const source of [page, item]) {
       const keys = source === page ? '"fromPageId"' : '"sequenceId", "itemId"';
       const duplicates = await client.query(
@@ -119,20 +133,12 @@ export async function migrateLinkIndexes(db: DbClient, schema: string | undefine
       }
       await client.query(definition(index, schema, true));
     }
-    const rebuilt = await catalog(client, schema);
-    for (const index of indexes) {
-      const row = rebuilt.find(r => r.name === index.name);
-      if (!row?.valid) throw new Error(`Invalid Knowledge index ${index.name}`);
-      checkIndex(row, index);
-    }
-    for (const row of rows) {
+    const rebuilt = await verify(client, schema, 'rebuilt');
+    for (const row of rebuilt) {
+      if (!legacyIndex(row)) continue;
       if (row.pk) {
-        const expected = row.source === page ? '("fromPageId", ref)' : '("sequenceId", "itemId", ref)';
-        if (!String(row.ddl).endsWith(expected)) throw new Error(`Unexpected Knowledge primary key ${row.name}`);
         await client.query(`ALTER TABLE ${table(row.source)} DROP CONSTRAINT ${quote(row.constraint_name)}`);
-      } else if (
-        ['mastra_knowledge_page_links_ref_idx', 'mastra_knowledge_sequence_item_links_by_ref_c'].includes(row.name)
-      ) {
+      } else {
         await client.query(`DROP INDEX CONCURRENTLY ${table(row.name)}`);
       }
     }
