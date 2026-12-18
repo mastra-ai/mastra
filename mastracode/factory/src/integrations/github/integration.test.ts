@@ -661,6 +661,28 @@ describe('GithubIntegration capability surface', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['refuses the permission', 'Resource not accessible by integration', /checks: write/],
+    ['rate-limits the app', 'API rate limit exceeded for installation ID 7.', /API rate limit exceeded/],
+  ])('says why no check was published when GitHub %s', async (_, message, reason) => {
+    const github = new GithubIntegration(validConfig());
+    const create = vi.fn(async () => {
+      throw Object.assign(new Error(message), { status: 403 });
+    });
+    vi.spyOn(github, 'getInstallationOctokit').mockReturnValue({ checks: { create } } as any);
+
+    const published = github.versionControl.publishCommitCheck!({
+      connection: { type: 'app-installation', installationId: 7 },
+      sourceId: 'acme/app',
+      name: 'Factory review',
+      headSha: 'a'.repeat(40),
+      status: 'in-progress',
+      title: 'Reviewing',
+      summary: 'Reviewing',
+    });
+    await expect(published).rejects.toThrow(reason);
+  });
+
   it('normalizes pull requests through the shared VersionControl contract', async () => {
     const github = new GithubIntegration(validConfig());
     const list = vi.fn(async () => ({ data: [pullRequestData()] }));

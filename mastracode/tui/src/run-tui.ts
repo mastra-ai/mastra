@@ -53,6 +53,7 @@ import {
 import { applyThemePreference, normalizeThemePreference } from './tui/commands/theme.js';
 import { MastraTUI } from './tui/index.js';
 import { getCurrentVersion, isVersionCommand } from './version.js';
+import { askWorkspaceTrust } from './workspace-trust.js';
 
 let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'];
 let mcpManager: Awaited<ReturnType<typeof createMastraCode>>['mcpManager'];
@@ -209,6 +210,8 @@ async function bootLocal(
 
   const initialState = resolveInitialStateFromEnv({ ignoreModelEnv: startupPackId !== undefined });
   const result = await createMastraCode({
+    trustWorkspace: (root, sources) =>
+      askWorkspaceTrust(root, sources, { configDir: launcherConfig.configDir, homeDir: launcherConfig.homeDir }),
     createInitialThread: false,
     coAuthor: TUI_CO_AUTHOR,
     unixSocketPubSub: !isTruthyEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB'),
@@ -263,6 +266,7 @@ async function bootLocal(
     analytics,
     authStorage,
     mcpManager,
+    workspaceTrust: result.workspaceTrust,
     pluginManager: result.pluginManager,
     storageMaintenance: result.storageMaintenance,
     processMemoryDiagnostics,
