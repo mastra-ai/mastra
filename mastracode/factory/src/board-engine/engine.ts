@@ -42,6 +42,14 @@ export type FactoryRunEndedBinding = Pick<
    * the card's session, a resumed run nobody watches) is followed by no second run.
    */
   runsAgain?: boolean;
+  /**
+   * Set by a host that runs the phase's agent itself (`executePhaseKickoff`) when its run ended:
+   * the attempt the binding's kickoff was on. With no outcome, the engine decides whether the
+   * phase runs again, and opens the kickoff again itself for one more run that asks the agent for
+   * the phase's outcome (`ping` on the kickoff). An end of an attempt a later one took over from,
+   * or of a seat given up, changes nothing.
+   */
+  startAgain?: { attempt: number };
 };
 
 /** A card and the role whose runs work it: the seat a run of the card's phase sits in, bound or not yet. */
@@ -211,8 +219,7 @@ export interface FactoryBoardEngine {
 
 /** A move taken on to settle later under `inputId`, or one answered right away. */
 export type FactorySubmittedMove =
-  | { inputId: string; settled: Promise<FactoryTransitionResult> }
-  | { answered: FactoryTransitionResult };
+  { inputId: string; settled: Promise<FactoryTransitionResult> } | { answered: FactoryTransitionResult };
 
 /** The services an engine is built from; the host's `boardEngine` factory receives them. */
 export interface FactoryBoardEngineContext {

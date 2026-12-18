@@ -87,8 +87,13 @@ type PendingInput =
     }
   | {
       runEnded: FactoryRunEndedBinding;
-      /** Whether the card's phase holds an outcome for the engine to move it by. */
-      answer?: { outcome: boolean } | { error: unknown };
+      /** A host's kickoff for the ended run, which the engine opens again for a probe. */
+      kickoff?: FactoryPendingStartRecord;
+      /**
+       * Whether the card's phase holds an outcome for the engine to move it by, and whether the end
+       * started a probe the engine opens the host's kickoff again for.
+       */
+      answer?: { outcome: boolean; probe?: true } | { error: unknown };
     }
   | {
       runPaused: FactoryRunEndedBinding;
@@ -285,8 +290,13 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if ('runEnded' in pending) {
       if (pending.runEnded.workItemId !== workItemId) return undefined;
       try {
-        const next = await this.#stateAfterRunEnd(pending.runEnded, state);
-        pending.answer = { outcome: next?.state === 'running' && next.lastOutcome !== undefined };
+        const next = await this.#stateAfterRunEnd(pending.runEnded, state, pending.kickoff);
+        pending.answer = {
+          outcome: next?.state === 'running' && next.lastOutcome !== undefined,
+          ...(pending.kickoff && next?.state === 'probing' && state.state !== 'probing'
+            ? { probe: true as const }
+            : {}),
+        };
         return next;
       } catch (error) {
         pending.answer = { error };
@@ -397,13 +407,24 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * Tells the card's run that a run of its session ended. With an outcome on the card's phase, the
    * card moves by it: the move is requested through the engine Factory holds once the card's run
    * has answered, so it reaches that run as one more input (and a wrapping engine sees it). With
-   * none, the card's run counts the end: the first leaves the card probing, while the dispatcher
-   * runs the phase once more, and the second leaves it needing attention.
+   * none, the card's run counts the end: the first leaves the card probing, while the phase runs
+   * once more asking the agent for its outcome, and the second leaves it needing attention. The
+   * dispatcher runs a probe of a run it started; a host's (`startAgain`) the engine opens its
+   * kickoff again for, and an end of a host's attempt a later one took over from changes nothing.
    */
   async runEnded(binding: FactoryRunEndedBinding, engine: Pick<FactoryBoardEngine, 'requestMove'>): Promise<boolean> {
-    const pending = { runEnded: binding } satisfies PendingInput as Extract<PendingInput, { runEnded: unknown }>;
+    let kickoff: FactoryPendingStartRecord | undefined;
+    if (binding.startAgain) {
+      kickoff = await this.#hostedKickoff(binding, binding.startAgain.attempt);
+      if (!kickoff) return false;
+    }
+    const pending = { runEnded: binding, ...(kickoff ? { kickoff } : {}) } satisfies PendingInput as Extract<
+      PendingInput,
+      { runEnded: unknown }
+    >;
     await this.#ask(binding, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+    if (kickoff && pending.answer?.probe) await this.#startAgain(kickoff, kickoff.attempts, new Date());
     if (!pending.answer?.outcome) return false;
     return applyPhaseOutcome(
       { storage: this.#context.workItems, boards: this.#context.boards, boardEngine: engine },
@@ -528,6 +549,25 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const verdict = pending.answer?.verdict;
     if (kickoff && verdict && 'retryAt' in verdict) await this.#startAgain(kickoff, failure.attempt, verdict.retryAt);
     return verdict;
+  }
+
+  /**
+   * The kickoff a host's run on `binding` was started by, while it is still on `attempt` and its
+   * seat is still active: a later attempt, or a seat given up, makes the host's report a late one.
+   */
+  async #hostedKickoff(
+    binding: Pick<FactoryRunEndedBinding, 'id' | 'orgId' | 'factoryProjectId' | 'workItemId'>,
+    attempt: number,
+  ): Promise<FactoryPendingStartRecord | undefined> {
+    const starts = await this.#context.workItems.listPendingStarts?.(binding.orgId, binding.factoryProjectId);
+    const kickoff = starts?.find(start => start.bindingId === binding.id);
+    if (!kickoff || kickoff.attempts !== attempt) return undefined;
+    const seats = await this.#context.workItems.listRunBindings?.(
+      binding.orgId,
+      binding.factoryProjectId,
+      binding.workItemId,
+    );
+    return seats?.some(seat => seat.id === binding.id && seat.status === 'active') ? kickoff : undefined;
   }
 
   /**
@@ -788,6 +828,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   async #stateAfterRunEnd(
     binding: FactoryRunEndedBinding,
     previous: FactoryCardRunRecord,
+    kickoff?: FactoryPendingStartRecord,
   ): Promise<FactoryCardRunRecord | undefined> {
     const item = await this.#context.workItems.get({ orgId: binding.orgId, id: binding.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
@@ -836,16 +877,36 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     // Only a teller that decides whether the phase is run again says how it is going; an end
     // nobody follows up (a person's chat turn with the session, or an end the dispatcher lets
     // stand) stays uncounted, so the teller that does follow up is still heard.
-    if (binding.runsAgain === undefined) return undefined;
+    // A host's run the engine decides for: the kickoff, read again now, must still be on the ended
+    // attempt, or a later attempt took over while the report waited for the card.
+    if (kickoff) {
+      const starts = await this.#context.workItems.listPendingStarts?.(binding.orgId, binding.factoryProjectId);
+      if (starts?.find(start => start.bindingId === binding.id)?.attempts !== kickoff.attempts) return undefined;
+    }
+    const runsAgain = kickoff ? true : binding.runsAgain;
+    if (runsAgain === undefined) return undefined;
     // A second run is the probe. Without one, whatever the count, nothing is working the phase.
-    const probed = binding.runsAgain && probes === 0;
+    const probed = runsAgain && probes === 0;
+    const now = Date.now();
     return {
       ...at,
       probes: probes + 1,
       ...kept,
       ...counted,
       ...(probed
-        ? { state: 'probing' as const }
+        ? {
+            state: 'probing' as const,
+            // The engine opens the host's kickoff again itself, so the sweep looks soon after, as it
+            // does for a failed attempt: the probe has started by then, or opening it was lost.
+            ...(kickoff
+              ? {
+                  runKey: kickoff.kickoffKey,
+                  attempts: kickoff.attempts,
+                  retryAt: now,
+                  deadlineAt: now + RETRY_START_GRACE_MS,
+                }
+              : {}),
+          }
         : {
             state: 'needs_attention' as const,
             reason: exitTool

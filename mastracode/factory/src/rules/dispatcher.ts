@@ -159,11 +159,20 @@ const SKILL_COMPLETION_OBSERVATION_TIMEOUT_MS = 6 * 60 * 60_000;
 export const RESUME_INTERRUPTED_RUN =
   'Your previous run was interrupted because the worker running it stopped. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step.';
 /**
- * Sent instead of the skill when the board starts a phase again after a run of it ended in error or
- * unfinished: the session keeps the work that run did rather than starting the phase over.
+ * Sent instead of the skill when the board starts a phase again after a run of it ended in error:
+ * the session keeps the work that run did rather than starting the phase over.
  */
 const RESUME_FAILED_RUN =
   'Your previous run ended before the work was finished. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step.';
+
+/**
+ * Sent when the board runs a phase once more because its last run ended without reporting the
+ * phase's outcome: the agent reports it if the work is done, or carries on and reports it then.
+ */
+export function noOutcomePing(exitTool?: string): string {
+  const report = exitTool ? `call \`${exitTool}\` to report how the phase ended` : 'report how the phase ended';
+  return `Your last run ended without reporting how this phase ended. If the phase's work is done, ${report}. Otherwise continue the work from where you left off, and ${report} once it is done.`;
+}
 // Dispatches can legitimately run for minutes. Woken skill invocations hold
 // capacity until their agent run reaches a terminal state; binding preparation
 // also runs detached from the poll loop under this concurrency cap.
@@ -661,7 +670,9 @@ export interface FactoryDecisionDispatcherOptions {
    * The kickoff is settled once this returns. The host reports its run's end to the board engine:
    * a completed run through `applyPhaseOutcome` (or `runEnded`), a stopped one through `runStopped`,
    * and a failed one through `runFailed` with `startAgain` naming the binding, so the engine, which
-   * needs `runFailed`, decides whether the kickoff starts again. `resume` is set on every attempt
+   * needs `runFailed`, decides whether the kickoff starts again. A run that ended without the
+   * phase's outcome is reported through `runEnded` with `startAgain`: the engine runs it once more,
+   * and that attempt carries `ping`, the message asking the agent for it. `resume` is set on every attempt
    * after the first: an earlier attempt may have done part of the phase, so the host should continue
    * that work rather than start it over.
    */
@@ -671,6 +682,11 @@ export interface FactoryDecisionDispatcherOptions {
     item: Card;
     startedBy: string;
     resume: boolean;
+    /**
+     * Set when the board runs the phase once more because the host's last run ended without the
+     * phase's outcome: the message to send the agent instead of the kickoff, asking for it.
+     */
+    ping?: string;
   }) => Promise<{ runId: string } | { notificationId: string }>;
   /** Called before a skill run starts on a card's bound session, once the session is up. Failures are logged, never fatal. */
   beforeSkillRun?: (input: {
@@ -1566,6 +1582,22 @@ export class FactoryDecisionDispatcher {
    * Tells the board engine that an attempt at a phase kickoff failed, and answers whether the engine
    * runs it again. The kickoff's key names the run, as it does for the card's board run.
    */
+  /**
+   * The ping for a phase run the board runs once more because the last one ended without the
+   * phase's outcome (the card's board run is probing); none for any other run.
+   */
+  async #noOutcomePing(
+    scope: Pick<FactoryPendingStartRecord, 'orgId' | 'factoryProjectId'>,
+    workItemId: string | null | undefined,
+  ): Promise<string | undefined> {
+    if (!workItemId || (await this.#boardEngine.describe?.({ workItemId }))?.state !== 'probing') return undefined;
+    const item = await this.#storage.get({ orgId: scope.orgId, id: workItemId });
+    const stage = item?.stages.length === 1 ? item.stages[0] : undefined;
+    if (!item || !stage) return undefined;
+    const phase = (await this.#boards.load(scope)).get(boardForWorkItem(item))?.phases[stage];
+    return noOutcomePing(phase?.kind === 'working' ? phase.exitTool?.id : undefined);
+  }
+
   async #reportKickoffFailed(
     seat: FactoryCardSeat,
     record: FactoryPendingStartRecord,
@@ -2067,7 +2099,7 @@ export class FactoryDecisionDispatcher {
               !(await this.#headReviewedSince(record, decision))
             ) {
               deliveryId = `${kickoffId}:resume:${record.attempts}`;
-              resumeContents = RESUME_FAILED_RUN;
+              resumeContents = (await this.#noOutcomePing(record, record.workItemId)) ?? RESUME_FAILED_RUN;
             }
           }
           if (await kickoffLanded()) {
@@ -3932,12 +3964,14 @@ export class FactoryDecisionDispatcher {
               );
               throw new FactoryRunStopped();
             }
+            const ping = record.attempts > 1 ? await this.#noOutcomePing(record, item.id) : undefined;
             const receipt = await this.#executePhaseKickoff({
               record,
               binding,
               item,
               startedBy,
               resume: record.attempts > 1,
+              ...(ping ? { ping } : {}),
             });
             hosted = true;
             if (!('runId' in receipt ? receipt.runId : receipt.notificationId)) {

@@ -970,13 +970,17 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       });
       await engine.adopt({ orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id });
       const started: { attempt: number; resume: boolean }[] = [];
+      const pings: (string | undefined)[] = [];
       const dispatcher = new FactoryDecisionDispatcher({
         controller: { getSession: async () => undefined } as never,
         transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
         boardEngine: engine,
         storage,
-        executePhaseKickoff: async ({ record, resume }) => {
-          if (record.kickoffKey === 'kickoff-hosted') started.push({ attempt: record.attempts, resume });
+        executePhaseKickoff: async ({ record, resume, ping }) => {
+          if (record.kickoffKey === 'kickoff-hosted') {
+            started.push({ attempt: record.attempts, resume });
+            pings.push(ping);
+          }
           return { runId: `host-run-${record.attempts}` };
         },
       });
@@ -993,7 +997,24 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
           runKey: `kickoff-hosted:resume:${attempt}`,
           startAgain: { bindingId: binding.id },
         });
-      return { storage, engine, runsUrl, item, binding, seat, dispatcher, started, woken, kickoff, failed };
+      // As a host tells of a run that ended without the phase's outcome: the kickoff's attempt it ran.
+      const endedWithoutOutcome = (attempt: number) =>
+        engine.runEnded({ ...seat, id: binding.id, runEnd: `host-run-${attempt}`, startAgain: { attempt } }, engine);
+      return {
+        storage,
+        engine,
+        runsUrl,
+        item,
+        binding,
+        seat,
+        dispatcher,
+        started,
+        pings,
+        woken,
+        kickoff,
+        failed,
+        endedWithoutOutcome,
+      };
     }
 
     it("starts a host's failed run again after the card's backoff, resumed, until its attempts run out", async () => {
@@ -1031,6 +1052,52 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         attempts: 5,
         failure: 'run_failed',
       });
+    });
+
+    it("runs a host's phase once more, pinging the agent for its outcome, when a run ends without one, and gives up on the second", async () => {
+      const { engine, item, dispatcher, started, pings, woken, kickoff, endedWithoutOutcome } = await hosted();
+      await dispatcher.runOnce(new Date());
+
+      await expect(endedWithoutOutcome(1)).resolves.toBe(false);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+      expect(woken).toHaveLength(1);
+      // Told again, the end is counted once and opens nothing more.
+      await endedWithoutOutcome(1);
+      expect(woken).toHaveLength(1);
+
+      await dispatcher.runOnce(new Date(Date.now() + 1));
+      expect(started).toEqual([
+        { attempt: 1, resume: false },
+        { attempt: 2, resume: true },
+      ]);
+      expect(pings[0]).toBeUndefined();
+      expect(pings[1]).toContain('ended without reporting how this phase ended');
+      expect(pings[1]).toContain('`submit_plan`');
+
+      await endedWithoutOutcome(2);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        probes: 2,
+        reason: "The agent's run ended twice before submit_plan ended the phase.",
+      });
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 2 });
+      expect(woken).toHaveLength(1);
+    });
+
+    it("ignores a host's late report that a run ended without an outcome once a later attempt took over", async () => {
+      const { engine, item, dispatcher, started, woken, kickoff, failed, endedWithoutOutcome } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const verdict = await failed(1);
+      if (!verdict || !('retryAt' in verdict)) throw new Error('attempt 1 was not run again');
+      await dispatcher.runOnce(verdict.retryAt);
+      expect(started.map(start => start.attempt)).toEqual([1, 2]);
+      const before = await engine.describe({ workItemId: item.id });
+
+      await expect(endedWithoutOutcome(1)).resolves.toBe(false);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 2 });
+      expect(woken).toHaveLength(1);
     });
 
     it("starts a host's failed run once however often its failure is told", async () => {

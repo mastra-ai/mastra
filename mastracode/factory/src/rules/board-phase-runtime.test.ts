@@ -1399,6 +1399,9 @@ it("flags a card on the workflow engine when its phase's agent ends two runs bef
     expect(requests.filter(text => text.includes(PUBLISH) && text.includes('quick fix')).length).toBeGreaterThanOrEqual(
       2,
     );
+    // The second run asks the agent for the outcome it didn't report, rather than starting the phase over.
+    expect(requests.at(-1)).toContain('ended without reporting how this phase ended');
+    expect(requests.at(-1)).toContain('`task_check`');
     await vi.waitFor(
       async () =>
         expect((await decisionsFor(quick)).map(record => [record.decision.type, record.status])).toEqual(
@@ -1444,6 +1447,32 @@ it("flags a card on the workflow engine with its failure's label once every atte
     );
     expect((await read(quick)).stages).toEqual(['build']);
     expect(failures).toBeGreaterThanOrEqual(5);
+  } finally {
+    await runtime.close();
+  }
+}, 90_000);
+
+it("pings a phase's agent on the workflow engine for the outcome its run ended without, and moves the card on its answer", async () => {
+  const requests: string[] = [];
+  const publish = publisher();
+  // The agent stops in words the first time, and reports the outcome once asked for it.
+  fakeModel(requests, text =>
+    text.includes('ended without reporting how this phase ended') ? publish(text) : undefined,
+  );
+  const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine: createWorkflowBoardEngine });
+  try {
+    const { card, read } = runtime;
+    const quick = await card('quick fix', ['effort:low']);
+
+    await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), {
+      timeout: 30_000,
+      interval: 250,
+    });
+    // The skill ran once; the second run was the ping, not the phase started over.
+    expect(requests.filter(text => text.includes(PUBLISH) && text.includes('quick fix')).length).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(requests.some(text => text.includes('`task_check`'))).toBe(true);
   } finally {
     await runtime.close();
   }
