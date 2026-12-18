@@ -349,7 +349,18 @@ function toStrictNode(
   if (Array.isArray(node.allOf)) {
     const branches = node.allOf.filter(isSchemaObject);
     delete node.allOf;
+    // These markers describe omission, not competing constraints on the whole intersection.
+    const optional = new Set<string>();
+    for (const part of [node, ...branches]) {
+      const marked = part as Record<string, unknown>;
+      if (Array.isArray(marked['x-optional'])) {
+        for (const key of marked['x-optional']) optional.add(key);
+        delete marked['x-optional'];
+      }
+    }
     mergeAllOfSubschemas(node, branches);
+    for (const key of node.required ?? []) optional.delete(key);
+    if (optional.size) node['x-optional'] = [...optional];
   }
   if (Array.isArray(node.oneOf)) {
     // Strict mode has no `oneOf`; `anyOf` accepts the same values, and validation still checks the original.
@@ -532,7 +543,11 @@ interface MapParts {
 function mapParts(node: JSONSchema7): MapParts | undefined {
   if (!hasType(node, 'object')) return undefined;
   const hasProperties = isSchemaObject(node.properties) && Object.keys(node.properties).length > 0;
-  const additional = isSchemaObject(node.additionalProperties) ? node.additionalProperties : undefined;
+  // Explicit true with no fixed fields is an unrestricted map. Beside fixed fields it is passthrough.
+  const additional =
+    isSchemaObject(node.additionalProperties) || (!hasProperties && node.additionalProperties === true)
+      ? node.additionalProperties
+      : undefined;
   const patterns = isSchemaObject(node.patternProperties) ? Object.entries(node.patternProperties) : [];
   if (!additional && (!patterns.length || hasProperties)) return undefined;
 
