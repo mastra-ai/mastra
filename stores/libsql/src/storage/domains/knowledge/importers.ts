@@ -56,6 +56,7 @@ export const KNOWLEDGE_IMPORTER_DDL = [
     linkSection TEXT,
     template TEXT,
     fingerprint TEXT,
+    bodyHash TEXT,
     stub INTEGER NOT NULL DEFAULT 0,
     adopted INTEGER NOT NULL DEFAULT 0,
     unsettled INTEGER NOT NULL DEFAULT 0,
@@ -177,6 +178,7 @@ const toNode = (row: Row): KnowledgeImporterNodeRecord => ({
   linkSection: row.linkSection === null ? null : String(row.linkSection),
   template: row.template == null ? null : String(row.template),
   fingerprint: row.fingerprint == null ? null : String(row.fingerprint),
+  bodyHash: row.bodyHash == null ? null : String(row.bodyHash),
   stub: Number(row.stub) === 1,
   adopted: Number(row.adopted) === 1,
   unsettled: Number(row.unsettled) === 1,
@@ -197,6 +199,10 @@ const toBinding = (row: Row): KnowledgeImporterBindingRecord => ({
   createdAt: new Date(Number(row.createdAt)),
 });
 
+/** Node columns added after the table first shipped; with init disabled an older table can lack them. */
+const OPTIONAL_NODE_COLUMNS = ['template', 'fingerprint', 'bodyHash'] as const;
+type OptionalNodeColumn = (typeof OPTIONAL_NODE_COLUMNS)[number];
+
 /**
  * Importer bookkeeping on LibSQL, over the same executor as the page store: on a transaction view
  * the view's write transaction, so these writes commit with the page writes. Writes go through
@@ -206,23 +212,44 @@ const toBinding = (row: Row): KnowledgeImporterBindingRecord => ({
 export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #read: Executor;
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
+  /** Shared by every instance on one client: set once the node table has every optional column, which are never dropped. */
+  readonly #provisioned: { importerNodeColumns: boolean };
 
-  constructor(config: { read: Executor; transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R> }) {
+  constructor(config: {
+    read: Executor;
+    transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
+    provisioned?: { importerNodeColumns: boolean };
+  }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
+    this.#provisioned = config.provisioned ?? { importerNodeColumns: false };
+  }
+
+  /**
+   * The optional node columns the node table has. A database provisioned before them and opened with
+   * initialization disabled lacks some: its nodes are written without those values.
+   */
+  async #optionalNodeColumns(tx: Executor): Promise<readonly OptionalNodeColumn[]> {
+    if (this.#provisioned.importerNodeColumns) return OPTIONAL_NODE_COLUMNS;
+    const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
+    const present = OPTIONAL_NODE_COLUMNS.filter(column => columns.rows.some(row => String(row.name) === column));
+    if (present.length === OPTIONAL_NODE_COLUMNS.length) this.#provisioned.importerNodeColumns = true;
+    return present;
   }
 
   async init(): Promise<void> {
     await this.#transaction(async tx => {
       for (const statement of KNOWLEDGE_IMPORTER_DDL) await tx.execute(statement);
-      // Node tables from before item templates and fingerprints.
+      // Node tables from before item templates, fingerprints and body hashes.
       const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
-      for (const column of ['template', 'fingerprint']) {
+      for (const column of OPTIONAL_NODE_COLUMNS) {
         if (!columns.rows.some(row => String(row.name) === column)) {
           await tx.execute(`ALTER TABLE "${T.nodes}" ADD COLUMN ${column} TEXT`);
         }
       }
     });
+    // Only once the columns are committed: a rolled-back init must leave the next write checking again.
+    this.#provisioned.importerNodeColumns = true;
   }
 
   static async #refusalTables(read: Executor): Promise<string[]> {
@@ -534,14 +561,15 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   async saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>) {
     try {
       await this.#transaction(async tx => {
+        const optional = await this.#optionalNodeColumns(tx);
         await tx.execute({
-          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, template, fingerprint, updatedAt)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, ${optional.map(c => `${c}, `).join('')}updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${optional.map(() => '?, ').join('')}?)
                 ON CONFLICT (bindingId, sourceId) DO UPDATE SET
                   pageId = excluded.pageId, kind = excluded.kind, parentSourceId = excluded.parentSourceId,
                   aliases = excluded.aliases, unresolvedLinks = excluded.unresolvedLinks, links = excluded.links,
                   linkSection = excluded.linkSection, stub = excluded.stub, adopted = excluded.adopted,
-                  unsettled = excluded.unsettled, template = excluded.template, fingerprint = excluded.fingerprint,
+                  unsettled = excluded.unsettled, ${optional.map(c => `${c} = excluded.${c}, `).join('')}
                   updatedAt = excluded.updatedAt`,
           args: [
             node.bindingId,
@@ -556,8 +584,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
             node.stub ? 1 : 0,
             node.adopted ? 1 : 0,
             node.unsettled ? 1 : 0,
-            node.template ?? null,
-            node.fingerprint ?? null,
+            ...optional.map(column => node[column] ?? null),
             Date.now(),
           ],
         });
@@ -600,18 +627,19 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
         await tx.execute({ sql: `DELETE FROM "${T.nodeLinks}" WHERE ${inKeys}`, args: [all] });
         await tx.execute({ sql: `DELETE FROM "${T.nodes}" WHERE ${inKeys}`, args: [all] });
         if (!saves.length) return;
+        const optional = await this.#optionalNodeColumns(tx);
         await tx.execute({
-          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, template, fingerprint, updatedAt)
+          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, ${optional.map(c => `${c}, `).join('')}updatedAt)
                 SELECT json_extract(value, '$.b'), json_extract(value, '$.s'), json_extract(value, '$.page'), json_extract(value, '$.kind'),
                   json_extract(value, '$.parent'), json_extract(value, '$.aliases'), json_extract(value, '$.unresolved'), json_extract(value, '$.links'),
                   json_extract(value, '$.section'), json_extract(value, '$.stub'), json_extract(value, '$.adopted'), json_extract(value, '$.unsettled'),
-                  json_extract(value, '$.template'), json_extract(value, '$.fingerprint'), ?
+                  ${optional.map(c => `json_extract(value, '$.${c}'), `).join('')}?
                 FROM json_each(?) WHERE true
                 ON CONFLICT (bindingId, sourceId) DO UPDATE SET
                   pageId = excluded.pageId, kind = excluded.kind, parentSourceId = excluded.parentSourceId,
                   aliases = excluded.aliases, unresolvedLinks = excluded.unresolvedLinks, links = excluded.links,
                   linkSection = excluded.linkSection, stub = excluded.stub, adopted = excluded.adopted,
-                  unsettled = excluded.unsettled, template = excluded.template, fingerprint = excluded.fingerprint,
+                  unsettled = excluded.unsettled, ${optional.map(c => `${c} = excluded.${c}, `).join('')}
                   updatedAt = excluded.updatedAt`,
           args: [
             Date.now(),
@@ -631,6 +659,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
                 unsettled: node.unsettled ? 1 : 0,
                 template: node.template ?? null,
                 fingerprint: node.fingerprint ?? null,
+                bodyHash: node.bodyHash ?? null,
               })),
             ),
           ],

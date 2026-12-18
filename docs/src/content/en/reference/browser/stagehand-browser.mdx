@@ -38,131 +38,131 @@ Use stagehand_extract to get data from pages.`,
 
 <PropertiesTable
   content={[
-  {
-    name: 'headless',
-    type: 'boolean',
-    description: 'Whether to run the browser in headless mode.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'viewport',
-    type: "{ width: number; height: number } | 'window'",
-    description:
-      "Browser viewport dimensions. 'window' matches the real browser window and only applies when connecting over CDP; a locally launched browser falls back to the default size.",
-    isOptional: true,
-    defaultValue: '{ width: 1280, height: 720 }',
-  },
-  {
-    name: 'env',
-    type: "'LOCAL' | 'BROWSERBASE'",
-    description: "Environment to run the browser in. Use 'BROWSERBASE' for cloud execution.",
-    isOptional: true,
-    defaultValue: "'LOCAL'",
-  },
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: "Browserbase API key. Required when env is 'BROWSERBASE'.",
-    isOptional: true,
-  },
-  {
-    name: 'projectId',
-    type: 'string',
-    description: "Browserbase project ID. Required when env is 'BROWSERBASE'.",
-    isOptional: true,
-  },
-  {
-    name: 'model',
-    type: 'string | ModelConfiguration',
-    description:
-      "Model configuration for AI operations. Can be a string like 'openai/gpt-5.5' or an object with modelName, apiKey, and baseURL.",
-    isOptional: true,
-    defaultValue: "'openai/gpt-5.5'",
-  },
-  {
-    name: 'selfHeal',
-    type: 'boolean',
-    description:
-      'Enable self-healing selectors. When enabled, Stagehand uses AI to find elements even when initial selectors fail.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'domSettleTimeout',
-    type: 'number',
-    description: 'Timeout in milliseconds for DOM to settle after actions.',
-    isOptional: true,
-    defaultValue: '5000',
-  },
-  {
-    name: 'verbose',
-    type: '0 | 1 | 2',
-    description:
-      'Logging verbosity level. 0 suppresses INFO and DEBUG logs, 1 includes INFO logs, 2 includes DEBUG logs.',
-    isOptional: true,
-    defaultValue: '0',
-  },
-  {
-    name: 'systemPrompt',
-    type: 'string',
-    description: 'Custom system prompt for AI operations.',
-    isOptional: true,
-  },
-  {
-    name: 'cdpUrl',
-    type: 'string | (() => string | Promise<string>)',
-    description:
-      'CDP WebSocket URL or HTTP endpoint for connecting to an existing browser. HTTP endpoints are resolved to WebSocket internally.',
-    isOptional: true,
-  },
-  {
-    name: 'scope',
-    type: "'shared' | 'thread'",
-    description: 'Browser instance scope across threads.',
-    isOptional: true,
-    defaultValue: "'thread' (or 'shared' when cdpUrl is provided)",
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description: 'Default timeout in milliseconds for Stagehand operations.',
-    isOptional: true,
-    defaultValue: '30000',
-  },
-  {
-    name: 'onLaunch',
-    type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
-    description: 'Callback invoked after the browser is ready.',
-    isOptional: true,
-  },
-  {
-    name: 'onClose',
-    type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
-    description: 'Callback invoked before the browser closes.',
-    isOptional: true,
-  },
-  {
-    name: 'screencast',
-    type: 'ScreencastOptions',
-    description: 'Configuration for streaming browser frames to Studio.',
-    isOptional: true,
-  },
-  {
-    name: 'recording',
-    type: 'BrowserRecordingOptions',
-    description:
-      'Beta option for adding browser recording tools. Provide outputDir to add browser_record and browser_record_caption to the toolset. You can also set maxDurationMs, maxWidth, and maxHeight as defaults for every recording.',
-    isOptional: true,
-  },
-  {
-    name: 'excludeTools',
-    type: 'StagehandToolName[]',
-    description:
-      'Tool names to exclude from the browser toolset. Use this to disable specific tools for models that do not support certain capabilities, such as vision.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'headless',
+      type: 'boolean',
+      description: 'Whether to run the browser in headless mode.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'viewport',
+      type: "{ width: number; height: number } | 'window'",
+      description:
+        "Browser viewport dimensions. 'window' matches the real browser window and only applies when connecting over CDP; a locally launched browser falls back to the default size.",
+      isOptional: true,
+      defaultValue: '{ width: 1280, height: 720 }',
+    },
+    {
+      name: 'env',
+      type: "'LOCAL' | 'BROWSERBASE'",
+      description: "Environment to run the browser in. Use 'BROWSERBASE' for cloud execution.",
+      isOptional: true,
+      defaultValue: "'LOCAL'",
+    },
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: "Browserbase API key. Required when env is 'BROWSERBASE'.",
+      isOptional: true,
+    },
+    {
+      name: 'projectId',
+      type: 'string',
+      description: "Browserbase project ID. Required when env is 'BROWSERBASE'.",
+      isOptional: true,
+    },
+    {
+      name: 'model',
+      type: 'string | ModelConfiguration',
+      description:
+        "Model configuration for AI operations. Can be a string like 'openai/gpt-5.5' or an object with modelName, apiKey, and baseURL.",
+      isOptional: true,
+      defaultValue: "'openai/gpt-5.5'",
+    },
+    {
+      name: 'selfHeal',
+      type: 'boolean',
+      description:
+        'Enable self-healing selectors. When enabled, Stagehand uses AI to find elements even when initial selectors fail.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'domSettleTimeout',
+      type: 'number',
+      description: 'Timeout in milliseconds for DOM to settle after actions.',
+      isOptional: true,
+      defaultValue: '5000',
+    },
+    {
+      name: 'verbose',
+      type: '0 | 1 | 2',
+      description:
+        'Logging verbosity level. 0 suppresses INFO and DEBUG logs, 1 includes INFO logs, 2 includes DEBUG logs.',
+      isOptional: true,
+      defaultValue: '0',
+    },
+    {
+      name: 'systemPrompt',
+      type: 'string',
+      description: 'Custom system prompt for AI operations.',
+      isOptional: true,
+    },
+    {
+      name: 'cdpUrl',
+      type: 'string | (() => string | Promise<string>)',
+      description:
+        'CDP WebSocket URL or HTTP endpoint for connecting to an existing browser. HTTP endpoints are resolved to WebSocket internally.',
+      isOptional: true,
+    },
+    {
+      name: 'scope',
+      type: "'shared' | 'thread'",
+      description: 'Browser instance scope across threads.',
+      isOptional: true,
+      defaultValue: "'thread' (or 'shared' when cdpUrl is provided)",
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description: 'Default timeout in milliseconds for Stagehand operations.',
+      isOptional: true,
+      defaultValue: '30000',
+    },
+    {
+      name: 'onLaunch',
+      type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
+      description: 'Callback invoked after the browser is ready.',
+      isOptional: true,
+    },
+    {
+      name: 'onClose',
+      type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
+      description: 'Callback invoked before the browser closes.',
+      isOptional: true,
+    },
+    {
+      name: 'screencast',
+      type: 'ScreencastOptions',
+      description: 'Configuration for streaming browser frames to Studio.',
+      isOptional: true,
+    },
+    {
+      name: 'recording',
+      type: 'BrowserRecordingOptions',
+      description:
+        'Beta option for adding browser recording tools. Provide outputDir to add browser_record and browser_record_caption to the toolset. You can also set maxDurationMs, maxWidth, and maxHeight as defaults for every recording.',
+      isOptional: true,
+    },
+    {
+      name: 'excludeTools',
+      type: 'StagehandToolName[]',
+      description:
+        'Tool names to exclude from the browser toolset. Use this to disable specific tools for models that do not support certain capabilities, such as vision.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Tools

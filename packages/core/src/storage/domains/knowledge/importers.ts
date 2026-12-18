@@ -51,6 +51,12 @@ export interface KnowledgeImporterNodeRecord {
   template: string | null;
   /** The item's last `fingerprint`, read back by `ctx.items.fingerprints`. */
   fingerprint?: string | null;
+  /**
+   * SHA-256 (hex) of the whole page body as the sink last wrote it for this item, or null when the
+   * store has none (a node saved before body hashes). A page body that no longer hashes to it was
+   * edited after the sink wrote it.
+   */
+  bodyHash?: string | null;
   /** The page was kept as a stub after the source removed it, because pages are nested under it. */
   stub: boolean;
   /**

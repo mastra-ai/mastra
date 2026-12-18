@@ -18,13 +18,16 @@
         "type": "toggle"
       }
     ],
-    "MiniMax-M4": [
+    "DeepSeek-Flash": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "MiniMax-M3.1-Flash": [
+    "MiniMax-M4": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
@@ -36,13 +39,10 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "DeepSeek-Flash": [
-      {
-        "type": "toggle"
-      },
+    "MiniMax-M3.1-Flash": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ]
   }

@@ -9,6 +9,7 @@ import {
   createKnowledgeImporterExportDDLTests,
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
+  createKnowledgeImporterReadbackTests,
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
   createKnowledgeSchemaResetTests,
@@ -357,6 +358,7 @@ const importerHostFixture = async () => {
 };
 createKnowledgeImporterHostTests(importerHostFixture);
 createKnowledgeHostedImporterHostTests(importerHostFixture);
+createKnowledgeImporterReadbackTests(importerHostFixture);
 
 createKnowledgeImporterExportDDLTests(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'knowledge-importer-export-'));

@@ -101,33 +101,33 @@ The script prints `Storage works`. If it throws, check the `VALKEY_*` values and
 
 <PropertiesTable
   content={[
-  { name: 'id', type: 'string', description: 'Unique identifier for the storage instance.' },
-  {
-    name: 'host',
-    type: 'string',
-    description: 'Valkey host address. Use with the direct connection fields.',
-    isOptional: true,
-  },
-  { name: 'port', type: 'number', description: 'Valkey port.', isOptional: true, defaultValue: '6379' },
-  {
-    name: 'username',
-    type: 'string',
-    description: 'Valkey authentication username.',
-    isOptional: true,
-    defaultValue: 'default',
-  },
-  { name: 'password', type: 'string', description: 'Valkey authentication password.', isOptional: true },
-  { name: 'db', type: 'number', description: 'Valkey database number.', isOptional: true, defaultValue: '0' },
-  { name: 'useTLS', type: 'boolean', description: 'Enables TLS for direct connections.', isOptional: true },
-  {
-    name: 'config',
-    type: 'GlideClientConfiguration',
-    description: 'Native GLIDE standalone client configuration.',
-    isOptional: true,
-  },
-  { name: 'client', type: 'GlideClient', description: 'Preconfigured GLIDE standalone client.', isOptional: true },
-  { name: 'disableInit', type: 'boolean', description: 'Disables automatic storage initialization.', isOptional: true },
-]}
+    { name: 'id', type: 'string', description: 'Unique identifier for the storage instance.' },
+    {
+      name: 'host',
+      type: 'string',
+      description: 'Valkey host address. Use with the direct connection fields.',
+      isOptional: true,
+    },
+    { name: 'port', type: 'number', description: 'Valkey port.', isOptional: true, defaultValue: '6379' },
+    {
+      name: 'username',
+      type: 'string',
+      description: 'Valkey authentication username.',
+      isOptional: true,
+      defaultValue: 'default',
+    },
+    { name: 'password', type: 'string', description: 'Valkey authentication password.', isOptional: true },
+    { name: 'db', type: 'number', description: 'Valkey database number.', isOptional: true, defaultValue: '0' },
+    { name: 'useTLS', type: 'boolean', description: 'Enables TLS for direct connections.', isOptional: true },
+    {
+      name: 'config',
+      type: 'GlideClientConfiguration',
+      description: 'Native GLIDE standalone client configuration.',
+      isOptional: true,
+    },
+    { name: 'client', type: 'GlideClient', description: 'Preconfigured GLIDE standalone client.', isOptional: true },
+    { name: 'disableInit', type: 'boolean', description: 'Disables automatic storage initialization.', isOptional: true },
+  ]}
 />
 
 Provide exactly one connection form: `client`, `config`, or `host` with its optional direct connection fields.

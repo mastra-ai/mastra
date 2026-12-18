@@ -262,6 +262,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
         ...node,
         template: node.template ?? null,
         fingerprint: node.fingerprint ?? null,
+        bodyHash: node.bodyHash ?? null,
         updatedAt: new Date(),
       }),
     );
@@ -279,7 +280,13 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     for (const node of input.saves) {
       next.set(
         key(node.bindingId, node.sourceId),
-        structuredClone({ ...node, template: node.template ?? null, fingerprint: node.fingerprint ?? null, updatedAt }),
+        structuredClone({
+          ...node,
+          template: node.template ?? null,
+          fingerprint: node.fingerprint ?? null,
+          bodyHash: node.bodyHash ?? null,
+          updatedAt,
+        }),
       );
     }
     const byPage = new Map<string, string>();
