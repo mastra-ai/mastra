@@ -850,6 +850,12 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
     });
   });
 
+  it.each([true, false])('checks omission before filtering constraints (strict: %s)', async strict => {
+    const schema = { type: 'object', properties: { a: { not: { const: { code: 'reserved' } } } } } as JSONSchema7;
+    const compat = layer(strict).processToCompatSchema(schema);
+    expect(await compat['~standard'].validate({ a: null })).toEqual({ value: { a: null } });
+  });
+
   it('sends a z.record() field as entries in strict mode, and as written without it', () => {
     const schema = z.object({ tags: z.record(z.string(), z.string()) });
     const sent = sentRoot(schema, true);
