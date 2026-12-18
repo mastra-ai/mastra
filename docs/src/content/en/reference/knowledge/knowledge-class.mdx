@@ -511,6 +511,32 @@ do {
 } while (cursor)
 ```
 
+#### `cleanupEmbeddings()`
+
+Use this experimental method from host code to retry interrupted vector deletions. It requires `vector` and `embedder`, but doesn't call the embedding model. Each call scans up to `limit` records (default 50, range 1 to 500). Pass `nextCursor` as `cursor` until it returns `null`.
+
+```typescript
+let cursor: string | undefined
+do {
+  const result = await knowledge.cleanupEmbeddings({ cursor, limit: 100 })
+  const { remaining, pending, unverified, unresolved, restores, generationWork } = result
+  if (remaining || pending || unverified || unresolved || restores || generationWork) {
+    console.warn({ remaining, pending, unverified, unresolved, restores, generationWork })
+  }
+  cursor = result.nextCursor ?? undefined
+} while (cursor)
+```
+
+`complete: true` means the scan ended, not that every deletion succeeded. Check the result of every call. The counts cover only the records scanned in that call:
+
+- `remaining`: vector IDs in batches that still need a deletion retry.
+- `pending`: vector IDs that a delayed write could still add.
+- `unverified`: vector IDs whose removal the adapters couldn't confirm.
+- `unresolved`: records that Knowledge couldn't check or update.
+- `restores`: restored notes that still need matching embeddings. Run `reembed()` to index them.
+
+`generationWork` is `true` when index setup or retirement still needs attention. Start a new scan without a cursor after concurrent writes finish or to retry outstanding work. If the index changes and Knowledge rejects the cursor, restart the scan. Adapters without exact ID checks can keep reporting `unverified` even after a delete succeeds.
+
 #### `reindexLinks()`
 
 ```typescript oxfmt:false

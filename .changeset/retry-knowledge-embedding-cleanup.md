@@ -1,5 +1,5 @@
 ---
-'@mastra/core': patch
+'@mastra/core': minor
 '@mastra/mysql': patch
 '@mastra/mongodb': patch
 '@mastra/pg': patch
