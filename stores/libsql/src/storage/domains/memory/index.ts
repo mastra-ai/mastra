@@ -49,6 +49,7 @@ import {
   assertNotQueueThreadId,
   createStorageErrorId,
   isRunFenceConflictError,
+  matchesRunFence,
   MemoryStorage,
   normalizePerPage,
   calculatePagination,
@@ -58,6 +59,7 @@ import {
   queuedQueueThreadId,
   takenQueueThreadId,
   resolveRunFence,
+  RunFenceConflictError,
   RUN_FENCING_TABLE_SCHEMAS,
   TABLE_MEMORY_RUN_FENCES,
   TABLE_MESSAGES,
@@ -171,6 +173,16 @@ function addSqliteMetadataValuePredicate(
  */
 class ThreadMetadataCallbackError {
   constructor(readonly cause: unknown) {}
+}
+
+/** Thrown inside `tryAdmitSignalRun`'s transaction to roll it back and answer with the current signal run. */
+class SignalRunAdmissionRefused extends Error {
+  constructor(
+    readonly holder: string | null,
+    readonly inputGone = false,
+  ) {
+    super('signal run admission refused');
+  }
 }
 
 export class MemoryLibSQL extends MemoryStorage {
@@ -345,25 +357,7 @@ export class MemoryLibSQL extends MemoryStorage {
   override async raiseRunFence(fence: RunFence): Promise<boolean> {
     try {
       return await this.#db.executeWriteOperationWithRetry(
-        () =>
-          inWriteTransaction(this.#client, async tx => {
-            const result = await tx.execute({
-              sql: `SELECT generation, ownerId FROM ${TABLE_MEMORY_RUN_FENCES} WHERE runId = ?`,
-              args: [fence.runId],
-            });
-            const row = result.rows[0];
-            const generation = row ? Number(row.generation) : undefined;
-            const raises = generation === undefined || generation < fence.generation;
-            const reaffirms = generation === fence.generation && String(row!.ownerId) === fence.ownerId;
-            if (!raises && !reaffirms) return false;
-            // Every write un-retires the fence.
-            await tx.execute({
-              sql: `INSERT INTO ${TABLE_MEMORY_RUN_FENCES} (runId, generation, ownerId) VALUES (?, ?, ?)
-                ON CONFLICT(runId) DO UPDATE SET generation = excluded.generation, ownerId = excluded.ownerId, retiredAt = NULL`,
-              args: [fence.runId, fence.generation, fence.ownerId],
-            });
-            return true;
-          }),
+        () => inWriteTransaction(this.#client, tx => this.#raiseFenceIn(tx, fence)),
         'raiseRunFence',
       );
     } catch (error) {
@@ -377,6 +371,26 @@ export class MemoryLibSQL extends MemoryStorage {
         error,
       );
     }
+  }
+
+  /** {@link raiseRunFence} inside a write transaction. */
+  async #raiseFenceIn(tx: Transaction, fence: RunFence): Promise<boolean> {
+    const result = await tx.execute({
+      sql: `SELECT generation, ownerId FROM ${TABLE_MEMORY_RUN_FENCES} WHERE runId = ?`,
+      args: [fence.runId],
+    });
+    const row = result.rows[0];
+    const generation = row ? Number(row.generation) : undefined;
+    const raises = generation === undefined || generation < fence.generation;
+    const reaffirms = generation === fence.generation && String(row!.ownerId) === fence.ownerId;
+    if (!raises && !reaffirms) return false;
+    // Every write un-retires the fence.
+    await tx.execute({
+      sql: `INSERT INTO ${TABLE_MEMORY_RUN_FENCES} (runId, generation, ownerId) VALUES (?, ?, ?)
+        ON CONFLICT(runId) DO UPDATE SET generation = excluded.generation, ownerId = excluded.ownerId, retiredAt = NULL`,
+      args: [fence.runId, fence.generation, fence.ownerId],
+    });
+    return true;
   }
 
   override async retireRunFence(fence: RunFence): Promise<boolean> {
@@ -2080,6 +2094,132 @@ export class MemoryLibSQL extends MemoryStorage {
     }
   }
 
+  async tryAdmitSignalRun({
+    threadId,
+    resourceId,
+    fence,
+    predecessor,
+    resume = false,
+    inputIds = [],
+  }: {
+    threadId: string;
+    resourceId: string;
+    fence: RunFence;
+    predecessor?: { fence: RunFence; consumedIds: string[] };
+    resume?: boolean;
+    inputIds?: string[];
+  }): Promise<{ acquired: true } | { acquired: false; holder: string | null; inputGone?: true }> {
+    assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
+    if (predecessor?.fence.runId === fence.runId) {
+      throw new MastraError({
+        id: createStorageErrorId('LIBSQL', 'TRY_ADMIT_SIGNAL_RUN', 'INVALID_PREDECESSOR'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'A run cannot be its own predecessor',
+        details: { threadId, runId: fence.runId },
+      });
+    }
+    const inputs = [...new Set(inputIds)];
+    const pendingId = pendingQueueThreadId(threadId);
+    const takenId = takenQueueThreadId(threadId);
+    const queuedId = queuedQueueThreadId(threadId);
+    try {
+      // `BEGIN IMMEDIATE` holds the database's write lock from the first read, so no other connection
+      // or process writes between the checks and the writes. A refusal throws to roll back the raise.
+      return await this.#db.executeWriteOperationWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            await this.#assertUnretiredFence(tx, fence, 'tryAdmitSignalRun');
+            const raised = !predecessor || (await this.#raiseFenceIn(tx, predecessor.fence));
+            const threadResult = await tx.execute({
+              sql: `SELECT "resourceId", "signalRunId" FROM "${TABLE_THREADS}" WHERE id = ?`,
+              args: [threadId],
+            });
+            const thread = threadResult.rows[0];
+            if (!thread || thread.resourceId !== resourceId) {
+              throw new MastraError({
+                id: createStorageErrorId('LIBSQL', 'TRY_ADMIT_SIGNAL_RUN', 'THREAD_NOT_FOUND'),
+                domain: ErrorDomain.STORAGE,
+                category: ErrorCategory.USER,
+                text: `Thread ${threadId} not found for resource ${resourceId}`,
+                details: { threadId, resourceId },
+              });
+            }
+            const holder = typeof thread.signalRunId === 'string' ? thread.signalRunId : null;
+            // Already the signal run (a retry of an admission that committed): admitted with nothing checked
+            // or moved, so rows sent to it meanwhile stay claimable.
+            if (holder === fence.runId) throw new SignalRunAdmissionRefused(holder);
+            if (predecessor) {
+              if (!raised || holder !== predecessor.fence.runId) throw new SignalRunAdmissionRefused(holder);
+              // The predecessor's close: its consumed rows go, its other taken rows go back to pending.
+              await tx.execute({
+                sql: `DELETE FROM "${TABLE_MESSAGES}" WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?))`,
+                args: [takenId, JSON.stringify(predecessor.consumedIds)],
+              });
+              await tx.execute({
+                sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ?`,
+                args: [pendingId, takenId],
+              });
+            } else if (holder !== null) {
+              return { acquired: false as const, holder };
+            }
+            // Queued rows waited for a run that is gone, as with `setSignalRun`.
+            await tx.execute({
+              sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ?`,
+              args: [pendingId, queuedId],
+            });
+            await tx.execute({
+              sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = ? WHERE id = ?`,
+              args: [fence.runId, threadId],
+            });
+            // After the settlement, so what it returned to pending waits too.
+            if (resume) {
+              await tx.execute({
+                sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ?`,
+                args: [queuedId, pendingId],
+              });
+            }
+            // Last, after the settlement, which may return an input to pending or delete it as consumed.
+            if (inputs.length) {
+              const taken = await tx.execute({
+                sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ?
+                      WHERE thread_id IN (?, ?) AND id IN (SELECT value FROM json_each(?))`,
+                args: [takenId, pendingId, queuedId, JSON.stringify(inputs)],
+              });
+              if (taken.rowsAffected < inputs.length) throw new SignalRunAdmissionRefused(holder, true);
+            }
+            return { acquired: true as const };
+          }).catch((error: unknown) => {
+            // Answered here, once rolled back, so the write retry neither sees nor logs a refusal.
+            if (!(error instanceof SignalRunAdmissionRefused)) throw error;
+            if (error.holder === fence.runId) return { acquired: true as const };
+            return {
+              acquired: false as const,
+              holder: error.holder,
+              ...(error.inputGone && { inputGone: true as const }),
+            };
+          }),
+        'tryAdmitSignalRun',
+      );
+    } catch (error) {
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw this.#pendingSignalError('TRY_ADMIT_SIGNAL_RUN', error, { threadId, runId: fence.runId });
+    }
+  }
+
+  /** Rejects unless `fence` is the run's current memory fence and its execution has not settled. */
+  async #assertUnretiredFence(tx: Transaction, fence: RunFence, operation: string): Promise<void> {
+    const result = await tx.execute({
+      sql: `SELECT generation, ownerId, retiredAt FROM ${TABLE_MEMORY_RUN_FENCES} WHERE runId = ?`,
+      args: [fence.runId],
+    });
+    const row = result.rows[0];
+    const current = row && { generation: Number(row.generation), ownerId: String(row.ownerId) };
+    if (!row || row.retiredAt !== null || !matchesRunFence(current, fence)) {
+      throw new RunFenceConflictError(fence, operation);
+    }
+  }
+
   async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
     assertNotQueueThreadId(threadId, 'getSignalRun');
     try {
@@ -2175,10 +2315,12 @@ export class MemoryLibSQL extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    fence,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    fence?: RunFence;
   }): Promise<MastraDBMessage[]> {
     assertNotQueueThreadId(threadId, 'claimPendingSignals');
     const isSignalRun = `EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" = ?)`;
@@ -2187,9 +2329,12 @@ export class MemoryLibSQL extends MemoryStorage {
       // Taken rows belong to the thread, not to a run. A second live run taking on this thread is a
       // bug outside storage; this does not guard against it. Rows of a run that ended without its
       // close come back here, consumed ones included, instead of staying out of reach.
-      const [, claimed] = await this.#write('claimPendingSignals', () =>
-        this.#client.batch(
-          [
+      // With a fence, the same statements run in a write transaction behind its check.
+      const [, claimed] = await this.#fencedWrite(
+        'claimPendingSignals',
+        this.#signalRunFenceCheck(fence, runId, 'claimPendingSignals'),
+        writer =>
+          writer.batch([
             {
               sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ? AND ${isSignalRun}`,
               args: [takenThreadId, pendingQueueThreadId(threadId), threadId, runId],
@@ -2202,12 +2347,11 @@ export class MemoryLibSQL extends MemoryStorage {
                     WHERE thread_id = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${isSignalRun}`,
               args: [threadId, takenThreadId, JSON.stringify(consumedIds), threadId, runId],
             },
-          ],
-          'write',
-        ),
+          ]),
       );
       return this.#parseSignalRows(threadId, claimed!.rows);
     } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
       throw this.#pendingSignalError('CLAIM_PENDING_SIGNALS', error, { threadId, runId });
     }
   }
@@ -2216,10 +2360,12 @@ export class MemoryLibSQL extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    fence,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    fence?: RunFence;
   }): Promise<void> {
     assertNotQueueThreadId(threadId, 'closeSignalRun');
     const takenThreadId = takenQueueThreadId(threadId);
@@ -2229,9 +2375,21 @@ export class MemoryLibSQL extends MemoryStorage {
       // thread is a bug outside storage; this does not guard against it. The delete goes by id;
       // ids are assumed unique.
       // The move reads the signal run before the last statement clears it.
-      await this.#write('closeSignalRun', () =>
-        this.#client.batch(
-          [
+      await this.#fencedWrite(
+        'closeSignalRun',
+        this.#signalRunFenceCheck(fence, runId, 'closeSignalRun'),
+        async writer => {
+          if (fence) {
+            // A fenced close of a run that is no longer the signal run deletes nothing: whoever moved the
+            // signal run on (`tryAdmitSignalRun` with this run as predecessor) settled its rows, and a
+            // consumed id left under taken now belongs to that successor.
+            const thread = await writer.execute({
+              sql: `SELECT "signalRunId" FROM "${TABLE_THREADS}" WHERE id = ?`,
+              args: [threadId],
+            });
+            if (thread.rows[0]?.signalRunId !== runId) return;
+          }
+          await writer.batch([
             {
               sql: `DELETE FROM "${TABLE_MESSAGES}" WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?))`,
               args: [takenThreadId, JSON.stringify(consumedIds)],
@@ -2250,13 +2408,20 @@ export class MemoryLibSQL extends MemoryStorage {
               sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = NULL WHERE id = ? AND "signalRunId" = ?`,
               args: [threadId, runId],
             },
-          ],
-          'write',
-        ),
+          ]);
+        },
       );
     } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
       throw this.#pendingSignalError('CLOSE_SIGNAL_RUN', error, { threadId, runId });
     }
+  }
+
+  /** The check of a claim or close that carries `fence`: it must be `runId`'s current memory fence. */
+  #signalRunFenceCheck(fence: RunFence | undefined, runId: string, operation: string): RunFenceCheck | undefined {
+    if (!fence) return undefined;
+    if (fence.runId !== runId) throw new RunFenceConflictError(fence, operation);
+    return { claimsTable: TABLE_MEMORY_RUN_FENCES, fence, operation };
   }
 
   async cancelPendingSignals({
