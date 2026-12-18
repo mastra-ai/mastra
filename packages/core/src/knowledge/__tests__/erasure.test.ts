@@ -17,6 +17,7 @@ describe('closed erasure gates', () => {
     const raw = (await new InMemoryStore().getStore('knowledge'))!;
     await raw.init();
     await raw.withdrawals!.init();
+    await raw.importers!.init();
     store = raw;
   });
   async function seed(resolve?: PurgeHost['resolve']) {
