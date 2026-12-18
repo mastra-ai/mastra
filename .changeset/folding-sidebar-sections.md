@@ -6,6 +6,7 @@ Sidebar sections can fold, and "Show more" can sit as a row in the list. Both ar
 
 - `Sidebar.NavHeader` takes `open`, `onOpenChange` and `controls`: its title becomes a toggle with a chevron, and a closed section hides its action.
 - `Sidebar.NavFold` holds a section's rows and opens and closes them in place, animated. Closed rows can't take focus.
+- `Sidebar.NavGroup` is a row that unfolds its pages in place under it, along a thin line under its icon. Closed, it lights up when one of its pages is current.
 - `Sidebar.NavShowMore` takes `variant="row"`: a quiet nav row with a small ellipsis in the icon slot, so "Show N more" lines up with the labels above it.
 
 ```tsx
@@ -25,4 +26,20 @@ const id = useId();
     </li>
   </Sidebar.NavFold>
 </Sidebar.NavSection>;
+```
+
+```tsx
+<Sidebar.NavList>
+  <Sidebar.NavGroup
+    title="Observability"
+    icon={<MetricsIcon />}
+    open={open}
+    onOpenChange={setOpen}
+    isActive={pages.some(isCurrent)}
+  >
+    {pages.map(page => (
+      <Sidebar.NavLink key={page.url} link={page} isActive={isCurrent(page)} />
+    ))}
+  </Sidebar.NavGroup>
+</Sidebar.NavList>
 ```

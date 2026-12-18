@@ -536,3 +536,68 @@ export const ShowMoreRow: Story = {
     },
   },
 };
+
+const GROUPS = [
+  {
+    key: 'observability',
+    title: 'Observability',
+    icon: <MetricsIcon />,
+    links: [
+      { name: 'Traces', url: '#traces', icon: <TraceIcon /> },
+      { name: 'Logs', url: '#logs', icon: <LogsIcon /> },
+    ],
+  },
+  {
+    key: 'infrastructure',
+    title: 'Infrastructure',
+    icon: <IconServer1 />,
+    links: [
+      { name: 'Deploys', url: '#deploys', icon: <IconBox /> },
+      { name: 'Settings', url: '#settings', icon: <IconSettingsGear5 /> },
+    ],
+  },
+];
+
+function NavGroupStory() {
+  const [open, setOpen] = useState<Record<string, boolean>>({ observability: true });
+  const current = '#logs';
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavSection aria-label="Project">
+            <Sidebar.NavList>
+              <Sidebar.NavLink link={{ name: 'Overview', url: '#', icon: <IconHome /> }} />
+              {GROUPS.map(group => (
+                <Sidebar.NavGroup
+                  key={group.key}
+                  title={group.title}
+                  icon={group.icon}
+                  open={open[group.key] ?? false}
+                  onOpenChange={next => setOpen(prev => ({ ...prev, [group.key]: next }))}
+                  isActive={group.links.some(link => link.url === current)}
+                >
+                  {group.links.map(link => (
+                    <Sidebar.NavLink key={link.url} link={link} isActive={link.url === current} />
+                  ))}
+                </Sidebar.NavGroup>
+              ))}
+            </Sidebar.NavList>
+          </Sidebar.NavSection>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const NavGroup: Story = {
+  render: () => <NavGroupStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A NavGroup is a row that unfolds its pages in place under it, along a thin line under its icon. Closed, it lights up when one of its pages is the current one.',
+      },
+    },
+  },
+};
