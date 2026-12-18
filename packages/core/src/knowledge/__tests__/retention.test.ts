@@ -134,10 +134,10 @@ describe('retention dry run', () => {
   });
   it('rejects a rewound or unverified inventory even with the same local stamp', async () => {
     snapshot.witnessHead = 'later';
-    await expect(scan()).rejects.toThrow();
+    await expect(scan()).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
     snapshot.witnessHead = 'root';
     snapshot.verified = false;
-    await expect(scan()).rejects.toThrow();
+    await expect(scan()).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
   });
   it('rechecks the deleted note version after restore without advancing the ledger', async () => {
     const { scope } = await store.materializeScope({
