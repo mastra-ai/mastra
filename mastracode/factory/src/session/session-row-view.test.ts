@@ -474,4 +474,23 @@ describe('sessionActivity', () => {
     expect(Object.keys(activity.cardStatuses)).toEqual(['coming', 'proposed', 'waiting', 'working']);
     expect(Object.keys(activity.sessionStatuses)).toEqual(['coming', 'listed']);
   });
+
+  it('answers no session statuses to a caller written before them', () => {
+    const activity = sessionActivity({
+      sessions: [session('listed')],
+      cards: [],
+      runningSessionIds: new Set(['listed']),
+      parkedSessionIds: new Set(),
+      cardStatuses: new Map(),
+    });
+
+    expect(activity).toEqual({
+      runningSessionIds: ['listed'],
+      parkedSessionIds: [],
+      cardStatuses: {},
+      sessionHeldCardIds: [],
+      sessionStatuses: {},
+      cards: { working: 0, waiting: 0 },
+    });
+  });
 });
