@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import { expect, userEvent, within } from 'storybook/test';
 import type { KnowledgeNotePayload, KnowledgePagePayload } from '../pageTypes';
 import type {
   KnowledgeExplorerPageDetail,
@@ -355,7 +356,11 @@ function source(state: 'ready' | 'loading' | 'error'): KnowledgeExplorerSource {
     },
     useSearch: query => ({
       data: {
-        results: query ? SEARCH_HITS.map((name, index) => ({ page: page(`hit${index}`, 'lin', { name }) })) : [],
+        results: query
+          ? SEARCH_HITS.map((name, index) => ({
+              page: pages.find(candidate => candidate.name === name) ?? page(`hit${index}`, 'lin', { name }),
+            }))
+          : [],
       },
     }),
     useTreeLevels: requests =>
@@ -451,3 +456,25 @@ export const Sequence: Story = { args: { view: 'page', pageId: 'general' } };
 export const PositionSequence: Story = { args: { view: 'page', pageId: 'runbook' } };
 
 export const MentionedByUser: Story = { args: { view: 'page', pageId: 'roadmap' } };
+
+/**
+ * A page open over the canvas with search results listed on top of it. The pointer lands on whatever is painted
+ * where the result overlaps the page, so the result only opens if the dropdown is drawn above the page.
+ */
+export const SearchOverOpenPage: Story = {
+  args: { view: 'page', pageId: 'launch' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.type(canvas.getByPlaceholderText(/Search pages/), 'road');
+    const option = await canvas.findByRole('option', { name: /Roadmap/ });
+    const panel = canvas.getByRole('region', { name: 'Selected page' });
+    const result = option.getBoundingClientRect();
+    const opened = panel.getBoundingClientRect();
+    // The check only means something where the result and the open page overlap.
+    await expect(result.right).toBeGreaterThan(opened.left + 16);
+    const painted = canvasElement.ownerDocument.elementFromPoint(result.right - 8, result.top + result.height / 2);
+    await expect(option.contains(painted)).toBe(true);
+    await userEvent.click(painted as Element);
+    await expect(await canvas.findByRole('heading', { name: 'Roadmap' })).toBeVisible();
+  },
+};
