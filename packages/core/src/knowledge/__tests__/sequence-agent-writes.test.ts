@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { standardSchemaToJSONSchema } from '../../schema';
 import type { KnowledgeStorage, KnowledgeSequencesStorage } from '../../storage/domains/knowledge';
+import {
+  KNOWLEDGE_SEQUENCE_POSITION,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
+} from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
@@ -69,6 +74,27 @@ describe('knowledge_sequence: agents write their own items', () => {
 
     const read = await sam()('knowledge_read', { page: appended.item.ref });
     expect(read.item).toMatchObject({ ref: appended.item.ref, title: 'Shipped v2', version: 1 });
+  });
+
+  it('states the item title, link title, link count and position limits Core enforces', () => {
+    const properties = propertiesOf('knowledge_sequence') as Record<string, any>;
+    expect(properties.title).toMatchObject({ maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE });
+    expect(properties.title.description).toContain(`at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters`);
+    expect(properties.links).toMatchObject({ maxItems: MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS });
+    expect(properties.links.items.properties.title).toMatchObject({ maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE });
+    expect(properties.links.description).toContain(`at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters`);
+    expect(properties.position).toMatchObject({ pattern: KNOWLEDGE_SEQUENCE_POSITION.source });
+  });
+
+  it('refuses an over-long title at the tool boundary', async () => {
+    const log = await sequence('Deploys');
+    const result = await sam()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      title: 'x'.repeat(MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE + 1),
+    });
+    expect(result).toMatchObject({ error: true });
+    expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toHaveLength(0);
   });
 
   it('attributes activity to each host caller without transferring agent ownership', async () => {

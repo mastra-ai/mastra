@@ -26,7 +26,10 @@ import {
   knowledgeSequenceTypeMatches,
   KnowledgeUnsupportedCapabilityError,
   MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+  KNOWLEDGE_SEQUENCE_POSITION,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
   MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
   parseKnowledgeSequenceTime,
@@ -3024,11 +3027,19 @@ const sequenceLinksSchema = {
   type: 'array',
   items: {
     type: 'object',
-    properties: { url: { type: 'string', minLength: 1 }, title: { type: 'string' } },
+    properties: {
+      url: { type: 'string', minLength: 1 },
+      title: {
+        type: 'string',
+        maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
+        description: `At most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`,
+      },
+    },
     required: ['url'],
     additionalProperties: false,
   },
-  description: 'Append or edit: up to 10 http(s) links.',
+  maxItems: MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS,
+  description: `Append or edit: up to ${MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS} http(s) links; each title at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`,
 } satisfies JSONSchema7;
 
 function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
@@ -3047,7 +3058,11 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         in: { type: 'string', minLength: 1, description: `Append: the sequence page. ${pageRefDescription}` },
         item: { type: 'string', minLength: 1, description: 'Edit or remove: the item ref (`<page ref>@<id>`).' },
         version: { type: 'integer', minimum: 1, description: 'Edit or remove: the version you last read.' },
-        title: { type: 'string', description: 'One line.' },
+        title: {
+          type: 'string',
+          maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
+          description: `One line, at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters; put detail in the body.`,
+        },
         body: { type: 'string', description: 'Markdown.' },
         links: sequenceLinksSchema,
         properties: { type: 'object', description: 'A JSON object of structured fields.' },
@@ -3057,7 +3072,11 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
           description: 'Append: when it happened, an ISO 8601 date-time with a zone.',
         },
-        position: { type: 'string', description: 'Append or edit, ordered lists: an explicit position key.' },
+        position: {
+          type: 'string',
+          pattern: KNOWLEDGE_SEQUENCE_POSITION.source,
+          description: 'Append or edit, ordered lists: an explicit position key ([0-9a-z], not ending in 0).',
+        },
         after: { type: 'string', description: 'Append or edit, ordered lists: place after this item ref.' },
         before: { type: 'string', description: 'Append or edit, ordered lists: place before this item ref.' },
       },
