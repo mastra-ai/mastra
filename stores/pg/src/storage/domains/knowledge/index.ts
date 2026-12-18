@@ -9,7 +9,13 @@ import type { TxClient } from '../../client';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
-import { migrateLinkIndexes, verifiedLinkIndexes } from './link-indexes';
+import {
+  checkLegacyLayout,
+  knowledgeClient,
+  KnowledgeCompatibilityError,
+  migrateLinkIndexes,
+  verifiedLinkIndexes,
+} from './link-indexes';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
 import {
   inspectPgKnowledgePagesSchema,
@@ -182,6 +188,7 @@ export class KnowledgePG extends KnowledgeStorage {
     ].map(statement => `${statement};`);
   }
 
+  readonly #raw: DbClient;
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #pages: PgKnowledgePages;
@@ -195,7 +202,9 @@ export class KnowledgePG extends KnowledgeStorage {
 
   constructor(config: PgDomainConfig) {
     super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
-    const { client, schemaName } = resolvePgConfig(config);
+    const { client: raw, schemaName } = resolvePgConfig(config);
+    this.#raw = raw;
+    const client = raw instanceof TransactionDbClient ? raw : knowledgeClient(raw, schemaName);
     this.#client = client;
     this.#schemaName = schemaName;
     if (coreFeatures.has('knowledge-importers')) this.#importers = new PgKnowledgeImporters({ client, schemaName });
@@ -276,10 +285,12 @@ export class KnowledgePG extends KnowledgeStorage {
   /** Run outside request handling, after draining legacy clients. Reopen stores after activation. */
   static async migrateKnowledgeLinkIndexes(config: PgDomainConfig, options: { activate: boolean }) {
     const { client, schemaName } = resolvePgConfig(config);
+    if (!coreFeatures.has('knowledge-page-limits')) throw new KnowledgeCompatibilityError();
     await migrateLinkIndexes(client, schemaName, options.activate);
   }
   #verification?: Promise<void>;
   override verifyKnowledgeLimits() {
+    if (!coreFeatures.has('knowledge-page-limits')) return checkLegacyLayout(this.#raw, this.#schemaName, true);
     return (this.#verification ??= this.#verify().catch(error => {
       this.#verification = undefined;
       throw error;
@@ -288,14 +299,18 @@ export class KnowledgePG extends KnowledgeStorage {
   async #verify() {
     this.#pages.pageDepth = 10;
     if (await verifiedLinkIndexes(this.#client, this.#schemaName)) {
-      if (!coreFeatures.has('knowledge-page-limits'))
-        throw new Error('Upgrade Core before using extended Knowledge limits');
       this.#pages.pageDepth = 100;
     }
   }
   async init(): Promise<void> {
-    await initPgKnowledgePagesSchema(this.#client, this.#schemaName);
-    await this.#sequences?.init();
+    await checkLegacyLayout(this.#raw, this.#schemaName);
+    await initPgKnowledgePagesSchema(this.#raw, this.#schemaName);
+    // Both halves of fresh provisioning share the initial admission. No item key exists between them.
+    if (this.#sequences && this.#raw !== this.#client) {
+      const sequences = new PgKnowledgeSequences({ client: this.#raw, schemaName: this.#schemaName });
+      await sequences.init();
+      this.#sequences.sharesTablesWith(sequences);
+    } else await this.#sequences?.init();
     this.#verification = undefined;
     await this.verifyKnowledgeLimits();
   }
