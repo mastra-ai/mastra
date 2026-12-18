@@ -560,6 +560,11 @@ const sidebars = {
             },
             {
               type: 'doc',
+              id: 'auth/vault',
+              label: 'Vault',
+            },
+            {
+              type: 'doc',
               id: 'auth/composite-auth',
               label: 'Composite Auth',
             },
@@ -947,6 +952,7 @@ const sidebars = {
       items: [
         { type: 'doc', id: 'mastra-platform/database', label: 'Databases' },
         { type: 'doc', id: 'mastra-platform/connect', label: 'Connect' },
+        { type: 'doc', id: 'mastra-platform/vault', label: 'Vault' },
         { type: 'doc', id: 'mastra-platform/workspaces', label: 'Workspaces' },
       ],
     },
