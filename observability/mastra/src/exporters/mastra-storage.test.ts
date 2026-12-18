@@ -2347,6 +2347,57 @@ describe.each(['batch-with-updates', 'realtime'] as const)(
   },
 );
 
+describe('MastraStorageExporter span end dropped by spanFilter while a flush runs', () => {
+  it('keeps an update that another flush still writes', async () => {
+    const storage = new InMemoryStore();
+    const observability = new Observability({
+      configs: {
+        default: {
+          serviceName: 'filtered-end',
+          exporters: [
+            new MastraStorageExporter({ strategy: 'batch-with-updates', maxBatchSize: 2, maxBatchWaitMs: 60_000 }),
+          ],
+          spanFilter: span => !(span.type === SpanType.TOOL_CALL && span.endTime),
+        },
+      },
+    });
+    const mastra = new Mastra({ storage, observability, logger: false });
+    let finishCreate: (() => void) | undefined;
+    try {
+      const tracing = observability.getDefaultInstance()!;
+      const observabilityStore = (await storage.getStore('observability'))!;
+      const tool = tracing.startSpan({ type: SpanType.TOOL_CALL, name: 'tool' });
+      await tracing.flush();
+
+      // The first flush carries the update and waits on a slow span create.
+      const batchCreateSpans = observabilityStore.batchCreateSpans.bind(observabilityStore);
+      const slowCreate = new Promise<void>(resolve => (finishCreate = resolve));
+      const createSpans = vi.spyOn(observabilityStore, 'batchCreateSpans').mockImplementationOnce(async args => {
+        await slowCreate;
+        return batchCreateSpans(args);
+      });
+      tool.update({ metadata: { attempt: 2 } });
+      tracing.startSpan({ type: SpanType.GENERIC, name: 'fills the first batch' });
+      await vi.waitFor(() => expect(createSpans).toHaveBeenCalledTimes(1));
+
+      // The second flush carries the dropped end of the tool call. Let it run to its end.
+      tool.end();
+      tracing.startSpan({ type: SpanType.GENERIC, name: 'fills the second batch' });
+      await new Promise(resolve => setTimeout(resolve));
+
+      finishCreate?.();
+      await tracing.flush();
+
+      const stored = (await observabilityStore.getSpan({ traceId: tool.traceId, spanId: tool.id }))?.span;
+      expect(stored?.metadata).toMatchObject({ attempt: 2 });
+      expect(stored?.endedAt).toEqual(tool.endTime);
+    } finally {
+      finishCreate?.();
+      await mastra.shutdown();
+    }
+  });
+});
+
 describe('MastraStorageExporter service name', () => {
   it('stores the configured service name on spans whose metadata does not set one', async () => {
     const storage = new InMemoryStore();
