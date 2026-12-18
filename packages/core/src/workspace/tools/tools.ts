@@ -40,6 +40,7 @@ import { editFileTool } from './edit-file';
 import {
   executeCommandTool,
   executeCommandWithBackgroundTool,
+  configureBackgroundTool,
   executeCommandWithDescriptionAndBackgroundTool,
   executeCommandWithDescriptionTool,
 } from './execute-command';
@@ -687,9 +688,10 @@ export async function createWorkspaceTools(
   }
 
   const requireCommandDescription = toolsConfig?.[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]?.requireDescription === true;
-  const backgroundExecuteCommandTool = requireCommandDescription
-    ? executeCommandWithDescriptionAndBackgroundTool
-    : executeCommandWithBackgroundTool;
+  const backgroundExecuteCommandTool = configureBackgroundTool(
+    requireCommandDescription ? executeCommandWithDescriptionAndBackgroundTool : executeCommandWithBackgroundTool,
+    toolsConfig?.[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND],
+  );
 
   if (workspace.sandbox) {
     if (workspace.sandbox.executeCommand) {
