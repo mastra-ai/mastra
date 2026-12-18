@@ -37,7 +37,8 @@ describe('evented workflow tracing across processes', () => {
   });
 
   const storage = new MockStore();
-  const startProcess = async (workers: boolean) => {
+  const socket = () => join(socketDir, 'pubsub.sock');
+  const startProcess = async (workers: boolean, pubsub = new UnixSocketPubSub(socket())) => {
     const step = (id: string) => createStep({ id, inputSchema: empty, outputSchema: empty, execute: async () => ({}) });
     const workflow = createWorkflow({ id: 'split', inputSchema: empty, outputSchema: empty })
       .then(step('first'))
@@ -62,7 +63,7 @@ describe('evented workflow tracing across processes', () => {
     const mastra = new Mastra({
       logger: false,
       storage,
-      pubsub: new UnixSocketPubSub(join(socketDir, 'pubsub.sock')),
+      pubsub,
       workflows: { split: workflow, paused, pausedUnsaved },
       ...(workers ? {} : { workers: false as const }),
       observability: new Observability({
@@ -176,5 +177,35 @@ describe('evented workflow tracing across processes', () => {
     }
 
     await expectWholeTraces(runs);
+  });
+
+  // The finish of a run reaches the other processes on `workflows-finish`.
+  class NoFinishPubSub extends UnixSocketPubSub {
+    subscribe(...args: Parameters<UnixSocketPubSub['subscribe']>) {
+      if (args[0] === 'workflows-finish') return Promise.reject(new Error('subscribe refused'));
+      return super.subscribe(...args);
+    }
+  }
+
+  it('leaves no run span open when a worker cannot hear another worker finish the run', async () => {
+    const api = await startProcess(false);
+    await startProcess(true, new NoFinishPubSub(socket()));
+    await startProcess(true, new NoFinishPubSub(socket()));
+
+    const workflow = api.getWorkflow('split');
+    const runIds: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const run = await workflow.createRun();
+      await run.startAsync({ inputData: {} });
+      runIds.push(run.runId);
+    }
+
+    for (const runId of runIds)
+      await expect
+        .poll(async () => (await workflow.getWorkflowRunById(runId))?.status, { timeout: 10_000 })
+        .toBe('success');
+    const runSpans = ended().filter(span => span.type === SpanType.WORKFLOW_RUN);
+    expect(new Set(runSpans.map(span => span.id)).size).toBe(runIds.length);
+    expect(runSpans).toHaveLength(runIds.length);
   });
 });
