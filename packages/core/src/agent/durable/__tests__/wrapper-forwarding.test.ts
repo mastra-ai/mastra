@@ -90,6 +90,7 @@ const RUNS_ON_WRAPPER = new Set([
   'listAgentTools',
   'listAssignedTools',
   'listBrowserTools',
+  'listChannelTools',
   'listClientTools',
   'listInputProcessorLoadedTools',
   'listKnowledgeTools',
