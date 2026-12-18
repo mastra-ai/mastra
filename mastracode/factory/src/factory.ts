@@ -3305,6 +3305,8 @@ export class MastraFactory {
       if (!(integration instanceof GithubIntegration) || !factoryReady || !intakeReady) continue;
       const options = githubRulesOptions(integration, context);
       if (!options) continue;
+      const workflows = await storage.getMastraStorage().getStore('workflows');
+      if (!workflows?.supportsGuardedRunDeletes()) throw Error('Factory intake requires guarded workflow deletion');
       const deliveries = new IntakeDeliveries(storage, secretEncryption);
       const intake = new GithubIssueIntake(options, deliveries, input => integration.fetchIssueState(input));
       integration.issueIntake = intake;

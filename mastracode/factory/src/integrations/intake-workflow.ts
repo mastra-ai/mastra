@@ -92,9 +92,13 @@ export class IntakeWorker extends MastraWorker {
     this.#timer = undefined;
     await this.#active;
   }
-  async prune() {
+  async #store() {
     const store = await this.deps?.storage.getStore('workflows');
-    if (!store?.supportsGuardedRunDeletes()) return;
+    if (!store?.supportsGuardedRunDeletes()) throw Error('Factory intake requires guarded workflow deletion');
+    return store;
+  }
+  async prune() {
+    const store = await this.#store();
     let retained = 0;
     for (let page = 0; ; page++) {
       const { runs, total } = await store.listWorkflowRuns({
@@ -122,18 +126,18 @@ export class IntakeWorker extends MastraWorker {
     }
   }
   async drain() {
+    const store = await this.#store();
     const ids = await this.deliveries.claim(8);
     const results = await Promise.allSettled(
       ids.map(async id => {
         const existing = await this.workflow.getWorkflowRunById(id, { withNestedWorkflows: false });
         if (existing && ['failed', 'canceled'].includes(existing.status)) {
-          const store = await this.deps?.storage.getStore('workflows');
-          if (!store?.supportsGuardedRunDeletes()) return;
           await store.deleteWorkflowRunById({
             workflowName: this.workflow.id,
             runId: id,
             expectedStatus: existing.status,
           });
+          if (await store.getWorkflowRunById({ workflowName: this.workflow.id, runId: id })) return;
         } else if (existing && existing.status !== 'pending') return;
         const run = await this.workflow.createRun({ runId: id });
         await run.start({ inputData: { id } });

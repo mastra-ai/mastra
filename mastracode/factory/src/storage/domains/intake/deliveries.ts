@@ -71,7 +71,8 @@ export class IntakeDeliveries {
               position: (last?.position ?? 0) + 1,
               available: Date.now(),
               payload,
-              revision: event.revision ? Date.parse(event.revision) : null,
+              // Pending rows carry the preceding watermark independently of receipt retention.
+              revision: last?.status === 'done' ? last.revision : null,
               status: !last || last.status === 'done' ? 'ready' : 'queued',
             });
             return row.id;
@@ -102,13 +103,8 @@ export class IntakeDeliveries {
   async resolve(id: string) {
     const row = await this.storage.ops.findOne<Receipt>(table, { id, status: 'ready' });
     if (!row?.payload) return;
-    const [prior] = await this.storage.ops.findMany<Receipt>(
-      table,
-      { item: row.item, status: 'done' },
-      { orderBy: [['position', 'desc']], limit: 1 },
-    );
     const event = intakeEvent.parse((await this.encryption.decrypt(row.payload)).value);
-    return { event, previousRevision: prior?.revision ?? null };
+    return { event, previousRevision: row.revision };
   }
 
   async prune(now = Date.now()) {
@@ -136,7 +132,7 @@ export class IntakeDeliveries {
         await ops.updateMany(
           table,
           { item: row.item, position: row.position + 1, status: 'queued' },
-          { status: 'ready' },
+          { status: 'ready', revision },
         );
       },
       { isolationLevel: 'serializable' },

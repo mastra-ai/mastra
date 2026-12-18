@@ -1,15 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
-import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { Hono } from 'hono';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { intakeRunGuard } from '../routes/intake-run-guard.js';
 import { createPlaintextFactorySecretEncryption } from '../secret-encryption.js';
 import { IntakeStorage } from '../storage/domains/intake/base.js';
 import { IntakeDeliveries } from '../storage/domains/intake/deliveries.js';
+import { createSharedFactoryDatabaseForTests } from '../storage/test-utils.js';
 import type { IntakeEvent } from './intake-event.js';
 import { createIntakeWorkflow, IntakeWorker } from './intake-workflow.js';
 
@@ -27,13 +24,8 @@ const opened: IntakeEvent = {
 };
 
 async function pair() {
-  const dir = await mkdtemp(join(tmpdir(), 'factory-events-'));
-  const url = `file:${join(dir, 'events.db')}`;
-  const clients = [new LibSQLFactoryStorage({ id: 'a', url }), new LibSQLFactoryStorage({ id: 'b', url })];
-  onTestFinished(async () => {
-    for (const db of clients) await db.close();
-    await rm(dir, { recursive: true, force: true });
-  });
+  const dbs = await createSharedFactoryDatabaseForTests();
+  const clients = [dbs.open('a'), dbs.open('b')] as const;
   for (const db of clients) {
     db.registerDomain(new IntakeStorage());
     await db.init();
@@ -87,6 +79,7 @@ it('retries within Mastra, keeps private data out of snapshots and rejects stale
     [stale, 'stale'],
     [edit, 'stale'],
   ] as const) {
+    await b.prune(Date.now() + 8 * 86400_000);
     const run = await workflow.createRun({ runId });
     expect(await run.start({ inputData: { id: runId } })).toMatchObject({ status: 'success', result });
     const snapshot = await (
@@ -151,6 +144,39 @@ it('resumes pending launches, consumes committed receipts once and prunes only e
   expect(await store.loadWorkflowSnapshot({ workflowName, runId: 'history-0' })).toBeNull();
   expect(await store.loadWorkflowSnapshot({ workflowName, runId: 'held' })).toBeTruthy();
   expect(await store.loadWorkflowSnapshot({ workflowName: 'factory-board', runId: 'other' })).toBeTruthy();
+});
+
+it('redrives exhausted native retries only after a guarded delete and refuses unguarded storage', async () => {
+  const { a, b, storage } = await pair();
+  let attempts = 0;
+  const workflow = createIntakeWorkflow(b, async () => {
+    if (++attempts <= 3) throw Error('offline');
+    return { status: 'committed', revision: 10 };
+  });
+  const worker = new IntakeWorker(b, workflow);
+  const mastra = new Mastra({ storage, workflows: { [workflow.id]: workflow }, logger: false });
+  onTestFinished(async () => {
+    await mastra.stopWorkers();
+  });
+  await worker.init({ mastra, storage, logger: mastra.getLogger(), pubsub: new EventEmitterPubSub() });
+  const store = await storage.getStore('workflows');
+  if (!store) throw Error('Missing workflow storage');
+  const runId = await a.accept(opened);
+  const run = await workflow.createRun({ runId });
+  expect((await run.start({ inputData: { id: runId } })).status).toBe('failed');
+  expect(attempts).toBe(3);
+  const guard = vi.spyOn(store, 'supportsGuardedRunDeletes').mockReturnValue(false);
+  try {
+    await expect(worker.drain()).rejects.toThrow('guarded');
+    await expect(worker.prune()).rejects.toThrow('guarded');
+  } finally {
+    guard.mockRestore();
+  }
+  expect(await a.resolve(runId)).toBeTruthy();
+  await worker.drain();
+  expect(attempts).toBe(4);
+  expect(await a.resolve(runId)).toBeUndefined();
+  expect((await store.loadWorkflowSnapshot({ workflowName: workflow.id, runId }))?.status).toBe('success');
 });
 
 it('blocks hosted reads and direct, event and schedule starts while retaining local inspection', async () => {

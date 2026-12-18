@@ -1139,7 +1139,7 @@ Label routes (`GET`/`PUT /web/intake/label-routes`) and a binding's `board` were
 
 Direct GitHub issue delivery now acknowledges durable acceptance, not rule completion. Run the `factory-intake` worker against the same Factory and workflow storage as the API. Include both `factory-intake` and `orchestration` in `MASTRA_WORKERS` on worker-only hosts. The latter enables recovery of interrupted runs. Issue webhooks carry an observed change; listings supply state without a trusted actor. The adapter resolves linked projects again before applying existing rules. A decision marked `committed` can still be waiting for dispatch.
 
-Each organization gets an observation of up to 128 links and 256 KiB. Failed acceptance must be retried. Completed observations discard their payload immediately; duplicate receipts expire after seven days. The worker keeps the latest 288 terminal runs on stores with guarded deletion. Only a trusted local Studio can inspect run outcomes. Manual starts are disabled.
+Each organization gets an observation of up to 128 links and 256 KiB. Failed acceptance must be retried. Completed observations discard their payload immediately; duplicate receipts expire after seven days. Queued events inherit the previous revision even if the receipt expires. Without a previous revision, the worker checks GitHub before applying the observation. Factory requires guarded workflow deletion for this integration (LibSQL or PostgreSQL) and keeps the latest 288 terminal runs. Only a trusted local Studio can inspect run outcomes. Manual starts are disabled.
 
 ### Intake routes
 

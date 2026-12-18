@@ -121,14 +121,18 @@ export class GithubIssueIntake {
       if (!repo || repo.externalId !== event.sourceId) continue;
 
       const { change } = event;
-      if (
-        !fetched &&
-        (revision === null || revision === previous || (previous === null && revision < Date.now() - 7 * 86400_000))
-      ) {
+      if (!fetched && (revision === null || revision === previous || previous === null)) {
         fetched = true;
         const live = await this.fetchIssue({ installationId, repository: repo.slug, number });
         if (!live) throw Error('Issue unavailable');
-        if (change && item.state && live.state !== item.state) return { status: 'stale' as const, revision: previous };
+        // An expired receipt is indistinguishable from first delivery. Never attach
+        // an old actor or edge to a different authoritative revision.
+        if (
+          change &&
+          ((item.state && live.state !== item.state) ||
+            (revision !== null && live.updatedAt && Date.parse(live.updatedAt) !== revision))
+        )
+          return { status: 'stale' as const, revision: previous };
         item = live;
         revision = live.updatedAt ? Date.parse(live.updatedAt) : previous;
         if (previous !== null && revision !== null && revision < previous)

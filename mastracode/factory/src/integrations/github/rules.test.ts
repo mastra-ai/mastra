@@ -865,6 +865,34 @@ describe('GithubRules', () => {
     ]);
   });
 
+  it('does not repeat an expired closure or attribute a newer closed revision to an old delivery', async () => {
+    const env = await setup('write');
+    await createLinkedIssue(env.workItems, env.project.id);
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const updatedAt = new Date(Date.now() - 10 * 86400_000).toISOString();
+    const issue = { title: 'Issue 42', url: 'https://github.com/acme/repo/issues/42' };
+    const read = vi.fn<() => Promise<ReconcileIssueState>>().mockResolvedValue({ ...issue, state: 'closed', stateReason: 'completed', updatedAt });
+    const adapter = new GithubIssueIntake({
+      ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1',
+    }, receipts, read);
+    async function deliver(key: string) {
+      const message = issueClosed(key, 'completed');
+      await adapter.accept({ ...message, payload: { ...message.payload, issue: { ...message.payload.issue, updated_at: updatedAt } } });
+      const [id] = await receipts.claim(1);
+      const pending = await receipts.resolve(id!);
+      expect(pending?.previousRevision).toBeNull();
+      const result = await adapter.evaluate(pending!.event, pending!.previousRevision);
+      await receipts.finish(id!, result.revision);
+      await receipts.prune(Date.now() + 8 * 86400_000);
+      return result.status;
+    }
+    expect(await deliver('first')).toBe('committed');
+    expect(await deliver('first')).toBe('replayed');
+    read.mockResolvedValue({ ...issue, state: 'closed', stateReason: 'not_planned', updatedAt: new Date().toISOString() });
+    expect(await deliver('delayed')).toBe('stale');
+    expect(await env.workItems.listDeferredDecisions('org-1', env.project.id)).toHaveLength(1);
+  });
+
   it('moves an issue-backed work card to done when its issue closes as completed', async () => {
     const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
     await createLinkedIssue(workItems, project.id);
