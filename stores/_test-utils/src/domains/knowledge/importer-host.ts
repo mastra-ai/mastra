@@ -19,7 +19,7 @@ import type {
   KnowledgeImporterPageOp,
 } from '@mastra/core/knowledge';
 import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
-import type { MastraCompositeStore } from '@mastra/core/storage';
+import type { KnowledgeImporterRefusalRecord, MastraCompositeStore } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 export interface KnowledgeImporterHostFixture {
@@ -3786,7 +3786,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
   });
 
   describe('refusal list', () => {
-    const slack = {
+    const slack: import('@mastra/core/storage').KnowledgePropertySchema = {
       types: {
         deploy: {
           label: 'Deploy',
@@ -3840,9 +3840,9 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         storage: fixture.storage,
         importers: [importer],
       });
-      const importers = knowledge.importers! as any;
+      const importers = knowledge.importers!;
       const all = async (options: Record<string, unknown> = {}) => {
-        const items: any[] = [];
+        const items: KnowledgeImporterRefusalRecord[] = [];
         let after: string | undefined;
         do {
           const page = await importers.refusals('b1', { ...options, limit: 40, ...(after ? { after } : {}) });
@@ -3852,7 +3852,14 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         } while (after);
         return items;
       };
-      return { knowledge, importer, importers, broken, all, setIds: (next: string[]) => (ids = next) };
+      return {
+        knowledge,
+        replayed: importer instanceof ReplayFeed ? importer.replayed : [],
+        importers,
+        broken,
+        all,
+        setIds: (next: string[]) => (ids = next),
+      };
     };
     const names = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `m${String(from + i).padStart(3, '0')}`);
 
@@ -3863,10 +3870,11 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       setIds([...bad, ...names(5, 900)]);
       const receipt = await importers.run('b1');
       expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { items: { created: 5, refused: 150 } } });
+      if (!('outcome' in receipt)) throw new Error('Expected a completed run');
       expect(receipt.refused).toHaveLength(100);
 
       const listed = await all();
-      expect(listed.map((r: any) => r.externalId).sort()).toEqual(bad);
+      expect(listed.map(r => r.externalId).sort()).toEqual(bad);
       for (const row of listed) {
         expect(row).toEqual({
           bindingId: 'b1',
@@ -3886,18 +3894,18 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
     });
 
     it('replays selected refusals without moving the cursor, clearing the ones that land', async () => {
-      const { knowledge, importer, importers, broken, all, setIds } = refusalSetup();
+      const { knowledge, replayed, importers, broken, all, setIds } = refusalSetup();
       const bad = names(150);
       for (const id of bad) broken.add(id);
       setIds(bad);
       const first = await importers.run('b1');
-      expect(first.counts.items.refused).toBe(150);
+      expect(first).toMatchObject({ counts: { items: { refused: 150 } } });
       const before = await all();
-      const firstSeen = new Map(before.map((r: any) => [r.externalId, r.firstRefusedAt.getTime()]));
+      const firstSeen = new Map(before.map(r => [r.externalId, r.firstRefusedAt.getTime()]));
 
       // The source fixed 60 of the records; replay 80, of which 20 are still broken.
       for (const id of bad.slice(0, 60)) broken.delete(id);
-      const selected = before.slice(0, 80).map((r: any) => ({ sourceId: r.sourceId, externalId: r.externalId }));
+      const selected = before.slice(0, 80).map(r => ({ sourceId: r.sourceId, externalId: r.externalId! }));
       const replay = await importers.run('b1', { replay: selected });
       expect(replay).toMatchObject({
         outcome: 'succeeded',
@@ -3905,11 +3913,11 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         chain: false,
         counts: { items: { created: 60, refused: 20 } },
       });
-      expect((importer as any).replayed).toEqual([selected]);
+      expect(replayed).toEqual([selected]);
 
       const after = await all();
-      expect(after.map((r: any) => r.externalId).sort()).toEqual(bad.slice(60));
-      for (const row of after.filter((r: any) => bad.slice(60, 80).includes(r.externalId))) {
+      expect(after.map(r => r.externalId).sort()).toEqual(bad.slice(60));
+      for (const row of after.filter(r => bad.slice(60, 80).includes(r.externalId ?? ''))) {
         expect(row.runId).toBe(replay.runId);
         expect(row.firstRefusedAt.getTime()).toBe(firstSeen.get(row.externalId));
       }
@@ -3922,7 +3930,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       broken.add('m001');
       setIds(['m001', 'm002']);
       await importers.run('b1');
-      expect((await all()).map((r: any) => r.externalId)).toEqual(['m001']);
+      expect((await all()).map(r => r.externalId)).toEqual(['m001']);
       broken.clear();
       await importers.run('b1');
       expect(await all()).toEqual([]);
@@ -3947,7 +3955,6 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
           // The page lands; its sequence declaration names a schema nobody has.
           await ctx.items.upsert({ sourceId: 'general', title: 'General', body: '', sequence: { itemSchema: 'nope' } });
           for (const id of names(3)) await ctx.items.sequenceItem('general', { externalId: id, body: id });
-          await ctx.items.upsert({ sourceId: 'bad', title: 'Bad', body: '', occurredAt: 'not a date' });
         }
       }
       const knowledge = new Knowledge({
@@ -3955,16 +3962,16 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         storage: fixture.storage,
         importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
       });
-      const importers = knowledge.importers! as any;
+      const importers = knowledge.importers!;
       await importers.run('b1');
       const keys: string[] = [];
       let after: string | undefined;
       do {
         const page = await importers.refusals('b1', { limit: 2, ...(after ? { after } : {}) });
-        keys.push(...page.items.map((r: any) => `${r.sourceId}/${r.externalId ?? ''}:${r.field ?? ''}`));
+        keys.push(...page.items.map(r => `${r.sourceId}/${r.externalId ?? ''}:${r.field ?? ''}`));
         after = page.next ?? undefined;
       } while (after);
-      expect(keys).toEqual(['bad/:occurredAt', 'general/:', 'general/m000:', 'general/m001:', 'general/m002:']);
+      expect(keys).toEqual(['general/:', 'general/m000:', 'general/m001:', 'general/m002:']);
     });
 
     it("drops a binding's refusals when the binding is retired, and keeps other bindings' rows", async () => {

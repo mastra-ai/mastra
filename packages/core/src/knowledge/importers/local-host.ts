@@ -865,6 +865,23 @@ export function createLocalKnowledgeImporterHost(
               }
               const state = { ...body.state, ...hostUpdates };
               if (Object.keys(state).length) await importers.setState(binding.id, state);
+              if (importers.recordRefusals) {
+                await importers.recordRefusals({
+                  bindingId: binding.id,
+                  importer: binding.importer,
+                  runId: run.id,
+                  refused: refused.map(r => ({
+                    sourceId: r.sourceId,
+                    externalId: r.externalId ?? null,
+                    reason: r.reason,
+                    field: r.field ?? null,
+                  })),
+                  accepted: [
+                    ...applied.accepted.map(sourceId => ({ sourceId, externalId: null })),
+                    ...sequenced.accepted,
+                  ],
+                });
+              }
               const changes = applied.changes.map(change => ({ runId: run.id, ...change }));
               if (importers.recordRunChanges) await importers.recordRunChanges(changes);
               else for (const change of changes) await importers.recordRunChange(change);
@@ -872,7 +889,11 @@ export function createLocalKnowledgeImporterHost(
                 seq: flush.seq,
                 ...applied.counts,
                 ...(sequenceOps.length > 0 ? { items: sequenced.items } : {}),
-                refused,
+                refused: refused.map(({ sourceId, externalId, reason }) => ({
+                  sourceId,
+                  ...(externalId !== undefined ? { externalId } : {}),
+                  reason,
+                })),
                 pending: settled?.pending ?? false,
                 ...(settled?.linksPending ? { linksPending: settled.linksPending } : {}),
                 ...(applied.fallback ? { fallback: applied.fallback } : {}),
@@ -1124,13 +1145,14 @@ export function createLocalKnowledgeImporterHost(
             !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
           const linksRepaired = (run.counts.linksRepaired ?? 0) > 0;
           const chain =
-            normalized.backlog ||
-            (normalized.outcome === 'succeeded' &&
-              pending &&
-              !gaveUp &&
-              ((run.counts.settled ?? 0) > 0 ||
-                (linksPending && linksRepaired && settleBudgetMs > 0) ||
-                ((run.counts.itemsRepaired ?? 0) > 0 && settleBudgetMs > 0)));
+            request.replay !== true &&
+            (normalized.backlog ||
+              (normalized.outcome === 'succeeded' &&
+                pending &&
+                !gaveUp &&
+                ((run.counts.settled ?? 0) > 0 ||
+                  (linksPending && linksRepaired && settleBudgetMs > 0) ||
+                  ((run.counts.itemsRepaired ?? 0) > 0 && settleBudgetMs > 0))));
           const finished = await importers.finishRun({
             runId: run.id,
             generation: request.generation,

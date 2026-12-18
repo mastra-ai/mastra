@@ -3,6 +3,7 @@ import type {
   KnowledgeImporterFlushRecord,
   KnowledgeImporterNodeRecord,
   KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
   KnowledgeImporterRunChangeRecord,
   KnowledgeImporterRunRecord,
   KnowledgeImporterRunStartResult,
@@ -25,6 +26,7 @@ export const LIBSQL_KNOWLEDGE_IMPORTER_TABLES = {
   runs: 'mastra_knowledge_importer_runs',
   flushes: 'mastra_knowledge_importer_flushes',
   changes: 'mastra_knowledge_importer_run_changes',
+  refusals: 'mastra_knowledge_importer_refusals',
   guard: 'mastra_knowledge_importer_writer_guard',
 } as const;
 
@@ -100,6 +102,13 @@ export const KNOWLEDGE_IMPORTER_DDL = [
     digest TEXT NOT NULL,
     receipt TEXT NOT NULL,
     PRIMARY KEY (runId, generation, seq)
+  )`,
+  `CREATE TABLE IF NOT EXISTS "${T.refusals}" (
+    bindingId TEXT NOT NULL REFERENCES "${T.bindings}" (id) ON DELETE CASCADE,
+    sourceId TEXT NOT NULL, externalId TEXT NOT NULL,
+    importer TEXT NOT NULL, runId TEXT NOT NULL, reason TEXT NOT NULL, field TEXT,
+    firstRefusedAt INTEGER NOT NULL, refusedAt INTEGER NOT NULL,
+    PRIMARY KEY (bindingId, sourceId, externalId)
   )`,
   `CREATE TABLE IF NOT EXISTS "${T.changes}" (
     ord INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -216,9 +225,26 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     });
   }
 
+  static async #refusalTables(read: Executor): Promise<string[]> {
+    const found = await read.execute({
+      sql: `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`,
+      args: [T.refusals],
+    });
+    return found.rows.length ? [T.refusals] : [];
+  }
+
   async dangerouslyClearAll(): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.changes, T.flushes, T.runs, T.state, T.nodeLinks, T.nodes, T.bindings]) {
+      for (const table of [
+        ...(await LibSQLKnowledgeImporters.#refusalTables(tx)),
+        T.changes,
+        T.flushes,
+        T.runs,
+        T.state,
+        T.nodeLinks,
+        T.nodes,
+        T.bindings,
+      ]) {
         await tx.execute(`DELETE FROM "${table}"`);
       }
       await tx.execute(`UPDATE "${T.guard}" SET activePath = 'new', generation = 1, firstWriteAt = NULL`);
@@ -236,9 +262,16 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     });
     if (provisioned.rows.length === 0) return [];
     return [
-      ...[T.changes, T.flushes, T.runs, T.state, T.nodeLinks, T.nodes, T.bindings].map(
-        table => `DELETE FROM "${table}"`,
-      ),
+      ...[
+        ...(await LibSQLKnowledgeImporters.#refusalTables(read)),
+        T.changes,
+        T.flushes,
+        T.runs,
+        T.state,
+        T.nodeLinks,
+        T.nodes,
+        T.bindings,
+      ].map(table => `DELETE FROM "${table}"`),
       `UPDATE "${T.guard}" SET generation = generation + 1, firstWriteAt = NULL`,
     ];
   }
@@ -282,6 +315,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     const runs = `SELECT id FROM "${T.runs}" WHERE bindingId = ?`;
     await this.#transaction(async tx => {
       for (const sql of [
+        `DELETE FROM "${T.refusals}" WHERE bindingId = ?`,
         `DELETE FROM "${T.changes}" WHERE runId IN (${runs})`,
         `DELETE FROM "${T.flushes}" WHERE runId IN (${runs})`,
         `DELETE FROM "${T.runs}" WHERE bindingId = ?`,
@@ -736,6 +770,68 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       }
     });
   }
+  async recordRefusals(input: Parameters<NonNullable<KnowledgeImportersStorage['recordRefusals']>>[0]) {
+    const { bindingId, importer, runId, refused, accepted } = input;
+    if (!refused.length && !accepted.length) return;
+    const key = (r: { sourceId: string; externalId: string | null }) =>
+      JSON.stringify([r.sourceId, r.externalId ?? '']);
+    const open = new Map(refused.map(r => [key(r), r]));
+    const landed = accepted.filter(r => !open.has(key(r)));
+    const now = Date.now();
+    await this.#transaction(async tx => {
+      if (landed.length)
+        await tx.execute({
+          sql: `DELETE FROM "${T.refusals}" WHERE bindingId=? AND (sourceId,externalId) IN
+        (SELECT json_extract(value,'$.sourceId'),coalesce(json_extract(value,'$.externalId'),'') FROM json_each(?))`,
+          args: [bindingId, JSON.stringify(landed)],
+        });
+      if (open.size)
+        await tx.execute({
+          sql: `INSERT INTO "${T.refusals}" (bindingId,sourceId,externalId,importer,runId,reason,field,firstRefusedAt,refusedAt)
+        SELECT ?,json_extract(value,'$.sourceId'),coalesce(json_extract(value,'$.externalId'),''),?,?,json_extract(value,'$.reason'),json_extract(value,'$.field'),?,? FROM json_each(?) WHERE true
+        ON CONFLICT(bindingId,sourceId,externalId) DO UPDATE SET runId=excluded.runId, reason=excluded.reason, field=excluded.field, refusedAt=excluded.refusedAt`,
+          args: [bindingId, importer, runId, now, now, JSON.stringify([...open.values()])],
+        });
+    });
+  }
+
+  async listRefusals(
+    bindingId: string,
+    options: Parameters<NonNullable<KnowledgeImportersStorage['listRefusals']>>[1] = {},
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>> {
+    const limit = options.limit ?? 100;
+    const after = options.after === undefined ? null : JSON.parse(options.after);
+    const rows = (
+      await this.#read.execute({
+        sql: `SELECT * FROM "${T.refusals}" WHERE bindingId=? AND (? IS NULL OR (sourceId,externalId)>(?,?)) AND (? IS NULL OR runId=?) AND (? IS NULL OR reason=?) ORDER BY sourceId,externalId LIMIT ?`,
+        args: [
+          bindingId,
+          after?.[0] ?? null,
+          after?.[0] ?? null,
+          after?.[1] ?? null,
+          options.runId ?? null,
+          options.runId ?? null,
+          options.reason ?? null,
+          options.reason ?? null,
+          limit + 1,
+        ],
+      })
+    ).rows;
+    const items = rows.slice(0, limit).map(row => ({
+      bindingId,
+      sourceId: String(row.sourceId),
+      externalId: String(row.externalId) || null,
+      importer: String(row.importer),
+      runId: String(row.runId),
+      reason: row.reason as KnowledgeImporterRefusalRecord['reason'],
+      field: row.field === null ? null : String(row.field),
+      firstRefusedAt: new Date(Number(row.firstRefusedAt)),
+      refusedAt: new Date(Number(row.refusedAt)),
+    }));
+    const last = items[limit - 1];
+    return { items, next: rows.length > limit && last ? JSON.stringify([last.sourceId, last.externalId ?? '']) : null };
+  }
+
   async listRunChanges(
     runId: string,
     options: { after?: string; limit?: number } = {},

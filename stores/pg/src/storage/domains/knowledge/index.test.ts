@@ -497,6 +497,9 @@ createKnowledgeImportersStorageTests(async () => {
     },
     unprovisioned: {
       store: new KnowledgePG({ pool, schemaName: IMPORTERS_UNPROVISIONED_SCHEMA }),
+      dropRefusals: async () => {
+        await pool.query(`DROP TABLE "${IMPORTERS_UNPROVISIONED_SCHEMA}".mastra_knowledge_importer_refusals`);
+      },
       importerTablesExist: async () =>
         Number(
           (
@@ -505,7 +508,7 @@ createKnowledgeImportersStorageTests(async () => {
               [IMPORTERS_UNPROVISIONED_SCHEMA],
             )
           ).rows[0].n,
-        ) === 8,
+        ) === 9,
     },
     concurrentTransactions: true,
     cleanup: async () => {

@@ -3,6 +3,7 @@ import type {
   KnowledgeImporterFlushRecord,
   KnowledgeImporterNodeRecord,
   KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
   KnowledgeImporterRunChangeRecord,
   KnowledgeImporterRunRecord,
   KnowledgeImporterRunStartResult,
@@ -22,6 +23,7 @@ interface State {
   runs: Map<string, KnowledgeImporterRunRecord>;
   flushes: Map<string, KnowledgeImporterFlushRecord>;
   changes: Map<string, { order: number; change: KnowledgeImporterRunChangeRecord }>;
+  refusals: Map<string, KnowledgeImporterRefusalRecord>;
   guard: KnowledgeImporterWriterGuard;
   order: number;
 }
@@ -33,6 +35,7 @@ const empty = (): State => ({
   runs: new Map(),
   flushes: new Map(),
   changes: new Map(),
+  refusals: new Map(),
   guard: { activePath: 'new', generation: 1, firstWriteAt: null },
   order: 0,
 });
@@ -123,6 +126,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     }
     for (const [k, flush] of this.#s.flushes) if (runs.has(flush.runId)) this.#s.flushes.delete(k);
     for (const [k, { change }] of this.#s.changes) if (runs.has(change.runId)) this.#s.changes.delete(k);
+    for (const [k, refusal] of this.#s.refusals) if (refusal.bindingId === id) this.#s.refusals.delete(k);
   }
 
   async startRun(input: {
@@ -351,6 +355,52 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
   }
   async recordRunChanges(changes: KnowledgeImporterRunChangeRecord[]) {
     for (const change of changes) await this.recordRunChange(change);
+  }
+  async recordRefusals(input: Parameters<NonNullable<KnowledgeImportersStorage['recordRefusals']>>[0]) {
+    const at = new Date();
+    const refusalKey = (sourceId: string, externalId: string | null) =>
+      key(input.bindingId, sourceId, externalId ?? '');
+    const refused = new Set(input.refused.map(r => refusalKey(r.sourceId, r.externalId)));
+    for (const r of input.refused) {
+      const k = refusalKey(r.sourceId, r.externalId);
+      const prior = this.#s.refusals.get(k);
+      this.#s.refusals.set(k, {
+        bindingId: input.bindingId,
+        importer: input.importer,
+        runId: input.runId,
+        sourceId: r.sourceId,
+        externalId: r.externalId,
+        reason: r.reason,
+        field: r.field,
+        firstRefusedAt: prior?.firstRefusedAt ?? at,
+        refusedAt: at,
+      });
+    }
+    for (const a of input.accepted) {
+      const k = refusalKey(a.sourceId, a.externalId);
+      if (!refused.has(k)) this.#s.refusals.delete(k);
+    }
+  }
+  async listRefusals(
+    bindingId: string,
+    options: Parameters<NonNullable<KnowledgeImportersStorage['listRefusals']>>[1] = {},
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>> {
+    const limit = options.limit ?? 100;
+    const after = options.after === undefined ? undefined : (JSON.parse(options.after) as [string, string]);
+    const compare = (a: [string, string], b: [string, string]) => byteOrder(a[0], b[0]) || byteOrder(a[1], b[1]);
+    const at = (r: KnowledgeImporterRefusalRecord): [string, string] => [r.sourceId, r.externalId ?? ''];
+    const rows = [...this.#s.refusals.values()]
+      .filter(
+        r =>
+          r.bindingId === bindingId &&
+          (!options.runId || r.runId === options.runId) &&
+          (!options.reason || r.reason === options.reason) &&
+          (!after || compare(at(r), after) > 0),
+      )
+      .sort((a, b) => compare(at(a), at(b)));
+    const items = rows.slice(0, limit).map(r => ({ ...r }));
+    const last = items[limit - 1];
+    return { items, next: rows.length > limit && last ? JSON.stringify(at(last)) : null };
   }
   async listRunChanges(
     runId: string,

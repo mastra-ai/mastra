@@ -98,6 +98,8 @@ export interface KnowledgeImportChange {
 export interface KnowledgeImportSinkResult {
   counts: Omit<KnowledgeImportCounts, 'refused' | 'items'>;
   refused: KnowledgeImportRefusal[];
+  /** Page ops applied or confirmed unchanged, excluding merged pages. */
+  accepted: string[];
   changes: KnowledgeImportChange[];
   embeds: KnowledgeImportEmbedJob[];
   /** Whether any op wrote a page or the node map: an empty or all-refused flush applies nothing. */
@@ -331,6 +333,14 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
   return knowledgePagePathProblem(path, targetDepth);
 }
 
+const ITEM_PROBLEM_FIELDS = new Set(['sourceId', 'key', 'path', 'occurredAt', 'fingerprint']);
+/** The field a {@link knowledgeImportItemProblem} message is about, from a fixed list. */
+function problemField(problem: string): string | undefined {
+  if (problem.startsWith('link rel')) return 'links';
+  const word = problem.split(' ', 1)[0]!;
+  return ITEM_PROBLEM_FIELDS.has(word) ? word : undefined;
+}
+
 /** Core errors that mean "this op can't land here", by name: an adapter may carry its own core copy. */
 function refusalFor(error: unknown): KnowledgeImportRefusalReason | undefined {
   if (error instanceof KnowledgeImportRefusalError) return error.reason;
@@ -488,6 +498,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   const result: KnowledgeImportSinkResult = {
     counts: { created: 0, updated: 0, unchanged: 0, moved: 0, removed: 0, stubbed: 0, merged: 0 },
     refused: [],
+    accepted: [],
     changes: [],
     embeds: [],
     applied: false,
@@ -498,15 +509,15 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
     // The anchor sits at least one level below the scope; the depth under where it is now is checked
     // once it is read.
-    const problem =
-      op.op === 'remove'
-        ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)
-        : !!knowledgeImportItemProblem(op.item, 1);
+    const message = op.op === 'remove' ? null : knowledgeImportItemProblem(op.item, 1);
+    const problem = op.op === 'remove' ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX) : !!message;
     // Placing by path or key needs a store that can change a page's key when its path changes.
     const unplaceable = op.op !== 'remove' && (op.item.path !== undefined || op.item.key !== undefined) && !rekey;
     if (!problem && !unplaceable) return true;
     if (!problem) result.pathsUnsupported = true;
-    result.refused.push({ sourceId, reason: 'invalid' });
+    const field =
+      op.op === 'remove' ? 'sourceId' : message ? problemField(message) : op.item.path !== undefined ? 'path' : 'key';
+    result.refused.push({ sourceId, reason: 'invalid', ...(field ? { field } : {}) });
     return false;
   });
   // An empty flush only settles: linking pages waiting for their links, then, once the anchor
@@ -655,7 +666,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   ops = ops.filter(op => {
     if (op.op === 'remove' || !op.item.path) return true;
     if (anchorPath.length + op.item.path.length <= MAX_KNOWLEDGE_PAGE_DEPTH) return true;
-    result.refused.push({ sourceId: op.item.sourceId, reason: 'invalid' });
+    result.refused.push({ sourceId: op.item.sourceId, reason: 'invalid', field: 'path' });
     return false;
   });
 
@@ -1339,6 +1350,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             if (state === 'merged') return;
             if (state === 'gone') {
               await forget(node);
+              result.accepted.push(sourceId);
               result.applied = true;
               return;
             }
@@ -1401,6 +1413,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
                 path: ref(current.keys),
               });
             }
+            result.accepted.push(sourceId);
             result.applied = true;
             return;
           }
@@ -1421,6 +1434,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             result.counts.merged++;
             return;
           }
+          result.accepted.push(sourceId);
           const { page, change, moved, relinked } = written;
           recordRelinked(relinked, embeds);
           if (change === 'unchanged') {

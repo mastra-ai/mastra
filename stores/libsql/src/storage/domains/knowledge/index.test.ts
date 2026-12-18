@@ -321,6 +321,9 @@ createKnowledgeImportersStorageTests(async () => {
     reader: new KnowledgeLibSQL({ client: readerClient }),
     unprovisioned: {
       store: new KnowledgeLibSQL({ client: unprovisionedClient }),
+      dropRefusals: async () => {
+        await unprovisionedClient.execute('DROP TABLE mastra_knowledge_importer_refusals');
+      },
       importerTablesExist: async () =>
         Number(
           (
@@ -328,7 +331,7 @@ createKnowledgeImportersStorageTests(async () => {
               "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name LIKE 'mastra\\_knowledge\\_importer\\_%' ESCAPE '\\'",
             )
           ).rows[0]!.n,
-        ) === 8,
+        ) === 9,
     },
     // One client's write transactions are serialized, which is what the lock tests observe.
     concurrentTransactions: true,

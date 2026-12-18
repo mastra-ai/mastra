@@ -27,10 +27,13 @@ export type {
   KnowledgeImporterDefinitionInput,
   KnowledgeImporterItems,
   KnowledgeImporterStateStore,
+  KnowledgeImporterReplayRecord,
 } from './define';
 export {
   KnowledgeImporter,
   KnowledgeImporterBase,
+  MAX_KNOWLEDGE_IMPORTER_REPLAY_RECORDS,
+  parseKnowledgeImporterReplay,
   KnowledgeImporterCredentialsError,
   KnowledgeImporterDefinitionError,
   KnowledgeImporterHostError,
