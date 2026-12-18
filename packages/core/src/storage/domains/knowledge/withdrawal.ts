@@ -1,10 +1,11 @@
 import type { KnowledgeImporterOp } from '../../../knowledge/importers/types';
-import { KnowledgeUnsupportedCapabilityError } from './base';
+import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 import type { KnowledgeStorage } from './base';
 import type { KnowledgePageWrite } from './pages';
-import { KnowledgeWithdrawnError, requireLedger } from './withdrawal-ledger';
-
+import { requireLedger } from './withdrawal-ledger';
 import type { Resolver } from './withdrawal-ledger';
+
+import { withdrawalRead } from './withdrawal-reads';
 export { withdrawalResolver } from './withdrawal-ledger';
 const operations = new Set<PropertyKey>([
   'getBinding',
@@ -109,6 +110,22 @@ const note = (id: string) => ({ kind: 'note' as const, id });
 const item = (id: string, externalId: string) => ({ kind: 'item' as const, id, externalId });
 type Entity = ReturnType<typeof page | typeof note | typeof item>;
 
+export async function checkItemOwners(tx: KnowledgeStorage, bindingId: string, ops: KnowledgeImporterOp[]) {
+  const resolve: Resolver | undefined = Reflect.get(tx, resolver);
+  if (!resolve) return;
+  for (const op of ops) {
+    if (!('sequence' in op)) continue;
+    const node = await tx.importers!.getNode(bindingId, op.sequence);
+    if (!node) continue;
+    const externalId = op.op === 'sequenceItem' ? op.sequenceItem.externalId : op.externalId;
+    const existing = await tx.sequences!.getItemsByExternalId({ sequenceId: node.pageId, externalIds: [externalId] });
+    await requireLedger(tx).assertOwner(
+      item(node.pageId, externalId),
+      await resolve(op.sequence, externalId),
+      existing.has(externalId),
+    );
+  }
+}
 export async function linkImportedItem(tx: KnowledgeStorage, sequenceId: string, sourceId: string, externalId: string) {
   const resolve: Resolver | undefined = Reflect.get(tx, resolver);
   if (!resolve) return;
@@ -257,7 +274,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           if (!sequenceReads.has(key)) return unsupported;
           return (...args: unknown[]) =>
             run([], async tx => {
-              if (await recordsFor(tx).hasWithdrawals()) return unsupported();
+              if (await recordsFor(tx).hasWithdrawals()) return withdrawalRead(tx, recordsFor(tx), key, args);
               return Reflect.apply(method, tx.sequences, args);
             });
         },
@@ -287,11 +304,13 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
                   const records = recordsFor(tx);
                   const keys = [];
                   for (const node of nodes) {
+                    if (node.adopted) throw new KnowledgeConflictError(node.pageId);
                     const binding = await tx.importers!.getBinding(node.bindingId);
                     if (!binding) return unsupported();
                     await records.requireBinding(node.bindingId, binding.importer);
                     const digest = await resolve(node.sourceId);
                     if (!digest) return unsupported();
+                    await records.assertOwner(page(node.pageId), digest);
                     keys.push(digest);
                   }
                   await records.check([], keys);
@@ -300,10 +319,22 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
                 },
               );
             };
-          if (nodeReads.has(key))
+          if (
+            nodeReads.has(key) ||
+            [
+              'getBinding',
+              'listBindings',
+              'getRun',
+              'listRuns',
+              'getFlush',
+              'getState',
+              'listRunChanges',
+              'readWriterGuard',
+            ].includes(String(key))
+          )
             return (...args: unknown[]) =>
               run([], async tx => {
-                if (await recordsFor(tx).hasWithdrawals()) return unsupported();
+                if (await recordsFor(tx).hasWithdrawals()) return withdrawalRead(tx, recordsFor(tx), key, args);
                 return Reflect.apply(method, tx.importers, args);
               });
           return operations.has(key) ? method.bind(target) : unsupported;
@@ -325,21 +356,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           run([], async tx => {
             const records = recordsFor(tx);
             if (!(await records.hasWithdrawals())) return Reflect.apply(Reflect.get(tx, key), tx, args);
-            if (key === 'getScopesByAddress') {
-              const scopes = await tx.getScopesByAddress(args[0] as string[]);
-              await records.check(scopes.map(s => page(s.id)));
-              return scopes;
-            }
-            if (key !== 'getPage' && key !== 'getPageByPath' && key !== 'getNote') return unsupported();
-            const row = await Reflect.apply(Reflect.get(tx, key), tx, args);
-            if (!row) return row;
-            try {
-              await records.check(key === 'getNote' ? [note(row.id), page(row.pageId)] : [page(row.id)]);
-              return row;
-            } catch (error) {
-              if (error instanceof KnowledgeWithdrawnError) return null;
-              throw error;
-            }
+            return withdrawalRead(tx, records, key, args);
           });
       },
     });

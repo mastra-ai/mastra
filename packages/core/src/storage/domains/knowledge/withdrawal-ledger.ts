@@ -25,7 +25,8 @@ export function withdrawalResolver(
       id,
       ...(externalId === undefined ? [] : [externalId]),
     ];
-    if (fields.some(value => !value || /[\uD800-\uDFFF]/u.test(value))) return unsupported();
+    if (fields.some(value => !value || /[\uD800-\uDFFF]/u.test(value)))
+      throw new KnowledgeUnsupportedCapabilityError('withdrawal source identity');
     const data = fields.map(value => new TextEncoder().encode(value));
     const bytes = new Uint8Array(data.reduce((n, b) => n + 4 + b.length, 0));
     let offset = 0;
@@ -156,6 +157,10 @@ export class KnowledgeWithdrawalLedger {
     )
       throw new KnowledgeConflictError('withdrawal stamp');
   }
+  async revision() {
+    await this.lock();
+    return this.#latest('generation');
+  }
   async hasWithdrawals() {
     await this.lock();
     return (await this.#latest('withdrawal')) !== '0';
@@ -200,9 +205,15 @@ export class KnowledgeWithdrawalLedger {
       pending.push(...(await this.rows.values('link', key)), ...(await this.rows.values('dependency', key)));
     }
   }
+  async assertOwner(entity: Entity, source: string, existing = false) {
+    await this.check([entity], [source]);
+    const key = await this.#canonical(sourceKey(source));
+    const links = await this.rows.values('link', entityKey(entity));
+    if ((existing && !links.length) || links.some(link => link !== key)) throw new KnowledgeConflictError(entity.id);
+  }
   async link(entity: Entity, source: string) {
     if (!source) return unknown();
-    await this.check([entity], [source]);
+    await this.assertOwner(entity, source);
     const key = await this.#canonical(sourceKey(source));
     if (!(await this.#single('source', key))) await this.rows.append('source', key, globalThis.crypto.randomUUID());
     await this.rows.append('sources', 'all', key);
@@ -382,8 +393,17 @@ export class KnowledgeWithdrawalLedger {
       }
       if (ids.size) return conflict();
     }
+    const bindings = this.store?.importers ? await this.store.importers.listBindings() : [];
     for (const entity of input.entities) {
-      for (const linked of await this.rows.values('link', entityKey(entity))) keys.add(linked);
+      const linked = await this.rows.values('link', entityKey(entity));
+      if (linked.length > 1) return conflict();
+      if (entity.kind === 'page') {
+        const node = await this.store?.importers?.getNodeByPage(entity.id);
+        const anchors = bindings.filter(binding => binding.anchorPageId === entity.id);
+        if (node?.adopted || anchors.length > 1 || anchors.some(b => node && b.id !== node.bindingId))
+          return conflict();
+      }
+      for (const source of linked) keys.add(source);
     }
     for (const source of input.sources)
       await this.rows.append('sources', 'all', await this.#canonical(sourceKey(source)));

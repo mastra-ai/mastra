@@ -189,9 +189,7 @@ describe('withdrawal transactions', () => {
     });
     expect(await store.getPageByPath({ scopeId, path: ['root', 'child'], read: 'all' })).toBeNull();
     expect(await store.getPage({ id: pageId, read: 'all' })).toMatchObject({ id: pageId });
-    await expect(store.listPageActivity({ read: 'all' })).rejects.toMatchObject({
-      name: 'KnowledgeUnsupportedCapabilityError',
-    });
+    await expect(store.listPageActivity({ read: 'all' })).rejects.toMatchObject(denied);
   });
   it('does not reuse a stale receipt after a direct edit or restore', async () => {
     await store.transaction(async tx => {
@@ -209,6 +207,201 @@ describe('withdrawal transactions', () => {
       await ledger.mark({ groupId: 'note', entities: [n.entity], sources: [], expected: [n] });
       expect(await tx.getNote({ id: note.id, read: 'all' })).toBeNull();
       await expect(tx.restoreNote({ id: note.id, provenance })).rejects.toMatchObject(denied);
+    });
+  });
+  it('filters page hydration, search, scope lookups and note dependencies without hiding neighbors', async () => {
+    const other = await store.createPage({ parentId: scopeId, name: 'Docs visible', provenance });
+    const stamp = (
+      await store.materializeScope({ address: 'org:second', declaration: 'org:$orgId', name: 'Second', provenance })
+    ).scope;
+    const add = (mentions: string[], stampScopeIds = [scopeId]) =>
+      store.addNote({ pageId: other.id, text: 'fact', mentions, stampScopeIds, provenance });
+    const mentioned = await add([pageId]);
+    const stamped = await add([], [stamp.id]);
+    const safe = await add([]);
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'hide', entities: [ref(pageId).entity, ref(stamp.id).entity], sources: [] }),
+    );
+    expect((await store.getScopesByAddress(['org:acme', 'org:second'])).map(p => p.id)).toEqual([scopeId]);
+    expect((await store.getPages({ ids: [pageId, other.id], read: 'all' })).map(p => p.id)).toEqual([other.id]);
+    expect((await store.searchPages({ query: 'Docs', read: 'all' })).map(hit => hit.page.id)).toEqual([other.id]);
+    expect((await store.listChildPages({ parentId: scopeId, read: 'all' })).pages.map(p => p.id)).toEqual([other.id]);
+    expect(await store.countChildPages({ parentIds: [scopeId], read: 'all' })).toEqual({ [scopeId]: 1 });
+    for (const n of [mentioned, stamped]) expect(await store.getNote({ id: n.id, read: 'all' })).toBeNull();
+    expect((await store.listNotes({ pageId: other.id, read: 'all' })).notes.map(n => n.id)).toEqual([safe.id]);
+    expect(await store.countNotes({ pageIds: [other.id], read: 'all' })).toEqual({ [other.id]: 1 });
+    expect(await store.listPins({ read: 'all', audience: 'all' })).toMatchObject({ pins: [] });
+  });
+  it('omits a withdrawn child from sequence reads while retaining its sibling', async () => {
+    const items = store.sequences!;
+    await items.markSequence({ pageId, orderBy: 'position' });
+    const hidden = await store.createPage({ parentId: pageId, name: 'Meeting hidden', provenance });
+    const kept = await store.createPage({ parentId: pageId, name: 'Meeting kept', provenance });
+    const list = () => items.listItems({ sequenceId: pageId, read: 'all', limit: 5 });
+    const search = () => items.searchItems({ sequenceIds: [pageId], read: 'all', query: 'Meeting', limit: 5 });
+    const before = (await list()).items;
+    expect(before).toHaveLength(2);
+    expect(await search()).toHaveLength(2);
+    const entry = before.find(row => row.pageId === hidden.id)!;
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'child', entities: [ref(hidden.id).entity], sources: [] }),
+    );
+    const batch = await items.getItemsByExternalId({
+      sequenceId: pageId,
+      externalIds: before.map(row => row.externalId),
+    });
+    expect({
+      single: await items.getItem({ sequenceId: pageId, id: entry.id, read: 'all' }),
+      batch: [...batch.values()].map(row => row.pageId),
+      list: (await list()).items.map(row => row.pageId),
+      search: (await search()).map(row => row.pageId),
+    }).toEqual({ single: null, batch: [kept.id], list: [kept.id], search: [kept.id] });
+  });
+  it('drops a withdrawn sequence hit during hydration but retains adjacent items', async () => {
+    const items = store.sequences!;
+    await items.markSequence({ pageId, orderBy: 'position' });
+    for (const externalId of ['one', 'two'])
+      await items.upsertItem({
+        sequenceId: pageId,
+        externalId,
+        body: 'text',
+        writtenBy: 'agent:test',
+        resolvedSchema: null,
+      });
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({
+        groupId: 'hide',
+        entities: [{ kind: 'item', id: pageId, externalId: 'one' }],
+        sources: [],
+      }),
+    );
+    expect([...(await items.getItemsByExternalId({ sequenceId: pageId, externalIds: ['one', 'two'] })).keys()]).toEqual(
+      ['two'],
+    );
+    expect((await items.listItems({ sequenceId: pageId, read: 'all', limit: 5 })).items.map(i => i.externalId)).toEqual(
+      ['two'],
+    );
+  });
+  it('refuses to co-link sources even after releasing a node', async () => {
+    await store.transaction(async tx => {
+      const ledger = tx.withdrawals!;
+      await ledger.link(ref(pageId).entity, source('a'));
+      await expect(ledger.link(ref(pageId).entity, source('b'))).rejects.toMatchObject({
+        name: 'KnowledgeConflictError',
+      });
+      await ledger.mark({ groupId: 'hide', entities: [ref(pageId).entity], sources: [] });
+      await ledger.check([], [source('b')]);
+    });
+  });
+  it('rejects adopted records and retains only visible node mappings', async () => {
+    const rows = store.importers!;
+    await rows.registerBinding({ id: 'b', importer: 'notes', target: 'org:acme#docs' });
+    const node = {
+      bindingId: 'b',
+      sourceId: 'a',
+      pageId,
+      kind: null,
+      parentSourceId: null,
+      aliases: [],
+      unresolvedLinks: [],
+      links: [],
+      linkSection: null,
+      template: null,
+      stub: false,
+      adopted: true,
+      unsettled: false,
+    };
+    await expect(rows.saveNode(node)).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    await expect(rows.saveNode({ ...node, adopted: false, bindingId: 'missing' })).rejects.toMatchObject({
+      name: 'KnowledgeUnsupportedCapabilityError',
+    });
+    await rows.saveNode({ ...node, adopted: false });
+    const other = await store.createPage({ parentId: scopeId, name: 'Other', provenance });
+    await rows.saveNode({ ...node, adopted: false, pageId: other.id, sourceId: 'other' });
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'hide', entities: [ref(pageId).entity], sources: [] }),
+    );
+    expect((await rows.listNodes('b')).items.map(n => n.pageId)).toEqual([other.id]);
+    expect(await rows.getNodeByPage(pageId)).toBeNull();
+  });
+  it('hides descendants, preserves pagination, and refuses incomplete maintenance reads', async () => {
+    const child = await store.createPage({ parentId: pageId, name: 'Private', provenance });
+    const visible = [];
+    for (const name of ['First', 'Last'])
+      visible.push((await store.createPage({ parentId: scopeId, name, provenance })).id);
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'hide', entities: [ref(pageId).entity], sources: [] }),
+    );
+    expect(await store.getPage({ id: child.id, read: 'all' })).toBeNull();
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const batch = await store.listChildPages({ read: 'all', parentId: scopeId, limit: 1, cursor });
+      seen.push(...batch.pages.map(p => p.id));
+      cursor = batch.nextCursor;
+      if (cursor) expect(cursor).not.toContain(pageId);
+      expect(seen.length).toBeLessThanOrEqual(2);
+    } while (cursor);
+    expect(seen.sort()).toEqual(visible.sort());
+    await expect(store.listPageBodyLinkSources({ toPageIds: [child.id] })).rejects.toMatchObject(denied);
+    await expect(store.importers!.listBindings()).rejects.toMatchObject(denied);
+  });
+  it('rejects shared anchor withdrawal without invalidating the stamp', async () => {
+    await store.transaction(async tx => {
+      const rows = tx.importers!;
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      const stamp = await ledger.readStamp();
+      for (const id of ['a', 'b']) {
+        await rows.registerBinding({ id, importer: 'notes', target: 'org:acme#docs' });
+        await rows.setBindingAnchor({ bindingId: id, expected: null, pageId });
+      }
+      await expect(
+        ledger.mark({ groupId: 'shared', entities: [ref(pageId).entity], sources: [] }),
+      ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+      await ledger.assertCurrent(stamp);
+    });
+  });
+  it('does not attribute an unchanged item to a new importer', async () => {
+    const { applyKnowledgeImportSequenceOps } = await import('../importers/sequence-sink');
+    await store.transaction(async tx => {
+      const rows = tx.importers!;
+      await rows.registerBinding({ id: 'b', importer: 'notes', target: 'org:acme#docs' });
+      await rows.saveNode({
+        bindingId: 'b',
+        sourceId: 'seq',
+        pageId,
+        kind: null,
+        parentSourceId: null,
+        aliases: [],
+        unresolvedLinks: [],
+        links: [],
+        linkSection: null,
+        template: null,
+        stub: false,
+        adopted: false,
+        unsettled: false,
+      });
+      await tx.sequences!.markSequence({ pageId, orderBy: 'position' });
+      await tx.sequences!.upsertItem({
+        sequenceId: pageId,
+        externalId: 'i',
+        body: 'text',
+        writtenBy: 'importer:b',
+        resolvedSchema: null,
+      });
+      await expect(
+        applyKnowledgeImportSequenceOps({
+          storage: tx,
+          importers: rows,
+          bindingId: 'b',
+          importer: 'notes',
+          writtenBy: 'importer:b',
+          schema: async () => null,
+          declarations: [],
+          ops: [{ op: 'sequenceItem', sequence: 'seq', sequenceItem: { externalId: 'i', body: 'text' } }],
+        }),
+      ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
     });
   });
   it('records scope versions on initial materialization and reparenting', async () => {
@@ -276,6 +469,18 @@ describe('withdrawal transactions', () => {
       denied,
     );
     await expect(old.transaction(tx => tx.withdrawals!.readStamp())).rejects.toMatchObject(unsupported);
+  });
+  it.each(['', '\uD800'])('rejects an invalid withdrawal resolver field %j with a typed error', async field => {
+    const { withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
+    const { KnowledgeUnsupportedCapabilityError } = await import('../../storage/domains/knowledge/base');
+    const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const resolve = withdrawalResolver(key, {
+      tenant: 'tenant',
+      provider: 'test',
+      namespace: 'space',
+      keyVersion: '1',
+    });
+    await expect(resolve(field)).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
   });
   it('keeps namespace and key identities pinned and frames source tuples without collisions', async () => {
     const { withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
