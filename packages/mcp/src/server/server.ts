@@ -272,6 +272,12 @@ export interface MCPServerConfig extends CoreMCPServerConfig {
    * on the client's later requests.
    */
   appsRequireClientSupport?: boolean;
+  /**
+   * Leave the `$schema` dialect declaration off the tool `inputSchema` and `outputSchema` sent on
+   * `tools/list`, for clients that reject the key. Schemas are still JSON Schema 2020-12, the
+   * dialect MCP assumes when none is declared. Defaults to `false`.
+   */
+  omitToolSchemaDialect?: boolean;
   /** Custom JSON Schema validator, for runtimes where the SDK default is unavailable. */
   jsonSchemaValidator?: jsonSchemaValidator;
   cacheHints?: MCPServerCacheHints;
@@ -445,6 +451,7 @@ export class MCPServer extends MCPServerBase {
   private readonly appResourceList: Resource[] = [];
   private readonly appResourceHtml = new Map<string, string>();
   private readonly appsRequireClientSupport: boolean;
+  private readonly omitToolSchemaDialect: boolean;
   private readonly skillsConfig?: MCPServerSkills;
   /** 2025-era instances serving a request that carries an apps session id (see `withAppsSession`). */
   private readonly legacyAppClients = new WeakSet<Server>();
@@ -485,6 +492,7 @@ export class MCPServer extends MCPServerBase {
     this.resourceOptions = config.resources;
     this.loadAppResources(config.appResources);
     this.appsRequireClientSupport = config.appsRequireClientSupport ?? false;
+    this.omitToolSchemaDialect = config.omitToolSchemaDialect ?? false;
     this.skillsConfig = config.skills;
     // Creating the source checks the config (such as `pageSize`) now; the catalog itself is built on first use.
     if (this.skillsConfig) this.skillSource();
@@ -834,6 +842,12 @@ export class MCPServer extends MCPServerBase {
     };
   }
 
+  private wireSchema<T extends Record<string, unknown> | undefined>(schema: T): T {
+    if (!this.omitToolSchemaDialect || !schema || !('$schema' in schema)) return schema;
+    const { $schema: _dialect, ...rest } = schema;
+    return rest as T;
+  }
+
   /** Builds the wire tool description, validated against the spec schema. */
   private toMCPTool(name: string, tool: InternalCoreTool, apps = true): MCPTool {
     const info = this.toolInfo(name, tool);
@@ -841,8 +855,8 @@ export class MCPServer extends MCPServerBase {
       name,
       title: tool.title,
       description: info.description,
-      inputSchema: info.inputSchema,
-      outputSchema: info.outputSchema,
+      inputSchema: this.wireSchema(info.inputSchema),
+      outputSchema: this.wireSchema(info.outputSchema),
       annotations: tool.mcp?.annotations,
       _meta: apps ? normalizeUiMeta(info._meta) : withoutUiMeta(info._meta),
     });

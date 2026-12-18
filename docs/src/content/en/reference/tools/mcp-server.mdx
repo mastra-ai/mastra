@@ -275,6 +275,14 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
     description:
       'Serve MCP Apps only to clients that declare MCP Apps support. Other clients see the server as if it had no apps. See [Serving apps only to supporting clients](#serving-apps-only-to-supporting-clients).',
   },
+  {
+    name: 'omitToolSchemaDialect',
+    type: 'boolean',
+    isOptional: true,
+    defaultValue: 'false',
+    description:
+      'Leave the `$schema` key off the tool `inputSchema` and `outputSchema` sent on `tools/list`, for clients that reject it. The schemas are still JSON Schema 2020-12, which MCP assumes when no dialect is declared.',
+  },
 ]}
 />
 
