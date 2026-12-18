@@ -1516,6 +1516,63 @@ describe('FactoryPhaseStateProcessor', () => {
     ).toEqual([['transition', expect.objectContaining({ bindingId: publisher.binding.id, role: 'publisher' })]]);
   });
 
+  it("acts once on a shared thread's tool result two bindings read at the same time", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    // Both reads get past every check before either commits, and each keys its move by its own ingress.
+    let entered = 0;
+    let release!: () => void;
+    const together = new Promise<void>(resolve => (release = resolve));
+    const onResult = vi.fn(async (context: { ingress: { id: string } }) => {
+      if (++entered === 2) release();
+      await together;
+      return {
+        type: 'transition' as const,
+        board: 'release',
+        stage: 'shipped',
+        idempotencyKey: `${context.ingress.id}:published`,
+      };
+    });
+    const board = defineBoard({
+      id: 'release',
+      title: 'Release',
+      initialPhase: 'queued',
+      phases: {
+        queued: { title: 'Queue', kind: 'resting', next: 'preparing' },
+        preparing: { title: 'Preparing', kind: 'working', runner: { context: 'preparer' }, next: 'shipping' },
+        shipping: { title: 'Shipping', kind: 'working', runner: { context: 'publisher' }, next: 'shipped' },
+        shipped: { title: 'Shipped', kind: 'terminal' },
+      },
+      tools: { ship_it: { onResult } },
+    });
+    const preparer = await prepare(storage, 'preparer', 'issue', { id: 'release', stage: 'preparing' });
+    const publisher = await storage.prepareRunStart({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: PROJECT_ID,
+      workItem: { id: preparer.item.id, input: { title: preparer.item.title, stages: ['preparing'], sessions: {} } },
+      role: 'publisher',
+      session: { sessionId: 'resource-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+      resourceId: 'resource-1',
+      kickoffKey: 'kickoff-2',
+      kickoffMessage: null,
+    });
+    await storage.update({ orgId: 'org-1', userId: 'user-1', id: preparer.item.id, patch: { stages: ['shipped'] } });
+    const reader = {
+      listMessages: vi.fn(async () => ({ messages: [toolMessage({ toolName: 'ship_it' })], hasMore: false })),
+    };
+    const processor = new FactoryPhaseStateProcessor({
+      configVersion: 'release-v1',
+      storage,
+      boards: boardRegistryOf([board]),
+      messageReader: reader as never,
+    });
+
+    await Promise.all([processor.reconcileBinding(preparer.binding), processor.reconcileBinding(publisher.binding)]);
+
+    expect(onResult).toHaveBeenCalledTimes(2);
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toHaveLength(1);
+  });
+
   it.each([['unknown'], ['planning'], ['shipping', 'queued']])(
     'fails closed for invalid installed-board phases %j',
     async (...stages) => {

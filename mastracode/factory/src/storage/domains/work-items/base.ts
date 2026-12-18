@@ -160,6 +160,12 @@ export interface CommitFactoryRuleEvaluationInput {
   factoryProjectId: string;
   workItemId: string | null;
   ingress: { identity: string };
+  /**
+   * A second identity the evaluation takes in the same transaction, for an event more than one
+   * ingress reads (a tool call on a thread two bindings share): whichever commits first records
+   * it, and the other replays that result.
+   */
+  claim?: string;
   expectedRevision: number | null;
   actor: Record<string, unknown> | null;
   outcome: { status: 'accepted' | 'rejected'; code?: string; reason?: string };
@@ -2635,6 +2641,15 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           factory_project_id: input.factoryProjectId,
           identity: input.ingress.identity,
         });
+        const claimed = input.claim
+          ? await ops.findOne<GovernanceDbRow>('factory_rule_ingress', {
+              org_id: input.orgId,
+              factory_project_id: input.factoryProjectId,
+              identity: input.claim,
+            })
+          : null;
+        if (!prior && claimed)
+          return { status: 'replayed' as const, result: claimed.result as Record<string, unknown> };
         if (prior) {
           const result = prior.result as Record<string, unknown>;
           const decisions = Array.isArray(result.decisions) ? result.decisions : [];
@@ -2729,6 +2744,15 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           result,
           created_at: input.now,
         });
+        if (input.claim) {
+          await ops.insertOne<GovernanceDbRow>('factory_rule_ingress', {
+            org_id: input.orgId,
+            factory_project_id: input.factoryProjectId,
+            identity: input.claim,
+            result,
+            created_at: input.now,
+          });
+        }
         const evaluation = await ops.insertOne<GovernanceDbRow>('factory_rule_evaluations', {
           ingress_id: ingress.id,
           created_at: input.now,
@@ -2781,7 +2805,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     // A concurrent write of the same ingress or of one of its decision keys rolls this commit
     // back; the retry then reads that row. Each collision settles one key, so one retry per
     // decision (plus the ingress) is enough.
-    for (let retries = input.decisions.length + 1; ; retries--) {
+    for (let retries = input.decisions.length + (input.claim ? 2 : 1); ; retries--) {
       try {
         return await attempt();
       } catch (error) {

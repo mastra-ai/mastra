@@ -1119,6 +1119,8 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       factoryProjectId: binding.factoryProjectId,
       workItemId: item.id,
       ingress: { identity: ingressId },
+      // Bindings sharing the thread read the same call: only one of them acts on it.
+      claim: JSON.stringify(['toolCall', binding.threadId, toolResult.assistantMessageId, toolResult.toolCallId]),
       expectedRevision: item.revision,
       actor: { ...context.actor },
       outcome,
