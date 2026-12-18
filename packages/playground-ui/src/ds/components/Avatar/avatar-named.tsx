@@ -20,9 +20,9 @@ export type AvatarProps = {
 // A small face carries its hue in a stronger fill and a lighter letter; from `md` up that reads loud, so larger faces
 // take a soft tint. Light mode keeps the letter on the badge's darker ramp step for contrast.
 const strongTint =
-  'bg-[color-mix(in_oklab,var(--avatar-hue)_24%,transparent)] dark:[--avatar-hue-ink:var(--avatar-hue-light)]';
+  'bg-[color-mix(in_oklab,var(--avatar-hue)_24%,transparent)] [--avatar-hue-ink:var(--avatar-hue-badge)] dark:[--avatar-hue-ink:var(--avatar-hue-light)]';
 const softTint =
-  'bg-[color-mix(in_oklab,var(--avatar-hue)_10%,transparent)] dark:[--avatar-hue-ink:var(--avatar-hue-mid)]';
+  'bg-[color-mix(in_oklab,var(--avatar-hue)_10%,transparent)] [--avatar-hue-ink:var(--avatar-hue-badge)] dark:[--avatar-hue-ink:var(--avatar-hue-mid)]';
 
 const hueTintClasses: Record<AvatarSize, string> = {
   xs: strongTint,
@@ -39,7 +39,7 @@ const hueStyle = (hue: CategoricalHue) =>
     '--avatar-hue': `var(--${hue}-500)`,
     '--avatar-hue-mid': `var(--${hue}-400)`,
     '--avatar-hue-light': `var(--${hue}-300)`,
-    '--avatar-hue-ink': `var(--badge-${hue}-foreground)`,
+    '--avatar-hue-badge': `var(--badge-${hue}-foreground)`,
   }) as CSSProperties;
 
 export function AvatarNamed({ src, name, size, interactive = false, hue }: AvatarProps) {
