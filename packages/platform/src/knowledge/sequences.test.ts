@@ -1,6 +1,14 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
-import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
+import {
+  KnowledgeUnsupportedCapabilityError,
+  KnowledgeSchemaRequiredError,
+  KnowledgeSequenceNotFoundError,
+  KnowledgeSequenceItemInvalidError,
+  KnowledgeSequenceItemPropertiesError,
+  KnowledgeSequencePageItemError,
+  KnowledgeSequenceItemVersionError,
+} from '@mastra/core/storage';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { PlatformKnowledge, decodeKnowledgeTransport, encodeKnowledgeTransport } from './index';
@@ -165,12 +173,72 @@ describe('sequences through PlatformKnowledge', () => {
     ]);
   });
 
+  it('upserts through a single guarded operation and preserves reported refusals', async () => {
+    const item = { externalId: 'law', occurredAt: at, writtenBy: 'host', resolvedSchema: null };
+    const { storage, calls } = await service(operation =>
+      operation === 'upsertSequenceItems'
+        ? {
+            body: [
+              { status: 'created', item },
+              { status: 'refused', error: { name: 'TypeError', message: 'Missing date' } },
+            ],
+          }
+        : unknownOperation,
+    );
+    const input = {
+      sequenceId: 'p1',
+      items: [item, { ...item, externalId: 'other', occurredAt: null }],
+      refusals: 'report' as const,
+      activity: { author: 'host' },
+    };
+    const result = await storage.sequences!.upsertItems(input);
+    expect(result).toEqual([
+      { status: 'created', item },
+      { status: 'refused', error: new TypeError('Missing date') },
+    ]);
+    expect(calls).toEqual([{ operation: 'upsertSequenceItems', input }]);
+  });
+
+  it.each(['law', null])('preserves reported property errors for item type %s', async itemType => {
+    const original = new KnowledgeSequenceItemPropertiesError(itemType, 'edition', 'must be numeric');
+    const { storage } = await service(() => ({
+      body: [{ status: 'refused', error: { ...original, name: original.name, message: original.message } }],
+    }));
+    const [result] = await storage.sequences!.upsertItems({
+      sequenceId: 'p1',
+      items: [{ externalId: 'law', writtenBy: 'host', resolvedSchema: null }],
+      refusals: 'report',
+    });
+    expect(result).toMatchObject({
+      status: 'refused',
+      error: { field: 'properties', itemType, key: 'edition', message: original.message },
+    });
+    expect(result).toMatchObject({ error: expect.any(KnowledgeSequenceItemPropertiesError) });
+  });
+
+  it.each([
+    [400, new KnowledgeSchemaRequiredError()],
+    [404, new KnowledgeSequenceNotFoundError('p1')],
+    [409, new KnowledgeSequencePageItemError('p1', 'law')],
+    [409, new KnowledgeSequenceItemVersionError('p1', 'law', 3, null)],
+    [400, new KnowledgeSequenceItemInvalidError('occurredAt', 'Missing date')],
+    [400, new KnowledgeSequenceItemPropertiesError('law', 'edition', 'must be numeric')],
+  ] as const)('rebuilds a thrown sequence error (%i, %s)', async (status, original) => {
+    const { storage } = await service(() => ({ status, body: { ...original, detail: original.message } }));
+    const write = storage.sequences!.upsertItems({
+      sequenceId: 'p1',
+      items: [{ externalId: 'law', writtenBy: 'host', resolvedSchema: null }],
+    });
+    await expect(write).rejects.toBeInstanceOf(original.constructor);
+    await expect(write).rejects.toMatchObject({ ...original, message: original.message });
+  });
+
   it('never sends raw sequence writes or locks', async () => {
     const { storage, calls } = await service(() => unknownOperation);
     const sequences = storage.sequences!;
     await expect(sequences.lockSequence({ sequenceId: 'p1' })).rejects.toThrow(/lockSequence/);
     await expect(sequences.markSequence({ pageId: 'p1', orderBy: 'timeline' })).rejects.toThrow(/markSequence/);
-    await expect(sequences.upsertItems({ sequenceId: 'p1', items: [] })).rejects.toThrow(/upsertItems/);
+    await expect(sequences.upsertItems({ sequenceId: 'p1', items: [] })).resolves.toEqual([]);
     await expect(sequences.removeItems({ sequenceId: 'p1', items: [] })).rejects.toThrow(/removeItems/);
     await expect(sequences.purgeItems({ sequenceId: 'p1', deletedBefore: at, limit: 1 })).rejects.toThrow(/purgeItems/);
     expect(calls).toEqual([]);
