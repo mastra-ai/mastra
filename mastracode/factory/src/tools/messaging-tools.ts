@@ -371,75 +371,121 @@ export function createFactoryMessagingTools(
         status: z.enum(['progress', 'blocked', 'done', 'failed']).optional(),
       })
       .strict(),
-    execute: async ({ message: text, inReplyTo, status }) => {
-      if (!inReplyTo) return report(text, status);
-      const messaging = await requireMessaging();
-      // Only a message that reached this session's own thread can be answered,
-      // and the answer goes where that message came from: never to an address
-      // the model supplies.
-      const original: NotificationRecord | null = await messaging.notifications.getNotification({
-        threadId: scope.threadId,
-        id: inReplyTo,
-      });
-      if (!original || original.source !== FACTORY_SESSION_NOTIFICATION_SOURCE) {
-        throw new Error(`No message ${inReplyTo} was sent to this session.`);
-      }
-      if (original.kind !== 'message') {
-        throw new Error(`Only messages can be answered; ${inReplyTo} is a ${original.kind}.`);
-      }
-      const fromSession = original.attributes?.['from-session'];
-      const fromThread = original.attributes?.['from-thread'];
-      if (typeof fromSession !== 'string' || typeof fromThread !== 'string' || original.sourceId !== fromSession) {
-        throw new Error(`Message ${inReplyTo} doesn't say which session sent it.`);
-      }
-      // Notification records can be written outside these tools, so the
-      // sender they name gets the same checks a message to it would.
-      const blocked = unreachable(await deps.sessions.getBySessionId(fromSession));
-      if (blocked === 'not-found') throw new Error(`Message ${inReplyTo} didn't come from a session in this Factory.`);
-      if (blocked === 'private') {
-        throw new Error(`Message ${inReplyTo} came from a private session this session can't answer.`);
-      }
-      const onSenderThread = await recent(messaging.notifications, fromThread);
-      // Replies count toward the same cap as messages, so records written to
-      // this session can't turn it into an unlimited high-priority sender.
-      const answered = onSenderThread.some(
-        record =>
-          record.kind === 'reply' &&
-          record.attributes?.['in-reply-to'] === inReplyTo &&
-          record.attributes?.['from-session'] === scope.sessionId,
-      );
-      if (answered) throw new Error(`You already answered ${inReplyTo}.`);
-
-      return accept(
-        messaging,
-        { sessionId: fromSession, threadId: fromThread },
-        {
-          kind: 'reply',
-          priority: 'high',
-          summary: text,
-          payload: { message: text },
-          sourceId: scope.sessionId,
-          attributes: {
-            ...senderAttributes(scope),
-            'in-reply-to': inReplyTo,
-            ...(status ? { status } : {}),
-          },
-        },
-      );
-    },
+    execute: async ({ message: text, inReplyTo, status }) =>
+      inReplyTo ? answer(text, inReplyTo, status) : report(text, status),
   });
+
+  /** Answers message `inReplyTo` on this session's thread, back to the session and thread that sent it. */
+  async function answer(
+    text: string,
+    inReplyTo: string,
+    status: 'progress' | 'blocked' | 'done' | 'failed' | undefined,
+  ) {
+    const messaging = await requireMessaging();
+    // Only a message that reached this session's own thread can be answered,
+    // and the answer goes where that message came from: never to an address
+    // the model supplies.
+    const original: NotificationRecord | null = await messaging.notifications.getNotification({
+      threadId: scope.threadId,
+      id: inReplyTo,
+    });
+    if (!original || original.source !== FACTORY_SESSION_NOTIFICATION_SOURCE) {
+      throw new Error(`No message ${inReplyTo} was sent to this session.`);
+    }
+    if (original.kind !== 'message') {
+      throw new Error(`Only messages can be answered; ${inReplyTo} is a ${original.kind}.`);
+    }
+    const fromSession = original.attributes?.['from-session'];
+    const fromThread = original.attributes?.['from-thread'];
+    if (typeof fromSession !== 'string' || typeof fromThread !== 'string' || original.sourceId !== fromSession) {
+      throw new Error(`Message ${inReplyTo} doesn't say which session sent it.`);
+    }
+    // Notification records can be written outside these tools, so the
+    // sender they name gets the same checks a message to it would.
+    const blocked = unreachable(await deps.sessions.getBySessionId(fromSession));
+    if (blocked === 'not-found') throw new Error(`Message ${inReplyTo} didn't come from a session in this Factory.`);
+    if (blocked === 'private') {
+      throw new Error(`Message ${inReplyTo} came from a private session this session can't answer.`);
+    }
+    const onSenderThread = await recent(messaging.notifications, fromThread);
+    // Replies count toward the same cap as messages, so records written to
+    // this session can't turn it into an unlimited high-priority sender.
+    const answered = onSenderThread.some(
+      record =>
+        record.kind === 'reply' &&
+        record.attributes?.['in-reply-to'] === inReplyTo &&
+        record.attributes?.['from-session'] === scope.sessionId,
+    );
+    if (answered) throw new Error(`You already answered ${inReplyTo}.`);
+
+    return accept(
+      messaging,
+      { sessionId: fromSession, threadId: fromThread },
+      {
+        kind: 'reply',
+        priority: 'high',
+        summary: text,
+        payload: { message: text },
+        sourceId: scope.sessionId,
+        attributes: {
+          ...senderAttributes(scope),
+          'in-reply-to': inReplyTo,
+          ...(status ? { status } : {}),
+        },
+      },
+    );
+  }
+
+  /**
+   * The origin's newest message to this side session, when the origin hasn't
+   * heard from it since: nothing above `low` from this session on the origin's
+   * thread. A progress report sent then is the answer to it.
+   */
+  async function unansweredOriginMessage(
+    messaging: FactoryMessaging,
+    origin: { sessionId: string; threadId: string },
+  ): Promise<string | undefined> {
+    const asked = (await recent(messaging.notifications, scope.threadId)).find(
+      record => record.kind === 'message' && record.sourceId === origin.sessionId,
+    );
+    if (!asked) return undefined;
+    const heard = (await recent(messaging.notifications, origin.threadId)).some(
+      record =>
+        record.attributes?.['from-session'] === scope.sessionId &&
+        record.priority !== 'low' &&
+        record.createdAt >= asked.createdAt,
+    );
+    return heard ? undefined : asked.id;
+  }
+
+  /** A session a person talks to: not a side session and not running a work item. */
+  async function personFacing(sessionId: string): Promise<boolean> {
+    const row = await deps.sessions.getBySessionId(sessionId);
+    if (!row || row.originSessionId) return false;
+    const binding = await deps.workItems.findActiveRunBindingForSession({
+      orgId: scope.orgId,
+      factoryProjectId: scope.factoryProjectId,
+      sessionId,
+    });
+    return !binding;
+  }
 
   /** A report with no message to answer: to the origin, else to the item's followers. */
   async function report(text: string, status: 'progress' | 'blocked' | 'done' | 'failed' | undefined) {
     const sender = { sessionId: scope.sessionId, threadId: scope.threadId, userId: scope.userId };
     let recipients: Array<{ sessionId: string; threadId: string }>;
     let attributes: Record<string, string> = {};
-    const row = await deps.sessions.getBySessionId(scope.sessionId);
+    const row = scope.origin || status === 'progress' ? await deps.sessions.getBySessionId(scope.sessionId) : null;
     if (scope.origin) {
       // The origin can mute this side session; the session keeps working, its reports just stop.
       // Blocked reports still go through, since the session cannot go on until the origin answers.
       if (row?.originMutedAt && status !== 'blocked') {
         return { delivered: 0, recipients: [], muted: true, note: 'Your origin muted your reports; keep working.' };
+      }
+      // Progress sent while the origin waits on an answer is that answer, so it wakes the origin.
+      if (status === 'progress') {
+        const asked = await unansweredOriginMessage(await requireMessaging(), scope.origin);
+        if (asked) return answer(text, asked, status);
       }
       recipients = [scope.origin];
     } else {
@@ -472,10 +518,11 @@ export function createFactoryMessagingTools(
       deliverAt?: string;
     }> = [];
     for (const recipient of recipients) {
-      // A follower that no session has woken for a while is woken by this progress,
-      // as its own record so it doesn't coalesce into an unread low one.
+      // A person's session that no session has woken for a while is woken by this
+      // progress, as its own record so it doesn't coalesce into an unread low one.
       const wakes =
         status === 'progress' &&
+        (await personFacing(recipient.sessionId)) &&
         (await progressWakesFollower(messaging.notifications, {
           recipientThreadId: recipient.threadId,
           senderStartedAt: row?.createdAt,

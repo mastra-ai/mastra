@@ -844,7 +844,7 @@ describe('factory_message_origin reports', () => {
       const at = (minutes: number) => vi.setSystemTime(start.getTime() + minutes * 60_000);
       const env = setup();
       vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
-        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : null,
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
       );
       const progress = async (minutes: number) => {
         at(minutes);
@@ -876,7 +876,7 @@ describe('factory_message_origin reports', () => {
       vi.setSystemTime(start.getTime() + 16 * 60_000);
       const env = setup();
       vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
-        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : null,
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
       );
       await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
       expect(env.sent[0]!.input.priority).toBe('medium');
@@ -892,7 +892,7 @@ describe('factory_message_origin reports', () => {
       vi.setSystemTime(start.getTime() + 30 * 60_000);
       const env = setup();
       vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
-        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : null,
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
       );
       await env.notifications.createNotification({
         resourceId: 'session-1',
@@ -909,6 +909,78 @@ describe('factory_message_origin reports', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    ['is itself a side session', { originSessionId: 'session-0', originThreadId: 'thread-session-0' }, false],
+    ['runs a work item', {}, true],
+  ])("doesn't wake a follower with progress when it %s", async (_case, origin, runsWorkItem) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 16 * 60_000);
+      const env = setup({ bindings: runsWorkItem ? [binding('item-9', 'session-1')] : [] });
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side'
+          ? row('session-side', { ...ROWS['session-side'], createdAt: start })
+          : id === 'session-1'
+            ? row('session-1', { ...ROWS['session-1'], ...origin })
+            : (ROWS[id] ?? null),
+      );
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent[0]!.input.priority).toBe('low');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers the origin's waiting message with the next progress, once", async () => {
+    const env = setup();
+    const { notificationId } = (await env.run(USER, 'factory_signal_session', {
+      sessionId: 'session-side',
+      message: 'Open the PR now.',
+    })) as { notificationId: string };
+
+    const result = await env.run(SIDE, 'factory_message_origin', { message: 'Draft PR is open', status: 'progress' });
+
+    expect(result).toMatchObject({ delivered: 'woken' });
+    expect(env.sent.at(-1)).toMatchObject({
+      target: { resourceId: 'session-1', threadId: 'thread-session-1' },
+      input: {
+        kind: 'reply',
+        priority: 'high',
+        attributes: { 'in-reply-to': notificationId, status: 'progress', 'from-session': 'session-side' },
+      },
+    });
+    await env.run(SIDE, 'factory_message_origin', { message: 'CI is running', status: 'progress' });
+    expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'progress', priority: 'low' });
+  });
+
+  it("doesn't turn progress into an answer once the origin heard from the session after asking", async () => {
+    const env = setup();
+    await env.run(USER, 'factory_signal_session', { sessionId: 'session-side', message: 'How is it going?' });
+    await env.run(SIDE, 'factory_message_origin', { message: 'Step 2 of 4 done', status: 'done' });
+
+    await env.run(SIDE, 'factory_message_origin', { message: 'Starting step 3', status: 'progress' });
+
+    expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'progress', priority: 'low' });
+  });
+
+  it("keeps a muted side session's progress muted even while the origin waits on an answer", async () => {
+    const env = setup();
+    await env.run(USER, 'factory_signal_session', { sessionId: 'session-side-muted', message: 'Status?' });
+    const sends = env.sent.length;
+
+    const muted = {
+      ...SIDE,
+      sessionId: 'session-side-muted',
+      resourceId: 'session-side-muted',
+      threadId: 'thread-session-side-muted',
+    };
+    const result = await env.run(muted, 'factory_message_origin', { message: 'Working', status: 'progress' });
+
+    expect(result).toMatchObject({ delivered: 0, muted: true });
+    expect(env.sent).toHaveLength(sends);
   });
 });
 
