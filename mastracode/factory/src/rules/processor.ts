@@ -93,6 +93,14 @@ type CompletedToolResult = {
 
 const STAMP_ATTEMPTS = 3;
 
+/** The phase the card was in at `at`, by its stage history; undefined when the history doesn't say. */
+function phaseAt(item: Card, at: Date): string | undefined {
+  const time = at.getTime();
+  return item.stageHistory?.findLast(
+    entry => Date.parse(entry.enteredAt) <= time && (entry.exitedAt === undefined || Date.parse(entry.exitedAt) > time),
+  )?.stage;
+}
+
 /** When the card's current visit to `stage` began, if it is in `stage` alone. */
 function openEntry(item: Card, stage: string): string | undefined {
   if (item.stages.length !== 1 || item.stages[0] !== stage) return undefined;
@@ -1034,9 +1042,10 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       }
     }
     // Roles can share a session thread, so a binding reads the results other roles' runs left there.
-    // While another role's phase works the card, the result is that role's binding's to act on.
-    const stage = item.stages[0]!;
-    if (definition?.phases[stage]?.kind === 'working' && !roleWorksPhase(definition, stage, binding.role)) return;
+    // A result made while a role's phase worked the card is that role's binding's to act on, even
+    // once the card moved on (a done card's final reconcile reads every binding's thread).
+    const made = phaseAt(item, toolResult.messageCreatedAt) ?? item.stages[0]!;
+    if (definition?.phases[made]?.kind === 'working' && !roleWorksPhase(definition, made, binding.role)) return;
     const rule = resolveBoardToolRule(boards, board, toolResult.toolName);
     if (!rule) return;
     const ingressId = JSON.stringify([
