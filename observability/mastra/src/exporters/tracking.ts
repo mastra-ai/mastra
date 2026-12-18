@@ -6,7 +6,7 @@
  */
 
 import { TracingEventType } from '@mastra/core/observability';
-import type { TracingEvent, AnyExportedSpan, SpanErrorInfo } from '@mastra/core/observability';
+import type { TracingEvent, AnyExportedSpan, SpanErrorInfo, SpanFilteredEvent } from '@mastra/core/observability';
 import type { BaseExporterConfig } from './base';
 import { BaseExporter } from './base';
 
@@ -484,6 +484,8 @@ export abstract class TrackingExporter<
   #traceMap = new Map<string, TraceData<TRootData, TSpanData, TEventData, TMetadata>>();
   /** Flag to prevent processing during shutdown */
   #shutdownStarted = false;
+  /** Span ends built from span_filtered events. They have no span data. */
+  #filteredEnds = new WeakSet<TracingEvent>();
   /** Flag to prevent concurrent hard cap enforcement */
   #hardCapEnforcementInProgress = false;
   /** Map of traceId to scheduled cleanup timeout */
@@ -818,7 +820,7 @@ export abstract class TrackingExporter<
             return true;
           }
           traceData.endSpan({ spanId: exportedSpan.id });
-          await this._finishSpan({ span: exportedSpan, traceData });
+          await this.#finishSpan(event, exportedSpan, traceData);
           // Check if we should schedule cleanup
           if (traceData.activeSpanCount() === 0) {
             this.#scheduleCleanup(exportedSpan.traceId);
@@ -1093,6 +1095,23 @@ export abstract class TrackingExporter<
     reason: SpanErrorInfo;
   }): Promise<void>;
 
+  /**
+   * Close a span that gets no end event, because the end was dropped after the
+   * start was exported (called on span_filtered events). There is no end data,
+   * so only end the vendor span at `endTime`.
+   *
+   * Optional. Without it the span stays active, and `_abortSpan` closes it at shutdown.
+   *
+   * @param args.span - The vendor-specific span object to close
+   * @param args.endTime - When the span ended
+   * @param args.traceData - The trace data container
+   */
+  protected _closeFilteredSpan?(args: {
+    span: TSpanData;
+    endTime: Date;
+    traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>;
+  }): Promise<void>;
+
   // ============================================================================
   // Behavior Flags (Override in subclass as needed)
   // ============================================================================
@@ -1151,7 +1170,8 @@ export abstract class TrackingExporter<
     const traceId = event.exportedSpan.traceId;
     const traceData = this.getTraceData({ traceId, method });
 
-    const { exportedSpan } = await this._preExportTracingEvent(event);
+    // A span end built from a span_filtered event has no span data for the hook to read.
+    const { exportedSpan } = this.#filteredEnds.has(event) ? event : await this._preExportTracingEvent(event);
 
     // Handle root span building for exporters that need it
     if (!this.skipBuildRootTask && !traceData.hasRoot()) {
@@ -1277,7 +1297,7 @@ export abstract class TrackingExporter<
             break;
           }
           traceData.endSpan({ spanId: exportedSpan.id });
-          await this._finishSpan({ span: exportedSpan, traceData });
+          await this.#finishSpan(event, exportedSpan, traceData);
           // Schedule cleanup when all spans have ended
           if (traceData.activeSpanCount() === 0) {
             this.#scheduleCleanup(traceId);
@@ -1296,6 +1316,44 @@ export abstract class TrackingExporter<
     }
 
     await this._postExportTracingEvent();
+  }
+
+  /**
+   * The end of a span this exporter saw start was dropped. Close the span, so
+   * it is not aborted with an error at shutdown.
+   */
+  async onSpanFilteredEvent(event: SpanFilteredEvent): Promise<void> {
+    // A trace this exporter never saw has nothing to close.
+    if (!this._closeFilteredSpan || this.isDisabled || !this.#traceMap.has(event.traceId)) return;
+
+    // Handle it as a span end with no span data. It then waits for the span's
+    // start and stays behind the span's queued updates, the same way an end does.
+    const end: TracingEvent = {
+      type: TracingEventType.SPAN_ENDED,
+      exportedSpan: {
+        id: event.spanId,
+        traceId: event.traceId,
+        endTime: event.endTime,
+        isEvent: false,
+      } as AnyExportedSpan,
+    };
+    this.#filteredEnds.add(end);
+    await this._exportTracingEvent(end);
+  }
+
+  /** Finish a span with its end data, or only close it when the end comes from a span_filtered event. */
+  async #finishSpan(
+    event: TracingEvent,
+    span: AnyExportedSpan,
+    traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>,
+  ): Promise<void> {
+    if (!this.#filteredEnds.has(event)) {
+      return this._finishSpan({ span, traceData });
+    }
+    const spanData = traceData.getSpan({ spanId: span.id });
+    if (spanData && span.endTime) {
+      await this._closeFilteredSpan?.({ span: spanData, endTime: span.endTime, traceData });
+    }
   }
 
   // ============================================================================

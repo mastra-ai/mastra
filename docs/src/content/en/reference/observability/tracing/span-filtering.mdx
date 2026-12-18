@@ -106,6 +106,12 @@ Mastra calls `spanFilter` each time a span is exported: when it starts, when it 
 
 For a connected trace tree, filter on fields a span has from the start, such as `type`, `entityId`, or `metadata`. A filter that requires end-only data, such as `errorInfo` or `endTime`, drops a span at its start and can still export it when it ends. Its children can then point to a different ancestor, or to a span that was never exported.
 
+A filter can also keep a span at its start and drop it at its end, for example a filter that drops tool calls with `attributes.success` set. What you see depends on when the exporter writes a span:
+
+- Mastra storage with the `realtime` or `batch-with-updates` strategy, LangSmith, Braintrust, and Sentry write a span when it starts. They close the span at its end time. The span keeps the data from its start and gets no output or error.
+- Exporters that write a span only when it ends don't export it. These include Langfuse, PostHog, the OpenTelemetry exporter, the Mastra platform exporter, and Mastra storage with the `insert-only` strategy.
+- Mastra storage with the `event-sourced` strategy, such as DuckDB, keeps the span open.
+
 ## Processing order
 
 Span filtering happens at export time in this order:
