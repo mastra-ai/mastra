@@ -410,7 +410,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
           : `Knowledge request failed (${response.status})`);
       const name = body.name ?? body.error?.name;
       if (name === 'KnowledgeUnsupportedCapabilityError')
-        throw Object.assign(new KnowledgeUnsupportedCapabilityError(operation), { status: response.status });
+        throw Object.assign(new KnowledgeUnsupportedCapabilityError(operation, message), { status: response.status });
       if (name === 'KnowledgeSchemaRequiredError') throw new coreStorage.KnowledgeSchemaRequiredError();
       if (name === 'KnowledgeSequenceNotFoundError' && typeof body.pageId === 'string') {
         throw new coreStorage.KnowledgeSequenceNotFoundError(body.pageId);
@@ -436,9 +436,6 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
             body.currentVersion,
           );
         }
-      }
-      if (response.status === 400 && name === 'KnowledgeUnsupportedCapabilityError') {
-        throw Object.assign(new KnowledgeUnsupportedCapabilityError(operation, message), { status: response.status });
       }
       if (name === 'KnowledgeNotFoundError') {
         const error = new KnowledgeNotFoundError('record', operation);
