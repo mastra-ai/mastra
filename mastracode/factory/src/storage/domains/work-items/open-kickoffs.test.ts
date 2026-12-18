@@ -104,5 +104,16 @@ describe("reading a project's open kickoffs", () => {
           AND status IN ('pending', 'retry', 'leased', 'sent', 'running')
         ORDER BY created_at ASC`),
     ).toContain('factory_pending_starts_binding_idx');
+    // The board engine reads a reported run's kickoff by its binding or its key, not the project's history.
+    expect(
+      await plan(`SELECT * FROM factory_pending_starts
+        WHERE org_id = 'org-1' AND factory_project_id = 'project-1' AND binding_id = 'b-1'
+        ORDER BY created_at ASC`),
+    ).toContain('factory_pending_starts_binding_idx');
+    expect(
+      await plan(`SELECT * FROM factory_pending_starts
+        WHERE org_id = 'org-1' AND factory_project_id = 'project-1' AND kickoff_key = 'k-1'
+        ORDER BY created_at ASC`),
+    ).toContain('factory_pending_starts_tenant_kickoff_unique');
   });
 });

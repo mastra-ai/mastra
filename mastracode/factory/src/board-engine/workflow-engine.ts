@@ -61,9 +61,9 @@ const RUNNING_DEADLINE_MS = 6 * 60 * 60_000;
  * claims a due run within a poll, and a host's kickoff is opened again as the failure is told.
  */
 const RETRY_START_GRACE_MS = 60_000;
-/** A kickoff opened again and waiting for the dispatcher (a leased one at the failed attempt is still that attempt). */
 /** Kickoff statuses `reopenPendingStart` opens again: handed to a host, legacy `running`, or still leased. */
 const REOPENABLE = new Set<FactoryPendingStartRecord['status']>(['sent', 'running', 'leased']);
+/** A kickoff opened again and waiting for the dispatcher (a leased one at the failed attempt is still that attempt). */
 const REOPENED: ReadonlySet<string> = new Set(['pending', 'retry']);
 const PROBING_DEADLINE_MS = 30 * 60_000;
 /** A phase run the dispatcher still has to start, start again, or see end. */
@@ -565,8 +565,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     binding: Pick<FactoryRunEndedBinding, 'id' | 'orgId' | 'factoryProjectId' | 'workItemId'>,
     attempt: number,
   ): Promise<FactoryPendingStartRecord | undefined> {
-    const starts = await this.#context.workItems.listPendingStarts?.(binding.orgId, binding.factoryProjectId);
-    const kickoff = starts?.find(start => start.bindingId === binding.id);
+    const [kickoff] =
+      (await this.#context.workItems.listPendingStarts?.(binding.orgId, binding.factoryProjectId, {
+        bindingId: binding.id,
+      })) ?? [];
     if (!kickoff || kickoff.attempts !== attempt) return undefined;
     const seats = await this.#context.workItems.listRunBindings?.(
       binding.orgId,
@@ -987,9 +989,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         ? undefined
         : (
             await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId, {
-              statuses: ['pending', 'retry', 'leased'],
+              kickoffKey: failure.decisionId,
             })
-          )?.find(start => start.kickoffKey === failure.decisionId);
+          )?.[0];
       if (kickoff && kickoff.attempts > failure.attempt) return undefined;
     }
     // Told late, a failure of a run before the card's current one (an earlier phase's, or the one
@@ -1288,9 +1290,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     });
     const queuedRun = decisions?.some(record => record.decision.type === 'invokeSkill') ?? false;
     const now = pending.sweptAt;
-    const starts = (await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId))?.filter(
-      start => start.bindingId === binding.id,
-    );
+    const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId, {
+      bindingId: binding.id,
+    });
     // A kickoff queued to start again, or being started again.
     const open =
       starts?.some(

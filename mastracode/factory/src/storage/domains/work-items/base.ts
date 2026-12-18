@@ -3891,7 +3891,13 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   async listPendingStarts(
     orgId: string,
     factoryProjectId: string,
-    filter: { statuses?: readonly FactoryPendingStartRecord['status'][] } = {},
+    filter: {
+      statuses?: readonly FactoryPendingStartRecord['status'][];
+      /** Only the kickoffs of this run binding (indexed). */
+      bindingId?: string;
+      /** Only the kickoff with this key (unique per project). */
+      kickoffKey?: string;
+    } = {},
   ): Promise<FactoryPendingStartRecord[]> {
     return (
       await this.#db.findMany<GovernanceDbRow>(
@@ -3900,6 +3906,8 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           org_id: orgId,
           factory_project_id: factoryProjectId,
           ...(filter.statuses ? { status: { in: [...filter.statuses] } } : {}),
+          ...(filter.bindingId !== undefined ? { binding_id: filter.bindingId } : {}),
+          ...(filter.kickoffKey !== undefined ? { kickoff_key: filter.kickoffKey } : {}),
         },
         { orderBy: [['created_at', 'asc']] },
       )

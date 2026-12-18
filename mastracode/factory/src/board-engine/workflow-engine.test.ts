@@ -1249,6 +1249,40 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
     });
 
+    it("ignores a host's run end whose seat was given up while the report waited for the card", async () => {
+      const { storage, runsUrl, engine, item, binding, seat, dispatcher } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const before = await engine.describe({ workItemId: item.id });
+      // The report is checked against its kickoff and seat, then waits for the card: meanwhile the seat is given up.
+      let revoke = true;
+      const racing = new Proxy(storage, {
+        get: (target, key) => {
+          const value: unknown = Reflect.get(target, key);
+          if (key === 'listRunBindings' && typeof value === 'function') {
+            return async (...args: unknown[]) => {
+              const seats: unknown = await value.apply(target, args);
+              if (revoke) {
+                revoke = false;
+                await target.revokeRunBinding({
+                  orgId: ORG,
+                  factoryProjectId: PROJECT_ID,
+                  bindingId: binding.id,
+                  revokedAt: new Date(),
+                });
+              }
+              return seats;
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const racer = replica(racing, runsUrl).engine;
+
+      // Ended without an outcome: told in time, the card would probe.
+      await racer.runEnded({ ...seat, id: binding.id, startAgain: { attempt: 1 } }, racer);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+    });
+
     it("doesn't start a host's run again once a person stopped its card", async () => {
       const { engine, item, seat, dispatcher, woken, kickoff, failed } = await hosted();
       await dispatcher.runOnce(new Date());
@@ -2246,8 +2280,15 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       const claim = (ownerId: string, at: number) =>
         storage.claimPendingStarts({ ownerId, now: new Date(at), leaseExpiresAt: new Date(at + 30_000), limit: 10 });
       await claim('worker-a', now);
-      // Worker A's lease ran out while its report of attempt 1 was on the way; worker B holds attempt 2.
-      await claim('worker-b', now + 60_000);
+      // Worker A's lease ran out while its report of attempt 1 was on the way; worker B holds attempt 2
+      // and has already handed its message off.
+      const taken = (await claim('worker-b', now + 60_000)).find(start => start.kickoffKey === runKey);
+      await expect(
+        storage.completePendingStart(
+          { id: taken!.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'worker-b' },
+          new Date(now + 60_000),
+        ),
+      ).resolves.toMatchObject({ status: 'sent', attempts: 2 });
       const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' };
       const failure = (attempt: number) => ({
         code: 'run_failed' as const,
