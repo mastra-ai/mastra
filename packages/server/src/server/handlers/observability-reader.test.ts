@@ -41,7 +41,12 @@ import {
   REPLACE_FEEDBACK,
   UPDATE_FEEDBACK_REVIEW_STATUS,
 } from './observability-new-endpoints';
-import { isObservabilityReaderRoute, SERVER_CONTEXT_KEYS, withObservabilityReader } from './observability-reader';
+import {
+  isObservabilityReaderRoute,
+  readerShapes,
+  SERVER_CONTEXT_KEYS,
+  withObservabilityReader,
+} from './observability-reader';
 
 type Mode = 'read' | 'skipped' | 'unsupported';
 
@@ -328,6 +333,14 @@ describe('observability reader', () => {
       for (const route of OBSERVABILITY_ROUTES) {
         if (route.method === 'GET') expect(isObservabilityReaderRoute(route), routeName(route)).toBe(true);
         if (route.method === 'DELETE') expect(await modeOf(route), routeName(route)).toBe('unsupported');
+      }
+    });
+
+    // Nothing reads a route's schemas when the server is imported, so a schema the reader can't read (e.g. a
+    // later `.transform()` on a body) would only show up as a 500 once a reader answers. This keeps CI failing on it.
+    it('can read the schemas of every reader route', () => {
+      for (const route of OBSERVABILITY_ROUTES.filter(isObservabilityReaderRoute)) {
+        expect(() => readerShapes(route), routeName(route)).not.toThrow();
       }
     });
   });
@@ -618,16 +631,47 @@ describe('observability reader', () => {
       expect(JSON.parse(s.calls[0]!.body)).toEqual({ timeRange, predicateScope: 'trace', limit: 25 });
     });
 
-    it('refuses to build a read route with a body but no query schema', () => {
-      expect(() => mixedRoute(z.object({ b: z.string() }), null)).toThrow(
+    // A schema the reader can't read fails only its route, and only while a reader is configured.
+    it.each([
+      [
+        'a body but no query schema',
+        () => mixedRoute(z.object({ b: z.string() }), null),
+        { b: 'x' },
         'POST /observability/mixed/:id: the reader needs a query schema on a POST route',
-      );
-    });
-
-    it('refuses to build a read route whose body schema has no object shape', () => {
-      expect(() => mixedRoute(z.string())).toThrow(
+      ],
+      [
+        "a body that isn't an object",
+        () => mixedRoute(z.string()),
+        'x',
         'POST /observability/mixed/:id: the reader needs an object body schema',
-      );
+      ],
+      [
+        'a body with a transform',
+        () => mixedRoute(z.object({ b: z.string() }).transform(body => body)),
+        { b: 'x' },
+        'POST /observability/mixed/:id: the reader needs an object body schema',
+      ],
+      [
+        'a query schema with no object shape',
+        () => mixedRoute(z.object({ b: z.string() }), z.record(z.string(), z.string()) as never),
+        { b: 'x' },
+        'POST /observability/mixed/:id: the reader needs an object query schema',
+      ],
+    ])('answers 500 for %s with a reader, and its own handler without one', async (_name, build, body, message) => {
+      const route = build();
+
+      const withReader = setup();
+      const error = vi.spyOn(withReader.mastra.getLogger()!, 'error');
+      const first = await send(withReader, route, { path: { id: '1' }, body });
+      const second = await send(withReader, route, { path: { id: '1' }, body });
+      const withoutReader = await send(setup({ reader: false }), route, { path: { id: '1' }, body });
+
+      expect(first).toMatchObject({ ok: false, status: 500 });
+      expect(JSON.stringify(first)).toContain(message);
+      expect(second).toMatchObject({ ok: false, status: 500 });
+      expect(withReader.calls).toHaveLength(0);
+      expect(error.mock.calls).toEqual([[message]]);
+      expect(withoutReader).toMatchObject({ ok: true, result: { from: 'app' } });
     });
 
     it("sends only the caller's accept header", async () => {

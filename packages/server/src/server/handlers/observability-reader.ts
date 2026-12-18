@@ -41,7 +41,8 @@ export function isObservabilityReaderRoute(route: object): boolean {
  * unless the request is scoped to a tenant (`organizationId`): the reader's source covers the whole project
  * and can't filter by the app's tenants, so those answer 501. Runs inside the route handler, so only after
  * the server's auth, RBAC and FGA checks have passed; when the app has auth, it also needs a signed-in user.
- * Without a reader, the route's own handler answers.
+ * Without a reader, the route's own handler answers. The route's schemas are read on the first request a
+ * reader answers, so building the route never fails.
  *
  * Routes that can't run while a reader is set call `refuseWithObservabilityReader` first. The others (adding
  * scores and feedback) run their own handler, and the app's exporters carry the write to the reader's source.
@@ -77,8 +78,9 @@ export function refuseWithObservabilityReader(mastra: Mastra, route: { method: s
 
 function readHandler(route: ServerRoute<any, any, any>, unsupportedParams: Readonly<Record<string, string>>) {
   const handler = route.handler;
-  const queryFields = declaredQuery(route);
-  const bodyShape = declaredBody(route);
+  // Worked out on the first request a reader answers, not when the route is built: a schema the reader can't
+  // read then fails only this route, and only while a reader is configured, instead of the server's import.
+  let shapes: ReaderShapes | { error: string } | undefined;
   return async (params: ReaderParams) => {
     const reader = params.mastra.observability?.getReader?.();
     if (!reader) return handler(params as never);
@@ -90,11 +92,24 @@ function readHandler(route: ServerRoute<any, any, any>, unsupportedParams: Reado
     refuseTenantScope(params.requestContext);
     refuseUnsupportedParams(unsupportedParams, params);
 
+    if (!shapes) {
+      try {
+        shapes = readerShapes(route);
+      } catch (error) {
+        shapes = { error: error instanceof Error ? error.message : String(error) };
+        params.mastra.getLogger()?.error(shapes.error);
+      }
+    }
+    if ('error' in shapes) throw new HTTPException(500, { message: shapes.error });
+
     const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), params);
-    const response = await reader.handle(await toReaderRequest(route, path, params, queryFields, bodyShape), {
-      path,
-      environment: params.mastra.getEnvironment?.(),
-    });
+    const response = await reader.handle(
+      await toReaderRequest(route, path, params, shapes.queryFields, shapes.bodyShape),
+      {
+        path,
+        environment: params.mastra.getEnvironment?.(),
+      },
+    );
     // Studio reads a 401 as the caller's expired session and a 403 as their missing permission, but these
     // are about the reader's own credentials.
     if (response.status === 401 || response.status === 403) {
@@ -143,10 +158,23 @@ interface DeclaredBody {
   open: boolean;
 }
 
+interface ReaderShapes {
+  queryFields: ReadonlyMap<string, QueryField> | undefined;
+  bodyShape: DeclaredBody | undefined;
+}
+
+/**
+ * The query params and body keys the reader is sent for a route. Throws for a schema the reader can't read;
+ * the route then answers 500 while a reader is configured. Exported so tests can check every reader route.
+ */
+export function readerShapes(route: ServerRoute<any, any, any>): ReaderShapes {
+  return { queryFields: declaredQuery(route), bodyShape: declaredBody(route) };
+}
+
 /**
  * The keys a route's body schema produces: an object's shape, through preprocess pipes, unions and
- * optional wrappers. Any other schema throws when the route is built, so it can't silently send the
- * reader whatever ended up in the handler's params.
+ * optional wrappers. Any other schema throws, and the route answers 500 while a reader is configured,
+ * so it can't silently send the reader whatever ended up in the handler's params.
  */
 function declaredBody(route: ServerRoute<any, any, any>): DeclaredBody | undefined {
   if (!route.bodySchema) return undefined;
