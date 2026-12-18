@@ -303,6 +303,40 @@ describe('internal MODEL_GENERATION usage rollup', () => {
     await filtered.shutdown();
   });
 
+  it('moves usage past a parent that already ended when spanFilter drops the span that received it', async () => {
+    const filtered = new DefaultObservabilityInstance({
+      serviceName: 'usage-rollup-test',
+      name: 'filtered-instance',
+      sampling: { type: SamplingStrategyType.ALWAYS },
+      exporters: [exporter],
+      spanFilter: span => span.type !== SpanType.PROCESSOR_RUN,
+    });
+    const agentSpan = filtered.startSpan({ type: SpanType.AGENT_RUN, name: 'agent run: visible' });
+    const toolSpan = agentSpan.createChildSpan({ type: SpanType.TOOL_CALL, name: 'tool: visible' });
+    const processorSpan = toolSpan.createChildSpan({
+      type: SpanType.PROCESSOR_RUN,
+      name: 'input processor: moderation',
+    });
+    processorSpan
+      .createChildSpan({
+        type: SpanType.MODEL_GENERATION,
+        name: "llm: 'mock'",
+        tracingPolicy: { internal: InternalSpans.ALL },
+      })
+      .end({ attributes: { provider: 'p', model: 'm', usage: { inputTokens: 7, outputTokens: 3 } } });
+    toolSpan.end();
+    processorSpan.end();
+    agentSpan.end();
+    await filtered.flush();
+
+    const agent = exporter.endedSpans().find(span => span.type === SpanType.AGENT_RUN)!;
+    expect((agent.attributes as { internalUsage?: unknown }).internalUsage).toEqual({
+      inputTokens: 7,
+      outputTokens: 3,
+    });
+    await filtered.shutdown();
+  });
+
   it('does not roll up usage when the MODEL_GENERATION itself is exported', async () => {
     const agentSpan = tracing.startSpan({
       type: SpanType.AGENT_RUN,

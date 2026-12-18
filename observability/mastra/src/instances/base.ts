@@ -1117,13 +1117,15 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * `spanFilter` runs on exported data, so a rollup can land on a span that
    * the filter then drops. When no event of that span reached exporters, move
    * its `internalUsage` to the next ancestor so the trace keeps the tokens.
-   * The token metrics were emitted at rollup time and are not emitted again.
+   * An ancestor that is still open is preferred, because the end of an ended
+   * one was already exported. The token metrics were emitted at rollup time
+   * and are not emitted again.
    */
   private passOnInternalUsage(span: AnySpan): void {
     if (!(span instanceof BaseSpan) || span.startExported !== false || this.isFilteredFromExport(span)) return;
     const usage = (span.attributes as { internalUsage?: UsageStats } | undefined)?.internalUsage;
     if (!usage) return;
-    const ancestor = this.findExportedAncestor(span);
+    const ancestor = this.findExportedAncestor(span, true);
     if (!ancestor) return;
     const attrs = ancestor.attributes as { internalUsage?: UsageStats };
     attrs.internalUsage = addUsageStats(attrs.internalUsage, usage);
@@ -1138,16 +1140,17 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * Note: this does not preemptively run `spanFilter` — that filter can be
    * async and have side effects. `passOnInternalUsage` handles an ancestor
    * that the filter drops. An ancestor that already ended with no event
-   * exported is skipped when a later ancestor can take the usage.
+   * exported is skipped when a later ancestor can take the usage. With
+   * `openOnly`, every ancestor that already ended is skipped.
    */
-  private findExportedAncestor(span: AnySpan): AnySpan | undefined {
+  private findExportedAncestor(span: AnySpan, openOnly = false): AnySpan | undefined {
     let nearest: AnySpan | undefined;
     for (let ancestor = span.parent; ancestor; ancestor = ancestor.parent) {
       if (this.isFilteredFromExport(ancestor)) continue;
       nearest ??= ancestor;
       const neverExported =
         ancestor instanceof BaseSpan && ancestor.startExported === false && ancestor.endExported === false;
-      if (!neverExported) return ancestor;
+      if (!(openOnly ? ancestor.endTime : neverExported)) return ancestor;
     }
     return nearest;
   }
