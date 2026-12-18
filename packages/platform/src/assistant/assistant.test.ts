@@ -685,6 +685,23 @@ describe('workstation assistant', () => {
     expect(platform.reads).toContain('list');
   });
 
+  it('sends the full Gateway model id when MASTRA_GATEWAY_API_KEY is set in the environment', async () => {
+    const saved = process.env.MASTRA_GATEWAY_API_KEY;
+    process.env.MASTRA_GATEWAY_API_KEY = 'env-gateway-key';
+    try {
+      gateway.setScript(() => ({ text: 'Hello.' }));
+      await run(
+        assistant(() => Promise.resolve(true)),
+        'Hi.',
+      );
+      expect(gateway.calls[0]!.model).toBe('openai/gpt-5-mini');
+      expect(gateway.calls[0]!.authorization).toBe(`Bearer ${GATEWAY_KEY}`);
+    } finally {
+      if (saved === undefined) delete process.env.MASTRA_GATEWAY_API_KEY;
+      else process.env.MASTRA_GATEWAY_API_KEY = saved;
+    }
+  });
+
   it('masks structured secrets and URL credentials before tool results reach the model', async () => {
     gateway.setScript(messages =>
       messages.some(message => message.role === 'tool')

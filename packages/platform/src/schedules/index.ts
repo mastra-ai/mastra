@@ -54,13 +54,17 @@ export class PlatformSchedules {
     return scheduleId === undefined ? '/schedules' : `/schedules/${encodeURIComponent(scheduleId)}${suffix}`;
   }
 
-  /** Lists the project's schedules, optionally narrowed to one agent, thread, resource, name, or status. */
-  async list(params: PlatformScheduleListParams = {}): Promise<AnySchedule[]> {
+  /**
+   * Lists the project's schedules, optionally narrowed to one agent, thread, resource, name, or
+   * status. `signal` cancels the request.
+   */
+  async list(params: PlatformScheduleListParams = {}, options: { signal?: AbortSignal } = {}): Promise<AnySchedule[]> {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) if (value !== undefined) query.set(key, String(value));
     const search = query.toString();
     const { schedules } = await this.#client.request<{ schedules: AnySchedule[] }>(
       search ? `${this.#path()}?${search}` : this.#path(),
+      options.signal ? { signal: options.signal } : {},
     );
     return schedules;
   }

@@ -439,10 +439,26 @@ export async function startTestPlatform({
   /** Agent-list reads, and a hold they wait on until released. */
   let agentListReads = 0;
   let agentListHold: Promise<void> | undefined;
+  // Agent and schedule lists being answered now; a list whose caller hung up stops counting.
+  const listsOpen = { agents: 0, schedules: 0 };
+  /** Waits on `hold`, or until the caller hangs up; true when it did. */
+  const holdList = async (signal: AbortSignal, kind: keyof typeof listsOpen, hold: Promise<void> | undefined) => {
+    listsOpen[kind]++;
+    const hungUp = new Promise<void>(resolve => {
+      if (signal.aborted) resolve();
+      else signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    try {
+      await Promise.race([hold, hungUp]);
+    } finally {
+      listsOpen[kind]--;
+    }
+    return signal.aborted;
+  };
   app.use(`${prefix}/agents`, async (c, next) => {
     if (c.req.method !== 'GET' || new URL(c.req.url).pathname !== `${prefix}/agents`) return next();
     agentListReads++;
-    await agentListHold;
+    if (await holdList(c.req.raw.signal, 'agents', agentListHold)) return c.body(null, 499 as 400);
     return next();
   });
   /** Message reads per thread. */
@@ -490,7 +506,10 @@ export async function startTestPlatform({
   // each run starts a new conversation, so no thread or resource; a five-field cron; and a repeating
   // schedule ends within 90 days, 30 unless it asks otherwise.
   let scheduleListFailure = false;
+  let scheduleListHold: Promise<void> | undefined;
   app.use(`${prefix}/schedules`, async (c, next) => {
+    if (c.req.method === 'GET' && new URL(c.req.url).pathname === `${prefix}/schedules`)
+      if (await holdList(c.req.raw.signal, 'schedules', scheduleListHold)) return c.body(null, 499 as 400);
     if (c.req.method === 'GET' && scheduleListFailure) return c.json({ error: 'Schedules are unavailable' }, 503);
     if (c.req.method !== 'POST') return next();
     const body = (await c.req.raw.clone().json()) as {
@@ -880,6 +899,17 @@ export async function startTestPlatform({
     messageReads: (threadId: string) => messageReads.get(threadId) ?? 0,
     /** How many times the agent list has been read. */
     agentListReads: () => agentListReads,
+    /** Agent and schedule lists being answered now. */
+    listsOpen: () => ({ ...listsOpen }),
+    /** Delays schedule-list reads until the returned function is called. */
+    holdScheduleLists: () => {
+      let release = () => {};
+      scheduleListHold = new Promise<void>(resolve => (release = resolve));
+      return () => {
+        scheduleListHold = undefined;
+        release();
+      };
+    },
     /** Delays agent-list reads until the returned function is called. */
     holdAgentLists: () => {
       let release = () => {};

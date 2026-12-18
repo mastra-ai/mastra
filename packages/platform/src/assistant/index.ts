@@ -676,9 +676,10 @@ export class WorkstationAssistant {
         ...(options.coding ? [CODING_INSTRUCTIONS] : []),
         ...(options.resourceId ? [FLEET_INSTRUCTIONS] : []),
       ].join('\n\n'),
+      // Not 'mastra': with MASTRA_GATEWAY_API_KEY in the environment the model router would match
+      // that id to its built-in Gateway and drop the provider prefix (`openai/gpt-5-mini` would be
+      // sent as `gpt-5-mini`). The explicit URL and key already point at the Gateway.
       model: {
-        // Not `mastra`: with MASTRA_GATEWAY_API_KEY in the environment that prefix routes through
-        // the Mastra gateway's parsing, which drops `openai/` from the id sent to this URL.
         providerId: 'mastra-platform-gateway',
         modelId: this.modelId,
         url: `${gatewayUrl}/v1`,
