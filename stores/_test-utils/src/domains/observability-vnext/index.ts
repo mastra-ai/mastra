@@ -3649,6 +3649,39 @@ export function createObservabilityVNextTests(options: CreateObservabilityVNextT
         expect(byOrg).toEqual({ 'org-1': 2, 'org-2': 1 });
       });
 
+      it('count_distinct on organizationId and sessionId counts active organizations and sessions', async () => {
+        const rows = [
+          { organizationId: 'org-1', sessionId: 'session-a' },
+          { organizationId: 'org-1', sessionId: 'session-a' },
+          { organizationId: 'org-1', sessionId: 'session-b' },
+          { organizationId: 'org-2', sessionId: 'session-c' },
+        ];
+        await storage.batchCreateMetrics({
+          metrics: rows.map((row, i) => ({
+            metricId: `metric-active-scope-${i}`,
+            timestamp: new Date('2026-01-01T00:00:00Z'),
+            name: 'mastra_active_scope_probe',
+            value: 1,
+            labels: {},
+            ...row,
+          })),
+        });
+
+        const organizations = await storage.getMetricAggregate({
+          name: ['mastra_active_scope_probe'],
+          aggregation: 'count_distinct',
+          distinctColumn: 'organizationId',
+        });
+        expect(organizations.value).toBe(2);
+
+        const sessions = await storage.getMetricAggregate({
+          name: ['mastra_active_scope_probe'],
+          aggregation: 'count_distinct',
+          distinctColumn: 'sessionId',
+        });
+        expect(sessions.value).toBe(3);
+      });
+
       it('count_distinct on userId is not capped at 1000 users', async () => {
         const userCount = 1500;
         await storage.batchCreateMetrics({

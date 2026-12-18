@@ -770,7 +770,9 @@ type InputShared_Type_20 =
   | 'serviceName'
   | 'threadId'
   | 'resourceId'
-  | 'userId';
+  | 'userId'
+  | 'organizationId'
+  | 'sessionId';
 
 type InputShared_Type_21 = {
   /** Filter by timestamp range */

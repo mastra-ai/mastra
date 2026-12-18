@@ -239,7 +239,7 @@ export type ListMetricsResponse = z.infer<typeof listMetricsResponseSchema>;
  * Columns eligible for `count_distinct`.
  *
  * Restricted to categorical attributes plus the identity columns that make
- * useful KPIs (active threads, resources, users). Near-unique ID columns such
+ * useful KPIs (active threads, sessions, resources, users, organizations). Near-unique ID columns such
  * as `traceId` are intentionally excluded — a distinct count over them
  * converges to the row count.
  */
@@ -259,6 +259,8 @@ export const METRIC_DISTINCT_COLUMNS = [
   'threadId',
   'resourceId',
   'userId',
+  'organizationId',
+  'sessionId',
 ] as const;
 
 export type MetricDistinctColumn = (typeof METRIC_DISTINCT_COLUMNS)[number];
