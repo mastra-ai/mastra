@@ -40,6 +40,28 @@ it.each([true, false])('checks nullability behind local references (strict: %s)'
   expect(await compat['~standard'].validate({ a: null, b: null })).toEqual({ value: { a: null, b: undefined } });
 });
 
+it('reports a schema limit for deep reference chains when checking optional fields', () => {
+  const definitions: Record<string, JSONSchema7> = { end: { type: 'string' } };
+  let field = { $ref: '#/definitions/end' };
+  for (let i = 0; i < 5000; i++) {
+    definitions[`field${i}`] = field;
+    field = { $ref: `#/definitions/field${i}` };
+  }
+  const schema: JSONSchema7 = { type: 'object', properties: { field }, definitions };
+  expect(() => toOpenAIJSONSchema(schema, { strict: true })).toThrow(OpenAISchemaLimitError);
+});
+
+it.each([true, false])('preserves explicit nulls through mutually recursive definitions (strict: %s)', strict => {
+  const a = { $ref: '#/definitions/a' };
+  const b = { $ref: '#/definitions/b' };
+  const schema: JSONSchema7 = {
+    type: 'object',
+    properties: { first: b, second: a, label: { type: 'string' } },
+    definitions: { a: { anyOf: [b] }, b: { anyOf: [a, { type: 'null' }] } },
+  };
+  expect(toOpenAIJSONSchema(schema, { strict })).toHaveProperty('x-optional', ['label']);
+});
+
 it('reuses shared definitions when checking optional oneOf fields for null', () => {
   let reads = 0;
   const definitions: Record<string, JSONSchema7> = {
