@@ -53,7 +53,7 @@ async function setup(options: ChannelToolsOptions = {}, adapter = createAdapter(
   await agent.getChannels()!.initialize(mastra);
   const tools = (await createChannelTools(options)) as Record<
     string,
-    { execute: (input: unknown, ctx: unknown) => Promise<unknown> }
+    { description: string; execute: (input: unknown, ctx: unknown) => Promise<unknown> }
   >;
   // A run started by a message in OWN_THREAD.
   const requestContext = new RequestContext();
@@ -72,6 +72,16 @@ describe('createChannelTools', () => {
 
     await run('postMessage', { threadId: 'test:C1:1700000000.000200', message: 'hi' });
     expect(adapter.postMessage).toHaveBeenCalledWith('test:C1:1700000000.000200', expect.anything());
+  });
+
+  it('guides agents to use Markdown objects for styled posts and strings for plain text', async () => {
+    const { tools } = await setup({ directMessages: 'anyone' });
+
+    for (const name of ['postMessage', 'postChannelMessage', 'sendDirectMessage']) {
+      expect(tools[name]?.description).toContain('{ markdown:');
+      expect(tools[name]?.description).toContain('plain text');
+    }
+    expect(tools.fetchMessages?.description).not.toContain('{ markdown:');
   });
 
   it('refuses a channel outside the allowed set', async () => {
