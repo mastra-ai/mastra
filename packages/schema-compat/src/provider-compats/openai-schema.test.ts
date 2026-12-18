@@ -455,6 +455,24 @@ describe('OpenAI schema rules: validation still checks the original schema', () 
     });
   });
 
+  it('merges omission markers from disjoint allOf branches without losing required or nullable values', async () => {
+    const schema = {
+      type: 'object',
+      allOf: [
+        { type: 'object', properties: { left: S, keep: { type: ['string', 'null'] }, id: S } },
+        { type: 'object', properties: { right: S }, required: ['id'] },
+      ],
+    } as JSONSchema7;
+    const compat = layer(true).processToCompatSchema(schema);
+    expect(sentRoot(schema, true).properties.id).toEqual(S);
+    expect(await compat['~standard'].validate({ left: null, right: null, keep: null, id: '1' })).toEqual({
+      value: { left: undefined, right: undefined, keep: null, id: '1' },
+    });
+    expect(
+      (await compat['~standard'].validate({ left: null, right: null, keep: null, id: null })).issues,
+    ).toBeDefined();
+  });
+
   it('reads null as left out for an optional field next to a single-entry allOf without strict mode', async () => {
     const schema = {
       type: 'object',
