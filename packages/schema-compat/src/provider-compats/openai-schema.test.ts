@@ -868,6 +868,18 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
     expect(() => layer(strict).processToJSONSchema(schema)).toThrow(OpenAISchemaLimitError);
   });
 
+  it('normalizes optional fields inside map values with properties: {}', async () => {
+    const schema = rootFor({
+      type: 'object',
+      properties: {},
+      additionalProperties: { type: 'object', properties: { label: S } },
+    });
+    const compat = layer(false).processToCompatSchema(schema);
+    expect(await compat['~standard'].validate({ v: { a: { label: null } } })).toEqual({
+      value: { v: { a: { label: undefined } } },
+    });
+  });
+
   it('sends a z.record() field as entries in strict mode, and as written without it', () => {
     const schema = z.object({ tags: z.record(z.string(), z.string()) });
     const sent = sentRoot(schema, true);
