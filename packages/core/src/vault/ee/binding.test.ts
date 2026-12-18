@@ -93,6 +93,8 @@ it('honors a longer finite sandbox lease across pause but checks policy and reti
       sources: [
         {
           id: 'example',
+          hosts: ['example.com', '*.example.com'],
+          authorize: async () => true,
           async resolve() {
             return { headers: { authorization: 'private' } };
           },
@@ -152,6 +154,8 @@ it('refreshes cached source grants, serializes rotation and clears grants on rev
     sources: [
       {
         id: 'example',
+        hosts: ['example.com', '*.example.com'],
+        authorize: async () => true,
         async resolve() {
           return { headers: { authorization: String(++calls) }, expiresAt: new Date(Date.now() + 3600000) };
         },

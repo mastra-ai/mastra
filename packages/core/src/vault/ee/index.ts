@@ -67,7 +67,11 @@ export type NewVaultCredential =
 export interface NewVaultGrant extends VaultScope {
   owner: VaultSubject;
   label: string;
-  hosts: string[];
+  /**
+   * Required for static grants. Source grants default to the source's hosts; when given, every pattern must
+   * fall within them.
+   */
+  hosts?: string[];
   credential: NewVaultCredential;
   delegateAgentId?: string;
 }
@@ -97,7 +101,23 @@ export interface CredentialSourceRequest {
 export interface CredentialSource {
   /** Referenced by `{ type: 'source', source: id }` grants. */
   readonly id: string;
+  /**
+   * Hosts this source's credentials are meant for. Grants can only narrow this list, and requests to hosts
+   * outside it are refused even if a stored grant lists them.
+   */
+  readonly hosts: readonly string[];
+  /**
+   * Called once when a grant is created. Return `true` only if `owner` controls the referenced credential
+   * (for example, owns the connection named in `params`). Throwing or returning anything else refuses the grant.
+   */
+  authorize(input: CredentialSourceAuthorization): Promise<boolean>;
   resolve(input: CredentialSourceRequest): Promise<ResolvedCredential>;
+}
+
+export interface CredentialSourceAuthorization {
+  scope: VaultScope;
+  owner: VaultSubject;
+  params: Record<string, unknown>;
 }
 
 export type VaultRejection =
