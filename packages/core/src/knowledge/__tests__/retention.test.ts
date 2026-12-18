@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
-import type { RetentionSnapshot } from '../../storage/domains/knowledge/retention';
+import type { RetentionSnapshot } from '../../storage';
 import { InMemoryStore } from '../../storage/mock';
 
 const provenance = { author: 'agent:test' };
@@ -59,13 +59,13 @@ describe('retention dry run', () => {
     };
   });
   async function scan(cutoff = deletedAt + day) {
-    const { previewRetention } = await import('../../storage/domains/knowledge/retention');
+    const { previewRetention } = await import('../../storage');
     return store.transaction(tx => previewRetention(tx, snapshot, cutoff));
   }
   it.each(['member', 'source'])(
     'protects an already-withdrawn %s even with a fresh stamp on raw storage',
     async target => {
-      const { previewRetention } = await import('../../storage/domains/knowledge/retention');
+      const { previewRetention } = await import('../../storage');
       const entity = snapshot.groups[0]!.members[0]!.entity;
       snapshot.stamp = await rawStore.transaction(async tx => {
         const ledger = tx.withdrawals!;
@@ -157,7 +157,7 @@ describe('retention dry run', () => {
   });
   it('refuses stale previews after a hold, policy change, inventory change or withdrawal', async () => {
     const preview = await scan();
-    const { recheckRetention } = await import('../../storage/domains/knowledge/retention');
+    const { recheckRetention } = await import('../../storage');
     const check = () => store.transaction(tx => recheckRetention(tx, snapshot, preview));
     await expect(check()).resolves.toBeUndefined();
     for (const change of [
@@ -180,7 +180,7 @@ describe('retention dry run', () => {
       { ...g, id: 'b', held: true },
       { ...g, id: 'a', held: true },
     ];
-    const { previewRetention } = await import('../../storage/domains/knowledge/retention');
+    const { previewRetention } = await import('../../storage');
     const next = (cursor?: string) =>
       store.transaction(tx => previewRetention(tx, snapshot, deletedAt + day, { limit: 1, cursor }));
     const first = await next();
@@ -229,7 +229,7 @@ describe('retention dry run', () => {
     const preview = await scan(snapshot.now);
     expect(preview.groups[0]?.reason).toBe('candidate');
     await store.restoreNote({ id: note.id, provenance });
-    const { recheckRetention } = await import('../../storage/domains/knowledge/retention');
+    const { recheckRetention } = await import('../../storage');
     await expect(store.transaction(tx => recheckRetention(tx, snapshot, preview))).rejects.toMatchObject({
       name: 'KnowledgeConflictError',
     });
