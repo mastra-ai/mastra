@@ -34,6 +34,10 @@ export async function inspectPgKnowledgePagesSchema(
   return inspectKnowledgePagesSchema(await pgKnowledgeSnapshot(db, schemaName));
 }
 
+export function pgKnowledgeStateInsert(schemaName?: string): string {
+  return `INSERT INTO ${qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.state)} ("id","schemaVersion") VALUES ('knowledge', ${KNOWLEDGE_PAGES_SCHEMA_VERSION}) ON CONFLICT ("id") DO NOTHING`;
+}
+
 /** Creates the schema-4 tables, refusing (with the reset message) over anything older. */
 export async function initPgKnowledgePagesSchema(client: DbClient, schemaName?: string): Promise<void> {
   await client.tx(async tx => {
@@ -45,11 +49,13 @@ export async function initPgKnowledgePagesSchema(client: DbClient, schemaName?: 
     }
     const inspection = await inspectPgKnowledgePagesSchema(tx, schemaName);
     if (inspection.status === 'incompatible-reset-required') throw new PgKnowledgeResetRequiredError(inspection);
-    for (const statement of pgKnowledgePagesDDL(schemaName)) await tx.query(statement);
-    await tx.query(
-      `INSERT INTO ${qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.state)} ("id","schemaVersion") VALUES ('knowledge', $1) ON CONFLICT ("id") DO NOTHING`,
-      [KNOWLEDGE_PAGES_SCHEMA_VERSION],
-    );
+    const existing = await pgKnowledgeSnapshot(tx, schemaName);
+    for (const statement of pgKnowledgePagesDDL(
+      schemaName,
+      !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.links),
+    ))
+      await tx.query(statement);
+    await tx.query(pgKnowledgeStateInsert(schemaName));
   });
 }
 

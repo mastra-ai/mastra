@@ -406,6 +406,26 @@ export const MAX_KNOWLEDGE_PAGE_BODY_LINKS = 1_000;
 
 /** Longest body-link ref key core stores; a longer `[[ref]]` stays plain text. Stores may size the column to it. @experimental */
 export const MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH = 512;
+export const MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH = 512;
+
+/** @experimental Stores advertise these only after verifying their schema. */
+export interface KnowledgeLimits {
+  readonly pageDepth: number;
+  readonly linkRefLength: number;
+}
+export const EXTENDED_KNOWLEDGE_LIMITS = Object.freeze({ pageDepth: 100, linkRefLength: 8192 });
+const legacyLimits = Object.freeze({
+  pageDepth: MAX_KNOWLEDGE_PAGE_DEPTH,
+  linkRefLength: MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+});
+export function knowledgeLimits(store: { readonly knowledgeLimits?: KnowledgeLimits }): KnowledgeLimits {
+  const limits = store.knowledgeLimits;
+  if (!limits) return legacyLimits;
+  return {
+    pageDepth: Math.min(limits.pageDepth, EXTENDED_KNOWLEDGE_LIMITS.pageDepth),
+    linkRefLength: Math.min(limits.linkRefLength, EXTENDED_KNOWLEDGE_LIMITS.linkRefLength),
+  };
+}
 
 /**
  * Maximum page description in estimated tokens (tokenx), enforced by every adapter on create and
@@ -488,8 +508,8 @@ export class KnowledgeMoveTooLargeError extends Error {
 
 /** @experimental */
 export class KnowledgePageDepthError extends Error {
-  constructor(pageId: string) {
-    super(`Page ${pageId} would sit more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels below its home scope.`);
+  constructor(pageId: string, limit: number = MAX_KNOWLEDGE_PAGE_DEPTH) {
+    super(`Page ${pageId} would sit more than ${limit} levels below its home scope.`);
     this.name = 'KnowledgePageDepthError';
   }
 }
