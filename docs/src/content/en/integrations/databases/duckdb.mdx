@@ -111,37 +111,37 @@ Open **Traces** in Studio and select the run. The trace and its spans come from 
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this storage instance.',
-    isOptional: true,
-    defaultValue: "'duckdb'",
-  },
-  {
-    name: 'path',
-    type: 'string',
-    description: 'Path to the DuckDB database file. Use `:memory:` for an ephemeral in-memory database.',
-    isOptional: true,
-    defaultValue: "'mastra.duckdb'",
-  },
-  {
-    name: 'memoryLimit',
-    type: 'string',
-    description:
-      "Maximum memory DuckDB may use, such as '2GB' or '512MB'. Larger-than-memory operations spill to disk for file-backed databases. Raise this for dedicated analytical workloads.",
-    isOptional: true,
-    defaultValue: "'2GB'",
-  },
-  {
-    name: 'threads',
-    type: 'number',
-    description:
-      'Number of threads DuckDB may use. Lower this to keep queries from monopolizing all cores of a shared application server.',
-    isOptional: true,
-    defaultValue: 'one per CPU core',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+      isOptional: true,
+      defaultValue: "'duckdb'",
+    },
+    {
+      name: 'path',
+      type: 'string',
+      description: 'Path to the DuckDB database file. Use `:memory:` for an ephemeral in-memory database.',
+      isOptional: true,
+      defaultValue: "'mastra.duckdb'",
+    },
+    {
+      name: 'memoryLimit',
+      type: 'string',
+      description:
+        "Maximum memory DuckDB may use, such as '2GB' or '512MB'. Larger-than-memory operations spill to disk for file-backed databases. Raise this for dedicated analytical workloads.",
+      isOptional: true,
+      defaultValue: "'2GB'",
+    },
+    {
+      name: 'threads',
+      type: 'number',
+      description:
+        'Number of threads DuckDB may use. Lower this to keep queries from monopolizing all cores of a shared application server.',
+      isOptional: true,
+      defaultValue: 'one per CPU core',
+    },
+  ]}
 />
 
 ### Lower-level types

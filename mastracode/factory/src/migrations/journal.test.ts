@@ -1,5 +1,5 @@
 import type { CollectionSchema, FactoryStorage } from '@mastra/core/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createSharedFactoryDatabaseForTests } from '../storage/test-utils.js';
 import {
   bootstrapJournal,
@@ -23,6 +23,9 @@ const PROBE_SCHEMA: CollectionSchema = {
   name: 'factory_migrations_probe',
   columns: { id: { type: 'text', primaryKey: true }, note: { type: 'text' } },
 };
+
+// Each test opens file-backed databases; shared CI runners can take seconds to do that.
+vi.setConfig({ testTimeout: 30_000 });
 
 async function twoClients(): Promise<[FactoryStorage, FactoryStorage]> {
   const database = await createSharedFactoryDatabaseForTests();
@@ -240,7 +243,7 @@ describe('migration journal', () => {
   });
 
   it('bounds stored errors', async () => {
-    const [a] = await twoClients();
+    const a = (await (await createSharedFactoryDatabaseForTests()).connect('migrations-a')).storage;
     await bootstrapJournal(a);
     const saved = await saveScopeRow(a.ops, {
       ...emptyScopeRow('0001_probe', GLOBAL_SCOPE_KEY),

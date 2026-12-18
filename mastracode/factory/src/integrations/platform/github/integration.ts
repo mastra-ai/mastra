@@ -241,7 +241,7 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
   }
 }
 
-const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
+const REPOSITORY_TOKEN_PERMISSIONS = {
   contents: 'write',
   issues: 'write',
   pull_requests: 'write',
@@ -250,12 +250,6 @@ const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
   actions: 'read',
   statuses: 'read',
 } as const;
-
-/**
- * GitHub rejects pushes that touch `.github/workflows/` without `workflows`. Installations that
- * have not accepted it yet fall back to {@link BASE_REPOSITORY_TOKEN_PERMISSIONS}.
- */
-const REPOSITORY_TOKEN_PERMISSIONS = { ...BASE_REPOSITORY_TOKEN_PERMISSIONS, workflows: 'write' } as const;
 
 /** The Platform mints one installation token for at most this many named repositories. */
 const MAX_REPOSITORIES_PER_TOKEN = 10;
@@ -1355,34 +1349,12 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return searched ?? find(await this.listInstallationRepos(installationId));
   }
 
-  /**
-   * Mints an installation token with {@link REPOSITORY_TOKEN_PERMISSIONS}. An installation that has
-   * not accepted the `workflows` permission rejects that request outright, so retry without it
-   * rather than lose every token for the installation. If the retry fails too, the original
-   * failure surfaces.
-   */
-  async #requestInstallationToken(installationId: number, repositories: string[]): Promise<{ token: string }> {
+  /** Mints an installation token with {@link REPOSITORY_TOKEN_PERMISSIONS}. */
+  #requestInstallationToken(installationId: number, repositories: string[]): Promise<{ token: string }> {
     const path = `${API_PREFIX}/github-app/installations/${installationId}/token`;
-    try {
-      return await this.#client.request<{ token: string }>('POST', path, {
-        body: { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
-      });
-    } catch (err) {
-      if (!isTokenMintRejected(err)) throw err;
-      let token: { token: string };
-      try {
-        token = await this.#client.request<{ token: string }>('POST', path, {
-          body: { repositories, permissions: BASE_REPOSITORY_TOKEN_PERMISSIONS },
-        });
-      } catch (retryErr) {
-        // A dead installation must still reach the reinstall recovery in `getRepositoryAccess`.
-        throw isDeadInstallation(retryErr) ? retryErr : err;
-      }
-      logPlatformWarn('GitHub installation has not granted the workflows permission; minted without it', {
-        installationId,
-      });
-      return token;
-    }
+    return this.#client.request<{ token: string }>('POST', path, {
+      body: { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
+    });
   }
 
   async mintInstallationToken(installationId: number): Promise<string> {
@@ -2113,13 +2085,3 @@ function isDeadInstallation(error: unknown): boolean {
   return status === 404 || status === 409;
 }
 
-// The Platform token endpoint hides GitHub's 422 "permissions requested are not granted" behind
-// an opaque 502 `github_app_token_mint_failed`, sent as plain JSON so `problemCode` stays unset.
-// The same answer follows GitHub 5xx retries Platform gave up on, so this can also match an outage.
-const TOKEN_MINT_REJECTED_PROBLEM = 'github_app_token_mint_failed';
-const TOKEN_MINT_REJECTED_DETAIL = 'GitHub rejected the installation token request';
-
-function isTokenMintRejected(error: unknown): boolean {
-  if (platformErrorStatus(error) !== 502 || !(error instanceof MastraConnectError)) return false;
-  return error.problemCode === TOKEN_MINT_REJECTED_PROBLEM || !!error.detail?.startsWith(TOKEN_MINT_REJECTED_DETAIL);
-}

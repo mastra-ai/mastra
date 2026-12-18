@@ -72,210 +72,210 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description:
-      "Unique identifier for the server. This ID is preserved when the server is registered with Mastra and can be used to retrieve the server via getMCPServerById(). When omitted, Mastra uses the server's registration key. Without a key, including `addMCPServer(server)` with no key argument, the server keeps a generated UUID that changes when the server is recreated. Set `id` or register under a key if you need a stable ID.",
-  },
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: false,
-    description: "A descriptive name for your server (e.g., 'My Weather and Agent Server').",
-  },
-  {
-    name: 'version',
-    type: 'string',
-    isOptional: false,
-    description: "The semantic version of your server (e.g., '1.0.0').",
-  },
-  {
-    name: 'tools',
-    type: 'ToolsInput',
-    isOptional: false,
-    description:
-      'An object where keys are tool names and values are Mastra tool definitions (created with `createTool` or Vercel AI SDK). These tools will be directly exposed.',
-  },
-  {
-    name: 'agents',
-    type: 'Record<string, Agent>',
-    isOptional: true,
-    description:
-      "An object where keys are agent identifiers and values are Mastra Agent instances. Each agent will be automatically converted into a tool named `ask_<agentIdentifier>`. The agent **must** have a non-empty `description` string property defined in its constructor configuration. This description will be used in the tool's description. If an agent's description is missing or empty, an error will be thrown during MCPServer initialization.",
-  },
-  {
-    name: 'workflows',
-    type: 'Record<string, Workflow>',
-    isOptional: true,
-    description:
-      "An object where keys are workflow identifiers and values are Mastra Workflow instances. Each workflow is converted into a tool named `run_<workflowKey>`. The workflow's `inputSchema` becomes the tool's input schema. The workflow **must** have a non-empty `description` string property, which is used for the tool's description. If a workflow's description is missing or empty, an error will be thrown. The tool executes the workflow by calling `workflow.createRun()` followed by `run.start({ inputData: <tool_input> })`. If a tool name derived from an agent or workflow (e.g., `ask_myAgent` or `run_myWorkflow`) collides with an explicitly defined tool name or another derived name, the explicitly defined tool takes precedence, and a warning is logged. Agents/workflows leading to subsequent collisions are skipped.",
-  },
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: true,
-    description:
-      "Optional description of what the MCP server does. Announced to MCP clients as part of the server's identity and returned in the registry server info.",
-  },
-  {
-    name: 'title',
-    type: 'string',
-    isOptional: true,
-    description:
-      "Optional human-readable display title announced to MCP clients (e.g., 'Weather Server'). Clients fall back to `name` when it isn't set.",
-  },
-  {
-    name: 'websiteUrl',
-    type: 'string',
-    isOptional: true,
-    description: "Optional URL of the server's website, announced to MCP clients.",
-  },
-  {
-    name: 'icons',
-    type: "{ src: string; mimeType?: string; sizes?: string[]; theme?: 'light' | 'dark' }[]",
-    isOptional: true,
-    description:
-      "Optional icons clients can display for the server. `src` is an `https:` URL or a `data:` URI; `sizes` takes values like `'48x48'` or `'any'`.",
-  },
-  {
-    name: 'instructions',
-    type: 'string',
-    isOptional: true,
-    description: 'Optional instructions describing how to use the server and its features.',
-  },
-  {
-    name: 'mapAuthInfoToUser',
-    type: '({ authInfo, extra, requestContext }) => unknown | null | undefined | Promise<unknown | null | undefined>',
-    isOptional: true,
-    description:
-      'Maps MCP transport auth data from `extra.authInfo` into the `user` value used by Mastra FGA checks. Use this when an OAuth-protected MCP server is registered on a Mastra instance with an FGA provider.',
-  },
-  {
-    name: 'fga',
-    type: "{ resourceMapping?: Partial<Record<'tool' | 'tools', { fgaResourceType: string; deriveId?: ({ user, resourceId, requestContext }) => string | undefined }>>; permissionMapping?: Record<string, string> }",
-    isOptional: true,
-    description:
-      "Overrides resource and permission mappings for this MCP server's `tools/list` and `tools/call` FGA checks. Use this when MCP authorization should be scoped differently from internal agent or workflow tool execution.",
-  },
-  {
-    name: 'requestState',
-    type: '{ key?: string | Uint8Array; ttlSeconds?: number }',
-    isOptional: true,
-    description:
-      'Integrity protection for `input_required` continuation state. `key` is an HMAC key of at least 32 bytes that every instance able to answer a continuation must share; `ttlSeconds` (default 600) is how long a suspended round stays answerable. Without a key the server generates one per process. See the Asking the caller for input section.',
-  },
-  {
-    name: 'cacheHints',
-    type: 'MCPServerCacheHints',
-    isOptional: true,
-    description:
-      "Cache hints (`ttlMs` / `cacheScope`) advertised on cacheable results, keyed by operation: 'tools/list', 'prompts/list', 'resources/list', 'resources/templates/list', 'resources/read' and 'server/discover'.",
-  },
-  {
-    name: 'serverCard',
-    type: 'boolean | MCPServerCardOptions',
-    isOptional: true,
-    description:
-      'Serves an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) from `startHTTP()` at `<httpPath>/server-card`: public metadata clients and registries read before connecting. `true` derives every field from the server. An object overrides `name`, `title`, `description`, `websiteUrl`, `repository`, `icons`, or `url` (the public endpoint as an absolute `http` or `https` URL without credentials and not a template, listed in normalized form, which also lets shared caches store the card). The constructor checks the `name`, `title`, `description`, `url`, and `websiteUrl` overrides and throws on an invalid one, such as a `title` over 100 characters or a relative `websiteUrl`. `repository` and `icons` are published as given. Off by default.',
-  },
-  {
-    name: 'legacy',
-    type: "'reject' | 'stateless'",
-    isOptional: true,
-    description:
-      "How HTTP requests from 2025-era clients (those that open with `initialize`, such as VS Code and Cursor) are served. `'reject'` (default) answers them with an unsupported-protocol-version error. `'stateless'` answers each request without a session: listing and calling tools, reading resources and getting prompts work, `GET` and `DELETE` session requests get `405`, and features that need 2026-07-28 (suspend/resume, `subscriptions/listen`, events) aren't available to these clients.",
-  },
-  {
-    name: 'maxRequestBodySize',
-    type: 'number',
-    isOptional: true,
-    description:
-      'Upper bound, in bytes, on the HTTP request body the server reads from the request stream. A larger body is answered with a `413` JSON-RPC error before it is parsed, so no tool runs. It bounds only the body the server reads itself: when body-parsing middleware supplies the parsed body, this bound does not apply, so set the size limit on that parser as well. Defaults to `4194304` (4 MiB). Raise it on servers that receive large `tools/call` payloads, such as base64-encoded documents. Must be a positive number. Not applied to `stdio`, which has no request bodies.',
-  },
-  {
-    name: 'toolResult',
-    type: 'MCPServerToolResultOptions',
-    isOptional: true,
-    description:
-      "Controls how completed tool calls become MCP results. `modelOutput: true` builds the result content from each tool's `toModelOutput`, so tools can return images, audio, and files. `transform` rewrites a result before it's sent. See [Tool results](#tool-results) for details.",
-  },
-  {
-    name: 'jsonSchemaValidator',
-    type: 'jsonSchemaValidator',
-    isOptional: true,
-    description:
-      'Custom JSON Schema validator used for tool input, output and continuation answers, for runtimes where the SDK default is unavailable.',
-  },
-  {
-    name: 'repository',
-    type: 'Repository', // { url: string; source: string; id: string; }
-    isOptional: true,
-    description: "Optional repository information for the server's source code.",
-  },
-  {
-    name: 'releaseDate',
-    type: 'string', // ISO 8601
-    isOptional: true,
-    description:
-      'Optional release date of this server version (ISO 8601 string). Defaults to the time of instantiation if not provided.',
-  },
-  {
-    name: 'isLatest',
-    type: 'boolean',
-    isOptional: true,
-    description: 'Optional flag indicating if this is the latest version. Defaults to true if not provided.',
-  },
-  {
-    name: 'packageCanonical',
-    type: "'npm' | 'docker' | 'pypi' | 'crates' | string",
-    isOptional: true,
-    description:
-      "Optional canonical packaging format if the server is distributed as a package (e.g., 'npm', 'docker').",
-  },
-  {
-    name: 'packages',
-    type: 'PackageInfo[]',
-    isOptional: true,
-    description: 'Optional list of installable packages for this server.',
-  },
-  {
-    name: 'remotes',
-    type: 'RemoteInfo[]',
-    isOptional: true,
-    description: 'Optional list of remote access points for this server.',
-  },
-  {
-    name: 'resources',
-    type: 'MCPServerResources',
-    isOptional: true,
-    description:
-      'An object defining how the server should handle MCP resources. See Resource Handling section for details.',
-  },
-  {
-    name: 'prompts',
-    type: 'MCPServerPrompts',
-    isOptional: true,
-    description:
-      'An object defining how the server should handle MCP prompts. See Prompt Handling section for details.',
-  },
-  {
-    name: 'appResources',
-    type: 'AppResources',
-    isOptional: true,
-    description:
-      'A map of `ui://` URIs to app resource configurations. Each entry defines an interactive HTML UI served via the MCP Apps extension (SEP-1865). See the MCP Apps section for details.',
-  },
-  {
-    name: 'appsRequireClientSupport',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Serve MCP Apps only to clients that declare MCP Apps support. Other clients see the server as if it had no apps. See [Serving apps only to supporting clients](#serving-apps-only-to-supporting-clients).',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description:
+        "Unique identifier for the server. This ID is preserved when the server is registered with Mastra and can be used to retrieve the server via getMCPServerById(). When omitted, Mastra uses the server's registration key. Without a key, including `addMCPServer(server)` with no key argument, the server keeps a generated UUID that changes when the server is recreated. Set `id` or register under a key if you need a stable ID.",
+    },
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: false,
+      description: "A descriptive name for your server (e.g., 'My Weather and Agent Server').",
+    },
+    {
+      name: 'version',
+      type: 'string',
+      isOptional: false,
+      description: "The semantic version of your server (e.g., '1.0.0').",
+    },
+    {
+      name: 'tools',
+      type: 'ToolsInput',
+      isOptional: false,
+      description:
+        'An object where keys are tool names and values are Mastra tool definitions (created with `createTool` or Vercel AI SDK). These tools will be directly exposed.',
+    },
+    {
+      name: 'agents',
+      type: 'Record<string, Agent>',
+      isOptional: true,
+      description:
+        "An object where keys are agent identifiers and values are Mastra Agent instances. Each agent will be automatically converted into a tool named `ask_<agentIdentifier>`. The agent **must** have a non-empty `description` string property defined in its constructor configuration. This description will be used in the tool's description. If an agent's description is missing or empty, an error will be thrown during MCPServer initialization.",
+    },
+    {
+      name: 'workflows',
+      type: 'Record<string, Workflow>',
+      isOptional: true,
+      description:
+        "An object where keys are workflow identifiers and values are Mastra Workflow instances. Each workflow is converted into a tool named `run_<workflowKey>`. The workflow's `inputSchema` becomes the tool's input schema. The workflow **must** have a non-empty `description` string property, which is used for the tool's description. If a workflow's description is missing or empty, an error will be thrown. The tool executes the workflow by calling `workflow.createRun()` followed by `run.start({ inputData: <tool_input> })`. If a tool name derived from an agent or workflow (e.g., `ask_myAgent` or `run_myWorkflow`) collides with an explicitly defined tool name or another derived name, the explicitly defined tool takes precedence, and a warning is logged. Agents/workflows leading to subsequent collisions are skipped.",
+    },
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: true,
+      description:
+        "Optional description of what the MCP server does. Announced to MCP clients as part of the server's identity and returned in the registry server info.",
+    },
+    {
+      name: 'title',
+      type: 'string',
+      isOptional: true,
+      description:
+        "Optional human-readable display title announced to MCP clients (e.g., 'Weather Server'). Clients fall back to `name` when it isn't set.",
+    },
+    {
+      name: 'websiteUrl',
+      type: 'string',
+      isOptional: true,
+      description: "Optional URL of the server's website, announced to MCP clients.",
+    },
+    {
+      name: 'icons',
+      type: "{ src: string; mimeType?: string; sizes?: string[]; theme?: 'light' | 'dark' }[]",
+      isOptional: true,
+      description:
+        "Optional icons clients can display for the server. `src` is an `https:` URL or a `data:` URI; `sizes` takes values like `'48x48'` or `'any'`.",
+    },
+    {
+      name: 'instructions',
+      type: 'string',
+      isOptional: true,
+      description: 'Optional instructions describing how to use the server and its features.',
+    },
+    {
+      name: 'mapAuthInfoToUser',
+      type: '({ authInfo, extra, requestContext }) => unknown | null | undefined | Promise<unknown | null | undefined>',
+      isOptional: true,
+      description:
+        'Maps MCP transport auth data from `extra.authInfo` into the `user` value used by Mastra FGA checks. Use this when an OAuth-protected MCP server is registered on a Mastra instance with an FGA provider.',
+    },
+    {
+      name: 'fga',
+      type: "{ resourceMapping?: Partial<Record<'tool' | 'tools', { fgaResourceType: string; deriveId?: ({ user, resourceId, requestContext }) => string | undefined }>>; permissionMapping?: Record<string, string> }",
+      isOptional: true,
+      description:
+        "Overrides resource and permission mappings for this MCP server's `tools/list` and `tools/call` FGA checks. Use this when MCP authorization should be scoped differently from internal agent or workflow tool execution.",
+    },
+    {
+      name: 'requestState',
+      type: '{ key?: string | Uint8Array; ttlSeconds?: number }',
+      isOptional: true,
+      description:
+        'Integrity protection for `input_required` continuation state. `key` is an HMAC key of at least 32 bytes that every instance able to answer a continuation must share; `ttlSeconds` (default 600) is how long a suspended round stays answerable. Without a key the server generates one per process. See the Asking the caller for input section.',
+    },
+    {
+      name: 'cacheHints',
+      type: 'MCPServerCacheHints',
+      isOptional: true,
+      description:
+        "Cache hints (`ttlMs` / `cacheScope`) advertised on cacheable results, keyed by operation: 'tools/list', 'prompts/list', 'resources/list', 'resources/templates/list', 'resources/read' and 'server/discover'.",
+    },
+    {
+      name: 'serverCard',
+      type: 'boolean | MCPServerCardOptions',
+      isOptional: true,
+      description:
+        'Serves an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) from `startHTTP()` at `<httpPath>/server-card`: public metadata clients and registries read before connecting. `true` derives every field from the server. An object overrides `name`, `title`, `description`, `websiteUrl`, `repository`, `icons`, or `url` (the public endpoint as an absolute `http` or `https` URL without credentials and not a template, listed in normalized form, which also lets shared caches store the card). The constructor checks the `name`, `title`, `description`, `url`, and `websiteUrl` overrides and throws on an invalid one, such as a `title` over 100 characters or a relative `websiteUrl`. `repository` and `icons` are published as given. Off by default.',
+    },
+    {
+      name: 'legacy',
+      type: "'reject' | 'stateless'",
+      isOptional: true,
+      description:
+        "How HTTP requests from 2025-era clients (those that open with `initialize`, such as VS Code and Cursor) are served. `'reject'` (default) answers them with an unsupported-protocol-version error. `'stateless'` answers each request without a session: listing and calling tools, reading resources and getting prompts work, `GET` and `DELETE` session requests get `405`, and features that need 2026-07-28 (suspend/resume, `subscriptions/listen`, events) aren't available to these clients.",
+    },
+    {
+      name: 'maxRequestBodySize',
+      type: 'number',
+      isOptional: true,
+      description:
+        'Upper bound, in bytes, on the HTTP request body the server reads from the request stream. A larger body is answered with a `413` JSON-RPC error before it is parsed, so no tool runs. It bounds only the body the server reads itself: when body-parsing middleware supplies the parsed body, this bound does not apply, so set the size limit on that parser as well. Defaults to `4194304` (4 MiB). Raise it on servers that receive large `tools/call` payloads, such as base64-encoded documents. Must be a positive number. Not applied to `stdio`, which has no request bodies.',
+    },
+    {
+      name: 'toolResult',
+      type: 'MCPServerToolResultOptions',
+      isOptional: true,
+      description:
+        "Controls how completed tool calls become MCP results. `modelOutput: true` builds the result content from each tool's `toModelOutput`, so tools can return images, audio, and files. `transform` rewrites a result before it's sent. See [Tool results](#tool-results) for details.",
+    },
+    {
+      name: 'jsonSchemaValidator',
+      type: 'jsonSchemaValidator',
+      isOptional: true,
+      description:
+        'Custom JSON Schema validator used for tool input, output and continuation answers, for runtimes where the SDK default is unavailable.',
+    },
+    {
+      name: 'repository',
+      type: 'Repository', // { url: string; source: string; id: string; }
+      isOptional: true,
+      description: "Optional repository information for the server's source code.",
+    },
+    {
+      name: 'releaseDate',
+      type: 'string', // ISO 8601
+      isOptional: true,
+      description:
+        'Optional release date of this server version (ISO 8601 string). Defaults to the time of instantiation if not provided.',
+    },
+    {
+      name: 'isLatest',
+      type: 'boolean',
+      isOptional: true,
+      description: 'Optional flag indicating if this is the latest version. Defaults to true if not provided.',
+    },
+    {
+      name: 'packageCanonical',
+      type: "'npm' | 'docker' | 'pypi' | 'crates' | string",
+      isOptional: true,
+      description:
+        "Optional canonical packaging format if the server is distributed as a package (e.g., 'npm', 'docker').",
+    },
+    {
+      name: 'packages',
+      type: 'PackageInfo[]',
+      isOptional: true,
+      description: 'Optional list of installable packages for this server.',
+    },
+    {
+      name: 'remotes',
+      type: 'RemoteInfo[]',
+      isOptional: true,
+      description: 'Optional list of remote access points for this server.',
+    },
+    {
+      name: 'resources',
+      type: 'MCPServerResources',
+      isOptional: true,
+      description:
+        'An object defining how the server should handle MCP resources. See Resource Handling section for details.',
+    },
+    {
+      name: 'prompts',
+      type: 'MCPServerPrompts',
+      isOptional: true,
+      description:
+        'An object defining how the server should handle MCP prompts. See Prompt Handling section for details.',
+    },
+    {
+      name: 'appResources',
+      type: 'AppResources',
+      isOptional: true,
+      description:
+        'A map of `ui://` URIs to app resource configurations. Each entry defines an interactive HTML UI served via the MCP Apps extension (SEP-1865). See the MCP Apps section for details.',
+    },
+    {
+      name: 'appsRequireClientSupport',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Serve MCP Apps only to clients that declare MCP Apps support. Other clients see the server as if it had no apps. See [Serving apps only to supporting clients](#serving-apps-only-to-supporting-clients).',
+    },
+  ]}
 />
 
 ## Tool results
@@ -301,22 +301,22 @@ const server = new MCPServer({
 
 <PropertiesTable
   content={[
-  {
-    name: 'modelOutput',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      "Builds the result content from the tool's [`toModelOutput`](/docs/agents/tools#shape-output-for-the-model), the same output an agent would send to its model. Tools without `toModelOutput`, and mappers that return `undefined` or an unrecognized shape, keep the default result.",
-  },
-  {
-    name: 'transform',
-    type: '(context: { toolName: string; output: unknown; result: CallToolResult; requestContext: RequestContext }) => CallToolResult | undefined | Promise<CallToolResult | undefined>',
-    isOptional: true,
-    description:
-      'Rewrites the result of every completed tool call, including `ask_*` agent tools and `run_*` workflow tools. `output` is the raw tool output and `result` is the result the server would send, after `modelOutput` mapping. Return `undefined` to keep `result`. It runs for direct calls and tool tasks, but not for thrown tool errors or workflow tasks.',
-  },
-]}
+    {
+      name: 'modelOutput',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        "Builds the result content from the tool's [`toModelOutput`](/docs/agents/tools#shape-output-for-the-model), the same output an agent would send to its model. Tools without `toModelOutput`, and mappers that return `undefined` or an unrecognized shape, keep the default result.",
+    },
+    {
+      name: 'transform',
+      type: '(context: { toolName: string; output: unknown; result: CallToolResult; requestContext: RequestContext }) => CallToolResult | undefined | Promise<CallToolResult | undefined>',
+      isOptional: true,
+      description:
+        'Rewrites the result of every completed tool call, including `ask_*` agent tools and `run_*` workflow tools. `output` is the raw tool output and `result` is the result the server would send, after `modelOutput` mapping. Return `undefined` to keep `result`. It runs for direct calls and tool tasks, but not for thrown tool errors or workflow tasks.',
+    },
+  ]}
 />
 
 :::warning
@@ -665,33 +665,33 @@ Here are the details for the values needed by the `startHTTP` method:
 
 <PropertiesTable
   content={[
-  {
-    name: 'url',
-    type: 'URL',
-    description: 'The web address the user is requesting.',
-  },
-  {
-    name: 'httpPath',
-    type: 'string',
-    description: "The specific part of the URL where the MCP server will handle HTTP requests (e.g., '/mcp').",
-  },
-  {
-    name: 'req',
-    type: 'http.IncomingMessage',
-    description: 'The incoming request object from your web server.',
-  },
-  {
-    name: 'res',
-    type: 'http.ServerResponse',
-    description: 'The response object from your web server, used to send data back.',
-  },
-  {
-    name: 'options',
-    type: 'MCPServerHTTPRequestOptions',
-    description: 'Optional request guards. See the options table above for more details.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'url',
+      type: 'URL',
+      description: 'The web address the user is requesting.',
+    },
+    {
+      name: 'httpPath',
+      type: 'string',
+      description: "The specific part of the URL where the MCP server will handle HTTP requests (e.g., '/mcp').",
+    },
+    {
+      name: 'req',
+      type: 'http.IncomingMessage',
+      description: 'The incoming request object from your web server.',
+    },
+    {
+      name: 'res',
+      type: 'http.ServerResponse',
+      description: 'The response object from your web server, used to send data back.',
+    },
+    {
+      name: 'options',
+      type: 'MCPServerHTTPRequestOptions',
+      description: 'Optional request guards. See the options table above for more details.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `close()`
@@ -776,24 +776,24 @@ if (result.status === 'suspended') {
 
 <PropertiesTable
   content={[
-  {
-    name: 'toolId',
-    type: 'string',
-    description: 'The ID/name of the tool to execute.',
-  },
-  {
-    name: 'args',
-    type: 'unknown',
-    description: "The arguments to pass to the tool's execute function, validated against its input schema.",
-  },
-  {
-    name: 'executionContext',
-    type: 'object',
-    isOptional: true,
-    description:
-      'Optional context for the tool execution. Pass `resumeData` and `suspendPayload` to continue a suspended tool.',
-  },
-]}
+    {
+      name: 'toolId',
+      type: 'string',
+      description: 'The ID/name of the tool to execute.',
+    },
+    {
+      name: 'args',
+      type: 'unknown',
+      description: "The arguments to pass to the tool's execute function, validated against its input schema.",
+    },
+    {
+      name: 'executionContext',
+      type: 'object',
+      isOptional: true,
+      description:
+        'Optional context for the tool execution. Pass `resumeData` and `suspendPayload` to continue a suspended tool.',
+    },
+  ]}
 />
 
 ### `tools()`
@@ -1365,44 +1365,44 @@ Return `subject` from your validator when you can. The server binds `input_requi
 
 <PropertiesTable
   content={[
-  {
-    name: 'oauth.resource',
-    type: 'string',
-    description: 'The canonical URL of your MCP server. This is returned in Protected Resource Metadata.',
-  },
-  {
-    name: 'oauth.authorizationServers',
-    type: 'string[]',
-    description: 'URLs of authorization servers that can issue tokens for this resource.',
-  },
-  {
-    name: 'oauth.scopesSupported',
-    type: 'string[]',
-    isOptional: true,
-    defaultValue: "['mcp:read', 'mcp:write']",
-    description: 'Scopes supported by this MCP server.',
-  },
-  {
-    name: 'oauth.resourceName',
-    type: 'string',
-    isOptional: true,
-    description: 'Human-readable name for this resource server.',
-  },
-  {
-    name: 'oauth.validateToken',
-    type: '(token: string, resource: string) => Promise<TokenValidationResult>',
-    isOptional: true,
-    description:
-      'Function to validate access tokens. If not provided, tokens are accepted without validation (NOT recommended for production).',
-  },
-  {
-    name: 'mcpPath',
-    type: 'string',
-    isOptional: true,
-    defaultValue: "'/mcp'",
-    description: 'Path where the MCP endpoint is served. Only requests to this path require authentication.',
-  },
-]}
+    {
+      name: 'oauth.resource',
+      type: 'string',
+      description: 'The canonical URL of your MCP server. This is returned in Protected Resource Metadata.',
+    },
+    {
+      name: 'oauth.authorizationServers',
+      type: 'string[]',
+      description: 'URLs of authorization servers that can issue tokens for this resource.',
+    },
+    {
+      name: 'oauth.scopesSupported',
+      type: 'string[]',
+      isOptional: true,
+      defaultValue: "['mcp:read', 'mcp:write']",
+      description: 'Scopes supported by this MCP server.',
+    },
+    {
+      name: 'oauth.resourceName',
+      type: 'string',
+      isOptional: true,
+      description: 'Human-readable name for this resource server.',
+    },
+    {
+      name: 'oauth.validateToken',
+      type: '(token: string, resource: string) => Promise<TokenValidationResult>',
+      isOptional: true,
+      description:
+        'Function to validate access tokens. If not provided, tokens are accepted without validation (NOT recommended for production).',
+    },
+    {
+      name: 'mcpPath',
+      type: 'string',
+      isOptional: true,
+      defaultValue: "'/mcp'",
+      description: 'Path where the MCP endpoint is served. Only requests to this path require authentication.',
+    },
+  ]}
 />
 
 ## Authentication context
@@ -1758,49 +1758,49 @@ The `appResources` option lets you serve interactive HTML UIs from your MCP serv
 
 <PropertiesTable
   content={[
-  {
-    name: 'Key (URI)',
-    type: 'string',
-    description: 'A `ui://` URI that identifies the app resource (e.g., `ui://calculator/main`).',
-  },
-]}
+    {
+      name: 'Key (URI)',
+      type: 'string',
+      description: 'A `ui://` URI that identifies the app resource (e.g., `ui://calculator/main`).',
+    },
+  ]}
 />
 
 Each value is an `AppResource` object:
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: false,
-    description: 'Display name for the UI resource.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: true,
-    description: 'Optional description of the UI resource.',
-  },
-  {
-    name: 'html',
-    type: 'string',
-    isOptional: true,
-    description: 'Inline HTML content for the UI. Provide either `html` or `htmlPath`.',
-  },
-  {
-    name: 'htmlPath',
-    type: 'string',
-    isOptional: true,
-    description: 'Path to an HTML file. Resolved at server startup. Provide either `html` or `htmlPath`.',
-  },
-  {
-    name: 'meta',
-    type: 'McpUiResourceMeta',
-    isOptional: true,
-    description: 'UI resource metadata (CSP, permissions, rendering preferences) from the official ext-apps SDK.',
-  },
-]}
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: false,
+      description: 'Display name for the UI resource.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: true,
+      description: 'Optional description of the UI resource.',
+    },
+    {
+      name: 'html',
+      type: 'string',
+      isOptional: true,
+      description: 'Inline HTML content for the UI. Provide either `html` or `htmlPath`.',
+    },
+    {
+      name: 'htmlPath',
+      type: 'string',
+      isOptional: true,
+      description: 'Path to an HTML file. Resolved at server startup. Provide either `html` or `htmlPath`.',
+    },
+    {
+      name: 'meta',
+      type: 'McpUiResourceMeta',
+      isOptional: true,
+      description: 'UI resource metadata (CSP, permissions, rendering preferences) from the official ext-apps SDK.',
+    },
+  ]}
 />
 
 ### Example
@@ -1907,40 +1907,40 @@ A `SKILL.md` must start with frontmatter that has a `name` matching its folder a
 
 <PropertiesTable
   content={[
-  {
-    name: 'files',
-    type: 'Record<string, string | Uint8Array> | SkillFilesystem | SkillFiles',
-    isOptional: false,
-    description:
-      "Where the skill files are: an object of contents, a filesystem with `readdir` and `readFile`, or an MCP SDK `SkillFiles` adapter. Files outside a skill folder aren't served. Pass `source` instead to serve your own `SkillSource`.",
-  },
-  {
-    name: 'root',
-    type: 'string',
-    isOptional: true,
-    description: 'Folder within `files` that holds the skills. Defaults to its root.',
-  },
-  {
-    name: 'prefix',
-    type: 'string',
-    isOptional: true,
-    description:
-      "Path served before every skill. With `prefix: 'acme'`, a skill is served at `skill://acme/<skill>/SKILL.md`.",
-  },
-  {
-    name: 'pageSize',
-    type: 'number',
-    isOptional: true,
-    description: 'Entries per page of `skills/list` and `resources/directory/read`. Defaults to `100`.',
-  },
-  {
-    name: 'cacheHint',
-    type: "{ ttlMs: number; cacheScope: 'public' | 'private' }",
-    isOptional: true,
-    description:
-      "How long clients may cache listings and directory reads. Defaults to `{ ttlMs: 0, cacheScope: 'private' }`.",
-  },
-]}
+    {
+      name: 'files',
+      type: 'Record<string, string | Uint8Array> | SkillFilesystem | SkillFiles',
+      isOptional: false,
+      description:
+        "Where the skill files are: an object of contents, a filesystem with `readdir` and `readFile`, or an MCP SDK `SkillFiles` adapter. Files outside a skill folder aren't served. Pass `source` instead to serve your own `SkillSource`.",
+    },
+    {
+      name: 'root',
+      type: 'string',
+      isOptional: true,
+      description: 'Folder within `files` that holds the skills. Defaults to its root.',
+    },
+    {
+      name: 'prefix',
+      type: 'string',
+      isOptional: true,
+      description:
+        "Path served before every skill. With `prefix: 'acme'`, a skill is served at `skill://acme/<skill>/SKILL.md`.",
+    },
+    {
+      name: 'pageSize',
+      type: 'number',
+      isOptional: true,
+      description: 'Entries per page of `skills/list` and `resources/directory/read`. Defaults to `100`.',
+    },
+    {
+      name: 'cacheHint',
+      type: "{ ttlMs: number; cacheScope: 'public' | 'private' }",
+      isOptional: true,
+      description:
+        "How long clients may cache listings and directory reads. Defaults to `{ ttlMs: 0, cacheScope: 'private' }`.",
+    },
+  ]}
 />
 
 ### Custom skill sources
@@ -2047,67 +2047,67 @@ const ticketCreated = defineEvent({
 
 <PropertiesTable
   content={[
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: true,
-    description: 'Description returned by `events/list`.',
-  },
-  {
-    name: 'inputSchema',
-    type: 'StandardSchemaWithJSON',
-    isOptional: true,
-    description:
-      'Schema for the subscription `arguments`. Advertised as JSON Schema. Arguments that fail validation are rejected with error `-32602`, and `match` and `poll` receive the parsed value.',
-  },
-  {
-    name: 'payloadSchema',
-    type: 'StandardSchemaWithJSON',
-    isOptional: true,
-    description: 'Schema for the event `data`. Advertised as JSON Schema and enforced by `server.events.emit()`.',
-  },
-  {
-    name: 'match',
-    type: '(args, data) => boolean',
-    isOptional: true,
-    description:
-      'Decides whether an emitted event reaches a subscription with these arguments. Applies to push streams and to polls served from the buffer. Defaults to delivering every event.',
-  },
-  {
-    name: 'authorize',
-    type: '(context) => boolean | Promise<boolean>',
-    isOptional: true,
-    description:
-      "Decides whether the caller may receive this type with these arguments. Receives `arguments`, `requestContext` and `delivery` (`'poll'`, `'push'` or `'webhook'`). Runs on every `events/poll`, before a `poll` source is called, on every `events/stream` open, and on every webhook `events/subscribe`, including refreshes. Returning `false` rejects the request with `-32024`. A refresh that is denied also removes the webhook subscription. If it throws, the client gets a generic `-32603` error and the details are logged on the server. Defaults to allowing every caller.",
-  },
-  {
-    name: 'poll',
-    type: '(context) => Promise<MCPServerEventPollResult>',
-    isOptional: true,
-    description:
-      'Pull source for `events/poll`. Receives `arguments`, `cursor` (`null` means start from now), `maxEvents`, `maxAgeMs`, `requestContext` and `signal`. Returns `{ events, cursor, hasMore?, nextPollMs?, truncated? }`. Each event needs `data` and a stable `eventId` (clients dedupe by it, so return the same id whenever the same occurrence is polled); when `cursor` is `null`, resolve the starting position once, and return the id of the last occurrence, or that starting position when the result is empty; a missing `timestamp` defaults to now. If `poll` or `match` throws, the client gets a generic `-32603` error and the details are logged on the server.',
-  },
-  {
-    name: 'delivery',
-    type: "Array<'poll' | 'push' | 'webhook'>",
-    isOptional: true,
-    description:
-      'Restricts the advertised delivery modes to this list. It only narrows the modes from the table below, and a definition left with no mode throws when the server is constructed.',
-  },
-  {
-    name: 'bufferSize',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description: 'Number of emitted events kept in memory for replay and buffered polls.',
-  },
-  {
-    name: 'pollIntervalMs',
-    type: 'number',
-    isOptional: true,
-    description: '`nextPollMs` suggested to clients that poll the buffer.',
-  },
-]}
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: true,
+      description: 'Description returned by `events/list`.',
+    },
+    {
+      name: 'inputSchema',
+      type: 'StandardSchemaWithJSON',
+      isOptional: true,
+      description:
+        'Schema for the subscription `arguments`. Advertised as JSON Schema. Arguments that fail validation are rejected with error `-32602`, and `match` and `poll` receive the parsed value.',
+    },
+    {
+      name: 'payloadSchema',
+      type: 'StandardSchemaWithJSON',
+      isOptional: true,
+      description: 'Schema for the event `data`. Advertised as JSON Schema and enforced by `server.events.emit()`.',
+    },
+    {
+      name: 'match',
+      type: '(args, data) => boolean',
+      isOptional: true,
+      description:
+        'Decides whether an emitted event reaches a subscription with these arguments. Applies to push streams and to polls served from the buffer. Defaults to delivering every event.',
+    },
+    {
+      name: 'authorize',
+      type: '(context) => boolean | Promise<boolean>',
+      isOptional: true,
+      description:
+        "Decides whether the caller may receive this type with these arguments. Receives `arguments`, `requestContext` and `delivery` (`'poll'`, `'push'` or `'webhook'`). Runs on every `events/poll`, before a `poll` source is called, on every `events/stream` open, and on every webhook `events/subscribe`, including refreshes. Returning `false` rejects the request with `-32024`. A refresh that is denied also removes the webhook subscription. If it throws, the client gets a generic `-32603` error and the details are logged on the server. Defaults to allowing every caller.",
+    },
+    {
+      name: 'poll',
+      type: '(context) => Promise<MCPServerEventPollResult>',
+      isOptional: true,
+      description:
+        'Pull source for `events/poll`. Receives `arguments`, `cursor` (`null` means start from now), `maxEvents`, `maxAgeMs`, `requestContext` and `signal`. Returns `{ events, cursor, hasMore?, nextPollMs?, truncated? }`. Each event needs `data` and a stable `eventId` (clients dedupe by it, so return the same id whenever the same occurrence is polled); when `cursor` is `null`, resolve the starting position once, and return the id of the last occurrence, or that starting position when the result is empty; a missing `timestamp` defaults to now. If `poll` or `match` throws, the client gets a generic `-32603` error and the details are logged on the server.',
+    },
+    {
+      name: 'delivery',
+      type: "Array<'poll' | 'push' | 'webhook'>",
+      isOptional: true,
+      description:
+        'Restricts the advertised delivery modes to this list. It only narrows the modes from the table below, and a definition left with no mode throws when the server is constructed.',
+    },
+    {
+      name: 'bufferSize',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description: 'Number of emitted events kept in memory for replay and buffered polls.',
+    },
+    {
+      name: 'pollIntervalMs',
+      type: 'number',
+      isOptional: true,
+      description: '`nextPollMs` suggested to clients that poll the buffer.',
+    },
+  ]}
 />
 
 ### Delivery modes
@@ -2133,36 +2133,36 @@ When no other message has been sent for `heartbeatIntervalMs`, the stream sends 
 
 <PropertiesTable
   content={[
-  {
-    name: 'heartbeatIntervalMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '30000',
-    description: 'Longest gap between messages on a push stream.',
-  },
-  {
-    name: 'listPageSize',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '100',
-    description: 'Number of event types per `events/list` page.',
-  },
-  {
-    name: 'maxStreams',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1024',
-    description:
-      'Most push streams open at once across all clients. Further `events/stream` requests are rejected with `-32025` until one closes. A Mastra client retries the rejection when reconnecting an established subscription; a new `subscribe()` call rejects with it.',
-  },
-  {
-    name: 'webhook',
-    type: 'MCPServerWebhookOptions',
-    isOptional: true,
-    description:
-      "Enables [webhook delivery](#webhook-delivery) for event types without a `poll` source. Without it, the server doesn't advertise `webhook` or answer `events/subscribe`.",
-  },
-]}
+    {
+      name: 'heartbeatIntervalMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '30000',
+      description: 'Longest gap between messages on a push stream.',
+    },
+    {
+      name: 'listPageSize',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '100',
+      description: 'Number of event types per `events/list` page.',
+    },
+    {
+      name: 'maxStreams',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1024',
+      description:
+        'Most push streams open at once across all clients. Further `events/stream` requests are rejected with `-32025` until one closes. A Mastra client retries the rejection when reconnecting an established subscription; a new `subscribe()` call rejects with it.',
+    },
+    {
+      name: 'webhook',
+      type: 'MCPServerWebhookOptions',
+      isOptional: true,
+      description:
+        "Enables [webhook delivery](#webhook-delivery) for event types without a `poll` source. Without it, the server doesn't advertise `webhook` or answer `events/subscribe`.",
+    },
+  ]}
 />
 
 ### Webhook delivery
@@ -2197,107 +2197,107 @@ The server enforces these rules:
 
 <PropertiesTable
   content={[
-  {
-    name: 'ttl',
-    type: '{ defaultMs?: number; minMs?: number; maxMs?: number }',
-    isOptional: true,
-    description:
-      'Subscription lifetime granted when the client omits `ttlMs`, and the bounds a requested `ttlMs` is clamped to. Defaults to 30 minutes, 60 seconds, and 24 hours.',
-  },
-  {
-    name: 'allowNoExpiry',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      "Grants `ttlMs: null` requests a subscription that never expires. Otherwise they get `ttl.maxMs`. Only enable it with a durable `store`, because clients with no-expiry subscriptions don't need to refresh after a server restart.",
-  },
-  {
-    name: 'store',
-    type: 'WebhookSubscriptionStore',
-    isOptional: true,
-    defaultValue: 'InMemoryWebhookSubscriptionStore',
-    description:
-      'Stores subscription records (identity, secret, expiry) with async `get`, `set`, `delete`, and `list` methods. The default keeps them in memory, so subscriptions are lost on restart until clients refresh.',
-  },
-  {
-    name: 'url',
-    type: '{ allowPrivate?: boolean; allowInsecure?: boolean; lookup?: WebhookLookup }',
-    isOptional: true,
-    description:
-      'Callback URL policy. `allowPrivate` accepts non-public addresses and `allowInsecure` accepts `http`. Use them for local development only. `lookup` replaces DNS resolution.',
-  },
-  {
-    name: 'allowedUrls',
-    type: '(url: URL) => boolean',
-    isOptional: true,
-    description: 'Returns `true` for URLs you trust, which then skip the verification challenge.',
-  },
-  {
-    name: 'verificationTtlMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '86400000',
-    description: 'How long a successful verification is remembered for a caller and URL.',
-  },
-  {
-    name: 'timeoutMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '5000',
-    description: 'Timeout for each delivery attempt.',
-  },
-  {
-    name: 'retry',
-    type: '{ maxAttempts?: number; initialDelayMs?: number; maxDelayMs?: number; maxWindowMs?: number }',
-    isOptional: true,
-    description:
-      "Retry policy for each occurrence. Defaults to 5 attempts, a 1 second initial delay, a 5 minute maximum delay, and a 15 minute window. Time spent suspended doesn't count against the window.",
-  },
-  {
-    name: 'suspend',
-    type: '{ windowMs?: number; minAttempts?: number; failureRate?: number }',
-    isOptional: true,
-    description:
-      'Suspends a subscription when at least `failureRate` of at least `minAttempts` attempts fail within `windowMs`. Defaults to 0.95, 100, and 60 minutes.',
-  },
-  {
-    name: 'maxPending',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description:
-      'Undelivered occurrences kept per subscription. On overflow the oldest are dropped and the client receives a `gap` body, so it reports `truncated: true`.',
-  },
-  {
-    name: 'maxSubscriptions',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description:
-      'Most webhook subscriptions this process keeps across all callers. New subscriptions past the limit are rejected with `-32025`, and a Mastra client falls back to push or poll unless it forced webhook delivery. Refreshing an existing subscription still works.',
-  },
-  {
-    name: 'maxSubscriptionsPerPrincipal',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '100',
-    description: 'Most webhook subscriptions one authenticated caller can hold.',
-  },
-  {
-    name: 'secretGraceMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '300000',
-    description: 'After a client rotates its secret, deliveries are signed with both secrets for this long.',
-  },
-  {
-    name: 'transport',
-    type: 'WebhookTransport',
-    isOptional: true,
-    description: 'Replaces the HTTP client that sends deliveries, for example in tests.',
-  },
-]}
+    {
+      name: 'ttl',
+      type: '{ defaultMs?: number; minMs?: number; maxMs?: number }',
+      isOptional: true,
+      description:
+        'Subscription lifetime granted when the client omits `ttlMs`, and the bounds a requested `ttlMs` is clamped to. Defaults to 30 minutes, 60 seconds, and 24 hours.',
+    },
+    {
+      name: 'allowNoExpiry',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        "Grants `ttlMs: null` requests a subscription that never expires. Otherwise they get `ttl.maxMs`. Only enable it with a durable `store`, because clients with no-expiry subscriptions don't need to refresh after a server restart.",
+    },
+    {
+      name: 'store',
+      type: 'WebhookSubscriptionStore',
+      isOptional: true,
+      defaultValue: 'InMemoryWebhookSubscriptionStore',
+      description:
+        'Stores subscription records (identity, secret, expiry) with async `get`, `set`, `delete`, and `list` methods. The default keeps them in memory, so subscriptions are lost on restart until clients refresh.',
+    },
+    {
+      name: 'url',
+      type: '{ allowPrivate?: boolean; allowInsecure?: boolean; lookup?: WebhookLookup }',
+      isOptional: true,
+      description:
+        'Callback URL policy. `allowPrivate` accepts non-public addresses and `allowInsecure` accepts `http`. Use them for local development only. `lookup` replaces DNS resolution.',
+    },
+    {
+      name: 'allowedUrls',
+      type: '(url: URL) => boolean',
+      isOptional: true,
+      description: 'Returns `true` for URLs you trust, which then skip the verification challenge.',
+    },
+    {
+      name: 'verificationTtlMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '86400000',
+      description: 'How long a successful verification is remembered for a caller and URL.',
+    },
+    {
+      name: 'timeoutMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '5000',
+      description: 'Timeout for each delivery attempt.',
+    },
+    {
+      name: 'retry',
+      type: '{ maxAttempts?: number; initialDelayMs?: number; maxDelayMs?: number; maxWindowMs?: number }',
+      isOptional: true,
+      description:
+        "Retry policy for each occurrence. Defaults to 5 attempts, a 1 second initial delay, a 5 minute maximum delay, and a 15 minute window. Time spent suspended doesn't count against the window.",
+    },
+    {
+      name: 'suspend',
+      type: '{ windowMs?: number; minAttempts?: number; failureRate?: number }',
+      isOptional: true,
+      description:
+        'Suspends a subscription when at least `failureRate` of at least `minAttempts` attempts fail within `windowMs`. Defaults to 0.95, 100, and 60 minutes.',
+    },
+    {
+      name: 'maxPending',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description:
+        'Undelivered occurrences kept per subscription. On overflow the oldest are dropped and the client receives a `gap` body, so it reports `truncated: true`.',
+    },
+    {
+      name: 'maxSubscriptions',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description:
+        'Most webhook subscriptions this process keeps across all callers. New subscriptions past the limit are rejected with `-32025`, and a Mastra client falls back to push or poll unless it forced webhook delivery. Refreshing an existing subscription still works.',
+    },
+    {
+      name: 'maxSubscriptionsPerPrincipal',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '100',
+      description: 'Most webhook subscriptions one authenticated caller can hold.',
+    },
+    {
+      name: 'secretGraceMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '300000',
+      description: 'After a client rotates its secret, deliveries are signed with both secrets for this long.',
+    },
+    {
+      name: 'transport',
+      type: 'WebhookTransport',
+      isOptional: true,
+      description: 'Replaces the HTTP client that sends deliveries, for example in tests.',
+    },
+  ]}
 />
 
 ### `server.events.emit(name, data, options?)`
@@ -2356,104 +2356,104 @@ The server creates the task before it answers, so a `tasks/get` sent right after
 
 <PropertiesTable
   content={[
-  {
-    name: 'default',
-    type: "'off' | 'auto' | 'always'",
-    isOptional: true,
-    defaultValue: "'off'",
-    description:
-      "Mode for every tool, workflow and agent not listed in `tools`, `workflows` or `agents`, including tools added later with `toolActions.add()`. It covers `run_*` and `ask_*` tools too, so `default: 'always'` serves every workflow and agent as a task; list one as `'off'` to keep it synchronous.",
-  },
-  {
-    name: 'tools',
-    type: "Record<string, 'off' | 'auto' | 'always' | { mode; syncWindowMs?; ttlMs?; recover? }>",
-    isOptional: true,
-    description:
-      "Mode per tool name. `syncWindowMs` (default `2000`) is how long `'auto'` waits for a synchronous answer. `ttlMs` and `recover` override `tasks.ttlMs` and `tasks.recover` for that tool. A name that isn't one of the server's tools throws when the server is created.",
-  },
-  {
-    name: 'required',
-    type: 'string[]',
-    isOptional: true,
-    description:
-      "Tools that only run as tasks, by the name clients call: a tool's key, `run_<workflow>` or `ask_<agent>`. A client that didn't declare the extension gets error `-32021` instead of a synchronous answer. Each name must be served as a task.",
-  },
-  {
-    name: 'ttlMs',
-    type: 'number | null',
-    isOptional: true,
-    defaultValue: '86400000',
-    description:
-      'How long a task is kept after it is created, in milliseconds. A task still running when it expires is aborted and ends `failed`. With the in-memory store, `null` keeps tasks until the server closes, and finished results stay in memory until their TTL ends; `maxRetainedTasksPerClient` and `maxRetainedTasks` bound how many it holds. A task with a `null` TTL counts against them until the server closes. In Mastra storage, the server deletes the row of a finished task once its TTL ends, `null` keeps the row until you delete it, and a task still running after about 24.8 days (the longest timer Node.js supports) ends `failed`.',
-  },
-  {
-    name: 'recover',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Whether a tool or agent task whose server stopped mid-run runs again from the start on another instance. Only applies to tasks kept in Mastra storage. Workflow tasks ignore it, see [Workflow tasks](#workflow-tasks). See [Recovery after a crash](#recovery-after-a-crash).',
-  },
-  {
-    name: 'store',
-    type: 'MCPTaskStore',
-    isOptional: true,
-    description:
-      'Where tasks are kept. By default, a server registered on a Mastra instance with background tasks keeps them in Mastra storage (see [Tasks across instances](#tasks-across-instances)); any other server keeps them in memory, in this process.',
-  },
-  {
-    name: 'maxOpenTasksPerClient',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '100',
-    description:
-      'Most open tasks (`working` or `input_required`) one caller can hold. See [open task caps](#open-task-caps).',
-  },
-  {
-    name: 'maxOpenTasks',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description: 'Most open tasks across all callers. See [open task caps](#open-task-caps).',
-  },
-  {
-    name: 'maxRetainedTasksPerClient',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description:
-      'Most tasks one caller can have in the store, open or finished, until each is forgotten. Only the in-memory store enforces it. See [retained task caps](#retained-task-caps).',
-  },
-  {
-    name: 'maxRetainedTasks',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10000',
-    description:
-      'Most tasks in the store across all callers, open or finished. See [retained task caps](#retained-task-caps).',
-  },
-  {
-    name: 'authorize',
-    type: '(context: { principal: string; task: MCPDetailedTask; requestContext: RequestContext }) => boolean | Promise<boolean>',
-    isOptional: true,
-    description:
-      'Runs on every `tasks/get`, `tasks/update` and `tasks/cancel`, after the caller is matched to the task. Return `false` to refuse; the caller gets the same error as for an unknown task.',
-  },
-  {
-    name: 'workflows',
-    type: "Record<string, 'off' | 'auto' | 'always' | { mode; syncWindowMs?; ttlMs? }>",
-    isOptional: true,
-    description:
-      "Mode per workflow key, for its `run_<key>` tool. A key that isn't one of the server's `workflows` throws when the server is created. See [Workflow tasks](#workflow-tasks).",
-  },
-  {
-    name: 'agents',
-    type: "Record<string, 'off' | 'auto' | 'always' | { mode; syncWindowMs?; ttlMs?; recover? }>",
-    isOptional: true,
-    description:
-      "Mode per agent key, for its `ask_<key>` tool. A key that isn't one of the server's `agents` throws when the server is created. See [Agent tasks](#agent-tasks).",
-  },
-]}
+    {
+      name: 'default',
+      type: "'off' | 'auto' | 'always'",
+      isOptional: true,
+      defaultValue: "'off'",
+      description:
+        "Mode for every tool, workflow and agent not listed in `tools`, `workflows` or `agents`, including tools added later with `toolActions.add()`. It covers `run_*` and `ask_*` tools too, so `default: 'always'` serves every workflow and agent as a task; list one as `'off'` to keep it synchronous.",
+    },
+    {
+      name: 'tools',
+      type: "Record<string, 'off' | 'auto' | 'always' | { mode; syncWindowMs?; ttlMs?; recover? }>",
+      isOptional: true,
+      description:
+        "Mode per tool name. `syncWindowMs` (default `2000`) is how long `'auto'` waits for a synchronous answer. `ttlMs` and `recover` override `tasks.ttlMs` and `tasks.recover` for that tool. A name that isn't one of the server's tools throws when the server is created.",
+    },
+    {
+      name: 'required',
+      type: 'string[]',
+      isOptional: true,
+      description:
+        "Tools that only run as tasks, by the name clients call: a tool's key, `run_<workflow>` or `ask_<agent>`. A client that didn't declare the extension gets error `-32021` instead of a synchronous answer. Each name must be served as a task.",
+    },
+    {
+      name: 'ttlMs',
+      type: 'number | null',
+      isOptional: true,
+      defaultValue: '86400000',
+      description:
+        'How long a task is kept after it is created, in milliseconds. A task still running when it expires is aborted and ends `failed`. With the in-memory store, `null` keeps tasks until the server closes, and finished results stay in memory until their TTL ends; `maxRetainedTasksPerClient` and `maxRetainedTasks` bound how many it holds. A task with a `null` TTL counts against them until the server closes. In Mastra storage, the server deletes the row of a finished task once its TTL ends, `null` keeps the row until you delete it, and a task still running after about 24.8 days (the longest timer Node.js supports) ends `failed`.',
+    },
+    {
+      name: 'recover',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Whether a tool or agent task whose server stopped mid-run runs again from the start on another instance. Only applies to tasks kept in Mastra storage. Workflow tasks ignore it, see [Workflow tasks](#workflow-tasks). See [Recovery after a crash](#recovery-after-a-crash).',
+    },
+    {
+      name: 'store',
+      type: 'MCPTaskStore',
+      isOptional: true,
+      description:
+        'Where tasks are kept. By default, a server registered on a Mastra instance with background tasks keeps them in Mastra storage (see [Tasks across instances](#tasks-across-instances)); any other server keeps them in memory, in this process.',
+    },
+    {
+      name: 'maxOpenTasksPerClient',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '100',
+      description:
+        'Most open tasks (`working` or `input_required`) one caller can hold. See [open task caps](#open-task-caps).',
+    },
+    {
+      name: 'maxOpenTasks',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description: 'Most open tasks across all callers. See [open task caps](#open-task-caps).',
+    },
+    {
+      name: 'maxRetainedTasksPerClient',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description:
+        'Most tasks one caller can have in the store, open or finished, until each is forgotten. Only the in-memory store enforces it. See [retained task caps](#retained-task-caps).',
+    },
+    {
+      name: 'maxRetainedTasks',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10000',
+      description:
+        'Most tasks in the store across all callers, open or finished. See [retained task caps](#retained-task-caps).',
+    },
+    {
+      name: 'authorize',
+      type: '(context: { principal: string; task: MCPDetailedTask; requestContext: RequestContext }) => boolean | Promise<boolean>',
+      isOptional: true,
+      description:
+        'Runs on every `tasks/get`, `tasks/update` and `tasks/cancel`, after the caller is matched to the task. Return `false` to refuse; the caller gets the same error as for an unknown task.',
+    },
+    {
+      name: 'workflows',
+      type: "Record<string, 'off' | 'auto' | 'always' | { mode; syncWindowMs?; ttlMs? }>",
+      isOptional: true,
+      description:
+        "Mode per workflow key, for its `run_<key>` tool. A key that isn't one of the server's `workflows` throws when the server is created. See [Workflow tasks](#workflow-tasks).",
+    },
+    {
+      name: 'agents',
+      type: "Record<string, 'off' | 'auto' | 'always' | { mode; syncWindowMs?; ttlMs?; recover? }>",
+      isOptional: true,
+      description:
+        "Mode per agent key, for its `ask_<key>` tool. A key that isn't one of the server's `agents` throws when the server is created. See [Agent tasks](#agent-tasks).",
+    },
+  ]}
 />
 
 ### Access to tasks

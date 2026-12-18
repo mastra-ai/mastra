@@ -54,76 +54,76 @@ slackChannelTools({ channels: 'selected', channelIds: ['slack:C024BE91L', 'slack
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'SlackChannelToolsOptions',
-    description: 'Optional tool filtering, conversation scope, and transport configuration.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'SlackChannelToolsOptions',
-        parameters: [
-          {
-            name: 'allowTools',
-            type: 'string[]',
-            description:
-              'Restrict the returned toolset to these tool keys. Entries containing * are globs. Mutually exclusive with disallowTools.',
-            isOptional: true,
-          },
-          {
-            name: 'disallowTools',
-            type: 'string[]',
-            description:
-              'Remove these tool keys from the returned toolset. Entries containing * are globs. Mutually exclusive with allowTools.',
-            isOptional: true,
-          },
-          {
-            name: 'channels',
-            type: "'session' | 'selected' | 'all'",
-            description:
-              "Which channels conversation runs may use: only the conversation's own channel (session, the default), that channel plus channelIds (selected), or any channel the bot is a member of (all).",
-            isOptional: true,
-          },
-          {
-            name: 'channelIds',
-            type: 'string[]',
-            description:
-              "Full channel ids (for example slack:C0123ABC) conversation runs may also use when channels is 'selected'.",
-            isOptional: true,
-          },
-          {
-            name: 'access',
-            type: "'read' | 'post'",
-            description:
-              "post (the default) lets conversation runs post wherever they can read; read lets them read those channels but post only in the conversation's own channel.",
-            isOptional: true,
-          },
-          {
-            name: 'directMessages',
-            type: "'none' | 'anyone'",
-            description:
-              "anyone allows slack_open_dm in conversations. Other people's direct messages with the bot are never readable either way. Defaults to none.",
-            isOptional: true,
-          },
-          {
-            name: 'scope',
-            type: 'ChannelToolScope',
-            description:
-              'A fixed conversation scope for every call, from createChannelToolScope. Without it, each call resolves the conversation the run is in.',
-            isOptional: true,
-          },
-          {
-            name: 'fetch',
-            type: 'typeof globalThis.fetch',
-            description:
-              'Transport override for tests and demos. Requests stay pinned to https://slack.com/api/ regardless of the implementation passed here.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'SlackChannelToolsOptions',
+      description: 'Optional tool filtering, conversation scope, and transport configuration.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'SlackChannelToolsOptions',
+          parameters: [
+            {
+              name: 'allowTools',
+              type: 'string[]',
+              description:
+                'Restrict the returned toolset to these tool keys. Entries containing * are globs. Mutually exclusive with disallowTools.',
+              isOptional: true,
+            },
+            {
+              name: 'disallowTools',
+              type: 'string[]',
+              description:
+                'Remove these tool keys from the returned toolset. Entries containing * are globs. Mutually exclusive with allowTools.',
+              isOptional: true,
+            },
+            {
+              name: 'channels',
+              type: "'session' | 'selected' | 'all'",
+              description:
+                "Which channels conversation runs may use: only the conversation's own channel (session, the default), that channel plus channelIds (selected), or any channel the bot is a member of (all).",
+              isOptional: true,
+            },
+            {
+              name: 'channelIds',
+              type: 'string[]',
+              description:
+                "Full channel ids (for example slack:C0123ABC) conversation runs may also use when channels is 'selected'.",
+              isOptional: true,
+            },
+            {
+              name: 'access',
+              type: "'read' | 'post'",
+              description:
+                "post (the default) lets conversation runs post wherever they can read; read lets them read those channels but post only in the conversation's own channel.",
+              isOptional: true,
+            },
+            {
+              name: 'directMessages',
+              type: "'none' | 'anyone'",
+              description:
+                "anyone allows slack_open_dm in conversations. Other people's direct messages with the bot are never readable either way. Defaults to none.",
+              isOptional: true,
+            },
+            {
+              name: 'scope',
+              type: 'ChannelToolScope',
+              description:
+                'A fixed conversation scope for every call, from createChannelToolScope. Without it, each call resolves the conversation the run is in.',
+              isOptional: true,
+            },
+            {
+              name: 'fetch',
+              type: 'typeof globalThis.fetch',
+              description:
+                'Transport override for tests and demos. Requests stay pinned to https://slack.com/api/ regardless of the implementation passed here.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Excluded tools
