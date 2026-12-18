@@ -2,16 +2,6 @@
 '@mastra/core': minor
 ---
 
-Vault binding grants can now borrow a credential from a user- or agent-owned grant instead of copying it, and credential sources can store an encrypted secret.
+Vault binding grants can now borrow a credential from a live user- or agent-owned grant with `credential: { type: 'parent', grantId }` instead of copying it. Revoking the parent cuts off every binding that borrows it on the next request.
 
-```ts
-const grant = await vault.grants.create({
-  orgId, projectId, environmentId, userId: 'alice', label: 'GCP logging',
-  credential: { type: 'source', source: 'gcp', secret: serviceAccountJson },
-});
-
-const binding = await vault.bind({ orgId, projectId, environmentId, userId: 'alice', target, proxyUrl });
-await binding.grants.add({ label: 'GCP logging', credential: { type: 'parent', grantId: grant.id } });
-```
-
-The source receives the decrypted secret as `secret` in `resolve()`. Revoking the parent grant cuts off every binding that borrows it on the next request.
+Source grants can also store an encrypted `secret` (for example a service-account key). The source receives the decrypted value as `secret` in `resolve()`.
