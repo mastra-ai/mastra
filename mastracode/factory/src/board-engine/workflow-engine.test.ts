@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
+import { RUN_FENCE_CONFLICT_ERROR_ID } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
 
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -1207,6 +1208,47 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       expect(woken).toEqual([]);
     });
 
+    it("ignores a host's reports of a run whose seat was given up while they waited for the card", async () => {
+      const { storage, runsUrl, engine, item, binding, seat, dispatcher } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const before = await engine.describe({ workItemId: item.id });
+      // Each report is checked against its kickoff, then waits for the card: meanwhile the seat is given up.
+      let revoke = true;
+      const racing = new Proxy(storage, {
+        get: (target, key) => {
+          const value: unknown = Reflect.get(target, key);
+          if (key === 'get' && typeof value === 'function') {
+            return async (...args: unknown[]) => {
+              if (revoke) {
+                revoke = false;
+                await target.revokeRunBinding({
+                  orgId: ORG,
+                  factoryProjectId: PROJECT_ID,
+                  bindingId: binding.id,
+                  revokedAt: new Date(),
+                });
+              }
+              return value.apply(target, args);
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const racer = replica(racing, runsUrl).engine;
+
+      await expect(
+        racer.runFailed(seat, {
+          code: 'run_failed',
+          attempt: 1,
+          terminal: true,
+          decisionId: 'host-run',
+          runKey: 'host-run',
+          startAgain: { bindingId: binding.id },
+        }),
+      ).resolves.toBeUndefined();
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+    });
+
     it("doesn't start a host's run again once a person stopped its card", async () => {
       const { engine, item, seat, dispatcher, woken, kickoff, failed } = await hosted();
       await dispatcher.runOnce(new Date());
@@ -1244,7 +1286,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       // A host's dispatcher holds the kickoff, at attempt 1, when the run's failure is told.
       const now = new Date();
       await storage.claimPendingStarts({
-        owner: 'host-worker',
+        ownerId: 'host-worker',
         now,
         leaseExpiresAt: new Date(now.getTime() + 24 * 60 * 60_000),
         limit: 10,
@@ -1323,6 +1365,34 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       const repaired = await sweeper.describe({ workItemId: item.id });
       expect(repaired).toMatchObject({ state: 'running' });
       expect(repaired!.deadlineAt).toBeGreaterThan(due + 5 * 60 * 60_000);
+    });
+
+    it("keeps a lost reopen due when the sweep can't open the kickoff either", async () => {
+      const { runs } = sweptRuns({ inFlight: false });
+      const { storage, runsUrl, item, binding, seat, dispatcher, kickoff } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const lost = new Proxy(storage, {
+        get: (target, key) => {
+          if (key === 'reopenPendingStart') return async () => null;
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const crashed = replica(lost, runsUrl, undefined, runs).engine;
+      await crashed.runEnded({ ...seat, id: binding.id, startAgain: { attempt: 1 } }, crashed);
+      const probing = await crashed.describe({ workItemId: item.id });
+      expect(probing).toMatchObject({ state: 'probing', probes: 1 });
+
+      // The sweep's own reopen is lost too: the card keeps waiting on its probe, no end is counted.
+      await crashed.sweep(probing!.deadlineAt! + 1, crashed);
+      const waiting = await crashed.describe({ workItemId: item.id });
+      expect(waiting).toMatchObject({ state: 'probing', probes: 1 });
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
+
+      const sweeper = replica(storage, runsUrl, undefined, runs).engine;
+      await sweeper.sweep(waiting!.deadlineAt! + 1, sweeper);
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+      await expect(sweeper.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
     });
 
     it("opens a probe's kickoff from the sweep when opening it was lost, while another session's run is in flight", async () => {
@@ -1862,6 +1932,27 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       await expect(engine.runFailed(card, failure(2))).resolves.toEqual({ retry: false });
     });
 
+    it('ignores a failed attempt whose queue row another worker claimed again while the report waited', async () => {
+      const { storage, engine, item, card, failure } = await started();
+      const now = Date.now();
+      const claim = (ownerId: string, at: number) =>
+        storage.claimDeferredDecisions({
+          ownerId,
+          now: new Date(at),
+          leaseExpiresAt: new Date(at + 30_000),
+          limit: 10,
+        });
+      await claim('worker-a', now);
+      // Worker A's lease ran out while its report of attempt 1 was on the way; worker B holds attempt 2.
+      await claim('worker-b', now + 60_000);
+      const recorded = await engine.describe({ workItemId: item.id });
+
+      await expect(engine.runFailed(card, failure(1))).resolves.toBeUndefined();
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(recorded);
+      // Worker B's own failure is the run's.
+      await expect(engine.runFailed(card, failure(2))).resolves.toEqual({ retryAt: expect.any(Date) });
+    });
+
     it("leaves a failure of a run that isn't the card's to its caller, and runs a stopped card's run no more", async () => {
       const { engine, item, card, failure } = await started();
       await engine.runFailed(card, failure(3));
@@ -2032,6 +2123,28 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       const record = await engine.describe({ workItemId: item.id });
       expect(record).toMatchObject({ state: 'running' });
       expect(record).not.toHaveProperty('attempts', 1);
+    });
+
+    it('retries a run whose attempt lost a race on the card, as a refusal a retry may get past', async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: {
+          getSession: async () => {
+            throw new FactoryRuleRejectedError('stale', 'The card changed.', false);
+          },
+        } as never,
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+        boardEngine: engine,
+        storage,
+      });
+
+      await dispatcher.runOnce(ahead(1));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'retry', attempts: 1 });
+      expect(row!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
     });
 
     it("retries a failed phase kickoff when the card says, naming the kickoff's run", async () => {
@@ -3039,56 +3152,66 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
   });
 
   // The run is replaced by rewriting its snapshot, which only a v1 run is stored as.
-  it.skipIf(version === 2)("records no needs-attention entry for a flag the card's run could not keep", async () => {
-    const { engine, mastra, item, binding, audited } = await setup();
-    const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    await engine.runFailed(seat, {
-      code: 'run_failed',
-      attempt: 1,
-      terminal: false,
-      decisionId: 'decision-1',
-      runKey: 'decision-1-key',
-    });
-    const workflows = (await mastra.getStorage()!.getStore('workflows'))!;
-    const before = await workflows.loadWorkflowSnapshot({ workflowName: 'factory-board', runId: boardRunId(item.id) });
-    // The step flags the card, then another process replaces the run before this one is saved.
-    const createRun = engine.workflow.createRun.bind(engine.workflow);
-    vi.spyOn(engine.workflow, 'createRun').mockImplementationOnce(async options => {
-      const run = await createRun(options);
-      const resume = run.resume.bind(run);
-      vi.spyOn(run, 'resume').mockImplementationOnce(async (...args) => {
-        await resume(...args);
-        await workflows.persistWorkflowSnapshot({
-          workflowName: 'factory-board',
-          runId: boardRunId(item.id),
-          snapshot: before!,
-        });
-        throw Object.assign(new Error('The run was replaced.'), { id: 'WORKFLOW_RUN_FENCE_CONFLICT' });
+  it.skipIf(version === 2)(
+    "records the needs-attention entry once, for the flag the card's run kept, when another process replaced it",
+    async () => {
+      const { engine, mastra, item, binding, audited } = await setup();
+      const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+      await engine.runFailed(seat, {
+        code: 'run_failed',
+        attempt: 1,
+        terminal: false,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
       });
-      return run;
-    });
-    await engine.runFailed(seat, {
-      code: 'run_failed',
-      attempt: 2,
-      terminal: true,
-      decisionId: 'decision-1',
-      runKey: 'decision-1-key',
-    });
-    expect(audited).toEqual([]);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
+      const workflows = (await mastra.getStorage()!.getStore('workflows'))!;
+      const before = await workflows.loadWorkflowSnapshot({
+        workflowName: 'factory-board',
+        runId: boardRunId(item.id),
+      });
+      // The step flags the card, then another process replaces the run before this one is saved.
+      const createRun = engine.workflow.createRun.bind(engine.workflow);
+      vi.spyOn(engine.workflow, 'createRun').mockImplementationOnce(async options => {
+        const run = await createRun(options);
+        const resume = run.resume.bind(run);
+        vi.spyOn(run, 'resume').mockImplementationOnce(async (...args) => {
+          await resume(...args);
+          await workflows.persistWorkflowSnapshot({
+            workflowName: 'factory-board',
+            runId: boardRunId(item.id),
+            snapshot: before!,
+          });
+          throw Object.assign(new Error('The run was replaced.'), { id: RUN_FENCE_CONFLICT_ERROR_ID });
+        });
+        return run;
+      });
+      await engine.runFailed(seat, {
+        code: 'run_failed',
+        attempt: 2,
+        terminal: true,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
+      });
+      // The flag the replaced run lost is no entry; the failure, applied again to the run as it is
+      // now, flags the card in a run that keeps it, and that is the one entry.
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        attempts: 2,
+      });
+      expect(audited).toHaveLength(1);
+      expect(audited[0]).toMatchObject({ metadata: { attempts: 2 } });
 
-    // The failure that does flag the card, as the run keeps it, is its one entry.
-    await engine.runFailed(seat, {
-      code: 'run_failed',
-      attempt: 3,
-      terminal: true,
-      decisionId: 'decision-1',
-      runKey: 'decision-1-key',
-    });
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
-    expect(audited).toHaveLength(1);
-    expect(audited[0]).toMatchObject({ metadata: { attempts: 3 } });
-  });
+      // Told again, the failure is counted once, and flags nothing more.
+      await engine.runFailed(seat, {
+        code: 'run_failed',
+        attempt: 2,
+        terminal: true,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
+      });
+      expect(audited).toHaveLength(1);
+    },
+  );
 
   it('tries again when another caller claimed the suspended run between its read and its resume', async () => {
     const { storage, engine, item } = await setup();

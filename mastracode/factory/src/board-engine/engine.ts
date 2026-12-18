@@ -231,6 +231,7 @@ export interface FactoryBoardEngineContext {
     Partial<
       Pick<
         WorkItemsStorage,
+        | 'getDeferredDecision'
         | 'getTransitionResultByIngress'
         | 'listActiveRunBindings'
         | 'listDeferredDecisions'

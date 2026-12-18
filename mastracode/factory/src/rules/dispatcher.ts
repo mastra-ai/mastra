@@ -668,11 +668,11 @@ export interface FactoryDecisionDispatcherOptions {
    * lease loss and does not store the receipt.
    *
    * The kickoff is settled once this returns. The host reports its run's end to the board engine:
-   * a completed run through `applyPhaseOutcome` (or `runEnded`), a stopped one through `runStopped`,
-   * and a failed one through `runFailed` with `startAgain` naming the binding, so the engine, which
-   * needs `runFailed`, decides whether the kickoff starts again. A run that ended without the
-   * phase's outcome is reported through `runEnded` with `startAgain`: the engine runs it once more,
-   * and that attempt carries `ping`, the message asking the agent for it. `resume` is set on every attempt
+   * a run that ended, with or without the phase's outcome, through `runEnded` with `startAgain`
+   * naming the attempt, a stopped one through `runStopped`, and a failed one through `runFailed`
+   * with `startAgain` naming the binding, so the engine, which needs `runFailed`, decides whether
+   * the kickoff starts again. A run that ended without the outcome, on a phase that names a goal or
+   * an exit tool, runs once more, and that attempt carries `ping`, the message asking the agent for it. `resume` is set on every attempt
    * after the first, and on the first attempt of a run that re-entered its phase (a person's Retry,
    * say): an earlier run may have done part of the phase, so the host should continue that work
    * rather than start it over.
@@ -1562,7 +1562,8 @@ export class FactoryDecisionDispatcher {
             role: run.role,
           },
           {
-            code: error instanceof FactoryRuleRejectedError ? error.code : failureCode,
+            // A rule's settled refusal names why; one a retry may get past (a lost race) is a failure like any other.
+            code: terminal && error instanceof FactoryRuleRejectedError ? error.code : failureCode,
             attempt: record.attempts,
             terminal,
             decisionId: record.id,

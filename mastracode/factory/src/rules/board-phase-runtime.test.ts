@@ -1468,10 +1468,14 @@ it("pings a phase's agent on the workflow engine for the outcome its run ended w
       timeout: 30_000,
       interval: 250,
     });
-    // The skill ran once; the second run was the ping, not the phase started over.
-    expect(requests.filter(text => text.includes(PUBLISH) && text.includes('quick fix')).length).toBeGreaterThanOrEqual(
-      1,
-    );
+    // The skill ran once; the second run was the ping, not the phase started over: the ping's request
+    // carries the first run's history, and no fresh activation of the skill on top of it.
+    const occurrences = (text: string) => text.split(PUBLISH).length - 1;
+    const first = requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'));
+    const ping = requests.find(text => text.includes('ended without reporting how this phase ended'));
+    expect(first).toBeDefined();
+    expect(ping).toBeDefined();
+    expect(occurrences(ping!)).toBe(occurrences(first!));
     expect(requests.some(text => text.includes('`task_check`'))).toBe(true);
   } finally {
     await runtime.close();
@@ -1574,9 +1578,12 @@ it('flags a card on the workflow engine on its first attempt when a board rule r
       { timeout: 45_000, interval: 250 },
     );
     expect((await read(feature)).stages).toEqual(['planning']);
-    // Every retry would replay the refusal, so the phase ran once.
-    expect((await decisionsFor(feature)).map(record => [record.decision.type, record.status, record.attempts])).toEqual(
-      [['invokeSkill', 'failed', 1]],
+    // Every retry would replay the refusal, so the phase ran once. The card hears first, then the
+    // dispatcher settles the run's row.
+    await vi.waitFor(async () =>
+      expect(
+        (await decisionsFor(feature)).map(record => [record.decision.type, record.status, record.attempts]),
+      ).toEqual([['invokeSkill', 'failed', 1]]),
     );
   } finally {
     await runtime.close();

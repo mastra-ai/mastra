@@ -3981,13 +3981,18 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     now: Date;
   }): Promise<FactoryPendingStartRecord | null> {
     return this.#withTransaction(async ops => {
-      const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
-        id: input.bindingId,
-        org_id: input.orgId,
-        factory_project_id: input.factoryProjectId,
-        status: 'active',
-      });
-      if (!binding) return null;
+      // Read under the binding's row lock (held to commit on Postgres): a seat given up meanwhile
+      // waits for this write, or this one sees it revoked, so no revoked seat's kickoff reopens.
+      let active = false;
+      await ops.updateAtomic<GovernanceDbRow>(
+        'factory_run_bindings',
+        { id: input.bindingId, org_id: input.orgId, factory_project_id: input.factoryProjectId },
+        current => {
+          active = current.status === 'active';
+          return null;
+        },
+      );
+      if (!active) return null;
       const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
         org_id: input.orgId,
         factory_project_id: input.factoryProjectId,
