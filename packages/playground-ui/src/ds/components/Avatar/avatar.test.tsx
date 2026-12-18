@@ -26,6 +26,18 @@ describe('Avatar', () => {
       rerender(<Avatar name="justin" src="/justin.png" />);
       expect(screen.getByRole('img', { name: 'justin' }).getAttribute('src')).toBe('/justin.png');
     });
+
+    it('drops the border for a hue-tinted initial', () => {
+      render(<Avatar name="Planner" hue="purple" />);
+      const avatar = screen.getByText('P').closest<HTMLElement>('[data-slot=avatar]');
+      expect(avatar?.classList.contains('border')).toBe(false);
+      expect(avatar?.style.getPropertyValue('--avatar-hue')).toBe('var(--purple-500)');
+    });
+
+    it('keeps the border around an initial without a hue', () => {
+      render(<Avatar name="Planner" />);
+      expect(screen.getByText('P').closest('[data-slot=avatar]')?.classList.contains('border')).toBe(true);
+    });
   });
 
   describe('composed from parts', () => {
