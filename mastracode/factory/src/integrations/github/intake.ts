@@ -13,7 +13,7 @@ import {
   sameStrings,
   sweepTrustLookup,
 } from './rules.js';
-import type { GithubIssueFetcher, GithubRulesOptions } from './rules.js';
+import type { GithubIssueFetcher, GithubRulesOptions, ReconcileIssueState } from './rules.js';
 import type { ParsedGithubWebhook } from './webhook.js';
 
 const id = z.number().int().positive();
@@ -111,6 +111,7 @@ export class GithubIssueIntake {
     let status: IntakeOutcome = 'ignored';
     const links = new Set(event.targets.map(t => JSON.stringify(targetKey(t))));
     let item = event.item;
+    let currentOpening: ReconcileIssueState | undefined;
     let fetched = false;
     for (const project of projects) {
       if (!links.has(JSON.stringify(targetKey(target(project))))) continue;
@@ -125,18 +126,28 @@ export class GithubIssueIntake {
         fetched = true;
         const live = await this.fetchIssue({ installationId, repository: repo.slug, number });
         if (!live) throw Error('Issue unavailable');
-        // An expired receipt is indistinguishable from first delivery. Never attach
-        // an old actor or edge to a different authoritative revision.
+        const liveRevision = live.updatedAt ? Date.parse(live.updatedAt) : null;
+        // Opening is an edge, not a snapshot. An edit before the first drain must
+        // neither erase that edge nor lend the opener's identity to the edit.
         if (
-          change &&
-          ((item.state && live.state !== item.state) ||
-            (revision !== null && live.updatedAt && Date.parse(live.updatedAt) !== revision))
-        )
-          return { status: 'stale' as const, revision: previous };
-        item = live;
-        revision = live.updatedAt ? Date.parse(live.updatedAt) : previous;
-        if (previous !== null && revision !== null && revision < previous)
-          return { status: 'stale' as const, revision: previous };
+          change?.action === 'opened' &&
+          previous === null &&
+          live.state === 'open' &&
+          (revision === null || liveRevision === null || liveRevision >= revision)
+        ) {
+          if (revision === null || liveRevision !== revision) currentOpening = live;
+        } else {
+          if (
+            change &&
+            ((item.state && live.state !== item.state) ||
+              (revision !== null && liveRevision !== null && liveRevision !== revision))
+          )
+            return { status: 'stale' as const, revision: previous };
+          if (!change) item = live;
+          revision = liveRevision ?? previous;
+          if (previous !== null && revision !== null && revision < previous)
+            return { status: 'stale' as const, revision: previous };
+        }
       }
       const repository = { id: Number(event.sourceId), fullName: repo.slug, installationId };
       let patch: (() => Promise<unknown>) | undefined;
@@ -209,6 +220,7 @@ export class GithubIssueIntake {
         repo.slug,
         installationId,
         !change,
+        currentOpening,
       );
       await patch?.();
       if (status !== 'committed' && (status === 'ignored' || result.status === 'committed')) status = result.status;

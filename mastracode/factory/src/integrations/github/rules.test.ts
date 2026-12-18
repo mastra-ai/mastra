@@ -831,6 +831,69 @@ describe('GithubRules', () => {
     expect(decisions[0]?.decision).toMatchObject({ type: 'upsertLinkedWorkItem', source: 'github-issue' });
   });
 
+  it('preserves queued opening and edit facts but files the current issue', async () => {
+    const seen: FactoryGithubRuleContext[] = [];
+    const env = await setup('write', {
+      issueOpened(context) {
+        seen.push(context);
+        if (context.issue?.title === 'Issue 42') return defaultGithubRules.issueOpened(context);
+      },
+      issueEdited(context) {
+        seen.push(context);
+      },
+    });
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const opened = issueOpened();
+    const first = opened.payload.issue.created_at;
+    const second = '2030-01-01T00:01:00Z';
+    const live: ReconcileIssueState = {
+      state: 'open',
+      title: 'Edited',
+      url: opened.payload.issue.html_url,
+      labels: ['new'],
+      updatedAt: second,
+    };
+    const adapter = new GithubIssueIntake(
+      {
+        ...env,
+        storage: env.workItems,
+        boards: createTriageWorkRegistry(),
+        configVersion: 'factory-config-v1',
+      },
+      receipts,
+      async () => live,
+    );
+    const issue = { ...opened.payload.issue, state: 'open', updated_at: first, labels: ['old'] };
+    await adapter.accept({ ...opened, payload: { ...opened.payload, issue } });
+    await adapter.accept({
+      ...opened,
+      deliveryId: 'edit',
+      payload: {
+        ...opened.payload,
+        action: 'edited',
+        sender: { login: 'editor' },
+        changes: { title: {} },
+        issue: { ...issue, title: live.title, labels: live.labels, updated_at: second },
+      },
+    });
+    for (const previous of [null, Date.parse(first)]) {
+      const ids = await receipts.claim(2);
+      expect(ids).toHaveLength(1);
+      const pending = await receipts.resolve(ids[0]!);
+      expect(pending?.previousRevision).toBe(previous);
+      const result = await adapter.evaluate(pending!.event, previous);
+      expect(result.status).toBe('committed');
+      await receipts.finish(ids[0]!, result.revision);
+    }
+    expect(seen).toMatchObject([
+      { event: 'issueOpened', actor: { login: 'maintainer' }, issue: { title: 'Issue 42', labels: ['old'] } },
+      { event: 'issueEdited', actor: { login: 'editor' }, issue: { title: 'Edited', labels: ['new'] } },
+    ]);
+    expect(await env.workItems.listDeferredDecisions('org-1', env.project.id)).toMatchObject([
+      { decision: { type: 'upsertLinkedWorkItem', title: 'Edited', metadata: { labels: ['new'] } } },
+    ]);
+  });
+
   it('repairs issue metadata, retries failed authoritative reads and deduplicates a committed closure', async () => {
     const env = await setup('write');
     const card = await createLinkedIssue(env.workItems, env.project.id);

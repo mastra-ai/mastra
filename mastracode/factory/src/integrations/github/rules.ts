@@ -1138,6 +1138,7 @@ export class GithubRules {
     repositoryName: string,
     installationId: number,
     snapshot: boolean,
+    currentOpening?: ReconcileIssueState,
   ) {
     await this.loadBoards(project);
     const event = eventName(parsed);
@@ -1145,7 +1146,17 @@ export class GithubRules {
     if (sync) return sync(parsed, repositoryId, repositoryName, project);
     if (!event) return { status: 'ignored' as const };
     const login = string(object(parsed.payload.sender)?.login) ?? '__unknown__';
-    return this.#ingestProject(parsed, event, installationId, repositoryId, repositoryName, login, project, snapshot);
+    return this.#ingestProject(
+      parsed,
+      event,
+      installationId,
+      repositoryId,
+      repositoryName,
+      login,
+      project,
+      snapshot,
+      currentOpening,
+    );
   }
 
   async #ingestProject(
@@ -1157,6 +1168,7 @@ export class GithubRules {
     login: string,
     project: ExternalRepositoryProjectTarget,
     snapshot = false,
+    currentOpening?: ReconcileIssueState,
   ): Promise<{ status: 'ignored' | 'committed' | 'replayed' | 'missing' }> {
     const factoryProject = await this.options.projects.get({
       orgId: project.orgId,
@@ -1220,6 +1232,8 @@ export class GithubRules {
       reReviewEvent ? null : provenance,
       senderIsResponder && !reviewEntryRequested,
     );
+    // A delayed opening must not re-file a card that already reflects later events.
+    if (currentOpening && resolvedItem) return { status: 'ignored' };
     if (
       event === 'issueOpened' &&
       !resolvedItem &&
@@ -1458,6 +1472,23 @@ export class GithubRules {
         if (decision?.type === 'reject') {
           outcome = { status: 'rejected', code: decision.code, reason: decision.reason };
         } else if (decision) {
+          if (
+            currentOpening &&
+            decision.type === 'upsertLinkedWorkItem' &&
+            decision.source === 'github-issue' &&
+            decision.sourceKey === `github:${repositoryId}:issue:${issueNumber}`
+          ) {
+            // Refresh only source-derived fields, preserving custom titles and routing.
+            decision = {
+              ...decision,
+              title: decision.title === context.issue?.title ? currentOpening.title : decision.title,
+              metadata: {
+                ...decision.metadata,
+                ...(currentOpening.labels && { labels: currentOpening.labels }),
+                ...(currentOpening.assignees && { assignees: currentOpening.assignees }),
+              },
+            };
+          }
           decisions = validateFactoryRuleDecisions([decision]).map(entry => {
             assertFactoryDecisionTarget(entry, this.#boards(project), item ? boardForWorkItem(item) : undefined);
             return { ...entry };
