@@ -4,8 +4,11 @@
   "type": "module",
   "devDependencies": {
     "@changesets/cli": "^3.2.0",
+    "@changesets/config": "^4.1.0",
+    "@changesets/read": "^1.1.0",
     "@clack/prompts": "^1.8.1",
     "@internal/lint": "workspace:*",
+    "@manypkg/get-packages": "^3.1.0",
     "@types/node": "22.20.8",
     "@types/semver": "^7.8.0",
     "@vitest/coverage-v8": "catalog:",
@@ -34,8 +37,7 @@
   },
   "private": true,
   "scripts": {
-    "changeset": "pnpm --filter @internal/changeset-cli start",
-    "changeset-cli": "changeset",
+    "changeset": "tsx packages/_changeset-cli/src/index.ts",
     "check:core-imports": "node --test scripts/check-core-imports.test.mjs && tsc -p scripts/tsconfig.check-core-imports.json && tsx scripts/check-core-imports.ts",
     "ci:publish": "pnpm publish -r",
     "build": "pnpm turbo build --filter \"!./examples/*\" --filter \"!./examples/**/*\"",

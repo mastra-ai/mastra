@@ -4,7 +4,7 @@ set -euo pipefail
 
 plan=$(mktemp)
 trap 'rm -f "$plan"' EXIT
-pnpm changeset-cli status --allow-no-changes --output "$plan"
+pnpm changeset status --allow-no-changes --output "$plan"
 
 # status can succeed without writing a plan when there are no pending changesets.
 if [[ -s "$plan" ]]; then
@@ -15,8 +15,8 @@ if [[ -s "$plan" ]]; then
       !bumps.some(release => release.name === "@mastra/mcp-docs-server")));
   ' "$plan")
   if [[ "$needs_docs" == true ]]; then
-    pnpm changeset-cli add --patch @mastra/mcp-docs-server -m 'Refresh the bundled documentation snapshot.'
+    pnpm changeset add --patch @mastra/mcp-docs-server -m 'Refresh the bundled documentation snapshot.'
   fi
 fi
 
-pnpm changeset-cli version --allow-no-changes
+pnpm changeset version --allow-no-changes

@@ -185,7 +185,7 @@ jobs:
       # actions/checkout fetches main as origin/main, not a local main branch.
       - name: Validate changeset release plan
         if: ${{ !cancelled() && steps.pr-changesets.outputs.found == 'true' }}
-        run: pnpm changeset-cli status --since origin/main
+        run: pnpm changeset status --since origin/main
 
       # Last: adding globby rewrites the root package.json and node_modules.
       - name: Run examples validator
@@ -321,8 +321,8 @@ jobs:
         # After a stable release main is out of pre mode, and `pre exit` fails there. It may also have
         # no pending changesets, which `changeset version` treats as an error without --allow-no-changes.
         run: |
-          if [ -f .changeset/pre.json ]; then pnpm changeset-cli pre exit; fi
-          pnpm changeset-cli version --allow-no-changes
+          if [ -f .changeset/pre.json ]; then pnpm changeset pre exit; fi
+          pnpm changeset version --allow-no-changes
 
       - name: Configure git
         run: |

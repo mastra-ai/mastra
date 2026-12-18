@@ -102,6 +102,10 @@ vi.mock('node:fs');
 vi.mock('@changesets/write');
 
 describe('updatePeerDependencies', () => {
+  it('propagates release plan failures instead of skipping peer updates', async () => {
+    await expect(updatePeerDependencies({ '@mastra/unknown': 'major' })).rejects.toThrow(/@mastra\/unknown/);
+  });
+
   it('should update nothing when core got bumped to minor', async () => {
     const versionBumps: VersionBumps = {
       '@mastra/core': 'minor',

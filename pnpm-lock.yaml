@@ -262,12 +262,21 @@ importers:
       '@changesets/cli':
         specifier: ^3.2.0
         version: 3.2.0
+      '@changesets/config':
+        specifier: ^4.1.0
+        version: 4.1.0
+      '@changesets/read':
+        specifier: ^1.1.0
+        version: 1.1.0
       '@clack/prompts':
         specifier: ^1.8.1
         version: 1.8.1
       '@internal/lint':
         specifier: workspace:*
         version: link:packages/_config
+      '@manypkg/get-packages':
+        specifier: ^3.1.0
+        version: 3.1.0
       '@types/node':
         specifier: 22.20.8
         version: 22.20.8
@@ -3671,13 +3680,16 @@ importers:
       '@changesets/assemble-release-plan':
         specifier: ^7.1.0
         version: 7.1.0
+      '@changesets/cli':
+        specifier: ^3.2.0
+        version: 3.2.0
       '@changesets/config':
         specifier: ^4.1.0
         version: 4.1.0
       '@changesets/git':
         specifier: ^4.0.2
         version: 4.0.2
-      '@changesets/read':
+      '@changesets/parse':
         specifier: ^1.1.0
         version: 1.1.0
       '@changesets/types':

@@ -25,7 +25,7 @@ MASTRA_E2E_REGISTRY_STORAGE=/tmp/mastra-e2e-registry/storage pnpm --filter @mast
 
 `compat.sh` starts Verdaccio through `with-registry.mjs`, runs this consumer and the `core-native` fixture in disposable directories, and stops the registry. The runner copies the fixture, installs with strict peers, typechecks, and runs an isolated HTTP server on an assigned port. It closes its own client and server. Generated manifests, lockfiles and installed packages belong only in the disposable consumer directory.
 
-`pnpm --filter @mastra/mcp test:compat:version-packages` is the regression check for version-packages PRs. It adds a patch changeset for core's workspace dependencies, runs `pnpm changeset-cli version`, checks that the bumped versions are not on npmjs, and runs `compat.sh`. It rewrites the checkout, so outside GitHub Actions it only runs with `--force`; use a disposable checkout such as `git worktree add`.
+`pnpm --filter @mastra/mcp test:compat:version-packages` is the regression check for version-packages PRs. It adds a patch changeset for core's workspace dependencies, runs `pnpm changeset version`, checks that the bumped versions are not on npmjs, and runs `compat.sh`. It rewrites the checkout, so outside GitHub Actions it only runs with `--force`; use a disposable checkout such as `git worktree add`.
 
 ## Assertions
 

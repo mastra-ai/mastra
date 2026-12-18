@@ -334,8 +334,8 @@ jobs:
             echo "versioned=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          pnpm changeset-cli pre exit
-          pnpm changeset-cli version
+          pnpm changeset pre exit
+          pnpm changeset version
           git add -A
           git diff --cached --binary > "$RUNNER_TEMP/version.patch"
           pnpm install
@@ -528,7 +528,7 @@ jobs:
       - name: Add tags
         if: ${{ !inputs.dry_run }}
         run: |
-          pnpm changeset-cli git-tag
+          pnpm changeset git-tag
           # GitHub validates rulesets per pushed ref and rejects the whole push with
           # "Timed out validating the rule" when a release has ~80 tags, so push the
           # release's tags in small batches and retry a batch that fails.
@@ -647,7 +647,7 @@ jobs:
             echo "Already in prerelease mode; no changes needed."
             exit 0
           fi
-          pnpm changeset-cli pre enter alpha
+          pnpm changeset pre enter alpha
           git add -A
           git commit -m 'chore: version - enter prerelease mode' --no-verify
 
