@@ -149,13 +149,13 @@ export abstract class PlatformConnectIntegration
     return null;
   }
 
+  requestDiscovery?: () => Promise<void>;
+
   /**
    * Starts boot linking (non-blocking) and returns the reconcile worker, when
    * the integration reconciles. Linking that adds a connection triggers one
    * extra reconcile. The integration's storage remembers what was linked.
    */
-  requestDiscovery?: () => Promise<void>;
-
   workers(ctx: IntegrationContext): MastraWorker[] {
     if (this.requestDiscovery) {
       this.binding.onConnectionsLinked(() => this.requestReconcile());
@@ -174,10 +174,14 @@ export abstract class PlatformConnectIntegration
   }
 
   /** Runs the reconcile now, if the integration has one running. */
-  requestReconcile(): void {
-    if (this.requestDiscovery)
-      void this.requestDiscovery().catch(() => console.warn('Could not schedule intake discovery'));
-    else this.#reconcileWorker?.requestRun();
+  requestReconcile(): void | Promise<void> {
+    if (this.requestDiscovery) {
+      const request = this.requestDiscovery();
+      void request.catch(() => console.warn('Could not schedule intake discovery'));
+      // Cursor owners must await persistence even when boot callers do not.
+      return request;
+    }
+    this.#reconcileWorker?.requestRun();
   }
 
   /**
@@ -192,7 +196,7 @@ export abstract class PlatformConnectIntegration
     return connectEventRoute({
       binding: this.binding,
       handle: event => handle.call(this, event, ctx),
-      reconcile: () => (this.requestDiscovery ? this.requestDiscovery() : this.requestReconcile()),
+      reconcile: () => this.requestReconcile(),
     });
   }
 
