@@ -36,7 +36,8 @@ import type {
   MarkKnowledgeSequenceInput,
   UpsertKnowledgeSequenceItemInput,
 } from './sequences';
-import type { KnowledgeWithdrawalLedger } from './withdrawal-ledger';
+import { KnowledgeWithdrawalLedger } from './withdrawal-ledger';
+import type { KnowledgeWithdrawalRows } from './withdrawal-ledger';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
@@ -457,6 +458,12 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     | undefined {
     return undefined;
   }
+
+  /** @internal Adapters must check for this factory when running with an older Core peer. */
+  protected createWithdrawalLedger(rows: KnowledgeWithdrawalRows): KnowledgeWithdrawalLedger {
+    return new KnowledgeWithdrawalLedger(rows);
+  }
+
   /** @internal The optional withdrawal ledger, on this transaction only. */
   get withdrawals(): KnowledgeWithdrawalLedger | undefined {
     return undefined;
