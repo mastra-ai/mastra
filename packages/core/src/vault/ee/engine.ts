@@ -16,12 +16,20 @@ import type {
   VaultSubject,
   VaultDecision,
   VaultGrant,
+  VaultPrincipal,
   GrantSigner,
   ResolvedCredential,
 } from './index';
 function hostMatches(pattern: string, host: string) {
   const p = pattern.toLowerCase();
   return p.startsWith('*.') ? host.endsWith(p.slice(1)) && host.length > p.length - 1 : host === p;
+}
+/** True when every host matched by `inner` is also matched by `outer`. */
+function hostCovers(outer: string, inner: string) {
+  const o = outer.toLowerCase();
+  const i = inner.toLowerCase();
+  if (!i.startsWith('*.')) return hostMatches(o, i);
+  return o === i || (o.startsWith('*.') && hostMatches(o, i.slice(2)));
 }
 function requireLicense() {
   if (!isEEEnabled()) throw new Error('Vault requires a Mastra Enterprise License in production');
@@ -49,6 +57,8 @@ function stripTransportHeaders(headers: Headers) {
 }
 /** Re-resolve cached credentials this long before they expire. */
 const REFRESH_MARGIN_MS = 60_000;
+/** Longest a resolved source credential is reused before the source is asked again. */
+const MAX_CACHE_MS = 60_000;
 /** Largest request body the proxy will buffer or forward. Larger bodies return HTTP 413. */
 export const DEFAULT_VAULT_MAX_BODY_BYTES = 1_048_576;
 
@@ -123,10 +133,26 @@ function validateParams(value: unknown, ancestors = new Set<object>()) {
   for (const item of Object.values(value)) validateParams(item, ancestors);
   ancestors.delete(value);
 }
+/** A user-owned grant reaches an agent only when that agent is its delegate. */
+function usableBy(
+  grant: { ownerKind: VaultSubject['kind']; ownerId: string; delegateAgentId?: string },
+  principal: VaultPrincipal,
+) {
+  if (grant.ownerKind === 'agent') return grant.ownerId === principal.agentId;
+  if (grant.ownerKind !== 'user' || grant.ownerId !== principal.userId) return false;
+  return principal.agentId === undefined || grant.delegateAgentId === principal.agentId;
+}
+function ownerOf(input: { userId?: string; agentId?: string }): VaultSubject {
+  if (input.userId !== undefined && input.agentId !== undefined) throw new TypeError('A Vault grant has one owner');
+  if (input.userId) return { kind: 'user', id: input.userId };
+  if (input.agentId) return { kind: 'agent', id: input.agentId };
+  throw new TypeError('A Vault grant needs a userId or agentId owner');
+}
 function publicGrant(row: StorageVaultGrant): VaultGrant {
-  const { id, orgId, projectId, environmentId, label, hosts, credential, createdAt, revokedAt } = row;
+  const { id, orgId, projectId, environmentId, label, hosts, credential, delegateAgentId, createdAt, revokedAt } = row;
   return {
     id,
+    delegateAgentId,
     orgId,
     projectId,
     environmentId,
@@ -142,7 +168,7 @@ export class Vault implements VaultBroker {
   readonly #opts: VaultOptions;
   readonly #signer: GrantSigner;
   readonly #box?: SecretBox;
-  readonly #cache = new Map<string, ResolvedCredential>();
+  readonly #cache = new Map<string, ResolvedCredential & { until: number }>();
   readonly #pending = new Map<string, symbol>();
   constructor(opts: VaultOptions) {
     requireLicense();
@@ -173,14 +199,18 @@ export class Vault implements VaultBroker {
       return false;
     }
   }
-  async #activeGrants(input: Parameters<VaultBroker['grants']['list']>[0], owner?: VaultSubject) {
-    const { orgId, projectId, environmentId, userId } = input;
+  async #activeGrants(
+    input: { orgId: string; projectId?: string; environmentId?: string; userId?: string; agentId?: string },
+    bound?: VaultSubject,
+  ) {
+    const { orgId, projectId, environmentId } = input;
+    const owner = bound ?? ownerOf(input);
     const rows = await this.#opts.storage.listActiveGrants({
       orgId,
       projectId,
       environmentId,
-      ownerKind: owner?.kind ?? 'user',
-      ownerId: owner?.id ?? userId,
+      ownerKind: owner.kind,
+      ownerId: owner.id,
     });
     for (const row of rows)
       if (
@@ -188,19 +218,25 @@ export class Vault implements VaultBroker {
         row.orgId !== orgId ||
         row.projectId !== projectId ||
         row.environmentId !== environmentId ||
-        row.ownerKind !== (owner?.kind ?? 'user') ||
-        row.ownerId !== (owner?.id ?? userId) ||
+        row.ownerKind !== owner.kind ||
+        row.ownerId !== owner.id ||
         !(await this.#valid('grant', row))
       )
         throw new Error('Invalid Vault grant');
     return rows;
   }
   readonly grants = this.#grants();
-  #grants(owner?: VaultSubject): VaultBroker['grants'] {
+  #grants(bound?: VaultSubject): VaultBroker['grants'] {
     return {
       create: async input => {
         requireLicense();
-        const { orgId, projectId, environmentId, userId, label, hosts, credential } = structuredClone(input);
+        const { orgId, projectId, environmentId, label, hosts, credential, delegateAgentId } = structuredClone(input);
+        const owner = bound ?? ownerOf(input);
+        if (delegateAgentId !== undefined) {
+          if (owner.kind !== 'user') throw new TypeError('Only user-owned Vault grants take a delegate agent');
+          if (typeof delegateAgentId !== 'string' || !delegateAgentId)
+            throw new TypeError('Vault grant delegateAgentId must be a non-empty string');
+        }
         const id = crypto.randomUUID();
         if (credential.type === 'static' && !this.#box)
           throw new Error('Static Vault grants require an encryption key');
@@ -211,15 +247,42 @@ export class Vault implements VaultBroker {
             throw new TypeError('Expected JSON credential parameters');
           validateParams(credential.params);
         }
+        let grantHosts: string[];
+        if (credential.type === 'static') {
+          if (!Array.isArray(hosts) || hosts.length === 0) throw new TypeError('Static Vault grants require hosts');
+          grantHosts = hosts;
+        } else {
+          const source = this.#opts.sources?.find(s => s.id === credential.source);
+          if (!source) throw new Error(`Unknown Vault credential source: ${credential.source}`);
+          const sourceHosts = [...source.hosts];
+          if (sourceHosts.length === 0) throw new Error(`Vault credential source ${source.id} declares no hosts`);
+          grantHosts = hosts ?? sourceHosts;
+          if (!Array.isArray(grantHosts) || grantHosts.length === 0)
+            throw new TypeError('Vault grant hosts must be a non-empty array');
+          const outside = grantHosts.filter(h => !sourceHosts.some(s => hostCovers(s, h)));
+          if (outside.length) throw new Error(`Hosts not allowed by source ${source.id}: ${outside.join(', ')}`);
+          let ok: unknown = false;
+          try {
+            ok = await source.authorize({
+              scope: { orgId, projectId, environmentId },
+              owner: structuredClone(owner),
+              params: structuredClone(credential.params ?? {}),
+            });
+          } catch {
+            ok = false;
+          }
+          if (ok !== true) throw new Error(`Credential source ${source.id} refused the grant`);
+        }
         const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
           id,
           orgId,
           projectId,
           environmentId,
-          ownerKind: owner?.kind ?? 'user',
-          ownerId: owner?.id ?? userId,
+          ownerKind: owner.kind,
+          ownerId: owner.id,
           label,
-          hosts,
+          hosts: grantHosts,
+          ...(delegateAgentId !== undefined && { delegateAgentId }),
           createdAt: new Date(),
           credential:
             credential.type === 'static'
@@ -231,9 +294,9 @@ export class Vault implements VaultBroker {
         await this.#opts.storage.insertGrant(signed);
         return publicGrant(signed);
       },
-      list: async input => (await this.#activeGrants(input, owner)).map(publicGrant),
+      list: async input => (await this.#activeGrants(input, bound)).map(publicGrant),
       revoke: async input => {
-        const row = (await this.#activeGrants(input, owner)).find(r => r.id === input.grantId);
+        const row = (await this.#activeGrants(input, bound)).find(r => r.id === input.grantId);
         if (!row) return false;
         const revokedAt = new Date();
         const { id, orgId, projectId, environmentId, ownerKind, ownerId } = row;
@@ -405,8 +468,11 @@ export class Vault implements VaultBroker {
     } else {
       if (principal.agentId) owners.push({ kind: 'agent', id: principal.agentId });
       if (principal.userId) owners.push({ kind: 'user', id: principal.userId });
-      owners.push({ kind: 'org', id: orgId });
     }
+    const allowed = (grant: { ownerKind: VaultSubject['kind']; ownerId: string; delegateAgentId?: string }) =>
+      bindingId !== undefined
+        ? grant.ownerKind === target.type && grant.ownerId === bindingId
+        : usableBy(grant, principal);
     let grant: VaultGrant;
     let secret: string | undefined;
     if (this.#opts.authorization) {
@@ -421,7 +487,7 @@ export class Vault implements VaultBroker {
       grant = structuredClone(result.grant);
     } else {
       const rows = await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners });
-      const match = rows.find(row => row.hosts.some(h => hostMatches(h, url.hostname)));
+      const match = rows.find(row => allowed(row) && row.hosts.some(h => hostMatches(h, url.hostname)));
       if (!match || !(await this.#valid('grant', match))) return deny(403, 'no_credential');
       grant = publicGrant(match);
       secret = match.secretCiphertext;
@@ -431,7 +497,7 @@ export class Vault implements VaultBroker {
       grant.orgId !== orgId ||
       grant.projectId !== projectId ||
       grant.environmentId !== environmentId ||
-      !owners.some(o => o.kind === grant.owner.kind && o.id === grant.owner.id) ||
+      !allowed({ ownerKind: grant.owner.kind, ownerId: grant.owner.id, delegateAgentId: grant.delegateAgentId }) ||
       !grant.hosts.some(h => hostMatches(h, url.hostname))
     )
       return deny(403, 'policy_denied');
@@ -446,9 +512,10 @@ export class Vault implements VaultBroker {
     const credential = grant.credential;
     const source = this.#opts.sources?.find(s => s.id === credential.source);
     if (!source) return deny(502, 'source_failed');
+    if (!source.hosts.some(h => hostMatches(h, url.hostname))) return deny(403, 'host_not_allowed');
     const cacheKey = JSON.stringify([grant.id, credential, url.hostname, revisions?.[grant.id]]) + ':' + sessionId;
     const cached = this.#cache.get(cacheKey);
-    if (!forceRefresh && cached?.expiresAt && cached.expiresAt.getTime() - REFRESH_MARGIN_MS > Date.now()) {
+    if (!forceRefresh && cached && cached.until > Date.now()) {
       return { ok: true, session, grant, headers: { ...cached.headers } };
     }
     const marker = Symbol();
@@ -462,9 +529,9 @@ export class Vault implements VaultBroker {
         forceRefresh,
       });
       if (this.#pending.get(cacheKey) !== marker) return { ok: true, session, grant, headers: resolved.headers };
-      const ttl = (resolved.expiresAt?.getTime() ?? 0) - Date.now() - REFRESH_MARGIN_MS;
+      const ttl = Math.min((resolved.expiresAt?.getTime() ?? 0) - Date.now() - REFRESH_MARGIN_MS, MAX_CACHE_MS);
       if (ttl > 0) {
-        const entry = structuredClone(resolved);
+        const entry = { ...structuredClone(resolved), until: Date.now() + ttl };
         this.#cache.set(cacheKey, entry);
         const timer = setTimeout(
           () => {
