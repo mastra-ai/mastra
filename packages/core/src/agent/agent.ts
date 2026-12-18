@@ -1271,6 +1271,7 @@ export class Agent<
   #maxProcessorRetries?: number;
   #errorProcessors?: DynamicArgument<ErrorProcessorOrWorkflow[], TRequestContext>;
   #errorProcessorDefaults?: boolean;
+  #toolSchemaCompat?: boolean;
   #browser?: MastraBrowser;
   #hasExplicitBrowser = false;
   #requestContextSchema?: StandardSchemaWithJSON<TRequestContext>;
@@ -1299,6 +1300,8 @@ export class Agent<
    * close if they're still the active one.
    */
   protected activeStreamUntilIdle = new Map<string, () => void>();
+  /** Releases of the durable run streams this process holds, keyed by runId, until each stream's state is released. */
+  #durableRunReleases = new Map<string, Set<() => void>>();
   /**
    * Per-call output processors of suspended runs, by runId. They are functions, so the
    * suspend snapshot cannot hold them; a resume in this process that passes none reuses them,
@@ -1627,6 +1630,7 @@ export class Agent<
     if (config.errorProcessorDefaults !== undefined) {
       this.#errorProcessorDefaults = config.errorProcessorDefaults;
     }
+    this.#toolSchemaCompat = config.toolSchemaCompat;
 
     if (config.requestContextSchema) {
       this.#requestContextSchema = toStandardSchema(config.requestContextSchema);
@@ -1786,6 +1790,14 @@ export class Agent<
    */
   getToolPayloadTransform(): ToolPayloadTransformPolicy | undefined {
     return this.#toolPayloadTransform;
+  }
+
+  /**
+   * Returns the agent's `toolSchemaCompat` setting. Used by durable execution to convert
+   * tools that processors add during a step the same way as the agent's own tools.
+   */
+  getToolSchemaCompat(): boolean | undefined {
+    return this.#toolSchemaCompat;
   }
 
   /**
@@ -3962,6 +3974,7 @@ export class Agent<
             requireApproval: (tool as any).requireApproval,
             backgroundConfig: (tool as any).background,
             agentBackgroundConfig: this.#backgroundTasks,
+            toolSchemaCompat: this.#toolSchemaCompat,
             model,
           };
           return [k, makeCoreTool(tool, options)];
@@ -4989,6 +5002,7 @@ export class Agent<
     // A version fork runs inside this agent's `untilIdle` wrapper, so it must see that wrapper
     // to know a finished background task is already being reported.
     fork.activeStreamUntilIdle = this.activeStreamUntilIdle;
+    fork.#durableRunReleases = this.#durableRunReleases;
 
     return fork;
   }
@@ -5422,6 +5436,7 @@ export class Agent<
           requireApproval: (toolObj as any).requireApproval,
           backgroundConfig: (toolObj as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
         const convertedToCoreTool = makeCoreTool(
           toolObj,
@@ -5484,6 +5499,7 @@ export class Agent<
         requireApproval: (tool as any).requireApproval,
         backgroundConfig: (tool as any).background,
         agentBackgroundConfig: this.#backgroundTasks,
+        toolSchemaCompat: this.#toolSchemaCompat,
       };
       const execute = tool.execute;
       const agentTool = execute
@@ -5596,6 +5612,7 @@ export class Agent<
           requireApproval: (toolObj as any).requireApproval,
           backgroundConfig: (toolObj as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
           workspace,
         };
         const convertedToCoreTool = makeCoreTool(
@@ -5684,6 +5701,7 @@ export class Agent<
           requireApproval: false, // Skill tools never require approval
           backgroundConfig: (toolObj as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
           workspace,
         };
         const convertedToCoreTool = makeCoreTool(
@@ -5766,6 +5784,7 @@ export class Agent<
           requireApproval: (toolObj as any).requireApproval,
           backgroundConfig: (toolObj as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
         const convertedToCoreTool = makeCoreTool(
           toolObj,
@@ -5902,6 +5921,7 @@ export class Agent<
               requireApproval: (tool as any).requireApproval,
               backgroundConfig: (tool as any).background,
               agentBackgroundConfig: this.#backgroundTasks,
+              toolSchemaCompat: this.#toolSchemaCompat,
               workspace,
             },
             undefined,
@@ -6119,6 +6139,7 @@ export class Agent<
                   requireApproval: (tool as any).requireApproval,
                   backgroundConfig: (tool as any).background,
                   agentBackgroundConfig: this.#backgroundTasks,
+                  toolSchemaCompat: this.#toolSchemaCompat,
                   workspace,
                 },
                 undefined,
@@ -6353,6 +6374,7 @@ export class Agent<
           requireApproval: (tool as any).requireApproval,
           backgroundConfig: (tool as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
         return [k, makeCoreTool(toolToConvert, options, undefined, autoResumeSuspendedTools, backgroundTaskEnabled)];
       }),
@@ -6443,6 +6465,7 @@ export class Agent<
             requireApproval: (toolObj as any).requireApproval,
             backgroundConfig: (toolObj as any).background,
             agentBackgroundConfig: this.#backgroundTasks,
+            toolSchemaCompat: this.#toolSchemaCompat,
           };
           const convertedToCoreTool = makeCoreTool(
             toolObj,
@@ -6527,6 +6550,7 @@ export class Agent<
           requireApproval: (tool as any).requireApproval,
           backgroundConfig: (tool as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
         const convertedToCoreTool = makeCoreTool(
           toolToConvert,
@@ -7804,6 +7828,7 @@ export class Agent<
           tracingPolicy: this.#options?.tracingPolicy,
           backgroundConfig: subAgentBackgroundConfig,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
 
         convertedAgentTools[`agent-${agentName}`] = makeCoreTool(
@@ -8110,6 +8135,7 @@ export class Agent<
           ...observabilityContext,
           tracingPolicy: this.#options?.tracingPolicy,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
 
         const workflowTool = makeCoreTool(toolObj, options, undefined, autoResumeSuspendedTools, backgroundTaskEnabled);
@@ -9647,6 +9673,7 @@ export class Agent<
       toolCallId: options.toolCallId,
       workspace,
       toolPayloadTransform,
+      toolSchemaCompat: this.#toolSchemaCompat,
       ...(options.disableBackgroundTasks || options.backgroundTaskPolicy?.allowToolDispatch === false
         ? {}
         : {
@@ -10987,6 +11014,34 @@ export class Agent<
     } catch {
       return false;
     }
+  }
+
+  #rememberDurableRunRelease(runId: string, release: () => void): void {
+    const releases = this.#durableRunReleases.get(runId);
+    if (releases) releases.add(release);
+    else this.#durableRunReleases.set(runId, new Set([release]));
+  }
+
+  #forgetDurableRunRelease(runId: string, release: () => void): void {
+    const releases = this.#durableRunReleases.get(runId);
+    if (releases?.delete(release) && releases.size === 0) this.#durableRunReleases.delete(runId);
+  }
+
+  /**
+   * @internal Release the state this process holds for a durable run that was ended without its stream finishing,
+   * such as a parked run whose suspension was denied and whose snapshot was deleted.
+   */
+  async __releaseEndedDurableRun(runId: string): Promise<void> {
+    // The thread still holds the parked run as its blocking run, and the run's options with it.
+    let closing: Promise<boolean> | undefined;
+    if (agentThreadStreamRuntime.isRunParked(runId, this.getPubSub())) {
+      agentThreadStreamRuntime.abortRun(runId, this.getPubSub(), {
+        closeStoredRun: parkedRunId => (closing = this.#closeParkedRunSignals(parkedRunId)),
+      });
+    }
+    for (const release of [...(this.#durableRunReleases.get(runId) ?? [])]) release();
+    // The close reads the run's snapshot, so the caller deletes the snapshot only after this settles.
+    if (closing) await closing;
   }
 
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
@@ -14096,6 +14151,7 @@ export class Agent<
       const runCleanup = createRunCleanup({
         scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
         release: () => {
+          this.#forgetDurableRunRelease(runId, runCleanup.run);
           if (cleanupOutput) {
             agentThreadStreamRuntime.closeRunContinuation(cleanupOutput, this.getPubSub());
           }
@@ -14138,6 +14194,8 @@ export class Agent<
       });
       const { output, cleanup: createdStreamCleanup, ready } = stream;
       streamCleanup = createdStreamCleanup;
+      // A terminal event during setup can release the segment before it is registered here.
+      if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
       // Now that the recovered output exists, let the cleanup closure above
       // revoke its continuation.
       cleanupOutput = output;
@@ -14926,6 +14984,7 @@ export class Agent<
       // Stream segments and generate registry entries have distinct release guards.
       // Neither may tear down state registered by a newer execution.
       const releaseRunState = () => {
+        this.#forgetDurableRunRelease(runId, runCleanup.run);
         if (segment !== undefined) {
           if (!this.#durableRuntime.releaseSegment(runId, segment, registryEntry)) return;
         } else if (this.#durableRuntime.registry.get(runId) === registryEntry) {
@@ -15019,6 +15078,8 @@ export class Agent<
         messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
       });
       streamCleanup = createdStreamCleanup;
+      // A terminal event during setup can release the segment before it is registered here.
+      if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
 
       const producedThreadStream = this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
       // Install thread controls and lease renewal before shared dispatch can hand renewal to a worker.
@@ -15811,6 +15872,7 @@ export class Agent<
     const runCleanup = createRunCleanup({
       scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
       release: () => {
+        this.#forgetDurableRunRelease(runId, runCleanup.run);
         agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
         streamCleanup?.();
         if (this.#durableRuntime.releaseSegment(runId, segment, entry)) {
@@ -15967,6 +16029,8 @@ export class Agent<
       messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
     });
     streamCleanup = createdStreamCleanup;
+    // A terminal event during setup can release the segment before it is registered here.
+    if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
 
     // Wait for subscription to be ready, then resume workflow
     const requestContext = resolvedOptions.requestContext;

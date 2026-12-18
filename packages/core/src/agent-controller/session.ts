@@ -18,6 +18,7 @@ import type {
   SendAgentNotificationSignalOptions,
   SendAgentNotificationSignalResult,
   SendAgentSignalAccepted,
+  SuspendedRunVisibilityWaiter,
   ToolsetsInput,
 } from '../agent/types';
 import { getErrorFromUnknown, MastraError } from '../error';
@@ -7193,8 +7194,33 @@ export class Session<TState = unknown> {
     const scope = this.machinery.getRunScope(address.runId);
     const warm = suspension && (scope?.get(SUSPENDED_RUN_AGENT_KEY) ?? this.#suspensionAgents.get(suspension));
     if (warm) return warm;
+    const agents = [...(this.machinery.getAgents?.() ?? [this.machinery.getAgent()])];
+    let owners = await this.#findSuspensionOwners(agents, address);
+    if (owners.size === 0) {
+      // Some durable engines report the suspension before their snapshot is
+      // listable. Wait on the agents that opt in, then rescan every candidate.
+      const waits = agents.flatMap(agent => {
+        const wait = (agent as Partial<SuspendedRunVisibilityWaiter>).__waitForSuspendedRunVisibility;
+        return typeof wait === 'function' ? [wait.call(agent, address)] : [];
+      });
+      if (waits.length > 0 && (await Promise.all(waits)).some(Boolean)) {
+        owners = await this.#findSuspensionOwners(agents, address);
+      }
+    }
+    if (owners.size !== 1) throw new Error("Cannot uniquely identify the suspended run's owning agent");
+    const [agent, toolName] = owners.entries().next().value!;
+    if (!suspension) {
+      this.suspensions.register({ ...address, toolName });
+      suspension = this.suspensions.get(address)!;
+    }
+    this.#suspensionAgents.set(suspension, agent);
+    scope?.set(SUSPENDED_RUN_AGENT_KEY, agent);
+    return agent;
+  }
+
+  async #findSuspensionOwners(agents: Agent[], address: SuspensionAddress): Promise<Map<Agent, string>> {
     const owners = new Map<Agent, string>();
-    for (const agent of this.machinery.getAgents?.() ?? [this.machinery.getAgent()]) {
+    for (const agent of agents) {
       const perPage = 100;
       for (let page = 0; ; page++) {
         const { runs, total } = await agent.listSuspendedRuns({
@@ -7216,15 +7242,7 @@ export class Session<TState = unknown> {
         if ((page + 1) * perPage >= total) break;
       }
     }
-    if (owners.size !== 1) throw new Error("Cannot uniquely identify the suspended run's owning agent");
-    const [agent, toolName] = owners.entries().next().value!;
-    if (!suspension) {
-      this.suspensions.register({ ...address, toolName });
-      suspension = this.suspensions.get(address)!;
-    }
-    this.#suspensionAgents.set(suspension, agent);
-    scope?.set(SUSPENDED_RUN_AGENT_KEY, agent);
-    return agent;
+    return owners;
   }
 
   /**

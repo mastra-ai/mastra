@@ -1005,6 +1005,56 @@ Target:
     routePlacement: 'origin',
   });
 
+  const factoryMemory = factory
+    .command('memory')
+    .description(
+      "Read or change memory settings: yours, or the Factory's shared ones when factoryId names the project (admins only to change)",
+    );
+  addAction(factoryMemory, 'get', FACTORY_API_ROUTE_CATALOG.memorySettingsGet, {
+    description: "Show your memory settings, or the Factory's with a factoryId",
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: "Show the Factory's shared memory settings",
+        command: `mastra api factory memory get '{"factoryId":"<project-id>"}'`,
+      },
+    ],
+  });
+  addAction(factoryMemory, 'model', FACTORY_API_ROUTE_CATALOG.memoryModelUpdate, {
+    description: "Set the observer or reflector model, or 'auto' to follow the session's model",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Let your observer follow the session model',
+        command: `mastra api factory memory model observer '{"modelId":"auto"}'`,
+      },
+    ],
+  });
+  addAction(factoryMemory, 'thresholds', FACTORY_API_ROUTE_CATALOG.memoryThresholdsUpdate, {
+    description: 'Set how many tokens of conversation memory observes and reflects after',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Observe after 30,000 tokens',
+        command: `mastra api factory memory thresholds '{"observationThreshold":30000}'`,
+      },
+    ],
+  });
+  addAction(factoryMemory, 'attachments', FACTORY_API_ROUTE_CATALOG.memoryAttachmentsUpdate, {
+    description: "Set whether memory reads files and images: 'auto', true or false",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Stop memory from reading attachments',
+        command: `mastra api factory memory attachments '{"value":false}'`,
+      },
+    ],
+  });
+
   const factoryDefaultModel = factory
     .command('default-model')
     .description('Read or set your own default model and model packs, which your new sessions start on');
@@ -1118,7 +1168,73 @@ Target:
   });
   const factoryIntake = factory
     .command('intake')
-    .description("Check a Factory project's intake rules against real items without filing anything");
+    .description(
+      'Set up intake: which sources sync and which Factory project each feeds (admins only to change), and check the rules against real items',
+    );
+  addAction(factoryIntake, 'sources', FACTORY_API_ROUTE_CATALOG.intakeSourceList, {
+    description: 'List the sources each connected service offers, by the id intake config and bindings take',
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'List Linear teams and projects',
+        command: `mastra api factory intake sources '{"integrationId":"linear"}'`,
+      },
+    ],
+  });
+  addAction(factoryIntake, 'items', FACTORY_API_ROUTE_CATALOG.intakeItemList, {
+    description: 'List the issues in the synced sources, a page at a time',
+    input: 'optional',
+    routePlacement: 'origin',
+  });
+  const factoryIntakeConfig = factory
+    .command('intake-config')
+    .description('Read or change which sources each service syncs');
+  addAction(factoryIntakeConfig, 'get', FACTORY_API_ROUTE_CATALOG.intakeConfigGet, {
+    description: 'Show which sources each service syncs',
+    routePlacement: 'origin',
+  });
+  addAction(factoryIntakeConfig, 'set', FACTORY_API_ROUTE_CATALOG.intakeConfigUpdate, {
+    description: 'Choose the sources a service syncs; services you leave out keep theirs',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Sync one Linear team',
+        command: `mastra api factory intake-config set '{"linear":{"enabled":true,"sourceIds":["<team-id>"]}}'`,
+      },
+    ],
+  });
+  const factoryIntakeBinding = factory
+    .command('intake-binding')
+    .description('Read or change which Factory project each synced source feeds');
+  addAction(factoryIntakeBinding, 'list', FACTORY_API_ROUTE_CATALOG.intakeBindingList, {
+    description: 'List which Factory project each source feeds',
+    routePlacement: 'origin',
+  });
+  addAction(factoryIntakeBinding, 'set', FACTORY_API_ROUTE_CATALOG.intakeBindingSet, {
+    description:
+      'Make a source feed a Factory project, or stop it with factoryProjectId null (for Jira and Mastra Alerts, use intake-binding delete)',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Feed a Linear team into a Factory',
+        command: `mastra api factory intake-binding set '{"integrationId":"linear","sourceId":"<team-id>","factoryProjectId":"<project-id>"}'`,
+      },
+    ],
+  });
+  addAction(factoryIntakeBinding, 'delete', FACTORY_API_ROUTE_CATALOG.intakeBindingDelete, {
+    description: "Stop a source feeding one Factory project, keeping its other Factories' bindings",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Stop a Jira project feeding one Factory',
+        command: `mastra api factory intake-binding delete '{"integrationId":"jira","sourceId":"<jira-project-id>","factoryProjectId":"<project-id>"}'`,
+      },
+    ],
+  });
   addAction(factoryIntake, 'dry-run', FACTORY_API_ROUTE_CATALOG.intakeDryRun, {
     description: 'Run the saved, or unsaved, intake rules and order over the newest 200 items',
     input: 'optional',

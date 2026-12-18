@@ -34,19 +34,19 @@ packages:
 enableGlobalVirtualStore: true
 
 catalog:
-  '@microsoft/api-extractor': ^7.59.4
+  '@microsoft/api-extractor': ^7.61.0
   '@stryker-mutator/core': 10.0.0
   '@stryker-mutator/vitest-runner': 10.0.0
-  '@vitest/coverage-v8': 5.1.0
-  '@vitest/ui': 5.1.0
+  '@vitest/coverage-v8': 5.1.2
+  '@vitest/ui': 5.1.2
   date-fns: 4.4.0
   lucide-react: ^1.61.0
   react: ^19.3.1
   react-dom: ^19.3.1
   typescript: ^7.0.2
-  vitest: 5.1.0
+  vitest: 5.1.2
   zod: ^4.6.7
-  tsx: ^4.23.15
+  tsx: ^4.23.16
   oxfmt: 0.59.0
   sonner: 2.0.7
   # Each @chat-adapter/* release depends on the exact `chat` release with the same
@@ -74,7 +74,7 @@ patchedDependencies:
   react-docgen-typescript@2.4.0: patches/react-docgen-typescript@2.4.0.patch
   read-yaml-file@1.1.0: patches/read-yaml-file@1.1.0.patch
   zod-to-ts@2.1.0: patches/zod-to-ts@2.1.0.patch
-  docusaurus-theme-openapi-docs@5.2.0: patches/docusaurus-theme-openapi-docs@5.2.0.patch
+  docusaurus-theme-openapi-docs@5.3.0: patches/docusaurus-theme-openapi-docs@5.3.0.patch
 
 packageExtensions:
   # platform-express 12.2 imports rxjs (multer utils) without declaring it; the
@@ -367,6 +367,9 @@ overrides:
   # Dependabot #3589 / CVE-2026-137199 (cross-spawn >=7.0.0 <7.1.0, Critical). @hey-api/shared pins cross-spawn 7.0.6
   # exactly (also in its latest release), so a lockfile bump can't reach it; 7.1.2 is the same-major fix.
   'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
+  # CVE-2026-140000 through -140005 (fixed by 0.8.2); CVE-2026-144295, -144302, -144303 (fixed only in 0.8.3).
+  # sockjs still requires ^0.7.4, so a lockfile refresh alone cannot reach the fix.
+  'websocket-driver@<0.8.3': 0.8.3
   # Vanta 2026-11-13: hono <4.13.16 advisories; 4.13.18 is the latest 4.x
   hono@<4.13.18: 4.13.18
   # The Lance adapter supplies vectors; its optional embedding providers are unused here.
@@ -376,7 +379,7 @@ overrides:
   'miniflare@4.20260730.0>workerd': 1.20261023.1
   # Temporarily pinning to 7.2.0; will unpin shortly.
   bson: 7.2.0
-  '@types/node': 22.19.15
+  '@types/node': 22.20.8
   # Capped below 2: cookie@2 renamed parse/serialize to parseCookie/stringifyCookie,
   # which breaks react-router's build when renovate's pnpm dedupe floats it up.
   cookie: '>=1.1.1 <2'

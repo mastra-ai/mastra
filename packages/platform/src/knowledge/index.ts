@@ -11,8 +11,17 @@ import {
   KnowledgePageDepthError,
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
+  KnowledgeSequencesStorage,
 } from '@mastra/core/storage';
-import type { KnowledgeListedPin, KnowledgePageStore } from '@mastra/core/storage';
+// Read at run time: older cores in the peer range have no scope-deletion limit error, and a named
+// import of something missing would stop the whole package from loading.
+import * as coreStorage from '@mastra/core/storage';
+import type {
+  DeleteKnowledgeScopeChunkInput,
+  DeleteKnowledgeScopeChunkResult,
+  KnowledgeListedPin,
+  KnowledgePageStore,
+} from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
 import { handleImporterRun } from './importer-run';
 
@@ -63,8 +72,8 @@ export interface PlatformKnowledgeOptions extends Omit<
 // These are the schema-v4 page-store methods, not arbitrary object properties or storage lifecycle methods.
 // `renameScopeDeclaration` is left to the base class, which rejects it: its `check` callback can't be
 // serialized, so the hosted store couldn't validate affected scopes before re-keying them. `listItemLinkWindow`
-// and `listItemLinksTo` are left to the base class too until the hosted service answers them; readers then
-// list no item links.
+// and `listItemLinksTo` are forwarded by the class itself (see `#itemLinks`), so an older service without them
+// still reads as having no item links.
 const operations = [
   'materializeScope',
   'getScopesByAddress',
@@ -104,7 +113,8 @@ const operations = [
 
 // Fails to compile when a page-store method is neither forwarded nor deliberately left to the base class.
 type UnforwardedOperation = Exclude<keyof KnowledgePageStore, (typeof operations)[number]>;
-type LeftToBase = 'renameScopeDeclaration' | 'listItemLinkWindow' | 'listItemLinksTo';
+// Remote stores use ascending pagination until the service exposes the optional boundary lookup.
+type LeftToBase = 'renameScopeDeclaration' | 'getPageActivityBoundary' | ItemLinkOperation;
 const operationsAreExhaustive: [UnforwardedOperation] extends [LeftToBase]
   ? [LeftToBase] extends [UnforwardedOperation]
     ? true
@@ -116,31 +126,147 @@ void operationsAreExhaustive;
 // operation not found": the client then answers that call from the single-item operations and stops
 // offering the method, so Core goes back to its own per-item reads.
 const batchOperations = ['getPagesAtPaths', 'listPinsByTier'] as const;
+
+// Item-link reads. A service without them answers 404 "Knowledge operation not found"; the client then
+// refuses them as unsupported, which Core's readers treat as "no item links".
+type ItemLinkOperation = 'listItemLinkWindow' | 'listItemLinksTo';
 type BatchOperation = (typeof batchOperations)[number];
+
+// Sequence reads, sent as `sequences.<method>`. A sequence record or item a read returns is checked
+// for access by Core, as for pages. `replaceItemLinks` is forwarded too: it is one compare-and-set
+// write (item version and link revision) that needs no lock held across requests.
+const sequenceOperations = [
+  'getSequence',
+  'listSequenceSummaries',
+  'getItemsByExternalId',
+  'getItem',
+  'listItems',
+  'searchItems',
+  'getItemLinkRevisions',
+  'listItemLinkSources',
+  'listImporterSchemas',
+  'replaceItemLinks',
+] as const satisfies readonly (keyof KnowledgeSequencesStorage)[];
+type SequenceOperation = (typeof sequenceOperations)[number];
+
+// What each sequence read answers when the service has no sequence operations yet: no sequences, so
+// reads list no items as they did before this client forwarded them.
+const noSequences: { [Operation in SequenceOperation]: () => unknown } = {
+  getSequence: () => null,
+  listSequenceSummaries: () => [],
+  getItemsByExternalId: () => new Map(),
+  getItem: () => null,
+  listItems: () => ({ items: [], nextCursor: null }),
+  searchItems: () => [],
+  getItemLinkRevisions: () => new Map(),
+  listItemLinkSources: () => [],
+  listImporterSchemas: () => ({}),
+  replaceItemLinks: () => false,
+};
+
+// Store-level writes the service runs in its own transaction: Core's tools check access first and
+// pass what they checked, which the service rechecks under its locks.
+const sequenceWriteOperations = ['createSequencePage', 'writeSequenceItems'] as const;
+
+function own(target: object, key: string, value: unknown) {
+  Object.defineProperty(target, key, { value, configurable: true, writable: true });
+}
 
 function isUnknownOperation(error: unknown): boolean {
   return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
 }
 
+// Dates cross the wire as `{ __knowledgeDate }` anywhere in a value, as the service has always read
+// them. Maps are tagged `{ __knowledgeMap: entries }` only as the whole result of the operations that
+// return one, and are revived only there, so caller data shaped like a Map tag stays plain JSON.
+function dateTag(value: unknown): value is { __knowledgeDate: string } {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 1 &&
+    typeof (value as { __knowledgeDate?: unknown }).__knowledgeDate === 'string' &&
+    !Number.isNaN(new Date((value as { __knowledgeDate: string }).__knowledgeDate).getTime())
+  );
+}
+
 function encode(value: unknown): string {
   return JSON.stringify(value, function (key, item: unknown) {
     const original: unknown = key ? (this as Record<string, unknown>)[key] : item;
-    return original instanceof Date ? { __knowledgeDate: original.toISOString() } : item;
+    if (original instanceof Date) return { __knowledgeDate: original.toISOString() };
+    return original instanceof Map ? { __knowledgeMap: [...original] } : item;
   });
 }
 
 function decode<T>(text: string): T {
-  return JSON.parse(text, (_key, value: unknown) => {
-    if (value && typeof value === 'object' && '__knowledgeDate' in value) {
-      return new Date((value as { __knowledgeDate: string }).__knowledgeDate);
+  return JSON.parse(text, (_key, value: unknown) => (dateTag(value) ? new Date(value.__knowledgeDate) : value)) as T;
+}
+
+// Sequence reads whose whole result is a Map.
+const mapResults = new Set<string>(['getItemsByExternalId', 'getItemLinkRevisions']);
+
+function mapResult(value: unknown): Map<unknown, unknown> {
+  const entries = (value as { __knowledgeMap?: unknown } | null)?.__knowledgeMap;
+  if (!Array.isArray(entries) || !entries.every(entry => Array.isArray(entry) && entry.length === 2)) {
+    throw new Error('Knowledge service returned an invalid map');
+  }
+  return new Map(entries as [unknown, unknown][]);
+}
+
+/**
+ * The hosted store's sequences: reads forwarded, raw writes and locks refused. Item writes go through
+ * the store's `writeSequenceItems` instead, which the service runs under its own locks.
+ */
+class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
+  constructor(private readonly storage: RemoteKnowledgeStorage) {
+    super();
+    for (const operation of sequenceOperations) {
+      Object.defineProperty(this, operation, {
+        value: (input?: unknown) => storage.sequenceRequest(operation, input),
+        configurable: true,
+        writable: true,
+      });
     }
-    return value;
-  }) as T;
+  }
+  markSequence(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('markSequence'));
+  }
+  lockSequence(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('lockSequence'));
+  }
+  upsertItems(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('upsertItems'));
+  }
+  removeItems(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('removeItems'));
+  }
+  purgeItems(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('purgeItems'));
+  }
+  saveImporterSchemas(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('saveImporterSchemas'));
+  }
+  // Replaced per instance by the constructor with forwarding functions.
+  declare getSequence: KnowledgeSequencesStorage['getSequence'];
+  declare listSequenceSummaries: KnowledgeSequencesStorage['listSequenceSummaries'];
+  declare getItemsByExternalId: KnowledgeSequencesStorage['getItemsByExternalId'];
+  declare getItem: KnowledgeSequencesStorage['getItem'];
+  declare listItems: KnowledgeSequencesStorage['listItems'];
+  declare searchItems: KnowledgeSequencesStorage['searchItems'];
+  declare getItemLinkRevisions: KnowledgeSequencesStorage['getItemLinkRevisions'];
+  declare listItemLinkSources: KnowledgeSequencesStorage['listItemLinkSources'];
+  declare listImporterSchemas: KnowledgeSequencesStorage['listImporterSchemas'];
+  declare replaceItemLinks: KnowledgeSequencesStorage['replaceItemLinks'];
 }
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
-  readonly #unsupported = new Set<BatchOperation>();
+  readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
+  readonly #sequences = new RemoteKnowledgeSequences(this);
+  // Sequence operations an older service answered as unknown. Each is turned off on its own, so one
+  // missing operation leaves the others usable; a service without getSequence has no sequences at all.
+  #missingSequenceOps = new Set<string>();
 
+  #noActivityRange = false;
   #noExpectedParent = false;
 
   constructor(
@@ -148,21 +274,40 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     private readonly token: PlatformAccessToken,
   ) {
     super({ storageIsolationKey: endpoint });
-    return new Proxy(this, {
-      get(target, key) {
-        if (key === 'materializeScope') return target.#materializeScope.bind(target);
-        if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
-          return (input?: unknown) => target.request(key, input);
-        }
-        if (typeof key === 'string' && batchOperations.includes(key as BatchOperation)) {
-          const operation = key as BatchOperation;
-          if (target.#unsupported.has(operation)) return undefined;
-          return (input: never) => target.#batch(operation, input);
-        }
-        const value: unknown = Reflect.get(target, key, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
+    // Forwarded operations are set on the instance itself, so every method, including ones it inherits
+    // from KnowledgeStorage, reaches the service when it calls them on `this`.
+    for (const operation of operations) {
+      if (operation === 'listPageActivity' || operation === 'materializeScope') continue;
+      own(this, operation, (input?: unknown) => this.request(operation, input));
+    }
+    own(this, 'listPageActivity', (input: Parameters<KnowledgeStorage['listPageActivity']>[0]) =>
+      this.#listPageActivity(input),
+    );
+    own(this, 'materializeScope', (input: Parameters<KnowledgeStorage['materializeScope']>[0]) =>
+      this.#materializeScope(input),
+    );
+    for (const operation of sequenceWriteOperations) {
+      own(this, operation, (input: unknown) => this.#sequenceWrite(operation, input));
+    }
+    // An optional batch read reads as absent once the service has answered that it doesn't have it.
+    for (const operation of batchOperations) {
+      Object.defineProperty(this, operation, {
+        get: () => (this.#unsupported.has(operation) ? undefined : (input: never) => this.#batch(operation, input)),
+        configurable: true,
+      });
+    }
+    // Methods keep working when taken off the store, as callers may pass them around.
+    for (
+      let proto = Object.getPrototypeOf(this);
+      proto && proto !== Object.prototype;
+      proto = Object.getPrototypeOf(proto)
+    ) {
+      for (const key of Object.getOwnPropertyNames(proto)) {
+        if (key === 'constructor' || Object.prototype.hasOwnProperty.call(this, key)) continue;
+        const value = Object.getOwnPropertyDescriptor(proto, key)?.value;
+        if (typeof value === 'function') own(this, key, value.bind(this));
+      }
+    }
   }
 
   private async request(operation: string, input?: unknown): Promise<unknown> {
@@ -190,6 +335,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         parentId?: unknown;
         pageId?: unknown;
         pages?: unknown;
+        address?: unknown;
       } = {};
       try {
         const parsed: unknown = JSON.parse(text);
@@ -239,9 +385,72 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         error.message = message;
         throw Object.assign(error, { status: response.status });
       }
+      if (name === 'KnowledgeScopeDeleteTooLargeError') {
+        const address = typeof body.address === 'string' ? body.address : '';
+        const TooLarge = (coreStorage as { KnowledgeScopeDeleteTooLargeError?: new (address: string) => Error })
+          .KnowledgeScopeDeleteTooLargeError;
+        const error = TooLarge ? new TooLarge(address) : Object.assign(new Error(message), { name, address });
+        error.message = message;
+        throw Object.assign(error, { status: response.status });
+      }
       throw Object.assign(new Error(message), { status: response.status });
     }
     return decode<{ result?: unknown }>(text).result;
+  }
+
+  async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
+    if (this.#missingSequenceOps.has(operation)) return noSequences[operation]();
+    // Without replaceItemLinks no item-link rewrite can succeed. Reporting no revisions makes Core
+    // skip those items, as it does on a store without sequences, instead of retrying a write that
+    // looks lost.
+    if (operation === 'getItemLinkRevisions' && this.#missingSequenceOps.has('replaceItemLinks')) return new Map();
+    try {
+      const result = await this.request(`sequences.${operation}`, input);
+      return mapResults.has(operation) ? mapResult(result) : result;
+    } catch (error) {
+      if (!isUnknownOperation(error)) throw error;
+      this.#missingSequenceOps.add(operation);
+      return noSequences[operation]();
+    }
+  }
+
+  async #sequenceWrite(operation: string, input: unknown): Promise<unknown> {
+    if (this.#missingSequenceOps.has(operation)) throw new KnowledgeUnsupportedCapabilityError('sequences');
+    try {
+      return await this.request(operation, input);
+    } catch (error) {
+      if (!isUnknownOperation(error)) throw error;
+      this.#missingSequenceOps.add(operation);
+      throw new KnowledgeUnsupportedCapabilityError('sequences');
+    }
+  }
+
+  #writesSequences(): boolean {
+    return (
+      !this.#missingSequenceOps.has('getSequence') &&
+      !this.#missingSequenceOps.has('createSequencePage') &&
+      !this.#missingSequenceOps.has('writeSequenceItems')
+    );
+  }
+
+  override get sequences(): KnowledgeSequencesStorage | undefined {
+    return this.#missingSequenceOps.has('getSequence') ? undefined : this.#sequences;
+  }
+
+  async #listPageActivity(input: Parameters<KnowledgeStorage['listPageActivity']>[0]) {
+    if (!input.since && !input.until && !input.before && input.order !== 'asc' && input.after === undefined) {
+      return this.request('listPageActivity', input);
+    }
+    // Older services may accept the original operation but ignore the range or cursor.
+    if (!this.#noActivityRange) {
+      try {
+        return await this.request('listPageActivityRange', input);
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#noActivityRange = true;
+      }
+    }
+    throw new KnowledgeUnsupportedCapabilityError('listPageActivity date range');
   }
 
   async #materializeScope(input: Parameters<KnowledgeStorage['materializeScope']>[0]) {
@@ -307,6 +516,53 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return { pins, total };
   }
 
+  /** The links in and out of a set of items. Refused as unsupported by a service without it. */
+  override listItemLinkWindow(
+    input: Parameters<KnowledgeStorage['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgeStorage['listItemLinkWindow']> {
+    return this.#itemLinks('listItemLinkWindow', input) as ReturnType<KnowledgeStorage['listItemLinkWindow']>;
+  }
+
+  /** The items that link to a page. Refused as unsupported by a service without it. */
+  override listItemLinksTo(
+    input: Parameters<KnowledgeStorage['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgeStorage['listItemLinksTo']> {
+    return this.#itemLinks('listItemLinksTo', input) as ReturnType<KnowledgeStorage['listItemLinksTo']>;
+  }
+
+  async #itemLinks(operation: ItemLinkOperation, input: unknown): Promise<unknown> {
+    if (!this.#unsupported.has(operation)) {
+      try {
+        return await this.request(operation, input);
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#unsupported.add(operation);
+      }
+    }
+    throw new KnowledgeUnsupportedCapabilityError(operation);
+  }
+
+  /**
+   * The instance's named property schemas: its config's `propertySchemas` and the ones its importers
+   * saved, as the service resolves them. A service without the operation answers 404 "Knowledge operation
+   * not found"; the client then reads the importer-saved schemas only, as the base store does.
+   */
+  override async getSchemas(): Promise<Record<string, unknown>> {
+    if (!this.#unsupported.has('getSchemas')) {
+      try {
+        const result = await this.request('getSchemas');
+        if (!result || typeof result !== 'object' || Array.isArray(result)) {
+          throw new Error('Knowledge service answered getSchemas without a schema record');
+        }
+        return result as Record<string, unknown>;
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#unsupported.add('getSchemas');
+      }
+    }
+    return super.getSchemas();
+  }
+
   /**
    * The scope declarations the instance supplies, such as the ones its importers write to, with their
    * access rules. A service that doesn't have the operation yet answers 404 "Knowledge operation not
@@ -327,15 +583,33 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return result as KnowledgeScopeDeclarations;
   }
 
+  /**
+   * Deletes one chunk of a scope on the service, which runs it in its own transaction; the client can't
+   * hold one across requests. A service without the operation can't delete scopes.
+   */
+  override async deleteScopeChunk(input: DeleteKnowledgeScopeChunkInput): Promise<DeleteKnowledgeScopeChunkResult> {
+    try {
+      return (await this.request('deleteScopeChunk', input)) as DeleteKnowledgeScopeChunkResult;
+    } catch (error) {
+      if (isUnknownOperation(error)) throw new KnowledgeUnsupportedCapabilityError('deleteScope');
+      throw error;
+    }
+  }
+
   override getCapabilities() {
     return {
-      contractVersion: 4,
+      contractVersion: 5,
+      supportsIndexRecords: false,
       schemaVersion: 4,
+      supportsActivityDateRange: !this.#noActivityRange,
+      supportsActivityAscending: !this.#noActivityRange,
       supportsExpectedParent: !this.#noExpectedParent,
       supportsSchemaInspection: false,
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
+      // The service runs sequence page creation and item writes in its own transactions.
+      supportsSequenceWrites: this.#writesSequences(),
     } as const;
   }
 
@@ -472,3 +746,7 @@ export class PlatformKnowledge extends Knowledge {
 
 export { encode as encodeKnowledgeTransport, decode as decodeKnowledgeTransport };
 export { operations as knowledgeOperations };
+export {
+  sequenceOperations as knowledgeSequenceOperations,
+  sequenceWriteOperations as knowledgeSequenceWriteOperations,
+};

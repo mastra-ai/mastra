@@ -929,7 +929,7 @@ function describeBackground(config?: ExecuteCommandToolConfig) {
   const detachMs = config?.foregroundDetachMs || undefined;
   const parts = [
     baseDescription,
-    `Set background: true to run long-running commands (dev servers, watchers) without blocking. You'll get a PID to track the process${notify ? ", and a notification with its exit code and last output when it exits, so there's no need to poll it" : ''}. On a background command, timeout stops the process after that many seconds: leave it out for dev servers and anything else that should keep running.`,
+    `Set background: true to run long-running commands (dev servers, watchers) without blocking. You'll get a PID to track the process${notify ? ", and a notification with its exit code and last output when it exits, so there's no need to poll it" : ''}. On a background command, timeout stops the process after that many seconds; when left out, the sandbox's default timeout (if it has one) applies.`,
   ];
   if (detachMs) {
     parts.push(

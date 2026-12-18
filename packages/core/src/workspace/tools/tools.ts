@@ -17,10 +17,13 @@ import { FileNotFoundError, FileReadRequiredError } from '../errors';
 import { deriveReadScope, InMemoryFileReadTracker, InMemoryFileWriteLock } from '../filesystem';
 import type { FileReadTracker, FileWriteLock, WorkspaceFilesystem } from '../filesystem';
 import type { WorkspaceSandbox } from '../sandbox';
-import { supportsComputer } from '../sandbox';
+import { supportsComputer, supportsComputerAccessibility } from '../sandbox';
 import type { Workspace } from '../workspace';
 import { applyPatchDidWrite, applyPatchTool, getApplyPatchWritePaths } from './apply-patch';
 import { isAstGrepAvailable, astEditTool } from './ast-edit';
+import { computerAccessibilityActTool } from './computer-accessibility-act';
+import { computerAccessibilitySetTextTool } from './computer-accessibility-set-text';
+import { computerAccessibilityTreeTool } from './computer-accessibility-tree';
 import { computerClickTool } from './computer-click';
 import { computerDoubleClickTool } from './computer-double-click';
 import { computerDragTool } from './computer-drag';
@@ -58,6 +61,7 @@ import type {
   DynamicToolConfigValue,
   ToolConfigContext,
   ToolConfigWithArgsContext,
+  WorkspaceToolConfig,
   WorkspaceToolHooks,
 } from './types';
 export type {
@@ -134,6 +138,7 @@ export interface ResolvedToolConfig {
   requireReadBeforeWrite?: DynamicToolConfigValue<ToolConfigWithArgsContext>;
   maxOutputTokens?: number;
   name?: string;
+  description?: WorkspaceToolConfig['description'];
   hooks?: WorkspaceToolHooks;
 }
 
@@ -160,6 +165,7 @@ export async function resolveToolConfig(
   let requireReadBeforeWrite: DynamicToolConfigValue<ToolConfigWithArgsContext> | undefined;
   let maxOutputTokens: number | undefined;
   let name: string | undefined;
+  let description: WorkspaceToolConfig['description'];
   const hooks = toolsConfig?.hooks;
 
   if (toolsConfig) {
@@ -190,6 +196,9 @@ export async function resolveToolConfig(
       if (perToolConfig.name !== undefined) {
         name = perToolConfig.name;
       }
+      if (perToolConfig.description !== undefined) {
+        description = perToolConfig.description;
+      }
     }
   }
 
@@ -203,6 +212,7 @@ export async function resolveToolConfig(
     requireReadBeforeWrite,
     maxOutputTokens,
     name,
+    description,
     hooks,
   };
 }
@@ -556,6 +566,14 @@ export async function createWorkspaceTools(
       wrapped = { ...wrapped, background: config.background };
     }
 
+    if (config.description !== undefined) {
+      const description =
+        typeof config.description === 'function'
+          ? await config.description({ ...effectiveConfigContext, defaultDescription: tool.description ?? '' })
+          : config.description;
+      wrapped = { ...wrapped, description };
+    }
+
     if (opts?.readTrackerMode) {
       wrapped = wrapWithReadTracker(
         wrapped,
@@ -720,6 +738,17 @@ export async function createWorkspaceTools(
         targets: { sandbox: true },
       });
       await addTool(WORKSPACE_TOOLS.COMPUTER.WAIT, () => computerWaitTool, { targets: { sandbox: true } });
+      if (supportsComputerAccessibility(workspace.sandbox)) {
+        await addTool(WORKSPACE_TOOLS.COMPUTER.ACCESSIBILITY_TREE, () => computerAccessibilityTreeTool, {
+          targets: { sandbox: true },
+        });
+        await addTool(WORKSPACE_TOOLS.COMPUTER.ACCESSIBILITY_ACT, () => computerAccessibilityActTool, {
+          targets: { sandbox: true },
+        });
+        await addTool(WORKSPACE_TOOLS.COMPUTER.ACCESSIBILITY_SET_TEXT, () => computerAccessibilitySetTextTool, {
+          targets: { sandbox: true },
+        });
+      }
     }
   } else if (hasSandboxConfig(workspace)) {
     await addTool(WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND, () => backgroundExecuteCommandTool, {
