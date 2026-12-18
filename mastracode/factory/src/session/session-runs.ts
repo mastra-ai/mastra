@@ -133,8 +133,8 @@ export function processSessionRuns({
  * the reader's and the isolated sessions' ids, so other projects' runs cost the read nothing. A session still
  * under its own id from before resources were shared shows running. Once the resource migration has moved it,
  * it shows waiting on the runs it parks, but not on one it parked before the move: core answers a stored
- * approval under the thread's current resource, so no one can answer that run. Rejects when parked runs can't
- * be listed.
+ * approval under the thread's current resource, so no one can answer that run. The same goes for a run a
+ * session parked before its owner shared it or made it private. Rejects when parked runs can't be listed.
  */
 export async function readSessionRuns(sources: SessionRunSources, query: SessionRunsQuery): Promise<SessionRunFacts> {
   const shared = sources.sharedResource(query.factoryProjectId);
@@ -183,7 +183,8 @@ export async function readSessionRuns(sources: SessionRunSources, query: Session
     [...parked.entries()].map(async ([key, { thread }]) => {
       if (working.has(key)) return;
       const sessionId = await sessionOf(thread);
-      if (sessionId) facts.parked.add(sessionId);
+      // A run left under the resource its session had before it was shared or made private waits on no one.
+      if (sessionId && thread.resourceId === ownResource(sessionId)) facts.parked.add(sessionId);
     }),
   );
   return facts;

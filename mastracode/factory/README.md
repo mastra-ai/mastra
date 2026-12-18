@@ -79,7 +79,7 @@ Factory reads each session's status from the agent runtime, not from an agent co
 
 `processSessionRuns()` builds all four for a host that runs every session in the current process, as the deployed Factory does.
 
-A session whose thread is suspended shows as waiting, under whichever of those resources its run sits. Factory looks for suspended runs only under the project's resource, the reader's own and the ids of the cards' sessions that run under their own id, which the card's run binding in `workItems` records. Suspended runs of other projects and people add no work to a read. A suspended run keeps its thread's lease for a while. Its session shows as waiting and stays listed in `runningSessionIds`, so a reader that watches for the end of a run doesn't mistake the wait for it.
+A session whose thread is suspended shows as waiting, as long as the run sits under the resource the session keeps its threads under. A run left under another resource, for example by a session its owner has shared since, can't be answered and doesn't count. Factory looks for suspended runs only under the project's resource, the reader's own and the ids of the cards' sessions that run under their own id, which the card's run binding in `workItems` records. Suspended runs of other projects and people add no work to a read. A suspended run keeps its thread's lease for a while. Its session shows as waiting and stays listed in `runningSessionIds`, so a reader that watches for the end of a run doesn't mistake the wait for it.
 
 #### Migration and dry run
 

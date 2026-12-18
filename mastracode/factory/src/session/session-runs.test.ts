@@ -196,6 +196,35 @@ describe('a Factory session on a real controller', () => {
       await expect(readSessionRuns(sources, query([row('chat')])), host).resolves.toEqual(facts([], []));
     }
   });
+
+  it("doesn't show a session waiting on a run it parked before its owner shared it, since no one can answer that run", async () => {
+    // A private session's thread, and the run it parks, sit under its owner.
+    const { controller, session, events, ask, hosts, storage, memory } = await sessionAsking({ resourceId: 'u1' });
+    void session.sendMessage({ content: 'ship it' }).catch(() => {});
+    ask();
+    await vi.waitFor(() => expect(events.some(event => event.type === 'tool_approval_required')).toBe(true));
+    const agent = session.machinery.getAgent();
+    await vi.waitFor(async () =>
+      expect(await agent.listSuspendedRuns({ threadId: 'chat', resourceId: 'u1' })).toMatchObject({ total: 1 }),
+    );
+    // Factory refuses a visibility change while the session runs, so this follows a restart.
+    const restarted = {
+      ...hosts,
+      'a host whose runs go through this process': processSessionRuns({ activeRuns: () => [], storage }),
+    };
+    const stillPrivate = query([row('chat', { visibility: 'private' })]);
+    await expect(
+      readSessionRuns(restarted['a host whose runs go through this process'], stillPrivate),
+    ).resolves.toEqual(facts([], ['chat']));
+
+    // Sharing moves the thread to the project's resource. The run stays under its owner.
+    await memory.updateThreadResourceId({ threadId: 'chat', resourceId: PROJECT });
+    const reopened = await controller.createSession({ id: 'chat-reopened', resourceId: PROJECT, threadId: 'chat' });
+    await expect(reopened.hasPersistedToolApproval('call-1')).resolves.toBe(false);
+    for (const [host, sources] of Object.entries(restarted)) {
+      await expect(readSessionRuns(sources, query([row('chat')])), host).resolves.toEqual(facts([], []));
+    }
+  });
 });
 
 describe('readSessionRuns', () => {
