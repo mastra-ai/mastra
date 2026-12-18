@@ -48,7 +48,7 @@ async function setup(source: Partial<CredentialSourceConfig> = {}) {
 }
 
 it('defaults source grants to the source hosts and lets grants only narrow them', async () => {
-  const { create } = await setup();
+  const create = async (hosts?: string[]) => (await setup()).create(hosts);
   expect((await create()).hosts).toEqual(['api.github.com', '*.githubusercontent.com']);
   expect((await create(['api.github.com'])).hosts).toEqual(['api.github.com']);
   expect((await create(['*.raw.githubusercontent.com'])).hosts).toEqual(['*.raw.githubusercontent.com']);
@@ -64,7 +64,7 @@ it('defaults source grants to the source hosts and lets grants only narrow them'
     ['*'],
     [],
   ])
-    await expect(create(hosts), JSON.stringify(hosts)).rejects.toThrow();
+    await expect(create(hosts), JSON.stringify(hosts)).rejects.toThrow(/Hosts not allowed|non-empty/);
 });
 
 it('refuses the grant unless the source confirms the owner controls the credential', async () => {

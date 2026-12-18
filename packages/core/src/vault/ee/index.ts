@@ -128,6 +128,7 @@ export type VaultRejection =
   | 'inactive'
   | 'host_not_allowed'
   | 'no_credential'
+  | 'ambiguous_credential'
   | 'policy_denied'
   | 'runtime_not_allowed'
   | 'source_failed';

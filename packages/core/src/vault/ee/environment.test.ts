@@ -94,3 +94,46 @@ it('lets a sandbox binding link an environment grant for its agent and fails clo
   await vault.grants.revoke({ ...scope, environmentOwned: true, grantId: env.id });
   expect(await vault.check({ token, request })).toMatchObject({ ok: false });
 });
+
+it('keeps one live grant per owner and host, and frees the host once revoked', async () => {
+  const { vault, create } = await setup();
+  const first = await create({ agentId: 'marlow' }, 'one');
+  await expect(create({ agentId: 'marlow' }, 'two')).rejects.toThrow(/already exists/);
+  // Other owners are independent.
+  await create({ agentId: 'sally' }, 'sally');
+  await create({ environmentOwned: true }, 'env');
+  await vault.grants.revoke({ ...scope, agentId: 'marlow', grantId: first.id });
+  await expect(create({ agentId: 'marlow' }, 'two')).resolves.toMatchObject({ label: 'two' });
+});
+
+it('prefers the agent grant over the environment grant regardless of storage order', async () => {
+  const { create, check } = await setup();
+  await create({ environmentOwned: true }, 'env');
+  await create({ agentId: 'marlow' }, 'agent');
+  expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: true, headers: { authorization: 'agent' } });
+  expect(await check({ agentId: 'sally' })).toMatchObject({ ok: true, headers: { authorization: 'env' } });
+});
+
+it('refuses rather than guesses when one owner has two grants for a host', async () => {
+  const { storage, vault, create, check } = await setup();
+  const grant = await create({ agentId: 'marlow' }, 'one');
+  // A second live row can only appear by bypassing grants.create (a race or a direct write).
+  const [row] = await storage.listActiveGrants({ ...scope, ownerKind: 'agent', ownerId: 'marlow' });
+  await storage.insertGrant({ ...row!, id: 'dup' });
+  expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: false, rejection: 'ambiguous_credential' });
+  // The copy's MAC is bound to the original id, so only a storage-level write can clear it.
+  expect(
+    await storage.revokeGrant({
+      ...scope,
+      ownerKind: 'agent',
+      ownerId: 'marlow',
+      id: 'dup',
+      revokedAt: new Date(),
+      expectedMac: row!.mac,
+      keyId: row!.keyId,
+      mac: row!.mac,
+    }),
+  ).toBe(true);
+  await vault.grants.revoke({ ...scope, agentId: 'marlow', grantId: grant.id });
+  expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: false, rejection: 'no_credential' });
+});

@@ -347,6 +347,21 @@ export class Vault implements VaultBroker {
           }
           if (ok !== true) throw new Error(`Credential source ${source.id} refused the grant`);
         }
+        // One live grant per owner, scope, delegate and host, so a request never has two credentials to choose from.
+        const live = await this.#opts.storage.listActiveGrants({
+          orgId,
+          projectId,
+          environmentId,
+          ownerKind: owner.kind,
+          ownerId: owner.id,
+        });
+        const taken = live.find(
+          g =>
+            !g.revokedAt &&
+            g.delegateAgentId === delegateAgentId &&
+            g.hosts.some(a => grantHosts.some(b => hostCovers(a, b) || hostCovers(b, a))),
+        );
+        if (taken) throw new Error(`A Vault grant for these hosts already exists: ${taken.label}`);
         const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
           id,
           orgId,
@@ -549,7 +564,14 @@ export class Vault implements VaultBroker {
     let grant: VaultGrant;
     let secret: string | undefined;
     const rows = await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners });
-    const match = rows.find(row => allowed(row) && row.hosts.some(h => hostMatches(h, url.hostname)));
+    // Owners are in precedence order. Two live grants for one owner and host is ambiguous: refuse, never guess.
+    const matching = rows.filter(row => allowed(row) && row.hosts.some(h => hostMatches(h, url.hostname)));
+    let match: StorageVaultGrant | undefined;
+    for (const o of owners) {
+      const mine = matching.filter(r => r.ownerKind === o.kind && r.ownerId === o.id);
+      if (mine.length > 1) return deny(403, 'ambiguous_credential');
+      if ((match = mine[0])) break;
+    }
     if (!match || !(await this.#valid('grant', match))) return deny(403, 'no_credential');
     grant = publicGrant(match);
     secret = match.secretCiphertext;
