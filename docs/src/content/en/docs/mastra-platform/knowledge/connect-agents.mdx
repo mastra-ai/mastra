@@ -55,7 +55,7 @@ Hosted Knowledge runs `@mastra/core` 1.90.0-alpha.15. Its configuration service 
 
 The platform's tests run against two published clients: `@mastra/platform` 0.5.0-alpha.16 and 0.5.0-alpha.13. Both accept `@mastra/core` from 1.90.0-alpha.8 up to, but not including, 2.0.0.
 
-- `@mastra/platform` 0.5.0-alpha.13 has no sequence, activity time range, or item link requests. With this client, a sequence item call fails and writes nothing. Page, note, search, and pin reads pass the same tests.
+- `@mastra/platform` 0.5.0-alpha.13 can't make sequence item, activity time range, or item link requests. Page, note, search, and pin reads pass the same tests.
 - Newer clients, such as `@mastra/platform` 0.5.1 with `@mastra/core` 1.90.0 or 1.91.0, aren't in these tests yet. A request the service doesn't know fails with `404` and "Knowledge operation not found". A request with a field the service refuses fails with `400`, and the message names the field.
 
 ### Add Knowledge to an agent
