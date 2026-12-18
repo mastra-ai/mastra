@@ -81,6 +81,9 @@ async function fixture() {
         parts.set(ordinal, Buffer.from(bytes));
       },
       async checkpoint() {},
+      async invalidate() {
+        parts.clear();
+      },
       async publish(expected) {
         if (expected.generation !== identity.generation) throw Error('stale');
         published = true;
@@ -163,12 +166,110 @@ describe('portable Knowledge snapshot', () => {
     expect(m.parts.filter(p => p.encoding === 'bin')).toHaveLength(2);
     expect(f.writes.filter(i => i === 2)).toHaveLength(2);
   });
+  it('binds durable checkpoints to the source, policy, snapshot and complete record', async () => {
+    const f = await fixture();
+    const checkpoints: unknown[] = [];
+    f.options.sink.checkpoint = async cp => {
+      checkpoints.push(cp);
+    };
+    const receipt = await f.knowledge.exportArchive(f.options);
+    const manifest = await verifyKnowledgeArchive(receipt, f.trust);
+    expect(checkpoints.at(-1)).toMatchObject({
+      identity: f.identity,
+      archiveId: manifest.archiveId,
+      snapshotId: manifest.snapshotId,
+      format: 'mastra.knowledge',
+      major: 1,
+      minor: 0,
+      last: { kind: 'pin', key: [expect.any(String)] },
+      ordinal: 0,
+      sha256: manifest.parts[0]!.sha256,
+      manifestDigest: expect.any(String),
+    });
+  });
+  it('counts deleted records that ordinary page lists omit', async () => {
+    const f = await fixture();
+    const p = await f.store.createPage({ parentId: f.scope.id, name: 'Retired', body: 'Excluded text', provenance });
+    await f.store.deletePage({ id: p.id, expectedVersion: p.version, deletedBy: 'host' });
+    const m = await verifyKnowledgeArchive(await f.knowledge.exportArchive(f.options), f.trust);
+    expect(m.omissions).toMatchObject({ deleted: 1, withdrawn: 1 });
+    expect(Buffer.concat([...f.parts.values()]).toString()).not.toContain('Excluded text');
+  });
+  it('checks authorization before reads and refuses a lost publication fence', async () => {
+    const f = await fixture();
+    let permitted = false;
+    f.options.authority.authorize = async () => permitted;
+    await expect(f.knowledge.captureArchive(f.options)).rejects.toThrow();
+    expect(f.parts.size).toBe(0);
+    permitted = true;
+    const capture = await f.knowledge.captureArchive(f.options);
+    f.options.sink.checkpoint = async () => {
+      permitted = false;
+    };
+    await expect(capture.resume()).rejects.toThrow();
+    expect(f.parts.size).toBe(0);
+    expect(f.published()).toBe(false);
+  });
+  it.each(['missing-version', 'retired-key', 'unknown-purge', 'withdrawn-dependency'])(
+    'refuses incomplete %s evidence',
+    async reason => {
+      const f = await fixture();
+      const lineage = f.options.authority.lineage;
+      f.options.authority.lineage = async (tx, entities) =>
+        (await lineage(tx, entities)).map(receipt => ({
+          ...receipt,
+          ...(reason === 'missing-version'
+            ? { version: undefined }
+            : reason === 'retired-key'
+              ? { keyCoverage: false }
+              : reason === 'unknown-purge'
+                ? { purge: 'unknown' as const }
+                : { dependenciesComplete: false }),
+        }));
+      await expect(f.knowledge.exportArchive(f.options)).rejects.toThrow();
+      expect(f.parts.size).toBe(0);
+    },
+  );
+  it('preserves both raw page and item references without adding aggregate edges', async () => {
+    const f = await fixture();
+    const seq = f.store.sequences!;
+    const { items } = await seq.listItems({ sequenceId: f.page.id, read: 'all', limit: 10 });
+    const item = items.find(i => i.externalId === 'live')!;
+    const other = await f.store.createPage({ parentId: f.scope.id, name: 'Other', key: 'other', provenance });
+    const forward = { ref: `org:one#data@${item.id}`, toPageId: f.page.id, toItemId: item.id, count: 2 };
+    const back = { ref: 'org:one#other', toPageId: other.id, count: 1 };
+    await f.store.replacePageBodyLinks({ pageId: other.id, links: [forward] });
+    await seq.replaceItemLinks({ sequenceId: f.page.id, itemId: item.id, bodyLinks: [back] });
+    const receipt = await f.knowledge.exportArchive(f.options);
+    const manifest = await verifyKnowledgeArchive(receipt, f.trust);
+    const edges = Buffer.concat([...f.parts.values()])
+      .toString()
+      .trimEnd()
+      .split('\n')
+      .map(line => JSON.parse(line))
+      .filter(row => row.kind === 'edge');
+    expect(manifest.counts.edge).toBe(2);
+    expect(edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: ['page', other.id, 'body', 'item', f.page.id, item.id, '0'],
+          data: expect.objectContaining(forward),
+        }),
+        expect.objectContaining({
+          key: ['item', f.page.id, item.id, 'body', 'page', other.id, '0'],
+          data: expect.objectContaining(back),
+        }),
+      ]),
+    );
+  });
   it('invalidates unpublished parts on a subsequent withdrawal', async () => {
     const f = await fixture();
     f.options.sink.checkpoint = async () => {
       f.identity.generation = '10';
     };
     await expect(f.knowledge.exportArchive(f.options)).rejects.toThrow();
+    expect(f.writes.length).toBeGreaterThan(0);
+    expect(f.parts.size).toBe(0);
     expect(f.published()).toBe(false);
   });
 });
