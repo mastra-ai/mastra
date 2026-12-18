@@ -405,6 +405,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       span.restoreEntityLineage(cached);
       span.restoreErrorCount(cached);
       span.requestContext = cached.requestContext;
+      span.startExported = cached.startExported;
     }
 
     // Rebuilding an existing completed segment must not reopen its outcome.

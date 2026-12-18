@@ -1730,6 +1730,8 @@ export interface SpanSnapshot<TType extends SpanType> extends ExportedSpan<TType
   traceState?: TraceState;
   /** Version of the span's own entity, `null` when it has none. Absent in snapshots from older versions. */
   ownEntityVersionId?: string | null;
+  /** @internal Whether the span's start reached exporters. Absent in snapshots from older versions. */
+  startExported?: boolean;
 }
 
 /**

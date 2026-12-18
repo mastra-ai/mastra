@@ -877,6 +877,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
       ownEntityVersionId: this.ownEntityVersionId ?? null,
       ...(this.errorOccurrenceIds ? { errorOccurrenceIds: [...this.errorOccurrenceIds] } : {}),
       ...(this.traceState ? { traceState: this.traceState } : {}),
+      ...(this.startExported !== undefined ? { startExported: this.startExported } : {}),
     };
   }
 
