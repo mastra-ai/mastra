@@ -86,7 +86,7 @@ import { SpanType } from '@mastra/core/observability'
 
 spanFilter: span => {
   if (span.type === SpanType.MODEL_CHUNK) return false
-  if (span.type === SpanType.TOOL_CALL && span.attributes?.success) return false
+  if (span.type === SpanType.TOOL_CALL && span.entityId === 'get-time') return false
 
   return true
 }
@@ -101,6 +101,10 @@ spanFilter: span => span.metadata?.environment === 'production'
 // Exclude spans from a specific entity
 spanFilter: span => span.entityId !== 'noisy-agent'
 ```
+
+Mastra calls `spanFilter` each time a span is exported: when it starts, when it updates, and when it ends. When the filter drops a span at its start, its exported children attach to the nearest ancestor whose start was exported. When there is no such ancestor, for example when the filter drops the root span, the children keep the dropped span as their parent.
+
+For a connected trace tree, filter on fields a span has from the start, such as `type`, `entityId`, or `metadata`. A filter that requires end-only data, such as `errorInfo` or `endTime`, drops a span at its start and can still export it when it ends. Its children can then point to a different ancestor, or to a span that was never exported.
 
 ## Processing order
 

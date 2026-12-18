@@ -521,8 +521,8 @@ export interface ObservabilityInstanceConfig {
    * spanFilter: (span) => {
    *   // Drop all model chunks
    *   if (span.type === SpanType.MODEL_CHUNK) return false;
-   *   // Only keep tool calls that failed
-   *   if (span.type === SpanType.TOOL_CALL && span.attributes?.success) return false;
+   *   // Drop the calls of one tool
+   *   if (span.type === SpanType.TOOL_CALL && span.entityId === 'get-time') return false;
    *   return true;
    * }
    * ```
