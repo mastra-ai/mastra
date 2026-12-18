@@ -119,19 +119,17 @@ export function useBoardContent(
       ?.phases.filter(phase => phase.kind === 'working')
       .map(phase => phase.id),
   );
-  // A card whose failed run the person can retry as it is keeps that Retry; any other card the board gave up on
-  // may run its phase again, as the server allows for every phase run it stopped retrying.
+  // Any card the board gave up on may run its phase again, as the server allows for every phase run it
+  // stopped retrying, failed decision or not: retrying that decision as it is would start its run while the
+  // board still counts the attempts it gave up after.
   const givenUpCandidates =
     decisions.isCurrent && sessions.current && !phases.isPlaceholderData
-      ? (phases.data?.workItems ?? []).filter(item => {
-          const decision = decisions.effectByItem.get(item.id);
-          return (
+      ? (phases.data?.workItems ?? []).filter(
+          item =>
             item.stages.some(stage => workingPhases.has(stage)) &&
             Object.keys(item.sessions).length > 0 &&
-            !sessions.held.has(item.id) &&
-            !(decision?.status === 'failed' && decision.canRetry)
-          );
-        })
+            !sessions.held.has(item.id),
+        )
       : [];
   const interruptedPhases = useInterruptedPhases(
     factoryProjectId,

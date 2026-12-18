@@ -661,11 +661,13 @@ describe('Board card pending states', () => {
     expect(
       await within(refused).findByText("A board rule refused the run's move: the board refused the move"),
     ).toBeVisible();
-    expect(within(refused).queryByRole('button', { name: 'Run this phase again' })).not.toBeInTheDocument();
+    // The board gave up on the run: Retry runs the phase again, in place of the refused decision's own.
+    expect(within(refused).getByRole('button', { name: 'Run this phase again' })).toBeVisible();
+    expect(within(refused).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
 
   describe('a phase run the board stopped retrying', () => {
-    function stubGivenUpCard(decisions: unknown[], runState: Record<string, unknown>) {
+    function stubGivenUpCard(decisions: unknown[], runState: Record<string, unknown> | null) {
       stubBoardEndpoints();
       const requests: Record<string, unknown>[] = [];
       server.use(
@@ -743,17 +745,32 @@ describe('Board card pending states', () => {
       expect(requests).toEqual([expect.objectContaining({ stage: 'triage', reenter: true, cause: 'card_action' })]);
     });
 
-    it('keeps the failed run its own Retry when the run can be retried as it is', async () => {
-      stubGivenUpCard([{ ...failedDecision, failureCode: 'run_failed', canRetry: true }], {
-        ...givenUp,
-        attempts: 1,
-        failure: 'run_failed',
-        reason: 'Agent run ended in error',
-      });
+    // Retrying the failed decision as it is would start its run at attempt 1 while the board still counts
+    // the five it gave up after, so the board would not hear of that run's failures.
+    it('runs the phase again, not the failed run as it is, once the board gave up on it', async () => {
+      const requests = stubGivenUpCard(
+        [{ ...failedDecision, attempts: 5, failureCode: 'run_failed', canRetry: true }],
+        {
+          ...givenUp,
+          failure: 'run_failed',
+          reason: 'Agent run ended in error',
+        },
+      );
+      const user = userEvent.setup();
       const { client } = renderWorkBoard();
       const card = await screen.findByRole('article', { name: 'Fix login bug' });
       expect(await within(card).findByText('Agent run ended in error')).toBeVisible();
-      expect(within(card).getByRole('button', { name: 'Retry' })).toBeVisible();
+      await user.click(await within(card).findByRole('button', { name: 'Run this phase again' }));
+      expect(within(card).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+      await waitForMutationsIdle(client);
+      expect(requests).toEqual([expect.objectContaining({ stage: 'triage', reenter: true, cause: 'card_action' })]);
+    });
+
+    it('keeps the failed run its own Retry when no board run gave up on it', async () => {
+      stubGivenUpCard([{ ...failedDecision, failureCode: 'run_failed', canRetry: true }], null);
+      const { client } = renderWorkBoard();
+      const card = await screen.findByRole('article', { name: 'Fix login bug' });
+      expect(await within(card).findByRole('button', { name: 'Retry' })).toBeVisible();
       await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(within(card).queryByRole('button', { name: 'Run this phase again' })).not.toBeInTheDocument();
     });
