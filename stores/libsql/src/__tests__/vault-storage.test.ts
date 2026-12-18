@@ -172,3 +172,18 @@ it('adds delegateAgentId to grant tables created before delegation existed', asy
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it('upgrades the grant table when initializers race', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vault-libsql-race-'));
+  const url = `file:${join(dir, 'vault.db')}`;
+  await new VaultLibSQL({ url }).init();
+  const seed = createClient({ url });
+  await seed.execute('ALTER TABLE "mastra_vault_grants" DROP COLUMN "delegateAgentId"');
+  try {
+    await Promise.all(Array.from({ length: 4 }, () => new VaultLibSQL({ url }).init()));
+    const columns = await seed.execute('PRAGMA table_info("mastra_vault_grants")');
+    expect(columns.rows.filter(c => c.name === 'delegateAgentId')).toHaveLength(1);
+  } finally {
+    seed.close();
+  }
+});
