@@ -1741,6 +1741,15 @@ export class WorkflowEventProcessor extends EventProcessor {
           requestContext: withoutAuthToken(requestContext),
         });
       }
+    } else if (!alreadyApplied && runTracingContext && runTracingContext.spanId !== header?.tracingContext?.spanId) {
+      // No running snapshot is written, so the run record still names the span of the execution before
+      // this one. A process with no live span reads the record to nest its steps: save the span that
+      // this event carries before the steps start. The caller's own save does not wait and can fail.
+      await runStorage.updateHeader({
+        status: 'running',
+        expectedStatus: 'running',
+        tracingContext: runTracingContext,
+      });
     }
 
     // Keep the captured cursor until the successor records its own input. A crash

@@ -8,7 +8,7 @@ import type { AnyExportedSpan } from '@mastra/core/observability';
 import { MockStore } from '@mastra/core/storage';
 import { createStep } from '@mastra/core/workflows';
 import { createWorkflow } from '@mastra/core/workflows/evented';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { Observability } from './default';
@@ -50,15 +50,20 @@ describe('evented workflow tracing across processes', () => {
       resumeSchema: z.object({ approved: z.boolean() }),
       execute: async ({ resumeData, suspend }) => (resumeData ? {} : suspend({})),
     });
-    const paused = createWorkflow({ id: 'paused', inputSchema: empty, outputSchema: empty })
-      .then(approval)
-      .then(step('after'))
-      .commit();
+    const pausedWorkflow = (id: string, options?: { shouldPersistSnapshot: (args: any) => boolean }) =>
+      createWorkflow({ id, inputSchema: empty, outputSchema: empty, options })
+        .then(approval)
+        .then(step('after'))
+        .commit();
+    const paused = pausedWorkflow('paused');
+    const pausedUnsaved = pausedWorkflow('pausedUnsaved', {
+      shouldPersistSnapshot: ({ workflowStatus }) => workflowStatus !== 'running',
+    });
     const mastra = new Mastra({
       logger: false,
       storage,
       pubsub: new UnixSocketPubSub(join(socketDir, 'pubsub.sock')),
-      workflows: { split: workflow, paused },
+      workflows: { split: workflow, paused, pausedUnsaved },
       ...(workers ? {} : { workers: false as const }),
       observability: new Observability({
         configs: { default: { serviceName: 'split-process', exporters: [exporter] } },
@@ -99,11 +104,12 @@ describe('evented workflow tracing across processes', () => {
     await expectWholeTraces(1);
   });
 
-  it('nests the steps of a resumed run under the run span of the resume() caller', async () => {
+  /** Start in the API process, suspend in the worker, resume from the API process. */
+  const expectResumedUnderCaller = async (workflowId: 'paused' | 'pausedUnsaved') => {
     const api = await startProcess(false);
     await startProcess(true);
 
-    const run = await api.getWorkflow('paused').createRun();
+    const run = await api.getWorkflow(workflowId).createRun();
     expect((await run.start({ inputData: {} })).status).toBe('suspended');
     const resumed = await run.resume({ step: 'approval', resumeData: { approved: true } });
     expect(resumed.status).toBe('success');
@@ -117,6 +123,29 @@ describe('evented workflow tracing across processes', () => {
         .map(span => span.parentSpanId);
     expect(parentOf("workflow step: 'approval'")).toEqual([first!.id, second!.id]);
     expect(parentOf("workflow step: 'after'")).toEqual([second!.id]);
+  };
+
+  it('nests the steps of a resumed run under the run span of the resume() caller', async () => {
+    await expectResumedUnderCaller('paused');
+  });
+
+  it('does the same when the workflow stores no running snapshot and the save of the caller fails', async () => {
+    const workflows = (await storage.getStore('workflows'))!;
+    const update = workflows.updateWorkflowState.bind(workflows);
+    // resume() saves the context of its span without waiting for the result. It is the first such write.
+    let failed = false;
+    const failing = vi.spyOn(workflows, 'updateWorkflowState').mockImplementation(async args => {
+      if (args.opts.tracingContext && !failed) {
+        failed = true;
+        throw new Error('store unavailable');
+      }
+      return update(args);
+    });
+    try {
+      await expectResumedUnderCaller('pausedUnsaved');
+    } finally {
+      failing.mockRestore();
+    }
   });
 
   it('keeps one trace per startAsync() run when several workers share the run', async () => {
