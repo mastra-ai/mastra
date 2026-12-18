@@ -349,7 +349,7 @@ describe('Traces page usage columns', () => {
         );
       };
 
-      it('when "Open full thread" is clicked, then every turn opens in a drawer stacked above the trace, and "Back to trace" closes only that drawer', async () => {
+      it('when "Open full thread" is clicked, then every turn opens in a drawer stacked above the trace, and "Close thread" closes only that drawer', async () => {
         setMultiTurnThreadHandlers();
 
         const { queryClient } = renderPage('/traces?traceId=trace-a');
@@ -367,7 +367,7 @@ describe('Traces page usage columns', () => {
         // The trace stays open underneath.
         expect(traceDialog().style.width).toBe('56rem');
 
-        fireEvent.click(screen.getByRole('button', { name: 'Back to trace' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Close thread' }));
 
         await waitFor(() => expect(screen.queryByTestId('thread-view-by-trace')).toBeNull());
         expect(screen.getByTestId('messages-panel')).not.toBeNull();

@@ -111,7 +111,6 @@ export function ThreadsExplorerPage({ capabilities }: { capabilities: GetObserva
         open={!!selectedThreadId}
         threadId={selectedThreadId ?? ''}
         depth={1}
-        dismiss="close"
         turnFeedback={
           withFeedback ? traceId => <TraceFeedbackTab key={traceId} traceId={traceId} variant="thread" /> : undefined
         }
