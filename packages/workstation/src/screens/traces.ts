@@ -570,10 +570,7 @@ export class Traces extends Screen {
       if (this.#timeline && tree.length) {
         // Mirrors traceView's geometry so a click lands on the span drawn under it.
         const visibleRows = Math.max(1, bodyHeight - (this.#traceState ? 2 : 0));
-        const start = Math.max(
-          0,
-          Math.min(this.#spanCursor - Math.floor(visibleRows / 2), tree.length - visibleRows),
-        );
+        const start = Math.max(0, Math.min(this.#spanCursor - Math.floor(visibleRows / 2), tree.length - visibleRows));
         this.#listLayout = {
           kind: 'spans',
           top: 1 + (this.#traceState ? 2 : 0),
