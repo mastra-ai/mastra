@@ -5,7 +5,8 @@ import type { VaultStorage } from '../../storage/domains/vault/base';
 import type { CredentialSource } from './source';
 
 /** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
-export type VaultSubject = { kind: 'user' | 'agent' | 'sandbox' | 'server'; id: string };
+/** `environment` only owns grants: every agent in that environment may use them, after its own grants. */
+export type VaultSubject = { kind: 'user' | 'agent' | 'environment' | 'sandbox' | 'server'; id: string };
 
 export interface VaultScope {
   orgId: string;
@@ -253,7 +254,13 @@ export interface VaultOptions {
 }
 
 /** A grant is owned by exactly one user or one agent. */
-type OwnerScope = VaultScope & ({ userId: string; agentId?: never } | { agentId: string; userId?: never });
+type OwnerScope = VaultScope &
+  (
+    | { userId: string; agentId?: never; environmentOwned?: never }
+    | { agentId: string; userId?: never; environmentOwned?: never }
+    /** Owned by `environmentId`; usable by every agent acting in that exact scope. */
+    | { environmentOwned: true; environmentId: string; userId?: never; agentId?: never }
+  );
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
 export interface VaultBroker {
