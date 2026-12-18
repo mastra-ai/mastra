@@ -146,6 +146,18 @@ jobs:
         if: ${{ !cancelled() && steps.tier.outcome == 'success' && steps.tier.outputs.skip != 'true' }}
         run: node --test .github/scripts/check-changeset-packages.test.mjs
 
+      - name: Test release versioning
+        run: node --test .github/scripts/version-prerelease.test.mjs .github/scripts/check-archived-changesets.test.mjs
+
+      # A stable release applies everything archived in .changeset/pre/, but the
+      # checks below only cover .changeset/*.md.
+      - name: Reject changes to archived changesets
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          BASE_SHA: ${{ needs.changes.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/check-archived-changesets.mjs "$BASE_SHA" "$HEAD_SHA"
+
       # Check all pending changesets, including on changeset-only PRs.
       - name: Reject unknown or ignored changeset packages
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -155,7 +167,8 @@ jobs:
       # no changeset has nothing for `changeset status` to check: the pending
       # changesets are already on main and were validated on the PRs that added
       # them. This also covers the automated Changesets release PR, which only
-      # deletes changesets.
+      # deletes changesets or, in pre mode, moves them into .changeset/pre/ (the
+      # glob pathspec keeps `*` from matching that subdirectory).
       - name: Check whether this PR adds changesets
         id: pr-changesets
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -163,7 +176,7 @@ jobs:
           BASE_SHA: ${{ needs.changes.outputs.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if git diff --no-renames --name-only --diff-filter=AM "$BASE_SHA...$HEAD_SHA" -- '.changeset/*.md' | grep -qv '^\.changeset/README\.md$'; then
+          if git diff --no-renames --name-only --diff-filter=AM "$BASE_SHA...$HEAD_SHA" -- ':(glob).changeset/*.md' | grep -qv '^\.changeset/README\.md$'; then
             echo "found=true" >> "$GITHUB_OUTPUT"
           else
             echo "found=false" >> "$GITHUB_OUTPUT"
@@ -305,10 +318,11 @@ jobs:
           install-dependencies: true
 
       - name: bump versions
-        # After a stable release main is out of pre mode, and `pre exit` fails there.
+        # After a stable release main is out of pre mode, and `pre exit` fails there. It may also have
+        # no pending changesets, which `changeset version` treats as an error without --allow-no-changes.
         run: |
-          if [ -f .changeset/pre.json ]; then npx changeset pre exit; fi
-          npx changeset version
+          if [ -f .changeset/pre.json ]; then pnpm changeset-cli pre exit; fi
+          pnpm changeset-cli version --allow-no-changes
 
       - name: Configure git
         run: |

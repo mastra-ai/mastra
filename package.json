@@ -3,7 +3,7 @@
   "version": "0.1.11",
   "type": "module",
   "devDependencies": {
-    "@changesets/cli": "^2.31.1",
+    "@changesets/cli": "^3.2.0",
     "@clack/prompts": "^1.8.1",
     "@internal/lint": "workspace:*",
     "@types/node": "22.20.8",
