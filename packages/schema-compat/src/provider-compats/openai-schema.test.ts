@@ -856,6 +856,13 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
     expect(await compat['~standard'].validate({ a: null })).toEqual({ value: { a: null } });
   });
 
+  it('does not restrict unmatched keys to a single pattern', () => {
+    const map = { type: 'object', patternProperties: { '^x': S } } as JSONSchema7;
+    expect(() => sentProperty({ ...map, additionalProperties: true }, true)).toThrow(OpenAISchemaLimitError);
+    expect(() => sentProperty(map, true)).toThrow(OpenAISchemaLimitError);
+    expect(sentProperty({ ...map, additionalProperties: false }, true)).toEqual(entries(S, { ...S, pattern: '^x' }));
+  });
+
   it('sends a z.record() field as entries in strict mode, and as written without it', () => {
     const schema = z.object({ tags: z.record(z.string(), z.string()) });
     const sent = sentRoot(schema, true);
