@@ -56,6 +56,8 @@ export interface PurgeHost {
   privateKey: KeyObject;
   publicKey: KeyObject;
   identityKey: Buffer;
+  /** Required on recovery-enabled instances. Same independent lock for every host process, held through commit. */
+  withRecoveryFence?<T>(run: () => Promise<T>): Promise<T>;
   history(): Promise<PurgeEvent[]>;
   append(previous: string, event: PurgeEvent): Promise<void>;
   authorize(actor: string): Promise<boolean>;
@@ -278,7 +280,11 @@ export class Erasure {
       approval: this.mac('preview', [actor, last?.signature ?? '', decision, expires, nonce]),
     };
   }
-  async accept(actor: string, { groupId, expires, nonce, approval }: Preview) {
+  async accept(actor: string, preview: Preview) {
+    const accept = () => this.acceptFenced(actor, preview);
+    return this.host.withRecoveryFence ? this.host.withRecoveryFence(accept) : accept();
+  }
+  private async acceptFenced(actor: string, { groupId, expires, nonce, approval }: Preview) {
     const { last, decision } = await this.prepare(actor, groupId);
     check(
       expires > Date.now() &&
