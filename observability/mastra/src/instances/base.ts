@@ -976,6 +976,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     // The span ended but was filtered out, so no bridge will see its end event.
     // Tell the bridge directly so it can drop the state it created for this span.
     this.releaseBridgeSpan(span);
+    this.passOnInternalUsage(span);
   }
 
   /**
@@ -1101,14 +1102,30 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   }
 
   /**
+   * `spanFilter` runs on exported data, so a rollup can land on a span that
+   * the filter then drops. When no event of that span reached exporters, move
+   * its `internalUsage` to the next ancestor so the trace keeps the tokens.
+   * The token metrics were emitted at rollup time and are not emitted again.
+   */
+  private passOnInternalUsage(span: AnySpan): void {
+    if (!(span instanceof BaseSpan) || span.startExported !== false || this.isFilteredFromExport(span)) return;
+    const usage = (span.attributes as { internalUsage?: UsageStats } | undefined)?.internalUsage;
+    if (!usage) return;
+    const ancestor = this.findExportedAncestor(span);
+    if (!ancestor) return;
+    const attrs = ancestor.attributes as { internalUsage?: UsageStats };
+    attrs.internalUsage = addUsageStats(attrs.internalUsage, usage);
+  }
+
+  /**
    * Walk up the parent chain to find the closest ancestor that will actually
    * reach exporters. Skips both internal-filtered ancestors and ancestors
    * whose type matches `excludeSpanTypes`, so the rollup target is one whose
    * mutated `internalUsage` attribute is visible in exported traces.
    *
    * Note: this does not preemptively run `spanFilter` — that filter can be
-   * async and have side effects, so the rare case of a `spanFilter`-dropped
-   * ancestor falls through.
+   * async and have side effects. `passOnInternalUsage` handles an ancestor
+   * that the filter drops.
    */
   private findExportedAncestor(span: AnySpan): AnySpan | undefined {
     let ancestor: AnySpan | undefined = span.parent;
