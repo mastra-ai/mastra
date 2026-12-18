@@ -836,6 +836,80 @@ describe('factory_message_origin reports', () => {
     const done = records.find(record => record.kind === 'done');
     expect(done?.payload).toEqual({ message: 'finished' });
   });
+
+  it('wakes the follower with progress once no session has woken it for 15 minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      const at = (minutes: number) => vi.setSystemTime(start.getTime() + minutes * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : null,
+      );
+      const progress = async (minutes: number) => {
+        at(minutes);
+        await env.run(SIDE, 'factory_message_origin', { message: `step at ${minutes}`, status: 'progress' });
+        return env.sent.at(-1)!.input;
+      };
+
+      // Right after start, progress stays quiet and coalesces.
+      expect(await progress(5)).toMatchObject({ priority: 'low', coalesceKey: expect.any(String) });
+      at(16);
+      await env.run(SIDE, 'factory_message_origin', { message: 'root cause found', status: 'done' });
+      expect(await progress(20)).toMatchObject({ priority: 'low' });
+      // 15 minutes after the last report that could wake the follower, progress wakes it, uncoalesced.
+      const waking = await progress(31);
+      expect(waking.priority).toBe('medium');
+      expect(waking).not.toHaveProperty('coalesceKey');
+      // That wake restarts the interval.
+      expect(await progress(40)).toMatchObject({ priority: 'low' });
+      expect(await progress(46)).toMatchObject({ priority: 'medium' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wakes the follower with progress from a session that never sent a waking report, counted from its start', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 16 * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : null,
+      );
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent[0]!.input.priority).toBe('medium');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't wake the follower with progress when another session woke it in the last 15 minutes", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : null,
+      );
+      await env.notifications.createNotification({
+        resourceId: 'session-1',
+        threadId: 'thread-session-1',
+        source: 'factory-session',
+        sourceId: 'session-other',
+        kind: 'done',
+        priority: 'high',
+        payload: { message: 'other session finished' },
+        createdAt: new Date(start.getTime() + 20 * 60_000),
+      });
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent[0]!.input.priority).toBe('low');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('side session tools', () => {

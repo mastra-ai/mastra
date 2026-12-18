@@ -26,7 +26,12 @@ import {
   resolveSessionThread,
 } from './deliver.js';
 import type { FactoryDeliveryAgent, FactoryDeliveryController, FactoryDeliveryResult } from './deliver.js';
-import { reportNotification, workItemReportAttributes, workItemReportRecipients } from './reports.js';
+import {
+  progressWakesFollower,
+  reportNotification,
+  workItemReportAttributes,
+  workItemReportRecipients,
+} from './reports.js';
 import { requirePerson } from './scope.js';
 import type { FactoryToolScope } from './scope.js';
 import { listSideSessions, sessionModel } from './side-sessions.js';
@@ -429,10 +434,10 @@ export function createFactoryMessagingTools(
     const sender = { sessionId: scope.sessionId, threadId: scope.threadId, userId: scope.userId };
     let recipients: Array<{ sessionId: string; threadId: string }>;
     let attributes: Record<string, string> = {};
+    const row = await deps.sessions.getBySessionId(scope.sessionId);
     if (scope.origin) {
       // The origin can mute this side session; the session keeps working, its reports just stop.
       // Blocked reports still go through, since the session cannot go on until the origin answers.
-      const row = await deps.sessions.getBySessionId(scope.sessionId);
       if (row?.originMutedAt && status !== 'blocked') {
         return { delivered: 0, recipients: [], muted: true, note: 'Your origin muted your reports; keep working.' };
       }
@@ -467,8 +472,18 @@ export function createFactoryMessagingTools(
       deliverAt?: string;
     }> = [];
     for (const recipient of recipients) {
+      // A follower that no session has woken for a while is woken by this progress,
+      // as its own record so it doesn't coalesce into an unread low one.
+      const wakes =
+        status === 'progress' &&
+        (await progressWakesFollower(messaging.notifications, {
+          recipientThreadId: recipient.threadId,
+          senderStartedAt: row?.createdAt,
+        }));
+      const { coalesceKey: _coalesceKey, ...uncoalesced } = notification;
+      const sending = wakes ? { ...uncoalesced, priority: 'medium' as const } : notification;
       // Progress replaces itself while unread; anything else can wake a follower, so it counts.
-      const result = await send(messaging, recipient, notification, { counts: status !== 'progress' });
+      const result = await send(messaging, recipient, sending, { counts: status !== 'progress' });
       if (result.delivered === 'deferred') {
         results.push({
           sessionId: recipient.sessionId,
