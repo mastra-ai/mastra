@@ -948,6 +948,7 @@ const sidebars = {
         { type: 'doc', id: 'mastra-platform/database', label: 'Databases' },
         { type: 'doc', id: 'mastra-platform/connect', label: 'Connect' },
         { type: 'doc', id: 'mastra-platform/workspaces', label: 'Workspaces' },
+        { type: 'doc', id: 'mastra-platform/managed-agents', label: 'Managed agents' },
       ],
     },
     {
