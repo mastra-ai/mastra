@@ -258,17 +258,27 @@ export class Vault implements VaultBroker {
             throw new TypeError('Vault grant delegateAgentId must be a non-empty string');
         }
         const id = crypto.randomUUID();
-        const secret = credential.type === 'parent' ? undefined : credential.secret;
-        if (secret !== undefined && !this.#box) throw new Error('Vault grant secrets require an encryption key');
+        let secret = credential.type === 'parent' ? undefined : credential.secret;
         if (secret !== undefined && typeof secret !== 'string')
           throw new TypeError('Vault grant secret must be a string');
+        const source =
+          credential.type === 'source' ? this.#opts.sources?.find(s => s.id === credential.source) : undefined;
+        if (credential.type === 'source' && !source)
+          throw new Error(`Unknown Vault credential source: ${credential.source}`);
+        let params: Record<string, unknown> | undefined;
         if (credential.type === 'static')
           new Headers([[credential.header ?? 'authorization', (credential.prefix ?? '') + credential.secret]]);
-        else if (credential.type === 'source' && credential.params !== undefined) {
-          if (!credential.params || Array.isArray(credential.params) || typeof credential.params !== 'object')
-            throw new TypeError('Expected JSON credential parameters');
-          validateParams(credential.params);
+        else if (credential.type === 'source' && source) {
+          if (credential.params !== undefined) {
+            if (!credential.params || Array.isArray(credential.params) || typeof credential.params !== 'object')
+              throw new TypeError('Expected JSON credential parameters');
+            validateParams(credential.params);
+          }
+          params = await source.parseParams(credential.params);
+          validateParams(params);
+          secret = await source.parseSecret(secret);
         }
+        if (secret !== undefined && !this.#box) throw new Error('Vault grant secrets require an encryption key');
         let grantHosts: string[];
         if (credential.type === 'parent') {
           if (!principal) throw new TypeError('Only binding grants can borrow a parent grant');
@@ -285,10 +295,8 @@ export class Vault implements VaultBroker {
           if (!Array.isArray(hosts) || hosts.length === 0) throw new TypeError('Static Vault grants require hosts');
           grantHosts = hosts;
         } else {
-          const source = this.#opts.sources?.find(s => s.id === credential.source);
-          if (!source) throw new Error(`Unknown Vault credential source: ${credential.source}`);
-          const sourceHosts = [...source.hosts];
-          if (sourceHosts.length === 0) throw new Error(`Vault credential source ${source.id} declares no hosts`);
+          if (!source || !params) throw new Error(`Unknown Vault credential source: ${credential.source}`);
+          const sourceHosts = source.hostsFor(params);
           grantHosts = hosts ?? sourceHosts;
           if (!Array.isArray(grantHosts) || grantHosts.length === 0)
             throw new TypeError('Vault grant hosts must be a non-empty array');
@@ -299,7 +307,7 @@ export class Vault implements VaultBroker {
             ok = await source.authorize({
               scope: { orgId, projectId, environmentId },
               owner: structuredClone(owner),
-              params: structuredClone(credential.params ?? {}),
+              params: structuredClone(params),
             });
           } catch {
             ok = false;
@@ -321,7 +329,7 @@ export class Vault implements VaultBroker {
             credential.type === 'static'
               ? { type: 'static', header: credential.header ?? 'authorization', prefix: credential.prefix }
               : credential.type === 'source'
-                ? { type: 'source', source: credential.source, params: credential.params ?? {} }
+                ? { type: 'source', source: credential.source, params: params ?? {} }
                 : { type: 'parent', grantId: credential.grantId },
           secretCiphertext: secret === undefined ? undefined : await this.#box!.seal(secret, id),
         };
@@ -563,7 +571,15 @@ export class Vault implements VaultBroker {
     }
     const source = this.#opts.sources?.find(s => s.id === credential.source);
     if (!source) return deny(502, 'source_failed');
-    if (!source.hosts.some(h => hostMatches(h, url.hostname))) return deny(403, 'host_not_allowed');
+    if (!source.supports(session.target.type)) return deny(403, 'runtime_not_allowed');
+    const params = credential.params ?? {};
+    let sourceHosts: string[];
+    try {
+      sourceHosts = source.hostsFor(params);
+    } catch (err) {
+      return { ...deny(502, 'source_failed'), error: err };
+    }
+    if (!sourceHosts.some(h => hostMatches(h, url.hostname))) return deny(403, 'host_not_allowed');
     const cacheKey =
       JSON.stringify([grant.id, credential, url.hostname, revisions?.[linkId ?? grant.id], linkId]) + ':' + sessionId;
     const cached = this.#cache.get(cacheKey);
@@ -577,6 +593,7 @@ export class Vault implements VaultBroker {
       const resolved = await source.resolve({
         grant: structuredClone(grant),
         session: structuredClone(session),
+        params: structuredClone(params),
         request: { method: request.method, url },
         ...(secret !== undefined && { secret }),
         forceRefresh,

@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
+import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
+import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
 import type { CredentialSourceRequest } from './index';
 
@@ -17,15 +19,18 @@ async function setup() {
     signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
     onAudit: () => {},
     sources: [
-      {
+      new CredentialSource({
+        runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
         id: 'sa',
+        secret: z.string(),
+        params: z.object({ project: z.string().optional() }),
         hosts: ['*.example.com'],
         authorize: async () => true,
         resolve: async input => {
           seen.push(input);
           return { headers: { authorization: `minted-from:${input.secret}` } };
         },
-      },
+      }),
     ],
   });
   const bind = (owner: { userId?: string; agentId?: string }, sandboxId = 'sb') =>
@@ -73,7 +78,7 @@ it('encrypts source grant secrets and hands them only to the source', async () =
     ...scope,
     userId: 'bob',
     label: 'x',
-    credential: { type: 'source', source: 'sa' },
+    credential: { type: 'source', source: 'sa', secret: 'sa-json' },
   });
   const [bobRow] = await storage.listActiveGrants({ ...scope, ownerKind: 'user', ownerId: 'bob' });
   tamper({ ...bobRow!, id: other.id, secretCiphertext: row!.secretCiphertext });
@@ -92,7 +97,14 @@ it('refuses source grant secrets without an encryption key', async () => {
     storage: (await db.getStore('vault'))!,
     signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
     sources: [
-      { id: 'sa', hosts: ['*.example.com'], authorize: async () => true, resolve: async () => ({ headers: {} }) },
+      new CredentialSource({
+        runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
+        id: 'sa',
+        secret: z.string(),
+        hosts: ['*.example.com'],
+        authorize: async () => true,
+        resolve: async () => ({ headers: {} }),
+      }),
     ],
   });
   await expect(
@@ -135,21 +147,21 @@ it('refuses links to grants the binding principal cannot use', async () => {
     ...scope,
     userId: 'bob',
     label: 'b',
-    credential: { type: 'source', source: 'sa' },
+    credential: { type: 'source', source: 'sa', secret: 'sa-json' },
   });
   const delegated = await vault.grants.create({
     ...scope,
     userId: 'alice',
     label: 'a',
     delegateAgentId: 'reviewer',
-    credential: { type: 'source', source: 'sa' },
+    credential: { type: 'source', source: 'sa', secret: 'sa-json' },
   });
   const other = await vault.grants.create({
     ...scope,
     environmentId: 'dev',
     userId: 'alice',
     label: 'dev',
-    credential: { type: 'source', source: 'sa' },
+    credential: { type: 'source', source: 'sa', secret: 'sa-json' },
   });
   const alice = await bind({ userId: 'alice' });
   const add = (b: typeof alice, grantId: string, hosts?: string[]) =>
@@ -168,7 +180,7 @@ it('refuses links to grants the binding principal cannot use', async () => {
     userId: 'alice',
     label: 'o',
     hosts: ['api.example.com'],
-    credential: { type: 'source', source: 'sa' },
+    credential: { type: 'source', source: 'sa', secret: 'sa-json' },
   });
   await expect(add(alice, own.id, ['other.example.com'])).rejects.toThrow('Hosts not allowed by parent');
   // Links cannot chain, and only bindings can link.
@@ -185,7 +197,7 @@ it('fails closed when a parent row is tampered after the link is made', async ()
     ...scope,
     userId: 'alice',
     label: 'p',
-    credential: { type: 'source', source: 'sa' },
+    credential: { type: 'source', source: 'sa', secret: 'sa-json' },
   });
   const binding = await bind({ userId: 'alice' });
   await binding.grants.add({ label: 'l', credential: { type: 'parent', grantId: parent.id } });

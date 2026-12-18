@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
+import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
 import type { VaultPrincipal } from './index';
 
@@ -15,12 +16,13 @@ async function setup() {
     allowedHosts: ['api.example.com'],
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
     sources: [
-      {
+      new CredentialSource({
+        runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
         id: 'src',
         hosts: ['example.com', '*.example.com'],
         authorize: async () => true,
         resolve: async ({ grant }) => ({ headers: { authorization: grant.label } }),
-      },
+      }),
     ],
   });
   const grant = (owner: { userId: string } | { agentId: string }, label: string, delegateAgentId?: string) =>
@@ -128,12 +130,13 @@ it('applies owner and delegate rules to grants approved by external authorizatio
     allowedHosts: ['api.example.com'],
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
     sources: [
-      {
+      new CredentialSource({
+        runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
         id: 'src',
         hosts: ['example.com', '*.example.com'],
         authorize: async () => true,
         resolve: async () => ({ headers: { authorization: 'token' } }),
-      },
+      }),
     ],
     authorization: {
       authorize: async () => ({

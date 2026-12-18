@@ -2,6 +2,7 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import type { VaultStorage } from '../../storage/domains/vault/base';
+import type { CredentialSource } from './source';
 
 /** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
 export type VaultSubject = { kind: 'user' | 'agent' | 'sandbox' | 'server'; id: string };
@@ -112,23 +113,6 @@ export interface CredentialSourceRequest {
   forceRefresh: boolean;
 }
 
-/** Produces a credential at request time (OAuth brokers, cloud token exchange, agent identity, ...). */
-export interface CredentialSource {
-  /** Referenced by `{ type: 'source', source: id }` grants. */
-  readonly id: string;
-  /**
-   * Hosts this source's credentials are meant for. Grants can only narrow this list, and requests to hosts
-   * outside it are refused even if a stored grant lists them.
-   */
-  readonly hosts: readonly string[];
-  /**
-   * Called once when a grant is created. Return `true` only if `owner` controls the referenced credential
-   * (for example, owns the connection named in `params`). Throwing or returning anything else refuses the grant.
-   */
-  authorize(input: CredentialSourceAuthorization): Promise<boolean>;
-  resolve(input: CredentialSourceRequest): Promise<ResolvedCredential>;
-}
-
 export interface CredentialSourceAuthorization {
   scope: VaultScope;
   owner: VaultSubject;
@@ -144,6 +128,7 @@ export type VaultRejection =
   | 'host_not_allowed'
   | 'no_credential'
   | 'policy_denied'
+  | 'runtime_not_allowed'
   | 'source_failed';
 
 export type VaultDecision =
@@ -315,4 +300,16 @@ export interface VaultBroker {
 }
 
 export { Vault } from './engine';
+export { CredentialSource } from './source';
+export type {
+  CredentialParams,
+  CredentialRuntime,
+  CredentialRuntimes,
+  CredentialSourceConfig,
+  SandboxRoute,
+  SandboxRouteRequest,
+  SandboxRuntime,
+  SandboxSetupCommand,
+  ServerRuntime,
+} from './source';
 export { HmacGrantSigner } from './token';

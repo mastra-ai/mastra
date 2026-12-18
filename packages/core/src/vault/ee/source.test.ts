@@ -1,20 +1,23 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
-import { Vault, HmacGrantSigner } from './index';
-import type { CredentialSource, CredentialSourceAuthorization } from './index';
+import { CredentialSource, HmacGrantSigner, Vault } from './index';
+import type { CredentialSourceAuthorization, CredentialSourceConfig } from './index';
 
 const scope = { orgId: 'org', projectId: 'project', environmentId: 'prod' };
 const signer = new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]);
 
 afterEach(() => vi.useRealTimers());
 
-async function setup(source: Partial<CredentialSource> = {}) {
+async function setup(source: Partial<CredentialSourceConfig> = {}) {
   const db = new InMemoryStore();
   await db.init();
   const storage = (await db.getStore('vault'))!;
   const seen: CredentialSourceAuthorization[] = [];
   let calls = 0;
-  const src: CredentialSource = {
+  const src = new CredentialSource({
+    runtimes: { server: {} },
+    params: z.object({ connectionId: z.string() }),
     id: 'connect',
     hosts: ['api.github.com', '*.githubusercontent.com'],
     authorize: async input => {
@@ -26,7 +29,7 @@ async function setup(source: Partial<CredentialSource> = {}) {
       expiresAt: new Date(Date.now() + 3_600_000),
     }),
     ...source,
-  };
+  });
   const open = (sources = [src]) => new Vault({ storage, signer, sources });
   const vault = open();
   const create = (hosts?: string[], userId = 'alice', connectionId = `conn-${userId}`) =>
@@ -90,8 +93,7 @@ it('refuses grants for unknown sources or sources without hosts', async () => {
   await expect(
     vault.grants.create({ ...scope, userId: 'alice', label: 'x', credential: { type: 'source', source: 'nope' } }),
   ).rejects.toThrow(/Unknown/);
-  const { create } = await setup({ hosts: [] });
-  await expect(create()).rejects.toThrow(/declares no hosts/);
+  await expect(setup({ hosts: [] })).rejects.toThrow(/declares no hosts/);
 });
 
 it('still requires explicit hosts on static grants', async () => {
@@ -107,12 +109,13 @@ it('refuses requests outside the current source hosts even when a stored grant l
   const { create, open, check } = await setup();
   await create();
   const narrowed = open([
-    {
+    new CredentialSource({
+      runtimes: { server: {} },
       id: 'connect',
       hosts: ['api.github.com'],
       authorize: async () => true,
       resolve: async () => ({ headers: { authorization: 't' } }),
-    },
+    }),
   ]);
   expect(await check(narrowed, 'https://api.github.com/user')).toMatchObject({ ok: true });
   expect(await check(narrowed, 'https://raw.githubusercontent.com/a')).toMatchObject({
