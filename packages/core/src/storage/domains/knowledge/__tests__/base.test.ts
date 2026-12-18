@@ -45,6 +45,7 @@ describe('Knowledge storage base', () => {
       supportsPinKinds: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
       supportsExpectedParent: true,

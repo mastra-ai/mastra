@@ -39,33 +39,27 @@ function sortedKeys(value: unknown): string[] {
   return isObject(value) ? Object.keys(value).sort() : [];
 }
 
-function requiredKeys(schema: JsonObject): string[] {
-  return Array.isArray(schema.required)
-    ? schema.required.filter((key): key is string => typeof key === 'string').sort()
-    : [];
-}
-
 const strictSchemaProbeTool = {
   id: 'strict_schema_probe',
   description: 'E2E-only OpenAI strict schema probe with optional nested fields.',
   inputSchema: z.object({
     requiredLabel: z.string().describe('Required label'),
-    optionalNote: z.string().optional().describe('Optional note that must become required for OpenAI strict mode'),
+    optionalNote: z.string().optional().describe('Optional note'),
     nested: z
       .object({
         enabled: z.boolean().optional().describe('Optional nested boolean'),
         count: z.number().optional().describe('Optional nested number'),
       })
       .optional()
-      .describe('Optional nested object that must become required recursively'),
+      .describe('Optional nested object'),
   }),
   execute: async () => ({ ok: true }),
 };
 
 export const openaiStrictSchemaScenario = {
   name: 'openai-strict-schema',
-  description: 'Verify OpenAI AIMock requests from the real TUI receive strict-compatible optional tool schemas.',
-  testName: 'sends strict OpenAI-compatible optional tool schemas from a TUI prompt',
+  description: 'Verify OpenAI AIMock requests from the real TUI preserve optional tool fields without strict mode.',
+  testName: 'preserves optional tool fields in a non-strict OpenAI request from a TUI prompt',
   useOpenAIModel: true,
   aimockFixture: 'openai-strict-schema.json',
   inProcessApp({ startMastraCodeApp }) {
@@ -101,37 +95,32 @@ export const openaiStrictSchemaScenario = {
       `Expected strict_schema_probe additionalProperties false, received ${String(schema.additionalProperties)}`,
     );
     check(
-      JSON.stringify(requiredKeys(schema)) === JSON.stringify(sortedKeys(schema.properties)),
-      `Expected all strict_schema_probe properties to be required, received required=${JSON.stringify(schema.required)} properties=${JSON.stringify(sortedKeys(schema.properties))}`,
+      JSON.stringify(schema.required) === JSON.stringify(['requiredLabel']),
+      `Expected only requiredLabel to be required, received ${JSON.stringify(schema.required)}`,
     );
-
-    const properties = isObject(schema.properties) ? schema.properties : undefined;
-    const nested = isObject(properties?.nested) ? properties.nested : undefined;
-    check(nested, `Expected nested property schema, received ${JSON.stringify(properties)}`);
-    const nestedObjectBranch = Array.isArray(nested.anyOf)
-      ? nested.anyOf.find(branch => isObject(branch) && branch.type === 'object')
-      : undefined;
-    const nestedNullBranch = Array.isArray(nested?.anyOf)
-      ? nested.anyOf.find(branch => isObject(branch) && branch.type === 'null')
-      : undefined;
+    const properties = schema.properties;
     check(
-      isObject(nestedObjectBranch) && isObject(nestedObjectBranch.properties),
-      `Expected nested object properties inside its anyOf branch, received ${JSON.stringify(nested)}`,
-    );
-    check(nestedNullBranch, `Expected nested to include a null branch, received ${JSON.stringify(nested)}`);
-    check(
-      !('properties' in nested),
-      `Expected nested properties to be branch-local, received ${JSON.stringify(nested)}`,
-    );
-    check(nestedObjectBranch.additionalProperties === false, 'Expected nested additionalProperties false');
-    const nestedPropertyKeys = sortedKeys(nestedObjectBranch.properties);
-    check(
-      JSON.stringify(nestedPropertyKeys) === JSON.stringify(['count', 'enabled']),
-      `Expected nested properties count and enabled, received ${JSON.stringify(nestedPropertyKeys)}`,
+      isObject(properties) &&
+        JSON.stringify(sortedKeys(properties)) === JSON.stringify(['nested', 'optionalNote', 'requiredLabel']),
+      `Expected all probe fields, received ${JSON.stringify(properties)}`,
     );
     check(
-      JSON.stringify(requiredKeys(nestedObjectBranch)) === JSON.stringify(nestedPropertyKeys),
-      `Expected all nested properties to be required, received required=${JSON.stringify(nestedObjectBranch.required)} properties=${JSON.stringify(nestedPropertyKeys)}`,
+      isObject(properties.optionalNote) && properties.optionalNote.type === 'string',
+      'Expected optionalNote to stay a string',
+    );
+    const nested = properties.nested;
+    check(
+      isObject(nested) && nested.type === 'object' && isObject(nested.properties),
+      `Expected an optional object, received ${JSON.stringify(nested)}`,
+    );
+    check(nested.additionalProperties === false, 'Expected nested additionalProperties false');
+    check(
+      JSON.stringify(sortedKeys(nested.properties)) === JSON.stringify(['count', 'enabled']),
+      `Expected nested properties count and enabled, received ${JSON.stringify(nested.properties)}`,
+    );
+    check(
+      nested.required === undefined || (Array.isArray(nested.required) && nested.required.length === 0),
+      `Expected no required nested fields, received ${JSON.stringify(nested.required)}`,
     );
   },
 } satisfies McE2eScenario;
