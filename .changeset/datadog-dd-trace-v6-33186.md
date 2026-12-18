@@ -1,5 +1,5 @@
 ---
-'@mastra/datadog': patch
+'@mastra/datadog': minor
 ---
 
 Added support for dd-trace v6. `@mastra/datadog` now accepts `dd-trace` `^5.132.0 || ^6.21.0`, so an app that installs dd-trace v6 shares one tracer with `@mastra/datadog` instead of ending up with a second v5 copy. Apps that stay on dd-trace v5 are not affected. New installs without their own `dd-trace` dependency now get v6. Fixes [#33186](https://github.com/mastra-ai/mastra/issues/33186).
