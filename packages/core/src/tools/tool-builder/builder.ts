@@ -1445,7 +1445,13 @@ export class CoreToolBuilder extends MastraBase {
             this.originalTool,
             { ...this.options, description: this.originalTool.description },
             this.logType,
-            inputValidationSchema,
+            // AI SDK v4 passes the result of parameters.validate to execute. Validate against the
+            // original schema there, not the OpenAI wire schema that still expects map entries.
+            model?.specificationVersion === 'v1' &&
+              !sendsNonStrictToOpenAI &&
+              schemaCompatLayers.find(layer => layer.shouldApply()) instanceof OpenAISchemaCompatLayer
+              ? undefined
+              : inputValidationSchema,
           )
         : undefined,
     };

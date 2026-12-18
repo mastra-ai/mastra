@@ -764,7 +764,7 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
         supportsStructuredOutputs: true,
       });
       const parameters = built.parameters as { validate?: (input: unknown) => unknown };
-      const parsed = await parameters.validate?.(entries);
+      const parsed = await parameters.validate?.(structuredClone(entries));
       expect(parsed).toEqual({ success: true, value: { item: 7, tags: { color: 'red' } } });
       if (!parsed || typeof parsed !== 'object' || !('value' in parsed)) throw new Error('Missing parsed arguments');
       await built.execute?.(parsed.value, {

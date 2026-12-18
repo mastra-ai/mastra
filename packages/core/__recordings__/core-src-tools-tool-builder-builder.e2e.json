@@ -3290,7 +3290,7 @@
       }
     },
     {
-      "hash": "be525a632a1c934e",
+      "hash": "1c9a0d698793001c",
       "request": {
         "url": "https://api.openai.com/v1/chat/completions",
         "method": "POST",
@@ -3400,11 +3400,22 @@
                       "additionalProperties": false
                     },
                     "objectPassthrough": {
-                      "type": "object",
-                      "properties": {},
-                      "additionalProperties": false,
-                      "description": "any sample object with example keys and data",
-                      "required": []
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "value": true
+                        },
+                        "required": [
+                          "key",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "any sample object with example keys and data"
                     },
                     "optional": {
                       "description": "leave this field empty as an example of an optional field",
@@ -3513,7 +3524,7 @@
           ],
           "tool_choice": "required"
         },
-        "timestamp": 1797460725482
+        "timestamp": 1797558282111
       },
       "response": {
         "status": 200,
@@ -3522,11 +3533,11 @@
           "access-control-expose-headers": "X-Request-ID, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6b12e1fca5a295d-YVR",
+          "cf-ray": "a6ba7bdfe86ce19b-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 22:38:46 GMT",
-          "openai-processing-ms": "811",
+          "date": "Fri, 18 Dec 2026 01:44:43 GMT",
+          "openai-processing-ms": "1290",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -3539,15 +3550,15 @@
           "x-ratelimit-remaining-tokens": "9999945",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "0s",
-          "x-request-id": "req_6918ac346d1e4174833a06ca24a231c8",
+          "x-request-id": "req_2f944e0f63c64349893462f45d99d0be",
           "x-sd-band": "0",
           "x-sd-route-type": "1",
-          "x-sd-routed-to": "u127"
+          "x-sd-routed-to": "u155"
         },
         "body": {
-          "id": "chatcmpl-Evrvyca1VnqdL5Kluqcvz7bEN5k7C",
+          "id": "chatcmpl-EwHJS0WUGub9YNBgBbIUisyLHbFJf",
           "object": "chat.completion",
-          "created": 1797460726,
+          "created": 1797558282,
           "model": "gpt-5.4-mini-2026-03-17",
           "choices": [
             {
@@ -3557,11 +3568,11 @@
                 "content": null,
                 "tool_calls": [
                   {
-                    "id": "call_zZ1dO9AFripWc0DLWyL9bZgE",
+                    "id": "call_aQgWKoSR4NQKtXYCGXtdSGda",
                     "type": "function",
                     "function": {
                       "name": "testTool_manySchemas",
-                      "arguments": "{\"stringEmail\":\"test@example.com\",\"stringEmoji\":\"\ud83d\ude00\",\"stringUrl\":\"https://example.com/page\",\"stringRegex\":\"test-sample\",\"number\":42,\"exampleArray\":[\"alpha\",\"beta\"],\"arrayMax\":[\"one\",\"two\",\"three\"],\"object\":{\"foo\":\"hello\",\"bar\":7},\"objectNested\":{\"user\":{\"name\":\"Al\",\"age\":18}},\"objectPassthrough\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"text\",\"unionObjects\":{\"amount\":10,\"inventoryItemName\":\"widget\"}}"
+                      "arguments": "{\"stringEmail\":\"sample.user+test@example.com\",\"stringEmoji\":\"\ud83d\ude00\",\"stringUrl\":\"https://example.com/page\",\"stringRegex\":\"test-value\",\"number\":42,\"exampleArray\":[\"alpha\",\"beta\"],\"arrayMax\":[\"one\",\"two\",\"three\"],\"object\":{\"foo\":\"hello\",\"bar\":7},\"objectNested\":{\"user\":{\"name\":\"Al\",\"age\":18}},\"objectPassthrough\":[{\"key\":\"x\",\"value\":1},{\"key\":\"y\",\"value\":\"data\"}],\"optional\":null,\"nullable\":null,\"enum\":\"B\",\"nativeEnum\":\"C\",\"unionPrimitives\":\"text\",\"unionObjects\":{\"amount\":12,\"inventoryItemName\":\"widget\"}}"
                     }
                   }
                 ],
@@ -3572,9 +3583,9 @@
             }
           ],
           "usage": {
-            "prompt_tokens": 619,
-            "completion_tokens": 132,
-            "total_tokens": 751,
+            "prompt_tokens": 628,
+            "completion_tokens": 150,
+            "total_tokens": 778,
             "prompt_tokens_details": {
               "cached_tokens": 0,
               "audio_tokens": 0
@@ -3895,7 +3906,7 @@
       }
     },
     {
-      "hash": "f8c0324596c8f391",
+      "hash": "70918ec4e75b8cd0",
       "request": {
         "url": "https://api.openai.com/v1/chat/completions",
         "method": "POST",
@@ -4005,11 +4016,22 @@
                       "additionalProperties": false
                     },
                     "objectPassthrough": {
-                      "type": "object",
-                      "properties": {},
-                      "additionalProperties": false,
-                      "description": "any sample object with example keys and data",
-                      "required": []
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "value": true
+                        },
+                        "required": [
+                          "key",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "any sample object with example keys and data"
                     },
                     "optional": {
                       "description": "leave this field empty as an example of an optional field",
@@ -4118,7 +4140,7 @@
           ],
           "tool_choice": "required"
         },
-        "timestamp": 1797460726300
+        "timestamp": 1797558461015
       },
       "response": {
         "status": 200,
@@ -4127,11 +4149,11 @@
           "access-control-expose-headers": "X-Request-ID, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6b12e23e88b2194-YVR",
+          "cf-ray": "a6ba803e2ee6981c-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 22:38:48 GMT",
-          "openai-processing-ms": "1462",
+          "date": "Fri, 18 Dec 2026 01:47:43 GMT",
+          "openai-processing-ms": "1838",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -4144,15 +4166,15 @@
           "x-ratelimit-remaining-tokens": "9999945",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "0s",
-          "x-request-id": "req_2a01e1e8bdd044e0a424d02acb9ae9e5",
+          "x-request-id": "req_ae40687cb09141f0ad4241066784db21",
           "x-sd-band": "0",
           "x-sd-route-type": "1",
-          "x-sd-routed-to": "u29"
+          "x-sd-routed-to": "u7"
         },
         "body": {
-          "id": "chatcmpl-EvrvyxjyTOlMXPRQD3jpQ1tLNUqE4",
+          "id": "chatcmpl-EwHMLJJfC3GrlvOzlkfWpvsetaAaa",
           "object": "chat.completion",
-          "created": 1797460726,
+          "created": 1797558461,
           "model": "gpt-5.4-nano-2026-03-17",
           "choices": [
             {
@@ -4162,11 +4184,11 @@
                 "content": null,
                 "tool_calls": [
                   {
-                    "id": "call_rTqeMcQ2hWlAl6Tq7l8UaWwS",
+                    "id": "call_w1SI3IPt3ZZ4K2t780TTKMzv",
                     "type": "function",
                     "function": {
                       "name": "testTool_manySchemas",
-                      "arguments": "{\"stringEmail\":\"test.user+tag@example-domain.com\",\"stringEmoji\":\"\ud83d\ude00\",\"stringUrl\":\"https://example.com/page\",\"stringRegex\":\"test-123\",\"number\":42,\"exampleArray\":[\"alpha\",\"beta\",\"gamma\"],\"arrayMax\":[\"one\",\"two\"],\"object\":{\"foo\":\"hello\",\"bar\":3.14},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":21}},\"objectPassthrough\":{        \t \t},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"union-string\",\"unionObjects\":{\"amount\":12.5,\"inventoryItemName\":\"Widget\"}}"
+                      "arguments": "{\"stringEmail\":\"test.user+tag@example.com\",\"stringEmoji\":\"\ud83d\ude00\",\"stringUrl\":\"https://example.com/page\",\"stringRegex\":\"test-123\",\"number\":42,\"exampleArray\":[\"alpha\",\"beta\",\"gamma\"],\"arrayMax\":[\"one\",\"two\",\"three\",\"four\",\"five\"],\"object\":{\"foo\":\"bar\",\"bar\":7},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":30}},\"objectPassthrough\":[{\"key\":\"k1\",\"value\":123},{\"key\":\"k2\",\"value\":\"v2\"}],\"optional\":null,\"nullable\":\"not-null\",\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"hello\",\"unionObjects\":{\"amount\":10,\"inventoryItemName\":\"widget\"}}"
                     }
                   }
                 ],
@@ -4177,9 +4199,9 @@
             }
           ],
           "usage": {
-            "prompt_tokens": 619,
-            "completion_tokens": 144,
-            "total_tokens": 763,
+            "prompt_tokens": 628,
+            "completion_tokens": 161,
+            "total_tokens": 789,
             "prompt_tokens_details": {
               "cached_tokens": 0,
               "audio_tokens": 0
