@@ -326,7 +326,7 @@ With `order: 'oldest'`, changes come in an order where none can land behind a cu
 
 ## `knowledge_page`
 
-Creates, edits, moves, merges and deletes pages. `scope` only names the destination: the home scope on create, the target scope on move. Edits and merges take no `scope`, and a delete ignores it. All three act on the page's own scope.
+Creates, edits, moves, merges and deletes pages. `scope` only names the destination: the home scope on create, the target scope on move. An edit takes no `scope` or the page's own scope, by address or id; any other scope is refused, so use `op: 'move'` to change it. Merges take no `scope`, and a delete ignores it. All three act on the page's own scope.
 
 <PropertiesTable
   content={[
@@ -339,7 +339,8 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     {
       name: 'scope',
       type: 'string',
-      description: 'Create: the home scope. Move: the destination scope.',
+      description:
+        "Create: the home scope. Move: the destination scope. Edit: optional; only the page's own scope is accepted.",
       isOptional: true,
     },
     {
@@ -458,7 +459,8 @@ Errors:
 ```text
 Creating a page needs scope and name.
 Editing a page needs at least one of name, description or body.
-Editing a page takes no scope, parent or key; use op "move" to relocate it.
+Editing a page takes no parent or key; use op "move" to relocate it.
+"org:acme#policies/escalation" lives in scope "org:acme"; editing it takes that scope or none. Use op "move" to relocate it.
 Moving a page needs the destination scope.
 Merging needs into: the page that remains.
 "Escalation" has child pages; move or delete them first.

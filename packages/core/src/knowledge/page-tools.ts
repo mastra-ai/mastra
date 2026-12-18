@@ -2147,7 +2147,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       (host.allowBulkEdits
         ? 'op "delete": deletes `page` (needs owner on its scope); a page with child pages needs `withChildren` and `expectedPages`, and a scope page or a page declared in config can\'t be deleted. '
         : 'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ') +
-      '`scope` is only for where content lands (create, move destination); edits and merges take none. ' +
+      '`scope` is only for where content lands (create, move destination); an edit takes none or the page\'s own scope (any other is refused; use op "move" to change scope), and merges take none. ' +
       'Pages declared in config can be edited and merged into, but not moved, merged away or deleted.',
     inputSchema: {
       type: 'object',
@@ -2158,7 +2158,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           minLength: 1,
           description: `The page to edit, move, merge or delete. ${pageRefDescription}`,
         },
-        scope: { type: 'string', minLength: 1, description: 'Create: the home scope. Move: the destination scope.' },
+        scope: {
+          type: 'string',
+          minLength: 1,
+          description:
+            "Create: the home scope. Move: the destination scope. Edit: optional, must be the page's own scope.",
+        },
         parent: {
           type: 'string',
           minLength: 1,
@@ -2324,8 +2329,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'write') {
         if (args.page) {
-          if (args.scope || args.parent || args.key) {
-            throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
+          if (args.parent || args.key) {
+            throw new Error('Editing a page takes no parent or key; use op "move" to relocate it.');
           }
           if (
             args.name === undefined &&
@@ -2335,8 +2340,39 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
+          // A scope naming the page's own home (by address or id) is redundant, so it's ignored; any other is a move.
+          const notItsScope = (address: string) =>
+            new Error(
+              `"${args.page}" lives in scope "${address}"; editing it takes that scope or none. Use op "move" to relocate it.`,
+            );
+          const checkScope = async (home: KnowledgePage) => {
+            if (!args.scope) return;
+            const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+            if (!named?.isScope || named.id !== home.id) throw notItsScope(home.address ?? home.id);
+          };
+          if (args.scope) {
+            // Checked before the lookup below can create a held scope left for its first write, so a refused
+            // edit leaves it uncreated.
+            const existing = await run
+              .page(args.page, undefined, { createsNothing: true })
+              .catch((error: unknown) => error as Error);
+            if (existing instanceof Error) {
+              if (!(existing instanceof KnowledgeNotFoundError)) throw existing;
+              // Not there yet: the lookup below may create its scope, so the scope must be the one the reference
+              // points into. The lookup and the check after it still decide whether the edit is allowed.
+              const addresses = run.addressesOf(args.page);
+              if (!addresses.length) throw existing;
+              const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+              const scope = (named?.isScope && named.address) || args.scope;
+              if (!addresses.includes(scope)) throw notItsScope(addresses[0]!);
+            } else {
+              await checkScope(await run.scopeOf(existing));
+            }
+          }
           const page = await run.page(args.page, 'editor');
-          await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
+          const home = await run.scopeOf(page);
+          await run.require(home, 'editor', 'Editing a page');
+          await checkScope(home);
           if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
             throw new Error(
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
