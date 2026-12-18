@@ -2504,6 +2504,58 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       });
     });
 
+    it("doesn't name a kickoff an earlier phase left waiting on the role's seat as the card's run", async () => {
+      const { storage, engine } = await setup();
+      // Planning's kickoff failed and waits to start again; the card moved on to Execute, which the
+      // same role's seat works.
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:moved-on' },
+            title: 'Moved-on item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-moved-on', branch: 'factory/moved-on', threadId: 'thread-moved-on' },
+        resourceId: 'resource-moved-on',
+        kickoffKey: 'kickoff-planning',
+        kickoffMessage: 'Plan this.',
+      });
+      const now = new Date();
+      const claimed = (
+        await storage.claimPendingStarts({
+          ownerId: 'worker',
+          now,
+          leaseExpiresAt: new Date(now.getTime() + 30_000),
+          limit: 10,
+        })
+      ).find(start => start.bindingId === binding.id)!;
+      await storage.failPendingStart({
+        ...claimed,
+        ownerId: 'worker',
+        now,
+        availableAt: new Date(now.getTime() + 60_000),
+        lastError: 'The model broke.',
+        failureCode: 'run_failed',
+        terminal: false,
+      });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await storage.update({ orgId: ORG, userId: 'user-1', id: item.id, patch: { stages: ['execute'] } });
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({
+        phase: 'execute',
+        state: 'awaiting_start',
+      });
+    });
+
     it('takes on a card whose phase kickoff the dispatcher will start again as running, naming that kickoff', async () => {
       const { storage, engine } = await setup();
       // A person's Start, kicked off once: its run failed, and the kickoff waits to start again.
@@ -2946,6 +2998,26 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         deadlineAt: expect.any(Number),
       });
       await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+    });
+
+    it('gives a running card a new deadline once taken on again in a new era, run unchanged', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+      onTestFinished(() => vi.useRealTimers());
+      let era = 'era-1';
+      const runs: FactoryCardRuns = { inFlight: async () => true, stop: async () => false };
+      const { storage, engine, item } = await setup({ runs, era: () => era });
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+      await engine.adopt(card(item.id));
+      const first = (await engine.describe({ workItemId: item.id }))!.deadlineAt!;
+
+      // The dispatcher ran the card for five hours; switched back, the same run is still going.
+      vi.setSystemTime(Date.now() + 5 * HOUR);
+      era = 'era-3';
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      const again = await engine.describe({ workItemId: item.id });
+      expect(again).toMatchObject({ state: 'running', phase: 'planning' });
+      expect(again!.deadlineAt).toBe(first + 5 * HOUR);
     });
 
     it('keeps a record written before eras, flag and all, in the first era', async () => {
