@@ -72,6 +72,65 @@ describe('Knowledge semantic search', () => {
     expect(embedder.calls).toBe(calls + 1);
   });
 
+  it.each(['inactive', 'unguarded', 'activate first', 'activate during CAS', 'rollover', 'wrong index'])(
+    'binds retirement to the inspected index: %s',
+    async mode => {
+      const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
+      const { page } = await host.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+      const source = { kind: 'page' as const, id: page.id };
+      const reconcile = () => knowledge.reconcileSearchSource({ source, isCurrent: async () => true });
+      expect((await reconcile()).status).toBe('indexed');
+      const probe = new SemanticManifest(store, vector, 'test', () => true);
+      const [model] = await probe.list('state:', 1);
+      const identity = model!.key.slice('state:'.length);
+      const manifest = new SemanticManifest(store, vector, identity, () => true);
+      const { state } = (await manifest.state())!;
+      expect(state.ready).toBe(false);
+      await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+      expect(await knowledge.cleanupEmbeddings()).toMatchObject({ generationWork: true });
+      expect(vector.ids()).toHaveLength(1);
+      if (mode === 'unguarded') Object.defineProperty(store, 'lockEmbeddingSource', { value: undefined });
+      if (mode === 'activate first') await manifest.activate(state.indexName);
+      if (mode === 'wrong index') {
+        const { row, batch } = await manifest.active(source, state.indexName);
+        expect(
+          await manifest.commit([
+            { key: row!.key, expected: row!.version, value: JSON.stringify({ ...batch, indexName: 'other' }) },
+          ]),
+        ).toBe(true);
+      }
+      if (mode === 'activate during CAS' || mode === 'rollover') {
+        const commit = store.commitIndexRecords.bind(store);
+        vi.spyOn(store, 'commitIndexRecords').mockImplementationOnce(async input => {
+          // Change the model version after detach read its guards, before the conditional write.
+          const next =
+            mode === 'rollover'
+              ? { ...state, indexName: 'replacement', generation: 'replacement' }
+              : { ...state, ready: true };
+          expect(
+            await commit({
+              namespace: manifest.namespace,
+              changes: [
+                { key: model!.key, expected: model!.version, value: JSON.stringify(next) },
+                ...(mode === 'rollover' ? [] : [{ key: 'active', expected: null, value: JSON.stringify(identity) }]),
+              ],
+            }),
+          ).toBe(true);
+          return commit(input);
+        });
+      }
+      const stale = ['activate during CAS', 'rollover', 'wrong index'].includes(mode);
+      expect((await reconcile()).status).toBe(stale ? 'retry' : 'removed');
+      expect(vector.ids()).toHaveLength(stale ? 1 : 0);
+      if (mode === 'unguarded') expect(await manifest.list('unverified:' + state.indexName + ':', 1)).toHaveLength(1);
+      if (mode === 'inactive') {
+        expect(await manifest.read(['active'])).toEqual([]);
+        await manifest.activate(state.indexName);
+        expect((await manifest.state())?.state.ready).toBe(true);
+      }
+    },
+  );
+
   it('keeps a source row republished between inspection and retirement', async () => {
     const { page } = await knowledge.upsertPage({
       scope: 'org:acme',
@@ -80,7 +139,7 @@ describe('Knowledge semantic search', () => {
       body: 'refund',
     });
     await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
-    const manifest = new SemanticManifest(store, vector, 'test');
+    const manifest = new SemanticManifest(store, vector, 'test', () => true);
     const [row] = await manifest.list('source:', 1);
     const ids = vector.ids();
     expect(ids).toHaveLength(1);
@@ -126,7 +185,7 @@ describe('Knowledge semantic search', () => {
       body: 'refund',
     });
     await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
-    const manifest = new SemanticManifest(store, vector, 'test');
+    const manifest = new SemanticManifest(store, vector, 'test', () => true);
     const rows = await manifest.list('source:', 1);
     const ids = vector.ids();
     expect(rows).toHaveLength(1);

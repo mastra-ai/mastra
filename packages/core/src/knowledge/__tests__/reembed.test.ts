@@ -585,8 +585,8 @@ describe('Knowledge reembed()', () => {
     state.pauseAt = state.calls + 2;
     await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ paused: true, storedChunks: 1 });
     const store = await knowledge.getStorage();
-    const [row] = await new SemanticManifest(store, vector, 'test').list('state:', 1);
-    const manifest = new SemanticManifest(store, vector, row!.key.slice('state:'.length));
+    const [row] = await new SemanticManifest(store, vector, 'test', () => true).list('state:', 1);
+    const manifest = new SemanticManifest(store, vector, row!.key.slice('state:'.length), () => true);
     const initial = (await manifest.state())!.state;
     const rollover = async () => {
       const replacement = await manifest.open(initial.dimension, true);
