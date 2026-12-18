@@ -188,7 +188,7 @@ If you run all workers on one host, you don't need an allowlist. If you separate
 - `factory-discovery-<id>` handles imports and periodic checks. Replace `<id>` with each enabled provider ID: `github`, `gitlab`, `linear`, `jira`, `incidentio` or `vanta`.
 - `scheduler` runs managed schedules. Discovery uses a timer when scheduling is disabled, the schedule store is unavailable or cron can't represent the interval.
 
-Keep your dispatch, Platform event polling, migration and alert workers. For example, a GitHub deployment still needs `platform-github-events` if it receives events through Platform. Run discovery even if you disable periodic GitHub checks: a repository link can still queue an import.
+Keep your dispatch, Platform event polling, migration and alert workers. For Platform GitHub, include `connect-events` to receive webhooks for organizations using the GitHub app on Mastra Connect. Keep `platform-github-events` for legacy polling or issue reconciliation. If your deployment uses both paths, include both workers. Run discovery even if you disable periodic GitHub checks: a repository link can still queue an import.
 
 ### Upgrade or roll back intake
 
