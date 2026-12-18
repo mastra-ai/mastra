@@ -252,12 +252,6 @@ describe('LiveSessions on a real controller', () => {
     await vi.waitFor(() => expect(frames).toHaveLength(2));
   });
 
-  it('names the session on the thread its run lies on, though that thread is not its first', async () => {
-    const { registry, runThread } = await sessionMidRun();
-
-    expect(registry.sessionOnThread(runThread.id)).toBe('session-1');
-  });
-
   // Leaving a thread ends the run this session started on it, and no `agent_end` reaches a session that has left.
   it.each(['moves to another thread', 'starts a new thread'] as const)(
     'announces a session that %s mid-run, so boards drop its running marker',

@@ -34,6 +34,7 @@ import type {
 } from '../rules/start-coordinator.js';
 import { FactoryStartTransitionError, WorkItemRepositoryError } from '../rules/start-coordinator.js';
 import type { LiveSessions } from '../session/live-sessions.js';
+import type { SessionRunSources } from '../session/session-runs.js';
 import type { RunRepositoryResolution } from '../session/work-item-repository.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { EffectiveModelScope, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -82,12 +83,13 @@ export interface WorkItemRoutesDeps extends RouteDependencies {
     factoryProjectId: string;
     item: Card;
   }) => Promise<RunRepositoryResolution>;
-  /** Materialized sessions, read to report which sessions wait on someone and which session a run's thread is on. */
-  liveSessions: Pick<LiveSessions, 'parked' | 'parkedIn' | 'sessionOnThread'>;
+  /** Materialized sessions, read for the inbox's sessions waiting on someone. */
+  liveSessions: Pick<LiveSessions, 'parked' | 'parkedIn'>;
   /** This process's dispatcher run slots; absent or `undefined` while it runs no dispatcher. */
   runSlots?: () => { inUse: number; cap: number; interactive: { inUse: number; cap: number } } | undefined;
   projectSessions?: ProjectSessionsReader;
-  activeRuns?: () => readonly { threadId: string; resourceId?: string }[];
+  /** Where this host's runs are, for the sidebar's session rows and the board's session activity. */
+  sessionRuns?: SessionRunSources;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -131,7 +133,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
 
   /** Every operation these routes serve, the board's and the inbox's included. */
   operations(): FactoryOperation[] {
-    const { audit, workItems, queueHealth, startCoordinator, liveSessions, projectSessions, activeRuns } = this.deps;
+    const { audit, workItems, queueHealth, startCoordinator, liveSessions, projectSessions, sessionRuns } = this.deps;
     return [
       ...new BoardCatalogRoutes({
         auth: this.deps.auth,
@@ -208,17 +210,15 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         auth: this.deps.auth,
       }),
 
-      ...(projectSessions && activeRuns
+      ...(projectSessions && sessionRuns
         ? sessionRowOperations({
             workItems,
             boards: this.#boards,
-            liveSessions,
             resolveProject: (input, ctx) => this.#resolveProject(input, ctx),
             auth: this.deps.auth,
             sessionCards: async scope => allSessionCards(await workItems.listShared(scope)),
             projectSessions,
-            activeRuns,
-            authEnabled: () => this.deps.auth.enabled(),
+            runs: sessionRuns,
           })
         : []),
 

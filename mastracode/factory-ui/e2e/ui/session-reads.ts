@@ -8,8 +8,9 @@ import {
   cardsAwaitingPerson,
 } from '@mastra/factory/routes/work-item-starters';
 import { sessionActivity, sessionRowsView } from '@mastra/factory/session/session-row-view';
-import { runningSessionIds, SessionRowIndex } from '@mastra/factory/session/session-rows';
+import { SessionRowIndex } from '@mastra/factory/session/session-rows';
 import type { RowSession } from '@mastra/factory/session/session-rows';
+import { processSessionRuns, readSessionRuns } from '@mastra/factory/session/session-runs';
 import { http, HttpResponse } from 'msw';
 import { z } from 'zod';
 
@@ -138,20 +139,31 @@ async function stubbedSessionFacts(reads: StubbedReads, factoryProjectId: string
   const viewerUserId = await stubbedUserId(me);
   const cards = workItems.map(storedCard);
   const boards = boardRegistryOf(stubbedCatalogSchema.parse(await catalog.json()).boards.flatMap(installedBoard));
+  const index = new SessionRowIndex(sessions, cards, boards);
+  const { runs } = stubbedRunsSchema.parse(await active.json());
+  const byId = new Map(sessions.map(session => [session.sessionId, session]));
+  // The server reads the runs its process holds; a test states parked runs on its card listing instead.
+  const { running } = await readSessionRuns(
+    processSessionRuns({
+      activeRuns: () => runs.map(run => ({ ...run, runId: `run-${run.threadId}` })),
+      storage: undefined,
+    }),
+    {
+      orgId: 'org-1',
+      factoryProjectId,
+      viewerUserId,
+      seen: { sessions, has: sessionId => byId.has(sessionId) },
+      cardSessionIds: index.cardSessionIds,
+      session: sessionId => byId.get(sessionId),
+    },
+  );
   return {
     sessions,
-    cards,
-    index: new SessionRowIndex(sessions, cards, boards),
+    index,
     viewer: {
       viewerUserId,
       awaitingPerson: cardsAwaitingPerson(cardDecisions(await decisions.json())),
-      runningSessionIds: runningSessionIds(stubbedRunsSchema.parse(await active.json()).runs, {
-        authEnabled: me.status !== 404,
-        viewerUserId,
-        factoryProjectId,
-        visibleSessionIds: new Set(sessions.map(session => session.sessionId)),
-        sessionOnThread: () => undefined,
-      }),
+      runningSessionIds: running,
       parkedSessionIds: new Set(parkedSessionIds),
     },
   };
@@ -184,11 +196,11 @@ export const sessionReadHandlers = [
     const factoryProjectId = String(params.id);
     const facts = await stubbedSessionFacts(stubbedReads(request, factoryProjectId), factoryProjectId);
     if (facts instanceof Response) return facts;
-    const { sessions, cards, index, viewer } = facts;
+    const { sessions, index, viewer } = facts;
     return HttpResponse.json(
       sessionActivity({
         sessions,
-        cards,
+        cardSessionIds: index.cardSessionIds,
         runningSessionIds: viewer.runningSessionIds,
         parkedSessionIds: viewer.parkedSessionIds,
         cardStatuses: index.cardStatuses(viewer),

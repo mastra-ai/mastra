@@ -56,7 +56,7 @@ function registeredFactoryRoutes() {
     queueHealth: {},
     liveSessions: {},
     projectSessions: async () => [],
-    activeRuns: () => [],
+    sessionRuns: {},
   } as never).routes();
   const attention = buildAttentionRoutes({
     workItems: workItems as never,
