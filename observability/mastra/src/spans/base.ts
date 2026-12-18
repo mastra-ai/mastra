@@ -887,13 +887,14 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
   /**
    * Span whose bridge context wraps code that runs inside this span. Skips
    * spans that do not reach exporters, so spans the bridge's tracing system
-   * creates there do not get a parent that is never exported. Stays on the
-   * nearest span when no ancestor's start was exported.
+   * creates there do not get a parent that is never exported. An ancestor
+   * that already ended has no bridge context left, so it is skipped too.
+   * Stays on the nearest span when no open ancestor's start was exported.
    */
   private getBridgeContextSpanId(): string {
     const nearest = (this.isInternal || this.isExcluded ? this.getParentSpan(false) : this) as AnyBaseSpan | undefined;
     let span = nearest;
-    while (span?.startExported === false) {
+    while (span && (span.startExported === false || (span !== nearest && span.endTime))) {
       span = span.getParentSpan(false) as AnyBaseSpan | undefined;
     }
     return (span ?? nearest)?.id ?? this.id;
