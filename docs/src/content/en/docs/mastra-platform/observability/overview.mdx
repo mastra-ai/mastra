@@ -136,7 +136,7 @@ export const mastra = new Mastra({
 })
 ```
 
-This works under `mastra dev` and in a deployed app, on every server adapter. Any auth provider works; with `SimpleAuth`, Studio asks for the token to sign in. The reader uses the same `MASTRA_PLATFORM_ACCESS_TOKEN` API key and host as the exporter (`MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` if set, otherwise `https://observability.mastra.ai`), and always sends your project's ID. Apps deployed on Mastra Platform already show the project's observability in Studio, so they don't need a reader. Studio shows a trace once the exporter sends its batch, up to five seconds after the run.
+This works under `mastra dev` and in a deployed app, on every server adapter. Any auth provider works; with `SimpleAuth`, Studio asks for the token to sign in. The reader uses the same `MASTRA_PLATFORM_ACCESS_TOKEN` API key as the exporter and reads its host from `MASTRA_CLOUD_TRACES_ENDPOINT`, then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, otherwise `https://observability.mastra.ai`. It doesn't use an `endpoint` passed to `new MastraPlatformExporter()`. It always sends your project's ID. Apps deployed on Mastra Platform already show the project's observability in Studio, so they don't need a reader. Studio shows a trace once the exporter sends its batch, up to five seconds after the run.
 
 The reader only answers reads. The server calls it after its own auth and permission checks, so callers need `observability:read`. It forwards only the params each route declares, and of the caller's headers only `accept`. Keep these in mind:
 
