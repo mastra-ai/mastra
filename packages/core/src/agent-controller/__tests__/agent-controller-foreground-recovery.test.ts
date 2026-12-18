@@ -1,5 +1,5 @@
 import { convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { Agent } from '../../agent';
 import { LeasePubSub } from '../../agent/__tests__/thread-stream-test-utils';
@@ -152,6 +152,9 @@ describe('AgentController foreground delegation recovery', () => {
         modes: [{ id: 'default', name: 'Default', default: true, agent: supervisor }],
         initialState: { yolo: true } as any,
       });
+      onTestFinished(async () => {
+        await controller.getMastra()?.stopWorkers();
+      });
       await controller.init();
       return { controller, supervisor };
     };
@@ -229,7 +232,6 @@ describe('AgentController foreground delegation recovery', () => {
     expect(inventoryCalls).toBe(1);
     expect(supervisorCalls).toBe(2);
     expect(addressModelCalls).toBe(2);
-    await controller.getMastra()?.stopWorkers();
   });
 
   it('stops the parent and delegated children without allowing a later final reply', async () => {
@@ -353,63 +355,62 @@ describe('AgentController foreground delegation recovery', () => {
         modes: [{ id: 'default', name: 'Default', default: true, agent: supervisor }],
         initialState: { yolo: true } as any,
       });
+      onTestFinished(async () => {
+        await controller.getMastra()?.stopWorkers();
+      });
       await controller.init();
       return controller;
     };
 
     let controller = await createController();
 
-    try {
-      let session = await controller.createSession({
-        id: 'stopped-order-session',
-        ownerId: 'customer',
-        resourceId: 'customer',
-        createInitialThread: false,
-      });
-      await session.thread.create({ id: 'stopped-order-thread' });
+    let session = await controller.createSession({
+      id: 'stopped-order-session',
+      ownerId: 'customer',
+      resourceId: 'customer',
+      createInitialThread: false,
+    });
+    await session.thread.create({ id: 'stopped-order-thread' });
 
-      let suspendedToolCallId: string | undefined;
-      session.subscribe(event => {
-        if (event.type === 'tool_suspended') suspendedToolCallId = event.toolCallId;
-      });
+    let suspendedToolCallId: string | undefined;
+    session.subscribe(event => {
+      if (event.type === 'tool_suspended') suspendedToolCallId = event.toolCallId;
+    });
 
-      await session.sendMessage({ content: 'Process order 123.' });
-      await vi.waitFor(() => expect(suspendedToolCallId).toBeDefined());
-      expect(inventoryStarted).toBe(true);
+    await session.sendMessage({ content: 'Process order 123.' });
+    await vi.waitFor(() => expect(suspendedToolCallId).toBeDefined());
+    expect(inventoryStarted).toBe(true);
 
-      const suspension = session.suspensions.resolveAddress({ toolCallId: suspendedToolCallId! });
-      expect(suspension).toBeDefined();
+    const suspension = session.suspensions.resolveAddress({ toolCallId: suspendedToolCallId! });
+    expect(suspension).toBeDefined();
 
-      await session.abort();
-      await session.abortSettled({ untilIdle: true });
-      await vi.waitFor(() => expect(inventoryAborted).toBe(true));
-      expect(session.suspensions.has(suspension!)).toBe(false);
-      await session.respondToToolSuspension({ address: suspension!, resumeData: 'SW1A 1AA' });
-      expect(addressModelCalls).toBe(1);
+    await session.abort();
+    await session.abortSettled({ untilIdle: true });
+    await vi.waitFor(() => expect(inventoryAborted).toBe(true));
+    expect(session.suspensions.has(suspension!)).toBe(false);
+    await session.respondToToolSuspension({ address: suspension!, resumeData: 'SW1A 1AA' });
+    expect(addressModelCalls).toBe(1);
 
-      await session.thread.detachFromCurrent();
-      pubsub = pubsub.restart();
-      agentThreadStreamRuntime.resetForTests();
-      globalRunRegistry.clear();
-      await controller.destroy();
+    await session.thread.detachFromCurrent();
+    pubsub = pubsub.restart();
+    agentThreadStreamRuntime.resetForTests();
+    globalRunRegistry.clear();
+    await controller.destroy();
 
-      controller = await createController();
-      session = await controller.createSession({
-        id: 'stopped-order-session-restarted',
-        ownerId: 'customer',
-        resourceId: 'customer',
-        createInitialThread: false,
-      });
-      await session.thread.switch({ threadId: 'stopped-order-thread' });
-      expect(session.suspensions.has(suspension!)).toBe(false);
-      await session.respondToToolSuspension({ address: suspension!, resumeData: 'SW1A 1AA' });
-      expect(addressModelCalls).toBe(1);
+    controller = await createController();
+    session = await controller.createSession({
+      id: 'stopped-order-session-restarted',
+      ownerId: 'customer',
+      resourceId: 'customer',
+      createInitialThread: false,
+    });
+    await session.thread.switch({ threadId: 'stopped-order-thread' });
+    expect(session.suspensions.has(suspension!)).toBe(false);
+    await session.respondToToolSuspension({ address: suspension!, resumeData: 'SW1A 1AA' });
+    expect(addressModelCalls).toBe(1);
 
-      const persisted = await session.thread.listMessages({ threadId: 'stopped-order-thread' });
-      expect(JSON.stringify(persisted)).not.toContain('Order confirmed after Stop.');
-      expect(supervisorCalls).toBe(1);
-    } finally {
-      await controller.getMastra()?.stopWorkers();
-    }
+    const persisted = await session.thread.listMessages({ threadId: 'stopped-order-thread' });
+    expect(JSON.stringify(persisted)).not.toContain('Order confirmed after Stop.');
+    expect(supervisorCalls).toBe(1);
   });
 });

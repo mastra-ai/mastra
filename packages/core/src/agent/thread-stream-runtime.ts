@@ -1164,7 +1164,7 @@ type AgentThreadStreamRuntimeEvent =
   | { type: 'signals-cancelled'; signalIds: string[] }
   // runId is the run whose trim removes the entry; a cancellation has no owning run.
   | { type: 'user-message-presentation'; runId?: string; chunk: UserMessagePendingChunk | UserMessageCancelledChunk }
-  | { type: 'user-message-delivered'; signalId: string }
+  | { type: 'user-message-delivered'; signalId: string; deliveredRunId?: string }
   // The owner admitted a forwarded message on admittedRunId. Unlike the presentation, it carries no runId of its own, so
   // the run's trim keeps it for a forwarder that reads the thread after that run ended.
   | { type: 'user-message-admitted'; signalId: string; admittedRunId: string }
@@ -4573,7 +4573,11 @@ export class AgentThreadStreamRuntime {
       // the pump, but it publishes none of them.
       const deliveredSignalId = userMessageSignalId(part);
       if (deliveredSignalId && !produced) {
-        await runtime.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
+        await runtime.#publishAndWait(pubsub, key, {
+          type: 'user-message-delivered',
+          signalId: deliveredSignalId,
+          deliveredRunId: output.runId,
+        });
       }
       // Shutdown already announced this run's end; a later part would make observers track the stream again.
       if (!produced && runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
@@ -7534,7 +7538,11 @@ export class AgentThreadStreamRuntime {
     const partType = (part as { type?: string } | null | undefined)?.type;
     const deliveredSignalId = userMessageSignalId(part);
     if (deliveredSignalId) {
-      await this.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
+      await this.#publishAndWait(pubsub, key, {
+        type: 'user-message-delivered',
+        signalId: deliveredSignalId,
+        deliveredRunId: produced.runId,
+      });
     }
     await this.#publishAndWait(pubsub, key, {
       type: 'stream-part',
@@ -9127,6 +9135,7 @@ export class AgentThreadStreamRuntime {
       { streamId: string; status: ThreadRunStatusChunk['payload']['status']; failure?: unknown }
     >();
     const admittedRunIdsBySignalId = new Map<string, string>();
+    const lookupStreams = lookup ? new Map<string, string>() : undefined;
     const reportedSuspensions = new Set<string>();
     const reportedInterruptions = new Set<string>();
     const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk> = [];
@@ -9616,6 +9625,9 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if (data.type === 'user-message-delivered') {
+        if (lookup && data.deliveredRunId && !admittedRunIdsBySignalId.has(data.signalId)) {
+          admittedRunIdsBySignalId.set(data.signalId, data.deliveredRunId);
+        }
         settledSignalIds.add(data.signalId);
         return;
       }
@@ -9671,6 +9683,10 @@ export class AgentThreadStreamRuntime {
         if (registrationRedelivery && terminalEventStreamIds.has(data.streamId)) {
           discardDeferredRun(data.streamId);
           wake();
+          return;
+        }
+        if (lookupStreams) {
+          if (!data.discardable && !registrationRedelivery) lookupStreams.set(data.runId, data.streamId);
           return;
         }
         const localRecord = state.threadRunsByStreamId.get(data.streamId);
@@ -9787,6 +9803,16 @@ export class AgentThreadStreamRuntime {
         // again for this subscriber, and a reader shows nothing of a stream after its tripwire.
         if (remoteStreams.isEnded(data.streamId)) return;
         if (supersededStreamIds.has(data.streamId)) return;
+        // Snapshot reads need evidence of execution, not a live proxy for each historical stream.
+        if (lookupStreams) {
+          if (!isSuperseded(data.runId, data.generation)) {
+            noteGeneration(data.runId, data.streamId, data.generation, false);
+            lookupStreams.set(data.runId, data.streamId);
+            if ((data.part as { type?: string } | null)?.type === 'error')
+              failurePartsByStreamId.set(data.streamId, data.part);
+          }
+          return;
+        }
         if (
           data.sourceId === this.#id &&
           (localStreamIds.has(data.streamId) || !replayedStreamIds.has(data.streamId))
@@ -9907,6 +9933,7 @@ export class AgentThreadStreamRuntime {
       }
       if (data.type === 'run-completed' || data.type === 'run-aborted' || data.type === 'run-suspended') {
         const eventStreamId = resolveTerminalEventStreamId(data.runId, data.type, data.streamId);
+        if (lookupStreams?.get(data.runId) === eventStreamId) lookupStreams.delete(data.runId);
         if (data.type !== 'run-suspended') endStream(eventStreamId);
         // The run's producers end or park a produced stream this process registered while it may still be reading it.
         // Only the outcome is kept, and yielded after the stream's parts; the thread's active run, its suspension and
@@ -10173,7 +10200,7 @@ export class AgentThreadStreamRuntime {
       return processed.then(() => ack?.());
     };
 
-    const getRunStatus = (input: NonNullable<typeof lookup>): RunStatusResult | undefined => {
+    const getRunStatus = async (input: NonNullable<typeof lookup>): Promise<RunStatusResult | undefined> => {
       const runId = input.runId ?? (input.signalId ? admittedRunIdsBySignalId.get(input.signalId) : undefined);
       if (!runId) return undefined;
       const outcome = runStatuses.get(runId);
@@ -10187,7 +10214,13 @@ export class AgentThreadStreamRuntime {
         const { status, failure } = outcome;
         return { runId, status, ...(failure ? { failure } : {}) };
       }
-      if (activeRunId() === runId) return { runId, status: 'running' };
+      const streamId = lookupStreams?.get(runId);
+      if (
+        streamId &&
+        !supersededStreamIds.has(streamId) &&
+        (await this.#hasLiveThreadLease(resolvedPubSub, key, runId))
+      )
+        return { runId, status: 'running' };
       return undefined;
     };
 

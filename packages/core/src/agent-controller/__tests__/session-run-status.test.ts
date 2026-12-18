@@ -101,7 +101,7 @@ describe('AgentController durable run status', () => {
       await publish(topic, event);
     });
     try {
-      const defaultResult: void = await session.sendMessage({ content: 'Complete another task' });
+      const defaultResult: void = await session.sendMessage({ content: 'Complete another task', signalId: 'fault-id' });
       expect(defaultResult).toBeUndefined();
       expect(rejectedWrites).toBeGreaterThan(0);
       await vi.waitFor(() => {
@@ -137,13 +137,20 @@ describe('AgentController durable run status', () => {
       }),
     );
 
+    const leaseReads = vi.spyOn(pubsub, 'getLeaseOwner');
     pubsub.delayBacklog = true;
     await expect.soft(restartedSession.getRunStatus({ runId })).resolves.toEqual({
       runId,
       status: 'success',
     });
+    expect(leaseReads).not.toHaveBeenCalled();
+    leaseReads.mockRestore();
     pubsub.delayBacklog = false;
     requireTenant = true;
+    await expect(restartedSession.getRunStatus({ signalId: 'fault-id' })).resolves.toEqual({
+      runId: liveStatuses.at(-1)?.runId,
+      status: 'success',
+    });
     await expect(restartedSession.getRunStatus({ signalId })).resolves.toEqual({
       runId,
       status: 'success',

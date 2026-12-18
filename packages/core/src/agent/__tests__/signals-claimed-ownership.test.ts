@@ -289,19 +289,24 @@ describe('Agent signals: claimed thread ownership', () => {
       const subscribedRun = await nextRun;
       expect(subscribedRun.value.text).toBe('owner response');
 
-      if (failAdmission) {
-        expect(failedWrites).toBeGreaterThan(0);
-      } else {
-        const restarted = pubsub.restart();
-        await expect(
-          new AgentThreadStreamRuntime().subscribeToThread(
-            ownerAgent,
-            { resourceId: 'owner-user', threadId: 'owner-thread', withRunStatus: true },
-            restarted,
-            { signalId: signalResult.signal.id },
-          ),
-        ).resolves.toEqual({ runId: subscribedRun.value.runId, status: 'success' });
-      }
+      if (failAdmission) expect(failedWrites).toBeGreaterThan(0);
+      await vi.waitFor(() => {
+        const retained = pubsub.retainedTopics().flatMap(topic => pubsub.retainedEvents(topic));
+        expect(retained).toContainEqual(
+          expect.objectContaining({
+            data: expect.objectContaining({ type: 'run-completed', runId: subscribedRun.value.runId }),
+          }),
+        );
+      });
+      const restarted = pubsub.restart();
+      await expect(
+        new AgentThreadStreamRuntime().subscribeToThread(
+          ownerAgent,
+          { resourceId: 'owner-user', threadId: 'owner-thread', withRunStatus: true },
+          restarted,
+          { signalId: signalResult.signal.id },
+        ),
+      ).resolves.toEqual({ runId: subscribedRun.value.runId, status: 'success' });
       claim.unsubscribe();
       subscription.unsubscribe();
     },
