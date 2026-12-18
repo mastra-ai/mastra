@@ -113,7 +113,7 @@ export class IntakeDeliveries {
   }
 
   async prune(now = Date.now()) {
-    for (const status of ['done', 'failed']) {
+    for (const status of ['failed', 'done']) {
       const expired = await this.storage.ops.findMany<Receipt>(
         table,
         { status },
