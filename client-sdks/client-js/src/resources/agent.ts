@@ -3666,7 +3666,7 @@ export class Agent extends BaseResource {
   /**
    * Re-drives an orphaned RUNNING durable-agent run after a process restart.
    *
-   * Only supported when the target agent is a durable agent (createDurableAgent).
+   * Only supported when the target agent has a durable execution engine (`durable.executionEngine`).
    * The server rebuilds the runtime state from the persisted snapshot, replays
    * past chunks, and continues the loop to completion.
    *

@@ -192,6 +192,60 @@ describe('storage scope on storage v2', () => {
     expect(published[1]!.event.data).toBe(data);
   });
 
+  // #30236: a nested run's end carried its whole state twice, the transcript for a durable agent.
+  it("sends a nested run's end with its state once, as a patch on the stored state unless it must go whole", async () => {
+    const { pubsub, published } = recordingPubSub();
+    const state = { log: 'big', n: 2 };
+    const end = (runId: string) => ({
+      type: 'workflow.end',
+      runId,
+      data: {
+        runId,
+        parentWorkflow: { workflowId: 'p', runId: 'pr', executionPath: [0] },
+        stepResults: { a: ok(1), __state: state },
+        prevResult: { ...ok(1), __state: state },
+        state,
+      },
+    });
+    const sent = [
+      end('r'),
+      end('r'),
+      end('other'),
+      { ...end('r'), data: { ...end('r').data, parentWorkflow: undefined } },
+    ];
+    const copies = structuredClone(sent);
+    let keeps = false;
+    await runInStorageScope(
+      2,
+      async () => {
+        hydrateEventData('workflow.step.run', { runId: 'r' }, stored({}, { log: 'big', n: 1 }));
+        await pubsub.publish('workflows', sent[0]!);
+        keeps = true;
+        await pubsub.publish('workflows', sent[1]!);
+        keeps = false;
+        // No stored base for this run here.
+        await pubsub.publish('workflows', sent[2]!);
+        // A root end: callers read it as published.
+        await pubsub.publish('workflows', sent[3]!);
+      },
+      undefined,
+      undefined,
+      () => keeps,
+    );
+    await runInStorageScope(1, () => pubsub.publish('workflows', sent[0]!));
+
+    const withoutState = { runId: 'r', parentWorkflow: { workflowId: 'p', runId: 'pr', executionPath: [0] } };
+    const trimmed = { ...withoutState, stepResults: { a: ok(1) }, prevResult: ok(1), storageVersion: 2 };
+    expect(published.map(({ event }) => event.data)).toEqual([
+      { ...trimmed, statePatch: [{ op: 'set', path: ['n'], value: 2 }] },
+      { ...trimmed, state },
+      { ...trimmed, runId: 'other', state },
+      { ...sent[3]!.data, storageVersion: 2 },
+      sent[0]!.data,
+    ]);
+    expect(sent).toEqual(copies);
+  });
+
   it('writes whole states as patches on the stored state, each against the last write', async () => {
     const store = new WorkflowsInMemory({ db: new InMemoryDB() });
     const appended = vi.spyOn(store, 'appendWorkflowRunEntries');

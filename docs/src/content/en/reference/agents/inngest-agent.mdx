@@ -13,9 +13,9 @@ Breaking changes may occur without a major version bump until the API is stable.
 
 :::
 
-`createInngestAgent()` wraps an existing [`Agent`](/reference/agents/agent) with [Inngest](https://www.inngest.com/docs)-powered durable execution. Like [`createDurableAgent()`](/reference/agents/durable-agent#createdurableagentoptions), it streams events over [PubSub](/docs/server/pubsub) and supports resumable streams, but runs the agentic loop on Inngest's execution engine instead of in-process. Use it when a run must survive process restarts or run in a distributed environment.
+`createInngestAgent()` wraps an existing [`Agent`](/reference/agents/agent) with [Inngest](https://www.inngest.com/docs)-powered durable execution. Like other [durable agents](/reference/agents/durable-agent), it streams events over [PubSub](/docs/server/pubsub) and supports resumable streams, but runs the agentic loop on Inngest's execution engine instead of in-process. Use it when a run must survive process restarts or run in a distributed environment.
 
-For in-process durable execution, use [`createDurableAgent()`](/reference/agents/durable-agent#createdurableagentoptions). For fire-and-forget execution on the built-in workflow engine, use [`createEventedAgent()`](/reference/agents/durable-agent#createeventedagentoptions).
+For in-process durable execution or fire-and-forget execution on the built-in workflow engine, set [`durable.executionEngine`](/reference/agents/durable-agent#native-agent-execution) on the `Agent`.
 
 ## Usage example
 
@@ -132,7 +132,7 @@ Returns: [`InngestAgent`](#inngestagent-interface)
     type: '(params: { stepResults, workflowStatus }) => boolean',
     isOptional: true,
     description:
-      "Accepted for API symmetry with `createDurableAgent`, but ignored: Inngest's step memoization and replay own durability, so InngestAgent always persists `suspended` snapshots only (for human-in-the-loop resume). A warning is logged if set.",
+      "Accepted for API symmetry with other durable agents, but ignored: Inngest's step memoization and replay own durability, so InngestAgent always persists `suspended` snapshots only (for human-in-the-loop resume). A warning is logged if set.",
   },
 ]}
 />

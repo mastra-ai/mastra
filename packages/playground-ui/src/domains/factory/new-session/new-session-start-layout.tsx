@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import type { ReactNode } from 'react';
 
-import { emptyThreadClass } from '../session/empty-thread-state';
+import './new-session-start-layout.css';
 import { Txt } from '@/ds/components/Txt';
 
 export interface NewSessionStartLayoutProps {
@@ -15,12 +15,10 @@ export interface NewSessionStartLayoutProps {
   activity?: ReactNode;
 }
 
-/** A new session's empty thread, centred like any other: what to ask, and where to start. Its composer sits below. */
 export function NewSessionStartLayout({ heading, notices, starters, activity }: NewSessionStartLayoutProps) {
   const headingId = useId();
   return (
-    <div className={emptyThreadClass}>
-      {/* The heading centres like any empty thread's; starters and activity keep the page's width and alignment. */}
+    <div className="new-session-start flex w-full min-w-0 flex-none flex-col items-center justify-center px-6">
       <div className="flex w-full max-w-3xl min-w-0 flex-col gap-8 text-left">
         <section className="flex w-full min-w-0 flex-col items-stretch gap-6" aria-labelledby={headingId}>
           <Txt as="h2" variant="title" tone="ink" id={headingId} wrap="balance" align="center" className="m-0">

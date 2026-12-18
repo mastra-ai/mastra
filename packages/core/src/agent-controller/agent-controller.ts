@@ -593,6 +593,19 @@ export class AgentController<TState = {}> {
       getAgents: () => this.backingAgents(),
       getRunScope: runId => this.getMastra()?.__getRunScope(runId),
       releaseSuspendedRun: async runId => {
+        // The parked stream never finishes, so its own cleanup never frees the run's
+        // state, which holds this session through the run's request context (#30743).
+        // Settled before the snapshot deletes below: closing a parked run's stored signals reads its snapshot.
+        const releases = await Promise.allSettled(
+          [...this.backingAgents()].map(agent => agent.__releaseEndedDurableRun(runId)),
+        );
+        for (const release of releases) {
+          if (release.status === 'rejected') {
+            this.getMastra()?.getLogger()?.warn(`[AgentController:${this.id}] Failed to release parked run ${runId}`, {
+              error: release.reason,
+            });
+          }
+        }
         const mastra = this.getMastra();
         if (!mastra) return;
         mastra.__unregisterInternalWorkflow(AGENTIC_LOOP_WORKFLOW_ID, runId);
@@ -1517,6 +1530,15 @@ export class AgentController<TState = {}> {
         });
       },
       firstUserMessages: async ({ threadIds }) => {
+        // Storage first, like listMessages: session-created hooks call this before any caller
+        // context exists, and resolving the configured memory can require one.
+        if (this.#resolveStorage()) {
+          try {
+            return await this.queryFirstUserMessages({ threadIds });
+          } catch (error) {
+            if (!isBranchingUnsupportedError(error)) throw error;
+          }
+        }
         const memory = await getConfiguredMemory();
         if (!memory) return this.queryFirstUserMessages({ threadIds });
         const firstUserMessages = new Map<string, MastraDBMessage>();

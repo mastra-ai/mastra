@@ -35,17 +35,32 @@ export function SidebarNavHeader({
 
   return (
     // Collapsed, the title keeps its expanded height, so nothing moves vertically between the two states.
-    <div className={cn('flex min-w-0 items-center', showTitle ? 'mt-3 min-h-7' : 'relative h-4.5', className)}>
+    <div
+      className={cn(
+        'flex min-w-0 items-center',
+        showTitle ? 'mt-3 min-h-7' : 'relative h-4.5',
+        // An action's button ends 5px before the rows' text does.
+        showTitle && action && 'pr-[calc(var(--sidebar-inside)-5px)]',
+        className,
+      )}
+    >
       {showTitle ? (
         <>
           {icon ? (
-            <span aria-hidden="true" className={cn('flex shrink-0 pl-3 [&_svg]:size-icon-md', toneClassName)}>
+            <span
+              aria-hidden="true"
+              className={cn('flex shrink-0 pl-(--sidebar-inside) [&_svg]:size-icon-md', toneClassName)}
+            >
               {icon}
             </span>
           ) : null}
           <header
             {...props}
-            className={cn('max-w-full min-w-0 flex-1 truncate text-column', icon ? 'pl-2' : 'pl-3', toneClassName)}
+            className={cn(
+              'max-w-full min-w-0 flex-1 truncate text-column',
+              icon ? 'pl-2' : 'pl-(--sidebar-inside)',
+              toneClassName,
+            )}
           >
             {href ? (
               <Link
