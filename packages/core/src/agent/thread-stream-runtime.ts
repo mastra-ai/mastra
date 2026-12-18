@@ -38,12 +38,14 @@ import type { ActiveRunSignalQueues } from './active-run-signal-queues';
 import type { Agent } from './agent';
 import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
+import { reachesThreadHolder } from './durable/run-registry';
 import {
   readThreadHolder,
   STALE_FOLLOW_UP_ERROR_ID,
   STORED_FOLLOW_UP_INPUT,
   threadAdmissionStore,
 } from './durable/thread-admission';
+import type { ThreadHolder } from './durable/thread-admission';
 import type { MessageListInput } from './message-list';
 import { createRecentRequests } from './recent-requests';
 import { RemoteStreamFilters } from './remote-stream-filters';
@@ -792,6 +794,8 @@ type AcceptedIdleMessage = {
 type ThreadAdmissionOutcome = {
   action: 'local' | 'remote' | 'blocked';
   runId: string;
+  /** A `remote` run its memory store names as the thread's holder, which only the published event reaches. */
+  admittedHolder?: true;
 };
 
 type PendingThreadAdmission = {
@@ -799,6 +803,8 @@ type PendingThreadAdmission = {
   /** The agent whose run holds the reservation. */
   agentId: string;
   outcome: Promise<ThreadAdmissionOutcome>;
+  /** Set while the reserving wake reads its thread holder: ends that read when the reserved run is aborted. */
+  stopHolderRead?: () => void;
 };
 
 /** The finished run an end-of-run check starts the thread's next turn from. */
@@ -2878,6 +2884,7 @@ export class AgentThreadStreamRuntime {
           // handleEvent: their registration may still be queued behind `tail`.
           (awaitingForwards ||
             subscription.successorRunIds.has((event.data as { runId: string }).runId) ||
+            subscription.supersedingRunIds.has((event.data as { runId: string }).runId) ||
             this.#localActiveRunId(state, key) !== undefined)
         ) &&
         !((type === 'run-aborted' || type === 'run-discarded') && this.#localActiveRunId(state, key) !== undefined) &&
@@ -4983,6 +4990,10 @@ export class AgentThreadStreamRuntime {
     const preparedRun = state.preparedRunsById.get(runId);
     if (!preparedRun) {
       state.abortedRunIds.add(runId);
+      // A reserved wake still reading its thread holder stops waiting.
+      const reservedKey = state.threadKeysByRunId.get(runId);
+      const reservation = reservedKey === undefined ? undefined : state.pendingThreadAdmissions.get(reservedKey);
+      if (reservation?.runId === runId) reservation.stopHolderRead?.();
       if (fenceResume) this.#fenceResume(state, runId);
       // A run parked on a tool suspension (a question to the user, a pending
       // generation) has no prepared run left to abort, and its completion
@@ -5134,7 +5145,12 @@ export class AgentThreadStreamRuntime {
     const supersededRunId = subscription.supersedingRunIds.get(runId);
     if (supersededRunId === undefined) return;
     subscription.supersedingRunIds.delete(runId);
-    this.#releaseSupersededParkedRun(state, pubsub, key, supersededRunId);
+    if (this.#releaseSupersededParkedRun(state, pubsub, key, supersededRunId)) return;
+    // The superseding run held the thread here while it ran, as a run that parks without the thread lease (an
+    // admitted run's) lets it. The run parked here no longer holds the thread either way, so readers move on.
+    if (state.activeThreadRunIds.get(key) !== supersededRunId && this.#isParkedRun(state, supersededRunId)) {
+      this.#stopReadingDisplacedRun(state, supersededRunId);
+    }
   }
 
   /**
@@ -6270,8 +6286,8 @@ export class AgentThreadStreamRuntime {
    * Hand `signal` to `ownerRunId`, a run another process holds. Queued input must wait for that run to end, so it is
    * never a row the run would claim: for a storage-backed run it is stored as a queued row, otherwise it travels as a
    * marked event its holder queues, and a failed publish of that event rejects. Other input is stored for a
-   * storage-backed run and published otherwise, ignoring publish failure. Answers false only when the storage-backed
-   * run ended before it took the row.
+   * storage-backed run and published otherwise, ignoring publish failure unless `publishFailureRejects`. Answers false
+   * only when the storage-backed run ended before it took the row.
    */
   async #forwardToOwner(
     state: AgentThreadRuntimeState,
@@ -6281,6 +6297,8 @@ export class AgentThreadStreamRuntime {
     ownerRunId: string,
     signal: CreatedAgentSignal,
     queued: boolean,
+    /** Set for a holder its memory store names, which this event alone can reach. */
+    publishFailureRejects = false,
   ): Promise<boolean> {
     const target = forwardedSignalRunId(ownerRunId);
     if (this.#mayStoreForRunHeldElsewhere(state, agent, target)) {
@@ -6295,7 +6313,7 @@ export class AgentThreadStreamRuntime {
       sourceId: this.#getSourceId(),
       ...(queued ? { queued: true } : {}),
     });
-    await (queued ? published : published.catch(() => {}));
+    await (queued || publishFailureRejects ? published : published.catch(() => {}));
     return true;
   }
 
@@ -6350,6 +6368,9 @@ export class AgentThreadStreamRuntime {
    * The thread holder `agent`'s memory store records for `key`, for an agent whose store admits runs. `undefined`
    * when it admits none, or the read fails or outlasts a lease read: the thread lease answers then, as it does for
    * every run that wasn't admitted. Answers `undefined` without a promise for an agent known not to be admitted.
+   *
+   * Bounded for the thread's event handlers and history, which must not stall behind the store and correct a wrong
+   * answer later. A wake decides once whether to deliver or start a run, so it reads `#readHolderForWake` instead.
    */
   #readAdmittedHolder(
     agent: Agent<any, any, any, any>,
@@ -6362,6 +6383,36 @@ export class AgentThreadStreamRuntime {
       AGENT_THREAD_LEASE_RENEW_INTERVAL_MS,
       undefined,
     );
+  }
+
+  /**
+   * The thread holder the store records for `key`, for the wake `reservedRunId` reserved: it decides between
+   * delivering to a live run and starting one. Awaited however long the store takes, and a store failure rejects, so
+   * a slow or failing store is never read as an idle thread. An abort of the reserved run, or of the caller's
+   * `abortSignal`, ends the wait with `undefined`, and the wake then goes to admission with that abort.
+   */
+  async #readHolderForWake(
+    state: AgentThreadRuntimeState,
+    agent: Agent<any, any, any, any>,
+    key: string,
+    reservedRunId: string,
+    abortSignal: AbortSignal | undefined,
+  ): Promise<ThreadHolder | undefined> {
+    const thread = threadOfKey(key);
+    if (!thread || state.abortedRunIds.has(reservedRunId) || abortSignal?.aborted) return undefined;
+    const pending = state.pendingThreadAdmissions.get(key);
+    const reservation = pending?.runId === reservedRunId ? pending : undefined;
+    let stop!: () => void;
+    const stopped = new Promise<undefined>(resolve => (stop = () => resolve(undefined)));
+    if (reservation) reservation.stopHolderRead = stop;
+    abortSignal?.addEventListener('abort', stop, { once: true });
+    try {
+      // The race handles a rejection of a read the abort outran.
+      return await Promise.race([readThreadHolder(agent, thread), stopped]);
+    } finally {
+      abortSignal?.removeEventListener('abort', stop);
+      if (reservation?.stopHolderRead === stop) reservation.stopHolderRead = undefined;
+    }
   }
 
   /**
@@ -11379,13 +11430,15 @@ export class AgentThreadStreamRuntime {
                 return { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: admission.runId };
               }
               // The reservation lost its lease; hand this signal to the same real
-              // owner before acknowledging it.
-              await this.#publishAndWait(pubsub, pendingKey, {
+              // owner before acknowledging it. Only this event reaches a holder the memory store names, so a failed
+              // publish to one fails this send.
+              const published = this.#publishAndWait(pubsub, pendingKey, {
                 type: 'signal-enqueued',
                 runId: admission.runId,
                 signal: this.#serializeSignal(signal),
                 sourceId: this.#getSourceId(),
-              }).catch(() => {});
+              });
+              await (admission.admittedHolder ? published : published.catch(() => {}));
               return { action: 'deliver' as const, runId: admission.runId };
             }
             return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: admission.runId };
@@ -11572,6 +11625,8 @@ export class AgentThreadStreamRuntime {
     // (the signal was queued onto the winning run, not run locally).
     const localClaimedOwner = state.claimedThreadOwners.get(reservedKey);
     const sharePendingAdmission = !localClaimedOwner && !target.ifIdle?.requireClaimedOwner;
+    // Set when this wake delivers to a holder the memory store names, so senders that joined it publish as it did.
+    let deliveredToAdmittedHolder = false;
     const accepted: Promise<SendAgentSignalAccepted<OUTPUT>> = (async () => {
       if (localClaimedOwner) {
         if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
@@ -11651,10 +11706,23 @@ export class AgentThreadStreamRuntime {
       // agent's admission is unresolved: a wake of a run that isn't admitted asks for the lease as soon as it did
       // before admission, ahead of a run ending meanwhile. Storages that can't tell start nothing.
       let admitting: boolean;
+      // For an admitted run the store's holder stands in for the lease owner. Its answer is authoritative: a store
+      // that fails fails the send instead of reading as an idle thread, which would start a second run that waits
+      // behind the live one rather than give it the message.
+      let holder: ThreadHolder | undefined;
       try {
         await this.#ensureThreadControlSubscription(state, resolvedPubSub, reservedKey).ready;
         const admits = this.#startsAdmittedRun(agent, reservedKey, target.ifIdle?.streamOptions);
         admitting = typeof admits === 'boolean' ? admits : await admits;
+        if (admitting) {
+          holder = await this.#readHolderForWake(
+            state,
+            agent,
+            reservedKey,
+            reservedRunId,
+            target.ifIdle?.streamOptions?.abortSignal,
+          );
+        }
       } catch (error) {
         this.releaseThreadRunReservation(reservedRunId, resolvedPubSub);
         throw error;
@@ -11668,10 +11736,10 @@ export class AgentThreadStreamRuntime {
       // is the worse failure mode. Lease TTL + renewal still bound the duplicate
       // window to a single run, and the next clean acquireLease re-serializes callers.
       //
-      // For an admitted run the store's holder stands in for the lease owner; with none live or parked, the woken
-      // run starts and its admission decides.
-      const holder = admitting ? await this.#readAdmittedHolder(agent, reservedKey) : undefined;
-      const heldBy = holder && (holder.live || holder.parked) ? holder : undefined;
+      // A live admitted holder, or another agent's parked run, holds the thread. Otherwise the woken run starts and
+      // its admission decides: it retires a parked run of this agent, which stays answerable, as a direct start does.
+      // A parked run this process still holds the thread for took the signal above.
+      const heldBy = holder && (holder.live || (holder.parked && !holder.sameAgent)) ? holder : undefined;
       let lease: { acquired: boolean; owner?: string } = admitting
         ? heldBy
           ? { acquired: false, owner: heldBy.runId }
@@ -11731,8 +11799,8 @@ export class AgentThreadStreamRuntime {
           // than acknowledge a delivery that never happens.
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
         }
-        // A parked admitted run, or another agent's, takes no signal from here.
-        if (heldBy && (!heldBy.live || !heldBy.sameAgent)) {
+        // Another agent's admitted run, live or parked, or one this thread bus doesn't reach takes no signal from here.
+        if (heldBy && (!heldBy.live || !heldBy.sameAgent || !reachesThreadHolder(agent.getPubSub(), heldBy))) {
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: heldBy.runId };
         }
 
@@ -11749,10 +11817,11 @@ export class AgentThreadStreamRuntime {
         // run is that this process never saw announce stored signals.
         if (
           winnerRunId &&
-          !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, winnerRunId, signal, waitForIdle))
+          !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, winnerRunId, signal, waitForIdle, !!heldBy))
         ) {
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
         }
+        deliveredToAdmittedHolder = !!heldBy;
         return { action: 'deliver' as const, runId: winnerRunId ?? reservedRunId };
       }
 
@@ -11761,6 +11830,11 @@ export class AgentThreadStreamRuntime {
       if (!admitting) {
         this.#startLeaseRenewal(resolvedPubSub, reservedKey, reservedRunId, threadLeaseOwner(reservedRunId));
       }
+      // An admitted run is admitted before its run reads the abort recorded for it, so a wake aborted while its
+      // holder read waited goes to admission aborted: a held thread refuses it, and a free one starts and aborts it.
+      // A caller's own aborted signal already goes with its options, with its reason.
+      const abortedWake =
+        admitting && state.abortedRunIds.has(reservedRunId) && !target.ifIdle?.streamOptions?.abortSignal?.aborted;
       try {
         const output = toModelOutput<OUTPUT>(
           await agent.stream(signal, {
@@ -11770,6 +11844,7 @@ export class AgentThreadStreamRuntime {
             // TODO(v2): make ending after the turn the default and remove `wokenRunsEndAfterTurn`.
             untilIdle: !agent.getMastraInstance?.()?.backgroundTaskManager?.config.wokenRunsEndAfterTurn,
             ...(target.ifIdle?.streamOptions as any),
+            ...(abortedWake ? { abortSignal: AbortSignal.abort() } : {}),
             runId: reservedRunId,
             memory: withThreadMemory(target.ifIdle?.streamOptions?.memory, resourceId, threadId),
           }),
@@ -11800,7 +11875,13 @@ export class AgentThreadStreamRuntime {
         agent.id,
         accepted.then(admission => {
           if (admission.action === 'wake') return { action: 'local' as const, runId: admission.runId };
-          if (admission.action === 'deliver') return { action: 'remote' as const, runId: admission.runId };
+          if (admission.action === 'deliver') {
+            return {
+              action: 'remote' as const,
+              runId: admission.runId,
+              ...(deliveredToAdmittedHolder ? { admittedHolder: true as const } : {}),
+            };
+          }
           // This signal's scopes kept it from the run that won the lease; signals queued
           // behind this reservation still go to that run.
           if (admission.action === 'blocked' && admission.reason === 'scope-mismatch') {

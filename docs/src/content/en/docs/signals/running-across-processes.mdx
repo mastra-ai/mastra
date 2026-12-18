@@ -63,7 +63,16 @@ A durable agent run takes no thread lease when all of these are true:
 
 Memory storage records which run holds the thread. Every process that shares the database checks that record before a run reads the thread's history, and before a resumed run continues an approval. A new run waits while the holder executes on any process, then reads its messages. The wait has no time limit. Pass an `abortSignal` to stop waiting. When the holder ends or parks on an approval, the next run of the same agent starts.
 
-Signals read the same record. A signal for an executing holder of the same agent is routed as described in [route signals to another process](#route-signals-to-another-process). When the holder is parked on an approval or belongs to another agent, `accepted` resolves to `blocked` with reason `thread-blocked`. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) also finds the holder through the record.
+Signals read the same record. A signal for an executing holder of the same agent is routed as described in [route signals to another process](#route-signals-to-another-process). When the holder belongs to another agent, `accepted` resolves to `blocked` with reason `thread-blocked`. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) also finds the holder through the record.
+
+When the holder is the same agent's run parked on an approval, a signal sent with `ifIdle: { behavior: 'wake' }` starts a new turn, as a direct `stream()` call does. The approval stays answerable. An approval given while that turn runs waits for it, then runs the approved tool once. The resumed run continues from the context it saved when it parked, which doesn't include the messages of turns that ran after it parked.
+
+A signal reaches the holder only through PubSub, so the sending process reports when it can't:
+
+- When the holder runs on a process that the sender's PubSub doesn't reach, for example two processes that each use their own `EventEmitterPubSub`, `accepted` resolves to `blocked` with reason `thread-blocked`. `abortThreadStream()` doesn't ask that process to stop its run.
+- When publishing the signal to the holder fails, `accepted` rejects with the publish error.
+- When reading the record fails, `accepted` rejects with the storage error and no run starts. A slow read is awaited, never treated as a free thread.
+- When the signal's `ifIdle.streamOptions.abortSignal` aborts while the record is being read, the wait stops. If another run holds the thread, `accepted` rejects with the signal's reason.
 
 ### Crashes and recovery
 

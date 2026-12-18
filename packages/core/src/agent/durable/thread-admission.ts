@@ -118,6 +118,8 @@ export type ThreadHolder = {
   runId: string;
   /** The run's claim holds an unexpired lease. */
   live: boolean;
+  /** The execution that made the run's latest claim. */
+  ownerId?: string;
   /** The run's saved snapshot is suspended. */
   parked: boolean;
   /** The run's saved input names `agent`: its loop row's, or, while that has none, its own execution row's. */
@@ -157,6 +159,7 @@ export async function readThreadHolder(
   return {
     runId,
     live: ownership?.live === true,
+    ownerId: ownership?.ownerId,
     parked: snapshot?.status === 'suspended',
     sameAgent: agentId !== undefined && agentId === (agent as AdmissionAgent).id,
   };

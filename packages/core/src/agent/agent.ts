@@ -264,6 +264,7 @@ import {
   ExtendedRunRegistry,
   markResumeInFlight,
   deleteRunRegistryEntry,
+  reachesThreadHolder,
   setRunRegistryEntry,
 } from './durable/run-registry';
 import { DurableRunRuntime } from './durable/run-runtime';
@@ -11067,12 +11068,16 @@ export class Agent<
   /** Stop the lease owner even when this process has no thread subscription. */
   async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
     // On a thread its memory store admits runs to, the run it admitted holds the thread instead of a lease owner.
-    const runId = (await threadAdmissionStore(this))
-      ? (await readThreadHolder(this, options))?.runId
+    const admitted = (await threadAdmissionStore(this)) !== undefined;
+    const holder = admitted ? await readThreadHolder(this, options) : undefined;
+    const runId = admitted
+      ? holder?.runId
       : await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
+    // The store names its holder to every process sharing it, but only a bus they share carries a request to it.
+    if (holder && !reachesThreadHolder(this.getPubSub(), holder)) return false;
     // Only the thread request clears queued input before the run drains it.
     const pubsub = this.__getStreamBus(true)!.forRun(this.__usesSharedRunLog()).pubsub;
     // A produced run's starting process may be gone, and only it acts on the thread request, so the workers are

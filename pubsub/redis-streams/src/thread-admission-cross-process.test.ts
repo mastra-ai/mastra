@@ -190,6 +190,26 @@ async function deployment(engine: Engine) {
     async pendingSignals() {
       return (await store.getStore('memory'))!.listPendingSignals({ threadId: thread.threadId });
     },
+    /** What every server reported, in order, with its exit and the end of its stderr: printed when a case fails. */
+    diagnostics() {
+      const start = Math.min(...servers.flatMap(s => s.events.map(event => event.at)));
+      const quiet = new Set(['thread-lease', 'admission-refused']);
+      return [
+        `thread ${thread.threadId} in schema ${schema}`,
+        ...servers.map(
+          s =>
+            `${s.label} (pid ${s.proc.pid}, exit ${s.proc.exitCode ?? s.proc.signalCode ?? 'none'}): ` +
+            `${s.all('admission-refused').length} admission refusals, ${s.all('thread-lease').length} thread lease calls`,
+        ),
+        ...servers
+          .flatMap(s => s.events.filter(event => !quiet.has(event.type)).map(event => ({ ...event, server: s.label })))
+          .sort((a, b) => a.at - b.at)
+          .map(({ type, at, server, ...rest }) =>
+            `+${at - start}ms ${server} ${type} ${JSON.stringify(rest)}`.slice(0, 400),
+          ),
+        ...servers.filter(s => s.stderr.trim()).map(s => `${s.label} stderr, last lines:\n${s.stderr.slice(-1500)}`),
+      ].join('\n');
+    },
     async cleanup() {
       const killed = await Promise.allSettled(servers.map(s => s.kill()));
       await store.db.none(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
@@ -211,10 +231,11 @@ function overlap(a: { open: ServerEvent[]; close: ServerEvent[] }, b: { open: Se
 describe('a thread runs one turn at a time across servers', () => {
   let current: Awaited<ReturnType<typeof deployment>> | undefined;
   const start = async (engine: Engine) => (current = await deployment(engine));
-  afterEach(async () => {
+  afterEach(async ({ task }) => {
     const d = current;
     current = undefined;
     if (!d) return;
+    if (task.result?.state === 'fail') console.error(`${task.name}\n${d.diagnostics()}`);
     const threadLeaseCalls = d.events('thread-lease');
     await d.cleanup();
     expect(threadLeaseCalls).toEqual([]);
@@ -241,30 +262,43 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(d.events('model-open', 'second').map(call => call.at > firstClose)).toEqual([true]);
     }, 180_000);
 
-    it('an approval given while a direct turn runs waits for it, then runs once', async () => {
-      const d = await start(engine);
-      const [owner, other] = await Promise.all([d.server('owner'), d.server('other')]);
-      owner.send({ cmd: 'park', text: 'pay: the invoice' });
-      const { runId } = await owner.next('parked');
-      d.hold('B');
-      other.send({ cmd: 'stream', text: 'direct: hello' });
-      await d.opened('B');
-      owner.send({ cmd: 'approve', runId });
+    // A message sent to the thread from a server that never saw the parked run starts a turn of its own, as a direct
+    // turn does; the approval stays answerable behind it.
+    it.each([
+      ['a direct turn', { cmd: 'stream', text: 'direct: hello' }],
+      ['a turn woken by a message from another server', { cmd: 'signal', wake: true, text: 'direct: hello' }],
+    ])(
+      'an approval given while %s runs waits for it, then runs once',
+      async (_, startTurn) => {
+        const d = await start(engine);
+        const owner = await d.server('owner');
+        owner.send({ cmd: 'park', text: 'pay: the invoice' });
+        const { runId } = await owner.next('parked');
+        // Started after the run parked, so it never saw the run.
+        const other = await d.server('other');
+        d.hold('B');
+        other.send(startTurn);
+        await d.opened('B');
+        owner.send({ cmd: 'approve', runId });
 
-      expect(await d.waitedOrWent('A-resumed')).toBe('waited');
-      d.release('B');
-      const [direct, approved] = await Promise.all([other.next('done'), owner.next('approved')]);
+        expect(await d.waitedOrWent('A-resumed')).toBe('waited');
+        d.release('B');
+        const [direct, approved] = await Promise.all([other.next('done'), owner.next('approved')]);
 
-      expect(direct).toMatchObject({ reply: 'B aPaid=false' });
-      expect(approved).toMatchObject({ reply: 'A paid' });
-      expect(d.events('pay-executed')).toHaveLength(1);
-      expect(
-        overlap(
-          { open: d.events('model-open', 'A-resumed'), close: d.events('model-close', 'A-resumed') },
-          { open: d.events('model-open', 'B'), close: d.events('model-close', 'B') },
-        ),
-      ).toBe(false);
-    }, 180_000);
+        expect(direct).toMatchObject({ reply: 'B aPaid=false' });
+        expect(direct.runId).not.toBe(runId);
+        expect(await d.pendingSignals()).toEqual([]);
+        expect(approved).toMatchObject({ reply: 'A paid' });
+        expect(d.events('pay-executed')).toHaveLength(1);
+        expect(
+          overlap(
+            { open: d.events('model-open', 'A-resumed'), close: d.events('model-close', 'A-resumed') },
+            { open: d.events('model-open', 'B'), close: d.events('model-close', 'B') },
+          ),
+        ).toBe(false);
+      },
+      180_000,
+    );
 
     it('a direct turn started while an approved call runs waits for it and sees its result', async () => {
       const d = await start(engine);
@@ -332,14 +366,14 @@ describe('a thread runs one turn at a time across servers', () => {
     // On the default engine a run keeps its signals in its own process rather than in storage, so a signal sent from
     // a server that never saw the run must be forwarded to the server running it, and must not be left stored where
     // no run will take it.
-    it('a signal from a server that never saw the run reaches the running turn, and is not left stored', async () => {
+    const signalReachesRunningTurn = async (coldEnv: Record<string, string> = {}) => {
       const d = await start(engine);
       const owner = await d.server('owner');
       d.hold('first');
       owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
       const { runId } = await owner.next('started');
       await d.opened('first');
-      const cold = await d.server('cold');
+      const cold = await d.server('cold', coldEnv);
       cold.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
       expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
       d.release('first');
@@ -348,6 +382,74 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(done.error).toBeUndefined();
       expect(done.runId).toBe(runId);
       expect(d.events('model-open', 'first').some(call => call.signal)).toBe(true);
+      // The cold server started no turn of its own, so none of its turns was refused the thread.
+      expect(cold.all('model-open')).toEqual([]);
+      expect(cold.all('admission-refused')).toEqual([]);
+      expect(await d.pendingSignals()).toEqual([]);
+    };
+
+    it(
+      'a signal from a server that never saw the run reaches the running turn, and is not left stored',
+      () => signalReachesRunningTurn(),
+      180_000,
+    );
+
+    // Which run holds the thread decides whether the signal joins that run or starts one. A store that answers after
+    // a lease renewal (a third of the lease TTL) still has the last word: read as an idle thread, the signal would
+    // start a turn that waits for the running one instead of joining it.
+    it(
+      'a signal from a server that reads the thread holder slowly still reaches the running turn',
+      () => signalReachesRunningTurn({ MASTRA_AGENT_THREAD_LEASE_TTL_MS: '3000', HOLDER_READ_DELAY_MS: '1500' }),
+      180_000,
+    );
+
+    // A store that fails to say which run holds the thread fails the send, rather than have it start a turn of its
+    // own, and the running turn goes on undisturbed.
+    it('a signal from a server whose store fails to read the thread holder fails, and the running turn goes on', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      const cold = await d.server('cold', { HOLDER_READ_ERROR: 'holder read failed' });
+      cold.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await cold.next('signal')).toMatchObject({ error: { message: 'holder read failed' } });
+      d.release('first');
+
+      const done = await owner.next('done');
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toBe('noted');
+      expect(d.events('model-open').filter(call => call.signal)).toEqual([]);
+      expect(cold.all('model-open')).toEqual([]);
+      expect(cold.all('admission-refused')).toEqual([]);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    // Stopping the thread on the sending server while that server still waits for the store to name the thread's
+    // holder stops the send there, without waiting for the store: the held thread refuses the stopped send, as it
+    // refuses any aborted message, and the running turn goes on.
+    it('stopping a signal while its server waits on a slow thread holder read stops it there', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      const cold = await d.server('cold', { HOLDER_READ_DELAY_MS: '120000' });
+      const [signalled, stopped] = [cold.next('signal', 30_000), cold.next('abort')];
+      cold.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      // Well into the read, which answers only after two minutes.
+      await new Promise(resolve => setTimeout(resolve, 2_000));
+      cold.send({ cmd: 'abort', ...d.thread });
+      expect(await stopped).toMatchObject({ aborted: true });
+      const signal = await signalled;
+      expect(signal.accepted).toBeUndefined();
+      expect(signal.error?.message).toMatch(/abort/i);
+      d.release('first');
+
+      const done = await owner.next('done');
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toBe('noted');
+      expect(d.events('model-open').filter(call => call.signal)).toEqual([]);
       expect(cold.all('model-open')).toEqual([]);
       expect(await d.pendingSignals()).toEqual([]);
     }, 180_000);
@@ -376,6 +478,14 @@ describe('a thread runs one turn at a time across servers', () => {
       const cold = await d.server('cold');
       cold.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
       expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver' } });
+      // The sender is answered once the signal is published, before the run's server stores it and cuts the held call
+      // short to take it. Released earlier, the call would finish and the signal would take a step of its own.
+      await until(
+        () =>
+          d.events('model-close', 'A-resumed').some(call => call.aborted) ||
+          d.events('model-open', 'A-resumed').some(call => call.signal),
+        'the resumed run to take the signal',
+      );
       d.release('A-resumed');
       expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
 
