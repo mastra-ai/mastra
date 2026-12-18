@@ -19,6 +19,7 @@ import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } f
 import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
 import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { defaultGitLabRules } from './default-rules.js';
 import type { GitLabEventRules } from './default-rules.js';
 import { encodeIssueReference, encodeSourceId } from './integration.js';
@@ -926,12 +927,13 @@ describe('GitLabRules', () => {
       ['in UTC form', '2030-01-01 01:00:00 UTC', undefined],
       ['in offset form', '2030-01-01 01:00:00 +0000', undefined],
       ['missing', '', '2030-01-01T01:00:00+00:00'],
+      ['durable', '', '2030-01-01T01:00:00+00:00'],
     ])(
       'starts the re-review of a pushed commit on that commit, not the one the last verdict covered, with updated_at %s (#27590)',
       async (_form, updatedAt, commitTimestamp) => {
         // Only routes move a card on a push, and the built-in ones are Work's: the card sits in PR review.
         const boards = createBoardRegistry();
-        const { seeded, project, service } = await setup({ boards });
+        const { seeded, project, service, gitlab } = await setup({ boards });
         const card = (
           await seeded.workItems.upsert({
             orgId: 'org-1',
@@ -986,9 +988,18 @@ describe('GitLabRules', () => {
         if (commitTimestamp) {
           push.payload.object_attributes.last_commit = { id: pushedHeadSha, timestamp: commitTimestamp } as never;
         }
-        await expect(service.ingest(push)).resolves.toMatchObject({
-          status: 'committed',
-        });
+        if (_form === 'durable') {
+          const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+          gitlab.readWorkItem = vi.fn().mockResolvedValue({ ...push.payload.object_attributes, sha: pushedHeadSha, state: 'opened' });
+          await service.accept(receipts, push);
+          const id = (await receipts.claim(1))[0]!;
+          expect((await receipts.resolve(id))?.event.revision).toBeUndefined();
+          const workflow = createIntakeWorkflow(receipts, (event, previous) => service.evaluate(event, previous));
+          const run = await workflow.createRun({ runId: id });
+          expect(await run.start({ inputData: { id } })).toMatchObject({ result: 'committed' });
+        } else {
+          await expect(service.ingest(push)).resolves.toMatchObject({ status: 'committed' });
+        }
         await dispatcher.runOnce(new Date('2030-01-01T01:00:01Z'));
 
         // The push is evaluated against the card as it is after the head was

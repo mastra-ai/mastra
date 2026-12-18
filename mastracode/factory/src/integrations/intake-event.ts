@@ -23,6 +23,7 @@ export const intakeEvent = z
         authorId: z.number().optional(),
         labelColors: z.record(z.string(), z.string()),
         headUpdate: z.boolean(),
+        commitTimestamp: z.string().optional(),
         labels: z.object({ previous: z.array(identity), current: z.array(identity) }).optional(),
         assignees: z.object({ previous: z.array(identity), current: z.array(identity) }).optional(),
       })
