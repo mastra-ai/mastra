@@ -125,11 +125,13 @@ describe('publicFailureReason', () => {
     // public reason never named; clone, fetch and checkout timeouts keep showing only the label.
     // `SessionSandboxGoneError` comes only from a read-only attach that the file read routes use,
     // which answer it with `reason: 'gone'`; no run or automation ever holds that sandbox.
+    // `GithubEventDeliveryIncompleteError` only asks the GitHub event worker to retry an event.
     const notNamed = new Set([
       'FactoryDispatchError',
       'FactoryRuleRejectedError',
       // Connect uses this internal retry signal before dispatch; it isn't a public rule failure.
       'IntakeAcceptanceError',
+      'GithubEventDeliveryIncompleteError',
       'OperationError',
       'RunEndedInError',
       'SandboxCommandTimeoutError',

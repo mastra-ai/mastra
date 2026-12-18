@@ -13,9 +13,10 @@ import type {
 } from '../../storage/domains/knowledge/importers';
 import { parseKnowledgeSequenceTime } from '../../storage/domains/knowledge/json';
 import {
+  knowledgeLimits,
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS,
-  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+  MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH,
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
 import type { KnowledgeItemLinkTargets } from '../links';
@@ -98,6 +99,8 @@ export interface KnowledgeImportChange {
 export interface KnowledgeImportSinkResult {
   counts: Omit<KnowledgeImportCounts, 'refused' | 'items'>;
   refused: KnowledgeImportRefusal[];
+  /** Page ops applied or confirmed unchanged, excluding merged pages. */
+  accepted: { sourceId: string; removed?: boolean }[];
   changes: KnowledgeImportChange[];
   embeds: KnowledgeImportEmbedJob[];
   /** Whether any op wrote a page or the node map: an empty or all-refused flush applies nothing. */
@@ -308,7 +311,11 @@ function fitKnowledgeImportDescription(description: string): string {
  * can't place (with `parent` or `fallbackParent`, empty, an empty or blank segment, a page key too long to
  * link to, or deeper than a page can sit under a target `targetDepth` keys deep). Null when it can.
  */
-export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, targetDepth: number): string | null {
+export function knowledgeImportItemProblem(
+  item: KnowledgeImportDeclaration,
+  targetDepth: number,
+  limit: number = MAX_KNOWLEDGE_PAGE_DEPTH,
+): string | null {
   if (item.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
     return `sourceId must not start with "${KNOWLEDGE_IMPORT_PATH_STUB_PREFIX}"`;
   }
@@ -332,15 +339,23 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
     if (!item.key.trim()) return 'key must not be empty or blank';
     if (item.key.includes('\n')) return 'key must not contain a newline';
     if (item.key.includes('|')) return 'key must not contain "|"; a [[link]] reads the text after "|" as its label';
-    if (knowledgeImportKey(item.key).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
-      return `key must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters encoded`;
+    if (knowledgeImportKey(item.key).length > MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH) {
+      return `key must be at most ${MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH} characters encoded`;
     }
   }
   const { path } = item;
   if (path === undefined) return null;
   if (item.parent != null || item.fallbackParent !== undefined)
     return 'path is not allowed with parent or fallbackParent';
-  return knowledgePagePathProblem(path, targetDepth);
+  return knowledgePagePathProblem(path, targetDepth, limit);
+}
+
+const ITEM_PROBLEM_FIELDS = new Set(['sourceId', 'key', 'path', 'occurredAt', 'fingerprint']);
+/** The field a {@link knowledgeImportItemProblem} message is about, from a fixed list. */
+function problemField(problem: string): string | undefined {
+  if (problem.startsWith('link rel')) return 'links';
+  const word = problem.split(' ', 1)[0]!;
+  return ITEM_PROBLEM_FIELDS.has(word) ? word : undefined;
 }
 
 /** Core errors that mean "this op can't land here", by name: an adapter may carry its own core copy. */
@@ -500,6 +515,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   const result: KnowledgeImportSinkResult = {
     counts: { created: 0, updated: 0, unchanged: 0, moved: 0, removed: 0, stubbed: 0, merged: 0 },
     refused: [],
+    accepted: [],
     changes: [],
     embeds: [],
     applied: false,
@@ -510,15 +526,16 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
     // The anchor sits at least one level below the scope; the depth under where it is now is checked
     // once it is read.
-    const problem =
-      op.op === 'remove'
-        ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)
-        : !!knowledgeImportItemProblem(op.item, 1);
+    const message =
+      op.op === 'remove' ? null : knowledgeImportItemProblem(op.item, 1, knowledgeLimits(storage).pageDepth);
+    const problem = op.op === 'remove' ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX) : !!message;
     // Placing by path or key needs a store that can change a page's key when its path changes.
     const unplaceable = op.op !== 'remove' && (op.item.path !== undefined || op.item.key !== undefined) && !rekey;
     if (!problem && !unplaceable) return true;
     if (!problem) result.pathsUnsupported = true;
-    result.refused.push({ sourceId, reason: 'invalid' });
+    const field =
+      op.op === 'remove' ? 'sourceId' : message ? problemField(message) : op.item.path !== undefined ? 'path' : 'key';
+    result.refused.push({ sourceId, reason: 'invalid', ...(field ? { field } : {}) });
     return false;
   });
   // An empty flush only settles: linking pages waiting for their links, then, once the anchor
@@ -666,8 +683,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   // further down.
   ops = ops.filter(op => {
     if (op.op === 'remove' || !op.item.path) return true;
-    if (anchorPath.length + op.item.path.length <= MAX_KNOWLEDGE_PAGE_DEPTH) return true;
-    result.refused.push({ sourceId: op.item.sourceId, reason: 'invalid' });
+    if (anchorPath.length + op.item.path.length <= knowledgeLimits(storage).pageDepth) return true;
+    result.refused.push({ sourceId: op.item.sourceId, reason: 'invalid', field: 'path' });
     return false;
   });
 
@@ -1364,6 +1381,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             if (state === 'merged') return;
             if (state === 'gone') {
               await forget(node);
+              result.accepted.push({ sourceId, removed: true });
               result.applied = true;
               return;
             }
@@ -1437,6 +1455,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
                 path: ref(current.keys),
               });
             }
+            result.accepted.push({ sourceId, removed: true });
             result.applied = true;
             return;
           }
@@ -1457,6 +1476,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             result.counts.merged++;
             return;
           }
+          result.accepted.push({ sourceId });
           const { page, change, moved, relinked } = written;
           recordRelinked(relinked, embeds);
           if (change === 'unchanged') {
@@ -1623,13 +1643,13 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         for (let at = page; at && !at.isScope; at = at.parentId ? rows.pages.get(at.parentId) : null) {
           if (!live(at) || at.key === undefined) return null;
           keys.unshift(at.key);
-          if (keys.length > MAX_KNOWLEDGE_PAGE_DEPTH) return null;
+          if (keys.length > knowledgeLimits(input.storage).pageDepth) return null;
         }
         return keys;
       };
       // The page at a key path: one read by path, else one whose read chain puts it there, else
       // undefined while neither has been read.
-      const chains = importChainPaths(rows.pages);
+      const chains = importChainPaths(rows.pages, knowledgeLimits(input.storage).pageDepth);
       const pageAt = (keys: string[]) => {
         const key = importPathKey(scope.id, keys);
         return rows.paths.has(key) ? rows.paths.get(key) : chains.get(key);
@@ -1792,7 +1812,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
           });
           if (!rows) throw new BatchFallback('lock-churn');
           locked = rows.locked;
-          const working = new ImportOverlay(rows);
+          const working = new ImportOverlay(rows, undefined, knowledgeLimits(input.storage));
           reset();
           overlay = working;
           storage = working.storage;
