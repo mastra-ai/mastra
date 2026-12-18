@@ -188,6 +188,10 @@ export function createGithubIssueReconciler(
             summary.checked += 1;
 
             if (intake) {
+              const closed = state.state === 'closed';
+              const trusted = !closed && state.author ? await authorTrust(state.author) : undefined;
+              if (!closed && !items.some(item => issueMetadata(item, repository.id, issueNumber, state, trusted)))
+                continue;
               const observation =
                 state.state === 'closed'
                   ? reconciledIssueClosedEvent(repository, issueNumber, state)
@@ -196,12 +200,25 @@ export function createGithubIssueReconciler(
               await intake.accept(
                 {
                   ...observation,
-                  deliveryId: `${observation.deliveryId}:${state.updatedAt ?? crypto.randomUUID()}`,
+                  deliveryId: `${observation.deliveryId}:${closed && state.updatedAt ? state.updatedAt : crypto.randomUUID()}`,
                 },
                 true,
                 undefined,
                 'issues',
               );
+              if (closed) summary.closed++;
+              else {
+                summary.updated++;
+                if (
+                  state.labels &&
+                  items.some(
+                    item =>
+                      Array.isArray(item.workItem.metadata?.labels) &&
+                      !sameStrings(item.workItem.labels, state.labels!),
+                  )
+                )
+                  summary.relabeled++;
+              }
               continue;
             }
             // Close detection: replay through rules ingress

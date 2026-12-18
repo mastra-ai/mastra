@@ -133,7 +133,7 @@ describe.each(databases)('PlatformGithubEventWorker linked repositories on $name
   let polled: string[];
   /** Names the Platform reports for repositories, by id. */
   let platformNames: Map<number, string>;
-  /** Repositories each pull request reconcile sweep was handed. */
+  /** Repositories each Dependabot sync was handed. */
   let reconciled: Array<Array<{ id: number; fullName: string }>>;
 
   /** A replica's own connection to the shared event bus. */
@@ -205,7 +205,7 @@ describe.each(databases)('PlatformGithubEventWorker linked repositories on $name
       repositoryChangesShared: () => sourceControl.linkedRepositoryChangesShared(),
       ...(reconcile
         ? {
-            reconcileFactoryState: async repositories => {
+            syncDependabotAlerts: async repositories => {
               reconciled.push(repositories.map(({ id, fullName }) => ({ id, fullName })));
               return { repositories: repositories.length, checked: 0, merged: 0, closed: 0, failed: 0, errors: [] };
             },

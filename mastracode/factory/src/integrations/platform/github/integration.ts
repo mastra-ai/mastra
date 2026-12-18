@@ -984,9 +984,6 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         syncDependabotAlerts: this.#issueReconcileEnabled ? this.#dependabotSync(ctx) : undefined,
         pollEventsEnabled: this.#pollingEnabled,
         intervalMs: this.#pollingIntervalMs,
-        pullRequestReconcileIntervalMs: this.#pullRequestReconcileIntervalMs,
-        issueReconcileIntervalMs: this.#issueReconcileIntervalMs,
-        pullRequestDiscoveryIntervalMs: this.#pullRequestDiscoveryIntervalMs,
         // Resolved lazily: workers are constructed before versionControl
         // storage is initialized, and the worker only reads these slices once
         // it is running.
@@ -1112,7 +1109,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     installationId: number;
     repository: string;
     number: number;
-  }): Promise<ReconcileIssueState | undefined> {
+  }): Promise<ReconcileIssueState | undefined | null> {
     let repository: { owner: string; repo: string };
     try {
       repository = splitRepository(input.repository);
@@ -1135,7 +1132,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         'GET',
         `${API_PREFIX}/github/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/issues/${input.number}`,
       );
-      if (result.pull_request) return undefined;
+      if (result.pull_request) return null;
       return {
         title: result.title ?? `Issue ${input.number}`,
         url: result.html_url ?? `https://github.com/${input.repository}/issues/${input.number}`,
@@ -1149,8 +1146,10 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         ...(result.created_at ? { createdAt: result.created_at } : {}),
         ...(result.updated_at ? { updatedAt: result.updated_at } : {}),
       };
-    } catch {
-      return undefined;
+    } catch (error) {
+      const status = platformErrorStatus(error);
+      if (status === 404 || status === 410) return null;
+      throw error;
     }
   }
 

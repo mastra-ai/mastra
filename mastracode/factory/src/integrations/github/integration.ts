@@ -1481,7 +1481,7 @@ export class GithubIntegration implements FactoryIntegration {
     installationId: number;
     repository: string;
     number: number;
-  }): Promise<ReconcileIssueState | undefined> {
+  }): Promise<ReconcileIssueState | undefined | null> {
     const parts = splitRepoFullName(input.repository);
     if (!parts) return undefined;
     try {
@@ -1491,7 +1491,7 @@ export class GithubIntegration implements FactoryIntegration {
         repo: parts.repo,
         issue_number: input.number,
       });
-      if (issue.pull_request) return undefined;
+      if (issue.pull_request) return null;
       return {
         title: issue.title,
         url: issue.html_url,
@@ -1505,8 +1505,10 @@ export class GithubIntegration implements FactoryIntegration {
         createdAt: issue.created_at,
         updatedAt: issue.updated_at,
       };
-    } catch {
-      return undefined;
+    } catch (error) {
+      const status = typeof error === 'object' && error && 'status' in error ? error.status : undefined;
+      if (status === 404 || status === 410) return null;
+      throw error;
     }
   }
 
