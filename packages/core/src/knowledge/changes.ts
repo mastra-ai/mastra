@@ -1,4 +1,8 @@
-import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
+import type {
+  DeleteKnowledgeScopeChunkInput,
+  DeleteKnowledgeScopeChunkResult,
+  KnowledgeStorage,
+} from '../storage/domains/knowledge/base';
 import type {
   KnowledgeNote,
   KnowledgePage,
@@ -73,6 +77,16 @@ function describePageWrite(write: KnowledgePageWrite): Change | null {
   }
 }
 
+const ITEM_OPS = { created: 'create', updated: 'update', removed: 'remove' } as const;
+
+/** The item events one write's results map to. */
+const itemChanges = (results: unknown, sequenceId: string): Change[] =>
+  (Array.isArray(results) ? results : [results]).flatMap(one => {
+    const { status, item } = one as { status: string; item?: { id: string } };
+    const op = ITEM_OPS[status as keyof typeof ITEM_OPS];
+    return op && item ? [{ kind: 'item', op, pageId: sequenceId, itemId: item.id } as Change] : [];
+  });
+
 /** The page-store writes that emit, and the event each one's result maps to. */
 const WRITES: Record<string, Describe> = {
   materializeScope: result => {
@@ -80,6 +94,7 @@ const WRITES: Record<string, Describe> = {
     return created ? { kind: 'scope', op: 'create', pageId: scope.id, scopeId: scope.id } : null;
   },
   createPage: page('create'),
+  createSequencePage: page('create'),
   updatePage: page('update'),
   movePage: (result, _input, fromScopeId) => {
     const { id, scopeId } = result as KnowledgePage;
@@ -93,26 +108,33 @@ const WRITES: Record<string, Describe> = {
   },
   applyPageWrites: (_result, input: { writes: KnowledgePageWrite[] }) =>
     input.writes.map(describePageWrite).filter((change): change is Change => change !== null),
+  deleteScopeChunk: (result, input: DeleteKnowledgeScopeChunkInput) => {
+    const { deleted, notes } = result as DeleteKnowledgeScopeChunkResult;
+    const scopeOf = new Map(input.remaining.map(page => [page.id, page.scopeId]));
+    // In write order: each page's notes, then the page.
+    return deleted.flatMap(pageId => [
+      ...notes
+        .filter(note => note.pageId === pageId)
+        .map(note => ({ kind: 'note', op: 'remove', pageId, noteId: note.id }) as Change),
+      { kind: 'page', op: 'delete', pageId, scopeId: scopeOf.get(pageId)! } as Change,
+    ]);
+  },
   addNote: note('add'),
   restampNote: note('restamp'),
   removeNote: note('remove'),
   restoreNote: note('restore'),
   addPinAudience: result => ({ kind: 'pin', op: 'add', pageId: (result as KnowledgePin).pageId }),
   removePinAudience: (result, input: { pageId: string }) => ({ kind: 'pin', op: 'remove', pageId: input.pageId }),
+  // Writes items past `sequences`, so it reports them here.
+  writeSequenceItems: (result, input: { pageId: string }) =>
+    itemChanges((result as { results: unknown[] }).results, input.pageId),
 };
-
-const ITEM_OPS = { created: 'create', updated: 'update', removed: 'remove' } as const;
 
 /** Sequence item writes: one event per item they created, changed or removed. */
 const ITEM_WRITES: Record<string, Describe> = Object.fromEntries(
   ['upsertItem', 'upsertItems', 'removeItem', 'removeItems'].map(name => [
     name,
-    (result: unknown, input: { sequenceId: string }) =>
-      (Array.isArray(result) ? result : [result]).flatMap(one => {
-        const { status, item } = one as { status: string; item?: { id: string } };
-        const op = ITEM_OPS[status as keyof typeof ITEM_OPS];
-        return op && item ? [{ kind: 'item', op, pageId: input.sequenceId, itemId: item.id } as Change] : [];
-      }),
+    (result: unknown, input: { sequenceId: string }) => itemChanges(result, input.sequenceId),
   ]),
 );
 

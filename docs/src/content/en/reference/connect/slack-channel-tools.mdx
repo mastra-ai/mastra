@@ -137,13 +137,15 @@ A channel app installation holds a bot token (`xoxb-`), and four Slack Web API m
 | `slack_create_reminder` | `reminders.add` |
 | `slack_set_status` | `users.profile.set` |
 
+`slack_invite_shared` (`conversations.inviteShared`) is also excluded. It needs the `conversations.connect:write` scope, and Slack requires a workspace admin with shared-channel permission to approve any app that requests it, so the default manifest doesn't.
+
 To use these tools, add a platform `slack` connection and use [`tools()`](/reference/connect/tools), which runs with the connection's user credential.
 
 ## Required scopes
 
 The [default Slack manifest](/reference/channels/slack-provider#default-manifest) requests every scope these tools need, so newly created agent apps work out of the box. Apps installed before the scope expansion receive the updated manifest automatically, but Slack only grants new scopes after a workspace admin reinstalls the app; until then, tools needing a missing scope fail with `missing_scope`.
 
-Some tools also depend on workspace capabilities rather than scopes: `slack_invite_shared` requires a workspace with Slack Connect, and rate limits apply per app at Slack's standard tiers.
+Rate limits apply per app at Slack's standard tiers.
 
 ## Related
 

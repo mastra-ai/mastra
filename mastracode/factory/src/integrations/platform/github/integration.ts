@@ -1,3 +1,4 @@
+import { MastraConnectError } from '@mastra/connect';
 import type { ConnectClient } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
@@ -505,11 +506,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         const repositoryName = splitRepository(repository.slug).repo;
 
         try {
-          const token = await this.#client.request<{ token: string }>(
-            'POST',
-            `${API_PREFIX}/github-app/installations/${installationId}/token`,
-            { body: { repositories: [repositoryName], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-          );
+          const token = await this.#requestInstallationToken(installationId, [repositoryName]);
           const access: RepositoryAccess = {
             cloneUrl,
             authorization: { scheme: 'bearer', token: token.token },
@@ -540,11 +537,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
             let token: { token: string };
             try {
-              token = await this.#client.request<{ token: string }>(
-                'POST',
-                `${API_PREFIX}/github-app/installations/${candidateInstallationId}/token`,
-                { body: { repositories: [repositoryName], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-              );
+              token = await this.#requestInstallationToken(candidateInstallationId, [repositoryName]);
             } catch (candidateErr) {
               if (isDeadInstallation(candidateErr)) continue;
               throw candidateErr;
@@ -588,15 +581,9 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         const installationId = parsePositiveInteger(installation.externalId);
         if (installationId === null) throw new Error('GitHub installation id is invalid.');
 
-        const token = await this.#client.request<{ token: string }>(
-          'POST',
-          `${API_PREFIX}/github-app/installations/${installationId}/token`,
-          {
-            body: {
-              repositories: found.map(repository => splitRepository(repository.slug).repo),
-              permissions: REPOSITORY_TOKEN_PERMISSIONS,
-            },
-          },
+        const token = await this.#requestInstallationToken(
+          installationId,
+          found.map(repository => splitRepository(repository.slug).repo),
         );
         const authorization = { scheme: 'bearer' as const, token: token.token };
         const expiresAt = Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS;
@@ -619,6 +606,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    isFactoryAuthor: async ({ login }) => this.isFactoryCommentAuthor(login),
     getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
@@ -1361,20 +1349,22 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return searched ?? find(await this.listInstallationRepos(installationId));
   }
 
+  /** Mints an installation token with {@link REPOSITORY_TOKEN_PERMISSIONS}. */
+  #requestInstallationToken(installationId: number, repositories: string[]): Promise<{ token: string }> {
+    const path = `${API_PREFIX}/github-app/installations/${installationId}/token`;
+    return this.#client.request<{ token: string }>('POST', path, {
+      body: { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
+    });
+  }
+
   async mintInstallationToken(installationId: number): Promise<string> {
     const repositories = await this.listInstallationRepos(installationId);
     if (repositories.length === 0 || repositories.length > MAX_REPOSITORIES_PER_TOKEN) {
       throw new Error('Platform GitHub token minting requires between one and ten installation repositories.');
     }
-    const result = await this.#client.request<{ token: string }>(
-      'POST',
-      `${API_PREFIX}/github-app/installations/${installationId}/token`,
-      {
-        body: {
-          repositories: repositories.map(repository => repository.name),
-          permissions: REPOSITORY_TOKEN_PERMISSIONS,
-        },
-      },
+    const result = await this.#requestInstallationToken(
+      installationId,
+      repositories.map(repository => repository.name),
     );
     return result.token;
   }
@@ -1601,11 +1591,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       const logins = await this.#pullRequestAssigneeLogins(userIds);
       if (logins.length === 0) return;
       const { owner, repo } = splitRepository(input.sourceId);
-      const { token } = await this.#client.request<{ token: string }>(
-        'POST',
-        `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
-        { body: { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-      );
+      const { token } = await this.#requestInstallationToken(input.connection.installationId, [repo]);
       const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
       const { data } = await octokit.issues.addAssignees({
         owner,
@@ -2098,3 +2084,4 @@ function isDeadInstallation(error: unknown): boolean {
   const status = platformErrorStatus(error);
   return status === 404 || status === 409;
 }
+

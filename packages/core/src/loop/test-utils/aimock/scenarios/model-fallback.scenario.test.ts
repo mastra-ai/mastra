@@ -303,6 +303,27 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
     expect(calledModels(requests)).toEqual(['primary-model']);
   });
 
+  it('drops null optional keys when prepareStep returns the caller schema to a strict model', async () => {
+    // A step that hands back the caller's own schema object keeps the run's null conversion.
+    const schema = z.object({ reply: z.string(), note: z.string().optional() });
+    const openai = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema },
+      prepareStep: async () => ({ structuredOutput: { schema } }),
+      model: () => [{ id: 'primary-model', model: openai('primary-model'), maxRetries: 0 }],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    expect(await output.finishReason).toBe('stop');
+    expect(await output.object).toEqual({ reply: 'hi' });
+  });
+
   it('drops null optional keys when a strict fallback model answers structured output', async () => {
     // The primary sends a non-strict schema; the OpenAI fallback sends a strict one and answers
     // optional keys with null, which the schema only accepts once nulls become undefined.
@@ -380,9 +401,7 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
     expect(object).toEqual({ reply: 'hi' });
   });
 
-  // Durable engines validate against the agent's schema even when prepareStep sets its own, as on main.
-  const itValidatesStepSchema = engine === 'normal' || engine === 'fs' ? it : it.fails;
-  itValidatesStepSchema('validates against a schema prepareStep sets itself in place of the agent schema', async () => {
+  it('validates against a schema prepareStep sets itself in place of the agent schema', async () => {
     const openai = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
     const { output, requests } = await runLoopScenario({
       engine,

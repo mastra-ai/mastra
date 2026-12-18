@@ -4385,6 +4385,15 @@ export class Mastra<
   }
 
   /**
+   * The `storageVersion` of this instance's `durable` defaults. Durable agent wrappers don't take those defaults at
+   * registration as native agents do, so they read this one.
+   * @internal
+   */
+  __getDurableStorageVersion(): 1 | 2 | undefined {
+    return this.#durable?.storageVersion;
+  }
+
+  /**
    * Idempotently allocate a runScope for a runId. Used by call sites (like
    * `loop()`) that need to populate the scope *before* the internal workflow
    * registration lands. The scope is held until the matching internal-workflow
@@ -8735,11 +8744,19 @@ export class Mastra<
 
     // Unsubscribe only the (topic, listener) pairs we actually registered in
     // startWorkers() — keeps stopWorkers() symmetric with startWorkers() and
-    // avoids unsubscribing listeners that startWorkers never owned.
-    for (const { topic, cb } of this.#userEventSubscriptions) {
-      await this.#pubsub.unsubscribe(topic, cb);
-    }
-    this.#userEventSubscriptions = [];
+    // avoids unsubscribing listeners that startWorkers never owned. Concurrent
+    // because the pairs are independent, and a backend whose unsubscribe waits
+    // on a blocking read would otherwise pay that wait once per pair.
+    const batch = [...this.#userEventSubscriptions];
+    const unsubscribed = await Promise.allSettled(batch.map(({ topic, cb }) => this.#pubsub.unsubscribe(topic, cb)));
+    // Drop only the pairs that did unsubscribe, so a later startWorkers()
+    // subscribes them again. A pair whose unsubscribe failed stays for the next
+    // stopWorkers() to retry, and so does one that startWorkers() registered
+    // while this batch was running.
+    const removed = new Set(batch.filter((_, index) => unsubscribed[index]!.status === 'fulfilled'));
+    this.#userEventSubscriptions = this.#userEventSubscriptions.filter(subscription => !removed.has(subscription));
+    const failed = unsubscribed.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
     await this.#unwireSchedulerWakeSubscription();
 
     await this.#pubsub.flush();
@@ -9289,6 +9306,29 @@ export class Mastra<
     // writing in the background (for example a buffered observation). Join it while storage is open.
     // Past the deadline the rest of teardown runs anyway, and unfinished memory writes may fail.
     await this.#settleMemories(deadline);
+
+    // Close MCP server connections (proxies disconnect their underlying MCP
+    // clients here). This runs after workers and runs have drained so no tool
+    // call is in flight, but before pubsub and storage close.
+    if (this.#mcpServers) {
+      const mcpKeys = Object.keys(this.#mcpServers);
+      const mcpTeardown = await Promise.allSettled(
+        mcpKeys.map(async key => {
+          const server = (this.#mcpServers as Record<string, MCPServerBase>)[key];
+          if (server && typeof server.close === 'function') {
+            await server.close();
+          }
+        }),
+      );
+      mcpTeardown.forEach((result, index) => {
+        if (result.status === 'rejected') {
+          this.#logger?.error('Failed to close MCP server during shutdown', {
+            mcpServerKey: mcpKeys[index],
+            error: result.reason,
+          });
+        }
+      });
+    }
 
     // Workers and runs are stopped, so nothing publishes anymore. Close transports
     // that hold connections (e.g. Redis) so they don't keep the process alive.

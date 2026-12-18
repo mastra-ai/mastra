@@ -180,6 +180,16 @@ The memory domain keeps the [pending signals](/docs/server/pubsub#signals-sent-t
 
 `init()` adds one nullable column for pending signals, `signalRunId` on `mastra_threads`. Existing messages and threads are unchanged. A store created with `disableInit: true` reads and saves messages before its migration, because those methods don't use the new column, but it needs `init()` or your own migration run against the database before it sends or claims pending signals.
 
+For Knowledge importers, `initKnowledge()` adds three nullable columns to `mastra_knowledge_importer_nodes` when the table lacks them: `template`, `fingerprint` and `bodyHash`. A store created with `disableInit: true` keeps importing into an older table, but items written without `bodyHash` have no baseline, so `ctx.items.lookup` can't report an edit to a plain body. Run `initKnowledge()` once (`init()` skips Knowledge), or add the columns yourself. Run only the statements for columns the table lacks, because SQLite has no `ADD COLUMN IF NOT EXISTS`:
+
+```sql
+ALTER TABLE mastra_knowledge_importer_nodes ADD COLUMN template TEXT;
+ALTER TABLE mastra_knowledge_importer_nodes ADD COLUMN fingerprint TEXT;
+ALTER TABLE mastra_knowledge_importer_nodes ADD COLUMN bodyHash TEXT;
+```
+
+Items get a baseline the next time the importer writes them.
+
 ## Initialization
 
 When you pass storage to the Mastra class, `init()` is called automatically to create the [core schema](/reference/storage/overview#core-schema):
