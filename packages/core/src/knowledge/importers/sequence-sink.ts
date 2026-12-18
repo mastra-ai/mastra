@@ -16,7 +16,7 @@ import type {
   MarkKnowledgeSequenceInput,
   UpsertKnowledgeSequenceItemInput,
 } from '../../storage/domains/knowledge/sequences';
-import { checkImportSources } from '../../storage/domains/knowledge/withdrawal';
+import { checkImportSources, linkImportedItem } from '../../storage/domains/knowledge/withdrawal';
 import { knowledgeItemBodyLinks } from '../links';
 import type {
   KnowledgeImportDeclaration,
@@ -229,6 +229,9 @@ export async function applyKnowledgeImportSequenceOps(
           })),
           refusals: 'report',
         });
+        for (const [i, written] of results.entries()) {
+          if (written.status !== 'refused') await linkImportedItem(storage, pageId, sequence, upserts[i]!.externalId);
+        }
         results.forEach((written, i) => {
           if (written.status === 'refused') return refuse(sequence, upserts[i]!.externalId);
           if (written.status === 'created' || written.status === 'updated') {

@@ -2,10 +2,35 @@ import type { KnowledgeStorage } from './base';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 
 type Entity = { kind: 'page' | 'note'; id: string } | { kind: 'item'; id: string; externalId: string };
+type Ref = { namespaceId: string; entity: Entity; version: number };
+type Stamp = { namespaceId: string; generation: string; withdrawalWatermark: string };
+type Receipt = Ref & {
+  origin: 'native' | 'imported' | 'derived';
+  sources: { sourceRef: string; sourceVersion: string | null }[];
+  derivedFrom: Ref[];
+};
+type Eligibility = { state: 'live'; receipt: Receipt } | { state: 'withdrawn' | 'deleted' | 'stale' | 'unknown' };
+type Row =
+  | 'link'
+  | 'marker'
+  | 'group'
+  | 'namespace'
+  | 'generation'
+  | 'withdrawal'
+  | 'source'
+  | 'alias'
+  | 'sources'
+  | 'version'
+  | 'parent'
+  | 'dependency'
+  | 'binding';
 const entityKey = (entity: Entity) =>
   JSON.stringify([entity.kind, entity.id, entity.kind === 'item' ? entity.externalId : null]);
 const sourceKey = (digest: string) => JSON.stringify(['source', digest]);
-
+const versionKey = (ref: Ref) => JSON.stringify([ref.namespaceId, entityKey(ref.entity), ref.version]);
+const unknown = (): never => {
+  throw new KnowledgeUnsupportedCapabilityError('verified withdrawal lineage');
+};
 export class KnowledgeWithdrawnError extends Error {
   constructor() {
     super('This Knowledge entity or source has been withdrawn.');
@@ -18,13 +43,19 @@ export interface KnowledgeWithdrawalRows {
   init(): Promise<void>;
   ready(): Promise<boolean>;
   lock(): Promise<void>;
-  values(kind: 'link' | 'marker' | 'group', key: string): Promise<string[]>;
-  append(kind: 'link' | 'marker' | 'group', key: string, value: string): Promise<void>;
+  values(kind: Row, key: string): Promise<string[]>;
+  append(kind: Row, key: string, value: string): Promise<void>;
 }
 
-/** @internal Use only inside a storage transaction, after the structure and writer fences. */
+/** @internal Only use under the transaction's structure and writer fences. */
 export class KnowledgeWithdrawalLedger {
-  constructor(private readonly rows: KnowledgeWithdrawalRows) {}
+  constructor(
+    private readonly rows: KnowledgeWithdrawalRows,
+    private readonly store?: KnowledgeStorage,
+  ) {}
+  inTransaction(store: KnowledgeStorage) {
+    return new KnowledgeWithdrawalLedger(this.rows, store);
+  }
   init() {
     return this.rows.init();
   }
@@ -35,37 +66,232 @@ export class KnowledgeWithdrawalLedger {
     await this.requireReady();
     await this.rows.lock();
   }
+  async #single(kind: Row, key: string) {
+    const values = await this.rows.values(kind, key);
+    if (values.length > 1) return unknown();
+    return values[0];
+  }
+  async provision(namespaceId: string) {
+    await this.lock();
+    const current = await this.#single('namespace', 'id');
+    if (!namespaceId || (current && current !== namespaceId)) return unknown();
+    await this.rows.append('namespace', 'id', namespaceId);
+  }
+  async #latest(kind: 'generation' | 'withdrawal') {
+    const events = await this.rows.values(kind, 'log');
+    return events.reduce((n, v) => (BigInt(v) > n ? BigInt(v) : n), 0n).toString();
+  }
+  async readStamp(): Promise<Stamp> {
+    await this.lock();
+    const namespaceId = await this.#single('namespace', 'id');
+    if (!namespaceId) return unknown();
+    return {
+      namespaceId,
+      generation: await this.#latest('generation'),
+      withdrawalWatermark: await this.#latest('withdrawal'),
+    };
+  }
+  async assertCurrent(stamp: Stamp) {
+    const current = await this.readStamp();
+    if (
+      current.namespaceId !== stamp.namespaceId ||
+      current.generation !== stamp.generation ||
+      current.withdrawalWatermark !== stamp.withdrawalWatermark
+    )
+      throw new KnowledgeConflictError('withdrawal stamp');
+  }
+  async hasWithdrawals() {
+    await this.lock();
+    return (await this.#latest('withdrawal')) !== '0';
+  }
+  async bind(id: string, identity: string) {
+    await this.lock();
+    const previous = await this.#single('binding', id);
+    if (!identity || (previous && identity !== previous)) return unknown();
+    await this.rows.append('binding', id, identity);
+  }
+  async #canonical(key: string) {
+    return (await this.#single('alias', key)) ?? key;
+  }
   async check(entities: Entity[], sources: string[] = []) {
     await this.lock();
-    for (const key of [...entities.map(entityKey), ...sources.map(sourceKey)]) {
+    const pending = [...entities.map(entityKey), ...sources.map(sourceKey)];
+    const seen = new Set<string>();
+    while (pending.length) {
+      const key = await this.#canonical(pending.pop()!);
+      if (seen.has(key)) continue;
+      if (seen.size >= 4096) return unknown();
+      seen.add(key);
       if ((await this.rows.values('marker', key)).length) throw new KnowledgeWithdrawnError();
-      for (const linked of await this.rows.values('link', key)) {
-        if ((await this.rows.values('marker', linked)).length) throw new KnowledgeWithdrawnError();
-      }
+      pending.push(...(await this.rows.values('link', key)), ...(await this.rows.values('dependency', key)));
     }
   }
   async link(entity: Entity, source: string) {
+    if (!source) return unknown();
     await this.check([entity], [source]);
-    await this.rows.append('link', entityKey(entity), sourceKey(source));
+    const key = await this.#canonical(sourceKey(source));
+    if (!(await this.#single('source', key))) await this.rows.append('source', key, globalThis.crypto.randomUUID());
+    await this.rows.append('sources', 'all', key);
+    await this.rows.append('link', entityKey(entity), key);
   }
-  async mark(input: { groupId: string; entities: Entity[]; sources: string[] }) {
-    await this.lock();
-    const keys = new Set([...input.entities.map(entityKey), ...input.sources.map(sourceKey)]);
-    for (const entity of input.entities) {
-      for (const linked of await this.rows.values('link', entityKey(entity))) keys.add(linked);
+  /** The trusted host supplies verified old/new pairs. Keep every older key readable. */
+  async rotate(stamp: Stamp, pairs: { from: string; to: string }[]) {
+    await this.assertCurrent(stamp);
+    const uncovered = new Set(await this.rows.values('sources', 'all'));
+    const aliases = new Map<string, string>();
+    for (const { from, to } of pairs) {
+      const old = await this.#canonical(sourceKey(from));
+      const next = sourceKey(to);
+      if (
+        !from ||
+        !to ||
+        !uncovered.delete(old) ||
+        aliases.has(next) ||
+        (await this.#canonical(next)) !== next ||
+        (await this.rows.values('sources', 'all')).includes(next)
+      )
+        return unknown();
+      aliases.set(next, old);
     }
-    const bytes = new TextEncoder().encode(JSON.stringify([...keys].sort()));
+    if (uncovered.size) return unknown();
+    for (const [key, value] of aliases) await this.rows.append('alias', key, value);
+    await this.rows.append('generation', 'log', String(BigInt(stamp.generation) + 1n));
+  }
+  async #current(entity: Entity) {
+    if (!this.store) return unknown();
+    if (entity.kind === 'item')
+      return (
+        await this.store.sequences?.getItemsByExternalId({ sequenceId: entity.id, externalIds: [entity.externalId] })
+      )?.get(entity.externalId);
+    if (entity.kind === 'note') return this.store.getNote({ id: entity.id, read: 'all', includeDeleted: true });
+    return this.store.getPage({ id: entity.id, read: 'all' });
+  }
+  async capture(entity: Entity) {
+    await this.lock();
+    const namespaceId = await this.#single('namespace', 'id');
+    if (!namespaceId) return;
+    const current = await this.#current(entity);
+    if (!current || current.deletedAt) return;
+    await this.rows.append('version', entityKey(entity), String(current.version));
+  }
+  async record(ref: Ref, parents: Ref[]) {
+    const stamp = await this.readStamp();
+    const current = await this.#current(ref.entity);
+    if (ref.namespaceId !== stamp.namespaceId || !current || current.deletedAt || current.version !== ref.version)
+      return unknown();
+    await this.check([ref.entity]);
+    for (const parent of parents) {
+      if ((await this.#eligible(parent, stamp, new Set([entityKey(ref.entity)]))).state !== 'live') return unknown();
+    }
+    for (const parent of parents) {
+      await this.rows.append('dependency', entityKey(ref.entity), entityKey(parent.entity));
+      await this.rows.append('parent', entityKey(ref.entity), JSON.stringify(parent));
+    }
+    await this.capture(ref.entity);
+  }
+  async #eligible(ref: Ref, stamp: Stamp, path: Set<string>): Promise<Eligibility> {
+    const key = entityKey(ref.entity);
+    if (ref.namespaceId !== stamp.namespaceId || path.has(key) || path.size >= 64) return { state: 'unknown' };
+    try {
+      await this.check([ref.entity]);
+    } catch (error) {
+      if (error instanceof KnowledgeWithdrawnError) return { state: 'withdrawn' };
+      throw error;
+    }
+    const current = await this.#current(ref.entity);
+    if (!current || current.deletedAt) return { state: 'deleted' };
+    if (current.version !== ref.version) return { state: 'stale' };
+    if (!(await this.rows.values('version', key)).includes(String(ref.version))) return { state: 'unknown' };
+    const derivedFrom: Ref[] = [];
+    const sources: Receipt['sources'] = [];
+    for (const value of await this.rows.values('parent', key)) {
+      const parent: Ref = JSON.parse(value);
+      const result = await this.#eligible(parent, stamp, new Set([...path, key]));
+      if (result.state !== 'live') return { state: 'unknown' };
+      derivedFrom.push(parent);
+    }
+    for (const linked of await this.rows.values('link', key)) {
+      const sourceRef = await this.#single('source', linked);
+      if (!sourceRef) return { state: 'unknown' };
+      sources.push({ sourceRef, sourceVersion: null });
+    }
+    return {
+      state: 'live',
+      receipt: {
+        ...ref,
+        derivedFrom,
+        sources,
+        origin: derivedFrom.length ? 'derived' : sources.length ? 'imported' : 'native',
+      },
+    };
+  }
+  async readReceipts(input: { stamp: Stamp; refs: readonly Ref[] }) {
+    await this.assertCurrent(input.stamp);
+    if (input.refs.length > 1000) return unknown();
+    const result: Eligibility[] = [];
+    for (const ref of input.refs) result.push(await this.#eligible(ref, input.stamp, new Set()));
+    return result;
+  }
+  async withdrawTree(input: { groupId: string; rootId: string; expected: Ref[] }) {
+    await this.mark({ ...input, entities: input.expected.map(ref => ref.entity), sources: [] });
+  }
+  async mark(input: { groupId: string; entities: Entity[]; sources: string[]; expected?: Ref[]; rootId?: string }) {
+    await this.lock();
+    if (!input.groupId || !(input.entities.length + input.sources.length) || input.sources.some(s => !s))
+      return unknown();
+    const keys = new Set([...input.entities.map(entityKey), ...input.sources.map(sourceKey)]);
+    const bytes = new TextEncoder().encode(
+      JSON.stringify([input.rootId, [...keys].sort(), input.expected?.map(versionKey).sort()]),
+    );
     const digest = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes)), byte =>
       byte.toString(16).padStart(2, '0'),
     ).join('');
-    const existing = await this.rows.values('group', input.groupId);
-    if (existing.length && (existing.length !== 1 || existing[0] !== digest))
+    const existing = await this.#single('group', input.groupId);
+    if (existing) {
+      if (existing !== digest) throw new KnowledgeConflictError(input.groupId);
+      return;
+    }
+    const conflict = (): never => {
       throw new KnowledgeConflictError(input.groupId);
+    };
+    if (input.expected) {
+      const { namespaceId } = await this.readStamp();
+      const members = new Set(input.entities.map(entityKey));
+      for (const ref of input.expected) {
+        if (namespaceId !== ref.namespaceId || !members.delete(entityKey(ref.entity))) return conflict();
+        const row = await this.#current(ref.entity);
+        if (!row || row.deletedAt || row.version !== ref.version) return conflict();
+      }
+      if (members.size) return conflict();
+    }
+    if (input.rootId) {
+      if (!this.store || !input.expected) return unknown();
+      const ids = new Set(input.expected.map(ref => ref.entity.id));
+      const pending = [input.rootId];
+      while (pending.length) {
+        const parentId = pending.pop()!;
+        if (!ids.delete(parentId)) return conflict();
+        let cursor: string | undefined;
+        do {
+          const children = await this.store.listChildPages({ parentId, read: 'all', cursor });
+          for (const child of children.pages) pending.push(child.id);
+          cursor = children.nextCursor ?? undefined;
+        } while (cursor);
+      }
+      if (ids.size) return conflict();
+    }
+    for (const entity of input.entities) {
+      for (const linked of await this.rows.values('link', entityKey(entity))) keys.add(linked);
+    }
+    for (const source of input.sources)
+      await this.rows.append('sources', 'all', await this.#canonical(sourceKey(source)));
+    for (const key of keys) await this.rows.append('marker', await this.#canonical(key), input.groupId);
+    const generation = String(BigInt(await this.#latest('generation')) + 1n);
+    await this.rows.append('generation', 'log', generation);
+    await this.rows.append('withdrawal', 'log', generation);
     await this.rows.append('group', input.groupId, digest);
-    for (const key of keys) await this.rows.append('marker', key, input.groupId);
   }
 }
-
 export function requireLedger(store: KnowledgeStorage) {
   if (!store.withdrawals) throw new KnowledgeUnsupportedCapabilityError('withdrawals');
   return store.withdrawals;
