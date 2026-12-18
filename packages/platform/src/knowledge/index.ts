@@ -215,6 +215,28 @@ function mapResult(value: unknown): Map<unknown, unknown> {
   return new Map(entries as [unknown, unknown][]);
 }
 
+function sequencePropertiesError({
+  name,
+  message,
+  itemType,
+  key,
+}: {
+  name: string | undefined;
+  message: string;
+  itemType?: unknown;
+  key?: unknown;
+}) {
+  if (
+    name !== 'KnowledgeSequenceItemPropertiesError' ||
+    typeof key !== 'string' ||
+    (itemType !== null && typeof itemType !== 'string')
+  )
+    return;
+  const error = new coreStorage.KnowledgeSequenceItemPropertiesError(itemType, key, '');
+  error.message = message;
+  return error;
+}
+
 type SequenceUpsert = Omit<Parameters<KnowledgeSequencesStorage['upsertItems']>[0], 'refusals'>;
 
 /** Reads and guarded upserts cross the wire. Locks and raw mutations stay on the service. */
@@ -253,6 +275,8 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
           status: 'refused',
           error: new coreStorage.KnowledgeSequencePageItemError(input.sequenceId, error.externalId),
         };
+      const propertiesError = sequencePropertiesError(error);
+      if (propertiesError) return { status: 'refused', error: propertiesError };
       if ('field' in error && typeof error.field === 'string') {
         return {
           status: 'refused',
@@ -389,15 +413,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       if (name === 'KnowledgeSequenceItemInvalidError' && typeof body.field === 'string') {
         throw new coreStorage.KnowledgeSequenceItemInvalidError(body.field, message);
       }
-      if (
-        name === 'KnowledgeSequenceItemPropertiesError' &&
-        typeof body.key === 'string' &&
-        (body.itemType === null || typeof body.itemType === 'string')
-      ) {
-        const error = new coreStorage.KnowledgeSequenceItemPropertiesError(body.itemType, body.key, '');
-        error.message = message;
-        throw error;
-      }
+      const propertiesError = sequencePropertiesError({ name, message, key: body.key, itemType: body.itemType });
+      if (propertiesError) throw propertiesError;
       if (typeof body.sequenceId === 'string' && typeof body.externalId === 'string') {
         if (name === 'KnowledgeSequencePageItemError') {
           throw new coreStorage.KnowledgeSequencePageItemError(body.sequenceId, body.externalId);

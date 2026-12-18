@@ -1,6 +1,5 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
 import {
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceNotFoundError,
@@ -9,6 +8,7 @@ import {
   KnowledgeSequencePageItemError,
   KnowledgeSequenceItemVersionError,
 } from '@mastra/core/storage';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { PlatformKnowledge, decodeKnowledgeTransport, encodeKnowledgeTransport } from './index';
 
