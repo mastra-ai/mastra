@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventCallback } from '../../events/types';
 import { MockMemory } from '../../memory/mock';
 import { Agent } from '../agent';
+import { AGENT_LEASE_RENEW_INTERVAL_MS } from '../run-ownership';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import { createBlockingFirstTextStreamModel, waitForCondition } from './signals-test-utils';
 import { LeasePubSub } from './thread-stream-test-utils';
@@ -71,8 +72,9 @@ class LaggingReaderPubSub extends LeasePubSub {
 
 /**
  * The owner admits and runs a forward while the forwarder's reader lags, then trims the run and lets go of the lease.
+ * `leaseChecks` forwarder lease checks run before the lagging reader catches up.
  */
-async function forwardWhileLagging() {
+async function forwardWhileLagging(leaseChecks: number, { holdFirstAdmission = false } = {}) {
   const scope = { resourceId: 'forward-admission-user', threadId: 'forward-admission-thread' };
   const pubsub = new LaggingReaderPubSub();
   pubsub.retain = true;
@@ -81,10 +83,56 @@ async function forwardWhileLagging() {
   const forwardAdmitted = new Promise<void>(resolve => {
     admitted = resolve;
   });
+  let forwarderLeaseChecks = 0;
+  const getLeaseOwner = pubsub.getLeaseOwner.bind(pubsub);
+  pubsub.getLeaseOwner = async (key: string) => {
+    // Only the forwarder's lease watcher reads the lease from `checkLease`.
+    if (new Error().stack?.includes('checkLease')) forwarderLeaseChecks++;
+    return getLeaseOwner(key);
+  };
   const publish = pubsub.publish.bind(pubsub);
+  let admissionHeld = false;
+  let releaseAdmission!: () => void;
+  const admissionReleased = new Promise<void>(resolve => {
+    releaseAdmission = resolve;
+  });
+  let admissionReached!: () => void;
+  const admissionAppending = new Promise<void>(resolve => {
+    admissionReached = resolve;
+  });
+  let laterPublishTried!: () => void;
+  const laterPublishAttempted = new Promise<void>(resolve => {
+    laterPublishTried = resolve;
+  });
+  // The runtime's ordered publish looks up the publish still in flight on this pubsub before it waits on it; from the
+  // run's stream pump, that lookup is the run trying to publish one of its parts to the thread.
+  const weakMapGet = WeakMap.prototype.get;
+  const publishAttempts = vi.spyOn(WeakMap.prototype, 'get').mockImplementation(function (
+    this: WeakMap<object, unknown>,
+    key: object,
+  ) {
+    if (key === pubsub && admissionHeld && new Error().stack?.includes('emitPart')) laterPublishTried();
+    return weakMapGet.call(this, key);
+  });
+  /** What reached the broker, in append order. */
+  const appended: string[] = [];
+  let appendedBeforeAdmission = 0;
   let idleBSignalId: string | undefined;
   pubsub.publish = async (topic: string, event: any) => {
+    if (holdFirstAdmission && event.data?.type === 'user-message-admitted' && !admissionHeld) {
+      // The first append fails transiently and the backend retries it until the test lets it land, as Redis Streams'
+      // publish does.
+      admissionHeld = true;
+      appendedBeforeAdmission = appended.length;
+      admissionReached();
+      await admissionReleased;
+    }
     if (event.type === 'run-completed') completed.push(event.runId);
+    appended.push(
+      event.data?.type === 'user-message-presentation'
+        ? `presentation:${event.data.chunk.data.metadata?.status}:${JSON.stringify(event.data.chunk).includes('idle B') ? 'B' : 'other'}`
+        : event.data?.type,
+    );
     await publish(topic, event);
     // The forwarder falls behind right after sending its forward.
     if (event.data?.type === 'signal-enqueued' && JSON.stringify(event.data.signal).includes('idle B')) {
@@ -105,9 +153,9 @@ async function forwardWhileLagging() {
   const doStream = model.doStream.bind(model);
   model.doStream = async options => {
     if (getStreamCount() !== 1) return doStream(options);
-    // Keep the follow-up run live until it has admitted the forward.
+    // Keep the follow-up run live until it has admitted the forward, or, when that admission is held, has tried to.
     const result = await doStream(options);
-    const held = new TransformStream({ flush: () => forwardAdmitted });
+    const held = new TransformStream({ flush: () => (holdFirstAdmission ? admissionAppending : forwardAdmitted) });
     return { ...result, stream: result.stream.pipeThrough(held) };
   };
   const agent = new Agent({
@@ -147,6 +195,18 @@ async function forwardWhileLagging() {
     expect(ownerSubscription.abort()).toBe(true);
     releaseFirst();
     await stream.text;
+    if (holdFirstAdmission) {
+      await admissionAppending;
+      // The follow-up run goes on and tries to publish its parts to the thread; none may reach the broker ahead of the
+      // admission.
+      await laterPublishAttempted;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(appended).not.toContain('user-message-admitted');
+      expect(appended.slice(appendedBeforeAdmission)).not.toContain('stream-part');
+      expect(appended.filter(type => type === 'run-registered')).toHaveLength(2);
+      expect(completed).toHaveLength(1);
+      releaseAdmission();
+    }
     await forwardAdmitted;
 
     // The owner admits and runs the forward, and its runs end and are trimmed while the forwarder lags.
@@ -164,11 +224,32 @@ async function forwardWhileLagging() {
       2_000,
     );
 
+    for (let check = 1; check <= leaseChecks; check++) {
+      await vi.advanceTimersByTimeAsync(AGENT_LEASE_RENEW_INTERVAL_MS);
+      // A check that queued the copy again stops the watcher, so no later check comes.
+      await waitForCondition(() => forwarderLeaseChecks >= check || idleBRuns() > 1, 2_000);
+    }
+
     pubsub.resume();
     await pubsub.caughtUp();
     await vi.waitFor(() => expect(pubsub.owners.size).toBe(0));
     expect(idleBRuns()).toBe(1);
+    expect(appended.indexOf('user-message-admitted')).toBeGreaterThan(-1);
+    // "idle B" now waits for its own turn (#32093): the admission reaches the broker before that turn registers.
+    expect(appended.indexOf('user-message-admitted')).toBeLessThan(appended.lastIndexOf('run-registered'));
+    // The checks ran: the watcher kept the copy held through them instead of queueing it again.
+    expect(forwarderLeaseChecks).toBeGreaterThanOrEqual(leaseChecks);
+    if (leaseChecks >= 2) {
+      // The forwarder probed the thread after the lease was gone twice, and its reader read the probe back after the
+      // admission, so the probe found nothing left to queue again.
+      const handled = pubsub.handledTypes;
+      expect(handled).toContain('forwarded-lease-probe');
+      expect(handled.indexOf('user-message-admitted')).not.toBe(-1);
+      expect(handled.indexOf('user-message-admitted')).toBeLessThan(handled.indexOf('forwarded-lease-probe'));
+    }
   } finally {
+    publishAttempts.mockRestore();
+    releaseAdmission();
     admitted();
     releaseFirst();
     ownerSubscription.unsubscribe();
@@ -186,5 +267,11 @@ describe('forwarded user message admission', () => {
   });
 
   it('runs a forwarded message once when the owner trims its run before the forwarder reads the admission', () =>
-    forwardWhileLagging());
+    forwardWhileLagging(0));
+
+  it('runs a forwarded message once when the forwarder lags through lease checks after the owner let go', () =>
+    forwardWhileLagging(3));
+
+  it('runs a forwarded message once when the owner retries a failed admission append while its run goes on', () =>
+    forwardWhileLagging(0, { holdFirstAdmission: true }));
 });
