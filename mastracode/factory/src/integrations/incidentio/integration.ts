@@ -21,7 +21,6 @@ export interface IncidentioIntegrationConfig {
   apiKey?: string;
   fetchImpl?: typeof fetch;
   baseUrl?: string;
-
 }
 
 const DIRECT_CONNECTION_TOKEN = 'incidentio-direct-api-key';
@@ -150,7 +149,9 @@ export class IncidentioIntegration implements FactoryIntegration {
     return sourceId === INCIDENTIO_FOLLOW_UPS_SOURCE_ID;
   }
 
+  requestDiscovery?: () => Promise<void>;
   workers(ctx: IntegrationContext): MastraWorker[] {
+    if (this.requestDiscovery) return [];
     const reconcile = attachIncidentioIssueReconciler(this, ctx);
     if (!reconcile) return [];
     const intervalMs = incidentioReconciliationInterval();

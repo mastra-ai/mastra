@@ -1,7 +1,9 @@
 import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { Intake, IntakeIssue } from '../../capabilities/intake.js';
+import type { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import type { IntegrationContext } from '../base.js';
+import { boundIntake } from '../bound-intake.js';
 import { withIntakeDiscovery } from '../intake-discovery.js';
 import { createIssueReconciler } from '../issue-reconciler.js';
 import type { IssueReconciler } from '../issue-reconciler.js';
@@ -36,10 +38,12 @@ function issueToIngress(itemRef: string, issue: IntakeIssue): IncidentioIssueIng
  * their card. incident.io sends Factory no events, so this is the only
  * first-sight path.
  */
-export function attachIncidentioIssueReconciler(
+function incidentioParts(
   incidentio: { intake: Intake; rules: IncidentioEventRules; isFollowUpSource(sourceId: string): boolean },
   context: IntegrationContext,
-): IncidentioIssueReconciler | undefined {
+  cards?: import('../kept-cards.js').CardSource,
+  acceptRevision?: (updatedAt: string) => boolean,
+) {
   if (!context.runtime || !incidentio.intake.resolveIntakeDispatch) return undefined;
   const boards = context.runtime.boards;
 
@@ -52,11 +56,12 @@ export function attachIncidentioIssueReconciler(
   });
 
   const reconcile = createIssueReconciler({
+    acceptRevision,
     integrationId: 'incidentio',
     intake: incidentio.intake,
     projects: context.storage.projects,
     storage: context.runtime.workItems,
-    ...(context.runtime.keptCards ? { cards: context.runtime.keptCards } : {}),
+    cards: cards ?? context.runtime.keptCards,
     isTerminal: item => workItemPhaseSemantics(toBoardSource(boards).forProject(item), item)?.kind === 'terminal',
     issueId: item => item.externalSource?.externalId,
     metadata: (item, issue) => ({
@@ -90,7 +95,7 @@ export function attachIncidentioIssueReconciler(
     },
   });
 
-  return withIntakeDiscovery(reconcile, {
+  const listing: import('../intake-discovery.js').IntakeDiscoveryOptions<IncidentioIssueIngress> = {
     integrationId: 'incidentio',
     intake: context.storage.intake,
     projects: context.storage.projects,
@@ -118,5 +123,40 @@ export function attachIncidentioIssueReconciler(
     // status, so a page cap would never reach the newest ones.
     maxPages: Number.POSITIVE_INFINITY,
     ingest: input => rules.ingest(input),
+  };
+  return { listing, reconcile, rules };
+}
+
+export function attachIncidentioIssueReconciler(
+  incidentio: Parameters<typeof incidentioParts>[0],
+  context: IntegrationContext,
+): IncidentioIssueReconciler | undefined {
+  const parts = incidentioParts(incidentio, context);
+  return parts && withIntakeDiscovery(parts.reconcile, parts.listing);
+}
+export function incidentioIntake(
+  incidentio: Parameters<typeof incidentioParts>[0],
+  context: IntegrationContext,
+  deliveries: IntakeDeliveries,
+  interval: number,
+) {
+  const parts = incidentioParts(incidentio, context);
+  if (!parts) return;
+  return boundIntake('incidentio', context, deliveries, interval, {
+    listing: parts.listing,
+    repair: (cards, acceptRevision) => incidentioParts(incidentio, context, cards, acceptRevision)?.reconcile,
+    observation: (issue, sourceId) => ({ incidentio: { ...issue, sourceId } }),
+    apply: async (event, selectedIds) => {
+      const { orgId, projectId, connectionId } = event.targets[0]!;
+      if (!incidentio.isFollowUpSource(connectionId) || !selectedIds.includes(connectionId)) return 'missing';
+      return (
+        await parts.rules.ingest({
+          orgId,
+          factoryProjectId: projectId,
+          userId: 'factory-rule-dispatcher',
+          issues: [event.incidentio!],
+        })
+      ).status;
+    },
   });
 }

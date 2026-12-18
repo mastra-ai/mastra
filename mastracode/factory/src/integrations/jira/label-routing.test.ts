@@ -12,12 +12,15 @@ import { ProjectRoutes } from '../../routes/projects.js';
 import { fakeRouteAuth, mountApiRoutes } from '../../routes/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../../storage/test-utils.js';
 import type { IntegrationContext } from '../base.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { encodeIssueReference, encodeSourceId, PlatformJiraIntegration } from '../platform/jira/integration.js';
 import { JiraIntegration } from './integration.js';
-import { attachJiraIssueReconciler } from './issue-reconciler.js';
+import { attachJiraIssueReconciler, jiraIntake } from './issue-reconciler.js';
 import { jiraIssuePayload, matchesJql } from './test-utils.js';
 import type { FakeJiraIssue } from './test-utils.js';
 
@@ -54,8 +57,15 @@ function fakeJira(target: string, init?: RequestInit): Response | null {
   if (comments) return json({ comments: [], total: 0, startAt: 0, maxResults: 50 });
   const single = target.match(/\/rest\/api\/3\/issue\/([^/?]+)/);
   if (single) {
-    const index = issues.findIndex(issue => issue.key === decodeURIComponent(single[1]!));
-    return index >= 0 ? json(jiraIssuePayload(issues[index]!, String(20_000 + index))) : json({}, 404);
+    const ref = decodeURIComponent(single[1]!);
+    const index = issues.findIndex((issue, i) => issue.key === ref || String(20_000 + i) === ref);
+    if (index < 0) return json({}, 404);
+    // The single-issue read is more recent than the search index.
+    const issue = jiraIssuePayload(issues[index]!, String(20_000 + index));
+    return json({
+      ...issue,
+      fields: { ...(issue.fields as Record<string, unknown>), updated: '2026-07-03T00:00:00Z' },
+    });
   }
   return null;
 }
@@ -138,6 +148,9 @@ describe.each(paths)('Jira project shared by label — $name', path => {
   let seed: FactoryStorageTestSeed;
   let app: Hono;
   /** The 5-minute reconcile sweep, the only thing that files a card for a Jira issue. */
+  let intakeAdapter: NonNullable<ReturnType<typeof jiraIntake>>;
+  let receipts: IntakeDeliveries;
+  let discover: () => Promise<() => Promise<void>>;
   let sweep: () => Promise<unknown>;
   let factories: Record<'platform' | 'payments' | 'mobile', string>;
 
@@ -152,8 +165,24 @@ describe.each(paths)('Jira project shared by label — $name', path => {
       storage: { projects: seed.projects, intake: seed.intake },
       runtime: { configVersion: 'factory-config-v1', workItems: seed.workItems, boards: createBoardRegistry() },
     } as unknown as IntegrationContext;
+    receipts = new IntakeDeliveries(seed.storage, createPlaintextFactorySecretEncryption());
+    intakeAdapter = jiraIntake(jira, context, receipts, 300000)!;
     const reconcile = attachJiraIssueReconciler(jira, context);
     sweep = async () => expect(await reconcile?.()).toMatchObject({ failed: 0 });
+    discover = async () => {
+      const deliveries = receipts;
+      const adapter = intakeAdapter;
+      for (const id of await adapter.source.targets()) await adapter.source.scan('issues', id, async () => {}, 'test');
+      const workflow = createIntakeWorkflow(deliveries, adapter.evaluate);
+      return async () => {
+        const ids = await deliveries.claim(100);
+        expect(ids.length).toBeGreaterThan(0);
+        for (const id of ids) {
+          const run = await workflow.createRun({ runId: id });
+          expect((await run.start({ inputData: { id } })).status).toBe('success');
+        }
+      };
+    };
     app = new Hono();
     app.use('*', async (c, next) => {
       c.set('factoryAuthUser' as never, { workosId: 'u1', organizationId: 'org1' } as never);
@@ -235,6 +264,84 @@ describe.each(paths)('Jira project shared by label — $name', path => {
     Object.keys(expectedFactory)
       .filter(key => expectedFactory[key] === name)
       .sort();
+
+  it('uses the single-issue revision to fence a delayed listing after repair', async () => {
+    await sweep();
+    await fileProposedCards();
+    const apply = await discover();
+    await apply();
+    const queued = await receipts.claim(100);
+    expect(queued).toHaveLength(issues.length);
+    const workflow = createIntakeWorkflow(receipts, intakeAdapter.evaluate);
+    for (const id of queued) {
+      const pending = await receipts.resolve(id);
+      expect(pending?.event.jira).toBeDefined();
+      expect(pending?.previousRevision).toBe(Date.parse('2026-07-03T00:00:00Z'));
+      const run = await workflow.createRun({ runId: id });
+      expect(await run.start({ inputData: { id } })).toMatchObject({ status: 'success', result: 'stale' });
+    }
+  });
+
+  it.each([false, true])('revalidates label ownership after acceptance (takeover: %s)', async takeover => {
+    const apply = await discover();
+    for (const name of names) expect(await filed(factories[name])).toEqual([]);
+    if (takeover)
+      await seed.intake.clearBinding({
+        orgId: 'org1',
+        integrationId: 'jira',
+        sourceId: path.sourceId,
+        factoryProjectId: factories.platform,
+      });
+    const growth = takeover ? await takeOverWithGrowth() : undefined;
+    await apply();
+    if (growth) expect(await filed(growth)).toEqual([]);
+    for (const name of names)
+      expect(await filed(factories[name])).toEqual(takeover && name === 'platform' ? [] : slice(name));
+  });
+
+  it.each(['deselected', 'rebound'])('rejects an accepted listing when its source is %s', async change => {
+    const apply = await discover();
+    const binding = {
+      orgId: 'org1',
+      integrationId: 'jira',
+      sourceId: path.sourceId,
+      factoryProjectId: factories.platform,
+    };
+    if (change === 'rebound') {
+      nextMinute();
+      await seed.intake.clearBinding(binding);
+      await seed.intake.setSharedBinding({ ...binding, labels: null });
+    } else await seed.intake.saveConfig({ orgId: 'org1', config: { jira: { enabled: true, sourceIds: [] } } });
+    await apply();
+    expect(await filed(factories.platform)).toEqual([]);
+  });
+
+  it('rejects a stale label slice without moving the observation to a new binding', async () => {
+    const apply = await discover();
+    nextMinute();
+    const triage = (await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'triage' } })).id;
+    await seed.intake.setSharedBinding({
+      orgId: 'org1',
+      integrationId: 'jira',
+      sourceId: path.sourceId,
+      factoryProjectId: triage,
+      labels: ['bug'],
+    });
+    await apply();
+    expect(await filed(factories.platform)).toEqual(['OPS-1']);
+    expect(await filed(triage)).toEqual([]);
+    expect(await filed(factories.mobile)).toEqual(slice('mobile'));
+    await seed.intake.clearBinding({
+      orgId: 'org1',
+      integrationId: 'jira',
+      sourceId: path.sourceId,
+      factoryProjectId: triage,
+    });
+    await (
+      await discover()
+    )();
+    expect(await filed(factories.platform)).toEqual(slice('platform'));
+  });
 
   it('files every issue in exactly one factory on a sweep', async () => {
     for (const name of names) expect(await filed(factories[name])).toEqual([]);

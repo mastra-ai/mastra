@@ -1,7 +1,9 @@
 import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { Intake, IntakeIssue } from '../../capabilities/intake.js';
+import type { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import type { IntegrationContext } from '../base.js';
+import { boundIntake } from '../bound-intake.js';
 import { withIntakeDiscovery } from '../intake-discovery.js';
 import { createIssueReconciler } from '../issue-reconciler.js';
 import type { IssueReconciler } from '../issue-reconciler.js';
@@ -43,10 +45,12 @@ type ListActiveIssues = (
  * every project's board shows so issues nobody has carded yet get their card.
  * Jira sends Factory no events, so this is the only first-sight path.
  */
-export function attachJiraIssueReconciler(
+function jiraParts(
   jira: { intake: Intake; rules: JiraEventRules; listActiveIssues: ListActiveIssues },
   context: IntegrationContext,
-): JiraIssueReconciler | undefined {
+  cards?: import('../kept-cards.js').CardSource,
+  acceptRevision?: (updatedAt: string) => boolean,
+) {
   if (!context.runtime || !jira.intake.resolveIntakeDispatch) return undefined;
   const boards = context.runtime.boards;
 
@@ -59,11 +63,12 @@ export function attachJiraIssueReconciler(
   });
 
   const reconcile = createIssueReconciler({
+    acceptRevision,
     integrationId: 'jira',
     intake: jira.intake,
     projects: context.storage.projects,
     storage: context.runtime.workItems,
-    ...(context.runtime.keptCards ? { cards: context.runtime.keptCards } : {}),
+    cards: cards ?? context.runtime.keptCards,
     isTerminal: item => workItemPhaseSemantics(toBoardSource(boards).forProject(item), item)?.kind === 'terminal',
     issueId: item => item.externalSource?.externalId,
     metadata: (item, issue) => ({
@@ -91,7 +96,7 @@ export function attachJiraIssueReconciler(
     },
   });
 
-  return withIntakeDiscovery(reconcile, {
+  const listing: import('../intake-discovery.js').IntakeDiscoveryOptions<JiraIssueIngress> = {
     integrationId: 'jira',
     intake: context.storage.intake,
     projects: context.storage.projects,
@@ -108,12 +113,53 @@ export function attachJiraIssueReconciler(
           issues: page.issues.map(issue => ({
             ...issueToIngress(issue.externalId ?? issue.id, issue),
             site: issue.site ?? null,
-            sourceId: issue.sourceId,
+            sourceId: issue.sourceId ?? scope.projectId,
           })),
           nextCursor: page.nextCursor,
         };
       });
     },
     ingest: input => rules.ingest(input),
+  };
+  return { listing, reconcile, rules };
+}
+export function attachJiraIssueReconciler(
+  jira: Parameters<typeof jiraParts>[0],
+  context: IntegrationContext,
+): JiraIssueReconciler | undefined {
+  const parts = jiraParts(jira, context);
+  return parts && withIntakeDiscovery(parts.reconcile, parts.listing);
+}
+
+export function jiraIntake(
+  jira: Parameters<typeof jiraParts>[0],
+  context: IntegrationContext,
+  deliveries: IntakeDeliveries,
+  interval: number,
+) {
+  const parts = jiraParts(jira, context);
+  if (!parts || !context.runtime) return;
+  return boundIntake('jira', context, deliveries, interval, {
+    listing: parts.listing,
+    repair: (cards, acceptRevision) => jiraParts(jira, context, cards, acceptRevision)?.reconcile,
+    observation: (issue, sourceId) => ({ jira: { ...issue, sourceId } }),
+    apply: async (event, selectedIds) => {
+      const { orgId, projectId, connectionId } = event.targets[0]!;
+      const issue = event.jira!;
+      const scope = await scopeJiraSourcesToProject({
+        intake: context.storage.intake,
+        orgId,
+        factoryProjectId: projectId,
+        selectedIds,
+      });
+      if (!scope.takes(connectionId, issue.labels)) return 'missing';
+      const result = await parts.rules.ingest({
+        orgId,
+        factoryProjectId: projectId,
+        userId: 'factory-rule-dispatcher',
+        issues: [issue],
+      });
+      return result.status;
+    },
   });
 }

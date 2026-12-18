@@ -40,6 +40,7 @@ export interface IssueReconcilerOptions<TScope = void> {
    */
   cards?: CardSource;
   externalSource?(item: Card): { type: string; externalId: string };
+  acceptRevision?(updatedAt: string): boolean;
   issueId(item: Card): string | undefined;
   metadata(
     item: Card,
@@ -218,6 +219,7 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
             continue;
           }
 
+          if (options.acceptRevision && !options.acceptRevision(issue.updatedAt)) continue;
           const hadMissingMarker = typeof missingAt === 'string';
           const baseMetadata = cardMetadata(item);
           // Close detection for Linear: replay through rules ingress if closed
