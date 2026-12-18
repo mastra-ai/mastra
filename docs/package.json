@@ -5,6 +5,9 @@
   "repository": "https://github.com/mastra-ai/mastra",
   "homepage": "https://mastra.ai",
   "bugs": "https://github.com/mastra-ai/mastra",
+  "engines": {
+    "node": ">=24.11.0"
+  },
   "scripts": {
     "docusaurus": "docusaurus",
     "generate:gateway-api": "tsx scripts/gateway-api/generate.ts",

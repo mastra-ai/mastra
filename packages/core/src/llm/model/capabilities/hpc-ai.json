@@ -28,7 +28,7 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "deepseek/deepseek-v4-pro": [
+    "zai-org/glm-5.2": [
       {
         "type": "effort",
         "values": ["high", "max"]
@@ -40,7 +40,7 @@
         "values": ["high", "max"]
       }
     ],
-    "zai-org/glm-5.2": [
+    "deepseek/deepseek-v4-pro": [
       {
         "type": "effort",
         "values": ["high", "max"]

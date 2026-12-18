@@ -107,7 +107,7 @@ After extracting changes into a split branch:
 1. **Delete any changeset files carried over from the original branch.** These were written for the combined diff and will produce incorrect changelog entries.
 2. **Create a new changeset for each PR** using the CLI (see `.mastracode/commands/changeset.md`):
    ```bash
-   pnpm changeset -s -m "your scoped message" (--major | --minor | --patch) pkg-name
+   pnpm changeset add -m "your scoped message" (--major | --minor | --patch) pkg-name
    ```
 3. **Scope the message to that PR's changes only.** The changeset message should describe what this specific PR does, not the full original feature.
 4. **Include only the packages actually changed in this PR.** If the original changeset listed five packages but this PR only touches `@mastra/core`, the new changeset should only reference `@mastra/core`.

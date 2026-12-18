@@ -580,6 +580,8 @@ export class MastraCompositeStore extends MastraBase {
       process.env.MASTRA_DISABLE_STORAGE_INIT !== 'true'
     ) {
       await this.initKnowledge();
+    } else if (storeName === 'knowledge') {
+      await knowledge?.verifyKnowledgeLimits?.();
     }
     return this.stores?.[storeName];
   }

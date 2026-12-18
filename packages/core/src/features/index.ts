@@ -38,6 +38,7 @@ export const coreFeatures = new Set<string>([
   'knowledge-v2',
   // Knowledge schema 4 (pages, notes, stamps, mentions, pins) and its shared bound helpers.
   'knowledge-pages',
+  'knowledge-page-limits',
   // KnowledgeStorage.importers: importer bookkeeping beside the pages, and its error classes.
   'knowledge-importers',
   'knowledge-sequences',
