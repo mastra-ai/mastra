@@ -1399,6 +1399,9 @@ it("flags a card on the workflow engine when its phase's agent ends two runs bef
     expect(requests.filter(text => text.includes(PUBLISH) && text.includes('quick fix')).length).toBeGreaterThanOrEqual(
       2,
     );
+    // The second run asks the agent for the outcome it didn't report, rather than starting the phase over.
+    expect(requests.at(-1)).toContain('ended without reporting how this phase ended');
+    expect(requests.at(-1)).toContain('`task_check`');
     await vi.waitFor(
       async () =>
         expect((await decisionsFor(quick)).map(record => [record.decision.type, record.status])).toEqual(
@@ -1444,6 +1447,88 @@ it("flags a card on the workflow engine with its failure's label once every atte
     );
     expect((await read(quick)).stages).toEqual(['build']);
     expect(failures).toBeGreaterThanOrEqual(5);
+  } finally {
+    await runtime.close();
+  }
+}, 90_000);
+
+it("pings a phase's agent on the workflow engine for the outcome its run ended without, and moves the card on its answer", async () => {
+  const requests: string[] = [];
+  const publish = publisher();
+  // The agent stops in words the first time, and reports the outcome once asked for it.
+  fakeModel(requests, text =>
+    text.includes('ended without reporting how this phase ended') ? publish(text) : undefined,
+  );
+  const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine: createWorkflowBoardEngine });
+  try {
+    const { card, read } = runtime;
+    const quick = await card('quick fix', ['effort:low']);
+
+    await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), {
+      timeout: 30_000,
+      interval: 250,
+    });
+    // The skill ran once; the second run was the ping, not the phase started over: the ping's request
+    // carries the first run's history, and no fresh activation of the skill on top of it.
+    const occurrences = (text: string) => text.split(PUBLISH).length - 1;
+    const first = requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'));
+    const ping = requests.find(text => text.includes('ended without reporting how this phase ended'));
+    expect(first).toBeDefined();
+    expect(ping).toBeDefined();
+    expect(occurrences(ping!)).toBe(occurrences(first!));
+    expect(ping!.split('<skill').length).toBe(first!.split('<skill').length);
+    // What the probe sent, the request's latest message, is the ping as a system reminder, not a skill.
+    const sent = JSON.stringify((JSON.parse(ping!) as unknown[]).at(-1));
+    expect(sent).toContain('ended without reporting how this phase ended');
+    expect(sent).toContain('system-reminder');
+    expect(sent).not.toContain('<skill');
+    expect(sent).not.toContain(PUBLISH);
+    expect(requests.some(text => text.includes('`task_check`'))).toBe(true);
+  } finally {
+    await runtime.close();
+  }
+}, 90_000);
+
+it("starts a phase run that errored again on the workflow engine, resumed, and moves the card on the next attempt's outcome", async () => {
+  // The provider call fails once; after that the agent publishes, as `publisher` does.
+  const requests: string[] = [];
+  const decide = publisher();
+  let calls = 0;
+  let failures = 0;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.endsWith('/responses')) throw new Error(`Unexpected external request: ${url}`);
+    if (failures === 0) {
+      failures += 1;
+      throw new Error('The model broke.');
+    }
+    const body = input instanceof Request ? await input.clone().text() : String(init?.body ?? '');
+    const text = JSON.stringify(JSON.parse(body).input);
+    requests.push(text);
+    const call = decide(text);
+    if (!call) return sse(textAnswer());
+    calls += 1;
+    return sse(toolCallAnswer(calls, call));
+  });
+  const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine: createWorkflowBoardEngine });
+  try {
+    const { card, read, decisionsFor } = runtime;
+    const quick = await card('quick fix', ['effort:low']);
+
+    await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), {
+      timeout: 30_000,
+      interval: 250,
+    });
+    expect(failures).toBe(1);
+    // The board started the phase's run again, as a continuation on its session, not a fresh kickoff.
+    expect(requests[0]).toContain('ended before the work was finished');
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await decisionsFor(quick)).map(record => [record.decision.type, record.status, record.attempts]),
+        ).toEqual([['invokeSkill', 'succeeded', 2]]),
+      { timeout: 10_000, interval: 250 },
+    );
   } finally {
     await runtime.close();
   }
@@ -1500,9 +1585,12 @@ it('flags a card on the workflow engine on its first attempt when a board rule r
       { timeout: 45_000, interval: 250 },
     );
     expect((await read(feature)).stages).toEqual(['planning']);
-    // Every retry would replay the refusal, so the phase ran once.
-    expect((await decisionsFor(feature)).map(record => [record.decision.type, record.status, record.attempts])).toEqual(
-      [['invokeSkill', 'failed', 1]],
+    // Every retry would replay the refusal, so the phase ran once. The card hears first, then the
+    // dispatcher settles the run's row.
+    await vi.waitFor(async () =>
+      expect(
+        (await decisionsFor(feature)).map(record => [record.decision.type, record.status, record.attempts]),
+      ).toEqual([['invokeSkill', 'failed', 1]]),
     );
   } finally {
     await runtime.close();

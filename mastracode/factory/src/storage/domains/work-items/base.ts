@@ -406,7 +406,7 @@ export interface FactoryPendingStartRecord {
   bindingId: string;
   kickoffKey: string;
   message: string | null;
-  /** `running`: a host took the kickoff and its run, attempt `attempts`, has not been reported ended. */
+  /** `running` is no longer written: hosts once kept a kickoff open there until they reported its run's end. */
   status: 'pending' | 'leased' | 'retry' | 'running' | 'sent' | 'failed';
   attempts: number;
   availableAt: Date;
@@ -1155,6 +1155,8 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       { name: 'factory_run_bindings_org_session_idx', columns: ['org_id', 'session_id'] },
       // Restart reconciler enumerates active bindings across all tenants.
       { name: 'factory_run_bindings_status_idx', columns: ['status'] },
+      // The run queue reads a project's active bindings on every request.
+      { name: 'factory_run_bindings_project_status_idx', columns: ['org_id', 'factory_project_id', 'status'] },
     ],
   },
   {
@@ -1190,7 +1192,11 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
         columns: ['org_id', 'factory_project_id', 'kickoff_key'],
       },
     ],
-    indexes: [{ name: 'factory_pending_starts_claim_idx', columns: ['status', 'created_at'] }],
+    indexes: [
+      { name: 'factory_pending_starts_claim_idx', columns: ['status', 'created_at'] },
+      // The run queue reads the kickoffs of active bindings only, never a project's settled history.
+      { name: 'factory_pending_starts_binding_idx', columns: ['org_id', 'factory_project_id', 'binding_id'] },
+    ],
   },
 ];
 
@@ -3885,7 +3891,13 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   async listPendingStarts(
     orgId: string,
     factoryProjectId: string,
-    filter: { statuses?: readonly FactoryPendingStartRecord['status'][] } = {},
+    filter: {
+      statuses?: readonly FactoryPendingStartRecord['status'][];
+      /** Only the kickoffs of this run binding (indexed). */
+      bindingId?: string;
+      /** Only the kickoff with this key (unique per project). */
+      kickoffKey?: string;
+    } = {},
   ): Promise<FactoryPendingStartRecord[]> {
     return (
       await this.#db.findMany<GovernanceDbRow>(
@@ -3894,10 +3906,52 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           org_id: orgId,
           factory_project_id: factoryProjectId,
           ...(filter.statuses ? { status: { in: [...filter.statuses] } } : {}),
+          ...(filter.bindingId !== undefined ? { binding_id: filter.bindingId } : {}),
+          ...(filter.kickoffKey !== undefined ? { kickoff_key: filter.kickoffKey } : {}),
         },
         { orderBy: [['created_at', 'asc']] },
       )
     ).map(toPendingStart);
+  }
+
+  /**
+   * The kickoffs that start a run on a project's active bindings, oldest first: queued, leased,
+   * waiting to retry, or handed to a host (`sent`, or legacy `running`). Read from the active
+   * bindings, so settled kickoffs of cards that moved on cost nothing however many a project has.
+   */
+  async listOpenKickoffs(
+    orgId: string,
+    factoryProjectId: string,
+  ): Promise<{ record: FactoryPendingStartRecord; binding: FactoryRunBindingRecord }[]> {
+    const bindings = new Map(
+      (
+        await this.#db.findMany<GovernanceDbRow>('factory_run_bindings', {
+          org_id: orgId,
+          factory_project_id: factoryProjectId,
+          status: 'active',
+        })
+      ).map(row => {
+        const binding = toBinding(row);
+        return [binding.id, binding] as const;
+      }),
+    );
+    if (bindings.size === 0) return [];
+    return (
+      await this.#db.findMany<GovernanceDbRow>(
+        'factory_pending_starts',
+        {
+          binding_id: { in: [...bindings.keys()] },
+          org_id: orgId,
+          factory_project_id: factoryProjectId,
+          status: { in: ['pending', 'retry', 'leased', 'sent', 'running'] },
+        },
+        { orderBy: [['created_at', 'asc']] },
+      )
+    ).flatMap(row => {
+      const record = toPendingStart(row);
+      const binding = bindings.get(record.bindingId);
+      return record.message !== null && binding ? [{ record, binding }] : [];
+    });
   }
 
   async claimPendingStarts(input: FactoryLeaseClaimInput): Promise<FactoryPendingStartRecord[]> {
@@ -3918,53 +3972,51 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return row ? toPendingStart(row) : null;
   }
 
-  /** Hands a leased kickoff to its host: the start stays open as `running` until the host reports its run's end. */
-  async handOffPendingStart(identity: FactoryLeaseIdentity, now: Date): Promise<FactoryPendingStartRecord | null> {
-    const row = await this.#completeLease('factory_pending_starts', identity, now, 'running');
-    return row ? toPendingStart(row) : null;
-  }
-
   /**
-   * Settles a hosted kickoff by its run's end: `sent` once done, `retry` at `availableAt` to start it
-   * again, or `failed`. Only the open attempt is settled, so a late or repeated report changes nothing.
-   * The attempt may still be leased: a run can end before the executor hands it off. A run whose
-   * binding was revoked is settled `sent` and returned as `revoked`: it is never started again and
-   * its card has moved on, so there is nothing to report.
+   * Opens a kickoff again, to start at `availableAt`, once the run attempt `attempt` started failed
+   * and the card's board run decided it runs again. Only that attempt's kickoff is opened, sent or
+   * still leased (a run can end before its start is settled), and only while its binding is active:
+   * a repeated or late report, or one for a card that moved on, opens nothing and answers `null`.
+   * A `running` kickoff, left by a host that kept starts open until it reported their run's end, is
+   * opened like a sent one.
    */
-  async endHostedPendingStart(input: {
+  async reopenPendingStart(input: {
     orgId: string;
     factoryProjectId: string;
     bindingId: string;
     attempt: number;
-    status: 'sent' | 'retry' | 'failed';
     availableAt: Date;
     now: Date;
-  }): Promise<{ start: FactoryPendingStartRecord; revoked: boolean } | null> {
+  }): Promise<FactoryPendingStartRecord | null> {
     return this.#withTransaction(async ops => {
+      // Read under the binding's row lock (held to commit on Postgres): a seat given up meanwhile
+      // waits for this write, or this one sees it revoked, so no revoked seat's kickoff reopens.
+      let active = false;
+      await ops.updateAtomic<GovernanceDbRow>(
+        'factory_run_bindings',
+        { id: input.bindingId, org_id: input.orgId, factory_project_id: input.factoryProjectId },
+        current => {
+          active = current.status === 'active';
+          return null;
+        },
+      );
+      if (!active) return null;
       const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
         org_id: input.orgId,
         factory_project_id: input.factoryProjectId,
         binding_id: input.bindingId,
       });
       if (!pending) return null;
-      const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
-        id: input.bindingId,
-        org_id: input.orgId,
-        factory_project_id: input.factoryProjectId,
-        status: 'active',
-      });
-      const revoked = !binding;
-      const status = revoked ? 'sent' : input.status;
-      let ended = false;
+      let reopened = false;
       const row = await ops.updateAtomic<GovernanceDbRow>(
         'factory_pending_starts',
         { id: pending.id, org_id: input.orgId, factory_project_id: input.factoryProjectId },
         current => {
-          if (current.status !== 'running' && current.status !== 'leased') return null;
+          if (current.status !== 'sent' && current.status !== 'running' && current.status !== 'leased') return null;
           if (current.attempts !== input.attempt) return null;
-          ended = true;
+          reopened = true;
           return {
-            status,
+            status: 'retry',
             lease_owner: null,
             lease_expires_at: null,
             available_at: input.availableAt,
@@ -3972,7 +4024,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           };
         },
       );
-      return ended && row ? { start: toPendingStart(row), revoked } : null;
+      return reopened && row ? toPendingStart(row) : null;
     });
   }
 
