@@ -1562,7 +1562,10 @@ export interface DurableAgentConfig<
    *
    * The version comes from this option, then `durable.storageVersion` on the
    * `Mastra` instance the agent is registered on, then the engine's default:
-   * 2 for evented agents and 1 for the default engine.
+   * 2 for evented agents and 1 for the default engine. The version is fixed
+   * when the agent's workflow is first built, so calling `getWorkflow()` or
+   * starting a run before the agent is registered on `Mastra` keeps this
+   * option or the engine default.
    *
    * Where the storage adapter doesn't support version 2, new runs are stored
    * as version 1. A warning is logged only when `storageVersion: 2` is set

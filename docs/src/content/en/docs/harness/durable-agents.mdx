@@ -111,7 +111,7 @@ export const eventedWriter = new Agent({
 })
 ```
 
-Evented agents store new runs in workflow storage version 2, which writes only what changed at each step, and use version 1 on a storage adapter that doesn't support version 2. To choose the version yourself, set `durable.storageVersion` on the agent, or on `Mastra` for every agent that doesn't set its own. The version comes from the agent's setting, then the one on `Mastra`, then the engine default: 2 for evented agents and 1 for the default engine. A run keeps the version it was created with, even after you change this setting.
+Evented agents store new runs in workflow storage version 2, which writes only what changed at each step, and use version 1 on a storage adapter that doesn't support version 2. To choose the version yourself, set `durable.storageVersion` on the agent, or on `Mastra` for every agent that doesn't set its own. The version comes from the agent's setting, then the one on `Mastra`, then the engine default: 2 for evented agents and 1 for the default engine. An agent fixes its version when its durable workflow is first built, so an agent that starts a run before it's registered on `Mastra` uses its own setting or the engine default. A run keeps the version it was created with, even after you change this setting.
 
 Every process that shares the storage must run `@mastra/core` 1.84.0 or later, because older versions can't continue version 2 runs. Until they all do, set `storageVersion: 1`.
 
