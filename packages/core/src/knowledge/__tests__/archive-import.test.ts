@@ -1,3 +1,4 @@
+import { checkedKnowledge } from './archive-fixtures';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { withWithdrawalChecks } from '../../storage/domains/knowledge/withdrawal';
@@ -108,7 +109,7 @@ async function fixture({ depth = 0, ref = 'one' } = {}) {
       async current() {
         return { ...identity };
       },
-      async lineage(_tx, entities) {
+      async lineage(entities) {
         return entities.map(({ version, ...entity }) => ({
           entity,
           version,
@@ -146,7 +147,7 @@ async function fixture({ depth = 0, ref = 'one' } = {}) {
     identity: { ...identity },
     read: async (ordinal: number) => parts.get(ordinal)!,
   };
-  const receipt = await knowledge.exportArchive(options);
+  const receipt = await checkedKnowledge(storage, store).exportArchive({ ...options, requireChecked: true });
   const target = await new Knowledge({ storage: backend(), scopes: {} }).getStorage();
   const targetId = randomUUID();
   await target.withdrawals!.init();

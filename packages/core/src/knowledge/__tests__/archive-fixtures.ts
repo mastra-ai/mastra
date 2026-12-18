@@ -15,7 +15,7 @@ function openKnowledge(storage: MastraCompositeStore) {
   });
 }
 
-function checkedKnowledge(storage: MastraCompositeStore, domain: KnowledgeStorage) {
+export function checkedKnowledge(storage: MastraCompositeStore, domain: KnowledgeStorage) {
   return openKnowledge(
     new Proxy(storage, {
       get(target, key) {
