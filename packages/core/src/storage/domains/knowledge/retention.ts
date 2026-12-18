@@ -19,7 +19,7 @@ type Group = {
   members: readonly Member[];
 };
 
-/** @internal A bounded inventory from the trusted host, never a request body. The host
+/** A bounded inventory from the trusted host, never a request body. The host
  * must verify genesis, history continuity and witness freshness under its release fence.
  * Times are UTC milliseconds. Only deleted payloads can enter a purge preview. */
 export type RetentionSnapshot = {
@@ -97,7 +97,7 @@ async function reason(tx: KnowledgeStorage, policy: RetentionSnapshot, group: Gr
   return 'candidate';
 }
 
-/** @internal Read-only. The binding prevents accidental reuse across snapshots; it is not an authorization token. */
+/** Read-only. The binding prevents accidental reuse across snapshots; it is not an authorization token. */
 export async function previewRetention(
   tx: KnowledgeStorage,
   input: RetentionSnapshot,
@@ -161,7 +161,7 @@ export async function previewRetention(
   };
 }
 
-/** @internal Compare a fresh fenced inventory with a prior preview. This never authorizes deletion. */
+/** Compare a fresh fenced inventory with a prior preview. This never authorizes deletion. */
 export async function recheckRetention(
   tx: KnowledgeStorage,
   current: RetentionSnapshot,

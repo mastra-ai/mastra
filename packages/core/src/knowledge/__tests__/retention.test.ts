@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import type { RetentionSnapshot } from '../../storage';
+import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 
 const provenance = { author: 'agent:test' };
