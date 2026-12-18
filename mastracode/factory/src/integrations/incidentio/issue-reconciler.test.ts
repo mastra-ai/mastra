@@ -193,7 +193,7 @@ describe('incident.io first-sight intake', () => {
     }
   });
 
-  it.each([false, true])('accepts only bound follow-ups and rechecks selection (revoked: %s)', async revoked => {
+  it.each(['selected', 'disabled', 'deselected'])('rechecks follow-up selection: %s', async mode => {
     const { integration, context, seeded, project, filed } = await setup(() =>
       json({ follow_ups: [outstanding], pagination_meta: {} }),
     );
@@ -207,8 +207,12 @@ describe('incident.io first-sight intake', () => {
     expect(ids).toHaveLength(1);
     const pending = await receipts.resolve(ids[0]!);
     expect(pending?.event.incidentio?.incident).toBe('incident-1');
+    const revoked = mode !== 'selected';
     if (revoked)
-      await seeded.intake.saveConfig({ orgId: 'org-1', config: { incidentio: { enabled: false, sourceIds: [] } } });
+      await seeded.intake.saveConfig({
+        orgId: 'org-1',
+        config: { incidentio: { enabled: mode !== 'disabled', sourceIds: mode === 'disabled' ? sources : [] } },
+      });
     await adapter.evaluate(pending!.event, null);
     await adapter.evaluate(pending!.event, null);
     expect(await filed('org-1', id)).toEqual(revoked ? [] : ['incidentio:follow-up:follow-up-1']);

@@ -61,7 +61,6 @@ import {
 import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import type { IntegrationContext } from '../base.js';
 import { closingIssueNumbers } from '../closing-references.js';
-import { IntakeAcceptanceError } from '../intake-event.js';
 import type { IntakeEvent, IntakeTarget } from '../intake-event.js';
 import { recordPullRequestHead } from '../pull-request-head.js';
 import type { GitLabEventRules } from './default-rules.js';
@@ -1506,8 +1505,6 @@ export function attachGitLabRules(gitlab: GitLabRulesIntegration, context: Integ
   if (!rules) return undefined;
   return (event: ParsedGitLabWebhook) =>
     gitlab.eventIntake && (event.event === 'Issue Hook' || event.event === 'Merge Request Hook')
-      ? gitlab.eventIntake(event).catch(() => {
-          throw new IntakeAcceptanceError();
-        })
+      ? gitlab.eventIntake(event)
       : rules.ingest(event);
 }
