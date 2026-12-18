@@ -139,7 +139,15 @@ async function startPlatform() {
   };
   app.post(`${prefix}/agents/:agentId/:run{stream|generate}`, requireEndUser);
   app.post(`${prefix}/agents/:agentId/tools/:toolId/execute`, requireEndUser);
-  const setup: { memoryInstanceId?: string; observe?: 'turn' | 'mid-run' } = {};
+  const setup: { memoryInstanceId?: string; observe?: 'turn' | 'mid-run'; gatewayPaging?: boolean } = {};
+  // For a Gateway-backed agent, Mastra's messages route pages without saying whether more follow:
+  // it answers `{ messages, uiMessages }` only.
+  app.use(`${prefix}/memory/threads/:threadId/messages`, async (c, next) => {
+    await next();
+    if (!setup.gatewayPaging || !c.res.ok) return;
+    const { messages, uiMessages } = (await c.res.json()) as Record<string, unknown>;
+    c.res = c.json({ messages, uiMessages });
+  });
   app.get(`${prefix}/agents/setup`, c =>
     c.json({ status: 'ready', ...(setup.memoryInstanceId && { memoryInstanceId: setup.memoryInstanceId }) }),
   );
@@ -159,6 +167,15 @@ async function startPlatform() {
     if (!mastra.removeAgent(c.req.param('agentId'))) return c.json({ error: 'agent_not_found' }, 404);
     return c.body(null, 204);
   });
+  // The Platform serves stored skills under `/agents/stored/skills`, forwarding to Mastra's own
+  // stored-skills routes — reproduce the forwarding around the real handlers.
+  const forwardSkills = (c: Context) => {
+    const url = new URL(c.req.url);
+    url.pathname = url.pathname.replace(`${prefix}/agents/stored/skills`, `${prefix}/stored/skills`);
+    return app.fetch(new Request(url, c.req.raw));
+  };
+  app.all(`${prefix}/agents/stored/skills`, forwardSkills);
+  app.all(`${prefix}/agents/stored/skills/:skillId`, forwardSkills);
   await new MastraServer({ app, mastra, prefix }).init();
 
   const server = await new Promise<ServerType>(resolve => {
@@ -504,6 +521,212 @@ describe('MastraPlatform managed agents', () => {
     expect(Object.keys(await client.listAgents())).not.toContain(agent.id);
     await expect(agent.delete()).rejects.toThrow(/404/);
     await expect(client.getAgent(agent.id)).rejects.toThrow(/404/);
+  });
+
+  it('deletes an agent by id without reading it first', async () => {
+    const client = platform();
+    const agent = await client.createAgent({ name: 'Ephemeral', instructions: 'Short-lived.' });
+
+    await client.deleteAgent(agent.id);
+
+    expect(Object.keys(await client.listAgents())).not.toContain(agent.id);
+    await expect(client.getAgent(agent.id)).rejects.toThrow(/404/);
+    await expect(client.deleteAgent(agent.id)).rejects.toThrow(/404/);
+  });
+
+  it("reads the signal requests and activity an agent's thread carries", async () => {
+    const agent = await platform().createAgent({ name: 'Signals', instructions: 'Coordinate the fleet.' });
+    const memory = { thread: 'thread-signals', resource: 'user-signals' };
+    await agent.generate('Where is my invoice?', { memory });
+
+    // What the Managed Agents runtime writes for signals: a received request, a request this
+    // agent sent, and the answer that came back for it.
+    const at = (offset: number) => new Date(Date.now() + offset);
+    await platformApi.storage.stores.memory!.saveMessages({
+      messages: [
+        {
+          id: 'sig-1',
+          threadId: memory.thread,
+          resourceId: memory.resource,
+          role: 'signal',
+          createdAt: at(1000),
+          content: {
+            format: 2,
+            parts: [],
+            metadata: { signal: { attributes: { requestId: 'r1', fromAgentId: 'planner', fromThreadId: 'p-1' } } },
+          },
+        },
+        {
+          id: 'sig-2',
+          threadId: memory.thread,
+          resourceId: memory.resource,
+          role: 'assistant',
+          createdAt: at(2000),
+          content: {
+            format: 2,
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: { state: 'result', toolName: 'agent_signal_send', result: { requestId: 'mine' } },
+              },
+            ],
+          },
+        },
+        {
+          id: 'sig-3',
+          threadId: memory.thread,
+          resourceId: memory.resource,
+          role: 'signal',
+          createdAt: at(3000),
+          content: {
+            format: 2,
+            parts: [],
+            metadata: { signal: { attributes: { inReplyTo: 'mine', fromAgentId: 'qa', fromThreadId: 'q-1' } } },
+          },
+        },
+      ] as never[],
+    });
+
+    const requests = await agent.listOpenRequests(memory.thread, { resourceId: memory.resource });
+    expect(requests.open).toEqual([{ id: 'r1', agentId: 'planner', threadId: 'p-1' }]);
+    expect(requests.due).toEqual([{ id: 'r1', agentId: 'planner', threadId: 'p-1' }]);
+
+    const activity = await agent.listSignalActivity(memory.thread, { resourceId: memory.resource });
+    expect(activity).toEqual([
+      { kind: 'received', fromAgentId: 'planner', fromThreadId: 'p-1', requestId: 'r1' },
+      { kind: 'sent', requestId: 'mine' },
+      { kind: 'received', fromAgentId: 'qa', fromThreadId: 'q-1', inReplyTo: 'mine' },
+    ]);
+
+    // A thread that was never written is a 404 from the messages route, surfaced as-is.
+    await expect(agent.listOpenRequests('thread-never-written', { resourceId: memory.resource })).rejects.toThrow(
+      /404/,
+    );
+  });
+
+  it.each([
+    ['', false],
+    [' when pages say nothing of what follows', true],
+  ])(
+    'reads a whole long thread in order, so a reply pages away from its request still closes it%s',
+    async (_, gatewayPaging) => {
+      const agent = await platform().createAgent({ name: 'Long thread', instructions: 'Answer requests.' });
+      const memory = { thread: `thread-long-${gatewayPaging}`, resource: 'user-long' };
+      await agent.generate('Start.', { memory });
+      const at = (offset: number) => new Date(Date.now() + 1000 + offset * 10);
+      const message = (id: string, offset: number, role: string, content: object) => ({
+        id,
+        threadId: memory.thread,
+        resourceId: memory.resource,
+        role,
+        createdAt: at(offset),
+        content: { format: 2, parts: [], ...content },
+      });
+      await platformApi.storage.stores.memory!.saveMessages({
+        messages: [
+          message('req', 0, 'signal', {
+            metadata: { signal: { attributes: { requestId: 'r1', fromAgentId: 'planner', fromThreadId: 'p-1' } } },
+          }),
+          ...Array.from({ length: 150 }, (_, i) =>
+            message(`filler-${i}`, i + 1, 'assistant', { parts: [{ type: 'text', text: `Working, step ${i}.` }] }),
+          ),
+          message('reply', 151, 'assistant', {
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: { state: 'result', toolName: 'agent_signal_send', result: { inReplyTo: 'r1' } },
+              },
+            ],
+          }),
+        ] as never[],
+      });
+
+      platformApi.setup.gatewayPaging = gatewayPaging;
+      try {
+        const requests = await agent.listOpenRequests(memory.thread, { resourceId: memory.resource });
+        expect(requests).toEqual({ open: [], due: [] });
+        const activity = await agent.listSignalActivity(memory.thread, { resourceId: memory.resource });
+        expect(activity).toEqual([
+          { kind: 'received', fromAgentId: 'planner', fromThreadId: 'p-1', requestId: 'r1' },
+          { kind: 'sent', inReplyTo: 'r1' },
+        ]);
+      } finally {
+        platformApi.setup.gatewayPaging = false;
+      }
+    },
+  );
+});
+
+describe('agent schedules', () => {
+  it('creates, lists, pauses, resumes, and deletes an agent schedule', async () => {
+    const client = platform();
+    const agent = await client.createAgent({ name: 'Reporter', instructions: 'Write the weekly report.' });
+
+    const created = await client.schedules.create({
+      agentId: agent.id,
+      cron: '0 9 * * 1',
+      prompt: 'Summarize last week.',
+      name: 'weekly-report',
+    });
+    expect(created.status).toBe('active');
+    expect(created.agentId).toBe(agent.id);
+
+    expect((await client.schedules.list({ agentId: agent.id })).map(s => s.id)).toEqual([created.id]);
+    expect(await client.schedules.list({ agentId: 'someone-else' })).toEqual([]);
+    expect(await client.schedules.get(created.id)).toMatchObject({ name: 'weekly-report' });
+
+    expect((await client.schedules.pause(created.id)).status).toBe('paused');
+    expect((await client.schedules.resume(created.id)).status).toBe('active');
+    expect(await client.schedules.listTriggers(created.id)).toEqual([]);
+
+    await client.schedules.delete(created.id);
+    expect(await client.schedules.list({ agentId: agent.id })).toEqual([]);
+    await expect(client.schedules.get(created.id)).rejects.toThrow(/404/);
+  });
+
+  it('refuses a schedule for an agent that does not exist', async () => {
+    await expect(
+      platform().schedules.create({ agentId: 'nobody', cron: '* * * * *', prompt: 'wake up' }),
+    ).rejects.toThrow(/404/);
+  });
+});
+
+describe('stored skills', () => {
+  it('creates, lists, updates, and deletes a stored skill', async () => {
+    const client = platform();
+    const skill = await client.skills.create({
+      name: 'Release notes',
+      description: 'How this team writes release notes.',
+      instructions: '# Release notes\nLead with the user-facing change.',
+    });
+    expect(skill.name).toBe('Release notes');
+
+    const page = await client.skills.list();
+    expect(page.skills.map(s => s.id)).toContain(skill.id);
+    expect(page.hasMore).toBe(false);
+
+    // The list route's only visibility filter is `public`. This fixture has no author identity,
+    // and an authorless create is forced public regardless of the requested visibility
+    // (private skills belong to an author), so both skills list under the filter.
+    const privateSkill = await client.skills.create({
+      id: 'private-notes',
+      name: 'Private notes',
+      description: 'Not for the library.',
+      instructions: '# Private',
+      visibility: 'private',
+    });
+    expect(privateSkill.visibility).toBe('public');
+    const publicOnly = (await client.skills.list({ visibility: 'public' })).skills.map(s => s.id);
+    expect(publicOnly).toEqual(expect.arrayContaining([skill.id, privateSkill.id]));
+    await client.skills.delete(privateSkill.id);
+
+    const updated = await client.skills.update(skill.id, { instructions: '# Release notes\nName the agent too.' });
+    expect(updated.instructions).toBe('# Release notes\nName the agent too.');
+
+    await client.skills.delete(skill.id);
+    expect((await client.skills.list()).skills.map(s => s.id)).not.toContain(skill.id);
+    await expect(client.skills.update(skill.id, { description: 'gone' })).rejects.toThrow(/404/);
+    await expect(client.skills.delete(skill.id)).rejects.toThrow(/404/);
   });
 });
 

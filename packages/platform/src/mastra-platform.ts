@@ -37,6 +37,8 @@ import {
   waitUntilReady,
 } from './provisioning/index';
 import type { WaitOptions } from './provisioning/index';
+import { PlatformSchedules } from './schedules';
+import { PlatformSkills } from './skills';
 
 export interface PlatformStorageOptions {
   /** The storage's id in Mastra. Defaults to the database id. */
@@ -153,6 +155,8 @@ export class MastraProject {
   readonly #projectId: string | undefined;
   #project: ProjectServices | undefined;
   #datasets: PlatformDatasets | undefined;
+  #schedules: PlatformSchedules | undefined;
+  #skills: PlatformSkills | undefined;
 
   constructor(options: MastraProjectOptions = {}) {
     const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, new.target.name);
@@ -316,6 +320,24 @@ export class MastraProject {
     return this.#datasets;
   }
 
+  /**
+   * The project's agent schedules — standing instructions that run a managed agent on a cadence.
+   * Needs managed agents set up.
+   */
+  get schedules(): PlatformSchedules {
+    this.#schedules ??= new PlatformSchedules(this.#services.client);
+    return this.#schedules;
+  }
+
+  /**
+   * The project's stored skills — reusable instruction sets managed agents attach by reference.
+   * Needs managed agents set up.
+   */
+  get skills(): PlatformSkills {
+    this.#skills ??= new PlatformSkills(this.#services.client);
+    return this.#skills;
+  }
+
   /** Whether the project is set up to run managed agents. */
   async agentsSetupStatus(): Promise<ManagedAgentsSetupStatus> {
     return (await this.#api.request<{ status: ManagedAgentsSetupStatus }>('GET', `${this.#agentsPath}/setup`)).status;
@@ -365,6 +387,18 @@ export class MastraProject {
         { cause: error },
       );
     }
+  }
+
+  /**
+   * Deletes a managed agent by id, along with its workspace bucket and Gateway key, without
+   * reading it first.
+   */
+  async deleteAgent(agentId: string): Promise<void> {
+    // The API answers 204 with no body; `stream` returns the response instead of parsing JSON.
+    await this.#services.client.request(`/agents/${encodeURIComponent(agentId)}`, {
+      method: 'DELETE',
+      stream: true,
+    });
   }
 
   /**

@@ -45,6 +45,8 @@ function platformServices() {
   const threads = new Map<string, { id: string; resourceId: string; title: string }>();
   const messages = new Map<string, unknown[]>();
   const sandboxes = new Map<string, { environmentId: string }>();
+  const sshLeases: { sandboxId: string; publicKey: string }[] = [];
+  let sshLeaseFailure: { status: number; error: { type: string; message: string } } | undefined;
   const filesystems = new Map([
     ['fs_ready', { status: 'ready', bucketName: 'production-docs', error: null }],
     ['fs_new', { status: 'provisioning', bucketName: null, error: null }],
@@ -252,6 +254,37 @@ function platformServices() {
       );
     }
 
+    // —— Workspace proxy: authorize a public key and answer with an SSH lease ——
+    if ((m = path.match(/^\/v1\/e2b\/projects\/([^/]+)\/sandbox\/([^/]+)\/ssh-lease$/)) && method === 'POST') {
+      if (m[1] !== PROJECT_ID || !sandboxes.has(m[2]!)) {
+        return send(404, { error: { type: 'not_found', message: 'sandbox not found' } });
+      }
+      // Mirrors the proxy's `sshLeaseBodySchema`: one OpenSSH public key line.
+      if (
+        typeof body.publicKey !== 'string' ||
+        !/^ssh-ed25519 [A-Za-z0-9+/]+={0,3}( [^\r\n]*)?$/.test(body.publicKey)
+      ) {
+        return send(400, {
+          error: { type: 'invalid_request', message: 'publicKey must be one OpenSSH public key line' },
+        });
+      }
+      if (sshLeaseFailure) {
+        const failure = sshLeaseFailure;
+        sshLeaseFailure = undefined;
+        return send(failure.status, { error: failure.error });
+      }
+      sshLeases.push({ sandboxId: m[2]!, publicKey: body.publicKey });
+      return send(200, {
+        provider: 'e2b',
+        sandboxId: m[2],
+        providerResourceId: `e2b_${m[2]}`,
+        url: `wss://proxy.example/tunnel/${m[2]}`,
+        headers: { 'x-sandbox-port-key': `port-key-${sshLeases.length}` },
+        user: 'user',
+        expiresAt: '2030-01-01T00:00:00.000Z',
+      });
+    }
+
     // —— Workspace proxy ——
     if ((m = path.match(/^\/v1\/e2b\/projects\/([^/]+)\/sandbox(?:\/([^/]+))?(\/exec-lease)?$/))) {
       if (m[1] !== PROJECT_ID) return send(404, { error: { type: 'not_found', message: 'project not found' } });
@@ -294,6 +327,11 @@ function platformServices() {
     server,
     connections,
     sandboxes,
+    sshLeases,
+    /** The next SSH lease request fails with this proxy error. */
+    failNextSshLease(status: number, error: { type: string; message: string }) {
+      sshLeaseFailure = { status, error };
+    },
     /** The end user finishes signing in to the provider. */
     completeSignIn(connectionId: string) {
       connections.get(connectionId)!.status = 'active';
@@ -544,6 +582,65 @@ describe('MastraPlatform services', () => {
       const sandboxCount = services.sandboxes.size;
       await expect(platform().getSandbox('', { environmentId: 'env_1' })).rejects.toThrow('sandboxId is required');
       expect(services.sandboxes.size).toBe(sandboxCount);
+    });
+
+    it('leases SSH access to a sandbox by authorizing a public key', async () => {
+      services.sandboxes.set('sbx_ssh', { environmentId: 'env_1' });
+      const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderKeyForTests workstation';
+
+      const lease = await platform().sandboxes.createSshLease('sbx_ssh', { publicKey });
+
+      expect(services.sshLeases).toEqual([{ sandboxId: 'sbx_ssh', publicKey }]);
+      expect(lease).toEqual({
+        provider: 'e2b',
+        sandboxId: 'sbx_ssh',
+        providerResourceId: 'e2b_sbx_ssh',
+        url: 'wss://proxy.example/tunnel/sbx_ssh',
+        headers: { 'x-sandbox-port-key': 'port-key-1' },
+        user: 'user',
+        expiresAt: '2030-01-01T00:00:00.000Z',
+      });
+    });
+
+    it('surfaces the proxy error when a key is malformed or SSH is not available', async () => {
+      services.sandboxes.set('sbx_ssh_err', { environmentId: 'env_1' });
+      const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderKeyForTests workstation';
+      const { sandboxes } = platform();
+      const leased = services.sshLeases.length;
+
+      await expect(sandboxes.createSshLease('sbx_ssh_err', { publicKey: 'not a key' })).rejects.toMatchObject({
+        name: 'PlatformApiError',
+        status: 400,
+        code: 'invalid_request',
+      });
+
+      services.failNextSshLease(501, { type: 'ssh_unsupported', message: 'SSH is not available for e2b sandboxes' });
+      await expect(sandboxes.createSshLease('sbx_ssh_err', { publicKey })).rejects.toMatchObject({
+        status: 501,
+        code: 'ssh_unsupported',
+      });
+
+      services.failNextSshLease(409, {
+        type: 'ssh_unavailable',
+        message: 'This sandbox was created from an image without SSH. Create a new sandbox to use SSH.',
+      });
+      await expect(sandboxes.createSshLease('sbx_ssh_err', { publicKey })).rejects.toMatchObject({
+        status: 409,
+        code: 'ssh_unavailable',
+      });
+
+      await expect(sandboxes.createSshLease('sbx_missing', { publicKey })).rejects.toMatchObject({ status: 404 });
+      expect(services.sshLeases.length).toBe(leased);
+    });
+
+    it('stops a lease request at its signal', async () => {
+      services.sandboxes.set('sbx_ssh_abort', { environmentId: 'env_1' });
+      const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderKeyForTests workstation';
+      const leased = services.sshLeases.length;
+      await expect(
+        platform().sandboxes.createSshLease('sbx_ssh_abort', { publicKey, signal: AbortSignal.abort() }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(services.sshLeases.length).toBe(leased);
     });
   });
 });

@@ -41,6 +41,8 @@ export type {
   PlatformSandboxPage,
   PlatformSandboxExecOptions,
   PlatformSandboxExecResult,
+  PlatformSandboxSshLeaseOptions,
+  PlatformSandboxSshLease,
 } from './provisioning/index';
 export { PlatformGateway } from './gateway/index';
 export type {
@@ -86,6 +88,18 @@ export type {
   PlatformUnknownInstructionBlock,
 } from './agents/configuration';
 export { PlatformAgentConversation } from './agents/conversation';
+export { PlatformSchedules } from './schedules';
+export type { PlatformScheduleListParams, PlatformScheduleTrigger } from './schedules';
+export { PlatformSkills } from './skills';
+export type {
+  CreatePlatformSkillInput,
+  PlatformSkillListParams,
+  PlatformSkillPage,
+  PlatformStoredSkill,
+  UpdatePlatformSkillInput,
+} from './skills';
+export { signalActivityIn, signalRequestsIn } from './agents/signals';
+export type { PlatformSignalEvent, PlatformSignalRequest, PlatformSignalRequests } from './agents/signals';
 export { PlatformOwnedConnections } from './connections';
 export type { PlatformConnectLaunch, PlatformConnectProvider, PlatformOwnedConnection } from './connections';
 export { WorkstationAssistant, PlatformAssistantSetupError, redactForModel } from './assistant/index';
