@@ -359,19 +359,19 @@ interface ScoreEvent {
 
 <PropertiesTable
   props={[
-  {
-    name: 'type',
-    type: "'score'",
-    description: 'Identifies this observability bus event as a score signal.',
-    required: true,
-  },
-  {
-    name: 'score',
-    type: 'ExportedScore',
-    description: 'The score payload received by exporters.',
-    required: true,
-  },
-]}
+    {
+      name: 'type',
+      type: "'score'",
+      description: 'Identifies this observability bus event as a score signal.',
+      required: true,
+    },
+    {
+      name: 'score',
+      type: 'ExportedScore',
+      description: 'The score payload received by exporters.',
+      required: true,
+    },
+  ]}
 />
 
 ### `ExportedScore`
@@ -403,94 +403,94 @@ interface ExportedScore {
 
 <PropertiesTable
   props={[
-  {
-    name: 'scoreId',
-    type: 'string',
-    description: 'Unique identifier for this score event, generated at emission time.',
-    required: true,
-  },
-  {
-    name: 'timestamp',
-    type: 'Date',
-    description:
-      'When the score was recorded. Exporters receive a Date object, which serializes to an ISO 8601 string through JSON.',
-    required: true,
-  },
-  {
-    name: 'traceId',
-    type: 'string',
-    description: 'Trace that anchors the scored target when available.',
-  },
-  {
-    name: 'spanId',
-    type: 'string',
-    description: 'Span anchor when the score is about a specific span.',
-  },
-  {
-    name: 'scorerId',
-    type: 'string',
-    description: 'Stable scorer identifier, such as a slug or registry key.',
-    required: true,
-  },
-  {
-    name: 'scorerName',
-    type: 'string',
-    description: 'Human-readable display name of the scorer.',
-  },
-  {
-    name: 'scorerVersion',
-    type: 'string',
-    description: 'Free-form scorer version string.',
-  },
-  {
-    name: 'source',
-    type: 'string',
-    description: 'Deprecated compatibility field. Use scoreSource for new exporters.',
-  },
-  {
-    name: 'scoreSource',
-    type: 'string',
-    description:
-      'Free-form string identifier for how the score was produced. Common values include manual, automated, and experiment.',
-  },
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Numeric score value. Range depends on the scorer.',
-    required: true,
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description: 'Human-readable explanation of the score.',
-  },
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'Deprecated compatibility field. Use correlationContext.experimentId when present.',
-  },
-  {
-    name: 'scoreTraceId',
-    type: 'string',
-    description: 'Trace ID of the scoring run itself, useful for debugging score generation.',
-  },
-  {
-    name: 'targetEntityType',
-    type: 'EntityType',
-    description: 'Mastra observability entity type the scorer evaluated when known.',
-  },
-  {
-    name: 'correlationContext',
-    type: 'CorrelationContext',
-    description: 'Canonical correlation context for entity hierarchy, execution, deployment, and experiment metadata.',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description:
-      'User-defined metadata inherited from the scored span or trace and merged with score-specific metadata. Score-specific keys override inherited keys on collision.',
-  },
-]}
+    {
+      name: 'scoreId',
+      type: 'string',
+      description: 'Unique identifier for this score event, generated at emission time.',
+      required: true,
+    },
+    {
+      name: 'timestamp',
+      type: 'Date',
+      description:
+        'When the score was recorded. Exporters receive a Date object, which serializes to an ISO 8601 string through JSON.',
+      required: true,
+    },
+    {
+      name: 'traceId',
+      type: 'string',
+      description: 'Trace that anchors the scored target when available.',
+    },
+    {
+      name: 'spanId',
+      type: 'string',
+      description: 'Span anchor when the score is about a specific span.',
+    },
+    {
+      name: 'scorerId',
+      type: 'string',
+      description: 'Stable scorer identifier, such as a slug or registry key.',
+      required: true,
+    },
+    {
+      name: 'scorerName',
+      type: 'string',
+      description: 'Human-readable display name of the scorer.',
+    },
+    {
+      name: 'scorerVersion',
+      type: 'string',
+      description: 'Free-form scorer version string.',
+    },
+    {
+      name: 'source',
+      type: 'string',
+      description: 'Deprecated compatibility field. Use scoreSource for new exporters.',
+    },
+    {
+      name: 'scoreSource',
+      type: 'string',
+      description:
+        'Free-form string identifier for how the score was produced. Common values include manual, automated, and experiment.',
+    },
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Numeric score value. Range depends on the scorer.',
+      required: true,
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description: 'Human-readable explanation of the score.',
+    },
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'Deprecated compatibility field. Use correlationContext.experimentId when present.',
+    },
+    {
+      name: 'scoreTraceId',
+      type: 'string',
+      description: 'Trace ID of the scoring run itself, useful for debugging score generation.',
+    },
+    {
+      name: 'targetEntityType',
+      type: 'EntityType',
+      description: 'Mastra observability entity type the scorer evaluated when known.',
+    },
+    {
+      name: 'correlationContext',
+      type: 'CorrelationContext',
+      description: 'Canonical correlation context for entity hierarchy, execution, deployment, and experiment metadata.',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description:
+        'User-defined metadata inherited from the scored span or trace and merged with score-specific metadata. Score-specific keys override inherited keys on collision.',
+    },
+  ]}
 />
 
 `traceId` and `spanId` identify the trace or span being scored. `scoreTraceId`

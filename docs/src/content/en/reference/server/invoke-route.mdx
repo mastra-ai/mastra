@@ -57,68 +57,68 @@ function invokeRoute(route: ServerRoute, options: InvokeRouteOptions): Promise<I
 
 <PropertiesTable
   content={[
-  {
-    name: 'route',
-    type: 'ServerRoute',
-    description:
-      "The route to run, such as one created with [`createRoute()`](/reference/server/create-route) or exported from `@mastra/server/handlers/*`. Must have `responseType: 'json'`.",
-    isOptional: false,
-  },
-  {
-    name: 'options.mastra',
-    type: 'Mastra',
-    description: 'The Mastra instance the route runs against.',
-    isOptional: false,
-  },
-  {
-    name: 'options.requestContext',
-    type: 'RequestContext',
-    description:
-      "The caller's request context, already authenticated by Mastra server auth. Its user, permissions, and auth mode decide what the caller may do.",
-    isOptional: false,
-  },
-  {
-    name: 'options.pathParams',
-    type: 'Record<string, string>',
-    description: "Path parameters, validated against the route's `pathParamSchema`.",
-    isOptional: true,
-  },
-  {
-    name: 'options.query',
-    type: 'Record<string, string | string[]>',
-    description: "Query parameters, validated against the route's `queryParamSchema`. Use an array for a repeated key.",
-    isOptional: true,
-  },
-  {
-    name: 'options.body',
-    type: 'unknown',
-    description: "Request body, validated against the route's `bodySchema`.",
-    isOptional: true,
-  },
-  {
-    name: 'options.abortSignal',
-    type: 'AbortSignal',
-    description: 'Cancels the route handler.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'route',
+      type: 'ServerRoute',
+      description:
+        "The route to run, such as one created with [`createRoute()`](/reference/server/create-route) or exported from `@mastra/server/handlers/*`. Must have `responseType: 'json'`.",
+      isOptional: false,
+    },
+    {
+      name: 'options.mastra',
+      type: 'Mastra',
+      description: 'The Mastra instance the route runs against.',
+      isOptional: false,
+    },
+    {
+      name: 'options.requestContext',
+      type: 'RequestContext',
+      description:
+        "The caller's request context, already authenticated by Mastra server auth. Its user, permissions, and auth mode decide what the caller may do.",
+      isOptional: false,
+    },
+    {
+      name: 'options.pathParams',
+      type: 'Record<string, string>',
+      description: "Path parameters, validated against the route's `pathParamSchema`.",
+      isOptional: true,
+    },
+    {
+      name: 'options.query',
+      type: 'Record<string, string | string[]>',
+      description: "Query parameters, validated against the route's `queryParamSchema`. Use an array for a repeated key.",
+      isOptional: true,
+    },
+    {
+      name: 'options.body',
+      type: 'unknown',
+      description: "Request body, validated against the route's `bodySchema`.",
+      isOptional: true,
+    },
+    {
+      name: 'options.abortSignal',
+      type: 'AbortSignal',
+      description: 'Cancels the route handler.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'status',
-    type: 'number',
-    description: 'The HTTP status the route would have answered with, such as `200`, `400`, `401`, or `403`.',
-  },
-  {
-    name: 'body',
-    type: 'unknown',
-    description: "The route's response body, or an error body when a check fails or the handler throws.",
-  },
-]}
+    {
+      name: 'status',
+      type: 'number',
+      description: 'The HTTP status the route would have answered with, such as `200`, `400`, `401`, or `403`.',
+    },
+    {
+      name: 'body',
+      type: 'unknown',
+      description: "The route's response body, or an error body when a check fails or the handler throws.",
+    },
+  ]}
 />
 
 Failed checks and errors thrown by the handler are returned as a status and body, not thrown. The exception is a request schema that fails with an error other than a `ZodError`: that error is thrown.

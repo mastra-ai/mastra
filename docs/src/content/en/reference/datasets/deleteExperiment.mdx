@@ -30,12 +30,12 @@ The experiment must belong to the dataset. A missing experiment or an experiment
 
 <PropertiesTable
   content={[
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the experiment to delete.',
-  },
-]}
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the experiment to delete.',
+    },
+  ]}
 />
 
 Returns `Promise<void>`, which resolves when deletion completes.
@@ -62,24 +62,24 @@ When `organizationId` or `projectId` is provided, deletion is scoped to those va
 
 <PropertiesTable
   content={[
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the experiment to delete.',
-  },
-  {
-    name: 'organizationId',
-    type: 'string',
-    isOptional: true,
-    description: 'Organization ID used to scope the deletion.',
-  },
-  {
-    name: 'projectId',
-    type: 'string',
-    isOptional: true,
-    description: 'Project ID used to scope the deletion.',
-  },
-]}
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the experiment to delete.',
+    },
+    {
+      name: 'organizationId',
+      type: 'string',
+      isOptional: true,
+      description: 'Organization ID used to scope the deletion.',
+    },
+    {
+      name: 'projectId',
+      type: 'string',
+      isOptional: true,
+      description: 'Project ID used to scope the deletion.',
+    },
+  ]}
 />
 
 Returns `Promise<void>`, which resolves when deletion completes or when a tenancy-scoped request doesn't match the experiment.
