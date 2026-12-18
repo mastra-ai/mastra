@@ -1,6 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { archiveOperations } from '../../storage/domains/knowledge/withdrawal';
+import type { collect } from './collect';
 import type { Ref, Stamp, Entity, Config } from './evidence';
 
 import { check, frame, sameIdentity, sha } from './v1';

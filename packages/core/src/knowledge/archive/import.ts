@@ -130,7 +130,7 @@ export async function importKnowledgeArchive(options: KnowledgeImportOptions): P
           BigInt(current.generation) >= BigInt(manifest.identity.generation) &&
           BigInt(current.withdrawalWatermark) >= BigInt(manifest.identity.withdrawalWatermark),
       );
-      check((await authority.authorize(source, structuredClone(current), structuredClone(config))) === true);
+      check((await authority.authorize(structuredClone(current), structuredClone(config))) === true);
       const stamp = {
         namespaceId: current.sourceNamespace,
         generation: current.generation,
