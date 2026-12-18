@@ -118,6 +118,34 @@ describe('Knowledge semantic search', () => {
     expect(vector.ids()).toEqual(ids);
   });
 
+  it('preserves source ownership when the lease expires while acquiring the embedding lock', async () => {
+    const { page } = await knowledge.upsertPage({
+      scope: 'org:acme',
+      path: 'returns',
+      name: 'Returns',
+      body: 'refund',
+    });
+    await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+    const manifest = new SemanticManifest(store, vector, 'test');
+    const rows = await manifest.list('source:', 1);
+    const ids = vector.ids();
+    expect(rows).toHaveLength(1);
+    expect(ids).toHaveLength(1);
+    let current = true;
+    vi.spyOn(store, 'lockEmbeddingSource').mockImplementationOnce(async () => {
+      current = false;
+    });
+    const result = await knowledge.reconcileSearchSource({
+      source: { kind: 'page', id: page.id },
+      isCurrent: async () => current,
+    });
+    expect(current).toBe(false);
+    expect(result.status).toBe('retry');
+    expect(await manifest.list('source:', 1)).toEqual(rows);
+    expect(await manifest.list('debt:', 1)).toEqual([]);
+    expect(vector.ids()).toEqual(ids);
+  });
+
   it('does not publish a superseded source after vector I/O', async () => {
     const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
     const { page } = await host.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
