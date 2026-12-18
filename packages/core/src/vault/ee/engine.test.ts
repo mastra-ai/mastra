@@ -37,6 +37,8 @@ async function setup(revokeOnForward = true, resolve?: import('./index').Credent
     sources: [
       {
         id: 'github',
+        hosts: ['example.com', '*.example.com'],
+        authorize: async () => true,
         resolve:
           resolve ??
           (async () => {
@@ -263,6 +265,8 @@ it('validates stored credentials and matches wildcard subdomains only', async ()
     sources: [
       {
         id: 'github',
+        hosts: ['example.com', '*.example.com'],
+        authorize: async () => true,
         async resolve() {
           return { headers: { authorization: 'private' } };
         },

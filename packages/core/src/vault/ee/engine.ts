@@ -24,6 +24,13 @@ function hostMatches(pattern: string, host: string) {
   const p = pattern.toLowerCase();
   return p.startsWith('*.') ? host.endsWith(p.slice(1)) && host.length > p.length - 1 : host === p;
 }
+/** True when every host matched by `inner` is also matched by `outer`. */
+function hostCovers(outer: string, inner: string) {
+  const o = outer.toLowerCase();
+  const i = inner.toLowerCase();
+  if (!i.startsWith('*.')) return hostMatches(o, i);
+  return o === i || (o.startsWith('*.') && hostMatches(o, i.slice(2)));
+}
 function requireLicense() {
   if (!isEEEnabled()) throw new Error('Vault requires a Mastra Enterprise License in production');
 }
@@ -50,6 +57,8 @@ function stripTransportHeaders(headers: Headers) {
 }
 /** Re-resolve cached credentials this long before they expire. */
 const REFRESH_MARGIN_MS = 60_000;
+/** Longest a resolved source credential is reused before the source is asked again. */
+const MAX_CACHE_MS = 60_000;
 /** Largest request body the proxy will buffer or forward. Larger bodies return HTTP 413. */
 export const DEFAULT_VAULT_MAX_BODY_BYTES = 1_048_576;
 
@@ -159,7 +168,7 @@ export class Vault implements VaultBroker {
   readonly #opts: VaultOptions;
   readonly #signer: GrantSigner;
   readonly #box?: SecretBox;
-  readonly #cache = new Map<string, ResolvedCredential>();
+  readonly #cache = new Map<string, ResolvedCredential & { until: number }>();
   readonly #pending = new Map<string, symbol>();
   constructor(opts: VaultOptions) {
     requireLicense();
@@ -238,6 +247,32 @@ export class Vault implements VaultBroker {
             throw new TypeError('Expected JSON credential parameters');
           validateParams(credential.params);
         }
+        let grantHosts: string[];
+        if (credential.type === 'static') {
+          if (!Array.isArray(hosts) || hosts.length === 0) throw new TypeError('Static Vault grants require hosts');
+          grantHosts = hosts;
+        } else {
+          const source = this.#opts.sources?.find(s => s.id === credential.source);
+          if (!source) throw new Error(`Unknown Vault credential source: ${credential.source}`);
+          const sourceHosts = [...source.hosts];
+          if (sourceHosts.length === 0) throw new Error(`Vault credential source ${source.id} declares no hosts`);
+          grantHosts = hosts ?? sourceHosts;
+          if (!Array.isArray(grantHosts) || grantHosts.length === 0)
+            throw new TypeError('Vault grant hosts must be a non-empty array');
+          const outside = grantHosts.filter(h => !sourceHosts.some(s => hostCovers(s, h)));
+          if (outside.length) throw new Error(`Hosts not allowed by source ${source.id}: ${outside.join(', ')}`);
+          let ok: unknown = false;
+          try {
+            ok = await source.authorize({
+              scope: { orgId, projectId, environmentId },
+              owner: structuredClone(owner),
+              params: structuredClone(credential.params ?? {}),
+            });
+          } catch {
+            ok = false;
+          }
+          if (ok !== true) throw new Error(`Credential source ${source.id} refused the grant`);
+        }
         const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
           id,
           orgId,
@@ -246,7 +281,7 @@ export class Vault implements VaultBroker {
           ownerKind: owner.kind,
           ownerId: owner.id,
           label,
-          hosts,
+          hosts: grantHosts,
           ...(delegateAgentId !== undefined && { delegateAgentId }),
           createdAt: new Date(),
           credential:
@@ -477,9 +512,10 @@ export class Vault implements VaultBroker {
     const credential = grant.credential;
     const source = this.#opts.sources?.find(s => s.id === credential.source);
     if (!source) return deny(502, 'source_failed');
+    if (!source.hosts.some(h => hostMatches(h, url.hostname))) return deny(403, 'host_not_allowed');
     const cacheKey = JSON.stringify([grant.id, credential, url.hostname, revisions?.[grant.id]]) + ':' + sessionId;
     const cached = this.#cache.get(cacheKey);
-    if (!forceRefresh && cached?.expiresAt && cached.expiresAt.getTime() - REFRESH_MARGIN_MS > Date.now()) {
+    if (!forceRefresh && cached && cached.until > Date.now()) {
       return { ok: true, session, grant, headers: { ...cached.headers } };
     }
     const marker = Symbol();
@@ -493,9 +529,9 @@ export class Vault implements VaultBroker {
         forceRefresh,
       });
       if (this.#pending.get(cacheKey) !== marker) return { ok: true, session, grant, headers: resolved.headers };
-      const ttl = (resolved.expiresAt?.getTime() ?? 0) - Date.now() - REFRESH_MARGIN_MS;
+      const ttl = Math.min((resolved.expiresAt?.getTime() ?? 0) - Date.now() - REFRESH_MARGIN_MS, MAX_CACHE_MS);
       if (ttl > 0) {
-        const entry = structuredClone(resolved);
+        const entry = { ...structuredClone(resolved), until: Date.now() + ttl };
         this.#cache.set(cacheKey, entry);
         const timer = setTimeout(
           () => {
