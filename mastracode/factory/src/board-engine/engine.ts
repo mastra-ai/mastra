@@ -219,7 +219,8 @@ export interface FactoryBoardEngine {
 
 /** A move taken on to settle later under `inputId`, or one answered right away. */
 export type FactorySubmittedMove =
-  { inputId: string; settled: Promise<FactoryTransitionResult> } | { answered: FactoryTransitionResult };
+  | { inputId: string; settled: Promise<FactoryTransitionResult> }
+  | { answered: FactoryTransitionResult };
 
 /** The services an engine is built from; the host's `boardEngine` factory receives them. */
 export interface FactoryBoardEngineContext {
