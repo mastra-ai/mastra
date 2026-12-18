@@ -256,6 +256,21 @@ export type MCPClientInfo = {
   version?: string;
 };
 
+/** Options for tracking the progress of tool calls. */
+export type ProgressTrackingOptions = {
+  /**
+   * Total time in milliseconds the `tools/call` request of a progress-tracked tool call may run,
+   * however much progress it reports. Defaults to the greater of five minutes and the server's
+   * `timeout`, so enabling progress tracking never shortens a call's timeout.
+   *
+   * Time spent answering input rounds the server returns as `input_required` results doesn't
+   * count. Input requests an older (pre-2026-07-28) server sends while the call is running do
+   * count, because nothing links them to the call. When the server answers with a task, waiting
+   * for the task isn't covered either: `tasks.maxWaitMs` bounds that wait.
+   */
+  maxDuration?: number;
+};
+
 /**
  * Base options common to all MCP server definitions.
  */
@@ -290,7 +305,16 @@ export type BaseServerOptions = {
    * @default 'info'
    */
   serverLogLevel?: LoggingLevel;
-  /** Whether to enable progress tracking (default: false) */
+  /**
+   * Tracks progress of tool calls. Setting it (even to `{}`) sends a `progressToken` with each
+   * tool call, and every progress update the server reports restarts the request `timeout`.
+   */
+  progressTracking?: ProgressTrackingOptions;
+  /**
+   * Whether to enable progress tracking (default: false).
+   *
+   * @deprecated Use `progressTracking: {}` instead. `progressTracking` wins when both are set.
+   */
   enableProgressTracking?: boolean;
   /**
    * Returns the W3C `traceparent`, `tracestate` and `baggage` values to attach

@@ -14,6 +14,7 @@ export type {
   MCPInputRequestHandler,
   MCPServerImplementation,
   ProgressHandler,
+  ProgressTrackingOptions,
   InternalMastraMCPClientOptions,
   RequireToolApproval,
   RequireToolApprovalFn,

@@ -175,6 +175,29 @@ describe('InternalMastraMCPClient - input rounds', () => {
     expect(journal.rounds).toEqual(['start', 'address', 'confirm']);
   });
 
+  it('does not count time spent answering input rounds toward progressTracking.maxDuration', async () => {
+    const inputRequests: MCPInputRequestHandler = async ({ params }) => {
+      if (params.mode === 'url') return { action: 'decline' };
+      // A person answering each round takes longer than the per-request timeout, and both
+      // rounds together take longer than the total cap.
+      await new Promise(resolve => setTimeout(resolve, 900));
+      if (params.message === 'Delivery address?') return { action: 'accept', content: { address: '1 Main St' } };
+      return { action: 'accept', content: { ok: true } };
+    };
+    client = new InternalMastraMCPClient({
+      name: 'slow-rounds',
+      server: { url: served.url, inputRequests, progressTracking: { maxDuration: 1500 } },
+      timeout: 800,
+    });
+    await client.connect();
+
+    const tools = await client.tools();
+    const result = await tools.bookDelivery!.execute!({ opKey: 'op-slow' });
+
+    expect(result).toEqual({ status: 'booked', address: '1 Main St', writes: 1 });
+    expect(journal.rounds).toEqual(['start', 'address', 'confirm']);
+  });
+
   it('fails the call when the handler declines a round', async () => {
     client = new InternalMastraMCPClient({
       name: 'decline',
