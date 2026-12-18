@@ -1,5 +1,255 @@
 # @mastra/core
 
+## 1.92.0-alpha.0
+
+### Minor Changes
+
+- Vault credential sources now declare the hosts they serve and confirm grant ownership. A source grant can omit `hosts` to use the source's list, or pass a subset to narrow it. Hosts outside the source's list are refused when the grant is created and on every request. Each source's `authorize()` runs once at grant creation and must return `true` before the grant is stored. Source credentials are reused for at most 60 seconds. ([#33821](https://github.com/mastra-ai/mastra/pull/33821))
+
+  ```ts
+  const vault = new Vault({
+    storage,
+    signer,
+    sources: [
+      {
+        id: 'github',
+        hosts: ['api.github.com'],
+        authorize: async ({ owner, params }) => connections.isOwnedBy(params.connectionId, owner),
+        resolve: async ({ grant }) => ({ headers: { authorization: `Bearer ${await tokenFor(grant)}` } }),
+      },
+    ],
+  });
+
+  await vault.grants.create({
+    orgId,
+    userId,
+    label: 'GitHub',
+    credential: { type: 'source', source: 'github', params: { connectionId } },
+  });
+  ```
+
+- Vault grants can now be owned by an agent, and a user-owned grant can name one agent allowed to use it. ([#33821](https://github.com/mastra-ai/mastra/pull/33821))
+
+  ```ts
+  // Alice lets her PR reviewer agent use her GitHub connection
+  await vault.grants.create({
+    orgId: 'org_1',
+    userId: 'user_alice',
+    delegateAgentId: 'agent_pr_reviewer',
+    label: 'GitHub for PR Reviewer',
+    hosts: ['api.github.com'],
+    credential: { type: 'source', source: 'mastra-connect', params: { connectionId: 'conn_1' } },
+  });
+
+  // The deploy bot has its own credential
+  await vault.grants.create({
+    orgId: 'org_1',
+    agentId: 'agent_deploy_bot',
+    label: 'Deploy',
+    hosts: ['api.github.com'],
+    credential,
+  });
+  ```
+
+  A user-owned grant without `delegateAgentId` is usable only by that user; agents acting for the user are refused. The delegate agent can use it only while acting for the owner. To allow another agent, create another grant; revoking one leaves the others intact. Agent-owned grants are usable only by that agent. Org-owned grants are removed. `delegateAgentId` is covered by the grant's integrity MAC, and `VAULT_GRANTS_SCHEMA` gains a nullable `delegateAgentId` column that storage adapters must persist.
+
+- Evented agents now store new runs in workflow storage version 2 by default. Version 2 writes only what changed at each step, so an evented run publishes far fewer bytes. For one tool call followed by text, the `workflows` topic carried about 1.7 MB on version 1 and about 230 KB on version 2 (#30236). ([#33797](https://github.com/mastra-ai/mastra/pull/33797))
+
+  This applies to `new Agent({ durable: { executionEngine: 'evented' } })`, to agents that get the evented engine from `Mastra`'s `durable` default, and to `createEventedAgent`. Agents on the default engine still store new runs as version 1. Runs keep the version they were created with, so suspended version 1 runs resume as before. On a storage adapter without version 2 support, new runs are stored as version 1 without a warning. A warning is only logged when you set `storageVersion: 2` yourself.
+
+  `createDurableAgent` and `createEventedAgent` now also take `storageVersion` from `Mastra`'s `durable` option when they don't set their own, as native agents already did.
+
+  **Upgrade every process first.** Every process that shares the storage must run `@mastra/core` 1.84.0 or later, the first release that can run evented agents on storage version 2 (#29370). Older processes can't continue version 2 runs, so a rolling deploy from an older version, or a rollback below 1.84.0, can leave runs that their workers can't finish. Keep `storageVersion: 1` until every process is upgraded:
+
+  ```ts
+  const agent = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'You write articles.',
+    model: 'openai/gpt-6.2-sol',
+    durable: { executionEngine: 'evented', storageVersion: 1 },
+  });
+
+  // Or for every agent that doesn't set its own:
+  const mastra = new Mastra({ durable: { storageVersion: 1 } });
+  ```
+
+  Deprecated `createDurableAgent` and `createEventedAgent`. Set `durable.executionEngine` on the agent instead. The `durable` option takes the same `pubsub`, `cache`, `maxSteps`, `cleanupTimeoutMs`, `shouldCache`, `shouldPersistSnapshot` and `storageVersion` settings.
+
+  ```ts
+  // Before
+  const durableAgent = createDurableAgent({ agent, maxSteps: 10 });
+  const eventedAgent = createEventedAgent({ agent });
+
+  // After
+  const durableAgent = new Agent({ ...config, durable: { executionEngine: 'default', maxSteps: 10 } });
+  const eventedAgent = new Agent({ ...config, durable: { executionEngine: 'evented' } });
+  ```
+
+  `stream()` on the agent returns the model output itself, so read `stream.text` where the wrapper gave you `result.output.text`.
+
+- Added the optional `onSpanFilteredEvent` hook for observability exporters. Mastra calls it when a span ends and its end is not exported, after its start was exported. A custom exporter that opens a span on its start event can use the hook to close that span. ([#33752](https://github.com/mastra-ai/mastra/pull/33752))
+
+  ```ts
+  class MyExporter extends BaseExporter {
+    async onSpanFilteredEvent(event: SpanFilteredEvent) {
+      this.openSpans.get(event.spanId)?.end(event.endTime);
+    }
+  }
+  ```
+
+- Added a per-tool `description` option to workspace tool config, so you can change the text the model reads for a built-in workspace tool without rewriting tools in a processor. Pass a string to replace the built-in description, or a function that receives `defaultDescription` (plus `requestContext` and `workspace`) to trim or extend it. ([#33727](https://github.com/mastra-ai/mastra/pull/33727))
+
+  ```ts
+  new Workspace({
+    sandbox,
+    tools: {
+      [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+        description: 'Run a shell command in the sandbox. It has no network access.',
+      },
+      [WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES]: {
+        description: ({ defaultDescription }) => defaultDescription.split('\n\n')[0],
+      },
+    },
+  });
+  ```
+
+  Also corrected the background `execute_command` description: leaving `timeout` out no longer claims the process keeps running, since sandboxes such as Docker apply their own default timeout.
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`dc5aa11`](https://github.com/mastra-ai/mastra/commit/dc5aa115ffb7ae2e3e8fe32ce600bf0da4db627a))
+
+- Fixed two problems with evented agent runs stored in workflow storage version 2 that fail in a worker process. ([#33807](https://github.com/mastra-ai/mastra/pull/33807))
+
+  - A message sent to the run while its failing step ran now starts the thread's next turn. Before, the run kept the thread's messages, so the message waited until the user sent another one.
+  - The model step span of the failed iteration now ends with an error. Before, it stayed open in traces.
+
+- Reduced how much a nested workflow run publishes when it ends on the evented engine with `storageVersion: 2`. The end event used to carry the run's whole state twice. It now carries the changes since the state the run last stored, which is usually nothing. For an evented or durable agent the state holds the conversation, so this was a full copy of the transcript twice per model step. In a 20-step turn with a 200 KB transcript, the `workflows` topic goes from 33.9 MB to 17.1 MB. ([#33802](https://github.com/mastra-ai/mastra/pull/33802))
+
+  A copy of a nested run's end that arrives after the run was deleted (for example a broker redelivery once the end was handled) no longer hands its result to the parent workflow a second time.
+
+  **Rolling upgrades:** while workers on an older release still run, such a late copy can reach one of them. That worker reports the nested run's final state as `{}` in the nested run's finish event: to `onWorkflowTerminal`, and on the `workflows-finish` topic unless the workflow sets `publishNestedFinish: false`. This applies only to nested workflows that don't keep their snapshot on success, such as an agent's model steps. The parent workflow's state and result are not affected. Once every worker runs this release, it no longer happens.
+
+  Related to #30236.
+
+- Fixed `publishNestedFinish: false` being ignored on the evented engine when a nested workflow's end is delivered in the publishing process without serialization. This includes `localOnly` events on a broker such as `@mastra/redis-streams` with a store that has no step guards, where each nested finish was written to the broker's `workflows-finish` topic. ([#33801](https://github.com/mastra-ai/mastra/pull/33801))
+
+## 1.91.0
+
+### Minor Changes
+
+- Added an optional `accessibility` part to `SandboxComputer`. When a workspace sandbox's computer exposes it, the workspace also emits `mastra_workspace_computer_accessibility_tree`, `mastra_workspace_computer_accessibility_act` and `mastra_workspace_computer_accessibility_set_text`, so agents can read a desktop's control tree and operate controls by ref instead of by pixels. New exports: `supportsComputerAccessibility`, `AccessibilityRefError` and the accessibility types. ([#30824](https://github.com/mastra-ai/mastra/pull/30824))
+
+  ```ts
+  import { supportsComputerAccessibility } from '@mastra/core/workspace';
+
+  if (supportsComputerAccessibility(sandbox)) {
+    const tree = await sandbox.computer.accessibility.getTree({ maxDepth: 10 });
+    const save = tree.nodes.find(node => node.role === 'push button' && node.name === 'Save');
+    if (save) await sandbox.computer.accessibility.act(save.ref, 'click');
+  }
+  ```
+
+- Added the experimental `pauseOnError` option to `Knowledge.reembed()`. Return `true` to pause on a selected embedding error before the SDK retries it. For example, pause when the provider rejects an input: ([#33709](https://github.com/mastra-ai/mastra/pull/33709))
+
+  ```ts
+  const result = await knowledge.reembed({
+    pauseOnError: error => error instanceof Error && 'statusCode' in error && error.statusCode === 422,
+  });
+  ```
+
+  If `result.paused` is true, save `result.nextCursor`. After you address the error, pass it as `cursor` with the same scope and predicate. HTTP 429 keeps its normal retry and `rateLimited` behavior. Without the option, behavior stays the same.
+
+- Added read access for Knowledge importers to their own target. `ctx.items.lookup(sourceIds)` returns what a binding stored for each item (page ID, state, name, parent and links as source IDs, body as sent with surrounding whitespace trimmed, whether a person edited it), and `ctx.knowledge` reads pages and page activity under the binding's target page only. Both are read-only and optional: hosts that don't implement the new `readItems` and `readKnowledge` hooks keep working, and the members are then undefined. ([#33122](https://github.com/mastra-ai/mastra/pull/33122))
+
+  ```ts
+  const stored = (await ctx.items.lookup?.(['meeting:1'])) ?? {};
+  if (stored['meeting:1']?.edited) {
+    // a person changed the page since the importer wrote it
+  }
+  ```
+
+  Items written before the upgrade have no stored body baseline until their next upsert.
+
+- Added `vault.recoverBindingToken()` for trusted brokers that run as multiple replicas. It returns a usable token for a binding's current session without renewing or rotating it, so replicas sharing storage no longer invalidate each other's tokens. It returns `null` once the lease has expired (call `renew()` then) and throws if the binding is revoked or its stored session fails integrity checks. ([#33808](https://github.com/mastra-ai/mastra/pull/33808))
+
+  ```ts
+  const token = await vault.recoverBindingToken({ ...bindingOptions, bindingId });
+  if (!token) {
+    const binding = await vault.getBinding({ ...bindingOptions, bindingId });
+    await binding.renew();
+  }
+  ```
+
+### Patch Changes
+
+- dependencies updates: ([#29601](https://github.com/mastra-ai/mastra/pull/29601))
+  - Updated dependency [`@ai-sdk/provider-utils-v6@npm:@ai-sdk/provider-utils@4.0.69` ↗︎](https://www.npmjs.com/package/@ai-sdk/provider-utils-v6/v/4.0.69) (from `npm:@ai-sdk/provider-utils@4.0.66`, in `dependencies`)
+  - Updated dependency [`@ai-sdk/provider-utils-v7@npm:@ai-sdk/provider-utils@5.0.92` ↗︎](https://www.npmjs.com/package/@ai-sdk/provider-utils-v7/v/5.0.92) (from `npm:@ai-sdk/provider-utils@5.0.81`, in `dependencies`)
+  - Updated dependency [`@ai-sdk/provider-v7@npm:@ai-sdk/provider@4.0.40` ↗︎](https://www.npmjs.com/package/@ai-sdk/provider-v7/v/4.0.40) (from `npm:@ai-sdk/provider@4.0.38`, in `dependencies`)
+
+- Update provider registry and model documentation with latest models and providers ([`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da))
+
+- Fixed durable agent runs not streaming the message that started them when the run's first step executes on a different process than the one that received the message. Live subscribers (such as Factory's run watcher) now see that message on every process, so Factory no longer drops a card's second "finished" report when its run moves between processes. ([#33704](https://github.com/mastra-ai/mastra/pull/33704))
+
+- Fixed a memory leak when deleting an `AgentController` session whose durable agent run was waiting on a tool suspension, such as a question to the user. The deleted session, its tools, workspace, and request context stayed in memory for the life of the process. Fixes #30743. ([#33705](https://github.com/mastra-ai/mastra/pull/33705))
+
+- Fixed evented workflow runs storing the last step's result record as the run's `result`. A successful run now stores the workflow output, as the default engine does, so `getWorkflowRunById()` returns the same `result` for both engines. ([#33730](https://github.com/mastra-ai/mastra/pull/33730))
+
+  Suspended and canceled evented runs no longer store a `result`. Runs stored before this fix keep their old `result` shape.
+
+  Fixes [#29759](https://github.com/mastra-ai/mastra/issues/29759) and [#32991](https://github.com/mastra-ai/mastra/issues/32991).
+
+- Knowledge now throws a named `KnowledgeTokenBoundError` when a page description or note text is over its token limit. Hosts can map it to a 400 by `error.name` instead of matching the message text. The message is unchanged and it is still an `Error`. ([#31525](https://github.com/mastra-ai/mastra/pull/31525))
+
+- `Mastra.stopWorkers()` now unsubscribes its user event listeners concurrently instead of one at a time, so a pubsub whose unsubscribe waits on a blocking read pays that wait once per shutdown rather than once per listener. If one unsubscribe fails, the others still complete and `stopWorkers()` rejects with that error; a later `startWorkers()` subscribes the listeners that were removed again. ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+- Fixed model call spans dropping the model's reasoning and the results of provider-executed tools such as OpenAI or Anthropic web search. `MODEL_INFERENCE` output now includes `reasoningText` and `toolResults`, and `gen_ai.output.messages` exports them as `reasoning`, `server_tool_call` and `server_tool_call_response` parts. ([#33692](https://github.com/mastra-ai/mastra/pull/33692))
+
+- Fixed Factory sessions starting on the Build mode default model instead of the user's chosen default model. Reading a thread's first user message no longer requires a signed-in request, so code that runs when a session is created can check it. ([#33810](https://github.com/mastra-ai/mastra/pull/33810))
+
+## 1.91.0-alpha.1
+
+### Minor Changes
+
+- Added the experimental `pauseOnError` option to `Knowledge.reembed()`. Return `true` to pause on a selected embedding error before the SDK retries it. For example, pause when the provider rejects an input: ([#33709](https://github.com/mastra-ai/mastra/pull/33709))
+
+  ```ts
+  const result = await knowledge.reembed({
+    pauseOnError: error => error instanceof Error && 'statusCode' in error && error.statusCode === 422,
+  });
+  ```
+
+  If `result.paused` is true, save `result.nextCursor`. After you address the error, pass it as `cursor` with the same scope and predicate. HTTP 429 keeps its normal retry and `rateLimited` behavior. Without the option, behavior stays the same.
+
+- Added read access for Knowledge importers to their own target. `ctx.items.lookup(sourceIds)` returns what a binding stored for each item (page ID, state, name, parent and links as source IDs, body as sent with surrounding whitespace trimmed, whether a person edited it), and `ctx.knowledge` reads pages and page activity under the binding's target page only. Both are read-only and optional: hosts that don't implement the new `readItems` and `readKnowledge` hooks keep working, and the members are then undefined. ([#33122](https://github.com/mastra-ai/mastra/pull/33122))
+
+  ```ts
+  const stored = (await ctx.items.lookup?.(['meeting:1'])) ?? {};
+  if (stored['meeting:1']?.edited) {
+    // a person changed the page since the importer wrote it
+  }
+  ```
+
+  Items written before the upgrade have no stored body baseline until their next upsert.
+
+- Added `vault.recoverBindingToken()` for trusted brokers that run as multiple replicas. It returns a usable token for a binding's current session without renewing or rotating it, so replicas sharing storage no longer invalidate each other's tokens. It returns `null` once the lease has expired (call `renew()` then) and throws if the binding is revoked or its stored session fails integrity checks. ([#33808](https://github.com/mastra-ai/mastra/pull/33808))
+
+  ```ts
+  const token = await vault.recoverBindingToken({ ...bindingOptions, bindingId });
+  if (!token) {
+    const binding = await vault.getBinding({ ...bindingOptions, bindingId });
+    await binding.renew();
+  }
+  ```
+
+### Patch Changes
+
+- `Mastra.stopWorkers()` now unsubscribes its user event listeners concurrently instead of one at a time, so a pubsub whose unsubscribe waits on a blocking read pays that wait once per shutdown rather than once per listener. If one unsubscribe fails, the others still complete and `stopWorkers()` rejects with that error; a later `startWorkers()` subscribes the listeners that were removed again. ([#33800](https://github.com/mastra-ai/mastra/pull/33800))
+
+- Fixed Factory sessions starting on the Build mode default model instead of the user's chosen default model. Reading a thread's first user message no longer requires a signed-in request, so code that runs when a session is created can check it. ([#33810](https://github.com/mastra-ai/mastra/pull/33810))
+
 ## 1.91.0-alpha.0
 
 ### Minor Changes
