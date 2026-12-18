@@ -143,7 +143,7 @@ async function fixture() {
     read: async (ordinal: number) => parts.get(ordinal)!,
   };
   const receipt = await knowledge.exportArchive(options);
-  const target = await new Knowledge({ storage: backend() }).getStorage();
+  const target = await new Knowledge({ storage: backend(), scopes: {} }).getStorage();
   const targetId = randomUUID();
   await target.withdrawals!.init();
   await target.transaction(tx => tx.withdrawals!.provision(targetId));
