@@ -109,7 +109,7 @@ The sections above cover Mastra's [LLM Observability](https://docs.datadoghq.com
    npm install dd-trace
    ```
 
-   `@mastra/datadog` works with `dd-trace` 5.140.0 or later and 6.29.0 or later. `dd-trace` keeps one tracer per process, so install a single version in your project. `@mastra/datadog` then uses the same copy.
+   `@mastra/datadog` works with `dd-trace` 5.140.0 or later and 6.29.0 or later. `dd-trace` keeps one tracer per process, so your project should resolve to a single copy. Run `npm ls dd-trace` to check. If an existing lockfile still holds a second copy for `@mastra/datadog`, run `npm dedupe` (or your package manager's equivalent).
 
 :::note
 APM traces always route through the Datadog Agent. This is different from LLM Observability, which supports agentless mode (direct HTTPS to Datadog).
