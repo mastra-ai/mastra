@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["DOM", "DOM.Iterable", "ES2023"],
+    "paths": {
+      "@internal/core/*": ["./packages/_internal-core/src/*"],
+      "@mastra/core/*": ["./packages/core/src/*"],
+      "@mastra/schema-compat/*": ["./packages/schema-compat/src/*"],
+      "@mastra/schema-compat": ["./packages/schema-compat/src/index.ts"],
+      "@internal/ai-sdk-v5": ["./packages/_vendored/ai_v5/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/core/src/knowledge/erasure.ts",
+    "stores/pg/src/storage/domains/knowledge/index.ts",
+    "stores/libsql/src/storage/domains/knowledge/index.ts",
+    "packages/core/src/knowledge/__tests__/erasure.test.ts"
+  ]
+}
