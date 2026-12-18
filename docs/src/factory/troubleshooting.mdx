@@ -74,7 +74,7 @@ With [health metrics](/configure/metrics#intake) on, `mastra_factory_intake_even
 
 If deliveries succeed but Factory creates no card, check the [worker allowlist](/deployment#run-intake-workers), shared storage and encryption keys. Check whether the source was disconnected or reassigned after delivery. Don't replay an import to fix a stopped worker.
 
-On a trusted local Studio instance, inspect `factory-intake` and `factory-intake-discovery` for run outcomes. Authenticated Factory deployments restrict access because runs can span organizations. You can't manually start these workflows through the API. Factory retains the newest 288 terminal runs per workflow and protects active and recoverable runs. Completed delivery payloads are cleared and duplicate receipts expire after seven days. This isn't an exactly-once delivery guarantee.
+On a trusted local Studio instance, inspect `factory-intake` and `factory-intake-discovery` for run outcomes. Authenticated Factory deployments restrict access because runs can span organizations. You can't manually start these workflows through the API. Factory retains the newest 288 terminal runs per workflow and protects active and recoverable runs. After three unsuccessful launches, Factory quarantines the delivery so later observations can proceed. Correct the underlying error and request redelivery from the provider. Factory retains quarantined payloads for seven days. Completed delivery payloads are cleared and duplicate receipts expire after seven days. This isn't an exactly-once delivery guarantee.
 
 ## Linear connection or intake fails
 

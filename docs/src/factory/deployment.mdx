@@ -192,6 +192,17 @@ Keep your dispatch, Platform event polling, migration and alert workers. For exa
 
 ### Upgrade or roll back intake
 
+Update `MASTRA_WORKERS` before you restart. If another entry matches, Factory can start without warning about a removed worker. Include `factory-intake` once, even when you run several providers.
+
+| Removed worker | Replacement workers |
+| --- | --- |
+| `github-pull-request-reconcile` | `factory-discovery-github`, `factory-intake` |
+| `gitlab-issue-reconcile` | `factory-discovery-gitlab`, `factory-intake` |
+| `linear-issue-reconcile` | `factory-discovery-linear`, `factory-intake` |
+| `jira-issue-reconcile` | `factory-discovery-jira`, `factory-intake` |
+| `incidentio-issue-reconcile` | `factory-discovery-incidentio`, `factory-intake` |
+| `vanta-issue-reconcile` | `factory-discovery-vanta`, `factory-intake` |
+
 1. Pause incoming deliveries and configuration changes. Let any old imports finish, then stop the old workers. Don't run both versions against the same database.
 2. Back up storage and [run migrations](/configure/migrations). Replace provider intake reconciliation workers with the discovery workers above. Start workers before resuming incoming deliveries.
 3. Check that a matching issue reaches the expected board. A successful webhook response confirms acceptance, not card creation.
