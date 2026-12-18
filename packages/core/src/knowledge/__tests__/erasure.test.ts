@@ -118,6 +118,14 @@ describe('closed erasure gates', () => {
       await expect(open().assertRestorable([{ kind: 'page', id: keep.id }])).rejects.toThrow();
       const receipt = await open().resume(job);
       expect(await open().resume(job)).toEqual(receipt);
+      await open().verifyReceipt(receipt);
+      expect(JSON.stringify(receipt)).not.toContain(page.id);
+      await expect(open().verifyReceipt({ ...receipt, sequence: 55 })).rejects.toThrow();
+      await store.transaction(async tx => {
+        expect(await open().archiveGate(tx, receipt.stamp, refs)).toEqual(refs.map(() => 'unknown'));
+        await expect(open().checkIncoming(tx, receipt.stamp, refs)).rejects.toThrow();
+        await expect(tx.withdrawals!.check(refs)).rejects.toThrow();
+      });
       expect(history.map(e => e.state)).toEqual(['accepted', 'acknowledged', 'active_erased']);
       expect(receipt.stamp).toEqual({ namespaceId: 'tenant', generation: '1', withdrawalWatermark: '0' });
       expect(JSON.stringify(history)).not.toMatch(/secret|private-key|admin/);
