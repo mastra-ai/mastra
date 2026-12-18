@@ -37,76 +37,76 @@ export const agent = new Agent({
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'ToolResultTruncationProcessorOptions',
-    description: 'Configuration options for the processor',
-    isOptional: true,
-    properties: [
-      {
-        type: 'ToolResultTruncationProcessorOptions',
-        parameters: [
-          {
-            name: 'maxTokens',
-            type: 'number',
-            description:
-              'Token budget for one tool result in the prompt. A result over this budget is replaced with a preview. Each `readToolResult` page with a `limit` stays within the same budget, except that a page always returns at least one line.',
-            isOptional: true,
-            defaultValue: '2000',
-          },
-          {
-            name: 'previewLines',
-            type: 'number',
-            description: 'Number of lines shown in the preview, subject to `maxTokens`.',
-            isOptional: true,
-            defaultValue: '20',
-          },
-          {
-            name: 'enableSearch',
-            type: 'boolean',
-            description:
-              'Lets `readToolResult` return only the lines that contain a `pattern`. The search is a case-insensitive literal match, not a regular expression.',
-            isOptional: true,
-            defaultValue: 'true',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'ToolResultTruncationProcessorOptions',
+      description: 'Configuration options for the processor',
+      isOptional: true,
+      properties: [
+        {
+          type: 'ToolResultTruncationProcessorOptions',
+          parameters: [
+            {
+              name: 'maxTokens',
+              type: 'number',
+              description:
+                'Token budget for one tool result in the prompt. A result over this budget is replaced with a preview. Each `readToolResult` page with a `limit` stays within the same budget, except that a page always returns at least one line.',
+              isOptional: true,
+              defaultValue: '2000',
+            },
+            {
+              name: 'previewLines',
+              type: 'number',
+              description: 'Number of lines shown in the preview, subject to `maxTokens`.',
+              isOptional: true,
+              defaultValue: '20',
+            },
+            {
+              name: 'enableSearch',
+              type: 'boolean',
+              description:
+                'Lets `readToolResult` return only the lines that contain a `pattern`. The search is a case-insensitive literal match, not a regular expression.',
+              isOptional: true,
+              defaultValue: 'true',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: "Processor identifier set to 'tool-result-truncation'",
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Processor display name set to 'ToolResultTruncationProcessor'",
-    isOptional: false,
-  },
-  {
-    name: 'processInputStep',
-    type: '(args: ProcessInputStepArgs) => ProcessInputStepResult | undefined',
-    description:
-      'Adds the `readToolResult` tool for the step when a stored tool result is likely over budget. Returns undefined when no tool result is large.',
-    isOptional: false,
-  },
-  {
-    name: 'processLLMRequest',
-    type: '(args: ProcessLLMRequestArgs) => ProcessLLMRequestResult | undefined',
-    description:
-      'Replaces each over-budget tool result in the outgoing prompt with a preview. Changes are transient and are not persisted to the message list or memory.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: "Processor identifier set to 'tool-result-truncation'",
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Processor display name set to 'ToolResultTruncationProcessor'",
+      isOptional: false,
+    },
+    {
+      name: 'processInputStep',
+      type: '(args: ProcessInputStepArgs) => ProcessInputStepResult | undefined',
+      description:
+        'Adds the `readToolResult` tool for the step when a stored tool result is likely over budget. Returns undefined when no tool result is large.',
+      isOptional: false,
+    },
+    {
+      name: 'processLLMRequest',
+      type: '(args: ProcessLLMRequestArgs) => ProcessLLMRequestResult | undefined',
+      description:
+        'Replaces each over-budget tool result in the outgoing prompt with a preview. Changes are transient and are not persisted to the message list or memory.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## How it works
@@ -131,34 +131,34 @@ Results the model receives as images or other media aren't truncated.
 
 <PropertiesTable
   content={[
-  {
-    name: 'toolCallId',
-    type: 'string',
-    description: 'The tool call ID shown in the preview.',
-    isOptional: false,
-  },
-  {
-    name: 'offset',
-    type: 'number',
-    description: '1-based line to start at.',
-    isOptional: true,
-    defaultValue: '1',
-  },
-  {
-    name: 'limit',
-    type: 'number',
-    description:
-      'Maximum lines to return, from 1 to 200. A page also stops at `maxTokens`, after at least one line. Leave it out to return every line from `offset` to the end, with no cap.',
-    isOptional: true,
-  },
-  {
-    name: 'pattern',
-    type: 'string',
-    description:
-      'Returns only the lines that contain this text, case-insensitive. Available when `enableSearch` is `true`.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'toolCallId',
+      type: 'string',
+      description: 'The tool call ID shown in the preview.',
+      isOptional: false,
+    },
+    {
+      name: 'offset',
+      type: 'number',
+      description: '1-based line to start at.',
+      isOptional: true,
+      defaultValue: '1',
+    },
+    {
+      name: 'limit',
+      type: 'number',
+      description:
+        'Maximum lines to return, from 1 to 200. A page also stops at `maxTokens`, after at least one line. Leave it out to return every line from `offset` to the end, with no cap.',
+      isOptional: true,
+    },
+    {
+      name: 'pattern',
+      type: 'string',
+      description:
+        'Returns only the lines that contain this text, case-insensitive. Available when `enableSearch` is `true`.',
+      isOptional: true,
+    },
+  ]}
 />
 
 A page always returns at least one line. With a `maxTokens` too small to hold one line and the page footer, a page goes over the budget instead of returning nothing.
