@@ -291,9 +291,18 @@ import {
   admittedThreadOf,
   closeThreadExecution,
   isThreadAdmissionEnabled,
+  closeParkedThreadExecution,
+  isIdleThreadTurn,
+  isThreadExecutionCloseFailure,
+  resumeThreadExecution,
+  retireEndedThreadExecution,
+  rollBackResumedThreadExecution,
+  runWhileThreadIdle,
+  selectThreadAdmissionStore,
+  threadExecutionCloseFailed,
   threadExecutionOf,
 } from './durable/thread-admission';
-import type { ThreadAdmissionRequest } from './durable/thread-admission';
+import type { ResumedThread, ThreadAdmissionRequest, ThreadAdmissionRouting } from './durable/thread-admission';
 import { closeAdmittedThreadOnSettle, trackAdmittedRun } from './durable/thread-admission-settle';
 import type {
   DurableAgentRecoveredRun,
@@ -343,6 +352,7 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
+import { isQueuedThreadTurn } from './queued-thread-turns';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
@@ -2256,6 +2266,38 @@ export class Agent<
     // Unregistered agents never ask the engine: resolving the workflow engine before registration
     // would pin the evented engine's hostless fallback.
     return !!this.#mastra && this.#engine().usesSharedRunLog(this.logger);
+  }
+
+  /** Whether this agent's durable runs may be admitted to their threads in storage. @internal */
+  __admitsThreads(): boolean {
+    return !!this.#mastra && this.__hasDurableExecution() && isThreadAdmissionEnabled(this.#mastra);
+  }
+
+  /**
+   * How a sender routes input by the run storage records on this agent's threads: present when the deployment
+   * selected thread admission for the agent's memory, which must be a fixed instance. Memory resolved from a request
+   * context is never resolved here: the sender's context is not the run's. @internal
+   */
+  async __threadAdmissionRouting(): Promise<ThreadAdmissionRouting | undefined> {
+    const mastra = this.#mastra;
+    if (!mastra || !this.__admitsThreads() || !this.__hasFixedMemory()) return undefined;
+    const memory = await this.getMemory();
+    if (!memory) return undefined;
+    const store = await selectThreadAdmissionStore({
+      mastra,
+      memory,
+      logger: this.logger,
+      agentPubSub: this.getPubSub(),
+    });
+    if (!store) return undefined;
+    return {
+      store,
+      retireEnded: (threadId, resourceId, held) =>
+        retireEndedThreadExecution({ mastra, store, threadId, resourceId, held }),
+      whileIdle: (threadId, resourceId, work) =>
+        runWhileThreadIdle({ mastra, store, threadId, resourceId, agentId: this.id, work }),
+      isIdleTurn: isIdleThreadTurn,
+    };
   }
 
   #runLog(): AgentRunLog {
@@ -11181,13 +11223,78 @@ export class Agent<
   }
 
   /**
+   * Take the thread of an admitted run back for its resume, under the resume's claim. Returns what the resume
+   * replaced, which a resume that fails before its segment runs puts back.
+   */
+  async #resumeAdmittedThread(
+    runId: string,
+    input: DurableAgenticWorkflowInput,
+    requestContext: RequestContext | undefined,
+    executionFence: ExecutionFence,
+  ): Promise<ResumedThread> {
+    const admitted = await admittedThreadOf({ mastra: this.#mastra, runId, input, requestContext });
+    const execution = threadExecutionOf(executionFence);
+    if (!admitted || !execution) {
+      throw new MastraError({
+        id: 'DURABLE_AGENT_RESUME_THREAD_UNAVAILABLE',
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.SYSTEM,
+        text: `DurableAgent "${this.name}" resume(${runId}): the run's thread admission could not be resolved.`,
+        details: { agentName: this.name, runId },
+      });
+    }
+    const previous = await resumeThreadExecution({ ...admitted, execution, logger: this.logger });
+    return { ...admitted, execution, previous };
+  }
+
+  /** Put the thread of a resume that failed before its segment ran back as the resume found it. */
+  async #rollBackResumedThread(resumed: ResumedThread | undefined): Promise<void> {
+    if (resumed) await rollBackResumedThreadExecution({ ...resumed, logger: this.logger });
+  }
+
+  /**
    * Close the stored signals of a parked run being aborted. Reads its snapshot, so it starts before the delete.
    * Runs of an agent that never stores signals read nothing. Whether a run of an evented agent stored them is in
-   * its snapshot: one without memory of its own stores them when a delegating agent hands it memory.
+   * its snapshot: one without memory of its own stores them when a delegating agent hands it memory. A run
+   * admitted to its thread is closed under a claim of the run (`heldFence`, or one taken here), so no resume runs
+   * beside the close; any outcome but a closed thread rejects, and the caller keeps the run's snapshot.
    */
-  #closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
+  #closeParkedRunSignals(runId: string, heldFence?: ExecutionFence): Promise<boolean> | undefined {
+    if (isThreadAdmissionEnabled(this.#mastra)) return this.#closeParkedRun(runId, heldFence);
     if (!this.__usesSharedRunLog()) return undefined;
     return this.#resolveExecutionEngine()?.closeParkedRunSignals(runId);
+  }
+
+  async #closeParkedRun(runId: string, heldFence?: ExecutionFence): Promise<boolean> {
+    let admitted: boolean;
+    try {
+      const workflowsStore = await this.#mastra?.getStorage()?.getStore('workflows');
+      const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+      admitted = !!(snapshot?.context as { input?: { threadAdmission?: boolean } } | undefined)?.input?.threadAdmission;
+    } catch (error) {
+      throw threadExecutionCloseFailed(runId, undefined, error);
+    }
+    if (!admitted) {
+      if (!this.__usesSharedRunLog()) return true;
+      return (await this.#resolveExecutionEngine()?.closeParkedRunSignals(runId)) ?? false;
+    }
+    const close = (fence: ExecutionFence) => {
+      if (fence.generation === undefined) throw threadExecutionCloseFailed(runId, undefined);
+      return closeParkedThreadExecution({ mastra: this.#mastra, runId, claimGeneration: fence.generation });
+    };
+    if (heldFence) return (await close(heldFence)) ?? true;
+    let closed: true | undefined;
+    try {
+      const fence = await this.#durableRuntime.claimExecution(runId, 'acquire');
+      await fence.settle(async () => {
+        closed = (await close(fence)) ?? true;
+      });
+    } catch (error) {
+      throw isThreadExecutionCloseFailure(error) ? error : threadExecutionCloseFailed(runId, undefined, error);
+    }
+    // The claim was lost before the close ran: another execution holds the run now.
+    if (!closed) throw threadExecutionCloseFailed(runId, undefined);
+    return true;
   }
 
   /**
@@ -11198,6 +11305,7 @@ export class Agent<
    * execution holds the run.
    */
   __closeParkedRunSignals(runId: string, options?: { exclusiveOfResume?: boolean }): Promise<boolean> | undefined {
+    // A close of an admitted run holds the run's claim either way.
     if (!options?.exclusiveOfResume || !this.__usesSharedRunLog() || !this.#resolveExecutionEngine()) {
       return this.#closeParkedRunSignals(runId);
     }
@@ -11214,7 +11322,7 @@ export class Agent<
     }
     let closed = false;
     await executionFence.settle(async () => {
-      closed = (await this.#closeParkedRunSignals(runId)) ?? false;
+      closed = (await this.#closeParkedRunSignals(runId, executionFence)) ?? false;
     });
     return closed;
   }
@@ -11245,11 +11353,17 @@ export class Agent<
       DurableStepIds.AGENTIC_EXECUTION,
     ]);
     if (typeof runtimeLoopWorkflowName === 'string') workflowNames.add(runtimeLoopWorkflowName);
-    // A failed close leaves the run's rows to the thread's next run; the snapshot is deleted either way.
+    // A failed close leaves the run's rows to the thread's next run; the snapshot is deleted either way, except for
+    // an admitted run whose close could not reach storage: the snapshot is what tells reconciliation what it consumed.
     if (closing) {
-      await closing.catch(error => {
-        this.logger.warn(`Failed to close the stored signals of aborted suspended run ${runId}`, { runId, error });
-      });
+      const failed = await closing.then(
+        () => false,
+        error => {
+          this.logger.warn(`Failed to close the stored signals of aborted suspended run ${runId}`, { runId, error });
+          return isThreadExecutionCloseFailure(error);
+        },
+      );
+      if (failed) return false;
     }
     try {
       mastra.__unregisterInternalWorkflow(AGENTIC_LOOP_WORKFLOW_ID, runId);
@@ -14301,9 +14415,16 @@ export class Agent<
             // contract — but only while this recovery still owns the run.
             const finished = !!result?.status && result.status !== 'suspended';
             await executionFence.settle(async () => {
-              // Before the snapshot delete: an admitted run reads what it consumed from it.
-              await closeAdmittedThreadOnSettle(this.#mastra, executionFence, { status: result?.status }, finished);
-              if (finished) await this.deleteRunSnapshots(runId);
+              // Before the snapshot delete: an admitted run reads what it consumed from it, and a close that could not
+              // reach storage keeps it for reconciliation.
+              const threadSettled = await closeAdmittedThreadOnSettle(
+                this.#mastra,
+                executionFence,
+                { status: result?.status },
+                finished,
+                this.executionEngine.suspendPersistedOnReturn,
+              );
+              if (finished && threadSettled) await this.deleteRunSnapshots(runId);
               if (finished) await releaseRemoteAbortListener(runId, this.#mastra);
             });
             if (result?.status === 'failed') {
@@ -14800,9 +14921,11 @@ export class Agent<
       }
       if (snapshot?.status !== 'suspended') return;
       // Reads the run's consumed signals from the snapshots deleted next.
-      const closing = (snapshot.context as { input?: { signalsStored?: boolean } } | undefined)?.input?.signalsStored
-        ? this.#closeParkedRunSignals(runId)
-        : undefined;
+      const parkedInput = (snapshot.context as { input?: { signalsStored?: boolean; threadAdmission?: boolean } })
+        ?.input;
+      // A close of an admitted run that could not reach storage rejects, which keeps the snapshot it reads.
+      const closing =
+        parkedInput?.signalsStored || parkedInput?.threadAdmission ? this.#closeParkedRunSignals(runId) : undefined;
       if (closing) await closing;
       // Read before the snapshot delete: the newest stream of the run may be named only by the claim saved with it.
       const write = await this.#producedRunWrite(runId, { latest: true, snapshot });
@@ -14945,6 +15068,10 @@ export class Agent<
     const stopWatchingClaim = admissionExecution ? executionFence.onLost(error => claimLost.abort(error)) : () => {};
     const threadAdmission: ThreadAdmissionRequest | undefined = admissionExecution && {
       execution: admissionExecution,
+      parkedPolicy: {
+        queuedTurn: isQueuedThreadTurn(runId),
+        defaultAutoResume: (options as any)?.[RESOLVED_DEFAULT_OPTIONS]?.autoResumeSuspendedTools,
+      },
       abortSignal: options?.abortSignal ? AbortSignal.any([options.abortSignal, claimLost.signal]) : claimLost.signal,
       isAborted: () =>
         agentThreadStreamRuntime.isRunAborted(runId, this.getPubSub())
@@ -15718,6 +15845,7 @@ export class Agent<
     let resumeOffset: number | 'latest';
     let persistedInput: DurableAgenticWorkflowInput | undefined;
     let suspendedToolCallIds: string[] = [];
+    let resumedThread: ResumedThread | undefined;
     try {
       // A concurrent resume of the same suspension may have claimed and run it while this one
       // waited for the execution claim. Report that as a lost race, not a generic failure.
@@ -15841,6 +15969,12 @@ export class Agent<
           throw error;
         }
       }
+      // An admitted run takes its thread back under this claim before it writes anything. A thread another run holds
+      // refuses the resume and leaves the suspension answerable.
+      const admittedInput = current?.context?.input as DurableAgenticWorkflowInput | undefined;
+      if (admittedInput?.threadAdmission) {
+        resumedThread = await this.#resumeAdmittedThread(runId, admittedInput, resumeRequestContext, executionFence);
+      }
       if (resumeRequestContext) await this.#durableRuntime.coverMemory(executionFence, resumeRequestContext);
       ({ toolCalls: initialToolCalls, resumedText } = await this.#durableRuntime.loadSuspendedIteration(runId));
       // Skip events already broadcast by the original run (e.g. the SUSPENDED
@@ -15881,8 +16015,9 @@ export class Agent<
         if (reg && runAutoResume !== undefined) reg.autoResumeSuspendedTools = runAutoResume;
       }
     } catch (error) {
-      // The segment never started: release the run so it can be resumed again.
-      await executionFence.settle(async () => {});
+      // The segment never started: release the run so it can be resumed again, its thread as the resume found it.
+      const resumed = resumedThread;
+      await executionFence.settle(() => this.#rollBackResumedThread(resumed));
       throw error;
     }
     setExecutionClaim(resumeRequestContext, runId, executionFence.claim);
@@ -16262,7 +16397,8 @@ export class Agent<
                 details: { agentName: this.name, runId },
               });
               lostResumeRace = true;
-              await executionFence.settle(async () => {});
+              // The thread goes back to what this resume replaced: exact, so a newer segment is never undone.
+              await executionFence.settle(() => this.#rollBackResumedThread(resumedThread));
               for (const span of ownResumeSpans) span?.error({ error: lost, endSpan: true });
               await failResumeStream(lost);
               return;
@@ -16301,8 +16437,8 @@ export class Agent<
           if (registrationFailure) {
             // Nothing was dispatched and the run is still parked. Release the claim without writing run state and fail
             // only this caller's stream: a run-level error would tell the run's followers that it failed, although its
-            // next resume can still finish it.
-            await executionFence.settle(async () => {});
+            // next resume can still finish it, from its thread as this resume found it.
+            await executionFence.settle(() => this.#rollBackResumedThread(resumedThread));
             const failure =
               registrationFailure.error instanceof Error
                 ? registrationFailure.error

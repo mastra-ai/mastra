@@ -6,6 +6,7 @@ import { MockMemory } from '../../memory/mock';
 import type { MemoryStorage, ThreadExecution, WorkflowsStorage } from '../../storage';
 import { InMemoryStore } from '../../storage/mock';
 import type { WorkflowRunState } from '../../workflows/types';
+import { Agent } from '../agent';
 import { createSignal } from '../signals';
 import { DurableStepIds } from './constants';
 import {
@@ -13,11 +14,18 @@ import {
   THREAD_ADMISSION_PARKED_ERROR_ID,
   THREAD_ADMISSION_RECOVERY_REQUIRED_ERROR_ID,
   THREAD_ADMISSION_RESOURCE_MISMATCH_ERROR_ID,
+  THREAD_EXECUTION_CLOSE_FAILED_ERROR_ID,
   abortWaitingThreadAdmissions,
   admitThreadExecution,
   advanceThreadExecution,
+  closeParkedThreadExecution,
   closeThreadExecution,
   enableThreadAdmission,
+  parkThreadExecution,
+  resumeThreadExecution,
+  retireEndedThreadExecution,
+  rollBackResumedThreadExecution,
+  runWhileThreadIdle,
   selectThreadAdmissionStore,
 } from './thread-admission';
 import { prepareAdmittedThread } from './thread-admission-preparation';
@@ -319,12 +327,307 @@ describe('thread admission', () => {
     expect(await generationOf('pending-run')).toBe(crashed.generation);
   });
 
-  it('a run waiting for approval keeps the thread and the caller is told why', async () => {
+  it("a run waiting for approval keeps the thread from another agent's turn, and the caller is told why", async () => {
     const crashed = await crashedRun('parked-run', { status: 'suspended' });
-    const error = await admit(execution('run-2', 1)).catch(e => e);
+    const error = await admit({ ...execution('run-2', 1), agentId: 'billing-agent' }).catch(e => e);
     expect(error.id).toBe(THREAD_ADMISSION_PARKED_ERROR_ID);
     expect(await current()).toEqual({ kind: 'managed', execution: crashed });
     expect(await generationOf('parked-run')).toBe(crashed.generation);
+  });
+
+  it('a new turn of the same agent takes the thread from its parked run, whose question stays answerable', async () => {
+    const parkedRun = await crashedRun('parked-run');
+    const parked: ThreadExecution = { ...parkedRun, state: 'parked' };
+    await memory.transitionThreadExecution({ threadId, resourceId, expected: parkedRun, next: parked });
+    for (const id of ['answered', 'unanswered']) {
+      const signal = createSignal({ id, type: 'user-message', contents: id });
+      await memory.enqueuePendingSignal({
+        message: signal.toDBMessage({ threadId, resourceId }),
+        toRunId: 'parked-run',
+      });
+    }
+    await memory.claimPendingSignals({ threadId, runId: 'parked-run', consumedIds: [], execution: parked });
+    await workflows.persistWorkflowSnapshot({
+      workflowName: DurableStepIds.AGENTIC_LOOP,
+      runId: 'parked-run',
+      snapshot: {
+        runId: 'parked-run',
+        status: 'suspended',
+        value: {},
+        context: { __state: { consumedSignalIds: ['answered'] } },
+        activePaths: [],
+        serializedStepGraph: [],
+        suspendedPaths: {},
+        waitingPaths: {},
+        resumeLabels: {},
+        timestamp: Date.now(),
+      } as unknown as WorkflowRunState,
+    });
+
+    const next = await runningExecution('run-2');
+    await admit(next);
+    expect(await current()).toEqual({ kind: 'managed', execution: next });
+    // What the parked run consumed is settled; what it took and never answered is the new turn's.
+    const taken = await memory.claimPendingSignals({ threadId, runId: 'run-2', consumedIds: [], execution: next });
+    expect(taken.map(row => row.id)).toEqual(['unanswered']);
+    // The parked run is never fenced, and its suspension is kept.
+    expect(await generationOf('parked-run')).toBe(parked.generation);
+    expect(
+      await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId: 'parked-run' }),
+    ).toMatchObject({ status: 'suspended' });
+
+    // Its answer waits for the new turn, which the resume never runs beside, then takes the thread back.
+    const resumed = execution('parked-run', parked.generation + 1, 'resume');
+    await expect(
+      resumeThreadExecution({ store: memory, threadId, resourceId, execution: resumed }),
+    ).rejects.toMatchObject({ id: THREAD_ADMISSION_BLOCKED_ERROR_ID, details: { reason: 'held-by-another-run' } });
+    await closeThreadExecution({ store: memory, threadId, resourceId, execution: next, consumedIds: ['unanswered'] });
+    await resumeThreadExecution({ store: memory, threadId, resourceId, execution: resumed });
+    expect(await current()).toEqual({ kind: 'managed', execution: resumed });
+  });
+
+  it('a resume moves a parked run to its own claim, and the parked segment can no longer close it', async () => {
+    const parkedRun = await crashedRun('parked-run', { status: 'suspended' });
+    const parked: ThreadExecution = { ...parkedRun, state: 'parked' };
+    expect(await parkThreadExecution({ store: memory, threadId, resourceId, execution: parkedRun })).toBe(true);
+    expect(await current()).toEqual({ kind: 'managed', execution: parked });
+
+    const resumed = execution('parked-run', parked.generation + 1, 'resume');
+    await resumeThreadExecution({ store: memory, threadId, resourceId, execution: resumed });
+    expect(await current()).toEqual({ kind: 'managed', execution: resumed });
+    // A late park or close of the parked segment is stale, and storage answering so is not an outage to retry.
+    expect(await parkThreadExecution({ store: memory, threadId, resourceId, execution: parkedRun })).toBe(false);
+    await expect(
+      closeThreadExecution({ store: memory, threadId, resourceId, execution: parked, consumedIds: [], required: true }),
+    ).resolves.toBe(true);
+    expect(await current()).toEqual({ kind: 'managed', execution: resumed });
+  });
+
+  /** A run parked on a suspended tool call, with what that call waits for. */
+  const parkedRunOnThread = async (runId: string, waitsFor: { approval?: boolean; autoResume?: boolean } = {}) => {
+    const crashed = await crashedRun(runId);
+    const parked: ThreadExecution = { ...crashed, state: 'parked' };
+    await memory.transitionThreadExecution({ threadId, resourceId, expected: crashed, next: parked });
+    const suspendPayload = waitsFor.approval
+      ? { requireToolApproval: { toolCallId: 'call-1', toolName: 'refund', args: {} } }
+      : { toolCallId: 'call-1', toolName: 'ask', __autoResumeSuspendedTools: waitsFor.autoResume ?? false };
+    await workflows.persistWorkflowSnapshot({
+      workflowName: DurableStepIds.AGENTIC_LOOP,
+      runId,
+      snapshot: {
+        runId,
+        status: 'suspended',
+        value: {},
+        context: { 'tool-step': { status: 'suspended', suspendPayload }, input: { threadAdmission: true } },
+        activePaths: [],
+        serializedStepGraph: [],
+        suspendedPaths: {},
+        waitingPaths: {},
+        resumeLabels: {},
+        timestamp: Date.now(),
+      } as unknown as WorkflowRunState,
+    });
+    return parked;
+  };
+
+  it.each([
+    ['a pending approval', { approval: true }, false],
+    ['a question without auto-resume', { autoResume: false }, false],
+    ['a question with auto-resume', { autoResume: true }, true],
+  ])(
+    'queued input takes the thread from a run parked on %s only when it is its next message',
+    async (_, waitsFor, takes) => {
+      const parked = await parkedRunOnThread('parked-run', waitsFor);
+      const next = await runningExecution('queued-turn');
+      const admitting = admitThreadExecution({
+        mastra,
+        store: memory,
+        threadId,
+        resourceId,
+        execution: next,
+        parkedPolicy: { queuedTurn: true },
+      });
+      if (takes) {
+        await admitting;
+        expect(await current()).toEqual({ kind: 'managed', execution: next });
+      } else {
+        await expect(admitting).rejects.toMatchObject({ id: THREAD_ADMISSION_PARKED_ERROR_ID });
+        expect(await current()).toEqual({ kind: 'managed', execution: parked });
+      }
+      // A direct call of the same agent takes it either way, and the suspension stays answerable.
+      if (!takes) {
+        const direct = await runningExecution('direct-turn');
+        await admit(direct);
+        expect(await current()).toEqual({ kind: 'managed', execution: direct });
+      }
+      expect(
+        await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId: 'parked-run' }),
+      ).toMatchObject({ status: 'suspended' });
+    },
+  );
+
+  it('a resume that fails before its segment runs puts the thread back exactly as it found it', async () => {
+    const parked = await parkedRunOnThread('parked-run');
+    const resumed = execution('parked-run', parked.generation + 1, 'resume');
+    const previous = await resumeThreadExecution({ store: memory, threadId, resourceId, execution: resumed });
+    expect(previous).toEqual(parked);
+    await rollBackResumedThreadExecution({ store: memory, threadId, resourceId, execution: resumed, previous });
+    expect(await current()).toEqual({ kind: 'managed', execution: parked });
+
+    // Displaced, then the later turn ended: a failed resume leaves the thread idle again.
+    const direct = await runningExecution('direct-turn');
+    await admit(direct);
+    await closeThreadExecution({ store: memory, threadId, resourceId, execution: direct, consumedIds: [] });
+    const again = execution('parked-run', parked.generation + 2, 'resume-2');
+    const idle = await resumeThreadExecution({ store: memory, threadId, resourceId, execution: again });
+    expect(idle).toBeNull();
+    // A rollback after the thread moved on changes nothing.
+    const later = execution('parked-run', parked.generation + 3, 'resume-3');
+    await resumeThreadExecution({ store: memory, threadId, resourceId, execution: later });
+    await rollBackResumedThreadExecution({ store: memory, threadId, resourceId, execution: again, previous: idle });
+    expect(await current()).toEqual({ kind: 'managed', execution: later });
+    await rollBackResumedThreadExecution({ store: memory, threadId, resourceId, execution: later, previous: again });
+    await rollBackResumedThreadExecution({ store: memory, threadId, resourceId, execution: again, previous: null });
+    expect(await current()).toEqual({ kind: 'idle' });
+  });
+
+  describe('closing a parked run that is being stopped', () => {
+    const agentId = AGENT_ID;
+    const setUpAgent = async () => {
+      const memoryInstance = new MockMemory({ storage });
+      const agent = new Agent({
+        id: agentId,
+        name: agentId,
+        instructions: 'help',
+        model: 'openai/gpt-4o',
+        memory: memoryInstance,
+      });
+      await mastra.shutdown?.();
+      mastra = new Mastra({ storage, logger: false, agents: { [agentId]: agent } });
+    };
+    const persistInput = async (runId: string) => {
+      const snapshot = (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId }))!;
+      await workflows.persistWorkflowSnapshot({
+        workflowName: DurableStepIds.AGENTIC_LOOP,
+        runId,
+        snapshot: {
+          ...snapshot,
+          context: { ...snapshot.context, input: { agentId, threadAdmission: true, state: { threadId, resourceId } } },
+        } as WorkflowRunState,
+      });
+    };
+    /** The stopping caller's own claim of the run, newer than every segment of it. */
+    const stopClaim = async (runId: string) =>
+      (await workflows.claimRunOwnership({ runId, ownerId: 'stopper', leaseMs: 60_000 })).record!.generation;
+
+    it('closes the thread under its own claim, even when the park never landed', async () => {
+      await setUpAgent();
+      const crashed = await crashedRun('parked-run', { status: 'suspended' });
+      await persistInput('parked-run');
+      const claimGeneration = await stopClaim('parked-run');
+      expect(await current()).toEqual({ kind: 'managed', execution: crashed });
+      await expect(closeParkedThreadExecution({ mastra, runId: 'parked-run', claimGeneration })).resolves.toBe(true);
+      expect(await current()).toEqual({ kind: 'idle' });
+    });
+
+    it('keeps the thread, and rejects, when a newer segment of the run holds it', async () => {
+      await setUpAgent();
+      const parked = await parkedRunOnThread('parked-run');
+      await persistInput('parked-run');
+      const resumed = execution('parked-run', parked.generation + 5, 'resume');
+      await resumeThreadExecution({ store: memory, threadId, resourceId, execution: resumed });
+      await expect(
+        closeParkedThreadExecution({ mastra, runId: 'parked-run', claimGeneration: parked.generation + 1 }),
+      ).rejects.toMatchObject({ id: THREAD_EXECUTION_CLOSE_FAILED_ERROR_ID });
+      expect(await current()).toEqual({ kind: 'managed', execution: resumed });
+    });
+
+    it('wraps a failed read of the thread as a close failure', async () => {
+      await setUpAgent();
+      await parkedRunOnThread('parked-run');
+      await persistInput('parked-run');
+      const lookup = memory.getThreadExecution.bind(memory);
+      memory.getThreadExecution = async () => {
+        throw new Error('connection reset');
+      };
+      try {
+        await expect(
+          closeParkedThreadExecution({ mastra, runId: 'parked-run', claimGeneration: await stopClaim('parked-run') }),
+        ).rejects.toMatchObject({ id: THREAD_EXECUTION_CLOSE_FAILED_ERROR_ID });
+      } finally {
+        memory.getThreadExecution = lookup;
+      }
+    });
+  });
+
+  it('a held run that already ended is retired with its leftover state, a live one is kept', async () => {
+    const live = await runningExecution('live-run');
+    await memory.transitionThreadExecution({ threadId, resourceId, expected: null, next: live });
+    expect(await retireEndedThreadExecution({ mastra, store: memory, threadId, resourceId, held: live })).toBe(
+      'continues',
+    );
+    await closeThreadExecution({ store: memory, threadId, resourceId, execution: live, consumedIds: [] });
+
+    // Its close never reached storage: the marker and the finished snapshot were left behind.
+    const ended = await crashedRun('ended-run', { status: 'success' });
+    expect(await retireEndedThreadExecution({ mastra, store: memory, threadId, resourceId, held: ended })).toBe(
+      'retired',
+    );
+    expect(await current()).toEqual({ kind: 'idle' });
+    expect(
+      await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId: 'ended-run' }),
+    ).toBeNull();
+  });
+
+  it('a short idle turn keeps starts out while it writes, and never runs while a run holds the thread', async () => {
+    const order: string[] = [];
+    const started = Promise.withResolvers<void>();
+    let release!: () => void;
+    const writing = runWhileThreadIdle({
+      mastra,
+      store: memory,
+      threadId,
+      resourceId,
+      agentId: AGENT_ID,
+      work: async () => {
+        order.push('persist');
+        started.resolve();
+        await new Promise<void>(resolve => (release = resolve));
+      },
+    });
+    await started.promise;
+    const next = await runningExecution('run-2');
+    const admitted = admit(next).then(() => order.push('admitted'));
+    await expect(
+      runWhileThreadIdle({ mastra, store: memory, threadId, resourceId, agentId: AGENT_ID, work: async () => {} }),
+    ).resolves.toBe('busy');
+    release();
+    await expect(writing).resolves.toBe('done');
+    await admitted;
+    expect(order).toEqual(['persist', 'admitted']);
+    await expect(
+      runWhileThreadIdle({ mastra, store: memory, threadId, resourceId, agentId: AGENT_ID, work: async () => {} }),
+    ).resolves.toBe('busy');
+  });
+
+  it('a close the run depends on rejects when storage does not answer, so the caller keeps its state', async () => {
+    const held = await runningExecution('run-1');
+    await admit(held);
+    const transition = memory.transitionThreadExecution.bind(memory);
+    memory.transitionThreadExecution = async () => {
+      throw new Error('connection reset');
+    };
+    try {
+      await expect(
+        closeThreadExecution({ store: memory, threadId, resourceId, execution: held, consumedIds: [], required: true }),
+      ).rejects.toMatchObject({ id: THREAD_EXECUTION_CLOSE_FAILED_ERROR_ID });
+      await expect(
+        closeThreadExecution({ store: memory, threadId, resourceId, execution: held, consumedIds: [] }),
+      ).resolves.toBe(false);
+    } finally {
+      memory.transitionThreadExecution = transition;
+    }
+    expect(await current()).toEqual({ kind: 'managed', execution: held });
   });
 
   it('a run with an unknown status is not replaced', async () => {

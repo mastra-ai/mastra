@@ -61,6 +61,7 @@ export async function prepareAdmittedThread({
     execution: request.execution,
     abortSignal: request.abortSignal,
     isAborted: request.isAborted,
+    parkedPolicy: request.parkedPolicy,
     logger,
   });
   request.admitted = { store, threadId, resourceId, execution: request.execution };

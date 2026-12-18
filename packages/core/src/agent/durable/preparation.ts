@@ -558,8 +558,9 @@ async function prepareInScope<OUTPUT>(
     }
     threadExists = true;
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
-    // thread, even when it was started on a thread held for it. A resume keeps what its run decided.
-    if (resumedSignalsStored ?? (signalsStoredOption && !memoryConfig?.readOnly)) {
+    // thread, even when it was started on a thread held for it. A resume keeps what its run decided. A run admitted
+    // to its thread keeps its signals in storage on every engine: storage, not this process, names the thread's run.
+    if (resumedSignalsStored ?? ((signalsStoredOption || !!threadAdmission?.admitted) && !memoryConfig?.readOnly)) {
       const store = await pendingSignalsStoreOf(memory);
       if (store) {
         signalsStore = { store, threadId, resourceId };

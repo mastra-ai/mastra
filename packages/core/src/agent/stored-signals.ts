@@ -15,6 +15,7 @@ export type ThreadSignalsStore = { store: MemoryStorage; threadId: string; resou
 type SignalQueueOwner = {
   id: string;
   __usesSharedRunLog?: () => boolean;
+  __admitsThreads?: () => boolean;
   hasOwnMemory?: () => boolean;
   getMemory: (options: { requestContext?: RequestContext }) => Promise<MastraMemory | undefined>;
 };
@@ -55,12 +56,14 @@ export function storedRowsToSignals(
 /**
  * Whether a run this agent starts on a thread may keep its signals in memory
  * storage, from what is known without resolving its memory: it runs on the
- * evented engine and has memory. Runs that fail this keep their signals in the
+ * evented engine, or its durable runs are admitted to their threads in
+ * storage, and it has memory. Runs that fail this keep their signals in the
  * thread runtime's in-process queues.
  */
 export function maySignalsBeStored(agent: unknown, requestContext?: RequestContext): boolean {
   const owner = agent as SignalQueueOwner | undefined;
-  if (typeof owner?.__usesSharedRunLog !== 'function' || !owner.__usesSharedRunLog()) return false;
+  const durableStore = owner?.__usesSharedRunLog?.() === true || owner?.__admitsThreads?.() === true;
+  if (!durableStore) return false;
   if (owner.hasOwnMemory?.()) return true;
   const inherited = requestContext?.getRaw(MASTRA_INHERITED_MEMORY_KEY) as { agentId?: string } | undefined;
   return inherited?.agentId === owner.id;

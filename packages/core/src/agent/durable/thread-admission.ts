@@ -3,6 +3,7 @@ import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { IMastraLogger } from '../../logger';
+import { findLatestSuspendedAutoResume } from '../../loop/suspended-run-auto-resume';
 import type { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
 import type { RequestContext } from '../../request-context';
@@ -16,6 +17,7 @@ import type { WorkflowsStorage } from '../../storage/domains/workflows/base';
 import type { RunFence } from '../../storage/run-fencing';
 import type { WorkflowRunState } from '../../workflows/types';
 import { AGENT_LEASE_TTL_MS } from '../run-ownership';
+import { getSuspendedToolCalls } from '../suspended-run-snapshot';
 import { DurableStepIds } from './constants';
 import { getExecutionClaim, supportsRunFencing } from './execution-fence';
 import { getRunRegistryEntry } from './run-registry';
@@ -63,6 +65,8 @@ export interface ThreadAdmissionRequest {
   abortSignal?: AbortSignal;
   /** Polled while waiting, for stops that have no signal (an abort of the run by id). Returns the error to throw. */
   isAborted?: () => unknown;
+  /** How the start may treat a parked run of its agent holding the thread. */
+  parkedPolicy?: ParkedRunPolicy;
   /** Set by preparation once the thread records `execution`. */
   admitted?: AdmittedThread;
 }
@@ -72,6 +76,11 @@ export interface AdmittedThread {
   threadId: string;
   resourceId: string;
   execution: ThreadExecution;
+}
+
+/** A thread a resume took back, and what the resume replaced there. */
+export interface ResumedThread extends AdmittedThread {
+  previous: ThreadExecution | null;
 }
 
 /** The execution a storage-fenced claim admits. `undefined` for a lease-only claim, which cannot be admitted. */
@@ -192,6 +201,8 @@ function notifyThreadReleased(threadId: string, resourceId: string): void {
 
 export { abortWaitingThreadAdmissions } from './thread-admission-waits';
 
+/** Compare-and-set attempts of a resume or recovery before it gives up on a thread that keeps changing. */
+const MAX_TRANSITION_ATTEMPTS = 5;
 const MIN_WAIT_MS = 25;
 const MAX_WAIT_MS = 1_000;
 /** How long an unchanged legacy run, or a run left to recovery, may hold the thread before a waiter gives up. */
@@ -247,13 +258,62 @@ export function persistedConsumedSignalIds(snapshot: WorkflowRunState | null): s
   return readConsumedSignalIds((snapshot.context as Record<string, unknown> | undefined)?.__state ?? snapshot.value);
 }
 
+/**
+ * The latest committed workflow state of a parked run, or `undefined` when it can't be determined.
+ * Until the loop's snapshot is saved as suspended (or canceled from there), the suspended iteration's
+ * state may not have reached it. While the run parks inside an iteration, the state is that
+ * iteration's own run: the same run a resume continues.
+ */
+export async function parkedRunState(
+  workflowsStore: WorkflowsStorage,
+  snapshot: WorkflowRunState,
+): Promise<{ state: unknown } | undefined> {
+  if (snapshot.status !== 'suspended' && snapshot.status !== 'canceled') return undefined;
+  const context = snapshot.context as Record<string, any>;
+  const suspended = Object.entries(context).find(
+    ([, result]) => result?.status === 'suspended' && result.suspendPayload?.__workflow_meta?.runId,
+  );
+  if (!suspended) return { state: context.__state ?? snapshot.value };
+  const [workflowName, result] = suspended;
+  const nested = await workflowsStore
+    .loadWorkflowSnapshot({ workflowName, runId: result.suspendPayload.__workflow_meta.runId })
+    .catch(() => null);
+  if (!nested) return undefined;
+  const nestedContext = nested.context as Record<string, any> | undefined;
+  return { state: nestedContext?.__state ?? nested.value };
+}
+
+/** How a start treats a parked run of its own agent that holds its thread. */
+export interface ParkedRunPolicy {
+  /** The start is a turn the thread runtime starts for queued or woken input, not a direct call. */
+  queuedTurn?: boolean;
+  /** The agent's default `autoResumeSuspendedTools`, for a run that saved none. */
+  defaultAutoResume?: boolean;
+}
+
+/**
+ * Whether queued input is the next message of a parked run, as the thread runtime decides for a run parked in
+ * its own process: only a run parked with auto-resume on, and not on a tool approval, which only the approval
+ * APIs answer.
+ */
+export function parkedRunEndsForQueuedInput(snapshot: WorkflowRunState, policy?: ParkedRunPolicy): boolean {
+  if (getSuspendedToolCalls(snapshot).some(call => call.requiresApproval)) return false;
+  const input = (snapshot.context as Record<string, any> | undefined)?.input;
+  return (
+    (findLatestSuspendedAutoResume(snapshot) ??
+      input?.options?.autoResumeSuspendedTools ??
+      policy?.defaultAutoResume) === true
+  );
+}
+
 type Reconciliation =
   | { kind: 'admitted' }
   /** The held run's claim is live: it is being driven. */
   | { kind: 'live' }
   /** Another caller is retiring it, or the thread changed: read again. */
   | { kind: 'contended' }
-  | { kind: 'parked' }
+  /** Its saved state waits for input; `snapshot` is that state. */
+  | { kind: 'parked'; snapshot: WorkflowRunState }
   | { kind: 'recoverable'; generation: number }
   | { kind: 'blocked'; reason: string };
 
@@ -287,8 +347,11 @@ async function reconcile({
   if (record.live) return { kind: 'live' };
   if (record.generation < held.generation) return { kind: 'blocked', reason: 'ownership-behind-thread' };
   const loadSnapshot = () => workflowsStore.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
-  const seen = classifySnapshot(await loadSnapshot());
-  if (seen === 'parked') return { kind: 'parked' };
+  const first = await loadSnapshot();
+  const seen = classifySnapshot(first);
+  // A parked run is never claimed or fenced here: a resume of it compares and sets the thread's
+  // record before it writes, so whichever of the two changes the record first wins.
+  if (seen === 'parked') return { kind: 'parked', snapshot: first! };
   if (seen === 'recoverable') return { kind: 'recoverable', generation: record.generation };
   if (seen === 'unknown') return { kind: 'blocked', reason: 'unknown-run-status' };
 
@@ -305,13 +368,134 @@ async function reconcile({
     if (!(await memoryStore.raiseRunFence(fence))) return { kind: 'blocked', reason: 'memory-fence-ahead' };
     const snapshot = await loadSnapshot();
     const now = classifySnapshot(snapshot);
-    if (now === 'parked') return { kind: 'parked' };
+    if (now === 'parked') return { kind: 'parked', snapshot: snapshot! };
     if (now === 'recoverable') return { kind: 'recoverable', generation: fence.generation };
     if (now === 'unknown') return { kind: 'blocked', reason: 'unknown-run-status' };
-    return (await replace(persistedConsumedSignalIds(snapshot))) ? { kind: 'admitted' } : { kind: 'contended' };
+    if (!(await replace(persistedConsumedSignalIds(snapshot)))) return { kind: 'contended' };
+    // The saved state of a run that cannot continue outlives it only when its own close failed and kept it as the
+    // record of what it consumed. That record is used now.
+    if (snapshot) {
+      for (const workflowName of [DurableStepIds.AGENTIC_LOOP, DurableStepIds.AGENTIC_EXECUTION]) {
+        await workflowsStore.deleteWorkflowRunById({ runId, workflowName, fence }).catch(() => {});
+      }
+    }
+    return { kind: 'admitted' };
   } finally {
     await workflowsStore.releaseRunOwnership(fence).catch(() => {});
   }
+}
+
+/** What a sender needs to route input by the run storage records on a thread. */
+export interface ThreadAdmissionRouting {
+  store: MemoryStorage;
+  /** See {@link retireEndedThreadExecution}. */
+  retireEnded(
+    threadId: string,
+    resourceId: string,
+    held: ThreadExecution,
+  ): Promise<'retired' | 'contended' | 'continues'>;
+  /** See {@link runWhileThreadIdle}. */
+  whileIdle(threadId: string, resourceId: string, work: () => Promise<void>): Promise<'done' | 'busy'>;
+  /** Whether `held` is another sender's short idle turn rather than a run. */
+  isIdleTurn(held: ThreadExecution): boolean;
+}
+
+const IDLE_TURN_RUN_ID_PREFIX = 'mastra:idle-turn:';
+
+export function isIdleThreadTurn(held: ThreadExecution): boolean {
+  return held.runId === held.ownerId && held.runId.startsWith(IDLE_TURN_RUN_ID_PREFIX);
+}
+
+/**
+ * Run `work` while the thread records a short turn of its own, taken only from an idle thread: a run that starts
+ * meanwhile waits for it, as for any turn, and sees what `work` wrote. Resolves `busy`, without running `work`, when
+ * the thread is not idle. The turn has a claim like a run, so one whose process dies is retired once the claim
+ * lapses.
+ */
+export async function runWhileThreadIdle({
+  mastra,
+  store,
+  threadId,
+  resourceId,
+  agentId,
+  work,
+}: {
+  mastra: Mastra;
+  store: MemoryStorage;
+  threadId: string;
+  resourceId: string;
+  agentId: string;
+  work: () => Promise<void>;
+}): Promise<'done' | 'busy'> {
+  const workflowsStore = await mastra.getStorage()?.getStore('workflows');
+  if (!workflowsStore) throw new Error('Thread admission needs a workflows store');
+  const runId = `${IDLE_TURN_RUN_ID_PREFIX}${crypto.randomUUID()}`;
+  const claim = await workflowsStore.claimRunOwnership({ runId, ownerId: runId, leaseMs: AGENT_LEASE_TTL_MS });
+  if (!claim.acquired) return 'busy';
+  const fence: RunFence = { runId, generation: claim.record.generation, ownerId: claim.record.ownerId };
+  const execution: ThreadExecution = {
+    runId,
+    agentId,
+    generation: fence.generation,
+    ownerId: fence.ownerId,
+    state: 'active',
+  };
+  try {
+    const admitted = await transitionAnswered(store, { threadId, resourceId, expected: null, next: execution });
+    if (admitted.status !== 'applied') return 'busy';
+    try {
+      await work();
+    } finally {
+      await closeThreadExecution({ store, threadId, resourceId, execution, consumedIds: [] });
+    }
+    return 'done';
+  } finally {
+    await workflowsStore.releaseRunOwnership(fence).catch(() => {});
+  }
+}
+
+/**
+ * Retire `held` from the thread when its run provably ended (its claim is not live and its saved state is
+ * finished or absent), as admission does before it takes the thread, but leaving the thread idle. A held
+ * marker of an ended run stays behind only when the run's close could not reach storage. Resolves
+ * `retired` once the thread no longer records it, `contended` when another caller moved first, and
+ * `continues` when the run may still go on (live, parked, recoverable or unknown).
+ */
+export async function retireEndedThreadExecution({
+  mastra,
+  store,
+  threadId,
+  resourceId,
+  held,
+}: {
+  mastra: Mastra | undefined;
+  store: MemoryStorage;
+  threadId: string;
+  resourceId: string;
+  held: ThreadExecution;
+}): Promise<'retired' | 'contended' | 'continues'> {
+  const workflowsStore = await mastra?.getStorage()?.getStore('workflows');
+  if (!workflowsStore) return 'continues';
+  const outcome = await reconcile({
+    workflowsStore,
+    memoryStore: store,
+    held,
+    replace: async consumedIds => {
+      const result = await store.transitionThreadExecution({
+        threadId,
+        resourceId,
+        expected: held,
+        next: null,
+        consumedIds,
+      });
+      return result.status === 'applied';
+    },
+  });
+  if (outcome.kind === 'admitted') {
+    notifyThreadReleased(threadId, resourceId);
+    return 'retired';
+  }
+  return outcome.kind === 'contended' ? 'contended' : 'continues';
 }
 
 /**
@@ -374,6 +558,7 @@ export async function admitThreadExecution({
   isAborted,
   logger,
   staleAfterMs = THREAD_ADMISSION_STALE_AFTER_MS,
+  parkedPolicy,
 }: {
   mastra: Mastra;
   store: MemoryStorage;
@@ -384,6 +569,8 @@ export async function admitThreadExecution({
   isAborted?: () => unknown;
   logger?: IMastraLogger;
   staleAfterMs?: number;
+  /** How this start may treat a parked run of its agent; a direct call by default. */
+  parkedPolicy?: ParkedRunPolicy;
 }): Promise<void> {
   const workflowsStore = await mastra.getStorage()?.getStore('workflows');
   if (!workflowsStore) throw new Error('Thread admission needs a workflows store');
@@ -451,21 +638,17 @@ export async function admitThreadExecution({
           if (held.generation >= execution.generation) throw lost(execution, details);
           expected = held;
         } else {
-          const outcome = await reconcile({
-            workflowsStore,
-            memoryStore: store,
-            held,
-            replace: async consumedIds => {
-              const result = await transitionAnswered(
-                store,
-                { threadId, resourceId, expected: held, next: execution, consumedIds },
-                logger,
-              );
-              if (result.status === 'thread-not-found') throw notFound();
-              if (result.status === 'resource-mismatch') throw mismatch();
-              return result.status === 'applied';
-            },
-          });
+          const replace = async (consumedIds: string[]) => {
+            const result = await transitionAnswered(
+              store,
+              { threadId, resourceId, expected: held, next: execution, consumedIds },
+              logger,
+            );
+            if (result.status === 'thread-not-found') throw notFound();
+            if (result.status === 'resource-mismatch') throw mismatch();
+            return result.status === 'applied';
+          };
+          const outcome = await reconcile({ workflowsStore, memoryStore: store, held, replace });
           switch (outcome.kind) {
             case 'admitted':
               logger?.warn?.('Retired the abandoned execution of a thread to admit a new run', {
@@ -474,12 +657,30 @@ export async function admitThreadExecution({
               });
               notifyThreadReleased(threadId, resourceId);
               return;
-            case 'parked':
+            case 'parked': {
+              // A direct call of the same agent takes the thread from its parked run, as it always has. A turn
+              // the thread starts for queued input takes it only from a run parked with auto-resume on, for which
+              // that input is the next message: a pending approval, or a question without auto-resume, keeps the
+              // thread. The parked run keeps its snapshot, so its approval or question stays answerable once the
+              // thread is free again. Another agent's turn is refused.
+              const mayTake =
+                held.agentId === execution.agentId &&
+                (!parkedPolicy?.queuedTurn || parkedRunEndsForQueuedInput(outcome.snapshot, parkedPolicy));
+              const parked = mayTake ? await parkedRunState(workflowsStore, outcome.snapshot) : undefined;
+              if (parked) {
+                if (await replace(readConsumedSignalIds(parked.state))) {
+                  notifyThreadReleased(threadId, resourceId);
+                  return;
+                }
+                await wait();
+                continue;
+              }
               throw admissionError(
                 THREAD_ADMISSION_PARKED_ERROR_ID,
                 `Thread "${threadId}" is held by run "${held.runId}", which is waiting for input. Resume or cancel it first.`,
                 { ...details, heldByRunId: held.runId },
               );
+            }
             case 'blocked':
               throw blocked(outcome.reason, held.runId);
             case 'recoverable': {
@@ -526,10 +727,33 @@ function lost(execution: ThreadExecution, details: Record<string, string>) {
   );
 }
 
+/** A close the run's end depends on could not reach storage; the caller retries it before dropping the run's state. */
+export const THREAD_EXECUTION_CLOSE_FAILED_ERROR_ID = 'AGENT_THREAD_EXECUTION_CLOSE_FAILED';
+
+export function threadExecutionCloseFailed(runId: string, threadId: string | undefined, cause?: unknown) {
+  return new MastraError(
+    {
+      id: THREAD_EXECUTION_CLOSE_FAILED_ERROR_ID,
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.SYSTEM,
+      text: `Could not give back the thread of run "${runId}"; its saved state is kept for a retry.`,
+      details: { runId, ...(threadId ? { threadId } : {}) },
+    },
+    cause,
+  );
+}
+
+export function isThreadExecutionCloseFailure(error: unknown): boolean {
+  return error instanceof MastraError && error.id === THREAD_EXECUTION_CLOSE_FAILED_ERROR_ID;
+}
+
 /**
  * Close the thread's execution if it is still `execution`, settling the signals the run consumed.
  * A stale close changes nothing. Returns whether the thread no longer records `execution`: false
- * when it could not be closed, which leaves it for the next admission to reconcile.
+ * when it could not be closed, which leaves it for the next admission to reconcile. With
+ * `required`, a close storage did not answer rejects instead, so the caller keeps what the close
+ * reads (the run's saved state) and retries. A close that storage answered never rejects: a
+ * successor or a later segment of the run holding the thread is not an outage.
  */
 export async function closeThreadExecution({
   store,
@@ -538,6 +762,7 @@ export async function closeThreadExecution({
   execution,
   consumedIds,
   logger,
+  required = false,
 }: {
   store: MemoryStorage;
   threadId: string;
@@ -545,29 +770,232 @@ export async function closeThreadExecution({
   execution: ThreadExecution;
   consumedIds: string[];
   logger?: IMastraLogger;
+  required?: boolean;
 }): Promise<boolean> {
+  let result: ThreadExecutionTransitionResult;
   try {
-    const result = await store.transitionThreadExecution({
+    result = await store.transitionThreadExecution({
       threadId,
       resourceId,
       expected: execution,
       next: null,
       consumedIds,
     });
-    if (result.status === 'applied') {
-      // `changed: false` only says the thread is idle, not that this close made it so.
-      if (result.changed) notifyThreadReleased(threadId, resourceId);
-      return true;
-    }
-    if (result.status === 'conflict') {
-      // The thread records another execution (a successor, or an earlier segment of this run): not this close's.
-      logger?.debug?.('Did not close the thread: it records another execution', { runId: execution.runId, threadId });
-      return true;
-    }
-    return result.status === 'thread-not-found';
   } catch (error) {
+    if (required) throw threadExecutionCloseFailed(execution.runId, threadId, error);
     logger?.warn?.('Could not close the thread execution of an ended run', { runId: execution.runId, threadId, error });
     return false;
+  }
+  if (result.status === 'applied') {
+    // `changed: false` only says the thread is idle, not that this close made it so.
+    if (result.changed) notifyThreadReleased(threadId, resourceId);
+    return true;
+  }
+  if (result.status === 'conflict') {
+    // The thread records another execution (a successor, or an earlier segment of this run): not this close's.
+    logger?.debug?.('Did not close the thread: it records another execution', { runId: execution.runId, threadId });
+    return true;
+  }
+  if (result.status === 'resource-mismatch') {
+    logger?.warn?.('Did not close the thread: it belongs to another resource now', {
+      runId: execution.runId,
+      threadId,
+    });
+  }
+  return result.status === 'thread-not-found';
+}
+
+/**
+ * Record that the run's segment `execution` parked on a persisted suspension. The thread stays the
+ * run's: queued input keeps waiting and only this run's resume, a new turn of the same agent or a
+ * cancel moves it on. Exact to the segment, so a late park of an older segment changes nothing.
+ * A park that fails leaves the thread active for the run, which admission still reads as parked
+ * from the run's saved state.
+ */
+export async function parkThreadExecution({
+  store,
+  threadId,
+  resourceId,
+  execution,
+  logger,
+}: {
+  store: MemoryStorage;
+  threadId: string;
+  resourceId: string;
+  execution: ThreadExecution;
+  logger?: IMastraLogger;
+}): Promise<boolean> {
+  const active = { ...execution, state: 'active' as const };
+  try {
+    const result = await store.transitionThreadExecution({
+      threadId,
+      resourceId,
+      expected: active,
+      next: { ...active, state: 'parked' },
+    });
+    if (result.status === 'applied') return true;
+    logger?.debug?.('Did not park the thread: it records another execution', { runId: execution.runId, threadId });
+  } catch (error) {
+    logger?.warn?.('Could not park the thread of a suspended run', { runId: execution.runId, threadId, error });
+  }
+  return false;
+}
+
+/**
+ * A resume of a parked run takes its thread back under the resume's claim before it writes
+ * anything: from an earlier segment of the run (parked, or active when its park never landed), or
+ * from an idle thread when a later turn displaced the run and has ended. A thread another run
+ * holds refuses the resume, which leaves the run's suspension as it is for a later resume.
+ */
+export async function resumeThreadExecution({
+  store,
+  threadId,
+  resourceId,
+  execution,
+  logger,
+}: {
+  store: MemoryStorage;
+  threadId: string;
+  resourceId: string;
+  execution: ThreadExecution;
+  logger?: IMastraLogger;
+}): Promise<ThreadExecution | null> {
+  const details = { threadId, resourceId, runId: execution.runId };
+  for (let attempt = 0; attempt < MAX_TRANSITION_ATTEMPTS; attempt++) {
+    const lookup = await store.getThreadExecution({ threadId, resourceId });
+    if (lookup.status === 'thread-not-found') {
+      throw admissionError(
+        THREAD_ADMISSION_THREAD_NOT_FOUND_ERROR_ID,
+        `Thread "${threadId}" no longer exists.`,
+        details,
+      );
+    }
+    if (lookup.status === 'resource-mismatch') {
+      throw admissionError(
+        THREAD_ADMISSION_RESOURCE_MISMATCH_ERROR_ID,
+        `Thread "${threadId}" does not belong to resource "${resourceId}".`,
+        details,
+      );
+    }
+    const { current } = lookup;
+    let expected: ThreadExecution | null = null;
+    if (current.kind === 'legacy') {
+      throw admissionError(
+        THREAD_ADMISSION_BLOCKED_ERROR_ID,
+        `Thread "${threadId}" is held by run "${current.runId}", so run "${execution.runId}" cannot resume now.`,
+        { ...details, heldByRunId: current.runId, reason: 'legacy-run' },
+      );
+    }
+    if (current.kind === 'managed') {
+      const held = current.execution;
+      // Only a repeat of this resume's own transition finds it there; what it replaced is unknown, so a rollback
+      // leaves the thread to the next admission instead of guessing.
+      if (sameThreadExecution(held, execution)) return execution;
+      if (held.runId !== execution.runId) {
+        throw admissionError(
+          THREAD_ADMISSION_BLOCKED_ERROR_ID,
+          `Thread "${threadId}" is held by run "${held.runId}", so run "${execution.runId}" cannot resume now. Its suspension stays answerable.`,
+          { ...details, heldByRunId: held.runId, reason: 'held-by-another-run' },
+        );
+      }
+      if (held.agentId !== execution.agentId || held.generation >= execution.generation) throw lost(execution, details);
+      expected = held;
+    }
+    const result = await transitionAnswered(store, { threadId, resourceId, expected, next: execution }, logger);
+    if (result.status === 'applied') return expected;
+    if (result.status !== 'conflict') throw lost(execution, details);
+  }
+  throw admissionError(
+    THREAD_ADMISSION_BLOCKED_ERROR_ID,
+    `Thread "${threadId}" kept changing, so run "${execution.runId}" did not resume. Its suspension stays answerable.`,
+    { ...details, reason: 'contended' },
+  );
+}
+
+/**
+ * Undo a resume that took the thread back and then failed before its segment ran: put back exactly what the
+ * resume replaced, the parked segment, or an idle thread when a later turn had displaced the run. Changes
+ * nothing when the thread moved past the resume meanwhile.
+ */
+export async function rollBackResumedThreadExecution({
+  store,
+  threadId,
+  resourceId,
+  execution,
+  previous,
+  logger,
+}: {
+  store: MemoryStorage;
+  threadId: string;
+  resourceId: string;
+  /** The execution the resume recorded. */
+  execution: ThreadExecution;
+  /** What it replaced, as `resumeThreadExecution` returned it. */
+  previous: ThreadExecution | null;
+  logger?: IMastraLogger;
+}): Promise<void> {
+  if (sameThreadExecution(previous, execution)) return;
+  try {
+    const result = await store.transitionThreadExecution({ threadId, resourceId, expected: execution, next: previous });
+    if (result.status === 'applied' && result.changed && !previous) notifyThreadReleased(threadId, resourceId);
+  } catch (error) {
+    logger?.warn?.('Could not give the thread back after a failed resume', { runId: execution.runId, threadId, error });
+  }
+}
+
+/**
+ * Close the thread of an admitted run that is parked and being stopped (an abort or a denied
+ * approval), with the consumed signals of its committed state. Run under the caller's own claim of
+ * the run (`claimGeneration`), so no resume runs meanwhile: the thread then records the parked
+ * segment, or an older active segment of the run whose park never landed, and that claim is newer
+ * than either.
+ *
+ * Resolves `undefined` when the run was not admitted, and `true` when the thread no longer records
+ * the run, so its snapshot may go. Every other outcome rejects with a close failure and the caller
+ * keeps the snapshot: storage that did not answer, a committed state not saved yet, and a thread
+ * that records a segment of the run at least as new as the caller's claim (a resume took it).
+ */
+export async function closeParkedThreadExecution({
+  mastra,
+  runId,
+  claimGeneration,
+}: {
+  mastra: Mastra | undefined;
+  runId: string;
+  claimGeneration: number;
+}): Promise<true | undefined> {
+  let threadId: string | undefined;
+  try {
+    const workflowsStore = await mastra?.getStorage()?.getStore('workflows');
+    if (!workflowsStore) return undefined;
+    const snapshot = await workflowsStore.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+    const input = (snapshot?.context as Record<string, any> | undefined)?.input;
+    if (!snapshot || !input?.threadAdmission) return undefined;
+    threadId = input.state?.threadId;
+    const thread = await admittedThreadOf({ mastra, runId, input });
+    if (!thread) throw new Error('its memory storage could not be resolved');
+    const lookup = await thread.store.getThreadExecution({ threadId: thread.threadId, resourceId: thread.resourceId });
+    if (lookup.status !== 'found' || lookup.current.kind !== 'managed' || lookup.current.execution.runId !== runId) {
+      return true;
+    }
+    const held = lookup.current.execution;
+    if (held.generation >= claimGeneration) throw new Error('a newer segment of the run holds its thread');
+    const committed = await parkedRunState(workflowsStore, snapshot);
+    if (!committed) throw new Error('its committed state is not saved yet');
+    const result = await thread.store.transitionThreadExecution({
+      threadId: thread.threadId,
+      resourceId: thread.resourceId,
+      expected: held,
+      next: null,
+      consumedIds: input.signalsStored ? readConsumedSignalIds(committed.state) : [],
+    });
+    if (result.status === 'applied') {
+      if (result.changed) notifyThreadReleased(thread.threadId, thread.resourceId);
+      return true;
+    }
+    throw new Error('the thread changed while it was closed');
+  } catch (error) {
+    throw isThreadExecutionCloseFailure(error) ? error : threadExecutionCloseFailed(runId, threadId, error);
   }
 }
 
@@ -618,7 +1046,8 @@ export async function advanceThreadExecution({
   execution: ThreadExecution;
 }): Promise<void> {
   const details = { threadId, resourceId, runId: execution.runId };
-  for (;;) {
+  for (let attempt = 0; ; attempt++) {
+    if (attempt >= MAX_TRANSITION_ATTEMPTS) throw lost(execution, details);
     const lookup = await store.getThreadExecution({ threadId, resourceId });
     if (lookup.status !== 'found' || lookup.current.kind !== 'managed') throw lost(execution, details);
     const held = lookup.current.execution;

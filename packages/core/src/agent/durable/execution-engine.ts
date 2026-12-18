@@ -48,6 +48,7 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { closeStoredSignalRun } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
+import { parkedRunState } from './thread-admission';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -1364,8 +1365,10 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
       .catch(() => null);
     if (!snapshot) return false;
     const context = snapshot.context as Record<string, any> | undefined;
+    // An admitted run is closed by the agent, under its own claim of the run (`closeParkedThreadExecution`).
+    if (context?.input?.threadAdmission) return false;
     if (!context?.input?.signalsStored) return true;
-    const committed = await this.#parkedRunState(workflowsStore!, snapshot);
+    const committed = await parkedRunState(workflowsStore!, snapshot);
     if (!committed) return false;
     // `undefined`: the run's deadline closes it, or its store can't be named; either way it is still open.
     return (
@@ -1376,32 +1379,6 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
         state: committed.state,
       })) ?? false
     );
-  }
-
-  /**
-   * The latest committed workflow state of a parked run, or `undefined` when
-   * it can't be determined. Until the loop's snapshot is saved as suspended
-   * (or canceled from there), the suspended iteration's state may not have
-   * reached it. While the run parks inside an iteration, the state is that
-   * iteration's own run: the same run a resume continues.
-   */
-  async #parkedRunState(
-    workflowsStore: WorkflowsStorage,
-    snapshot: WorkflowRunState,
-  ): Promise<{ state: unknown } | undefined> {
-    if (snapshot.status !== 'suspended' && snapshot.status !== 'canceled') return undefined;
-    const context = snapshot.context as Record<string, any>;
-    const suspended = Object.entries(context).find(
-      ([, result]) => result?.status === 'suspended' && result.suspendPayload?.__workflow_meta?.runId,
-    );
-    if (!suspended) return { state: context.__state ?? snapshot.value };
-    const [workflowName, result] = suspended;
-    const nested = await workflowsStore
-      .loadWorkflowSnapshot({ workflowName, runId: result.suspendPayload.__workflow_meta.runId })
-      .catch(() => null);
-    if (!nested) return undefined;
-    const nestedContext = nested.context as Record<string, any> | undefined;
-    return { state: nestedContext?.__state ?? nested.value };
   }
 
   // Workers elsewhere run the steps when this instance runs none (e.g. `MASTRA_WORKERS=false`).

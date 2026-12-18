@@ -40,8 +40,11 @@ import type { ExtendedRunRegistry } from './run-registry';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
 import type { DurableStreamAdapterOptions } from './stream-adapter';
-import { threadExecutionOf } from './thread-admission';
-import { closeAdmittedThreadOnSettle, trackAdmittedRun } from './thread-admission-settle';
+import {
+  closeAdmittedThreadOnSettle,
+  closeAdmittedThreadWithRetries,
+  trackAdmittedRun,
+} from './thread-admission-settle';
 import type { AgentStreamEvent, DurableAgenticWorkflowInput, RunRegistryEntry } from './types';
 import { deadlineMessageListState, runDurableDeadlineOutputPass, transcriptSignalIds } from './workflows/finalize-run';
 import { hydrateMessageListState, loadMessageListStateForResume } from './workflows/shared/message-list-state';
@@ -720,6 +723,8 @@ export class DurableRunRuntime {
       runInput && (getRunRegistryEntry(runId, this.#mastra) ?? (fence && this.#recoveredEntries.get(fence)));
     let wrote = false;
     let deadlineSave: Promise<unknown> | undefined;
+    /** The deadline's close of an admitted run: whether the thread was given back. */
+    let deadlineThreadClosed: Promise<boolean> | undefined;
     const writeTerminalState = async () => {
       wrote = true;
       if (totalTimeout && fence) fence.deadlineError = error;
@@ -760,17 +765,26 @@ export class DurableRunRuntime {
           // after the transcript is chosen. Only this close knows what reached memory, so the run's other endings
           // here leave the close to it.
           runInputEntry.deadlineClosesStoredSignals = true;
-          deadlineSave = deadlineSave.then(() =>
-            closeStoredSignalRun({
-              mastra: this.#mastra,
-              runId,
-              input: runInput,
-              deadline: true,
-              // The signals the save holds are settled, and every other row the run claimed is pending again.
-              state: () => ({ [CONSUMED_SIGNAL_IDS_KEY]: savedSignalIds }),
-              execution: threadExecutionOf(fence!),
-            }),
-          );
+          // The signals the save holds are settled, and every other row the run claimed is pending again.
+          const state = () => ({ [CONSUMED_SIGNAL_IDS_KEY]: savedSignalIds });
+          if (runInput.threadAdmission) {
+            // The run's end depends on this close: retried, and the run's snapshots go only once it succeeded.
+            deadlineThreadClosed = deadlineSave.then(() =>
+              closeAdmittedThreadWithRetries({
+                mastra: this.#mastra,
+                runId,
+                input: runInput,
+                state,
+                fence: fence!,
+                deadline: true,
+              }),
+            );
+            deadlineSave = deadlineThreadClosed;
+          } else {
+            deadlineSave = deadlineSave.then(() =>
+              closeStoredSignalRun({ mastra: this.#mastra, runId, input: runInput, deadline: true, state }),
+            );
+          }
         }
         // Saved before the caller sees the run end, unless the store hangs: the deadline must still surface.
         await settledOrElapsed(deadlineSave, DEADLINE_SAVE_WAIT_MS);
@@ -796,11 +810,34 @@ export class DurableRunRuntime {
         });
         if (closing) await closing;
       }
-      // An admitted run gives its thread back here, on the engine's own outcome, after its terminal state is saved.
-      if (fence && !totalTimeout) await closeAdmittedThreadOnSettle(this.#mastra, fence, outcome, finished);
+      // An admitted run gives its thread back here, on the engine's own outcome, after its terminal state is saved. A
+      // close that could not reach storage keeps the run's snapshots: they record what the run consumed.
+      // The deadline's own close settles that later, after the deadline's save.
+      const threadSettled =
+        !fence ||
+        deadlineThreadClosed !== undefined ||
+        (await closeAdmittedThreadOnSettle(
+          this.#mastra,
+          fence,
+          outcome,
+          finished,
+          this.#engine.suspendPersistedOnReturn,
+        ));
       // The observable deadline must not wait for snapshot I/O.
       if (error) await reportError(error);
-      if (finished) await this.#hooks.deleteRunSnapshots(runId);
+      if (finished && deadlineThreadClosed) {
+        // Not awaited: the deadline's save and close can take longer than the deadline may wait.
+        void deadlineThreadClosed
+          .then(async closed => {
+            if (closed) await this.#hooks.deleteRunSnapshots(runId);
+          })
+          .catch(deleteError =>
+            this.#logger.warn(`Failed to delete the snapshots of run ${runId} after its deadline`, {
+              runId,
+              error: deleteError,
+            }),
+          );
+      } else if (finished && threadSettled) await this.#hooks.deleteRunSnapshots(runId);
       // Final runs no longer need abort listeners; suspended runs keep theirs for resume.
       if (finished) await releaseRemoteAbortListener(runId, this.#mastra);
       // The claim is held until the save lands (bounded), so it is not rejected as a stale write.

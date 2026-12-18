@@ -152,6 +152,336 @@ describeForAllEngines(
       }
     }, 30_000);
 
+    // Technical: the sending server never saw the run, so without storage it applied `ifIdle` and only persisted the
+    // message. Storage names the thread's run, the message becomes a row only that run takes, and its next model
+    // request reads it. (#31495)
+    it('a message sent to another server while a reply is running reaches that reply (#31495)', async () => {
+      const { serverA, serverB, memory, toolEntered, toolReleased } = await twoServers();
+      const llm = getMock();
+      const followUps: ChatRequest[] = [];
+      llm.on(
+        {
+          endpoint: 'chat',
+          predicate: body => {
+            const matched = lastUser(body as ChatRequest).includes('also:');
+            if (matched) followUps.push(body as ChatRequest);
+            return matched;
+          },
+        },
+        { content: 'Both orders have shipped.' },
+      );
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const opts = { memory: { thread, resource }, maxSteps: 3 };
+      const firstDone = serverA.agent.stream('first: where is my order?', opts).then(drain);
+      try {
+        await toolEntered.promise;
+        const store = (await memory.storage.getStore('memory'))!;
+        const lookup = await store.getThreadExecution({ threadId: thread, resourceId: resource });
+        const runningRunId = lookup.status === 'found' && lookup.current.kind === 'managed' && lookup.current.execution;
+        expect(runningRunId).toBeTruthy();
+
+        const sent = serverB.agent.sendMessage('also: and order B-2?', {
+          resourceId: resource,
+          threadId: thread,
+          ifIdle: { behavior: 'persist' },
+        });
+        expect(await sent.accepted).toEqual({ action: 'deliver', runId: (runningRunId as { runId: string }).runId });
+
+        toolReleased.release();
+        expect((await firstDone).text).toBe('Both orders have shipped.');
+        expect(JSON.stringify(followUps[0]!.messages)).toContain('and order B-2?');
+        await expect
+          .poll(() => store.getThreadExecution({ threadId: thread, resourceId: resource }))
+          .toEqual({ status: 'found', current: { kind: 'idle' } });
+        // Answered once: nothing is left for a later turn to answer again.
+        expect(await store.listPendingSignals({ threadId: thread })).toEqual([]);
+      } finally {
+        toolReleased.release();
+        await firstDone.catch(() => {});
+      }
+    }, 30_000);
+
+    it('a message sent to a server once the other reply ended is treated as idle', async () => {
+      const { serverA, serverB, memory } = await twoServers();
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const opts = { memory: { thread, resource }, maxSteps: 3 };
+      expect((await drain(await serverA.agent.stream('second: hello', opts))).text).toBe('You are welcome.');
+      const store = (await memory.storage.getStore('memory'))!;
+      await expect
+        .poll(() => store.getThreadExecution({ threadId: thread, resourceId: resource }))
+        .toEqual({ status: 'found', current: { kind: 'idle' } });
+      const sent = serverB.agent.sendMessage('note: for later', {
+        resourceId: resource,
+        threadId: thread,
+        ifIdle: { behavior: 'persist' },
+      });
+      expect(await sent.accepted).toEqual({ action: 'persist' });
+      await sent.persisted;
+      const { messages } = await store.listMessages({ threadId: thread, perPage: false });
+      expect(JSON.stringify(messages)).toContain('note: for later');
+    }, 30_000);
+
+    /** Two servers whose reply asks the customer a question and parks on server A until it is answered. */
+    async function parkedOnQuestion() {
+      const llm = getMock();
+      const ask = createTool({
+        id: 'ask',
+        description: 'Ask the customer which user to find.',
+        inputSchema: z.object({}),
+        suspendSchema: z.object({ question: z.string() }),
+        resumeSchema: z.object({ name: z.string() }),
+        execute: async (_input, context) => {
+          if (!context?.agent?.resumeData) return context?.agent?.suspend({ question: 'Which user?' });
+          return { found: context.agent.resumeData.name };
+        },
+      });
+      const requests: ChatRequest[] = [];
+      const mentionsLookup = (body: unknown) => JSON.stringify((body as ChatRequest).messages).includes('lookup:');
+      llm.on(
+        {
+          endpoint: 'chat',
+          predicate: body =>
+            mentionsLookup(body) && !(body as ChatRequest).messages?.some(message => message.role === 'tool'),
+        },
+        { toolCalls: [{ id: 'call_ask', name: 'ask', arguments: {} }] },
+      );
+      llm.on(
+        {
+          endpoint: 'chat',
+          predicate: body => {
+            if (!mentionsLookup(body)) return false;
+            requests.push(body as ChatRequest);
+            return true;
+          },
+        },
+        { content: 'Found Dero.' },
+      );
+      const memory = new MockMemory({ options: { lastMessages: 20 } });
+      const options = { engine, memory, tools: { ask } };
+      const serverA = await createSharedAgent(llm, options);
+      const serverB = await createSharedAgentInAnotherProcess(llm, serverA, options);
+      enableThreadAdmission(serverA.mastra);
+      enableThreadAdmission(serverB.mastra);
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const store = (await memory.storage.getStore('memory'))!;
+      const workflows = (await serverA.mastra.getStorage().getStore('workflows'))!;
+      const held = async () => {
+        const lookup = await store.getThreadExecution({ threadId: thread, resourceId: resource });
+        return lookup.status === 'found' && lookup.current.kind === 'managed' ? lookup.current.execution : undefined;
+      };
+
+      const started = await serverA.agent.stream('lookup: find a user', {
+        memory: { thread, resource },
+        maxSteps: 3,
+        closeOnSuspend: true,
+      });
+      const runId = ('runId' in started ? started.runId : (started as any).output.runId) as string;
+      expect((await drain(started)).types).toContain('tool-call-suspended');
+      await expect.poll(held).toMatchObject({ runId, state: 'parked' });
+      const loopSnapshot = () => workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+      return { serverA, serverB, store, thread, resource, runId, held, requests, loopSnapshot };
+    }
+
+    it('a reply waiting on a question holds the conversation, and the answer sent to another server finishes it', async () => {
+      // Technical: the persisted suspension parks the run's thread record; the resume takes it back under its own
+      // claim and the run's settle gives it back.
+      const { serverB, store, thread, resource, runId } = await parkedOnQuestion();
+      const resumed = await serverB.agent.resume(runId, { name: 'Dero' }, { toolCallId: 'call_ask' } as any);
+      expect((await drain(resumed as any)).text).toBe('Found Dero.');
+      await expect
+        .poll(() => store.getThreadExecution({ threadId: thread, resourceId: resource }))
+        .toEqual({ status: 'found', current: { kind: 'idle' } });
+    }, 30_000);
+
+    // Technical: the message becomes a row for the parked run, not a turn beside it, and the resume in the other
+    // process takes it at its next model request. (#30797)
+    it('a message sent to another server while a reply waits on a question reaches that reply once answered', async () => {
+      const { serverB, runId, thread, resource, requests, held } = await parkedOnQuestion();
+      const sent = serverB.agent.sendMessage('note: it is for order B-2', {
+        resourceId: resource,
+        threadId: thread,
+        ifIdle: { behavior: 'wake' },
+      });
+      expect(await sent.accepted).toEqual({ action: 'deliver', runId });
+      // No turn started beside the parked run.
+      expect(await held()).toMatchObject({ runId, state: 'parked' });
+
+      const resumed = await serverB.agent.resume(runId, { name: 'Dero' }, { toolCallId: 'call_ask' } as any);
+      expect((await drain(resumed as any)).text).toBe('Found Dero.');
+      expect(JSON.stringify(requests.at(-1)!.messages)).toContain('it is for order B-2');
+    }, 30_000);
+
+    it('a refused answer leaves the question answerable, and the conversation as it was', async () => {
+      const { serverA, serverB, runId, held } = await parkedOnQuestion();
+      const parked = await held();
+      const refused = await serverB.agent
+        .resume(runId, { wrong: true } as any, { toolCallId: 'call_ask' } as any)
+        .catch(error => error);
+      expect(refused).toBeInstanceOf(Error);
+      expect(await held()).toEqual(parked);
+      const resumed = await serverA.agent.resume(runId, { name: 'Dero' }, { toolCallId: 'call_ask' } as any);
+      expect((await drain(resumed as any)).text).toBe('Found Dero.');
+    }, 30_000);
+
+    it("a stop whose close can't reach storage keeps the parked reply's saved state", async () => {
+      const { serverA, store, runId, held, loopSnapshot } = await parkedOnQuestion();
+      const parked = await held();
+      const transition = store.transitionThreadExecution.bind(store);
+      store.transitionThreadExecution = async input => {
+        if (input.next === null) throw new Error('connection reset');
+        return transition(input);
+      };
+      try {
+        serverA.agent.abortRunStream(runId);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        expect(await loopSnapshot()).not.toBeNull();
+        expect(await held()).toEqual(parked);
+      } finally {
+        store.transitionThreadExecution = transition;
+      }
+      await expect(serverA.agent.__abortRunAcknowledged(runId)).resolves.toBe(true);
+      await expect.poll(held).toBeUndefined();
+    }, 30_000);
+
+    it("a reply cut off by its deadline whose release can't reach storage keeps its saved state", async () => {
+      const llm = getMock();
+      const hang = Promise.withResolvers<unknown>();
+      const hanging = createTool({
+        id: 'hanging',
+        description: 'Never returns.',
+        inputSchema: z.object({}),
+        execute: async () => hang.promise,
+      });
+      llm.on(
+        { endpoint: 'chat', predicate: body => lastUser(body as ChatRequest).includes('deadline:') },
+        { toolCalls: [{ id: 'call_hang', name: 'hanging', arguments: {} }] },
+      );
+      const memory = new MockMemory({ options: { lastMessages: 20 } });
+      const server = await createSharedAgent(llm, { engine, memory, tools: { hanging } });
+      enableThreadAdmission(server.mastra);
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const store = (await memory.storage.getStore('memory'))!;
+      const workflows = (await server.mastra.getStorage().getStore('workflows'))!;
+      const transition = store.transitionThreadExecution.bind(store);
+      store.transitionThreadExecution = async input => {
+        if (input.next === null) throw new Error('connection reset');
+        return transition(input);
+      };
+      try {
+        const started = await server.agent.stream('deadline: take your time', {
+          memory: { thread, resource },
+          maxSteps: 3,
+          modelSettings: { timeout: { totalMs: 300 } },
+        });
+        const runId = ('runId' in started ? started.runId : (started as any).output.runId) as string;
+        expect((await drain(started)).types).toContain('error');
+        // The deadline's close is retried, then given up on.
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+        expect(await store.getThreadExecution({ threadId: thread, resourceId: resource })).toMatchObject({
+          current: { kind: 'managed', execution: { runId } },
+        });
+        expect(
+          await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId }),
+        ).not.toBeNull();
+      } finally {
+        store.transitionThreadExecution = transition;
+        hang.resolve({});
+      }
+    }, 30_000);
+
+    it('input naming another run, or scopes, never reaches the reply running on another server', async () => {
+      const { serverA, serverB, memory, toolEntered, toolReleased } = await twoServers();
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const opts = { memory: { thread, resource }, maxSteps: 3 };
+      const store = (await memory.storage.getStore('memory'))!;
+      const firstDone = serverA.agent.stream('first: where is my order?', opts).then(drain);
+      try {
+        await toolEntered.promise;
+        const lookup = await store.getThreadExecution({ threadId: thread, resourceId: resource });
+        const running = (lookup as any).current.execution.runId as string;
+        const target = { resourceId: resource, threadId: thread };
+        expect(await serverB.agent.sendMessage('also: pinned', { ...target, runId: 'another-run' }).accepted).toEqual({
+          action: 'blocked',
+          reason: 'thread-blocked',
+          runId: running,
+        });
+        expect(await serverB.agent.sendMessage('also: scoped', { ...target, scopes: ['org:acme'] }).accepted).toEqual({
+          action: 'blocked',
+          reason: 'scope-mismatch',
+          runId: running,
+        });
+        // Scopes only decide whether input joins the run: a persist does not.
+        const persisted = serverB.agent.sendMessage('note: scoped', {
+          ...target,
+          scopes: ['org:acme'],
+          ifActive: { behavior: 'persist' },
+        });
+        expect(await persisted.accepted).toEqual({ action: 'persist' });
+        await persisted.persisted;
+        expect(await store.listPendingSignals({ threadId: thread })).toEqual([]);
+
+        toolReleased.release();
+        expect((await firstDone).text).toBe('Order A-1 has shipped.');
+        await expect
+          .poll(() => store.getThreadExecution({ threadId: thread, resourceId: resource }))
+          .toEqual({ status: 'found', current: { kind: 'idle' } });
+        // Input naming the run that ended starts nothing on the idle conversation.
+        expect(await serverB.agent.sendMessage('also: late', { ...target, runId: running }).accepted).toEqual({
+          action: 'blocked',
+          reason: 'thread-blocked',
+          runId: running,
+        });
+        expect(await store.getThreadExecution({ threadId: thread, resourceId: resource })).toEqual({
+          status: 'found',
+          current: { kind: 'idle' },
+        });
+      } finally {
+        toolReleased.release();
+        await firstDone.catch(() => {});
+      }
+    }, 30_000);
+
+    it("a reply whose release can't reach storage is never answered for: the next message starts its own turn", async () => {
+      // Technical: the ended run's thread record and saved state stay behind; a sender retires them before routing.
+      const { serverA, serverB, memory } = await twoServers();
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const opts = { memory: { thread, resource }, maxSteps: 3 };
+      const store = (await memory.storage.getStore('memory'))!;
+      const workflows = (await serverA.mastra.getStorage().getStore('workflows'))!;
+      const transition = store.transitionThreadExecution.bind(store);
+      store.transitionThreadExecution = async input => {
+        if (input.next === null) throw new Error('connection reset');
+        return transition(input);
+      };
+      let endedRunId: string;
+      try {
+        const first = await serverA.agent.stream('second: hello', opts);
+        endedRunId = ('runId' in first ? first.runId : (first as any).output.runId) as string;
+        expect((await drain(first)).text).toBe('You are welcome.');
+        // The close is retried, then given up on.
+        await new Promise(resolve => setTimeout(resolve, 1_600));
+      } finally {
+        store.transitionThreadExecution = transition;
+      }
+      expect(await store.getThreadExecution({ threadId: thread, resourceId: resource })).toMatchObject({
+        current: { kind: 'managed', execution: { runId: endedRunId!, state: 'active' } },
+      });
+
+      const sent = serverB.agent.sendMessage('second: are you there?', { resourceId: resource, threadId: thread });
+      const accepted = await sent.accepted;
+      expect(accepted.action).toBe('wake');
+      expect((await drain((accepted as any).output)).text).toBe('You are welcome.');
+      expect(
+        await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId: endedRunId! }),
+      ).toBeNull();
+    }, 30_000);
+
     it("an input processor on the waiting server reads history only after the other server's reply", async () => {
       // Contention during async input processors: they run after admission, never against the previous turn.
       const seen: string[] = [];

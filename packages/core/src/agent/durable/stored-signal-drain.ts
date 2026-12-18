@@ -8,7 +8,13 @@ import { pendingSignalsStoreOf, storedRowsToSignals } from '../stored-signals';
 import type { ThreadSignalsStore } from '../stored-signals';
 import { DurableStepIds } from './constants';
 import { getRunRegistryEntry } from './run-registry';
-import { admittedThreadOf, closeThreadExecution, threadExecutionFromContext } from './thread-admission';
+import {
+  admittedThreadOf,
+  closeThreadExecution,
+  isThreadExecutionCloseFailure,
+  threadExecutionCloseFailed,
+  threadExecutionFromContext,
+} from './thread-admission';
 import type { DurableAgenticWorkflowInput } from './types';
 import { resolveRunMemory } from './utils/resolve-runtime';
 
@@ -134,6 +140,7 @@ export function closeStoredSignalRun({
   deadline,
   execution,
   finishStep,
+  required,
 }: {
   mastra: Mastra | undefined;
   runId: string;
@@ -150,6 +157,11 @@ export function closeStoredSignalRun({
    * saved, so a finish step that runs again never closes a successor's turn.
    */
   finishStep?: boolean;
+  /**
+   * For an admitted run whose end depends on the close: a close that could not reach storage rejects instead of
+   * resolving false, so the caller keeps the run's saved state and retries.
+   */
+  required?: boolean;
 }): Promise<boolean> | undefined {
   if (input?.threadAdmission && finishStep) return undefined;
   // A step the deadline cut off took signals its saved state doesn't list, and the deadline saves them to memory.
@@ -165,6 +177,7 @@ export function closeStoredSignalRun({
       requestContext,
       state,
       execution: execution ?? threadExecutionFromContext(requestContext, runId),
+      required,
     });
   }
   const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
@@ -197,7 +210,10 @@ export function closeStoredSignalRun({
 /**
  * The close of a run admitted to its thread: a compare-and-set from the run's own execution to
  * idle, so a stale segment or worker never closes its successor. Without the closing execution,
- * or without the store, nothing is written and the next admission reconciles the thread.
+ * or without the store, nothing is written and the next admission reconciles the thread. With
+ * `required`, a close that could not reach storage rejects (see `closeThreadExecution`); one that
+ * cannot succeed on a retry either (no execution, nothing saved to tell what was consumed) still
+ * resolves false.
  */
 async function closeAdmittedRun({
   mastra,
@@ -206,6 +222,7 @@ async function closeAdmittedRun({
   requestContext,
   state,
   execution,
+  required,
 }: {
   mastra: Mastra | undefined;
   runId: string;
@@ -213,6 +230,7 @@ async function closeAdmittedRun({
   requestContext?: RequestContext;
   state: unknown | (() => unknown);
   execution: ThreadExecution | undefined;
+  required?: boolean;
 }): Promise<boolean> {
   const logger = mastra?.getLogger?.();
   const details = { runId, agentId: input.agentId, threadId: input.state?.threadId };
@@ -223,6 +241,7 @@ async function closeAdmittedRun({
   try {
     const thread = await admittedThreadOf({ mastra, runId, input, requestContext });
     if (!thread) {
+      if (required) throw threadExecutionCloseFailed(runId, input.state?.threadId);
       logger?.warn?.('Could not close the thread of an ended run: its memory storage could not be resolved', details);
       return false;
     }
@@ -243,8 +262,10 @@ async function closeAdmittedRun({
       }
       consumedIds = readConsumedSignalIds(saved);
     }
-    return await closeThreadExecution({ ...thread, execution, consumedIds, logger });
+    return await closeThreadExecution({ ...thread, execution, consumedIds, logger, required });
   } catch (error) {
+    if (required)
+      throw isThreadExecutionCloseFailure(error) ? error : threadExecutionCloseFailed(runId, details.threadId, error);
     logger?.warn?.('Could not close the thread of an ended run', { ...details, error });
     return false;
   }

@@ -33,6 +33,7 @@ import {
 import { closeStoredSignalRun } from './stored-signal-drain';
 import { emitErrorEvent } from './stream-adapter';
 import { threadPartsOfEvent } from './stream-parts';
+import { parkAdmittedThread } from './thread-admission-settle';
 
 type Participant = { fence: Promise<ExecutionFence | undefined>; stop: (interrupt?: boolean) => Promise<void> };
 const PARTICIPANTS = createRunScopeKey<Map<string, Participant>>('durable-evented-execution-participants');
@@ -444,6 +445,9 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
     // message, whose state travels as a patch) returns the signals the run consumed but never saved as pending.
     // The close takes no run fence: one that races a takeover of this run id comes from a run that lost its thread,
     // which the thread lease and the step guards stop, and storage leaves a second live run on a thread unguarded.
+    // An admitted run's close is required: one that could not reach storage rejects here, before the snapshots it
+    // reads are deleted and the claim released, so the delivery is retried. A close storage answered never rejects,
+    // so a stale segment's settle is not retried as an outage.
     const data = event.data ?? {};
     const closing = closeStoredSignalRun({
       mastra,
@@ -451,8 +455,17 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
       input: data.stepResults?.input,
       requestContext: context,
       state: data.stepResults?.__state ?? data.state,
+      required: true,
     });
     if (closing) await closing;
+  } else if (event.data?.stepResults?.input?.threadAdmission && claim.agentId) {
+    // The suspension is saved by now: the run's thread records it as parked.
+    await parkAdmittedThread(
+      mastra,
+      { runId: event.runId, agentId: claim.agentId, generation: claim.generation, executionId: claim.executionId },
+      event.data.stepResults.input,
+      context,
+    );
   }
   if (event.type === 'workflow.fail' && !released) {
     const error = getErrorFromUnknown(failure ?? 'Workflow execution failed');
