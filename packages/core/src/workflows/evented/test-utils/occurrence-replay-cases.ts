@@ -711,7 +711,7 @@ export function describeOccurrenceReplayCases({
             await driver.redeliverEvent(terminalEnd);
             expect(driver.events.filter(event => event.type === 'workflow.end')).toHaveLength(terminalEnds);
             const completed = await store.loadWorkflowSnapshot({ workflowName: workflow.id, runId: run.runId });
-            expect(completed?.result).toMatchObject({ status: 'success', output: [{ n: 3 }] });
+            expect(completed?.result).toEqual([{ n: 3 }]);
           }
         } finally {
           failedPrune?.mockRestore();

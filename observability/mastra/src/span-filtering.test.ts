@@ -366,6 +366,86 @@ describe('Span Filtering', () => {
       expect(spanNames).toContain('prod-agent');
       expect(spanNames).not.toContain('dev-agent');
     });
+
+    it('should attach children of a filtered-out span to the nearest exported ancestor', () => {
+      // The filter drops every MODEL_STEP. Its tool call and chunk must not
+      // export a parentSpanId that points at a span exporters never received.
+      const tracing = new DefaultObservabilityInstance({
+        serviceName: 'test',
+        name: 'test-instance',
+        sampling: { type: SamplingStrategyType.ALWAYS },
+        exporters: [testExporter],
+        spanFilter: (span: AnyExportedSpan) => span.type !== SpanType.MODEL_STEP,
+      });
+
+      const agentSpan = tracing.startSpan({ type: SpanType.AGENT_RUN, name: 'test-agent' });
+      const modelSpan = agentSpan.createChildSpan({
+        type: SpanType.MODEL_GENERATION,
+        name: 'test-model',
+        attributes: { model: 'gpt-4', provider: 'openai' },
+      });
+      const stepSpan = modelSpan.createChildSpan({ type: SpanType.MODEL_STEP, name: 'test-step' });
+      const toolSpan = stepSpan.createChildSpan({
+        type: SpanType.TOOL_CALL,
+        name: "tool: 'my_tool'",
+        attributes: { toolId: 'my_tool', toolType: 'function' },
+      });
+      const chunkSpan = stepSpan.createEventSpan({
+        type: SpanType.MODEL_CHUNK,
+        name: 'chunk-event',
+        attributes: {},
+        output: { chunk: 'some data' },
+      });
+
+      toolSpan.end();
+      stepSpan.end();
+      modelSpan.end();
+      agentSpan.end();
+
+      const exportedIds = new Set(testExporter.events.map(e => e.exportedSpan.id));
+      expect(exportedIds).not.toContain(stepSpan.id);
+
+      const parentsOf = (id: string) =>
+        testExporter.events.filter(e => e.exportedSpan.id === id).map(e => [e.type, e.exportedSpan.parentSpanId]);
+      expect(parentsOf(toolSpan.id)).toEqual([
+        ['span_started', modelSpan.id],
+        ['span_ended', modelSpan.id],
+      ]);
+      expect(parentsOf(chunkSpan.id)).toEqual([['span_ended', modelSpan.id]]);
+    });
+
+    it('should keep the parent that the filter exports late, when the filter reads end data', () => {
+      // Only the agent span is exported at start. Every other span is exported
+      // when it ends, so each parent still reaches exporters after its children.
+      const tracing = new DefaultObservabilityInstance({
+        serviceName: 'test',
+        name: 'test-instance',
+        sampling: { type: SamplingStrategyType.ALWAYS },
+        exporters: [testExporter],
+        spanFilter: (span: AnyExportedSpan) => span.type === SpanType.AGENT_RUN || Boolean(span.endTime),
+      });
+
+      const agentSpan = tracing.startSpan({ type: SpanType.AGENT_RUN, name: 'test-agent' });
+      const modelSpan = agentSpan.createChildSpan({
+        type: SpanType.MODEL_GENERATION,
+        name: 'test-model',
+        attributes: { model: 'gpt-4', provider: 'openai' },
+      });
+      const toolSpan = modelSpan.createChildSpan({
+        type: SpanType.TOOL_CALL,
+        name: "tool: 'my_tool'",
+        attributes: { toolId: 'my_tool', toolType: 'function' },
+      });
+
+      toolSpan.end();
+      modelSpan.end();
+      agentSpan.end();
+
+      const ended = (id: string) =>
+        testExporter.events.find(e => e.type === 'span_ended' && e.exportedSpan.id === id)?.exportedSpan;
+      expect(ended(toolSpan.id)?.parentSpanId).toBe(modelSpan.id);
+      expect(ended(modelSpan.id)?.parentSpanId).toBe(agentSpan.id);
+    });
   });
 
   describe('heavy-field short-circuit for filtered spans', () => {

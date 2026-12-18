@@ -11,12 +11,10 @@ import {
   ActivityLabel,
   ActivityHeadline,
   ActivityItem,
-  ActivitySpacer,
   ActivitySummary,
   ActivityTrailing,
   ActivityTrigger,
   ActivityWorkingDirectory,
-  ActivityAppearanceProvider,
 } from './activity';
 import { ArrivalScope } from '@/ds/components/Arrival';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
@@ -47,7 +45,6 @@ const Example = ({
         <ActivityLabel>Ran command</ActivityLabel>
         <ActivityDetail>pnpm test</ActivityDetail>
         <ActivitySummary>2 files</ActivitySummary>
-        <ActivitySpacer />
         <ActivityTrailing>Done</ActivityTrailing>
         <ActivityDisclosure data-testid="disclosure" />
       </ActivityHeader>
@@ -430,34 +427,5 @@ describe('ActivityDetail inside a working directory', () => {
     renderDetail('cat /etc/hosts', '/');
 
     expect(screen.getByText('cat /etc/hosts')).toBeTruthy();
-  });
-});
-
-describe('ActivityAppearanceProvider', () => {
-  const Line = ({ name, appearance }: { name: string; appearance?: 'row' | 'inline' }) => (
-    <Activity aria-label={name} appearance={appearance}>
-      <ActivityTrigger>
-        <ActivityHeader>
-          <ActivityLabel>{name}</ActivityLabel>
-        </ActivityHeader>
-      </ActivityTrigger>
-    </Activity>
-  );
-  const appearanceOf = (name: string) => screen.getByRole('group', { name }).getAttribute('data-appearance');
-
-  it('draws every line below it in its appearance unless the line sets its own', () => {
-    render(
-      <>
-        <Line name="outside" />
-        <ActivityAppearanceProvider value="inline">
-          <Line name="inside" />
-          <Line name="pinned" appearance="row" />
-        </ActivityAppearanceProvider>
-      </>,
-    );
-
-    expect(appearanceOf('outside')).toBe('row');
-    expect(appearanceOf('inside')).toBe('inline');
-    expect(appearanceOf('pinned')).toBe('row');
   });
 });

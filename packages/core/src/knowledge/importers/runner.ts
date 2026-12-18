@@ -9,9 +9,16 @@ import type { KnowledgeImporterClass, KnowledgeImporterContext } from './define'
 import {
   KnowledgeImporterHostConflictError,
   MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
+  MAX_KNOWLEDGE_IMPORT_ITEM_READ,
   knowledgeImporterFlushDigest,
 } from './host';
-import type { KnowledgeImporterHost, KnowledgeImporterStartRunOptions } from './host';
+import type {
+  KnowledgeImporterHost,
+  KnowledgeImporterItemView,
+  KnowledgeImporterKnowledgeRead,
+  KnowledgeImporterKnowledgeReadResult,
+  KnowledgeImporterStartRunOptions,
+} from './host';
 import type {
   KnowledgeImportDeclaration,
   KnowledgeImportItem,
@@ -421,6 +428,30 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
 
   let backlog = false;
   const fetchImpl = options.fetch ?? globalThis.fetch;
+  /** `ctx.knowledge` over the host's `readKnowledge`: each call is one fenced, read-only host read. */
+  const knowledgeReader = (
+    readKnowledge: NonNullable<KnowledgeImporterHost['readKnowledge']>,
+  ): NonNullable<KnowledgeImporterContext['knowledge']> => {
+    const read = async <Op extends KnowledgeImporterKnowledgeRead['op']>(
+      request: Extract<KnowledgeImporterKnowledgeRead, { op: Op }>,
+    ): Promise<Extract<KnowledgeImporterKnowledgeReadResult, { op: Op }>> => {
+      if (stop) throw stop;
+      const result = await withRetries(() => readKnowledge({ runId, generation, read: request }), 'mutation');
+      if (result.op !== request.op) throw new KnowledgeImporterHostError(`host answered ${result.op} to ${request.op}`);
+      return result as Extract<KnowledgeImporterKnowledgeReadResult, { op: Op }>;
+    };
+    return {
+      getPage: async page => (await read({ op: 'getPage', ...page })).page,
+      listPages: async (options = {}) => {
+        const { pages, nextCursor } = await read({ op: 'listPages', ...options });
+        return { pages, ...(nextCursor ? { nextCursor } : {}) };
+      },
+      pageActivity: async (pageId, options = {}) => {
+        const { events, nextCursor } = await read({ op: 'pageActivity', pageId, ...options });
+        return { events, ...(nextCursor ? { nextCursor } : {}) };
+      },
+    };
+  };
   const ctx: KnowledgeImporterContext<any, string> = {
     signal: controller.signal,
     binding: { id: binding.id, target: binding.target },
@@ -482,7 +513,28 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
         }
         return out;
       },
+      ...(host.readItems
+        ? {
+            lookup: async (sourceIds: string[]) => {
+              if (stop) throw stop;
+              const unique = [...new Set(sourceIds)];
+              if (unique.length > MAX_KNOWLEDGE_IMPORT_ITEM_READ) {
+                throw new TypeError(`Look up at most ${MAX_KNOWLEDGE_IMPORT_ITEM_READ} sourceIds at a time.`);
+              }
+              // No prototype, so a sourceId such as `__proto__` is a key like any other.
+              const out: Record<string, KnowledgeImporterItemView> = Object.create(null);
+              if (unique.length === 0) return out;
+              const read = await withRetries(
+                () => host.readItems!({ runId, generation, sourceIds: unique }),
+                'mutation',
+              );
+              for (const sourceId of unique) if (Object.hasOwn(read, sourceId)) out[sourceId] = read[sourceId]!;
+              return out;
+            },
+          }
+        : {}),
     },
+    ...(host.readKnowledge ? { knowledge: knowledgeReader(host.readKnowledge.bind(host)) } : {}),
     reportBacklog: () => {
       backlog = true;
     },

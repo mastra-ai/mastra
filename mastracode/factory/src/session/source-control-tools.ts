@@ -26,8 +26,9 @@ import {
   pushRepositoryBranch,
   refreshMergeRequestCheckout,
 } from '../integrations/github/sandbox.js';
-import { normalizedVerdictLine } from '../review-verdict.js';
+import { normalizedVerdictLine, REVIEW_EXIT_OUTCOMES, reviewVerdict } from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
+import { exitOutcome, exitRefused } from '../rules/exit-result.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
@@ -73,9 +74,11 @@ interface SessionTarget {
 
 type ReviewEvent = 'approve' | 'request-changes' | 'comment';
 
+const VERDICT_LINE = /^verdict: ?(approve|request changes|changes requested)\b/;
+
 /** Returns why a review's leading `Verdict:` line contradicts the submitted event, if it does. */
 export function verdictEventMismatch(event: ReviewEvent, body: string | undefined): string | undefined {
-  const match = /^verdict: ?(approve|request changes|changes requested)\b/.exec(normalizedVerdictLine(body) ?? '');
+  const match = VERDICT_LINE.exec(normalizedVerdictLine(body) ?? '');
   if (!match) return undefined;
   const verdict = match[1] === 'approve' ? 'approve' : 'request changes';
   // GitLab has no request-changes state, so a blocking verdict is published as a comment review.
@@ -102,6 +105,34 @@ export function reviewedHeadFromBody(body: string | undefined): string | null | 
   if (shas.size === 0) return undefined;
   if (shas.size > 1) return null;
   return [...shas][0];
+}
+
+/** GitHub refuses approve and request-changes reviews from the change request's own author with a 422. */
+function isOwnChangeRequestRejection(err: unknown): boolean {
+  const { status, message } = (err ?? {}) as { status?: unknown; message?: unknown };
+  return (
+    status === 422 &&
+    typeof message === 'string' &&
+    /can ?not (?:approve|request changes on) your own pull request/i.test(message)
+  );
+}
+
+export const OWN_CHANGE_REQUEST_WARNING =
+  '> ⚠️ **Factory misconfiguration:** the review token is the PR author, so GitHub cannot record this verdict as a review or count it toward branch protection. Configure a separate reviewer token for Factory reviews.';
+
+/**
+ * Puts the misconfiguration warning after the verdict and `Reviewed head:` lines, which must stay
+ * first. A comment carries no review state, so a body that names no verdict gets one.
+ */
+function withOwnChangeRequestWarning(body: string | undefined, verdict: 'approve' | 'request-changes'): string {
+  const lines = (body ?? '').split('\n');
+  if (!VERDICT_LINE.test(normalizedVerdictLine(body) ?? '')) {
+    lines.unshift(verdict === 'approve' ? '## Verdict: approve' : '## Verdict: request changes');
+  }
+  let at = lines.findIndex(line => line.trim().length > 0) + 1;
+  if (/^\s*reviewed head:/i.test(lines[at] ?? '')) at++;
+  lines.splice(at, 0, OWN_CHANGE_REQUEST_WARNING);
+  return lines.join('\n');
 }
 
 function authIdentity(requestContext: RequestContext) {
@@ -323,6 +354,8 @@ export async function createSourceControlTools({
      * a review is never silently published as the wrong identity.
      */
     reviewConnection?(input: { providerId: string; orgId: string }): Promise<IntegrationConnection | undefined>;
+    /** The change request the session's Review run is bound to, in the session's own repository; `undefined` outside one. */
+    reviewedChangeRequestId?(): Promise<string | undefined>;
   };
 }): Promise<IntegrationTools> {
   if (!requestContext || typeof (requestContext as { get?: unknown }).get !== 'function') return {};
@@ -948,12 +981,14 @@ export async function createSourceControlTools({
     }),
     source_control_review_change_request: createTool({
       id: 'source_control_review_change_request',
-      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. ${repositoryArgument}`,
+      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. A review phase that ends with this tool reports the published verdict (the body's leading "Verdict:" line, else the event) as its outcome: approve, request-changes when Factory opened the change request, or author-changes when someone else did; a comment without a verdict reports nothing. ${repositoryArgument}`,
       inputSchema: changeRequestSchema
         .extend({
           event: z.enum(['approve', 'request-changes', 'comment']),
           body: z.string().optional(),
           commitId: z.string().trim().min(1).optional(),
+          /** The verdict's one-sentence summary, recorded with the outcome. */
+          reason: z.string().trim().min(1).max(1_000).optional(),
         })
         .refine(input => input.event === 'approve' || Boolean(input.body?.trim()), {
           path: ['body'],
@@ -980,17 +1015,38 @@ export async function createSourceControlTools({
       execute: async input => {
         const target = await targetFor(input);
         const reviewedHead = reviewedHeadFromBody(input.body);
-        if (reviewedHead) {
-          const pullRequest = await target.provider.versionControl.getPullRequest({
+        const verdict = reviewVerdict(input.event, input.body);
+        // A Review run's verdict ends the bound card's phase, so it may only land on the change
+        // request that card is bound to.
+        const bound = verdict ? await workItem?.reviewedChangeRequestId?.() : undefined;
+        if (bound !== undefined && (!target.ownRepository || changeRequestId(input.changeRequestId) !== bound)) {
+          throw new Error(
+            `This Review is bound to change request ${bound} in ${target.repository.slug}; a verdict on ${target.ownRepository ? '' : `${target.repository.slug} `}${input.changeRequestId} would end it. Nothing was posted.`,
+          );
+        }
+        // Read before posting: the head a verdict names, and who opened the change request, decide
+        // whether anything is posted and which outcome it reports. A verdict is pinned to the head
+        // read here, so a push before it posts can't attach it to a commit the outcome doesn't name.
+        let pullRequest: PullRequest | null | undefined;
+        if (reviewedHead || verdict) {
+          pullRequest = await target.provider.versionControl.getPullRequest({
             ...(await reference(target)),
             pullRequestId: changeRequestId(input.changeRequestId),
           });
           if (!pullRequest) {
             throw new Error(`Change request ${input.changeRequestId} was not found; nothing was posted.`);
           }
+        }
+        if (reviewedHead && pullRequest) {
           if (pullRequest.headSha && pullRequest.headSha.toLowerCase() !== reviewedHead) {
             throw new Error(
               `Review body says "Reviewed head: ${reviewedHead}" but the current change-request head is ${pullRequest.headSha}. Nothing was posted. Re-review the current head and regenerate the body before publishing.`,
+            );
+          }
+        } else if (verdict && input.commitId && pullRequest?.headSha) {
+          if (pullRequest.headSha.toLowerCase() !== input.commitId.toLowerCase()) {
+            throw new Error(
+              `commitId is ${input.commitId} but the current change-request head is ${pullRequest.headSha}. Nothing was posted. Re-review the current head before publishing a verdict.`,
             );
           }
         }
@@ -1010,16 +1066,64 @@ export async function createSourceControlTools({
             ? { commitId: input.commitId }
             : reviewedHead
               ? { commitId: reviewedHead }
-              : {}),
+              : pullRequest?.headSha
+                ? { commitId: pullRequest.headSha }
+                : {}),
         };
-        if (input.event === 'approve') {
-          return target.provider.versionControl.createReview({
+        // Changes go back to Factory's builder only on a change request Factory opened; anyone
+        // else's waits for its author.
+        const outcome =
+          verdict === 'approve'
+            ? REVIEW_EXIT_OUTCOMES.approve
+            : verdict === 'request-changes'
+              ? pullRequest?.author &&
+                (await target.provider.versionControl.isFactoryAuthor?.({
+                  connection: base.connection,
+                  login: pullRequest.author,
+                }))
+                ? REVIEW_EXIT_OUTCOMES.requestChanges
+                : REVIEW_EXIT_OUTCOMES.authorChanges
+              : undefined;
+        let review: Awaited<ReturnType<VersionControl['createReview']>>;
+        let publishedAs: 'comment' | undefined;
+        try {
+          review =
+            input.event === 'approve'
+              ? await target.provider.versionControl.createReview({
+                  ...base,
+                  event: 'approve',
+                  ...(input.body !== undefined ? { body: input.body } : {}),
+                })
+              : await target.provider.versionControl.createReview({ ...base, event: input.event, body: input.body! });
+        } catch (err) {
+          // The token posting is the change request's author (no separate reviewer token on
+          // Factory's own pull request): the verdict still lands, as a comment review that says
+          // why it can't count toward branch protection, and still ends the phase.
+          if (input.event === 'comment' || !verdict || !isOwnChangeRequestRejection(err)) throw err;
+          review = await target.provider.versionControl.createReview({
             ...base,
-            event: 'approve',
-            ...(input.body !== undefined ? { body: input.body } : {}),
+            event: 'comment',
+            body: withOwnChangeRequestWarning(input.body, verdict),
           });
+          publishedAs = 'comment';
         }
-        return target.provider.versionControl.createReview({ ...base, event: input.event, body: input.body! });
+        // A phase that ends with this tool reads its result: the verdict's outcome ends the phase,
+        // and a comment with no verdict leaves the review going.
+        const headSha = base.commitId ?? pullRequest?.headSha;
+        const findings = {
+          reason: input.reason ?? (verdict === 'approve' ? 'Approved.' : verdict ? 'Changes requested.' : 'Commented.'),
+          ...(headSha ? { headSha } : {}),
+        };
+        return {
+          ...review,
+          ...(publishedAs
+            ? {
+                publishedAs,
+                note: 'GitHub refused this verdict as a review from the change request’s author, so it was posted as a comment that cannot count toward branch protection. Report the misconfiguration in your handoff.',
+              }
+            : {}),
+          ...(outcome ? exitOutcome({ ...findings, outcome }) : exitRefused(findings)),
+        };
       },
     }),
     source_control_request_reviewers: createTool({
