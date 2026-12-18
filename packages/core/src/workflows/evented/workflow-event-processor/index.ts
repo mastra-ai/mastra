@@ -6411,7 +6411,9 @@ export class WorkflowEventProcessor extends EventProcessor {
     if (storageVersion === 2) {
       data = hydrateEventData(type, data, currentState);
     }
-    const { sentStartedBy, ...eventData } = data as Record<string, any>;
+    // `endWorkflow` publishes `workflow: undefined`. An in-process pubsub hands that key on, and it
+    // would override the resolved workflow in the processor's args.
+    const { sentStartedBy, workflow: _sentWorkflow, ...eventData } = data as Record<string, any>;
     const workflowData = { ...(eventData as Omit<ProcessorArgs, 'workflow'>), eventId: event.id };
 
     if (currentState?.status === 'canceled' && type !== 'workflow.end' && type !== 'workflow.cancel') {
