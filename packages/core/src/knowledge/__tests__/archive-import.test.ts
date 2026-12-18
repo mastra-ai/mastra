@@ -65,7 +65,7 @@ async function fixture() {
     }),
   );
   const child = await store.createPage({ parentId: page.id, name: 'Child', key: 'child', provenance });
-  const projection = (await raw.sequences!.listItems({ sequenceId: page.id, read: 'all' })).items.find(
+  const projection = (await raw.sequences!.listItems({ sequenceId: page.id, limit: 10, read: 'all' })).items.find(
     i => i.pageId === child.id,
   )!;
   await raw.transaction(async tx =>
@@ -210,7 +210,7 @@ describe('private archive import', () => {
     expect(text).not.toContain('"body":"withdrawn"');
     expect(await importKnowledgeArchive(approved)).toMatchObject({ status: 'staged', staged: 0 });
     expect(await read()).toEqual(records);
-    expect(await input.target.listPages({ read: 'all' })).toHaveLength(0);
+    expect((await input.target.listPages({ read: 'all' })).pages).toHaveLength(0);
   });
   it('keeps stage, journal and independent witness through clears and schema reset', async () => {
     const { input, read, witness } = await fixture();
