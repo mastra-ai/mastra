@@ -1063,7 +1063,7 @@
     "typescript": "catalog:",
     "valibot": "^1.5.0",
     "vitest": "catalog:",
-    "vscode-jsonrpc": "^8.2.1",
+    "vscode-jsonrpc": "^10.0.2",
     "vscode-languageserver-protocol": "^3.18.5",
     "zod": "catalog:",
     "zod-v3": "npm:zod@3.25.76"
