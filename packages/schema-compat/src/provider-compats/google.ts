@@ -110,7 +110,7 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
   }
 
   #traverse(value: unknown, schema: Record<string, unknown>, root: Record<string, unknown>): unknown {
-    const resolved = derefLocal(this.#resolveAnyOf(derefLocal(schema, root)), root);
+    const resolved = this.#resolveAnyOf(derefLocal(schema, root), value, root);
 
     if (resolved['x-date'] === true && typeof value === 'string') {
       return new Date(value);
@@ -152,14 +152,19 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
     return obj;
   }
 
-  #resolveAnyOf(schema: Record<string, unknown>): Record<string, unknown> {
-    if (Array.isArray(schema.anyOf)) {
-      const nonNull = (schema.anyOf as Record<string, unknown>[]).find(s => s.type !== 'null');
-      if (nonNull) {
-        return nonNull;
-      }
-    }
+  #resolveAnyOf(
+    schema: Record<string, unknown>,
+    value: unknown,
+    root: Record<string, unknown>,
+  ): Record<string, unknown> {
+    if (!Array.isArray(schema.anyOf)) return schema;
 
-    return schema;
+    const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
+    const branches = (schema.anyOf as Record<string, unknown>[]).map(branch => derefLocal(branch, root));
+    const match = branches.find(branch => {
+      const types = Array.isArray(branch.type) ? branch.type : [branch.type];
+      return types.includes(type) || (Number.isInteger(value) && types.includes('integer'));
+    });
+    return match ?? branches.find(branch => branch.type !== 'null') ?? schema;
   }
 }
