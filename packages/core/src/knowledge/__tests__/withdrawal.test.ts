@@ -1046,6 +1046,48 @@ describe('withdrawal transactions', () => {
     };
     return { host, flush };
   }
+  it('records guarded refusals without losing valid writes or storing withdrawn inputs', async () => {
+    const { host, flush } = await leased();
+    const invalid = (sourceId: string): KnowledgeImporterOp => ({
+      op: 'upsert',
+      item: { sourceId, title: 'bad', body: 'private body', key: 'bad|key' },
+    });
+    const ops = [...flush.ops, invalid('invalid')];
+    const result = await host.flush({ ...flush, ops, digest: await knowledgeImporterFlushDigest({ ops }) });
+    expect(result.refused).toMatchObject([{ sourceId: 'invalid', reason: 'invalid' }]);
+    expect(await sibling.importers!.getNode('b', 'source')).toBeTruthy();
+    const rows = await sibling.importers!.listRefusals!('b');
+    expect(rows.items).toMatchObject([{ sourceId: 'invalid', runId: flush.runId }]);
+    expect(JSON.stringify(rows)).not.toContain('private body');
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'hidden', entities: [], sources: [source('hidden')] }),
+    );
+    const hidden = [invalid('hidden')];
+    await expect(
+      host.flush({
+        ...flush,
+        seq: flush.seq + 1,
+        ops: hidden,
+        digest: await knowledgeImporterFlushDigest({ ops: hidden }),
+      }),
+    ).rejects.toMatchObject({ cause: denied });
+    expect(await sibling.importers!.listRefusals!('b')).toEqual(rows);
+  });
+  it('keeps refusal access private and rejects writes for a different binding', async () => {
+    const { flush } = await leased();
+    const { verifiedImportFlush } = await import('../../storage/domains/knowledge/withdrawal');
+    const input = { bindingId: 'b', importer: 'notes', runId: flush.runId, refused: [], accepted: [] };
+    await store.transaction(async tx => {
+      const rows = tx.importers!;
+      await expect(rows.recordRefusals!(input)).rejects.toMatchObject({ name: 'KnowledgeUnsupportedCapabilityError' });
+      await expect(rows.listRefusals!('b')).rejects.toMatchObject({ name: 'KnowledgeUnsupportedCapabilityError' });
+      await rows.lockWriterGuard('update');
+      await rows.lockRun(flush.runId);
+      const verified = await verifiedImportFlush(tx, flush, async id => id);
+      await expect(verified!.recordRefusals!({ ...input, bindingId: 'other' })).rejects.toMatchObject(uncertain);
+      await expect(verified!.recordRefusals!({ ...input, runId: 'other' })).rejects.toMatchObject(uncertain);
+    });
+  });
   it.each(['move', 'remove'])('rolls back a denied leased %s and records a failed run', async action => {
     const { host, flush } = await leased();
     const first: KnowledgeImporterOp[] = [
