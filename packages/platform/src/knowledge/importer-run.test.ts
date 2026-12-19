@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Knowledge, KnowledgeImporter, createKnowledgeImporterHost } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -100,6 +101,87 @@ async function runToEnd(
   });
   return { res, result: (await ended) as any };
 }
+
+describe('replay-v1', () => {
+  const replay = {
+    protocol: 'replay-v1',
+    importer: 'tickets',
+    records: [{ sourceId: 't1', externalId: null, runId: 'prior' }],
+  };
+  const send = (
+    importer: typeof TicketsImporter,
+    api: ReturnType<typeof knowledgeApi>,
+    onEnd: (r: unknown) => void = () => {},
+  ) =>
+    handleImporterRun(
+      new Request(`http://app.test${IMPORTER_RUN_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ replay }),
+      }),
+      {
+        apiUrl: API,
+        instanceId: INSTANCE,
+        importers: [importer],
+        fetch: api.fetch,
+        env: { TICKETS_TOKEN: 'value' },
+        onEnd,
+      },
+    );
+  it('refuses missing replay support before claiming', async () => {
+    const api = knowledgeApi();
+    expect((await send(TicketsImporter, api)).status).toBe(409);
+    expect(api.calls).toEqual([]);
+  });
+  it('constructs a declared replay field only after claim and invokes it', async () => {
+    const api = knowledgeApi();
+    const constructed: string[][] = [];
+    class Field extends TicketsImporter {
+      static readonly supportsReplay = true;
+      constructor(...args: ConstructorParameters<typeof TicketsImporter>) {
+        super(...args);
+        constructed.push([...api.calls]);
+      }
+      replay = async (ctx: KnowledgeImporterContext, records: { sourceId: string }[]) => {
+        await ctx.items.upsert({ sourceId: records[0]!.sourceId, title: 'T1', body: 'field replay' });
+      };
+    }
+    let finish!: (r: unknown) => void;
+    const result = new Promise(resolve => {
+      finish = resolve;
+    });
+    expect((await send(Field, api, finish)).status).toBe(202);
+    await expect(result).resolves.toMatchObject({ outcome: 'succeeded' });
+    expect(constructed).toEqual([['claim']]);
+    expect(await pageBody(api.knowledge, 'tickets/t1')).toBe('field replay');
+  });
+  it('claims only the selected records and invokes replay instead of import', async () => {
+    const api = knowledgeApi();
+    const replayed = vi.fn();
+    class Replay extends TicketsImporter {
+      async replay(ctx: KnowledgeImporterContext, records: { sourceId: string }[]) {
+        replayed(records);
+        await ctx.items.upsert({ sourceId: 't1', title: 'T1', body: 'corrected' });
+      }
+    }
+    let finish!: (r: unknown) => void;
+    const result = new Promise(resolve => {
+      finish = resolve;
+    });
+    expect((await send(Replay, api, finish)).status).toBe(202);
+    await expect(result).resolves.toMatchObject({ outcome: 'succeeded' });
+    const init = vi.mocked(api.fetch).mock.calls[0]![1]!;
+    expect(JSON.parse(String(init.body))).toEqual({
+      protocol: 'replay-v1',
+      selectionDigest: createHash('sha256')
+        .update(JSON.stringify(['replay-v1', INSTANCE, 'b1', 'tickets', [['t1', null, 'prior']]]))
+        .digest('hex'),
+    });
+    expect(replayed).toHaveBeenCalledWith([{ sourceId: 't1' }]);
+    expect(await pageBody(api.knowledge, 'tickets/t1')).toBe('corrected');
+    expect(await pageBody(api.knowledge, 'tickets/t2')).toBeUndefined();
+  });
+});
 
 describe('handleImporterRun', () => {
   it('claims the run with the run token, runs the importer and writes its pages through the API', async () => {

@@ -107,6 +107,9 @@ export class KnowledgeSequenceItemInvalidError extends TypeError {
  * an untyped item. Names the type (null when untyped) and the first failing key. Nothing was written.
  */
 export class KnowledgeSequenceItemPropertiesError extends KnowledgeSequenceItemInvalidError {
+  /** @internal A strict type requirement, not a property named `type`. */
+  declare readonly invalidType?: boolean;
+
   constructor(
     readonly itemType: string | null,
     readonly key: string,
@@ -421,10 +424,13 @@ export function checkKnowledgeProperties(input: {
   const schema = knowledgePropertiesSchemaFor(input.resolvedSchema, input.type);
   if (input.resolvedSchema?.strict) {
     if (!input.type || !schema || !Object.hasOwn(input.resolvedSchema.types ?? {}, input.type)) {
-      throw new KnowledgeSequenceItemPropertiesError(
-        input.type,
-        'type',
-        'requires a declared type with a properties schema',
+      throw Object.assign(
+        new KnowledgeSequenceItemPropertiesError(
+          input.type,
+          'type',
+          'requires a declared type with a properties schema',
+        ),
+        { invalidType: true },
       );
     }
     for (const key of Object.keys(input.properties ?? {})) {

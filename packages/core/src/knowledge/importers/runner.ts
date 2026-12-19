@@ -45,10 +45,12 @@ export interface RunKnowledgeImportOptions {
   start?: KnowledgeImporterStartRunOptions;
   /**
    * Re-read these refused records instead of importing: one pass of the importer's `replay`, which
-   * can't move the saved state. Requires a local importer instance with `replay`, checked
+   * can't move the saved state. Requires an importer instance or a named hosted class with `replay`, checked
    * before starting the run.
    */
   replay?: KnowledgeImporterReplayRecord[];
+  /** Class ID for a hosted replay. The claimed binding must name the same importer. */
+  replayImporterId?: string;
   /** No new pass starts after this. Default 25 minutes. */
   budgetMs?: number;
   /** After the budget, how long a running pass may take before the run is stopped. Default 3 minutes. */
@@ -146,6 +148,14 @@ function sourceError(error: KnowledgeImporterSourceError): KnowledgeImporterRunE
   return { code: 'source_bad_response', retryable: false, httpStatus };
 }
 
+/** Whether this runner can replay a binding supplied by a host. @experimental */
+export function supportsKnowledgeImporterReplay(entry: unknown): boolean {
+  return (
+    typeof entry === 'function' &&
+    (typeof entry.prototype?.replay === 'function' || ('supportsReplay' in entry && entry.supportsReplay === true))
+  );
+}
+
 /**
  * Runs one import: starts a run on the host, calls the importer's `import` in passes, sends its items
  * in numbered flushes, and records how the run ended. Every write goes through `host`; the runner
@@ -177,7 +187,11 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   }
 
   const replay = options.replay === undefined ? undefined : parseKnowledgeImporterReplay(options.replay);
-  if (replay) {
+  if (options.replayImporterId !== undefined) {
+    const cls = options.importers.find(entry => typeof entry === 'function' && entry.id === options.replayImporterId);
+    if (!replay || !supportsKnowledgeImporterReplay(cls))
+      throw new TypeError('A hosted replay requires a selection and a replay method.');
+  } else if (replay) {
     const configured = options.importers.find(
       (entry): entry is KnowledgeImporterBase =>
         entry instanceof KnowledgeImporterBase && entry.binding.id === options.bindingId,
@@ -430,7 +444,12 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       : options.importers.find(
           (entry): entry is KnowledgeImporterClass => typeof entry === 'function' && entry.id === binding.importer,
         ));
-  if (!binding || !importerClass) {
+  if (
+    !binding ||
+    !importerClass ||
+    (options.replayImporterId !== undefined &&
+      (binding.importer !== options.replayImporterId || binding.id !== options.bindingId || configured))
+  ) {
     return finish({ outcome: 'failed', backlog: false, error: { code: 'importer_missing_from_deploy' } });
   }
 
@@ -439,6 +458,9 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   let credentials: Readonly<Record<string, string>>;
   try {
     importer = configured ?? new importerClass(binding as never);
+    if (replay && typeof importer.replay !== 'function') {
+      return finish({ outcome: 'failed', backlog: false, error: { code: 'importer_missing_from_deploy' } });
+    }
     settings = await importerClass.definition.parseSettings(binding.settings ?? {});
     credentials = importerClass.definition.checkCredentials(binding.credentials ?? {});
   } catch (error) {
