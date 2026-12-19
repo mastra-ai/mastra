@@ -45,6 +45,70 @@ describe('withdrawal transactions', () => {
     scopeId = scope.id;
     pageId = (await store.createPage({ parentId: scopeId, key: 'docs', name: 'Docs', provenance })).id;
   });
+  it('opens guarded composite storage without exposing unverified content', async () => {
+    await provision();
+    const { MastraCompositeStore } = await import('../../storage/base');
+    const verify = vi.fn(sibling.verifyKnowledgeLimits?.bind(sibling) ?? (async () => {}));
+    const raw = Object.assign(sibling, { verifyKnowledgeLimits: verify });
+    const { withWithdrawalChecks } = await import('../../storage');
+    const composite = new MastraCompositeStore({
+      id: 'checked',
+      disableInit: true,
+      domains: { knowledge: await withWithdrawalChecks(raw, source) },
+    });
+    const getStorage = async () => (await composite.getStore('knowledge'))!;
+    const opened = await getStorage();
+    expect(verify).toHaveBeenCalledOnce();
+    const warn = () => {};
+    const host = createLocalKnowledgeImporterHost(
+      {
+        runtime: new KnowledgeScopeRuntime({ 'org:$orgId': {} }, getStorage, warn),
+        getStorage,
+        warn,
+        schema: async () => null,
+        invalidateSchemas: () => {},
+      },
+      { bindings: [] },
+    );
+    expect(host.startRun).toBeTypeOf('function');
+    const unseen = await sibling.createPage({ parentId: scopeId, name: 'Unverified', provenance });
+    await expect(opened.getPage({ id: unseen.id, read: 'all' })).rejects.toMatchObject(uncertain);
+  });
+  it('counts only verified scope pages for each declaration', async () => {
+    await provision();
+    const other = await store.materializeScope({
+      address: 'org:other',
+      declaration: 'org:$orgId',
+      name: 'Other',
+      provenance,
+    });
+    await store.materializeScope({ address: 'team:one', declaration: 'team:$id', name: 'Team', provenance });
+    expect(await store.listScopeDeclarations()).toEqual(await sibling.listScopeDeclarations());
+    const hide = async (id: string) =>
+      store.transaction(tx => tx.withdrawals!.mark({ groupId: id, entities: [ref(id).entity], sources: [] }));
+    await store.materializeScope({
+      address: 'team:nested',
+      parentId: other.scope.id,
+      declaration: 'nested:$id',
+      name: 'Nested',
+      provenance,
+    });
+    expect(await store.listScopeDeclarations()).toEqual(await sibling.listScopeDeclarations());
+    await hide(pageId);
+    expect(await store.listScopeDeclarations()).toEqual(await sibling.listScopeDeclarations());
+    await hide(other.scope.id);
+    expect(await store.listScopeDeclarations()).toEqual([
+      { declaration: 'org:$orgId', scopes: 1 },
+      { declaration: 'team:$id', scopes: 1 },
+    ]);
+    await hide(scopeId);
+    expect(await store.listScopeDeclarations()).toEqual([{ declaration: 'team:$id', scopes: 1 }]);
+  });
+  it('refuses the entire declaration inventory when a scope lacks evidence', async () => {
+    await provision();
+    await sibling.materializeScope({ address: 'team:other', declaration: 'team:$id', name: 'Other', provenance });
+    await expect(store.listScopeDeclarations()).rejects.toMatchObject(uncertain);
+  });
   it.each(['lookup', 'search', 'children', 'notes', 'item', 'export'] as const)(
     'refuses uncaptured %s before the first marker',
     async kind => {
