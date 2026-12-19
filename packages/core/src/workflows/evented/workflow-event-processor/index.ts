@@ -754,7 +754,7 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   private endRunSpans(
-    args: ProcessorArgs,
+    args: Pick<ProcessorArgs, 'runId' | 'workflowId'> & Partial<Pick<ProcessorArgs, 'workflow' | 'prevResult'>>,
     status: WorkflowRunStatus,
     root = this.mastra.__getRunTracingContext(args.runId)?.currentSpan,
   ) {
@@ -806,6 +806,9 @@ export class WorkflowEventProcessor extends EventProcessor {
         const data = event.data as ProcessorArgs | undefined;
         const opened = event.runId ? this.#openedRunSpans.get(event.runId) : undefined;
         if (!opened || !data) return;
+        // The span is of the first execution. The finish of a resume says that one suspended, and it comes first
+        // when the notice of the suspend is late. Its result is not the result of this span.
+        if (data.resumeSteps?.length) return this.endRunSpans({ ...data, prevResult: undefined }, 'suspended', opened);
         let status: WorkflowRunStatus;
         if (event.type === 'workflow.end')
           status = endedPaused(data) ? 'paused' : (data.prevResult?.status ?? 'pending');

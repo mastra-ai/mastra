@@ -160,19 +160,24 @@ describe('evented workflow tracing across processes', () => {
     expect(order[0]).toBe('subscribed');
   });
 
-  // The worker that opened the run span hears of the suspend on `workflows-finish`. Here that comes late.
-  class LateFinishPubSub extends UnixSocketPubSub {
+  // The worker that opened the run span hears of the suspend on `workflows-finish`. Here that is held back.
+  let suspendHeard: PromiseWithResolvers<void>;
+  class HeldSuspendPubSub extends UnixSocketPubSub {
     subscribe(...[topic, cb, options]: Parameters<UnixSocketPubSub['subscribe']>) {
-      const late: EventCallback = (event, ack) => void setTimeout(() => void cb(event, ack), 200);
-      return super.subscribe(topic, topic === 'workflows-finish' ? late : cb, options);
+      const held: EventCallback = async (event, ack) => {
+        if (event.type === 'workflow.suspend') await suspendHeard.promise;
+        return cb(event, ack);
+      };
+      return super.subscribe(topic, topic === 'workflows-finish' ? held : cb, options);
     }
   }
 
   it('ends the run span of a run that is resumed before its worker hears of the suspend', async () => {
+    suspendHeard = Promise.withResolvers();
     const api = await startProcess(false);
     const workers = [
-      await startProcess(true, new LateFinishPubSub(socket())),
-      await startProcess(true, new LateFinishPubSub(socket())),
+      await startProcess(true, new HeldSuspendPubSub(socket())),
+      await startProcess(true, new HeldSuspendPubSub(socket())),
     ];
 
     const workflow = api.getWorkflow('paused');
@@ -183,6 +188,7 @@ describe('evented workflow tracing across processes', () => {
     const opener = workers.find(worker => worker.__getRunTracingContext(run.runId)) ?? workers[0]!;
     const resumed = await opener.getWorkflow('paused').createRun({ runId: run.runId });
     expect((await resumed.resume({ step: 'approval', resumeData: { approved: true } })).status).toBe('success');
+    suspendHeard.resolve();
 
     await expect
       .poll(() =>
