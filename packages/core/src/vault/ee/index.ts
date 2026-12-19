@@ -2,9 +2,11 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import type { VaultStorage } from '../../storage/domains/vault/base';
+import type { CredentialSource } from './source';
 
 /** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
-export type VaultSubject = { kind: 'user' | 'agent' | 'sandbox' | 'server'; id: string };
+/** `environment` only owns grants: every agent in that environment may use them, after its own grants. */
+export type VaultSubject = { kind: 'user' | 'agent' | 'environment' | 'sandbox' | 'server'; id: string };
 
 export interface VaultScope {
   orgId: string;
@@ -41,7 +43,12 @@ export interface VaultSession extends VaultScope, VaultAuthority {
 /** How a grant's credential is produced. Static secrets are encrypted by Vault; sources mint at request time. */
 export type VaultCredential =
   | { type: 'static'; header: string; prefix?: string }
-  | { type: 'source'; source: string; params: Record<string, unknown> };
+  | { type: 'source'; source: string; params: Record<string, unknown> }
+  /**
+   * Binding grants only: borrow the credential of `grantId`, a user- or agent-owned grant the binding's principal
+   * can use. Checked live on every request, so revoking the parent cuts the binding off immediately.
+   */
+  | { type: 'parent'; grantId: string };
 
 /** Policy record: `owner` may use this credential on `hosts`. Never contains the secret. */
 export interface VaultGrant extends VaultScope {
@@ -62,7 +69,15 @@ export interface VaultGrant extends VaultScope {
 
 export type NewVaultCredential =
   | { type: 'static'; secret: string; header?: string; prefix?: string }
-  | { type: 'source'; source: string; params?: Record<string, unknown> };
+  | {
+      type: 'source';
+      source: string;
+      params?: Record<string, unknown>;
+      /** Encrypted by Vault like a static secret and handed only to the source's `resolve`. */
+      secret?: string;
+    }
+  /** Binding grants only: borrow the credential of an active grant the binding's principal can use. */
+  | { type: 'parent'; grantId: string };
 
 export interface NewVaultGrant extends VaultScope {
   owner: VaultSubject;
@@ -93,25 +108,10 @@ export interface CredentialSourceRequest {
   grant: VaultGrant;
   session: VaultSession;
   request: { method: string; url: URL };
+  /** Decrypted secret stored with the grant, when it has one. */
+  secret?: string;
   /** True after upstream answered 401 with a previously resolved credential. */
   forceRefresh: boolean;
-}
-
-/** Produces a credential at request time (OAuth brokers, cloud token exchange, agent identity, ...). */
-export interface CredentialSource {
-  /** Referenced by `{ type: 'source', source: id }` grants. */
-  readonly id: string;
-  /**
-   * Hosts this source's credentials are meant for. Grants can only narrow this list, and requests to hosts
-   * outside it are refused even if a stored grant lists them.
-   */
-  readonly hosts: readonly string[];
-  /**
-   * Called once when a grant is created. Return `true` only if `owner` controls the referenced credential
-   * (for example, owns the connection named in `params`). Throwing or returning anything else refuses the grant.
-   */
-  authorize(input: CredentialSourceAuthorization): Promise<boolean>;
-  resolve(input: CredentialSourceRequest): Promise<ResolvedCredential>;
 }
 
 export interface CredentialSourceAuthorization {
@@ -128,11 +128,20 @@ export type VaultRejection =
   | 'inactive'
   | 'host_not_allowed'
   | 'no_credential'
+  | 'ambiguous_credential'
   | 'policy_denied'
+  | 'runtime_not_allowed'
   | 'source_failed';
 
 export type VaultDecision =
-  | { ok: true; session: VaultSession; grant: VaultGrant; headers: Record<string, string> }
+  | {
+      ok: true;
+      session: VaultSession;
+      grant: VaultGrant;
+      headers: Record<string, string>;
+      /** When the source said the headers stop working. Absent: no known expiry. */
+      expiresAt?: Date;
+    }
   | {
       ok: false;
       status: 401 | 403 | 502;
@@ -271,7 +280,13 @@ export interface VaultOptions {
 }
 
 /** A grant is owned by exactly one user or one agent. */
-type OwnerScope = VaultScope & ({ userId: string; agentId?: never } | { agentId: string; userId?: never });
+type OwnerScope = VaultScope &
+  (
+    | { userId: string; agentId?: never; environmentOwned?: never }
+    | { agentId: string; userId?: never; environmentOwned?: never }
+    /** Owned by `environmentId`; usable by every agent acting in that exact scope. */
+    | { environmentOwned: true; environmentId: string; userId?: never; agentId?: never }
+  );
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
 export interface VaultBroker {
@@ -300,4 +315,16 @@ export interface VaultBroker {
 }
 
 export { Vault } from './engine';
+export { CredentialSource } from './source';
+export type {
+  CredentialParams,
+  CredentialRuntime,
+  CredentialRuntimes,
+  CredentialSourceConfig,
+  SandboxRoute,
+  SandboxRouteRequest,
+  SandboxRuntime,
+  SandboxSetupCommand,
+  ServerRuntime,
+} from './source';
 export { HmacGrantSigner } from './token';
