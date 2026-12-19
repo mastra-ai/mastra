@@ -6,6 +6,14 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// Mirrors getModelIdentifier() in mastra-ai/mastra packages/cli/src/commands/init/utils.ts,
+// the defaults `mastra init` writes. Update both together.
+const RECOMMENDED_MODELS = {
+  openai: "gpt-6.2-sol",
+  anthropic: "claude-sonnet-5-5",
+  google: "gemini-4-neon",
+};
+
 function findRegistryPath() {
   const rel = join('node_modules', '@mastra', 'core', 'dist', 'provider-registry.json');
   // Resolve like Node does from the caller's directory first, so an app uses its own install.
@@ -160,6 +168,15 @@ Mastra Gateway (--provider mastra) fetches the live model catalog used with v2 (
   MASTRA_GATEWAY_URL       Gateway base URL (default https://gateway-api.mastra.ai)`);
 }
 
+// Only recommend a default the installed registry lists and has not deprecated.
+function recommendedModel(registry, key) {
+  const model = RECOMMENDED_MODELS[key];
+  const provider = registry.providers[key];
+  if (!model || !provider?.models.includes(model)) return null;
+  if (Array.isArray(provider.deprecatedModels) && provider.deprecatedModels.includes(model)) return null;
+  return model;
+}
+
 function listProviders(registry) {
   const entries = Object.entries(registry.providers)
     .map(([key, val]) => ({ key, name: val.name || key }))
@@ -175,6 +192,13 @@ function listProviders(registry) {
     console.log(`${entry.key.padEnd(maxKey)}  ${entry.name.padEnd(maxName)}  ${modelCount}`);
   }
   console.log(`\n${entries.length} providers`);
+  const recommended = Object.keys(RECOMMENDED_MODELS)
+    .map((key) => [key, recommendedModel(registry, key)])
+    .filter(([, model]) => model);
+  if (recommended.length > 0) {
+    console.log(`\nRecommended defaults:`);
+    for (const [key, model] of recommended) console.log(`  ${key}/${model}`);
+  }
   console.log(`\nMastra Gateway (mastra): run --provider mastra for its live catalog.`);
 }
 
@@ -234,6 +258,8 @@ function listModels(registry, providerName) {
   const models = [...provider.models].sort(compareVersionsDesc);
 
   console.log(`${provider.name || providerName} — ${models.length} models\n`);
+  const recommended = recommendedModel(registry, providerName);
+  if (recommended) console.log(`Recommended default: ${providerName}/${recommended}\n`);
   for (const model of models) {
     console.log(`  ${model}`);
   }

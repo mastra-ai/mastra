@@ -56,7 +56,7 @@ ls node_modules/@mastra/
 
 ### Scripts
 
-- `scripts/provider-registry.mjs`: Look up current providers and models available in the model router. Always run this before using a model to verify provider keys and model names. Use `--provider mastra` for the live Mastra Gateway catalog.
+- `scripts/provider-registry.mjs`: Look up current providers and models available in the model router. Run it before writing any model ID, including one you choose yourself, to verify the provider key and model name and to see the recommended default. Use `--provider mastra` for the live Mastra Gateway catalog.
 
 ## Priority order for writing code
 
@@ -83,7 +83,7 @@ Use [`references/core-concepts.md`](references/core-concepts.md) when choosing b
 
 ## Mastra Studio
 
-Studio is the interactive UI for building, testing, and managing agents, workflows, and tools. Use Studio when advising a human to inspect or debug visually.
+Studio is the interactive UI for building, testing, and managing agents, workflows, and tools. Use it to show a human user agents, traces, and other state visually. To inspect state yourself, use the `mastra api` CLI instead.
 
 Inside a Mastra project, run:
 
@@ -96,6 +96,17 @@ Then open `http://localhost:4111` in a browser to show Mastra Studio to your hum
 ## Mastra API CLI
 
 Use `mastra api` to inspect or call resources on local dev servers, Mastra platform deployments, or remote Mastra endpoints. It is useful for agent-readable state, execution, traces, logs, scores, threads, and workflow operations. See [`references/mastra-api.md`](references/mastra-api.md) for usage patterns.
+
+### Local traces
+
+In an unlinked project with `mastra dev` running, observability commands (`trace`, `span`, `log`, `score`, `metric`, `feedback`) query the local server. In a linked project, or with Mastra platform environment variables set, they query hosted Mastra Platform Observability; pass `--url http://localhost:4111` to read local traces there:
+
+```bash
+npx mastra api trace list '{"page":0,"perPage":10}'
+npx mastra api --url http://localhost:4111 trace list '{"page":0,"perPage":10}' # linked project
+```
+
+A local server records traces only when the `Mastra` instance configures observability storage and an `Observability` instance with `MastraStorageExporter`. A new project, including one from `create-mastra --empty`, has neither, so the list stays empty until you add them and run an agent. See [`references/mastra-api.md`](references/mastra-api.md#local-traces) for the setup.
 
 For exact trace selection that needs recursive predicates or conditions over related spans, read [`references/trace-query.md`](references/trace-query.md). Before using `mastra api trace query`, confirm that the installed CLI exposes the command. Use `--schema` for the target's request/response shape and structural constraints, and use the canonical documentation found through [`references/remote-docs.md`](references/remote-docs.md) for supported fields, operators, and semantics. Preserve opaque pagination cursors and fetch trace or span details only after selecting candidates.
 
@@ -131,7 +142,15 @@ Mastra requires ES2022 modules. CommonJS will fail. See [`references/create-mast
 
 Always use `"provider/model-name"` when defining models using Mastra's model router.
 
-When the user asks to use a model or provider, always run `scripts/provider-registry.mjs` first to verify the provider key and model name are valid. Do not guess model names from memory as they change frequently. See [`references/model-selection.md`](references/model-selection.md).
+Before writing any model ID, whether the user named it or you chose it, run `scripts/provider-registry.mjs` to verify that the provider key and model name are valid. Do not write model names from memory; they change frequently. If the user did not name a model, use the provider's recommended default, the same model `mastra init` writes:
+
+| Provider  | Recommended default           |
+| --------- | ----------------------------- |
+| OpenAI    | `openai/gpt-6.2-sol`          |
+| Anthropic | `anthropic/claude-sonnet-5-5` |
+| Google    | `google/gemini-4-neon`        |
+
+The script prints the recommended default for these providers when the installed registry lists it. See [`references/model-selection.md`](references/model-selection.md).
 
 Mastra Gateway is a managed model API. With one Gateway key and a `mastra/<provider>/<model>` ID it gives:
 
