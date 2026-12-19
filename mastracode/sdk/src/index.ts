@@ -45,7 +45,7 @@ import type { MastraEmbeddingOptions, MastraVector } from '@mastra/core/vector';
 import type { DuckDBStore } from '@mastra/duckdb';
 
 import { GithubSignals } from '@mastra/github-signals';
-import { LibSQLStore, LibSQLVector } from '@mastra/libsql';
+import { LibSQLStore } from '@mastra/libsql';
 import {
   Observability,
   MastraStorageExporter,
@@ -173,7 +173,7 @@ import {
 import type { StorageConfig } from './utils/project.js';
 import { createSignalsPubSub } from './utils/signals-pubsub.js';
 import { resolveSignalsSocketRoot } from './utils/signals-socket-root.js';
-import { createStorage, createVectorStore } from './utils/storage-factory.js';
+import { closeVectorStore, createStorage, createVectorStore } from './utils/storage-factory.js';
 import type { StorageResult } from './utils/storage-factory.js';
 import { createStorageMaintenance, DEFAULT_RETENTION, resolveLocalDbFiles } from './utils/storage-maintenance.js';
 import type { StorageMaintenance } from './utils/storage-maintenance.js';
@@ -656,6 +656,46 @@ function routesToOtherGateway(
   }
 }
 
+/** Options for `shutdown()` on a Mastra Code controller. */
+export interface MastraCodeShutdownOptions {
+  /**
+   * Stop waiting for an in-flight notification dispatch after this many
+   * milliseconds and continue the teardown. Waits for it by default.
+   */
+  notificationDispatchTimeoutMs?: number;
+}
+
+// How a mounted controller's Mastra relates to what Mastra Code opened. A Mastra built
+// from `mastraArgs` received the storage, pubsub and observability and closes them in its
+// own shutdown(); a Mastra the caller passed in never received them.
+const mountedControllers = new WeakMap<object, 'built-from-mastra-args' | 'caller-mastra'>();
+// The shutdown-aware polling starter of each controller's GitHubSignals, kept off the public result.
+const githubPollingStarters = new WeakMap<
+  GithubSignals,
+  (session: Session<MastraCodeState>, threadId?: string | null) => void
+>();
+
+/** Replaces any running PR polling with polling for `threadId`. Skips the start, and its warning, once `stopped()`. */
+async function startGithubPolling(
+  githubSignals: GithubSignals,
+  session: Session<MastraCodeState>,
+  threadId: string,
+  stopped: () => boolean,
+): Promise<void> {
+  githubSignals.stopAllPolling();
+  try {
+    const threads = await session.thread.list({ allResources: true });
+    if (stopped()) return;
+    const thread = threads.find((item: { id: string }) => item.id === threadId);
+    await githubSignals.startPollingForThread(
+      { threadId, resourceId: thread?.resourceId ?? session.identity.getResourceId() },
+      { pollImmediately: true },
+    );
+  } catch (error) {
+    if (!stopped()) console.warn('Failed to start GitHub PR polling:', error);
+  }
+}
+
 export async function createMastraCodeAgentController(config?: MastraCodeConfig) {
   const cwd = config?.cwd ?? process.cwd();
   const homeDir = config?.homeDir ?? config?.initialState?.homeDir;
@@ -668,6 +708,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // Every session this controller has live, whose resources this process
   // dispatches notifications for.
   const liveSessions = new Set<Session<MastraCodeState>>();
+  // Aborted when shutdown begins, so work started afterwards cannot reach storage that the teardown is about to close.
+  const lifecycle = new AbortController();
+  // createSession() calls still running, so shutdown() can wait for them before tearing sessions down.
+  const pendingSessionCreations = new Set<Promise<unknown>>();
   const sessionRouter = {
     getSession: (sessionId: string) => controller.getSession(sessionId),
     listLiveSessions: () => liveSessions,
@@ -827,6 +871,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     ? undefined
     : ((config?.storage as StorageConfig | undefined) ??
       getStorageConfig(project.rootPath, globalSettings.storage, configDir));
+  let maintenanceRegistered = false;
   if (!injectedStorage) {
     // Register first, then check the maintenance lock, so `mastracode prune`
     // (lock first, then sessions) can never run against an open session.
@@ -836,6 +881,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           `Waiting for storage maintenance (mastracode prune${pid === UNKNOWN_OWNER ? '' : `, PID ${pid}`}) to finish. Press Ctrl+C to give up.`,
         ),
     });
+    maintenanceRegistered = true;
   }
   let storageResult: StorageResult;
   if (injectedStorage) {
@@ -849,6 +895,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     } catch (error) {
       // A still-alive process that failed to open storage must not block prune.
       unregisterSession();
+      maintenanceRegistered = false;
       throw error;
     }
   }
@@ -859,10 +906,12 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // MastraStorageExporter is omitted entirely so traces never fall through to
   // the default libsql backend.
   let observabilityDomain: DuckDBStore['observability'] | undefined;
+  let observabilityStore: DuckDBStore | undefined;
   let observabilityWarning: string | undefined;
   if (globalSettings.observability.localTracing) {
     try {
       const { store: observabilityDuckDB } = await openLocalObservabilityStore(getObservabilityDatabasePath());
+      observabilityStore = observabilityDuckDB;
       observabilityDomain = observabilityDuckDB.observability;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -952,8 +1001,11 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // Vector store for recall search (separate DB file to avoid bloating main
   // storage). An injected instance is used as-is; with an injected storage
   // instance and no injected vector, recall search stays vector-less.
-  const vector =
-    config?.vector ?? (storageConfig ? await createVectorStore(storageConfig, storageResult.backend) : undefined);
+  const ownedVector =
+    config?.vector || !storageConfig ? undefined : await createVectorStore(storageConfig, storageResult.backend);
+  const vector = config?.vector ?? ownedVector;
+  // The one path that closes the owned vector store, for /prune and shutdown() alike.
+  const closeOwnedVector = ownedVector ? () => closeVectorStore(ownedVector) : undefined;
 
   // Maintenance handle for /prune: prunes via the inner store (whose retention
   // config covers every domain, including legacy libsql observability spans)
@@ -965,7 +1017,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     backend: storageResult.backend,
     retention: DEFAULT_RETENTION,
     localDbFiles: storageConfig ? resolveLocalDbFiles(storageConfig, storageResult.backend) : [],
-    closeVector: vector instanceof LibSQLVector ? () => vector.close() : undefined,
+    closeVector: closeOwnedVector,
   });
 
   const knowledgeOption = config?.knowledge ?? (globalSettings.signals?.experimentalKnowledge ? true : undefined);
@@ -2097,6 +2149,23 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         },
   });
 
+  // AgentController has no closed state: a createSession() racing a deletion retries and hands back a fresh
+  // session. Refuse new sessions once shutdown() starts, so none outlives the storage it runs on.
+  const createSession = controller.createSession.bind(controller);
+  const shuttingDownError = () => new Error('Mastra Code is shutting down; it cannot create a new session.');
+  controller.createSession = (...args) => {
+    if (lifecycle.signal.aborted) return Promise.reject(shuttingDownError());
+    const creation = (async () => {
+      const session = await createSession(...args);
+      if (!lifecycle.signal.aborted) return session;
+      await controller.deleteSession({ sessionId: session.identity.getId() }).catch(() => false);
+      throw shuttingDownError();
+    })();
+    pendingSessionCreations.add(creation);
+    void creation.finally(() => pendingSessionCreations.delete(creation)).catch(() => {});
+    return creation;
+  };
+
   controller.onSessionCreated(session => {
     liveSessions.add(session);
     // Code Mode's `execute` program can act only through nested tool calls, and each of those is
@@ -2158,6 +2227,113 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       pluginSignalLane.sync(pluginManager.getPluginSignalProviders()),
     );
   }
+
+  const pendingGithubPollingStarts = new Set<Promise<void>>();
+  const startGithubPollingForThread = (session: Session<MastraCodeState>, threadId?: string | null) => {
+    if (!githubSignals || !threadId || lifecycle.signal.aborted) return;
+    const start = startGithubPolling(githubSignals, session, threadId, () => lifecycle.signal.aborted);
+    pendingGithubPollingStarts.add(start);
+    void start.finally(() => pendingGithubPollingStarts.delete(start));
+  };
+  if (githubSignals) githubPollingStarters.set(githubSignals, startGithubPollingForThread);
+
+  const releaseThreadClaims = () => {
+    for (const session of liveSessions) {
+      sessionPeerCleanup.get(session)?.();
+      sessionPeerCleanup.delete(session);
+    }
+  };
+  const stopPluginSignalProviders = () => {
+    unsubscribePluginReload?.();
+    unsubscribePluginReload = undefined;
+    pluginSignalLane?.stopAll();
+  };
+  const stopNotificationDispatch = async () => {
+    await notificationDispatcher.stop();
+    await dispatchLeasePubSub?.close();
+  };
+
+  let shutdownPromise: Promise<void> | undefined;
+  const runShutdown = async ({ notificationDispatchTimeoutMs }: MastraCodeShutdownOptions): Promise<void> => {
+    lifecycle.abort();
+    const errors: unknown[] = [];
+    // Every step runs even when an earlier one fails; failures surface together at the end.
+    const settle = async (...steps: Array<() => unknown>) => {
+      const results = await Promise.allSettled(steps.map(step => Promise.resolve().then(step)));
+      for (const result of results) if (result.status === 'rejected') errors.push(result.reason);
+    };
+
+    // Claims first, so a restarted process can take the thread while the slower steps run.
+    await settle(releaseThreadClaims);
+    await settle(stopPluginSignalProviders, () => threadScheduler.stop());
+    // A start still in flight finishes against open storage, then all polling stops. The wait is
+    // bounded by its storage reads: starting polling schedules the first poll without awaiting it.
+    await Promise.all(pendingGithubPollingStarts);
+    await settle(() => githubSignals?.stopAllPolling());
+    // The dispatch tick is also what queries each live session's lease scopes.
+    let dispatchTimer: ReturnType<typeof setTimeout> | undefined;
+    await settle(() =>
+      notificationDispatchTimeoutMs === undefined
+        ? stopNotificationDispatch()
+        : Promise.race([
+            stopNotificationDispatch(),
+            new Promise<void>(resolve => {
+              dispatchTimer = setTimeout(resolve, notificationDispatchTimeoutMs);
+              dispatchTimer.unref();
+            }),
+          ]).finally(() => clearTimeout(dispatchTimer)),
+    );
+    // A creation still in flight deletes its own session before settling.
+    await Promise.allSettled([...pendingSessionCreations]);
+    await settle(
+      ...[...liveSessions].map(session => () => controller.deleteSession({ sessionId: session.identity.getId() })),
+    );
+
+    await settle(
+      () => mcpManager?.disconnect(),
+      () => controller.destroy(),
+    );
+
+    const mastra = controller.getMastra();
+    const mount = mountedControllers.get(controller);
+    // Releases what Mastra Code opened, leaving a caller's storage and pubsub open.
+    const releaseOwnedStores = () =>
+      settle(
+        () => ownSignalsPubSub?.close(),
+        () => observability.shutdown(),
+        // The default store and the DuckDB domain separately: the composite would close a caller's store too.
+        () => (injectedStorage ? undefined : storageResult.storage.close()),
+        () => observabilityStore?.close(),
+      );
+    if (mount === 'built-from-mastra-args') {
+      // That Mastra received the storage, pubsub and observability, and closes them in its own shutdown().
+    } else if (mount === 'caller-mastra') {
+      // The caller's Mastra, its workers and workspaces are the caller's to shut down.
+      await releaseOwnedStores();
+    } else if (mastra && !injectedStorage && !configuredPubSub) {
+      // Mastra.shutdown() also closes its pubsub, observability and storage, all owned here.
+      await settle(() => mastra.shutdown());
+    } else {
+      // Mastra.shutdown() would also close the caller's storage or pubsub, so release only what is owned here.
+      await settle(() => mastra?.stopWorkers());
+      // Stop, as Mastra.shutdown() does, so sandboxes and language servers exit.
+      const workspaces = Object.entries(mastra?.listWorkspaces() ?? {});
+      await settle(
+        ...workspaces.map(([id, { workspace }]) => async () => {
+          await workspace.stop();
+          await mastra?.removeWorkspace(id);
+        }),
+      );
+      await releaseOwnedStores();
+    }
+    if (closeOwnedVector) await settle(closeOwnedVector);
+    if (maintenanceRegistered) {
+      maintenanceRegistered = false;
+      unregisterSession();
+    }
+
+    if (errors.length > 0) throw new AggregateError(errors, 'Mastra Code shutdown could not release everything');
+  };
 
   // The AgentController is fully constructed but intentionally NOT inited here. Init and
   // session creation are deferred to the composition layer (see below) so the
@@ -2259,11 +2435,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
      * them, so without this its providers keep polling and its reload listener
      * keeps firing for a controller that is gone.
      */
-    stopPluginSignalProviders: () => {
-      unsubscribePluginReload?.();
-      unsubscribePluginReload = undefined;
-      pluginSignalLane?.stopAll();
-    },
+    stopPluginSignalProviders,
     /** Process-local `/schedules` scheduler. Call `stop()` on shutdown. */
     threadScheduler,
     /**
@@ -2281,17 +2453,19 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
      * (and renewed) through the rest of teardown, so a restarted process cannot
      * claim the thread — and peers cannot reach it — until this one exits.
      */
-    releaseThreadClaims: () => {
-      for (const session of liveSessions) {
-        sessionPeerCleanup.get(session)?.();
-        sessionPeerCleanup.delete(session);
-      }
-    },
+    releaseThreadClaims,
     /** Stops this process's notification dispatch and releases its leases. Call on shutdown. */
-    stopNotificationDispatch: async () => {
-      await notificationDispatcher.stop();
-      await dispatchLeasePubSub?.close();
-    },
+    stopNotificationDispatch,
+    /**
+     * Releases everything this controller started or opened: thread claims,
+     * plugin signal providers, GitHub polling, the schedule timers, notification
+     * dispatch, live sessions, MCP connections, the controller's internal
+     * Mastra (workers, pubsub, observability, storage) and the vector store.
+     * Storage, a vector store, a pubsub or a plugin manager passed in through
+     * the config stay open. Idempotent: every call returns the same promise,
+     * so a shutdown that rejected is not retried and later calls get the same rejection.
+     */
+    shutdown: (options: MastraCodeShutdownOptions = {}) => (shutdownPromise ??= runShutdown(options)),
     /**
      * Hands Mastra to the statically configured input processors.
      *
@@ -2339,6 +2513,13 @@ export async function wireSessionConcerns(
   session: Session<MastraCodeState>,
 ): Promise<void> {
   const { hookManager, githubSignals } = base;
+  // A GitHubSignals that no Mastra Code controller created still polls; only its starts are not tracked by shutdown().
+  const startGithubPollingForThread = githubSignals
+    ? (githubPollingStarters.get(githubSignals) ??
+      ((pollSession: Session<MastraCodeState>, threadId?: string | null) => {
+        if (threadId) void startGithubPolling(githubSignals, pollSession, threadId, () => false);
+      }))
+    : undefined;
   base.setActiveSession(session);
 
   // Sync hookManager session ID on thread changes
@@ -2352,30 +2533,12 @@ export async function wireSessionConcerns(
     });
   }
 
-  if (githubSignals) {
-    const startGithubPollingForCurrentThread = async (threadId?: string | null) => {
-      if (!threadId) return;
-      githubSignals.stopAllPolling();
-      try {
-        const threads = await session.thread.list({ allResources: true });
-        const thread = threads.find((item: { id: string }) => item.id === threadId);
-        await githubSignals.startPollingForThread(
-          {
-            threadId,
-            resourceId: thread?.resourceId ?? session.identity.getResourceId(),
-          },
-          { pollImmediately: true },
-        );
-      } catch (error) {
-        console.warn('Failed to start GitHub PR polling:', error);
-      }
-    };
-
+  if (startGithubPollingForThread) {
     session.subscribe((event: AgentControllerEvent) => {
-      if (event.type === 'thread_changed') void startGithubPollingForCurrentThread(event.threadId);
-      else if (event.type === 'thread_created') void startGithubPollingForCurrentThread(event.thread.id);
+      if (event.type === 'thread_changed') startGithubPollingForThread(session, event.threadId);
+      else if (event.type === 'thread_created') startGithubPollingForThread(session, event.thread.id);
     });
-    void startGithubPollingForCurrentThread(session.thread.getId());
+    startGithubPollingForThread(session, session.thread.getId());
   }
 
   // Persist MastraCode-owned /om settings per-thread (mastracode-only concern;
@@ -2534,6 +2697,7 @@ export async function prepareAgentControllerMount(
   finalize: () => Promise<void>;
 }> {
   const base = await createMastraCodeAgentController(config);
+  mountedControllers.set(base.controller, config?.mastra ? 'caller-mastra' : 'built-from-mastra-args');
   const {
     controller,
     storage,

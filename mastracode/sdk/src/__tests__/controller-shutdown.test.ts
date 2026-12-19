@@ -1,0 +1,380 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Mastra } from '@mastra/core/mastra';
+import { Workspace } from '@mastra/core/workspace';
+import { DuckDBStore } from '@mastra/duckdb';
+import { GithubSignals } from '@mastra/github-signals';
+import { LibSQLStore, LibSQLVector } from '@mastra/libsql';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMastraCode, mountAgentControllerOnMastra, wireSessionConcerns } from '../index.js';
+import { ThreadScheduler } from '../schedules/index.js';
+import { resetSessionRegistrationsForTesting } from '../utils/maintenance-lock.js';
+import type { ResourceNotificationDispatcher } from '../utils/notification-dispatch.js';
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const dispatchers: ResourceNotificationDispatcher[] = [];
+vi.mock('../utils/notification-dispatch.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../utils/notification-dispatch.js')>();
+  return {
+    ...actual,
+    createResourceNotificationDispatcher: (...args: Parameters<typeof actual.createResourceNotificationDispatcher>) => {
+      const dispatcher = actual.createResourceNotificationDispatcher(...args);
+      dispatchers.push(dispatcher);
+      return dispatcher;
+    },
+  };
+});
+
+const directories: string[] = [];
+
+/** Whether this process holds a registration that makes `mastracode prune` wait. */
+function sessionRegistered() {
+  return existsSync(path.join(process.env.MASTRA_APP_DATA_DIR!, 'locks', 'sessions', `${process.pid}.pid`));
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  dispatchers.length = 0;
+  resetSessionRegistrationsForTesting();
+  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+function scratch(settings: Record<string, unknown> = {}) {
+  const directory = mkdtempSync(path.join(tmpdir(), 'mastracode-shutdown-'));
+  directories.push(directory);
+  vi.stubEnv('MASTRACODE_SIGNALS_SOCKET_ROOT', path.join(directory, 'sockets'));
+  const settingsPath = path.join(directory, 'settings.json');
+  writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      signals: { unixSocketPubSub: false, experimentalGithubSignals: true, githubPollIntervalMs: 60_000 },
+      ...settings,
+    }),
+  );
+  return { directory, settingsPath };
+}
+
+function bootConfig(directory: string, settingsPath: string) {
+  return {
+    cwd: directory,
+    homeDir: directory,
+    configDir: '.mastracode-test',
+    settingsPath,
+    storage: {
+      backend: 'libsql',
+      isRemote: false,
+      url: `file:${path.join(directory, 'mastra.db')}`,
+      vectorUrl: `file:${path.join(directory, 'vectors.db')}`,
+    },
+    disableMcp: true,
+    disableHooks: true,
+    disableEnvFile: true,
+    disablePlugins: true,
+  } satisfies Parameters<typeof createMastraCode>[0];
+}
+
+function boot(directory: string, settingsPath: string, extra: Parameters<typeof createMastraCode>[0] = {}) {
+  return createMastraCode({ ...bootConfig(directory, settingsPath), ...extra });
+}
+
+describe('shutdown() on an embedded controller', () => {
+  it('stops every loop the boot started and closes the storage and vector it opened', async () => {
+    const { directory, settingsPath } = scratch();
+    const storeClose = vi.spyOn(LibSQLStore.prototype, 'close');
+    const vectorClose = vi.spyOn(LibSQLVector.prototype, 'close');
+    const schedulerStop = vi.spyOn(ThreadScheduler.prototype, 'stop');
+    const stopPolling = vi.spyOn(GithubSignals.prototype, 'stopAllPolling');
+
+    const code = await boot(directory, settingsPath);
+    expect(dispatchers).toHaveLength(1);
+    expect(dispatchers[0]!.running).toBe(true);
+    expect(sessionRegistered()).toBe(true);
+    const thread = await code.session.thread.create();
+    const threadLock = path.join(process.env.MASTRA_APP_DATA_DIR!, 'locks', `${thread.id}.lock`);
+    expect(existsSync(threadLock)).toBe(true);
+    stopPolling.mockClear();
+
+    await code.shutdown();
+
+    // Another process can take the thread right away.
+    expect(existsSync(threadLock)).toBe(false);
+
+    expect(dispatchers[0]!.running).toBe(false);
+    expect(schedulerStop).toHaveBeenCalledOnce();
+    expect(stopPolling).toHaveBeenCalled();
+    expect(await code.controller.getSession(code.session.identity.getId())).toBeUndefined();
+    expect(storeClose).toHaveBeenCalledOnce();
+    expect(vectorClose).toHaveBeenCalledOnce();
+    expect(sessionRegistered()).toBe(false);
+  });
+
+  it('is idempotent and safe to call concurrently', async () => {
+    const { directory, settingsPath } = scratch();
+    const storeClose = vi.spyOn(LibSQLStore.prototype, 'close');
+    const vectorClose = vi.spyOn(LibSQLVector.prototype, 'close');
+    const other = await boot(directory, settingsPath);
+    const code = await boot(directory, settingsPath);
+
+    await Promise.all([code.shutdown(), code.shutdown()]);
+    await code.shutdown();
+
+    expect(storeClose).toHaveBeenCalledOnce();
+    expect(vectorClose).toHaveBeenCalledOnce();
+    // The other controller's registration must survive this one's teardown.
+    expect(sessionRegistered()).toBe(true);
+    await other.shutdown();
+    expect(sessionRegistered()).toBe(false);
+  });
+
+  it('leaves the storage, vector store and pubsub the caller passed in open', async () => {
+    const { directory, settingsPath } = scratch();
+    const storage = new LibSQLStore({ id: 'caller-storage', url: `file:${path.join(directory, 'caller.db')}` });
+    const vector = new LibSQLVector({ id: 'caller-vector', url: `file:${path.join(directory, 'caller-vectors.db')}` });
+    const { EventEmitterPubSub } = await import('@mastra/core/events');
+    const pubsub = new EventEmitterPubSub();
+    const storageClose = vi.spyOn(storage, 'close');
+    const vectorClose = vi.spyOn(vector, 'close');
+    const pubsubClose = vi.spyOn(pubsub, 'close');
+
+    const code = await boot(directory, settingsPath, { storage, storageBackend: 'libsql', vector, pubsub });
+    await code.shutdown();
+
+    expect(storageClose).not.toHaveBeenCalled();
+    expect(vectorClose).not.toHaveBeenCalled();
+    expect(pubsubClose).not.toHaveBeenCalled();
+    expect(await storage.getStore('memory')).toBeDefined();
+    await storage.close();
+    await vector.close();
+  });
+
+  it('stops waiting for a stalled notification dispatch after the given timeout', async () => {
+    const { directory, settingsPath } = scratch();
+    const storeClose = vi.spyOn(LibSQLStore.prototype, 'close');
+    const code = await boot(directory, settingsPath);
+    dispatchers[0]!.stop = () => new Promise<void>(() => {});
+
+    await code.shutdown({ notificationDispatchTimeoutMs: 20 });
+
+    expect(storeClose).toHaveBeenCalledOnce();
+  });
+
+  it('releases everything else when one step fails, then reports the failure', async () => {
+    const { directory, settingsPath } = scratch();
+    const storeClose = vi.spyOn(LibSQLStore.prototype, 'close');
+    const vectorClose = vi.spyOn(LibSQLVector.prototype, 'close');
+    const failure = new Error('dispatch lease release failed');
+    const code = await boot(directory, settingsPath);
+    dispatchers[0]!.stop = async () => {
+      // Storage must still be open while dispatch drains.
+      expect(storeClose).not.toHaveBeenCalled();
+      throw failure;
+    };
+
+    await expect(code.shutdown()).rejects.toMatchObject({ errors: [failure] });
+
+    expect(storeClose).toHaveBeenCalledOnce();
+    expect(vectorClose).toHaveBeenCalledOnce();
+    expect(sessionRegistered()).toBe(false);
+  });
+
+  it('stops every timer and interval the boot started', async () => {
+    const { directory, settingsPath } = scratch();
+    const timers = () => process.getActiveResourcesInfo().filter(kind => kind === 'Timeout').length;
+    const before = timers();
+    // Background loops use unref'd intervals, which getActiveResourcesInfo() does not report.
+    const intervals = new Set<unknown>();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const code = await boot(directory, settingsPath, { disableGithubSignals: true });
+      await code.session.thread.create();
+      await code.shutdown();
+    }
+    for (const { value } of setIntervalSpy.mock.results) intervals.add(value);
+    for (const [cleared] of clearIntervalSpy.mock.calls) intervals.delete(cleared);
+
+    expect(intervals.size).toBe(0);
+    // A one-shot timer that was pending before the boot may have fired since, so the count can only drop.
+    expect(timers()).toBeLessThanOrEqual(before);
+  });
+
+  it('closes the local tracing store and stops workspaces when the caller passed in storage', async () => {
+    const { directory, settingsPath } = scratch({ observability: { localTracing: true } });
+    const storage = new LibSQLStore({ id: 'caller-storage', url: `file:${path.join(directory, 'caller.db')}` });
+    const duckClose = vi.spyOn(DuckDBStore.prototype, 'close');
+    const workspaceStop = vi.spyOn(Workspace.prototype, 'stop');
+
+    const code = await boot(directory, settingsPath, { storage, storageBackend: 'libsql' });
+    // An agent run registers the workspace it resolves on the Mastra (Agent.getWorkspace); do the same here.
+    const workspace = await code.session.getWorkspace();
+    const mastra = code.controller.getMastra()!;
+    if (workspace && !mastra.getWorkspaceById(workspace.id, { optional: true })) mastra.addWorkspace(workspace);
+    const workspaces = Object.keys(mastra.listWorkspaces());
+    expect(workspaces.length).toBeGreaterThan(0);
+    await code.shutdown();
+
+    expect(duckClose).toHaveBeenCalledOnce();
+    expect(workspaceStop).toHaveBeenCalledTimes(workspaces.length);
+    expect(code.controller.getMastra()!.listWorkspaces()).toEqual({});
+    await storage.close();
+  });
+
+  it.each([
+    ['storage it opened', 'finishes', false],
+    ['storage it opened', 'fails', false],
+    ['storage passed in by the caller', 'finishes', true],
+    ['storage passed in by the caller', 'fails', true],
+  ] as const)(
+    'does not start or report GitHub polling still starting at shutdown, with %s, when its thread lookup %s',
+    async (_, lookup, callerStorage) => {
+      const { directory, settingsPath } = scratch();
+      const startPolling = vi.spyOn(GithubSignals.prototype, 'startPollingForThread');
+      const warn = vi.spyOn(console, 'warn');
+      const storage = callerStorage
+        ? new LibSQLStore({ id: 'caller-storage', url: `file:${path.join(directory, 'caller.db')}` })
+        : undefined;
+      const code = await boot(directory, settingsPath, storage ? { storage, storageBackend: 'libsql' } : {});
+
+      let releaseList!: () => void;
+      const listGate = new Promise<void>(resolve => (releaseList = resolve));
+      const list = code.session.thread.list.bind(code.session.thread);
+      vi.spyOn(code.session.thread, 'list').mockImplementation(async (...args) => {
+        await listGate;
+        if (lookup === 'fails') throw new Error('storage is closing');
+        return list(...args);
+      });
+      startPolling.mockClear();
+
+      // Creating a thread starts polling without awaiting it; that start now waits on the gated lookup.
+      await code.session.thread.create();
+      const shutdown = code.shutdown();
+      releaseList();
+      await shutdown;
+
+      expect(startPolling).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalledWith('Failed to start GitHub PR polling:', expect.anything());
+      await storage?.close();
+    },
+  );
+});
+
+describe('shutdown() on a controller mounted on a Mastra the caller built', () => {
+  it('closes the storage Mastra Code opened and leaves the caller Mastra running', async () => {
+    const { directory, settingsPath } = scratch();
+    const storeClose = vi.spyOn(LibSQLStore.prototype, 'close');
+    const vectorClose = vi.spyOn(LibSQLVector.prototype, 'close');
+    const mastra = new Mastra({});
+    const mastraShutdown = vi.spyOn(mastra, 'shutdown');
+    const stopWorkers = vi.spyOn(mastra, 'stopWorkers');
+
+    const mounted = await mountAgentControllerOnMastra({ ...bootConfig(directory, settingsPath), mastra });
+    await mounted.shutdown();
+
+    expect(storeClose).toHaveBeenCalledOnce();
+    expect(vectorClose).toHaveBeenCalledOnce();
+    expect(mastraShutdown).not.toHaveBeenCalled();
+    expect(stopWorkers).not.toHaveBeenCalled();
+    expect(sessionRegistered()).toBe(false);
+    await mastra.shutdown();
+  });
+});
+
+describe('createSession() while shutdown() runs', () => {
+  it('is refused, and a creation already under way is torn down with the rest', async () => {
+    const { directory, settingsPath } = scratch();
+    const storeClose = vi.spyOn(LibSQLStore.prototype, 'close');
+    const code = await boot(directory, settingsPath);
+    const thread = await code.session.thread.create();
+    const threadLock = path.join(process.env.MASTRA_APP_DATA_DIR!, 'locks', `${thread.id}.lock`);
+    const resourceId = code.session.identity.getResourceId();
+
+    // A client asks for the thread again after teardown freed it, before storage closes.
+    let creation: Promise<unknown> | undefined;
+    const destroy = code.controller.destroy.bind(code.controller);
+    vi.spyOn(code.controller, 'destroy').mockImplementationOnce(async () => {
+      expect(storeClose).not.toHaveBeenCalled();
+      creation = code.controller.createSession({ resourceId, threadId: thread.id });
+      await expect(creation).rejects.toThrow('Mastra Code is shutting down');
+      return destroy();
+    });
+
+    await code.shutdown();
+
+    expect(creation).toBeDefined();
+    await expect(code.controller.createSession({ resourceId })).rejects.toThrow('Mastra Code is shutting down');
+    expect(existsSync(threadLock)).toBe(false);
+  });
+
+  it('waits for a creation that started before shutdown() and tears its session down', async () => {
+    const { directory, settingsPath } = scratch();
+    const code = await boot(directory, settingsPath);
+    const resourceId = code.session.identity.getResourceId();
+    await code.controller.deleteSession({ sessionId: code.session.identity.getId() });
+
+    const creation = code.controller.createSession({ resourceId });
+    await code.shutdown();
+
+    await expect(creation).rejects.toThrow('Mastra Code is shutting down');
+    expect(sessionRegistered()).toBe(false);
+  });
+});
+
+const pgUrl = process.env.MASTRACODE_TEST_PG_URL;
+
+describe.skipIf(!pgUrl)('shutdown() on an embedded controller using Postgres', () => {
+  const pgSockets = () => {
+    const port = new URL(pgUrl!).port || '5432';
+    try {
+      return (
+        execFileSync('lsof', ['-nP', '-a', '-p', String(process.pid), `-iTCP:${port}`, '-sTCP:ESTABLISHED'])
+          .toString()
+          .trim()
+          .split('\n').length - 1
+      );
+    } catch {
+      return 0;
+    }
+  };
+
+  it('leaves no connection open after each boot and shutdown', async () => {
+    const { directory, settingsPath } = scratch();
+    const counts: number[] = [];
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const code = await boot(directory, settingsPath, { storage: { backend: 'pg', connectionString: pgUrl } });
+      expect(code.storageWarning).toBeUndefined();
+      await code.session.thread.create();
+      await code.shutdown();
+      counts.push(pgSockets());
+    }
+    expect(counts).toEqual([0, 0, 0]);
+  });
+});
+
+describe('wireSessionConcerns()', () => {
+  it('starts GitHub polling with only the hookManager, githubSignals and setActiveSession it documents', async () => {
+    const { directory, settingsPath } = scratch();
+    const code = await boot(directory, settingsPath, { disableGithubSignals: true });
+    try {
+      const thread = await code.session.thread.create();
+      const githubSignals = new GithubSignals();
+      const startPolling = vi.spyOn(githubSignals, 'startPollingForThread').mockResolvedValue(undefined);
+
+      await wireSessionConcerns({ hookManager: undefined, githubSignals, setActiveSession: () => {} }, code.session);
+
+      await vi.waitFor(() =>
+        expect(startPolling).toHaveBeenCalledWith(
+          { threadId: thread.id, resourceId: thread.resourceId },
+          { pollImmediately: true },
+        ),
+      );
+      githubSignals.stopAllPolling();
+    } finally {
+      await code.shutdown();
+    }
+  });
+});
