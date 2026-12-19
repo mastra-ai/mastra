@@ -5,6 +5,25 @@ import { buildRunner } from './runner';
 import { createCodeModeInstructions, generateStubs, jsonSchemaToTsString } from './stub-generator';
 
 describe('jsonSchemaToTsString', () => {
+  it('keeps every member of a type array (#33799)', () => {
+    expect(jsonSchemaToTsString({ type: ['string', 'null'] })).toBe('string | null');
+    expect(jsonSchemaToTsString({ type: ['string', 'number'] })).toBe('string | number');
+    expect(jsonSchemaToTsString({ type: ['integer', 'number'] })).toBe('number');
+    expect(
+      jsonSchemaToTsString({
+        type: 'object',
+        properties: {
+          field: { type: ['string', 'null'] },
+          tags: { type: 'array', items: { type: ['string', 'number'] } },
+        },
+      }),
+    ).toBe('{ field?: string | null; tags?: Array<string | number> }');
+    expect(
+      jsonSchemaToTsString({ type: ['object', 'null'], properties: { id: { type: 'string' } }, required: ['id'] }),
+    ).toBe('{ id: string } | null');
+    expect(jsonSchemaToTsString({ type: ['array', 'null'], items: { type: 'string' } })).toBe('string[] | null');
+  });
+
   it('maps primitives', () => {
     expect(jsonSchemaToTsString({ type: 'string' })).toBe('string');
     expect(jsonSchemaToTsString({ type: 'number' })).toBe('number');
