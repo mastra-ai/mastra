@@ -138,3 +138,42 @@ describe('Knowledge compatibility admission', () => {
     await expect(domain.verifyKnowledgeLimits()).rejects.toMatchObject({ code: 'KNOWLEDGE_COMPATIBILITY_UNAVAILABLE' });
   });
 });
+
+describe('Knowledge setup lock waits', () => {
+  it.each(['pages', 'notes', 'sequence_items', 'importer_nodes'])(
+    'bounds waits on %s and succeeds after release',
+    async suffix => {
+      const table = `mastra_knowledge_${suffix}`;
+      const initial = new KnowledgePG(config);
+      await initial.init();
+      await initial.importers!.init();
+      const options = { ...config, knowledgeSetupLockTimeoutMs: 50 };
+      const domain = new KnowledgePG(options);
+      const setup = () => (suffix === 'importer_nodes' ? domain.importers!.init() : domain.init());
+      const reader = await pool.connect();
+      try {
+        await reader.query('BEGIN');
+        await reader.query(`SELECT * FROM ${schemaName}.${table} LIMIT 1`);
+        // Release even if a regression leaves ALTER TABLE waiting indefinitely.
+        const start = Date.now();
+        const watchdog = setTimeout(() => void reader.query('ROLLBACK'), 3000);
+        try {
+          await expect(setup()).rejects.toMatchObject({
+            name: 'PgKnowledgeSetupLockTimeoutError',
+            table,
+            attempts: 3,
+            cause: { code: '55P03' },
+          });
+          expect(Date.now() - start).toBeLessThan(3000);
+        } finally {
+          clearTimeout(watchdog);
+        }
+      } finally {
+        await reader.query('ROLLBACK');
+        reader.release();
+      }
+      await setup();
+    },
+    15000,
+  );
+});
