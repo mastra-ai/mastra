@@ -1,6 +1,6 @@
 /**
  * Deep equality comparison for comparing two values.
- * Handles primitives, arrays, objects, and Date instances.
+ * Handles primitives, arrays, objects, and Date, Map, Set and RegExp instances.
  */
 export function deepEqual(a: unknown, b: unknown): boolean {
   // Handle identical references and primitives
@@ -18,16 +18,47 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   // `[1, 2]` would equal `{ '0': 1, '1': 2 }`.
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (a instanceof Date !== b instanceof Date) return false;
+  if (a instanceof Map !== b instanceof Map) return false;
+  if (a instanceof Set !== b instanceof Set) return false;
+  if (a instanceof RegExp !== b instanceof RegExp) return false;
 
   // Handle arrays
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
-    return a.every((item, index) => deepEqual(item, b[index]));
+    // A plain loop, not `every`, so holes are compared too instead of skipped.
+    for (let i = 0; i < a.length; i++) {
+      if (i in a !== i in b) return false;
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
   }
 
   // Handle dates (must check before generic objects since Date is also an object)
   if (a instanceof Date && b instanceof Date) {
     return a.getTime() === b.getTime();
+  }
+
+  if (a instanceof RegExp && b instanceof RegExp) {
+    return a.source === b.source && a.flags === b.flags;
+  }
+
+  if (a instanceof Map && b instanceof Map) {
+    if (a.size !== b.size) return false;
+    for (const [key, value] of a) {
+      if (!b.has(key) || !deepEqual(value, b.get(key))) return false;
+    }
+    return true;
+  }
+
+  if (a instanceof Set && b instanceof Set) {
+    if (a.size !== b.size) return false;
+    const unmatched = [...b];
+    for (const item of a) {
+      const index = unmatched.findIndex(other => deepEqual(item, other));
+      if (index === -1) return false;
+      unmatched.splice(index, 1);
+    }
+    return true;
   }
 
   // Handle objects (after Date check to avoid treating Dates as plain objects)

@@ -97,3 +97,55 @@ describe('deepEqual', () => {
     expect(deepEqual({ items: [1, 2] }, { items: [1, 2] })).toBe(true);
   });
 });
+
+describe('deepEqual sparse arrays (#33836)', () => {
+  it('does not treat a hole as equal to a value, in either order', () => {
+    const sparse = Array(1);
+    expect(deepEqual(sparse, [42])).toBe(false);
+    expect(deepEqual([42], sparse)).toBe(false);
+    expect(deepEqual(Array(1), [undefined])).toBe(false);
+    expect(deepEqual(Array(2), Array(2))).toBe(true);
+  });
+});
+
+describe('deepEqual Map, Set and RegExp (#33463)', () => {
+  it('compares Maps by entries regardless of order', () => {
+    expect(deepEqual(new Map([['a', 1]]), new Map())).toBe(false);
+    expect(deepEqual(new Map([['a', 1]]), new Map([['a', 2]]))).toBe(false);
+    expect(deepEqual(new Map([['a', 1]]), new Map([['b', 1]]))).toBe(false);
+    expect(
+      deepEqual(
+        new Map<string, unknown>([
+          ['a', 1],
+          ['b', { c: [1] }],
+        ]),
+        new Map<string, unknown>([
+          ['b', { c: [1] }],
+          ['a', 1],
+        ]),
+      ),
+    ).toBe(true);
+  });
+
+  it('compares Sets by members regardless of order', () => {
+    expect(deepEqual(new Set([1]), new Set([2]))).toBe(false);
+    expect(deepEqual(new Set([1]), new Set([1, 2]))).toBe(false);
+    expect(deepEqual(new Set([1, 2]), new Set([2, 1]))).toBe(true);
+    expect(deepEqual(new Set([{ a: 1 }, { a: 2 }]), new Set([{ a: 2 }, { a: 1 }]))).toBe(true);
+    expect(deepEqual(new Set([{ a: 1 }, { a: 1 }]), new Set([{ a: 1 }, { a: 2 }]))).toBe(false);
+  });
+
+  it('compares RegExps by source and flags', () => {
+    expect(deepEqual(/foo/g, /bar/g)).toBe(false);
+    expect(deepEqual(/foo/g, /foo/i)).toBe(false);
+    expect(deepEqual(/foo/g, /foo/g)).toBe(true);
+  });
+
+  it('never matches a different type, including when nested', () => {
+    expect(deepEqual(new Map(), {})).toBe(false);
+    expect(deepEqual(new Map(), new Set())).toBe(false);
+    expect(deepEqual(/a/, {})).toBe(false);
+    expect(deepEqual({ v: new Set([1]) }, { v: new Set([2]) })).toBe(false);
+    expect(deepEqual([new Map([['a', 1]])], [new Map([['a', 1]])])).toBe(true);
+  });
+});
