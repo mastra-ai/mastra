@@ -150,7 +150,10 @@ function sourceError(error: KnowledgeImporterSourceError): KnowledgeImporterRunE
 
 /** Whether this runner can replay a binding supplied by a host. @experimental */
 export function supportsKnowledgeImporterReplay(entry: unknown): boolean {
-  return typeof entry === 'function' && typeof entry.prototype?.replay === 'function';
+  return (
+    typeof entry === 'function' &&
+    (typeof entry.prototype?.replay === 'function' || ('supportsReplay' in entry && entry.supportsReplay === true))
+  );
 }
 
 /**
@@ -455,6 +458,9 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   let credentials: Readonly<Record<string, string>>;
   try {
     importer = configured ?? new importerClass(binding as never);
+    if (replay && typeof importer.replay !== 'function') {
+      return finish({ outcome: 'failed', backlog: false, error: { code: 'importer_missing_from_deploy' } });
+    }
     settings = await importerClass.definition.parseSettings(binding.settings ?? {});
     credentials = importerClass.definition.checkCredentials(binding.credentials ?? {});
   } catch (error) {
