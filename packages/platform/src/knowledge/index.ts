@@ -764,7 +764,7 @@ export class PlatformKnowledge extends Knowledge {
       throw new TypeError('Pass a valid appToken instead of accessToken');
     if (scoped)
       for (const key of Object.keys(options))
-        if (!['appToken', 'apiUrl', 'instanceId', 'id', 'tools'].includes(key))
+        if (!['appToken', 'apiUrl', 'instanceId', 'id', 'tools', 'pinnedContext'].includes(key))
           throw new KnowledgeUnsupportedCapabilityError(key);
     const token = scoped
       ? options.appToken
@@ -830,7 +830,8 @@ export class PlatformKnowledge extends Knowledge {
       // An attached agent must not derive local principals or load host declarations.
       // Discovery and pins come from the service, not from the agent's run context.
       own(this, '__needsAgentPersona', async () => false);
-      own(this, '__principalsKey', async () => undefined);
+      // A missing key skips pin delivery. Never reuse a memo across calls: hosted grants can change between steps.
+      own(this, '__principalsKey', async () => (this.pinnedContextEnabled ? crypto.randomUUID() : undefined));
       own(this, '__heldScopes', async () => []);
       own(this, '__deliveredPins', () => remote.request('getPinnedContext', { read: this.__toolGroups.read }));
       for (const name of [
