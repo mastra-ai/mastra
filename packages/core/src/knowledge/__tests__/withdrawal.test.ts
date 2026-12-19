@@ -39,6 +39,15 @@ describe('withdrawal transactions', () => {
     scopeId = scope.id;
     pageId = (await store.createPage({ parentId: scopeId, key: 'docs', name: 'Docs', provenance })).id;
   });
+  it('reports only supported capabilities on guarded stores and transactions', async () => {
+    const raw = sibling.getCapabilities();
+    const expected = { ...raw, supportsIndexRecords: false, supportsExplicitReset: false };
+    expect(store.getCapabilities()).toEqual(expected);
+    await store.transaction(async tx => {
+      expect(tx.getCapabilities()).toMatchObject({ supportsIndexRecords: false, supportsExplicitReset: false });
+    });
+    expect(sibling.getCapabilities()).toEqual(raw);
+  });
   it.each(['declaration', 'item'])('checks a source-only marker at the direct sequence sink: %s', async mode => {
     const { applyKnowledgeImportSequenceOps } = await import('../importers/sequence-sink');
     await store.transaction(async tx => {
