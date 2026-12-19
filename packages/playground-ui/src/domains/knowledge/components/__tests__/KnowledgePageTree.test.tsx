@@ -225,6 +225,28 @@ describe('KnowledgePageDetail', () => {
     ...extra,
   });
 
+  it('labels a restored page in the activity history', () => {
+    renderWithProviders(
+      <KnowledgePageDetail
+        page={orgPage}
+        notes={[]}
+        pagesById={pagesById}
+        onPageClick={() => {}}
+        activity={[
+          {
+            id: 'restore',
+            action: 'page-restored',
+            pageId: orgPage.id,
+            scopeId: orgPage.scopeId,
+            provenance: { author: 'admin' },
+            createdAt: orgPage.updatedAt,
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText('Page restored')).toBeTruthy();
+  });
+
   it('shows home scope, body, pin audience and notes with stamps and author', () => {
     renderWithProviders(
       <KnowledgePageDetail

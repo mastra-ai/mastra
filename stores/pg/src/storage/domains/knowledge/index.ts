@@ -199,7 +199,22 @@ export class KnowledgePG extends KnowledgeStorage {
     const table =
       (this.#schemaName ? `"${this.#schemaName.replaceAll('"', '""')}".` : '') + '"mastra_knowledge_withdrawals"';
     const db = this.#client;
+    const groups = table.replace(/withdrawals"$/, 'recovery"');
+    const recoveryEnabled = async () =>
+      (await db.manyOrNone('SELECT 1 WHERE to_regclass($1) IS NOT NULL', [groups])).length > 0;
     return this.createWithdrawalLedger({
+      recoveryEnabled,
+      invalidateRecovery: async (keys: string[], reason: 'withdrawn' | 'purged') => {
+        if (!(await recoveryEnabled())) return;
+        // Follow indirect dependencies and rotated source aliases, not just direct page markers.
+        await db.query(
+          `WITH RECURSIVE affected(key) AS (
+          SELECT unnest($1::text[]) UNION SELECT w.subject FROM ${table} w JOIN affected a ON w.value=a.key WHERE w.kind IN ('link','dependency','alias')
+        ) UPDATE ${groups} SET status=$2,payload=NULL,preview=NULL,subjects=NULL
+          WHERE subjects && ARRAY(SELECT key FROM affected) AND status IN ('pending','complete')`,
+          [keys, reason],
+        );
+      },
       erasureSql: [
         'pg',
         this.#schemaName,

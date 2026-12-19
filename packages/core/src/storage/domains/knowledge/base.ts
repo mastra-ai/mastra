@@ -453,6 +453,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     const { erasureSql, ...ledger } = rows;
     return new KnowledgeWithdrawalLedger({
       ...ledger,
+      recoverySql: erasureSql[0] === 'pg' ? erasureSql : undefined,
       erasure: KnowledgeWithdrawalLedger.sqlErasureRows(...erasureSql),
     });
   }
