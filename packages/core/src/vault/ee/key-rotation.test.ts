@@ -65,7 +65,11 @@ it('keeps secrets sealed under a retired key readable after rotating to a new on
   });
 
   // Dropping the key a secret was sealed with fails closed instead of decrypting with the wrong key.
-  await expect(check(retired, 'old-key-dropped')).rejects.toThrow(/unknown key/);
+  expect(await check(retired, 'old-key-dropped')).toMatchObject({
+    ok: false,
+    status: 502,
+    error: expect.objectContaining({ message: expect.stringMatching(/unknown key/) }),
+  });
 });
 
 it('names the sealing key and rejects ciphertexts relabelled onto another key', async () => {

@@ -7,6 +7,7 @@ import { bind } from './binding';
 import { SecretBox } from './secret-box';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
+  VaultEncryption,
   VaultSession,
   VaultBindingOptions,
   VaultBroker,
@@ -198,7 +199,7 @@ function publicGrant(row: StorageVaultGrant): VaultGrant {
 export class Vault implements VaultBroker {
   readonly #opts: VaultOptions;
   readonly #signer: GrantSigner;
-  readonly #box?: SecretBox;
+  readonly #box?: VaultEncryption;
   readonly #cache = new Map<string, ResolvedCredential & { until: number }>();
   readonly #pending = new Map<string, symbol>();
   constructor(opts: VaultOptions) {
@@ -208,8 +209,9 @@ export class Vault implements VaultBroker {
     if (opts.maxBodyBytes !== undefined && (!Number.isSafeInteger(opts.maxBodyBytes) || opts.maxBodyBytes < 0))
       throw new Error('Invalid maxBodyBytes');
     this.#opts = { ...opts, allowedHosts: opts.allowedHosts?.slice(), sources: opts.sources?.slice() };
+    if (opts.encryption && opts.encryptionKey) throw new Error('Pass either encryption or encryptionKey, not both');
     const key = opts.encryptionKey ?? globalThis.process?.env?.MASTRA_VAULT_ENCRYPTION_KEY;
-    if (key) this.#box = new SecretBox(key);
+    this.#box = opts.encryption ?? (key ? new SecretBox(key) : undefined);
     if (opts.signer) this.#signer = opts.signer;
     else {
       const secret = globalThis.process?.env?.MASTRA_VAULT_KEY;
@@ -640,7 +642,11 @@ export class Vault implements VaultBroker {
     if (policyOnly) return { ok: true, session, grant, headers: {} };
     if (grant.credential.type === 'static') {
       if (!secret || !this.#box) return deny(403, 'no_credential');
-      secret = await this.#box.open(secret, grant.id);
+      try {
+        secret = await this.#box.open(secret, grant.id);
+      } catch (err) {
+        return { ...deny(502, 'source_failed'), error: err };
+      }
       const { header, prefix = '' } = grant.credential;
       return { ok: true, session, grant, headers: { [header]: `${prefix}${secret}` } };
     }
@@ -649,7 +655,11 @@ export class Vault implements VaultBroker {
     if (credential.type !== 'source') return deny(403, 'no_credential');
     if (secret !== undefined) {
       if (!this.#box) return deny(403, 'no_credential');
-      secret = await this.#box.open(secret, grant.id);
+      try {
+        secret = await this.#box.open(secret, grant.id);
+      } catch (err) {
+        return { ...deny(502, 'source_failed'), error: err };
+      }
     }
     const source = this.#opts.sources?.find(s => s.id === credential.source);
     if (!source) return deny(502, 'source_failed');
