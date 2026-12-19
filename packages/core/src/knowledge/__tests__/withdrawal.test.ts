@@ -41,10 +41,21 @@ describe('withdrawal transactions', () => {
   });
   it('reports only supported capabilities on guarded stores and transactions', async () => {
     const raw = sibling.getCapabilities();
-    const expected = { ...raw, supportsIndexRecords: false, supportsExplicitReset: false };
+    const expected = {
+      ...raw,
+      supportsIndexRecords: false,
+      supportsExplicitReset: false,
+      supportsActivityDateRange: false,
+      supportsActivityAscending: false,
+    };
     expect(store.getCapabilities()).toEqual(expected);
     await store.transaction(async tx => {
-      expect(tx.getCapabilities()).toMatchObject({ supportsIndexRecords: false, supportsExplicitReset: false });
+      expect(tx.getCapabilities()).toMatchObject({
+        supportsIndexRecords: false,
+        supportsExplicitReset: false,
+        supportsActivityDateRange: false,
+        supportsActivityAscending: false,
+      });
     });
     expect(sibling.getCapabilities()).toEqual(raw);
   });
