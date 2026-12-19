@@ -236,6 +236,7 @@ export function getMessageOrderingTests(config: MessageOrderingTestConfig) {
         const textBlockIds: { id: string; type: string; idx: number }[] = [];
 
         for await (const chunk of stream.fullStream) {
+          if (version === 'v6' && chunk.type === 'error') throw chunk.payload.error;
           const idx = chunkIndex++;
 
           // Track text-start and text-end IDs
@@ -257,6 +258,8 @@ export function getMessageOrderingTests(config: MessageOrderingTestConfig) {
             streamOrder.push({ type: 'STEP' });
           }
         }
+
+        expect(streamOrder).toContainEqual({ type: 'TOOL', content: 'get_weather' });
 
         // Analyze text block IDs for duplicates
         console.info('\n--- TEXT BLOCK ID ANALYSIS ---');
@@ -381,6 +384,7 @@ export function getMessageOrderingTests(config: MessageOrderingTestConfig) {
         const textBlockIds: { id: string; type: string; idx: number }[] = [];
 
         for await (const chunk of stream.fullStream) {
+          if (version === 'v6' && chunk.type === 'error') throw chunk.payload.error;
           const idx = chunkIndex++;
 
           // Track text-start and text-end IDs
@@ -478,6 +482,7 @@ export function getMessageOrderingTests(config: MessageOrderingTestConfig) {
         const textBlockIds: { id: string; type: string; idx: number }[] = [];
 
         for await (const chunk of stream.fullStream) {
+          if (version === 'v6' && chunk.type === 'error') throw chunk.payload.error;
           const idx = chunkIndex++;
 
           // Track text-start and text-end IDs
@@ -499,6 +504,8 @@ export function getMessageOrderingTests(config: MessageOrderingTestConfig) {
             streamOrder.push({ type: 'STEP' });
           }
         }
+
+        expect(streamOrder).toContainEqual({ type: 'TOOL', content: 'get_weather' });
 
         // Analyze text block IDs for duplicates
         console.info('\n--- TEXT BLOCK ID ANALYSIS ---');
