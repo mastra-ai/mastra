@@ -902,7 +902,7 @@ export function createLocalKnowledgeImporterHost(
               if ('error' in resolvedAuthor) throw resolvedAuthor.error;
               const binding = verified ? verified.binding : await importers.getBinding(run.bindingId);
               if (!binding) throw conflict('run_not_active', 'The run has no binding.');
-              if (!verified) await checkImportSources(tx, body.ops, binding.id);
+              await checkImportSources(tx, body.ops, binding.id);
               const [scope] = await tx.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
               if (!scope) throw new KnowledgeImporterHostError('The binding target scope does not exist.', 503);
               const hostState = await importers.getState(binding.id);

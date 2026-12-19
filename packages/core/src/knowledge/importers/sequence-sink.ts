@@ -97,10 +97,11 @@ const toInput = (
 export async function applyKnowledgeImportSequenceOps(
   input: KnowledgeImportSequenceSinkInput,
 ): Promise<KnowledgeImportSequenceSinkResult> {
-  await checkImportSources(input.storage, [
-    ...input.declarations.map(item => ({ op: 'declare' as const, item })),
-    ...input.ops,
-  ]);
+  await checkImportSources(
+    input.storage,
+    [...input.declarations.map(item => ({ op: 'declare' as const, item })), ...input.ops],
+    input.bindingId,
+  );
   await checkItemOwners(input.storage, input.bindingId, input.ops);
   const { storage, importers, bindingId, writtenBy } = input;
   const result: KnowledgeImportSequenceSinkResult = {

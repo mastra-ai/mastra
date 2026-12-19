@@ -2,7 +2,12 @@ import type { KnowledgeImporterFlush, KnowledgeImporterOp } from '../../../knowl
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 import type { KnowledgeStorage } from './base';
 import type { KnowledgePageWrite } from './pages';
-import { requireLedger, KnowledgeWithdrawnError, KnowledgeWithdrawalReadError } from './withdrawal-ledger';
+import {
+  boundImporter,
+  requireLedger,
+  KnowledgeWithdrawnError,
+  KnowledgeWithdrawalReadError,
+} from './withdrawal-ledger';
 import type { Resolver } from './withdrawal-ledger';
 
 import { withdrawalRead } from './withdrawal-reads';
@@ -47,7 +52,6 @@ const nodeReads = new Set<PropertyKey>([
 // New adapter methods must be classified before they can run on a checked view.
 const reads = new Set<PropertyKey>([
   'getStorageIsolationKey',
-  'getCapabilities',
   'lockStructure',
   'inspectSchema',
   'readIndexRecords',
@@ -197,11 +201,21 @@ export async function verifiedImportFlush(
   };
 }
 
-export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImporterOp[], _bindingId?: string) {
+// Ledger support alone does not mean a host opted into checked reads.
+export function requiresImportSourceCheck(tx: KnowledgeStorage) {
+  return guarded.size > 0 && guarded.has(tx.getStorageIsolationKey());
+}
+
+export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImporterOp[], bindingId?: string) {
   const resolve: Resolver | undefined = Reflect.get(tx, resolver);
   if (!resolve) {
-    if (guarded.size && guarded.has(tx.getStorageIsolationKey())) return unsupported();
+    if (requiresImportSourceCheck(tx)) return unsupported();
     return;
+  }
+  const importer = boundImporter(resolve);
+  if (importer) {
+    if (!bindingId) return unsupported();
+    await requireLedger(tx).requireBinding(bindingId, importer);
   }
   const keys = new Set<string>();
   for (const op of ops) {
@@ -229,7 +243,7 @@ function batch(write: KnowledgePageWrite): Entity[] {
   }
 }
 
-/** Internal conformance seam. No public config can enable withdrawal. */
+/** Wrap each opened store after ledger provisioning. Hosts must route all operations through the returned view. */
 export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Resolver): Promise<KnowledgeStorage> {
   await requireLedger(store).requireReady();
   if (typeof resolve !== 'function') return unsupported();
@@ -291,6 +305,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
       lockPages: ids => rowLock(() => raw.lockPages(ids)),
       lockSubtree: id => rowLock(() => raw.lockSubtree(id)),
       lockScopeDeletion: input => rowLock(() => raw.lockScopeDeletion(input)),
+      saveImporterSchemas: input => run([], tx => tx.saveImporterSchemas(input)),
       mergePages: unsupported,
       retireScope: unsupported,
       deleteScopeChunk: unsupported,
@@ -473,6 +488,16 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
       get(target, key) {
         if (flush && key === 'listPageBodyLinkSourcesByRef') return undefined;
         if (key === 'withdrawals') return ledger;
+        if (key === 'getCapabilities')
+          return () => ({
+            ...target.getCapabilities(),
+            supportsIndexRecords: false,
+            supportsExplicitReset: false,
+            supportsPinKinds: false,
+            supportsExpectedParent: false,
+            supportsActivityDateRange: false,
+            supportsActivityAscending: false,
+          });
         if (key === 'importers') return importers;
         if (key === resolver) return resolve;
         if (key === 'sequences') return sequences;
@@ -480,7 +505,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
         const value = Reflect.get(target, key);
         if (typeof value !== 'function') return value;
         if (!reads.has(key)) return unsupported;
-        if (['getStorageIsolationKey', 'getCapabilities', 'lockStructure', 'inspectSchema'].includes(String(key)))
+        if (['getStorageIsolationKey', 'lockStructure', 'inspectSchema'].includes(String(key)))
           return value.bind(target);
         return (...args: unknown[]) =>
           run([], async tx => {

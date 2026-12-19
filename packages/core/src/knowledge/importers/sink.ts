@@ -455,7 +455,7 @@ export interface KnowledgeImportSinkInput {
 }
 
 export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
-  await checkImportSources(input.storage, input.ops);
+  await checkImportSources(input.storage, input.ops, input.binding.id);
   const { binding, scope, provenance } = input;
   // The flush's stores. A batched flush swaps in its working copy while it decides (overlay.ts).
   let { storage, importers } = input;

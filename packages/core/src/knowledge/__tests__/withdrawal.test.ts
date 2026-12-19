@@ -28,7 +28,7 @@ describe('withdrawal transactions', () => {
     sibling = raw;
     await raw.init();
     expect(raw.withdrawals).toBeDefined();
-    const { withWithdrawalChecks } = await import('../../storage/domains/knowledge/withdrawal');
+    const { withWithdrawalChecks } = await import('../../storage');
     await expect(withWithdrawalChecks(raw, source)).rejects.toMatchObject({
       name: 'KnowledgeUnsupportedCapabilityError',
     });
@@ -124,6 +124,46 @@ describe('withdrawal transactions', () => {
     ).rejects.toMatchObject(denied);
     expect((await sibling.getPage({ id: child.id, read: 'all' }))?.version).toBe(child.version);
   });
+  it('reports only supported capabilities on guarded stores and transactions', async () => {
+    const template = {
+      address: 'team:docs',
+      declaration: 'team:$teamId',
+      name: 'Docs',
+      parentId: scopeId,
+      expectedParentId: scopeId,
+      provenance,
+    };
+    for (const expansion of [
+      { children: [{ address: 'project:guide', declaration: 'project:$projectId', name: 'Guide' }] },
+      { pages: [{ key: 'guide', name: 'Guide' }] },
+    ]) {
+      await expect(store.materializeScope({ ...template, ...expansion })).rejects.toMatchObject({
+        name: 'KnowledgeUnsupportedCapabilityError',
+      });
+    }
+    const raw = sibling.getCapabilities();
+    const expected = {
+      ...raw,
+      supportsIndexRecords: false,
+      supportsExplicitReset: false,
+      supportsPinKinds: false,
+      supportsExpectedParent: false,
+      supportsActivityDateRange: false,
+      supportsActivityAscending: false,
+    };
+    expect(store.getCapabilities()).toEqual(expected);
+    await store.transaction(async tx => {
+      expect(tx.getCapabilities()).toMatchObject({
+        supportsIndexRecords: false,
+        supportsExplicitReset: false,
+        supportsPinKinds: false,
+        supportsExpectedParent: false,
+        supportsActivityDateRange: false,
+        supportsActivityAscending: false,
+      });
+    });
+    expect(sibling.getCapabilities()).toEqual(raw);
+  });
   it.each(['declaration', 'item'])('checks a source-only marker at the direct sequence sink: %s', async mode => {
     const { applyKnowledgeImportSequenceOps } = await import('../importers/sequence-sink');
     await store.transaction(async tx => {
@@ -149,12 +189,73 @@ describe('withdrawal transactions', () => {
       ).rejects.toMatchObject(denied);
     });
   });
-  it('refuses maintenance, pin and schema writes before delegation', async () => {
+  it.each([false, true])('starts and flushes a guarded leased importer (schemas: %s)', async schemas => {
+    const { withdrawalResolver, withWithdrawalChecks } = await import('../../storage');
+    const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const profile = (account: string) =>
+      withdrawalResolver(key, {
+        tenant: 'tenant',
+        provider: 'notes',
+        namespace: 'space',
+        keyVersion: '1',
+        binding: { importer: 'notes', account },
+      });
+    const resolve = profile('first');
+    store = await withWithdrawalChecks(sibling, resolve);
+    await store.transaction(async tx => {
+      await tx.withdrawals!.provision('tenant');
+      for (const id of [scopeId, pageId]) await tx.withdrawals!.capture({ kind: 'page', id });
+    });
+    const getStorage = async () => store;
+    const warn = () => {};
+    const host = createLocalKnowledgeImporterHost(
+      {
+        runtime: new KnowledgeScopeRuntime({ 'org:$orgId': {} }, getStorage, warn),
+        getStorage,
+        warn,
+        schema: async () => null,
+        invalidateSchemas: () => {},
+      },
+      {
+        bindings: [{ id: 'b', importer: 'notes', target: 'org:acme#docs', settings: {}, credentials: {} }],
+        leaseMs: 90000,
+        flushBudgetMs: 45000,
+        propertySchemas: () => (schemas ? { events: { types: { event: { label: 'Event' } } } } : undefined),
+      },
+    );
+    const run = await host.startRun('b');
+    if (run.status !== 'started') throw new Error('not started');
+    const ops: KnowledgeImporterOp[] = [{ op: 'upsert', item: { sourceId: 'a', title: 'First', body: 'payload' } }];
+    const flush = {
+      runId: run.runId,
+      generation: run.generation,
+      seq: run.lastSeq + 1,
+      digest: await knowledgeImporterFlushDigest({ ops }),
+      ops,
+    };
+    const receipt = await host.flush(flush);
+    expect(await host.flush(flush)).toEqual(receipt);
+    const unrelated = await resolve('unrelated');
+    await store.transaction(tx => tx.withdrawals!.mark({ groupId: 'other', entities: [], sources: [unrelated] }));
+    await expect(store.importers!.getRun(run.runId)).rejects.toThrow();
+    await expect(store.importers!.getFlush(run.runId, run.generation, flush.seq)).rejects.toThrow();
+    expect(await host.flush(flush)).toEqual(receipt);
+    if (schemas) {
+      store = await withWithdrawalChecks(sibling, profile('second'));
+      await expect(host.flush(flush)).rejects.toMatchObject({ cause: { name: 'KnowledgeUnsupportedCapabilityError' } });
+    } else {
+      const digest = await resolve('a');
+      await store.transaction(tx => tx.withdrawals!.mark({ groupId: 'withdrawn', entities: [], sources: [digest] }));
+      await expect(host.flush(flush)).rejects.toMatchObject({ cause: denied });
+    }
+    expect((await sibling.importers!.getRun(run.runId))?.lastSeq).toBe(run.lastSeq + 1);
+    expect(Object.keys(await sibling.sequences!.listImporterSchemas())).toEqual(schemas ? ['notes/events'] : []);
+  });
+  it('refuses maintenance, pin and low-level schema writes before delegation', async () => {
     const unsupported = { name: 'KnowledgeUnsupportedCapabilityError' };
     const blocked = [
       () => store.addPinAudience({ pageId, audience: [scopeId], createdBy: provenance.author }),
       () => store.removePinAudience({ pageId, audience: [scopeId], removedBy: provenance.author }),
-      () => store.saveImporterSchemas({ importer: 'notes', propertySchemas: {} }),
       () => store.sequences!.saveImporterSchemas({ importer: 'notes', plan: () => ({}) }),
       () => store.commitIndexRecords({ namespace: 'docs', changes: [{ key: 'x', expected: null, value: 'text' }] }),
       () => store.dangerouslyReset(),
@@ -514,8 +615,132 @@ describe('withdrawal transactions', () => {
       ]);
     });
   });
+  it('pins one namespace while isolating importer and account identities across reconnects', async () => {
+    const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage');
+    const { checkImportSources } = await import('../../storage/domains/knowledge/withdrawal');
+    const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const open = async (importer: string, account: string, provider = 'notes') => {
+      const resolver = withdrawalResolver(key, {
+        tenant: 'tenant',
+        provider,
+        namespace: 'space',
+        keyVersion: '1',
+        binding: { importer, account },
+      });
+      return { resolver, view: await withWithdrawalChecks(sibling, resolver) };
+    };
+    const a = await open('notes', 'alpha');
+    const b = await open('curator', 'alpha', 'curator');
+    const c = await open('notes', 'beta');
+    const unsupported = { name: 'KnowledgeUnsupportedCapabilityError' };
+    const bind = (view: KnowledgeStorage, id: string, importer: string) =>
+      view.importers!.registerBinding({ id, importer, target: `org:acme#${id}` });
+    await a.view.transaction(tx => tx.withdrawals!.provision('tenant'));
+    await bind(a.view, 'one', 'notes');
+    await bind(b.view, 'two', 'curator');
+    await bind(c.view, 'three', 'notes');
+    await expect(bind(c.view, 'one', 'notes')).rejects.toMatchObject(unsupported);
+    await expect(bind(a.view, 'four', 'curator')).rejects.toMatchObject(unsupported);
+    const check = (view: KnowledgeStorage, id: string) =>
+      view.transaction(tx => checkImportSources(tx, [{ op: 'remove', sourceId: 'same' }], id));
+    await expect(check(b.view, 'one')).rejects.toMatchObject(unsupported);
+    await expect(check(c.view, 'one')).rejects.toMatchObject(unsupported);
+    const source = await a.resolver('same');
+    expect(await (await open('other', 'alpha')).resolver('same')).not.toBe(source);
+    await a.view.transaction(tx => tx.withdrawals!.mark({ groupId: 'withdraw', entities: [], sources: [source] }));
+    await check(b.view, 'two');
+    await check(c.view, 'three');
+    const reconnect = await open('notes', 'alpha');
+    await bind(reconnect.view, 'replacement', 'notes');
+    await expect(check(reconnect.view, 'replacement')).rejects.toMatchObject(denied);
+  });
+  async function boundRotation() {
+    const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage');
+    async function version(keyVersion: string) {
+      const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      return (importer: string, account = 'alpha') =>
+        withdrawalResolver(key, {
+          tenant: 'tenant',
+          provider: importer,
+          namespace: 'space',
+          keyVersion,
+          binding: { importer, account },
+        });
+    }
+    const [a, b, c] = await Promise.all(['1', '2', '3'].map(version));
+    const open = (resolve: ReturnType<typeof a>) => withWithdrawalChecks(sibling, resolve);
+    const first = await open(a('notes'));
+    await first.transaction(tx => tx.withdrawals!.provision('tenant'));
+    const stamp = await first.transaction(tx => tx.withdrawals!.readStamp());
+    return { open, first, stamp, a, b, c };
+  }
+  it('rotates an empty bound namespace and fences concurrent rotations', async () => {
+    const { open, first, stamp, b, c } = await boundRotation();
+    const candidates = [b('notes'), c('notes')];
+    const results = await Promise.allSettled(
+      candidates.map(next => first.transaction(tx => tx.withdrawals!.rotateResolver(stamp, next, []))),
+    );
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    const current = await open(candidates[results.findIndex(r => r.status === 'fulfilled')]!);
+    expect(await current.transaction(tx => tx.withdrawals!.readStamp())).toEqual({ ...stamp, generation: '1' });
+    await expect(first.transaction(tx => tx.withdrawals!.readStamp())).rejects.toThrow();
+  });
+  it('rotates every bound profile including idle bindings across repeated reopens', async () => {
+    const { open, first, a, b, c } = await boundRotation();
+    const idle = await open(a('curator'));
+    await first.transaction(tx => tx.withdrawals!.bind('one', 'notes'));
+    await idle.transaction(tx => tx.withdrawals!.bind('two', 'curator'));
+    const source = await a('notes')('same');
+    await first.transaction(tx => tx.withdrawals!.mark({ groupId: 'withdrawn', entities: [], sources: [source] }));
+    const sources = [{ sourceId: 'same' }];
+    for (const [current, next] of [
+      [a, b],
+      [b, c],
+    ] as const) {
+      const view = await open(current('notes'));
+      const stamp = await view.transaction(tx => tx.withdrawals!.readStamp());
+      const rest = [{ current: current('curator'), next: next('curator'), sources: [] }];
+      await view.transaction(async tx => {
+        const ledger = tx.withdrawals!;
+        await expect(ledger.rotateResolver(stamp, next('notes'), sources)).rejects.toThrow();
+        await expect(ledger.rotateResolver(stamp, next('notes', 'other'), sources, rest)).rejects.toThrow();
+        await expect(ledger.rotateResolver(stamp, next('notes'), [], rest)).rejects.toThrow();
+        expect(await ledger.readStamp()).toEqual(stamp);
+        await ledger.rotateResolver(stamp, next('notes'), sources, rest);
+      });
+      const reopened = await open(next('notes'));
+      await reopened.transaction(async tx => {
+        await tx.withdrawals!.requireBinding('one', 'notes');
+        await expect(tx.withdrawals!.check([], [await next('notes')('same')])).rejects.toMatchObject(denied);
+      });
+      const other = await open(next('curator'));
+      await other.transaction(tx => tx.withdrawals!.requireBinding('two', 'curator'));
+      await expect(other.transaction(tx => tx.withdrawals!.requireBinding('one', 'curator'))).rejects.toThrow();
+    }
+  });
+  it.each([true, false])('refuses changing binding mode during rotation (current bound: %s)', async currentBound => {
+    const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage');
+    const { KnowledgeUnsupportedCapabilityError } = await import('../../storage/domains/knowledge/base');
+    const profile = async (keyVersion: string, bound: boolean) =>
+      withdrawalResolver(await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), {
+        tenant: 'tenant',
+        provider: 'notes',
+        namespace: 'space',
+        keyVersion,
+        ...(bound ? { binding: { importer: 'notes', account: 'alpha' } } : {}),
+      });
+    const current = await withWithdrawalChecks(sibling, await profile('1', currentBound));
+    const next = await profile('2', !currentBound);
+    await current.transaction(async tx => {
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      const stamp = await ledger.readStamp();
+      await expect(ledger.rotateResolver(stamp, next, [])).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+      expect(await ledger.readStamp()).toEqual(stamp);
+    });
+  });
   it('rejects key changes until rotation covers every withdrawn page and item', async () => {
-    const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
+    const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage');
     const generate = () => crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const config = { tenant: 'tenant', provider: 'notes', namespace: 'space', keyVersion: '1' };
     const a = withdrawalResolver(await generate(), config);
@@ -565,7 +790,7 @@ describe('withdrawal transactions', () => {
     await expect(old.transaction(tx => tx.withdrawals!.readStamp())).rejects.toMatchObject(unsupported);
   });
   it.each(['', '\uD800'])('rejects an invalid withdrawal resolver field %j with a typed error', async field => {
-    const { withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
+    const { withdrawalResolver } = await import('../../storage');
     const { KnowledgeUnsupportedCapabilityError } = await import('../../storage/domains/knowledge/base');
     const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const resolve = withdrawalResolver(key, {
@@ -577,7 +802,7 @@ describe('withdrawal transactions', () => {
     await expect(resolve(field)).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
   });
   it('keeps namespace and key identities pinned and frames source tuples without collisions', async () => {
-    const { withdrawalResolver } = await import('../../storage/domains/knowledge/withdrawal');
+    const { withdrawalResolver } = await import('../../storage');
     const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const a = withdrawalResolver(key, { tenant: 'tenant', provider: 'test', namespace: 'space', keyVersion: '1' });
     const b = withdrawalResolver(key, { tenant: 'other', provider: 'test', namespace: 'space', keyVersion: '1' });
