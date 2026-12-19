@@ -574,12 +574,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return result.rows as unknown as Row[];
   }
 
-  async #pageRow(executor: PageExecutor, id: string): Promise<Row | undefined> {
-    return (await this.#query(executor, `SELECT * FROM ${T.pages} WHERE id = ?`, [id]))[0];
+  async #pageRow(executor: PageExecutor, id: string, lock = false): Promise<Row | undefined> {
+    return (await this.#query(executor, `SELECT * FROM ${T.pages} WHERE id = ?${lock ? ' FOR UPDATE' : ''}`, [id]))[0];
   }
 
-  async #livePage(executor: PageExecutor, id: string): Promise<Row> {
-    const row = await this.#pageRow(executor, id);
+  // Versioned writes need a current read that holds the row until commit, not the transaction snapshot.
+  async #livePage(executor: PageExecutor, id: string, lock = false): Promise<Row> {
+    const row = await this.#pageRow(executor, id, lock);
     if (!row || row.deletedAt) throw new KnowledgeNotFoundError('page', id);
     return row;
   }
@@ -1021,7 +1022,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     await assertKnowledgePageDescriptionWithinBound(input.description);
     return this.#transaction(async tx => {
-      const row = await this.#livePage(tx, input.id);
+      const row = await this.#livePage(tx, input.id, true);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parentId = toPage(row).parentId;
       checkPageRecordPlacement(
@@ -1110,7 +1111,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
 
   movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     return this.#transaction(async tx => {
-      const row = await this.#livePage(tx, input.id);
+      const row = await this.#livePage(tx, input.id, true);
       if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parent = await this.#livePage(tx, input.parentId);
@@ -1226,7 +1227,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
-      const row = await this.#livePage(tx, input.id);
+      const row = await this.#livePage(tx, input.id, true);
       if (Number(row.isScope) === 1) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const children = await this.#query(
