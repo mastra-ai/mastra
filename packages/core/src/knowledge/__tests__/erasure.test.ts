@@ -8,10 +8,13 @@ import {
   withdrawalResolver,
 } from '../../storage/domains/knowledge/withdrawal-ledger';
 import { InMemoryStore } from '../../storage/mock';
-import type { PurgeEvent, PurgeHost } from '../erasure';
+import type { PurgeEvent, PurgeHost } from '../index';
 
 const provenance = { author: 'host' };
 describe('closed erasure gates', () => {
+  it('exposes the erasure coordinator on the Knowledge entry point', async () => {
+    expect((await import('../index')).Erasure).toBeTypeOf('function');
+  });
   let store: KnowledgeStorage;
   beforeEach(async () => {
     const raw = (await new InMemoryStore().getStore('knowledge'))!;
@@ -100,7 +103,7 @@ describe('closed erasure gates', () => {
       namespace: 'restore',
       changes: [{ key: 'group', expected: null, value: 'secret restore' }],
     });
-    const { Erasure } = await import('../erasure');
+    const { Erasure } = await import('../index');
     const open = () => new Erasure(host);
     const refs = [
       { kind: 'page' as const, id: page.id },
