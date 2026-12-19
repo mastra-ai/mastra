@@ -57,6 +57,7 @@ it('lets the delegate agent use a user grant only while acting for that user', a
   expect(await check({ userId: 'alice', agentId: 'deployer' })).toMatchObject({ ok: false });
   expect(await check({ userId: 'bob', agentId: 'reviewer' })).toMatchObject({ ok: false });
   expect(await check({ agentId: 'reviewer' })).toMatchObject({ ok: false });
+  expect(await check({ userId: 'alice' })).toMatchObject({ ok: false });
   expect(await check({ userId: 'alice', agentId: 'reviewer' }, { ...scope, orgId: 'other' })).toMatchObject({
     ok: false,
   });
@@ -118,51 +119,15 @@ it('validates owners and delegates at creation', async () => {
   await expect(vault.grants.create(base as never)).rejects.toThrow('userId or agentId');
 });
 
-it('applies owner and delegate rules to grants approved by external authorization', async () => {
-  const db = new InMemoryStore();
-  await db.init();
-  let owner = { kind: 'agent' as const, id: 'other-bot' };
-  let delegateAgentId: string | undefined;
-  const vault = new Vault({
-    storage: (await db.getStore('vault'))!,
-    allowedHosts: ['api.example.com'],
-    signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
-    sources: [
-      {
-        id: 'src',
-        hosts: ['example.com', '*.example.com'],
-        authorize: async () => true,
-        resolve: async () => ({ headers: { authorization: 'token' } }),
-      },
-    ],
-    authorization: {
-      authorize: async () => ({
-        ok: true,
-        grant: {
-          ...scope,
-          id: 'g',
-          label: 'g',
-          owner,
-          delegateAgentId,
-          hosts: ['api.example.com'],
-          createdAt: new Date(),
-          credential: { type: 'source', source: 'src', params: {} },
-        },
-      }),
-    },
+it('keeps a plain and a delegated grant for one host apart, so neither session is ambiguous', async () => {
+  const { grant, check } = await setup();
+  await grant({ userId: 'alice' }, 'plain');
+  await grant({ userId: 'alice' }, 'delegated', 'bot');
+  expect(await check({ userId: 'alice' })).toMatchObject({ ok: true, headers: { authorization: 'plain' } });
+  expect(await check({ userId: 'alice', agentId: 'bot' })).toMatchObject({
+    ok: true,
+    headers: { authorization: 'delegated' },
   });
-  const check = async (principal: VaultPrincipal) =>
-    vault.check({
-      token: await vault.startSession({ ...scope, principal, target: { type: 'server', serverId: 'api' } }),
-      request,
-    });
-  expect(await check({ agentId: 'bot' })).toMatchObject({ ok: false, rejection: 'policy_denied' });
-  owner = { kind: 'agent', id: 'bot' };
-  expect(await check({ agentId: 'bot' })).toMatchObject({ ok: true });
-  owner = { kind: 'user', id: 'alice' } as never;
-  expect(await check({ userId: 'alice', agentId: 'bot' })).toMatchObject({ ok: false, rejection: 'policy_denied' });
-  delegateAgentId = 'bot';
-  expect(await check({ userId: 'alice', agentId: 'bot' })).toMatchObject({ ok: true });
 });
 
 it('lists and revokes agent-owned grants by agent', async () => {

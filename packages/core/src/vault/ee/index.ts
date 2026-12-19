@@ -57,8 +57,8 @@ export interface VaultGrant extends VaultScope {
   hosts: string[];
   credential: VaultCredential;
   /**
-   * The one agent allowed to use this user-owned grant, and only while acting for the owner.
-   * Absent: only the owning user can use it; every agent is refused.
+   * The one agent allowed to use this user-owned grant, and only while acting for the owner. The owner alone
+   * cannot use a delegated grant. Absent: only the owning user can use it; every agent is refused.
    */
   delegateAgentId?: string;
   createdAt: Date;
@@ -245,22 +245,6 @@ export interface VaultClient {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 }
 
-/** External policy can approve a source reference, never raw credentials or headers. */
-export type VaultAuthorizationDecision =
-  | { ok: false; reason: string }
-  | { ok: true; grant: VaultGrant & { credential: Extract<VaultCredential, { type: 'source' }> } };
-
-/** Evaluate live policy before credential resolution, including cache hits. Denials are final. */
-export interface VaultAuthorizationResolver {
-  authorize(input: {
-    principal: VaultPrincipal;
-    scope: VaultScope;
-    target: VaultTarget;
-    bindingId?: string;
-    request: CredentialSourceRequest['request'];
-  }): Promise<VaultAuthorizationDecision>;
-}
-
 /** Insert only when absent, or replace the exact authenticated state read by the broker. */
 export interface VaultSessionWrite {
   session: VaultSession;
@@ -272,8 +256,6 @@ export type VaultAuditHandler = (record: VaultAuditRecord) => void | Promise<voi
 export interface VaultOptions {
   storage: VaultStorage;
   encryptionKey?: string;
-  /** Defaults to persisted grants. The broker must still enforce scope, binding and host restrictions. */
-  authorization?: VaultAuthorizationResolver;
   serverId?: string;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;

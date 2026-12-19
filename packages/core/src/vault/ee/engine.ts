@@ -141,7 +141,8 @@ function usableBy(
 ) {
   if (grant.ownerKind === 'agent') return grant.ownerId === principal.agentId;
   if (grant.ownerKind !== 'user' || grant.ownerId !== principal.userId) return false;
-  return principal.agentId === undefined || grant.delegateAgentId === principal.agentId;
+  // The owner alone uses only undelegated grants; an agent uses only grants delegated to it. One match either way.
+  return grant.delegateAgentId === principal.agentId;
 }
 function ownerOf(input: { userId?: string; agentId?: string }): VaultSubject {
   if (input.userId !== undefined && input.agentId !== undefined) throw new TypeError('A Vault grant has one owner');
@@ -510,23 +511,11 @@ export class Vault implements VaultBroker {
         : usableBy(grant, principal);
     let grant: VaultGrant;
     let secret: string | undefined;
-    if (this.#opts.authorization) {
-      const result = await this.#opts.authorization.authorize({
-        scope,
-        principal: structuredClone(principal),
-        target: structuredClone(target),
-        bindingId,
-        request: { method: request.method, url: new URL(url) },
-      });
-      if (!result.ok || result.grant.credential.type !== 'source') return deny(403, 'policy_denied');
-      grant = structuredClone(result.grant);
-    } else {
-      const rows = await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners });
-      const match = rows.find(row => allowed(row) && row.hosts.some(h => hostMatches(h, url.hostname)));
-      if (!match || !(await this.#valid('grant', match))) return deny(403, 'no_credential');
-      grant = publicGrant(match);
-      secret = match.secretCiphertext;
-    }
+    const rows = await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners });
+    const match = rows.find(row => allowed(row) && row.hosts.some(h => hostMatches(h, url.hostname)));
+    if (!match || !(await this.#valid('grant', match))) return deny(403, 'no_credential');
+    grant = publicGrant(match);
+    secret = match.secretCiphertext;
     // The binding grant only names its parent; everything about the credential comes from the live parent row.
     let linkId: string | undefined;
     if (grant.credential.type === 'parent') {

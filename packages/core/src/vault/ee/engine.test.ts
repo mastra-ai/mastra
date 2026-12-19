@@ -4,7 +4,7 @@ import { gzipSync } from 'node:zlib';
 import { expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
 import { Vault, HmacGrantSigner } from './index';
-import type { VaultGrant, VaultAuditRecord } from './index';
+import type { VaultAuditRecord } from './index';
 
 async function setup(revokeOnForward = true, resolve?: import('./index').CredentialSource['resolve']) {
   const db = new InMemoryStore();
@@ -12,28 +12,15 @@ async function setup(revokeOnForward = true, resolve?: import('./index').Credent
   const store = await db.getStore('vault');
   if (!store) throw new Error('missing vault');
   const scope = { orgId: 'org', projectId: 'project', environmentId: 'prod' };
-  const grant: VaultGrant & { credential: Extract<VaultGrant['credential'], { type: 'source' }> } = {
-    ...scope,
-    owner: { kind: 'user', id: 'alice' },
-    hosts: ['api.example.com'],
-    id: 'grant',
-    label: 'test',
-    createdAt: new Date(),
-    credential: { type: 'source', source: 'github', params: {} },
-  };
-  let allowed = true;
   let resolved = 0;
+  let grantId = '';
   const events: VaultAuditRecord[] = [];
-  const engine = new Vault({
+  const revoke = () => engine.grants.revoke({ ...scope, userId: 'alice', grantId });
+  const engine: Vault = new Vault({
     storage: store,
     allowedHosts: ['api.example.com'],
     maxBodyBytes: 6,
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
-    authorization: {
-      async authorize() {
-        return allowed ? { ok: true, grant } : { ok: false, reason: 'disconnected' };
-      },
-    },
     sources: [
       {
         id: 'github',
@@ -46,11 +33,20 @@ async function setup(revokeOnForward = true, resolve?: import('./index').Credent
           }),
       },
     ],
-    onAudit(event) {
+    async onAudit(event) {
       events.push(event);
-      if (revokeOnForward && event.phase === 'forward') allowed = false;
+      if (revokeOnForward && event.phase === 'forward') await revoke();
     },
   });
+  grantId = (
+    await engine.grants.create({
+      ...scope,
+      userId: 'alice',
+      label: 'test',
+      hosts: ['api.example.com'],
+      credential: { type: 'source', source: 'github' },
+    })
+  ).id;
   const token = await engine.startSession({
     ...scope,
     sessionId: 'test',
@@ -58,17 +54,7 @@ async function setup(revokeOnForward = true, resolve?: import('./index').Credent
     target: { type: 'server', serverId: 'api' },
   });
   const request = { method: 'GET', url: new URL('https://api.example.com/user?code=sensitive') };
-  return {
-    store,
-    engine,
-    grant,
-    token,
-    request,
-    events,
-    deny() {
-      allowed = false;
-    },
-  };
+  return { store, engine, token, request, events, deny: revoke };
 }
 
 it('enforces live policy even on credential cache hits', async () => {
@@ -78,27 +64,14 @@ it('enforces live policy even on credential cache hits', async () => {
   expect(
     await engine.check({ token, request: { method: 'POST', url: new URL('https://api.example.com/other?q=2') } }),
   ).toMatchObject({ ok: true, headers: { authorization: 'private-1' } });
-  deny();
-  expect(await engine.check({ token, request })).toMatchObject({ ok: false, rejection: 'policy_denied' });
+  await deny();
+  expect(await engine.check({ token, request })).toMatchObject({ ok: false, rejection: 'no_credential' });
   await engine.endSession({ sessionId: 'test', reason: 'closed' });
   expect(await engine.check({ token, request })).toMatchObject({ ok: false, rejection: 'inactive', detail: 'closed' });
 });
-it('rejects mismatched policy grants and invalid signatures', async () => {
-  const { engine, token, request, grant } = await setup();
+it('rejects invalid session signatures', async () => {
+  const { engine, token, request } = await setup();
   expect(await engine.check({ token: token + 'x', request })).toMatchObject({ ok: false, status: 401 });
-  for (const change of [
-    { orgId: 'other' },
-    { environmentId: 'dev' },
-    { projectId: 'other' },
-    { hosts: ['example.com'] },
-    { owner: { kind: 'user', id: 'bob' } },
-    { revokedAt: new Date() },
-  ]) {
-    const original = structuredClone(grant);
-    Object.assign(grant, change);
-    expect(await engine.check({ token, request })).toMatchObject({ ok: false, status: 403 });
-    Object.assign(grant, original);
-  }
 });
 it('stops dispatch when policy changes during audit and omits sensitive data', async () => {
   const { engine, token, request, events } = await setup();
