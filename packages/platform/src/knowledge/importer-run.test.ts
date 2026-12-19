@@ -133,6 +133,28 @@ describe('replay-v1', () => {
     expect((await send(TicketsImporter, api)).status).toBe(409);
     expect(api.calls).toEqual([]);
   });
+  it('constructs a declared replay field only after claim and invokes it', async () => {
+    const api = knowledgeApi();
+    const constructed: string[][] = [];
+    class Field extends TicketsImporter {
+      static readonly supportsReplay = true;
+      constructor(...args: ConstructorParameters<typeof TicketsImporter>) {
+        super(...args);
+        constructed.push([...api.calls]);
+      }
+      replay = async (ctx: KnowledgeImporterContext, records: { sourceId: string }[]) => {
+        await ctx.items.upsert({ sourceId: records[0]!.sourceId, title: 'T1', body: 'field replay' });
+      };
+    }
+    let finish!: (r: unknown) => void;
+    const result = new Promise(resolve => {
+      finish = resolve;
+    });
+    expect((await send(Field, api, finish)).status).toBe(202);
+    await expect(result).resolves.toMatchObject({ outcome: 'succeeded' });
+    expect(constructed).toEqual([['claim']]);
+    expect(await pageBody(api.knowledge, 'tickets/t1')).toBe('field replay');
+  });
   it('claims only the selected records and invokes replay instead of import', async () => {
     const api = knowledgeApi();
     const replayed = vi.fn();
