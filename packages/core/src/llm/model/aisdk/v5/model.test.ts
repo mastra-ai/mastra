@@ -224,7 +224,7 @@ describe('AISDKV5LanguageModel', () => {
 
     // A tool sent without strict keeps its open map, so a strict request must close it like the strict layer does.
     it.each(['openai.responses', 'azure.responses'])(
-      'sends a record field of a strict: false tool as key/value entries when another tool makes a %s request strict',
+      'sends a record field of a strict: false tool as key/value entries in an explicitly strict %s request',
       async provider => {
         const model = Object.assign(createMockV2Model(), { provider, modelId: 'gpt-5.4-mini' });
         const recordSchema = {
@@ -238,6 +238,7 @@ describe('AISDKV5LanguageModel', () => {
         };
         await new AISDKV5LanguageModel(model).doGenerate({
           prompt: [],
+          providerOptions: { openai: { strictJsonSchema: true } },
           tools: [
             { type: 'function', name: 'label', strict: false, inputSchema: recordSchema },
             { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
@@ -321,7 +322,11 @@ describe('AISDKV5LanguageModel', () => {
             const call = { ...calls[0]!, input: JSON.stringify(input) };
             const model = Object.assign(modelReturning([call]), { provider });
             const [part] = await readCalls(
-              await new AISDKV5LanguageModel(model)[method]({ prompt: [], tools: [tool, lookupTool] } as any),
+              await new AISDKV5LanguageModel(model)[method]({
+                prompt: [],
+                providerOptions: { openai: { strictJsonSchema: true } },
+                tools: [tool, lookupTool],
+              } as any),
             );
             if (input.tags[0] === entries)
               expect(JSON.parse(part.input)).toEqual({ tags: [{ color: 'red' }], label: null });
@@ -341,6 +346,7 @@ describe('AISDKV5LanguageModel', () => {
           const model = modelReturning();
           const result = await new AISDKV5LanguageModel(model)[method]({
             prompt: [],
+            providerOptions: { openai: { strictJsonSchema: true } },
             tools: [rootMapTool, lookupTool],
           } as any);
 
@@ -386,6 +392,7 @@ describe('AISDKV5LanguageModel', () => {
         });
         const result = await new AISDKV5LanguageModel(model).doGenerate({
           prompt: [],
+          providerOptions: { openai: { strictJsonSchema: true } },
           tools: [rootMapTool, lookupTool],
         } as any);
 

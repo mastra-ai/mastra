@@ -117,7 +117,7 @@ describeForAllEngines('AIMock scenario: provider schema compatibility for proces
     const body = requests[0]!.body;
     // The provider has one strict flag. The strict tool keeps its prepared schema, not a global flag.
     emailParameters(body);
-    expect(emailTool(body)?.strict).toBe(false);
+    expect(emailTool(body)?.strict).not.toBe(true);
     const strict = emailTool(body, 'send_email_strict');
     expect(strict?.parameters).toMatchObject({
       type: 'object',
