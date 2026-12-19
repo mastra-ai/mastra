@@ -35,6 +35,42 @@ export const FACTORY_REPORT_FORMS: Record<
 /** How many recent `factory-session` notifications on a recipient thread the final-report check reads. */
 const FINAL_REPORT_SCAN = 100;
 
+/**
+ * How long a follower can go without being woken by a session that keeps
+ * reporting progress. Progress is `low` so it doesn't wake an idle follower on
+ * every plan step, but a follower talking to a person (a Slack thread) then
+ * says nothing for as long as the work takes, and people nudge it to ask why.
+ */
+export const PROGRESS_WAKE_INTERVAL_MS = 15 * 60 * 1000;
+
+/**
+ * Whether a progress report should wake the follower on `recipientThreadId`:
+ * no session has put a report there that could wake it (anything not `low`)
+ * for {@link PROGRESS_WAKE_INTERVAL_MS}, and the sender started at least that
+ * long ago. Counting every sender keeps a follower running many sessions to
+ * one progress wake per interval. When the sender's start isn't known, it
+ * doesn't wake.
+ */
+export async function progressWakesFollower(
+  notifications: FactoryReporting['notifications'],
+  {
+    recipientThreadId,
+    senderStartedAt,
+    now = Date.now(),
+  }: { recipientThreadId: string; senderStartedAt?: Date; now?: number },
+): Promise<boolean> {
+  if (!senderStartedAt || now - senderStartedAt.getTime() < PROGRESS_WAKE_INTERVAL_MS) return false;
+  const records = await notifications.listNotifications({
+    order: 'newest',
+    threadId: recipientThreadId,
+    source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+    limit: FINAL_REPORT_SCAN,
+  });
+  return !records.some(
+    record => record.priority !== 'low' && now - record.createdAt.getTime() < PROGRESS_WAKE_INTERVAL_MS,
+  );
+}
+
 export interface FactoryReportSender {
   sessionId: string;
   threadId: string;
