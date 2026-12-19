@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,6 +6,7 @@ import { Workspace } from '@mastra/core/workspace';
 import { DuckDBStore } from '@mastra/duckdb';
 import { GithubSignals } from '@mastra/github-signals';
 import { LibSQLStore, LibSQLVector } from '@mastra/libsql';
+import { PgVector } from '@mastra/pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMastraCode, mountAgentControllerOnMastra, wireSessionConcerns } from '../index.js';
 import { ThreadScheduler } from '../schedules/index.js';
@@ -326,32 +326,42 @@ describe('createSession() while shutdown() runs', () => {
 
 const pgUrl = process.env.MASTRACODE_TEST_PG_URL;
 
-describe.skipIf(!pgUrl)('shutdown() on an embedded controller using Postgres', () => {
-  const pgSockets = () => {
-    const port = new URL(pgUrl!).port || '5432';
-    try {
-      return (
-        execFileSync('lsof', ['-nP', '-a', '-p', String(process.pid), `-iTCP:${port}`, '-sTCP:ESTABLISHED'])
-          .toString()
-          .trim()
-          .split('\n').length - 1
-      );
-    } catch {
-      return 0;
-    }
+describe.skipIf(!pgUrl)('shutdown() using Postgres', () => {
+  // Counts this database's backends through PostgreSQL itself, so a broken probe fails rather than reading as zero.
+  const probe = async () => {
+    const url = new URL(pgUrl!);
+    url.searchParams.set('application_name', 'mastracode-shutdown-probe');
+    const vector = new PgVector({ id: 'shutdown-probe', connectionString: url.toString() });
+    return {
+      count: async () => {
+        const { rows } = await vector.pool.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM pg_stat_activity
+           WHERE datname = current_database() AND backend_type = 'client backend'
+             AND application_name <> 'mastracode-shutdown-probe'`,
+        );
+        return rows[0]!.count;
+      },
+      close: () => vector.disconnect(),
+    };
   };
 
   it('leaves no connection open after each boot and shutdown', async () => {
     const { directory, settingsPath } = scratch();
-    const counts: number[] = [];
-    for (let cycle = 0; cycle < 3; cycle++) {
-      const code = await boot(directory, settingsPath, { storage: { backend: 'pg', connectionString: pgUrl } });
-      expect(code.storageWarning).toBeUndefined();
-      await code.session.thread.create();
-      await code.shutdown();
-      counts.push(pgSockets());
+    const backends = await probe();
+    try {
+      const counts: number[] = [];
+      for (let cycle = 0; cycle < 3; cycle++) {
+        const code = await boot(directory, settingsPath, { storage: { backend: 'pg', connectionString: pgUrl } });
+        expect(code.storageWarning).toBeUndefined();
+        await code.session.thread.create();
+        expect(await backends.count()).toBeGreaterThan(0);
+        await code.shutdown();
+        counts.push(await backends.count());
+      }
+      expect(counts).toEqual([0, 0, 0]);
+    } finally {
+      await backends.close();
     }
-    expect(counts).toEqual([0, 0, 0]);
   });
 });
 
