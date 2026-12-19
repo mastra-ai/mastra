@@ -348,6 +348,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
             supportsIndexRecords: false,
             supportsExplicitReset: false,
             supportsPinKinds: false,
+            supportsExpectedParent: false,
             supportsActivityDateRange: false,
             supportsActivityAscending: false,
           });
