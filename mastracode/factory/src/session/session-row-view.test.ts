@@ -432,21 +432,10 @@ describe('sessionActivity', () => {
     createdAt: new Date(AT),
     updatedAt: new Date(AT),
   });
-  const ref = (sessionId: string) => ({
-    sessionId,
-    branch: `factory/${sessionId}`,
-    threadId: sessionId,
-    startedBy: VIEWER,
-  });
-
   it("reports runs on the project's sessions only, the statuses of the cards neither idle nor done, and the cards a session holds", () => {
     const activity = sessionActivity({
       sessions: [session('listed'), session('coming', null)],
-      cards: [
-        testCard('working', { sessions: { work: ref('card-run') } }),
-        testCard('waiting', { sessions: { work: ref('parked'), review: ref('parked-and-running') } }),
-        testCard('quiet', { sessions: { work: ref('quiet') } }),
-      ],
+      cardSessionIds: ['card-run', 'parked', 'parked-and-running', 'quiet'],
       runningSessionIds: new Set(['listed', 'card-run', 'parked-and-running', 'elsewhere', VIEWER]),
       parkedSessionIds: new Set(['parked']),
       cardStatuses: new Map<string, CardSessionStatus>([
@@ -475,17 +464,18 @@ describe('sessionActivity', () => {
     expect(Object.keys(activity.sessionStatuses)).toEqual(['coming', 'listed']);
   });
 
-  it('answers no session statuses to a caller written before them', () => {
+  it('answers a caller written before card session ids and session statuses', () => {
+    const run = { sessionId: 'card-run', branch: 'factory/card-run', threadId: 'card-run', startedBy: VIEWER };
     const activity = sessionActivity({
       sessions: [session('listed')],
-      cards: [],
-      runningSessionIds: new Set(['listed']),
+      cards: [testCard('working', { sessions: { work: run } })],
+      runningSessionIds: new Set(['listed', 'card-run', 'elsewhere']),
       parkedSessionIds: new Set(),
       cardStatuses: new Map(),
     });
 
     expect(activity).toEqual({
-      runningSessionIds: ['listed'],
+      runningSessionIds: ['card-run', 'listed'],
       parkedSessionIds: [],
       cardStatuses: {},
       sessionHeldCardIds: [],

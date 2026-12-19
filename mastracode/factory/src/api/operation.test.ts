@@ -359,7 +359,7 @@ describe('a revalidated read over HTTP and over MCP', () => {
       projects: seed.projects,
       workItems: seed.workItems,
       queueHealth: seed.queueHealth,
-      liveSessions: { parked: () => undefined, parkedIn: () => [], sessionOnThread: () => undefined },
+      liveSessions: { parked: () => undefined, parkedIn: () => [] },
     }).operations();
     const activity = workItemOperations.find(operation => operation.key === 'workItemActivity')!;
     const app = new Hono();

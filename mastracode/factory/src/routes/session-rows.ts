@@ -5,14 +5,14 @@ import { defineOperation, json, revalidated } from '../api/operation.js';
 import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
 
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import type { LiveSessions } from '../session/live-sessions.js';
 import { sessionActivity, sessionRowsView } from '../session/session-row-view.js';
-import { runningSessionIds } from '../session/session-rows.js';
-import type { SessionRowIndex, SessionStatusViewer } from '../session/session-rows.js';
+import type { RowSession, SessionRowIndex, SessionStatusViewer } from '../session/session-rows.js';
+import { readSessionRuns } from '../session/session-runs.js';
+import type { SessionRunSources } from '../session/session-runs.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
-import { hashedBody, sessionIdsWhere } from './board-snapshot.js';
+import { hashedBody } from './board-snapshot.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
-import type { ProjectSessions, ProjectSessionsReader, SeenSessions } from './project-sessions.js';
+import type { ProjectSessionsReader, SeenSessions } from './project-sessions.js';
 import type { RouteAuth } from './route.js';
 import { CARD_DECISION_PAGE_SIZE, CARD_DECISION_STATUSES, cardsAwaitingPerson } from './work-item-starters.js';
 
@@ -27,18 +27,18 @@ interface SessionRowRouteDependencies {
   /** The caller and the project in the `:id` param; throws the refusal otherwise. */
   resolveProject(input: OperationInput, ctx: OperationContext): Promise<ViewerScope>;
   auth: RouteAuth;
-  workItems: Pick<WorkItemsStorage, 'ensureReady' | 'listDeferredDecisionPage'>;
+  /** Its pending decisions say which cards wait on a person, and its run bindings where each card's run sits. */
+  workItems: Pick<WorkItemsStorage, 'ensureReady' | 'listDeferredDecisionPage' | 'listRunBindings'>;
   boards: ProjectBoardSource;
-  liveSessions: Pick<LiveSessions, 'parked' | 'sessionOnThread'>;
+  /** The project's cards that name a session. */
   sessionCards(scope: ProjectScope): Promise<readonly Card[]>;
   projectSessions: ProjectSessionsReader;
-  activeRuns: () => readonly { threadId: string; resourceId?: string }[];
-  authEnabled: () => boolean;
+  /** Where the host's runs are: Factory reads which sessions run and which wait on a person from them. */
+  runs: SessionRunSources;
 }
 
 interface SessionFacts {
-  seen: SeenSessions;
-  cards: readonly Card[];
+  seen: SeenSessions<RowSession>;
   index: SessionRowIndex;
   viewer: SessionStatusViewer;
 }
@@ -46,9 +46,9 @@ interface SessionFacts {
 async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScope): Promise<SessionFacts> {
   const project = { orgId: scope.orgId, factoryProjectId: scope.factoryProjectId };
   await deps.workItems.ensureReady();
-  const [sessions, cards, boards, { decisions }] = await Promise.all([
+  const [sessions, [cards, runResources], boards, { decisions }] = await Promise.all([
     deps.projectSessions(project),
-    deps.sessionCards(project),
+    deps.sessionCards(project).then(async cards => [cards, await cardRunResources(deps, project, cards)] as const),
     deps.boards.load(project),
     deps.workItems.listDeferredDecisionPage({
       ...project,
@@ -57,29 +57,47 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
     }),
   ]);
   const seen = sessions.seenBy(scope.userId);
-  const isParked = (sessionId: string) => deps.liveSessions.parked(sessionId) !== undefined;
+  const index = sessions.rowIndex(cards, boards);
+  const { cardSessionIds } = index;
+  const live = await readSessionRuns(deps.runs, {
+    ...project,
+    viewerUserId: scope.userId,
+    seen,
+    cardSessionIds,
+    runResources,
+    session: sessionId => sessions.get(sessionId),
+  });
+  const { parked } = live;
   return {
     seen,
-    cards,
-    index: sessions.rowIndex(cards, boards),
+    index,
     viewer: {
       viewerUserId: scope.userId,
       awaitingPerson: cardsAwaitingPerson(decisions),
-      runningSessionIds: runningSessionIds(deps.activeRuns(), {
-        authEnabled: deps.authEnabled(),
-        viewerUserId: scope.userId,
-        factoryProjectId: scope.factoryProjectId,
-        visibleSessionIds: seen,
-        sessionOnThread: threadId => deps.liveSessions.sessionOnThread(threadId),
-      }),
+      runningSessionIds: live.running,
+      // A run parks on its own session's owner, so only a card's session reaches its other readers.
       parkedSessionIds: new Set([
-        ...sessionIdsWhere(cards, isParked),
+        ...[...cardSessionIds].filter(sessionId => parked.has(sessionId)),
         ...seen.sessions.flatMap(({ sessionId, userId }) =>
-          userId === scope.userId && isParked(sessionId) ? [sessionId] : [],
+          userId === scope.userId && parked.has(sessionId) ? [sessionId] : [],
         ),
       ]),
     },
   };
+}
+
+/** The resource each card's session runs on, as its latest run binding records. */
+async function cardRunResources(
+  deps: SessionRowRouteDependencies,
+  { orgId, factoryProjectId }: ProjectScope,
+  cards: readonly Card[],
+): Promise<ReadonlyMap<string, string>> {
+  const bindings = await deps.workItems.listRunBindings(
+    orgId,
+    factoryProjectId,
+    cards.map(card => card.id),
+  );
+  return new Map(bindings.map(binding => [binding.sessionId, binding.resourceId]));
 }
 
 export function sessionRowOperations(deps: SessionRowRouteDependencies): FactoryOperation[] {
@@ -118,12 +136,12 @@ export function sessionRowOperations(deps: SessionRowRouteDependencies): Factory
       effect: 'read',
       handle: async (input, ctx) => {
         const resolved = await deps.resolveProject(input, ctx);
-        const { seen, cards, index, viewer } = await sessionFacts(deps, resolved);
+        const { seen, index, viewer } = await sessionFacts(deps, resolved);
         return revalidated(
           hashedBody(
             sessionActivity({
               sessions: seen.sessions,
-              cards,
+              cardSessionIds: index.cardSessionIds,
               runningSessionIds: viewer.runningSessionIds,
               parkedSessionIds: viewer.parkedSessionIds,
               cardStatuses: index.cardStatuses(viewer),
