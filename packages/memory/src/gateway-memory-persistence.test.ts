@@ -9,13 +9,6 @@
  * `ModelRouterLanguageModel` routed through a real gateway auth resolution, a real
  * `Memory` with the real Observational Memory processor chain, and real in-memory
  * persistence. Only the model call itself is stubbed.
- *
- * The gateway serves Observational Memory for a Gateway project key, so neither the
- * local storage nor the gateway may double up. A Gateway organization key is served
- * by a gateway without the memory API, so memory has to stay local. A credential the
- * gateway cannot resolve — including one it reports as missing — is thrown, not read
- * as local ownership, so a failed lookup can never make the two sides store the same
- * thread.
  */
 
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
@@ -85,110 +78,41 @@ function createGatewayAgent(gateway: MastraModelGatewayInterface) {
 }
 
 describe('local memory for a gateway model (#30391)', () => {
-  it('persists and recalls a turn when the gateway has no memory API', async () => {
-    const { model, prompts } = createActorModel();
-    const { agent, memory } = createGatewayAgent(createMastraGateway('mskv2_current', model));
-    const gateway = new ModelRouterLanguageModel('mastra/openai/gpt-4o', [createMastraGateway('mskv2_current', model)]);
+  it.each(['msk_project', 'msk-gateway-org', 'opaque'])(
+    'persists and recalls a turn locally with key %s',
+    async apiKey => {
+      const { model, prompts } = createActorModel();
+      const { agent, memory } = createGatewayAgent(createMastraGateway(apiKey, model));
 
-    // The real router resolves the real credential for the model the agent runs.
-    expect(gateway.gatewayId).toBe('mastra');
-    expect(await gateway.isGatewayMemoryManaged()).toBe(false);
+      await agent.generate('Remember the word PELICAN', { memory: { thread: threadId, resource: resourceId } });
 
-    await agent.generate('Remember the word PELICAN', { memory: { thread: threadId, resource: resourceId } });
+      const store = await memory.storage.getStore('memory');
+      const stored = await store!.listMessages({ threadId, resourceId, perPage: false });
+      expect(stored.messages.map(message => JSON.stringify(message.content))).toEqual(
+        expect.arrayContaining([expect.stringContaining('PELICAN')]),
+      );
 
-    const store = await memory.storage.getStore('memory');
-    const stored = await store!.listMessages({ threadId, resourceId, perPage: false });
-    expect(stored.messages.map(message => JSON.stringify(message.content))).toEqual(
-      expect.arrayContaining([expect.stringContaining('PELICAN')]),
-    );
+      // Both halves of the turn are stored: the user message and the model's reply. The reply is
+      // asserted as the stored text part, so a record whose parts are empty can't stand in for it.
+      const assistantMessages = stored.messages.filter(message => message.role === 'assistant');
+      expect(assistantMessages).toHaveLength(1);
+      const assistantText = assistantMessages[0]!.content.parts
+        .map(part => (part.type === 'text' ? part.text : ''))
+        .join('');
+      expect(assistantText).toBe('ok');
 
-    // Both halves of the turn are stored: the user message and the model's reply. The reply is
-    // asserted as the stored text part, so a record whose parts are empty can't stand in for it.
-    const assistantMessages = stored.messages.filter(message => message.role === 'assistant');
-    expect(assistantMessages).toHaveLength(1);
-    const assistantText = assistantMessages[0]!.content.parts
-      .map(part => (part.type === 'text' ? part.text : ''))
-      .join('');
-    expect(assistantText).toBe('ok');
+      const recalled = await memory.recall({ threadId, resourceId, perPage: false });
+      expect(recalled.messages.map(message => JSON.stringify(message.content))).toEqual(
+        expect.arrayContaining([expect.stringContaining('PELICAN')]),
+      );
 
-    const recalled = await memory.recall({ threadId, resourceId, perPage: false });
-    expect(recalled.messages.map(message => JSON.stringify(message.content))).toEqual(
-      expect.arrayContaining([expect.stringContaining('PELICAN')]),
-    );
+      await agent.generate('What word did I ask you to remember?', {
+        memory: { thread: threadId, resource: resourceId },
+      });
 
-    await agent.generate('What word did I ask you to remember?', {
-      memory: { thread: threadId, resource: resourceId },
-    });
-
-    // The second turn is sent with the first turn in context, which is what the
-    // report was missing: the agent forgot every earlier turn.
-    expect(JSON.stringify(prompts.at(-1))).toContain('PELICAN');
-  });
-
-  it('leaves memory on the gateway, with no local write, for a project key', async () => {
-    const { model } = createActorModel();
-    const { agent, memory } = createGatewayAgent(createMastraGateway('msk_live_project_key', model));
-
-    await agent.generate('Remember the word PELICAN', { memory: { thread: threadId, resource: resourceId } });
-
-    const store = await memory.storage.getStore('memory');
-    const stored = await store!.listMessages({ threadId, resourceId, perPage: false });
-    expect(stored.messages).toHaveLength(0);
-  });
-
-  it('writes nothing locally when the ownership lookup fails', async () => {
-    const { model } = createActorModel();
-    let lookups = 0;
-    const flakyGateway: MastraModelGatewayInterface = {
-      ...createMastraGateway('msk_live_project_key', model),
-      getApiKey: async () => {
-        lookups += 1;
-        if (lookups === 1) throw new Error('gateway auth hook failed');
-        return 'msk_live_project_key';
-      },
-    };
-    const { agent, memory } = createGatewayAgent(flakyGateway);
-
-    // A failed ownership lookup is surfaced, not read as local ownership.
-    await expect(
-      agent.generate('Remember the word PELICAN', { memory: { thread: threadId, resource: resourceId } }),
-    ).rejects.toThrow('gateway auth hook failed');
-
-    // The failure reaches the caller, and no reply is written locally. A swallowed lookup used
-    // to finish the run and store the model's answer here.
-    const store = await memory.storage.getStore('memory');
-    const stored = await store!.listMessages({ threadId, resourceId, perPage: false });
-    const assistantParts = stored.messages
-      .filter(message => message.role === 'assistant')
-      .flatMap(message => message.content.parts);
-    expect(assistantParts.filter(part => part.type === 'text')).toHaveLength(0);
-  });
-
-  it('writes nothing locally when the ownership lookup reports a missing credential', async () => {
-    const { model } = createActorModel();
-    let lookups = 0;
-    const lateCredentialGateway: MastraModelGatewayInterface = {
-      ...createMastraGateway('msk_live_project_key', model),
-      getApiKey: async () => {
-        lookups += 1;
-        if (lookups === 1) throw new Error('Missing MASTRA_GATEWAY_API_KEY environment variable');
-        return 'msk_live_project_key';
-      },
-    };
-    const { agent, memory } = createGatewayAgent(lateCredentialGateway);
-
-    // A credential that is only missing for the ownership lookup does not make the step local:
-    // the model call resolves it again, succeeds with a project key, and the gateway serves the
-    // thread — so local memory must not write it too.
-    await expect(
-      agent.generate('Remember the word PELICAN', { memory: { thread: threadId, resource: resourceId } }),
-    ).rejects.toThrow('Missing MASTRA_GATEWAY_API_KEY');
-
-    const store = await memory.storage.getStore('memory');
-    const stored = await store!.listMessages({ threadId, resourceId, perPage: false });
-    const assistantParts = stored.messages
-      .filter(message => message.role === 'assistant')
-      .flatMap(message => message.content.parts);
-    expect(assistantParts.filter(part => part.type === 'text')).toHaveLength(0);
-  });
+      // The second turn is sent with the first turn in context, which is what the
+      // report was missing: the agent forgot every earlier turn.
+      expect(JSON.stringify(prompts.at(-1))).toContain('PELICAN');
+    },
+  );
 });

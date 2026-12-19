@@ -9,7 +9,11 @@ description: "How Gateway names models, chooses a provider route, and fails over
 
 Models use `provider/model` IDs, for example `__GATEWAY_API_OPENAI_MODEL__` or `__GATEWAY_API_ANTHROPIC_MODEL_SONNET__`. Browse IDs in the [model catalog](https://mastra.ai/ai-gateway/models), or call [`GET /v1/models`](/docs/mastra-platform/gateway/api/models) to list every ID available to your key. A model is listed in the catalog only when Gateway has a published price for it.
 
-From a Mastra agent, add the `mastra/` prefix: `__MASTRA_GATEWAY_OPENAI_MODEL__`. Clients that call Gateway directly, such as the [OpenAI or Anthropic SDKs](/docs/mastra-platform/gateway/integrations), use the ID without the prefix.
+With `MASTRA_GATEWAY_API_KEY` set, a Mastra agent can use the same `provider/model` ID as a [direct Gateway client](/docs/mastra-platform/gateway/integrations). For example, an agent uses `__GATEWAY_API_OPENAI_MODEL__` through Gateway when you have only the Gateway key.
+
+If you also set `OPENAI_API_KEY`, that ID calls OpenAI directly. Add the optional `mastra/` prefix (`__MASTRA_GATEWAY_OPENAI_MODEL__`) to select Gateway even when both keys are available. The router selects the destination before sending the request. A failed provider call doesn't retry through Gateway.
+
+The router preserves custom gateway matches, provider base URLs, and explicit model credentials, headers, or URLs. To use Gateway with custom headers, select it explicitly.
 
 Gateway IDs can differ from the provider's own model names. They use dots in version numbers (`__GATEWAY_API_ANTHROPIC_MODEL_SONNET__`, where Anthropic uses `__AI_SDK_ANTHROPIC_MODEL_SONNET__`), so only use them for requests sent through Gateway. When you call a provider directly, use that provider's model name.
 

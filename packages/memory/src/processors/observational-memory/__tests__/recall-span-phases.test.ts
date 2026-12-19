@@ -130,7 +130,7 @@ describe('observational memory recall span', () => {
     // Deployments tell turn-start steps apart by `turnStart`, so a step inside the turn must not record it.
     expect(Object.keys(recall.metadata.phasesMs)).not.toContain('turnStart');
     expect(Object.keys(recall.metadata.phasesMs)).toEqual(
-      expect.arrayContaining(['gatewayCheck', 'status', 'save', 'buildSystemMessages', 'threadRead', 'pendingTokens']),
+      expect.arrayContaining(['status', 'save', 'buildSystemMessages', 'threadRead', 'pendingTokens']),
     );
     // The save really happened, so the span stands for stored rows.
     const stored = await memory.recall({ threadId, resourceId });
@@ -173,11 +173,7 @@ describe('observational memory recall span', () => {
       ...createObservabilityContext({ currentSpan: recall as any }),
     } as any);
 
-    expect(Object.keys(recall.metadata.phasesMs).sort()).toEqual([
-      'buildSystemMessages',
-      'gatewayCheck',
-      'loadContext',
-    ]);
+    expect(Object.keys(recall.metadata.phasesMs).sort()).toEqual(['buildSystemMessages', 'loadContext']);
     expect(recall.children).toEqual([]);
   });
 });

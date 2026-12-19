@@ -544,8 +544,8 @@ describe('Memory Handlers', () => {
       expect(result.total).toBe(2);
     });
 
-    it('does not list shared storage threads for a v2 Gateway agent without memory', async () => {
-      vi.stubEnv('MASTRA_GATEWAY_VERSION', 'v2');
+    it('does not list shared storage threads for a Gateway agent without memory', async () => {
+      vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'gateway-key');
       try {
         const memoryStore = await storage.getStore('memory');
         if (!memoryStore) throw new Error('Memory store not initialized');
@@ -573,8 +573,9 @@ describe('Memory Handlers', () => {
       }
     });
 
-    it('does not list shared storage threads when v2 is signaled only by the key prefix', async () => {
-      vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'mskv2_org-key');
+    it('does not list shared storage threads for an automatically routed Gateway agent', async () => {
+      vi.stubEnv('OPENAI_API_KEY', undefined);
+      vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'gateway-key');
       try {
         const memoryStore = await storage.getStore('memory');
         if (!memoryStore) throw new Error('Memory store not initialized');
@@ -584,7 +585,7 @@ describe('Memory Handlers', () => {
           id: 'gateway-agent',
           name: 'Gateway Agent',
           instructions: 'test-instructions',
-          model: 'mastra/openai/gpt-5-mini' as any,
+          model: 'openai/gpt-5-mini',
         });
         const mastra = new Mastra({ logger: false, storage, agents: { 'gateway-agent': gatewayAgent } });
 
@@ -655,41 +656,6 @@ describe('Memory Handlers', () => {
       });
       expect(result).toEqual(createdThread);
       expect(spy).toHaveBeenCalledWith({ threadId: 'test-thread' });
-    });
-
-    it('returns a placeholder for a gateway thread before its first message', async () => {
-      vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'test-gateway-key');
-      vi.stubEnv('MASTRA_GATEWAY_URL', 'https://gateway.example.test');
-      const gatewayAgent = new Agent({
-        id: 'gateway-agent',
-        name: 'gateway-agent',
-        instructions: 'test-instructions',
-        model: 'mastra/openai/gpt-5-mini' as any,
-      });
-      const mastra = new Mastra({ logger: false, agents: { 'gateway-agent': gatewayAgent } });
-      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('', { status: 404 }));
-
-      try {
-        const result = await GET_THREAD_BY_ID_ROUTE.handler({
-          ...createTestServerContext({ mastra }),
-          threadId: 'unsaved-thread',
-          resourceId: 'resource-1',
-          agentId: 'gateway-agent',
-        });
-
-        expect(result).toMatchObject({
-          id: 'unsaved-thread',
-          resourceId: 'resource-1',
-          title: '',
-          metadata: {},
-          createdAt: expect.any(Date),
-          updatedAt: expect.any(Date),
-        });
-        expect(fetchMock).toHaveBeenCalledOnce();
-      } finally {
-        fetchMock.mockRestore();
-        vi.unstubAllEnvs();
-      }
     });
 
     it('should deny thread reads when FGA denies access', async () => {
@@ -2143,8 +2109,8 @@ describe('Memory Handlers', () => {
       expect(result.messages.map(message => message.id)).toEqual(['m1', 'm3']);
     });
 
-    it('does not list shared storage messages for a v2 Gateway agent without memory', async () => {
-      vi.stubEnv('MASTRA_GATEWAY_VERSION', 'v2');
+    it('does not list shared storage messages for a Gateway agent without memory', async () => {
+      vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'gateway-key');
       try {
         const memoryStore = await storage.getStore('memory');
         if (!memoryStore) throw new Error('Memory store not initialized');
@@ -2291,42 +2257,6 @@ describe('Memory Handlers', () => {
         include: undefined,
         filter: undefined,
       });
-    });
-
-    it('should reject metadata filters for gateway agents', async () => {
-      vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'test-gateway-key');
-      vi.stubEnv('MASTRA_GATEWAY_URL', 'https://gateway.example.test');
-
-      const gatewayAgent = new Agent({
-        id: 'gateway-agent',
-        name: 'gateway-agent',
-        instructions: 'test-instructions',
-        model: 'mastra/openai/gpt-5-mini' as any,
-      });
-      const mastra = new Mastra({
-        logger: false,
-        agents: { 'gateway-agent': gatewayAgent },
-      });
-      const fetchMock = vi.spyOn(globalThis, 'fetch');
-
-      try {
-        await expect(
-          LIST_MESSAGES_ROUTE.handler({
-            ...createTestServerContext({ mastra }),
-            threadId: 'gateway-thread',
-            resourceId: 'resource-1',
-            agentId: 'gateway-agent',
-            page: 0,
-            perPage: 10,
-            include: undefined,
-            filter: { metadata: { category: 'billing' } },
-          }),
-        ).rejects.toThrow('Gateway memory message metadata filters are not supported by this gateway endpoint');
-        expect(fetchMock).not.toHaveBeenCalled();
-      } finally {
-        fetchMock.mockRestore();
-        vi.unstubAllEnvs();
-      }
     });
 
     it('should preserve custom metadata in messages when loading messages with metadata', async () => {

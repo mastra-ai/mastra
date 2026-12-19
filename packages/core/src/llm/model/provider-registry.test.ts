@@ -27,7 +27,6 @@ const fixture = vi.hoisted(() => ({ home: '', packageRoot: '' }));
 const REGISTRY_ENV = vi.hoisted(() => {
   const keys = [
     'MASTRA_GATEWAY_API_KEY',
-    'MASTRA_GATEWAY_VERSION',
     'MASTRA_GATEWAY_URL',
     'MASTRA_DEV',
     'MASTRA_AUTO_REFRESH_PROVIDERS',

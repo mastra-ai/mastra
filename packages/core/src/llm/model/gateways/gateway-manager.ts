@@ -2,6 +2,8 @@ import { MastraError } from '../../../error/index.js';
 import { parseModelRouterId } from '../gateway-resolver.js';
 import type { GatewayAuthRequest, GatewayAuthResult, MastraModelGatewayInterface, ProviderConfig } from './base.js';
 import { findGatewayForModel, getGatewayId, hasAuthCredentials, shouldEnableGateway } from './gateway-helpers.js';
+import { MastraGateway } from './mastra.js';
+import { ModelsDevGateway } from './models-dev.js';
 
 /**
  * MastraError IDs that represent expected "auth not available" states —
@@ -105,6 +107,20 @@ export class GatewayManager {
       return undefined;
     }
     return prefix;
+  }
+
+  /**
+   * Pin an implicit Gateway route to the same ID as an explicit one. Later auth,
+   * capability and inference lookups must all use the same destination. Catalog
+   * entries still check their own credentials, independently of this fallback.
+   * @internal
+   */
+  resolveRouterId(routerId: string): string {
+    const mastra = this.gateways.find(gateway => getGatewayId(gateway) === 'mastra');
+    if (!(mastra instanceof MastraGateway) || !mastra.shouldEnable()) return routerId;
+    const gateway = this.findGatewayForModel(routerId);
+    if (!(gateway instanceof ModelsDevGateway) || gateway._hasProviderConfig(routerId)) return routerId;
+    return `mastra/${routerId}`;
   }
 
   /** Find the gateway that handles a given model/router id. */

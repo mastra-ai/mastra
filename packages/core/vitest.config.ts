@@ -15,6 +15,8 @@ const unitEnv = {
   GOOGLE_GENERATIVE_AI_API_KEY: '',
   ANTHROPIC_API_KEY: '',
   OPENAI_API_KEY: '',
+  // A Gateway key reroutes unprefixed models that have no provider key.
+  MASTRA_GATEWAY_API_KEY: '',
   // Short drain/poll/pacing waits in product code; see src/utils/test-waits.ts.
   MASTRA_TEST_FAST_WAITS: '1',
 };

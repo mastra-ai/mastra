@@ -14,7 +14,7 @@ import { CopyPrompt } from "@site/src/components/copy-prompt";
 
   - The command opens the browser to sign in and writes `MASTRA_GATEWAY_API_KEY` to `.env`.
   - Add credit before the first request. Without balance, Gateway returns `402 insufficient_credit`.
-  - Model IDs use the `mastra/` prefix, for example `mastra/openai/<model>`.
+  - The generated agent uses the optional `mastra/` prefix to select Gateway even if a provider key is set.
   - To use an existing Gateway key without signing in, add `--llm-api-key <key>`.
 
   If the user chooses another provider, tell them the model uses `provider/model` and the provider's API key goes in `.env` (for example `OPENAI_API_KEY`). Keep the selected provider.

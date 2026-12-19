@@ -299,7 +299,6 @@ describe('AgentController.listAvailableModels catalog refresh', () => {
     vi.restoreAllMocks();
     delete process.env.ACME_CLOUD_API_KEY;
     delete process.env.MASTRA_GATEWAY_API_KEY;
-    delete process.env.MASTRA_GATEWAY_VERSION;
   });
 
   describe('with a Mastra Gateway key', () => {
@@ -307,6 +306,20 @@ describe('AgentController.listAvailableModels catalog refresh', () => {
 
     beforeEach(() => {
       process.env.MASTRA_GATEWAY_API_KEY = 'mskv2_org-key';
+    });
+
+    it('recognizes an unprefixed model as authenticated through Gateway', async () => {
+      vi.stubEnv('OPENAI_API_KEY', undefined);
+      vi.stubEnv('OPENAI_BASE_URL', undefined);
+      try {
+        const controller = createController(createFakeGateway(), 'openai/gpt-5');
+        await controller.init();
+        const session = await controller.createSession({ id: 'gateway-session', ownerId: 'test-owner' });
+        session.model.set({ modelId: 'openai/gpt-5' });
+        expect(await controller.getCurrentModelAuthStatus(session)).toEqual({ hasAuth: true });
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('shows a new Gateway list as soon as its background download finishes', async () => {

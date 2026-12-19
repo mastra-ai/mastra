@@ -91,31 +91,8 @@ function getOmObservabilityContext(
   };
 }
 
-/** Key used to store whether the gateway manages memory for the current step in per-processor state. */
-const GATEWAY_STATE_KEY = '__isGatewayMemoryManaged';
-
 /** Step number OM last recovered from a context-overflow error, so each step retries at most once. */
 const CONTEXT_OVERFLOW_STEP_KEY = '__omContextOverflowStep';
-
-/**
- * Whether the Mastra gateway serves Observational Memory for this step's model.
- *
- * Gateway models only get memory from the gateway when the credential is a Gateway project
- * key. Organization keys (`msk-gateway-…`, `mskv2_…`) are served by a gateway without the
- * memory API, so memory has to stay local. Newer `@mastra/core` exposes that decision on the
- * router model; when it is absent (older core, or a plain model) fall back to the historical
- * `mastra/` prefix check so gateway-side memory is never double-processed.
- *
- * A model that fails the check is not treated as local. Core answers `false` only for a model
- * that isn't on the gateway, and throws when the credential can't be resolved — including when it
- * is missing; letting that through keeps the two sides in agreement.
- */
-async function isGatewayMemoryManaged(model: ProcessInputStepArgs['model']): Promise<boolean> {
-  if (typeof model === 'object' && model !== null && typeof (model as any).isGatewayMemoryManaged === 'function') {
-    return Boolean(await (model as any).isGatewayMemoryManaged());
-  }
-  return typeof model === 'object' && model !== null && 'gatewayId' in model && (model as any).gatewayId === 'mastra';
-}
 
 function injectObservationContextMessages({
   messageList,
@@ -210,47 +187,6 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
     this.temporalMarkers = options?.temporalMarkers ?? false;
   }
 
-  /**
-   * End any locally started turn without leaving it dangling.
-   *
-   * A gateway-managed step short-circuits both processor phases, so a turn started on an
-   * earlier step of the same run — a delegation run whose model changed, or a run whose key
-   * changed — would otherwise never be ended and its messages never persisted. `end()` with
-   * no arguments flushes what the turn already tracked; finalization passes the accepted
-   * terminal list for the same reason the regular output path does.
-   *
-   * A rejected write is not swallowed. `end()` marks the turn ended before it persists, so a
-   * failed write leaves the turn unusable and its messages would be lost silently while the run
-   * reported success. The drain persists those messages directly and rethrows, so a storage
-   * failure surfaces instead of dropping the turn.
-   */
-  private async endActiveTurn(state: Record<string, unknown>, messageList?: MessageList): Promise<void> {
-    const activeTurn = asLiveTurn(state.__omTurn) ?? this.turn;
-    this.turn = undefined;
-    state.__omTurn = undefined;
-    if (!activeTurn || activeTurn.ended) return;
-
-    const terminalList = messageList ?? activeTurn.messageList;
-    const ownMessages = [...terminalList.get.input.db(), ...terminalList.get.response.db()];
-    const unsavedMessages = withMessagesMarkedForResave(terminalList, ownMessages);
-
-    try {
-      await activeTurn.end(terminalList);
-    } catch (error) {
-      if (unsavedMessages.length > 0) {
-        await this.engine
-          .persistMessages(
-            unsavedMessages,
-            activeTurn.threadId,
-            activeTurn.resourceId,
-            idsMarkedForResave(terminalList, ownMessages),
-          )
-          .catch(() => {});
-      }
-      throw error;
-    }
-  }
-
   // ─── Processor lifecycle hooks ──────────────────────────────────────────
 
   async processInputStep(args: ProcessInputStepArgs): Promise<MessageList | MastraDBMessage[]> {
@@ -289,34 +225,6 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
         // Tracing must never fail the step.
       }
     };
-
-    // When the gateway serves Observational Memory for this model it handles OM
-    // (observation, reflection, context injection) server-side, so running it locally would
-    // double-process messages and cause history duplication. We ask the model itself (not
-    // requestContext) so the answer stays per-step: a delegation run can move from a
-    // gateway-managed model to a directly-configured one, and the flag must not stay sticky.
-    // Gateway organization keys resolve to `false` here — the gateway has no memory API for
-    // them, so memory stays local.
-    let gatewayMemoryManaged: boolean;
-    try {
-      gatewayMemoryManaged = await timed('gatewayCheck', () => isGatewayMemoryManaged(model));
-    } catch (error) {
-      // The lookup's rejection ends the step before either path below records the phases.
-      recordPhases();
-      throw error;
-    }
-    state[GATEWAY_STATE_KEY] = gatewayMemoryManaged;
-    if (gatewayMemoryManaged) {
-      // A turn started on an earlier step of this run would otherwise never end, because
-      // processOutputResult short-circuits on the same flag — flush it before skipping.
-      try {
-        await timed('turnEnd', () => this.endActiveTurn(state));
-      } finally {
-        recordPhases();
-      }
-      omDebug(`[OM:processInputStep:GATEWAY] gateway manages memory — skipping local processing`);
-      return messageList;
-    }
 
     const { threadId, resourceId } = context;
     const memoryContext = parseMemoryRequestContext(requestContext);
@@ -645,16 +553,6 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
     const context = this.engine.getThreadContext(requestContext, messageList);
     if (!context) return messageList;
 
-    // Gateway manages memory for the current step — skip local output processing (see
-    // processInputStep). Never leave an open local turn behind on the way out: a turn started
-    // on an earlier, locally-managed step of the same run would otherwise never be ended and
-    // its messages would never persist. Persist from the accepted terminal list, exactly like
-    // the regular finalization path below.
-    if (state[GATEWAY_STATE_KEY]) {
-      await this.endActiveTurn(state, messageList.cloneForPersistence());
-      return messageList;
-    }
-
     const observabilityContext = getOmObservabilityContext(args);
     state.__omObservabilityContext = observabilityContext;
 
@@ -715,8 +613,6 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
     const { error, messageList, requestContext, stepNumber, state } = args;
 
     if (!this.engine.getObservationConfig().observeOnContextOverflow) return;
-    // Gateway-served memory means the gateway owns the prompt and its compaction.
-    if (state[GATEWAY_STATE_KEY]) return;
     // One recovery per step: if the retry overflows again, observing more won't help.
     if (state[CONTEXT_OVERFLOW_STEP_KEY] === stepNumber) return;
     if (classifyProviderError(error) !== 'context_overflow') return;

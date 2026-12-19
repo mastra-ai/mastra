@@ -2,20 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { gatewayChatModelCatalogs, MastraGateway } from './mastra.js';
 
-vi.mock('../provider-registry.js', () => ({
-  PROVIDER_REGISTRY: { openrouter: { models: ['openai/test-model'] } },
-}));
-
 describe('MastraGateway', () => {
   beforeEach(() => {
     delete process.env.MASTRA_GATEWAY_API_KEY;
-    delete process.env.MASTRA_GATEWAY_VERSION;
     gatewayChatModelCatalogs.clear();
   });
 
   afterEach(() => {
     delete process.env.MASTRA_GATEWAY_API_KEY;
-    delete process.env.MASTRA_GATEWAY_VERSION;
     vi.restoreAllMocks();
   });
 
@@ -32,24 +26,10 @@ describe('MastraGateway', () => {
 
     expect(providers.mastra).toBeDefined();
     expect(providers.mastra?.apiKeyEnvVar).toBe('MASTRA_GATEWAY_API_KEY');
-    expect(providers.mastra?.models.length).toBeGreaterThan(0);
-  });
-
-  it('returns the mastra provider when MASTRA_GATEWAY_API_KEY is set', async () => {
-    process.env.MASTRA_GATEWAY_API_KEY = 'test-key';
-
-    const gateway = new MastraGateway();
-
-    expect(gateway.shouldEnable()).toBe(true);
-
-    const providers = await gateway.fetchProviders();
-
-    expect(providers.mastra).toBeDefined();
-    expect(providers.mastra?.apiKeyEnvVar).toBe('MASTRA_GATEWAY_API_KEY');
+    expect(providers.mastra?.models).toEqual([]);
   });
 
   it('lists only chat models served by the selected v2 gateway', async () => {
-    process.env.MASTRA_GATEWAY_VERSION = 'v2';
     const gatewayFetch = vi.fn(
       async () =>
         new Response(
@@ -87,14 +67,12 @@ describe('MastraGateway', () => {
     ['https://gateway.example/v1///', 'https://gateway.example/v1/models'],
     ['https://gateway.example/api/', 'https://gateway.example/api/v1/models'],
   ])('normalizes the base URL %s', async (baseUrl, expected) => {
-    process.env.MASTRA_GATEWAY_VERSION = 'v2';
     const customFetch = vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }));
     await new MastraGateway({ apiKey: 'deployment-key', baseUrl, customFetch }).fetchProviders();
     expect(customFetch).toHaveBeenCalledWith(expected, expect.anything());
   });
 
   it('normalizes a base URL with a pathological run of slashes in linear time', async () => {
-    process.env.MASTRA_GATEWAY_VERSION = 'v2';
     const customFetch = vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }));
     const slashes = '/'.repeat(100_000);
     const baseUrl = `https://gateway.example${slashes}api${slashes}`;
@@ -105,7 +83,6 @@ describe('MastraGateway', () => {
   });
 
   it('preserves the Gateway key when customFetch replaces Authorization with OAuth', async () => {
-    process.env.MASTRA_GATEWAY_VERSION = 'v2';
     const customFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
       headers.set('Authorization', 'Bearer oauth-token');
@@ -124,7 +101,6 @@ describe('MastraGateway', () => {
   });
 
   it('aborts v2 catalog discovery when the request deadline expires', async () => {
-    process.env.MASTRA_GATEWAY_VERSION = 'v2';
     const controller = new AbortController();
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
     const customFetch = vi.fn(
@@ -143,7 +119,7 @@ describe('MastraGateway', () => {
     expect(timeout).toHaveBeenCalledWith(10_000);
   });
 
-  it('uses the live v2 catalog when a v2 organization key is set without MASTRA_GATEWAY_VERSION', async () => {
+  it('uses the live catalog for a configured organization key', async () => {
     const gatewayFetch = vi.fn(
       async () =>
         new Response(JSON.stringify({ data: [{ id: 'openai/chat-model', endpoints: ['chat'] }] }), { status: 200 }),
@@ -158,7 +134,6 @@ describe('MastraGateway', () => {
   });
 
   it('does not show a static v1 model list if v2 catalog loading fails', async () => {
-    process.env.MASTRA_GATEWAY_VERSION = 'v2';
     const gateway = new MastraGateway({
       apiKey: 'deployment-key',
       customFetch: vi.fn(async () => new Response('unavailable', { status: 503 })),
@@ -279,11 +254,10 @@ describe('MastraGateway.fetchCredits', () => {
     await expect(gateway.fetchCredits()).resolves.toEqual({ outOfCredits: false, remainingUsd: 0, byok: true });
   });
 
-  it('reads nothing without a v2 key', async () => {
+  it('reads nothing without a key', async () => {
     const fetch = answering(Response.json({}));
 
     await expect(new MastraGateway().fetchCredits()).resolves.toBeUndefined();
-    await expect(new MastraGateway({ apiKey: 'msk_v1_key' }).fetchCredits()).resolves.toBeUndefined();
     expect(fetch).not.toHaveBeenCalled();
   });
 

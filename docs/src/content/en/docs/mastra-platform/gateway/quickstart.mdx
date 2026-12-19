@@ -89,7 +89,7 @@ The response includes an `x-request-id` header. Use it to find the request in yo
 
 ## Use Gateway from a Mastra agent
 
-Set `MASTRA_GATEWAY_API_KEY`, then use a model ID with the `mastra/` prefix:
+Set `MASTRA_GATEWAY_API_KEY` and use a `provider/model` ID from the Gateway catalog. If you also have `OPENAI_API_KEY` set, use `__MASTRA_GATEWAY_OPENAI_MODEL__` to [select Gateway explicitly](/docs/mastra-platform/gateway/models-and-routing#model-ids).
 
 ```typescript title="src/mastra/agents/assistant.ts"
 import { Agent } from '@mastra/core/agent'
@@ -98,7 +98,7 @@ export const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
   instructions: 'You are a helpful assistant.',
-  model: '__MASTRA_GATEWAY_OPENAI_MODEL__',
+  model: '__GATEWAY_API_OPENAI_MODEL__',
 })
 ```
 

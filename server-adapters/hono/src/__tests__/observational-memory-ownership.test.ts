@@ -1,7 +1,4 @@
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Agent } from '@mastra/core/agent';
@@ -14,7 +11,7 @@ import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MastraServer } from '../index';
 
 const auth: MastraAuthConfig = {
@@ -53,12 +50,16 @@ afterEach(async () => {
 async function setup(authConfig?: MastraAuthConfig, fga?: IFGAProvider, middleware?: MiddlewareHandler) {
   dir = await mkdtemp(join(tmpdir(), 'om-ownership-'));
   const storage = new LibSQLStore({ id: 'om-ownership', url: `file:${join(dir, 'mastra.db')}` });
-  const agentFor = (id: string, scope: 'thread' | 'resource') =>
+  const agentFor = (
+    id: string,
+    scope: 'thread' | 'resource',
+    model: 'openai/gpt-4o' | 'mastra/openai/gpt-5-mini' = 'openai/gpt-4o',
+  ) =>
     new Agent({
       id,
       name: id,
       instructions: 'Test',
-      model: 'openai/gpt-4o',
+      model,
       memory: new Memory({ storage, options: { observationalMemory: { model: 'openai/gpt-4o', scope } } }),
     });
   const mastra = new Mastra({
@@ -67,6 +68,7 @@ async function setup(authConfig?: MastraAuthConfig, fga?: IFGAProvider, middlewa
     agents: {
       'thread-agent': agentFor('thread-agent', 'thread'),
       'resource-agent': agentFor('resource-agent', 'resource'),
+      'gw-agent': agentFor('gw-agent', 'thread', 'mastra/openai/gpt-5-mini'),
     },
     ...(authConfig ? { server: { auth: authConfig, fga, ...(middleware ? { middleware } : {}) } } : {}),
   });
@@ -254,166 +256,54 @@ describe('observational memory ownership over HTTP', () => {
   });
 });
 
-describe('gateway observational memory ownership over HTTP', () => {
-  const threads: Record<string, string> = { 'alice-thread': 'alice', 'bob-thread': 'bob' };
-  const orphanRecords: Record<string, string> = { 'orphan-thread': 'alice' };
-  const hits: string[] = [];
-  let failThreadLookup = false;
-  let gateway: Server;
-
-  beforeAll(async () => {
-    gateway = createServer((req, res) => {
-      const url = new URL(req.url!, 'http://gateway');
-      hits.push(url.pathname);
-      const match = url.pathname.match(/^\/v1\/memory\/threads\/([^/]+)(\/observations\/(record|history))?$/);
-      const threadId = match && decodeURIComponent(match[1]!);
-      // orphan-thread has alice's observation record but no thread (deleted, or mid-deletion)
-      const owner = threadId ? (threads[threadId] ?? (match[2] ? orphanRecords[threadId] : undefined)) : undefined;
-      res.setHeader('Content-Type', 'application/json');
-      // Like the real gateway, observation lookups are filtered by the resourceId query param
-      const requestedResource = url.searchParams.get('resourceId');
-      if (!match || !owner || (match[2] && requestedResource && requestedResource !== owner)) {
-        return res.writeHead(404).end('{}');
-      }
-      if (!match[2] && failThreadLookup) return res.writeHead(503).end('{}');
-      const now = new Date().toISOString();
-      if (!match[2]) {
-        return res.end(
-          JSON.stringify({
-            thread: {
-              id: threadId,
-              projectId: 'p',
-              resourceId: owner,
-              title: null,
-              metadata: null,
-              createdAt: now,
-              updatedAt: now,
-            },
-          }),
-        );
-      }
-      const record = {
-        id: `${owner}-om`,
-        scope: 'thread',
-        threadId,
-        resourceId: owner,
-        createdAt: now,
-        updatedAt: now,
-        lastObservedAt: now,
-        originType: 'initial',
-        generationCount: 0,
-        activeObservations: `${owner} gateway secret`,
-        totalTokensObserved: 5,
-        observationTokenCount: 5,
-        pendingMessageTokens: 0,
-        isReflecting: false,
-        isObserving: false,
-        isBufferingObservation: false,
-        isBufferingReflection: false,
-      };
-      res.end(JSON.stringify(match[3] === 'record' ? { record } : { records: [record] }));
-    });
-    await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
-    vi.stubEnv('MASTRA_GATEWAY_URL', `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`);
+describe('Gateway agents use their configured memory over HTTP', () => {
+  beforeEach(() => {
     vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'test-gateway-key');
   });
-
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await new Promise(resolve => gateway.close(resolve));
-  });
-
-  afterEach(() => {
-    hits.length = 0;
-    failThreadLookup = false;
-  });
-
-  async function gatewayApp(authConfig: MastraAuthConfig | null = auth, fga?: IFGAProvider) {
-    const agent = new Agent({
-      id: 'gw-agent',
-      name: 'gw-agent',
-      instructions: 'Test',
-      model: 'mastra/openai/gpt-5-mini',
-    });
-    const mastra = new Mastra({
-      logger: false,
-      agents: { 'gw-agent': agent },
-      ...(authConfig ? { server: { auth: authConfig, fga } } : {}),
-    });
-    const app = new Hono();
-    await new MastraServer({ app, mastra }).init();
-    return app;
-  }
+  afterEach(() => vi.unstubAllEnvs());
 
   const ids = 'agentId=gw-agent&resourceId=alice&threadId=alice-thread';
 
-  it("denies another user's gateway thread on every observational memory route", async () => {
-    const app = await gatewayApp();
+  it('reads local observations for the owner and denies other users on all three routes', async () => {
+    const app = await setup(auth);
+    const own = await getOM(app, ids, 'alice');
+    expect(own.status).toBe(200);
+    expect((await own.json()).record.activeObservations).toBe('alice thread secret');
+
     for (const res of [
       await getOM(app, ids, 'bob'),
       await bufferStatus(app, { agentId: 'gw-agent', resourceId: 'alice', threadId: 'alice-thread' }, 'bob'),
       await request(app, `/memory/status?${ids}`, 'bob'),
     ]) {
       expect(res.status).toBe(403);
-      expect(JSON.stringify(await res.json())).not.toContain('alice gateway secret');
+      expect(JSON.stringify(await res.json())).not.toContain('alice thread secret');
     }
-    expect(hits.some(path => path.includes('/observations/'))).toBe(false);
-
-    const own = await getOM(app, ids, 'alice');
-    expect(own.status).toBe(200);
-    expect((await own.json()).record.activeObservations).toBe('alice gateway secret');
   });
 
-  it('keeps memory status best-effort without fetching observations when the thread lookup fails', async () => {
-    const app = await gatewayApp();
-    failThreadLookup = true;
-    const res = await request(app, `/memory/status?${ids}`, 'alice');
+  it('honors thread permissions even when the caller owns the resource', async () => {
+    const app = await setup(auth, new ThreadOwnerFGA({ 'bob-thread': 'bob' }));
+    expect((await getOM(app, ids, 'alice')).status).toBe(403);
+  });
+
+  it('returns no observations for a missing thread', async () => {
+    const app = await setup(auth);
+    const res = await getOM(app, 'agentId=gw-agent&resourceId=alice&threadId=missing', 'alice');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ result: true, memoryType: 'gateway', observationalMemory: { enabled: true } });
-    expect(hits.some(path => path.includes('/observations/'))).toBe(false);
+    expect(await res.json()).toMatchObject({ record: null });
   });
 
-  it('returns no observations for a gateway thread that no longer exists', async () => {
-    const app = await gatewayApp();
-    // bob names alice's resource; the server must use bob's own resource and find no thread to show
-    const orphanIds = 'agentId=gw-agent&resourceId=alice&threadId=orphan-thread';
-    const responses = [
-      await getOM(app, orphanIds, 'bob'),
-      await bufferStatus(app, { agentId: 'gw-agent', resourceId: 'alice', threadId: 'orphan-thread' }, 'bob'),
-      await request(app, `/memory/status?${orphanIds}`, 'bob'),
-    ];
-    for (const res of responses) {
-      expect(res.status).toBe(200);
-      expect(JSON.stringify(await res.json())).not.toContain('alice gateway secret');
-    }
-    expect(hits.some(path => path.includes('/observations/'))).toBe(false);
-  });
-
-  it('denies a mismatched thread and resource when auth is not configured', async () => {
-    const app = await gatewayApp(null);
-    const own = await getOM(app, ids);
-    expect(own.status).toBe(200);
-    expect((await own.json()).record.activeObservations).toBe('alice gateway secret');
-
-    const mismatched = await getOM(app, 'agentId=gw-agent&resourceId=bob&threadId=alice-thread');
-    expect(mismatched.status).toBe(403);
-    expect(JSON.stringify(await mismatched.json())).not.toContain('alice gateway secret');
-  });
-
-  it('denies a missing gateway thread when the FGA provider denies memory:read on it', async () => {
-    const app = await gatewayApp(auth, new ThreadOwnerFGA({ 'bob-thread': 'bob' }));
-    const newIds = 'agentId=gw-agent&resourceId=bob&threadId=new-thread';
-    for (const res of [
-      await getOM(app, newIds, 'bob'),
-      await bufferStatus(app, { agentId: 'gw-agent', resourceId: 'bob', threadId: 'new-thread' }, 'bob'),
-      await request(app, `/memory/status?${newIds}`, 'bob'),
-    ]) {
-      expect(res.status).toBe(403);
-    }
-    expect(hits.some(path => path.includes('/observations/'))).toBe(false);
-
-    const own = await getOM(app, 'agentId=gw-agent&resourceId=bob&threadId=bob-thread', 'bob');
-    expect(own.status).toBe(200);
-    expect((await own.json()).record.activeObservations).toBe('bob gateway secret');
+  it('reports no memory when the Gateway agent has none configured', async () => {
+    const agent = new Agent({
+      id: 'gw-agent',
+      name: 'gw-agent',
+      instructions: 'Test',
+      model: 'mastra/openai/gpt-5-mini',
+    });
+    const mastra = new Mastra({ logger: false, agents: { 'gw-agent': agent }, server: { auth } });
+    const app = new Hono();
+    await new MastraServer({ app, mastra }).init();
+    const status = await request(app, `/memory/status?${ids}`, 'alice');
+    expect(await status.json()).toEqual({ result: false });
+    expect((await getOM(app, ids, 'alice')).status).toBe(400);
   });
 });

@@ -9,7 +9,7 @@ Any client that supports a custom OpenAI or Anthropic base URL works with Gatewa
 
 ## Mastra framework
 
-Set `MASTRA_GATEWAY_API_KEY` and use a model ID with the `mastra/` prefix. No base URL is needed.
+Set `MASTRA_GATEWAY_API_KEY` and use a `provider/model` ID from the Gateway catalog. If you also have `OPENAI_API_KEY` set, use `__MASTRA_GATEWAY_OPENAI_MODEL__` to [select Gateway explicitly](/docs/mastra-platform/gateway/models-and-routing#model-ids).
 
 ```typescript title="src/mastra/agents/weather-agent.ts"
 import { Agent } from '@mastra/core/agent'
@@ -18,7 +18,7 @@ export const weatherAgent = new Agent({
   id: 'weather-agent',
   name: 'Weather Agent',
   instructions: 'You are a helpful weather assistant.',
-  model: '__MASTRA_GATEWAY_OPENAI_MODEL__',
+  model: '__GATEWAY_API_OPENAI_MODEL__',
 })
 ```
 

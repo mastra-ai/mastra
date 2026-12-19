@@ -3,11 +3,15 @@ import { Mastra } from '@mastra/core/mastra';
 import { MockMemory } from '@mastra/core/memory';
 import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AWAIT_BUFFER_STATUS_ROUTE, GET_MEMORY_STATUS_ROUTE, GET_OBSERVATIONAL_MEMORY_ROUTE } from './memory';
+import {
+  AWAIT_BUFFER_STATUS_ROUTE,
+  GET_MEMORY_CONFIG_ROUTE,
+  GET_MEMORY_STATUS_ROUTE,
+  GET_OBSERVATIONAL_MEMORY_ROUTE,
+} from './memory';
 import { createTestServerContext } from './test-utils';
 
-// Kept in its own file: getGatewayClient() caches the client for the module's lifetime.
-describe('observational memory for gateway agents with a v2 key', () => {
+describe('observational memory for gateway agents with a configured key', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -17,7 +21,7 @@ describe('observational memory for gateway agents with a v2 key', () => {
     ['GET_OBSERVATIONAL_MEMORY_ROUTE', GET_OBSERVATIONAL_MEMORY_ROUTE],
     ['AWAIT_BUFFER_STATUS_ROUTE', AWAIT_BUFFER_STATUS_ROUTE],
   ] as const)('%s uses the agent local memory instead of the gateway', async (_name, route) => {
-    vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'msk-gateway-test');
+    vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'gateway-key');
     const agent = new Agent({
       id: 'gateway-agent',
       name: 'gateway-agent',
@@ -39,7 +43,7 @@ describe('observational memory for gateway agents with a v2 key', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
   async function setupLocalOM() {
-    vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'msk-gateway-test');
+    vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'gateway-key');
     const memory = new MockMemory();
     const agent = new Agent({
       id: 'gateway-agent',
@@ -66,6 +70,16 @@ describe('observational memory for gateway agents with a v2 key', () => {
     });
     return { mastra, store: store!, record, waitForBuffering, fetchMock: vi.spyOn(globalThis, 'fetch') };
   }
+
+  it('reports the configured memory settings for a Gateway agent', async () => {
+    const { mastra, fetchMock } = await setupLocalOM();
+    const result = await GET_MEMORY_CONFIG_ROUTE.handler({
+      ...createTestServerContext({ mastra }),
+      agentId: 'gateway-agent',
+    });
+    expect(result.config?.observationalMemory).toMatchObject({ enabled: true, scope: 'thread' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['GET_OBSERVATIONAL_MEMORY_ROUTE', GET_OBSERVATIONAL_MEMORY_ROUTE],

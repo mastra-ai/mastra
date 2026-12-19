@@ -4,7 +4,6 @@ import { createOpenRouter } from '@openrouter/ai-sdk-provider-v6';
 import { z } from 'zod/v4';
 import { MastraError } from '../../../error/index.js';
 import { markMastraGatewayChatModel, prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
-import { PROVIDER_REGISTRY } from '../provider-registry.js';
 import { MastraModelGateway } from './base.js';
 import type { ProviderConfig, GatewayLanguageModel } from './base.js';
 import { GATEWAY_AUTH_HEADER, MASTRA_USER_AGENT } from './constants.js';
@@ -32,21 +31,9 @@ function withGatewayAuthHeader(apiKey: string, headers?: Record<string, string>)
   return result;
 }
 
-/**
- * Whether the Gateway serves Observational Memory for a given API key.
- *
- * Gateway keys come in two shapes with different memory behaviour:
- * - project keys (`msk_…`) are served with server-side Observational Memory;
- * - organization keys (`msk-gateway-…`, `mskv2_…`) are served by a gateway without
- *   the memory API, so memory has to stay local.
- *
- * Anything unrecognised (including a missing key) reports `false`: memory is never
- * assumed to be handled remotely unless the key says so.
- */
-export function gatewayServesObservationalMemory(apiKey: string | undefined): boolean {
-  if (typeof apiKey !== 'string' || apiKey.length === 0) return false;
-  if (apiKey.startsWith('msk-gateway-') || apiKey.startsWith('mskv2_')) return false;
-  return apiKey.startsWith('msk_');
+/** @deprecated Gateway no longer manages memory. */
+export function gatewayServesObservationalMemory(_apiKey: string | undefined): boolean {
+  return false;
 }
 
 /**
@@ -126,25 +113,14 @@ export class MastraGateway extends MastraModelGateway {
     return !!(this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY']);
   }
 
-  /**
-   * Gateway v2 deployments are signaled by MASTRA_GATEWAY_VERSION=v2 (set by the platform)
-   * or by a v2 (organization) API key prefix, which predates the env var signal.
-   * Keep in sync with isGatewayV2 in @mastra/server's gateway-memory-client.
-   * Public so the server can ask a registered gateway instance for its
-   * effective v2 state (the instance may carry a v2 key via config.apiKey
-   * that env-only checks cannot see).
-   */
+  /** @deprecated All supported Gateway deployments use the live catalog. */
   isV2(): boolean {
-    if (process.env['MASTRA_GATEWAY_VERSION'] === 'v2') return true;
-    const key = this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY'];
-    return !!key && (key.startsWith('msk-gateway-') || key.startsWith('mskv2_'));
+    return true;
   }
 
   async fetchProviders(): Promise<Record<string, ProviderConfig>> {
-    const isV2 = this.isV2();
-    const openrouterConfig = PROVIDER_REGISTRY['openrouter'];
-    let models = openrouterConfig?.models ?? [];
-    if (isV2) {
+    let models: string[] = [];
+    if (this.shouldEnable()) {
       const apiKey = await this.getApiKey();
       const baseUrl = this.getBaseUrl();
       // A custom transport (OAuth, proxies) can answer differently for the same URL and key, so it is not shared.
@@ -162,8 +138,6 @@ export class MastraGateway extends MastraModelGateway {
         name: 'Gateway',
         gateway: 'mastra',
         models: [...models],
-        // Static release dates describe the bundled registry, not the live v2 catalog.
-        modelReleaseDates: isV2 ? undefined : openrouterConfig?.modelReleaseDates,
         docUrl: 'https://mastra.ai/docs/gateway',
       },
     };
@@ -222,12 +196,12 @@ export class MastraGateway extends MastraModelGateway {
   }
 
   /**
-   * The key's credits, read from the gateway, which decides when they block requests. Undefined without a v2 key,
+   * The key's credits, read from the gateway, which decides when they block requests. Undefined without a key,
    * or when the gateway doesn't answer: callers then show no credits state rather than guess.
    */
   async fetchCredits(): Promise<MastraGatewayCredits | undefined> {
     const apiKey = this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY'];
-    if (!apiKey || !this.isV2()) return undefined;
+    if (!apiKey) return undefined;
     try {
       const response = await (this.config?.customFetch ?? fetch)(`${this.getBaseUrl()}/v1/credits`, {
         headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
