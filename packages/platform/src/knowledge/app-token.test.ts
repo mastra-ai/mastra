@@ -80,3 +80,29 @@ it('never downgrades an explicit missing app token to an owner credential', () =
   expect(() => new PlatformKnowledge({ ...options, appToken: undefined })).toThrow(/appToken/);
   expect(() => new PlatformKnowledge({ ...options, accessToken: 'owner' })).toThrow(/appToken/);
 });
+
+it('snapshots concrete run scopes and requires a narrowing-aware endpoint on every operation', async () => {
+  const scopes = ['client:acme:matter-1'];
+  const send = vi.fn(async () => new Response(encodeKnowledgeTransport({ result: [] })));
+  vi.stubGlobal('fetch', send);
+  const client = new PlatformKnowledge({ ...options, scopes });
+  scopes.push('client:acmecorp:matter-1');
+  const input = { query: 'rules', read: 'all' as const };
+  await client.searchPages(input);
+  await client.getPage({ id: 'a', read: 'all' });
+  expect(send).toHaveBeenCalledTimes(2);
+  for (const [operation, args] of [
+    ['searchPages', input],
+    ['getPage', { id: 'a', read: 'all' }],
+  ] as const) {
+    expect(send).toHaveBeenCalledWith(
+      `http://localhost/v1/knowledge/scope-test/app/operations/scoped.${operation}`,
+      expect.objectContaining({
+        body: encodeKnowledgeTransport({ input: { scopes: ['client:acme:matter-1'], input: args } }),
+      }),
+    );
+  }
+  expect(() => new PlatformKnowledge({ instanceId: options.instanceId, accessToken: 'host', scopes: [] })).toThrow(
+    /appToken/,
+  );
+});
