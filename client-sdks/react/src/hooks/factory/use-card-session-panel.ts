@@ -1,4 +1,10 @@
-import type { InstalledBoardInfo, LinkedRepositoryPayload, PullRequestSubscription, WorkItem } from '@mastra/client-js';
+import type {
+  BoardCatalogResponse,
+  InstalledBoardInfo,
+  LinkedRepositoryPayload,
+  PullRequestSubscription,
+  WorkItem,
+} from '@mastra/client-js';
 import { useMemo } from 'react';
 
 import { useCardControls } from './use-card-controls';
@@ -50,6 +56,8 @@ export interface CardSessionDraft {
   /** The project's boards; undefined when they couldn't be read. */
   boards: readonly InstalledBoardInfo[] | undefined;
   boardsFailed: boolean;
+  /** The agents a phase may name, the default one first. Undefined until read, and from a server older than phase agents. */
+  agents: BoardCatalogResponse['agents'];
 }
 
 /** What the session panel's body shows once every section it holds has been read. */
@@ -101,7 +109,7 @@ export function useCardSessionPanel(
   // Only a card's stage bar reads who holds the cards and moves them.
   const shownCard = draftId ? draftCard.item : sessionCard.item;
   const controls = useCardControls(shownCard ? factoryProjectId : undefined, viewerId);
-  const { item: draftItem, board: draftBoard, catalog } = draftCard;
+  const { item: draftItem, board: draftBoard, catalog, agents: draftAgents } = draftCard;
   const draftBoardsFailed = catalog.data === undefined && catalog.error !== null;
 
   const draft = useMemo<CardSessionDraft | undefined>(
@@ -112,9 +120,10 @@ export function useCardSessionPanel(
             board: draftBoard,
             boards: catalog.data ?? (draftBoardsFailed ? undefined : []),
             boardsFailed: draftBoardsFailed,
+            agents: draftAgents,
           }
         : undefined,
-    [draftId, draftItem, draftBoard, catalog.data, draftBoardsFailed],
+    [draftId, draftItem, draftBoard, catalog.data, draftBoardsFailed, draftAgents],
   );
 
   const repository = subscriptions?.session.repository;

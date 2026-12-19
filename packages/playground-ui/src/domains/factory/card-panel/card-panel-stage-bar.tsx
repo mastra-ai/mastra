@@ -1,5 +1,5 @@
 import { BUSY_CARD_MOVE_REFUSAL, phaseMayStartRun } from '@internal/factory-contract';
-import type { InstalledBoardInfo, InstalledPhaseInfo, WorkItem } from '@mastra/client-js';
+import type { BoardCatalogResponse, InstalledBoardInfo, InstalledPhaseInfo, WorkItem } from '@mastra/client-js';
 
 import {
   CardStageBar as SharedCardStageBar,
@@ -9,6 +9,7 @@ import {
   useCardMoves,
 } from '../index';
 import type { CardStagePhase, PullRequestSubscription } from '../index';
+import { phaseAgentName } from '../rules/phase-summary';
 import { elapsedLabel } from '../session';
 import type { CardControls } from './card-controls';
 import { cardStages, enteredCurrentStageAt, stageBlockReason, stageDescription } from './card-stage-bar';
@@ -21,6 +22,7 @@ export function CardPanelStageBar({
   item,
   sessionItems,
   board,
+  agents,
   controls: { data, actions },
   repository,
   subscriptions = NO_SUBSCRIPTIONS,
@@ -29,6 +31,8 @@ export function CardPanelStageBar({
   item: WorkItem;
   sessionItems: readonly WorkItem[];
   board: InstalledBoardInfo;
+  /** The catalog's agents, the default one first. A phase another agent runs names it; without them none does. */
+  agents?: BoardCatalogResponse['agents'];
   /** Who holds the card, and the moves the host sends: `useCardControls` from `@mastra/react`. */
   controls: CardControls;
   /** The session's repository slug. */
@@ -56,6 +60,7 @@ export function CardPanelStageBar({
   const shared = (phase: InstalledPhaseInfo, blockedReason?: string): CardStagePhase => ({
     id: phase.id,
     name: installedPhaseName(phase),
+    agent: phaseAgentName(phase, agents),
     kind: phase.kind,
     icon: phase.icon,
     description: stageDescription(board, item, phase, openContext, { repository, subscriptions }),

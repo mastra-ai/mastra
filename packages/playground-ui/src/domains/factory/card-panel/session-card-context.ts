@@ -1,4 +1,4 @@
-import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
+import type { BoardCatalogResponse, InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 
 import { createContext, useContext } from 'react';
 
@@ -9,6 +9,11 @@ export interface SessionCardState {
   board: InstalledBoardInfo | undefined;
   /** The project's boards; undefined until the host has read them. */
   boards: readonly InstalledBoardInfo[] | undefined;
+  /**
+   * The agents the boards' phases may name, the default one first: the stage bar names the agent that runs
+   * a phase, unless it is the default. Undefined until read, and from a server older than phase agents.
+   */
+  agents?: BoardCatalogResponse['agents'];
 }
 
 /** A thread with no card. */

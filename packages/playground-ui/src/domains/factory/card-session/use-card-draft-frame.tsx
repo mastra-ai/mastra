@@ -1,4 +1,4 @@
-import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
+import type { BoardCatalogResponse, InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
 import type { CardControls } from '../card-panel/card-controls';
@@ -13,6 +13,8 @@ export interface CardDraftFrameCard {
   item: WorkItem | undefined;
   /** The board the card sits on. */
   board: InstalledBoardInfo | undefined;
+  /** The catalog's agents, the default one first: the stage bar names the agent that runs a phase, unless it is the default. */
+  agents?: BoardCatalogResponse['agents'];
 }
 
 export interface CardDraftFrameValues {
@@ -22,16 +24,21 @@ export interface CardDraftFrameValues {
   controls?: CardControls;
 }
 
-/** The header and panel of `draft`'s page: the card's stage bar, and the card. Undefined without a draft. */
+/**
+ * The header and panel of `draft`'s page: the session's agent when the host names one (`SessionHost.agentName`),
+ * the card's stage bar, and the card. Undefined without a draft.
+ */
 export function useCardDraftFrame(
   draft: CardDraftFrameCard | undefined,
   { overview, controls }: CardDraftFrameValues = {},
 ): SessionFrameSlots | undefined {
-  const { factoryProjectId } = useSessionHost();
+  const { factoryProjectId, agentName } = useSessionHost();
   if (!draft || !factoryProjectId) return undefined;
-  const { item, board } = draft;
+  const { item, board, agents } = draft;
 
   return {
+    // The thread the draft starts keeps the same title, so a Start doesn't change the header.
+    title: agentName,
     panel: item
       ? {
           subject: lead => <PanelSubject lead={lead} title={item.title} />,
@@ -40,7 +47,7 @@ export function useCardDraftFrame(
       : undefined,
     headerCenter:
       item && board && controls ? (
-        <CardPanelStageBar item={item} sessionItems={[item]} board={board} controls={controls} />
+        <CardPanelStageBar item={item} sessionItems={[item]} board={board} agents={agents} controls={controls} />
       ) : undefined,
   };
 }
