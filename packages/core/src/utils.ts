@@ -200,9 +200,7 @@ export async function* maskStreamTags(
     // The chunk completing a split opening tag can carry body text too, eg "Hello <sec" + "ret>hidden</secret>"
     const bufferTagStart = buffer.indexOf('<');
     const bufferHasTag =
-      !chunkHasTag &&
-      isBuffering &&
-      (startsWith(openTag, buffer) || (bufferTagStart !== -1 && buffer.slice(bufferTagStart).startsWith(openTag)));
+      !chunkHasTag && isBuffering && bufferTagStart !== -1 && buffer.slice(bufferTagStart).startsWith(openTag);
 
     let toYieldBeforeMaskedStartTag = ``;
     // Check if we should start masking chunks
