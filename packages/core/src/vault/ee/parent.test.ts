@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
+import { SecretBox } from './secret-box';
 import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
 import type { CredentialSourceRequest } from './index';
@@ -73,7 +74,7 @@ it('encrypts source grant secrets and hands them only to the source', async () =
   });
   expect(seen[0]!.secret).toBe('service-account-json');
 
-  // A ciphertext moved onto another grant does not decrypt: it is bound to the grant id.
+  // A row written directly to storage fails closed: the tampered grant's MAC no longer verifies.
   const other = await vault.grants.create({
     ...scope,
     userId: 'bob',
@@ -88,6 +89,13 @@ it('encrypts source grant secrets and hands them only to the source', async () =
     target: { type: 'server', serverId: 'api' },
   });
   expect(await check(bobToken)).toMatchObject({ ok: false });
+});
+
+it('binds a sealed secret to its grant id, independently of the grant signature', async () => {
+  const box = new SecretBox('e'.repeat(32));
+  const sealed = await box.seal('service-account-json', 'grant-a');
+  expect(await box.open(sealed, 'grant-a')).toBe('service-account-json');
+  await expect(box.open(sealed, 'grant-b')).rejects.toThrow();
 });
 
 it('refuses source grant secrets without an encryption key', async () => {
