@@ -13,3 +13,5 @@ Pass a trusted importer name and stable account in `withdrawalResolver`'s `bindi
 Guarded importers can use the store clock for leases and save validated property schemas.
 
 Rotate a bound namespace with `rotateResolver` by supplying all source identities and `additionalBindings`, including profiles without sources. The new key retains prior withdrawal records.
+
+Guarded importers verify the original run binding and source withdrawal state before replaying a flush receipt.

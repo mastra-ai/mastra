@@ -135,10 +135,15 @@ export async function linkImportedItem(tx: KnowledgeStorage, sequenceId: string,
   await ledger.capture(entity);
 }
 
+// Ledger support alone does not mean a host opted into checked reads.
+export function requiresImportSourceCheck(tx: KnowledgeStorage) {
+  return guarded.size > 0 && guarded.has(tx.getStorageIsolationKey());
+}
+
 export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImporterOp[], bindingId?: string) {
   const resolve: Resolver | undefined = Reflect.get(tx, resolver);
   if (!resolve) {
-    if (guarded.size && guarded.has(tx.getStorageIsolationKey())) return unsupported();
+    if (requiresImportSourceCheck(tx)) return unsupported();
     return;
   }
   const importer = boundImporter(resolve);
