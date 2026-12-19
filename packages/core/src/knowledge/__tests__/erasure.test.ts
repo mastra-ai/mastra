@@ -1,4 +1,5 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import type { PurgeEvent, PurgeHost } from '@mastra/core/knowledge';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
@@ -8,7 +9,6 @@ import {
   withdrawalResolver,
 } from '../../storage/domains/knowledge/withdrawal-ledger';
 import { InMemoryStore } from '../../storage/mock';
-import type { PurgeEvent, PurgeHost } from '@mastra/core/knowledge';
 
 const provenance = { author: 'host' };
 describe('closed erasure gates', () => {

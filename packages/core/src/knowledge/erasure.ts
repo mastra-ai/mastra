@@ -4,7 +4,8 @@ import type { KnowledgeStorage } from '../storage/domains/knowledge';
 import { KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge/base';
 import type { Inventory } from '../storage/domains/knowledge/erasure-rows';
 import { requireLedger, tenantRows } from '../storage/domains/knowledge/withdrawal-ledger';
-import type { SemanticManifest } from './semantic-manifest';
+import type { MastraVector } from '../vector';
+import { SemanticManifest } from './semantic-manifest';
 
 type Ledger = ReturnType<typeof requireLedger>;
 type Stamp = Awaited<ReturnType<Ledger['readStamp']>>;
@@ -64,9 +65,29 @@ export interface PurgeHost {
   invalidate(tx: KnowledgeStorage, id: string, decision: string): Promise<void>;
   parts(group: string): Promise<string[]>;
   erasePart(part: string, job: string): Promise<void>;
-  manifests: SemanticManifest[];
+  manifests: PurgeManifest[];
   resolve?: Parameters<Ledger['inTransaction']>[1];
 }
+
+interface PurgeManifest {
+  readonly store: KnowledgeStorage;
+  readonly namespace: string;
+  queueErasure(tx: KnowledgeStorage, inventory: Inventory): Promise<void>;
+  verifyErasure(pages: string[], notes: string[]): Promise<void>;
+}
+
+/** Trusted hosted-erasure entry for one vector store. Erasure remains disabled by default. */
+export function createPurgeManifest(store: KnowledgeStorage, vector: MastraVector): PurgeManifest {
+  // Purge scans every model generation by vector ID. It never embeds or selects a model.
+  const manifest = new SemanticManifest(store, vector, 'purge', () => false);
+  return {
+    store,
+    namespace: manifest.namespace,
+    queueErasure: (tx, inventory) => manifest.queueErasure(tx, inventory),
+    verifyErasure: (pages, notes) => manifest.verifyErasure(pages, notes),
+  };
+}
+
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('Erasure fence closed');
 }

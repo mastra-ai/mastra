@@ -897,7 +897,7 @@ export class Knowledge extends MastraBase {
 }
 
 export * from '../storage/domains/knowledge';
-export { Erasure } from './erasure';
+export { Erasure, createPurgeManifest } from './erasure';
 export type { PurgeHost, PurgeEvent } from './erasure';
 export type { KnowledgeInstructionParts, KnowledgeInstructionsOption } from './instructions';
 /** Read-only readers over the schema-4 page store, for browsing UIs. */
