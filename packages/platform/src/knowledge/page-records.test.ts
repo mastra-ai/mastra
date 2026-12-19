@@ -1,0 +1,126 @@
+import { createServer } from 'node:http';
+import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
+import { expect, it, onTestFinished } from 'vitest';
+import { PlatformKnowledge } from './index';
+
+const facts = { schema: 'tickets', type: 'ticket', properties: { done: false } };
+const record = {
+  ...facts,
+  schemaBinding: {
+    name: 'tickets',
+    version: 1 as const,
+    revision: 'private',
+    fingerprint: 'abc',
+    typeId: 'ticket',
+    strict: true,
+  },
+};
+const provenance = { author: 'host' };
+const create = { parentId: 'root', name: 'Ticket', provenance };
+const update = { id: 'p', expectedVersion: 3, body: 'Hi', provenance };
+const move = { id: 'p', expectedVersion: 3, parentId: 'dest', provenance };
+const summary = { id: 'p', version: 3 };
+const header = 'x-mastra-knowledge-page-records';
+async function service(...responses: { status?: number; echo?: boolean; body?: unknown }[]) {
+  const calls: { operation: string; input: unknown; protocol: unknown }[] = [];
+  const server = createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    calls.push({
+      operation: req.url!.split('/operations/')[1]!,
+      input: JSON.parse(data).input,
+      protocol: req.headers[header],
+    });
+    const { status = 200, echo = true, body = { result: summary } } = responses.shift() ?? {};
+    if (echo) res.setHeader(header, '1');
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
+  const store = await new PlatformKnowledge({
+    apiUrl: `http://127.0.0.1:${address.port}`,
+    instanceId: 'test',
+    accessToken: 'test',
+  }).getStorage();
+  return { store, calls };
+}
+
+it('sends only public page facts to guarded writes and leaves facts unchanged on move', async () => {
+  const { store, calls } = await service();
+  await store.createPage({ ...create, record });
+  await store.updatePage({ ...update, record });
+  await store.movePage({ ...move, record });
+  await store.createPage(create);
+  await store.updatePage(update);
+  await store.movePage(move);
+  expect(calls).toEqual([
+    { operation: 'createPageWithRecord', input: { ...create, ...facts }, protocol: '1' },
+    { operation: 'updatePageWithRecord', input: { ...update, ...facts }, protocol: '1' },
+    { operation: 'movePageWithRecord', input: move, protocol: '1' },
+    { operation: 'createPage', input: create, protocol: '1' },
+    { operation: 'updatePage', input: update, protocol: '1' },
+    { operation: 'movePage', input: move, protocol: '1' },
+  ]);
+});
+it.each([
+  { echo: false },
+  { status: 403, body: { name: 'KnowledgeUnsupportedCapabilityError', detail: 'Unavailable' } },
+  { status: 404, body: { detail: 'Knowledge operation not found' } },
+])('requires support on the write itself without falling back: %j', async failure => {
+  const { store, calls } = await service({ body: { result: { pages: [] } } }, failure);
+  await store.listPages({ read: 'all' });
+  await expect(store.updatePage({ ...update, record })).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+  expect(calls.map(c => c.operation)).toEqual(['listPages', 'updatePageWithRecord']);
+});
+it('rejects strict creation without sending a record', async () => {
+  const { store, calls } = await service();
+  await expect(store.createPage({ ...create, record: { requireStrictPages: true } })).rejects.toBeInstanceOf(
+    KnowledgeUnsupportedCapabilityError,
+  );
+  expect(calls).toEqual([]);
+});
+it.each([record, { requireStrictPages: true }])('refuses sequence pages with record %j', async pageRecord => {
+  const { store, calls } = await service();
+  await expect(
+    store.createSequencePage({ page: { ...create, record: pageRecord }, sequence: {} }),
+  ).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+  expect(calls).toEqual([]);
+});
+it('hydrates echoed path and id hits with the server pin under the same read scope', async () => {
+  const detail = { body: { result: { ...summary, ...record } } };
+  const { store, calls } = await service({}, detail, {}, detail, { echo: false });
+  const read = { addresses: ['org:acme'], prefixes: [], children: [] };
+  const input = { id: 'p', read };
+  expect(await store.getPageByPath({ scopeId: 'org', path: ['ticket'], read })).toEqual(detail.body.result);
+  expect(await store.getPage(input)).toEqual(detail.body.result);
+  expect(await store.getPage(input)).toEqual(summary);
+  expect(calls.filter(c => c.operation === 'getPageWithRecord')).toEqual(
+    Array(2).fill({ operation: 'getPageWithRecord', input, protocol: '1' }),
+  );
+});
+it.each([{ id: 'other', version: 3 }, { id: 'p', version: 4 }, null])(
+  'refuses a mismatched detail row %j',
+  async result => {
+    const { store } = await service({}, { body: { result } });
+    await expect(store.getPage({ id: 'p', read: 'all' })).rejects.toBeInstanceOf(KnowledgeConflictError);
+  },
+);
+it('does not treat a detail response without an echo as a plain page', async () => {
+  const { store } = await service({}, { echo: false });
+  await expect(store.getPage({ id: 'p', read: 'all' })).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+});
+it('preserves the invalid field and version conflict from guarded writes', async () => {
+  const { store } = await service(
+    { status: 400, body: { name: 'PageRecordInvalidError', field: 'properties.done', detail: 'Invalid value' } },
+    { status: 409, body: { name: 'KnowledgeConflictError', detail: 'Changed' } },
+  );
+  await expect(store.updatePage({ ...update, record })).rejects.toMatchObject({
+    name: 'PageRecordInvalidError',
+    field: 'properties.done',
+    status: 400,
+  });
+  await expect(store.movePage({ ...move, record })).rejects.toBeInstanceOf(KnowledgeConflictError);
+});
