@@ -27,6 +27,12 @@ export function toLiveParameters(root: JSONSchema7): Record<string, unknown> {
       if (schema[key] !== undefined) result[key] = schema[key];
     }
 
+    // The AI SDK forwards minLength directly, but Live only receives the OpenAPI subset.
+    if (schema.minLength !== undefined && schema.minLength > 0) {
+      const note = `At least ${schema.minLength} character${schema.minLength === 1 ? '' : 's'}.`;
+      result.description = schema.description ? `${schema.description} ${note}` : note;
+    }
+
     // The Gemini compatibility layer already supplies an enum for a string literal.
     const types = Array.isArray(schema.type) ? schema.type : schema.type ? [schema.type] : [];
     const nonNull = types.filter(type => type !== 'null');
