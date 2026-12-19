@@ -1,5 +1,4 @@
-import { it, expect, vi } from 'vitest';
-import { noopLogger } from '../../../../logger/noop-logger';
+import { it, expect } from 'vitest';
 import { MockMemory } from '../../../../memory/mock';
 import type { InputProcessor, OutputProcessor } from '../../../../processors';
 import {
@@ -74,57 +73,37 @@ describeForAllEngines('AIMock loop scenario: memory save rules', engine => {
     expect(JSON.stringify(messages)).toContain('OM_DISABLED_REPLY');
   });
 
-  // The regular agent fails the run with PROCESSOR_WORKFLOW_FAILED whether or not
-  // observational memory is on, so only the durable finish path is checked here.
-  it.skipIf(!isDurableEngineVariant(engine))(
-    'saves the turn when an output processor fails and observational memory is switched off',
-    async () => {
-      const memory = new MockMemory();
-      const threadId = 'om-disabled-output-error-thread';
-      const resourceId = 'om-disabled-output-error-resource';
-      await newThread(memory, threadId, resourceId);
-      const failing: OutputProcessor = {
-        id: 'failing-output-processor',
-        processOutputResult: async () => {
-          throw new Error('OUTPUT_PROCESSOR_FAILURE');
-        },
-      };
-      const warn = vi.spyOn(noopLogger, 'warn');
+  // #33470: durable agents used to log and release the unchecked answer here.
+  it('fails the turn when an output processor fails and observational memory is switched off', async () => {
+    const memory = new MockMemory();
+    const threadId = 'om-disabled-output-error-thread';
+    const resourceId = 'om-disabled-output-error-resource';
+    await newThread(memory, threadId, resourceId);
+    const failing: OutputProcessor = {
+      id: 'failing-output-processor',
+      processOutputResult: async () => {
+        throw new Error('OUTPUT_PROCESSOR_FAILURE');
+      },
+    };
 
-      try {
-        const { output } = await runLoopScenario({
-          engine,
-          llm: getMock(),
-          prompt: 'OUTPUT_ERROR_PROMPT',
-          memory,
-          threadId,
-          resourceId,
-          outputProcessors: [failing],
-          memoryOptions: { observationalMemory: { enabled: false } },
-          fixtures: llm => {
-            llm.on({ endpoint: 'chat' }, { content: 'OUTPUT_ERROR_REPLY' });
-          },
-        });
-        await output.consumeStream();
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'OUTPUT_ERROR_PROMPT',
+      memory,
+      threadId,
+      resourceId,
+      outputProcessors: [failing],
+      memoryOptions: { observationalMemory: { enabled: false } },
+      expectStreamError: true,
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'OUTPUT_ERROR_REPLY' });
+      },
+    });
+    await output.consumeStream().catch(() => {});
 
-        await expect
-          .poll(async () => (await memory.recall({ threadId, resourceId })).messages.map(m => m.role))
-          .toEqual(['user', 'assistant']);
-        const { messages } = await memory.recall({ threadId, resourceId });
-        expect(JSON.stringify(messages[0]?.content)).toContain('OUTPUT_ERROR_PROMPT');
-        expect(JSON.stringify(messages[1]?.content)).toContain('OUTPUT_ERROR_REPLY');
-        // Inngest finishes the run on its shared Mastra, which logs to the default console logger.
-        if (engine !== 'inngest') {
-          expect(warn).toHaveBeenCalledWith(
-            '[DurableAgent] Error running output processors',
-            expect.objectContaining({ error: expect.objectContaining({ message: 'OUTPUT_PROCESSOR_FAILURE' }) }),
-          );
-        }
-      } finally {
-        warn.mockRestore();
-      }
-    },
-  );
+    expect(String(output.error)).toContain('OUTPUT_PROCESSOR_FAILURE');
+  });
 
   it('saves the user message and the error when an input processor throws', async () => {
     for (const rotate of [false, true]) {

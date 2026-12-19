@@ -140,6 +140,12 @@ function resolveOutputText(messageList: MessageList): string {
   return lastResponseMessage ? coreContentToString(lastResponseMessage.content) : '';
 }
 
+/** A failed MessageHistory save, which the strict queue flush retries. */
+function isMessageHistoryFailure(error: unknown): boolean {
+  const details = (error as { details?: { failedStepId?: unknown } } | undefined)?.details;
+  return details?.failedStepId === 'processor:message-history';
+}
+
 /**
  * Run the side effects that happen after the durable agentic loop reaches its
  * terminal state. Every durable engine calls this before emitting its finish
@@ -455,10 +461,11 @@ export async function runDurableFinishSideEffects({
           },
         };
       }
-      effectiveLogger.warn('[DurableAgent] Error running output processors', { runId, error });
-      // Ordinary history can retry through the strict queue flush below. OM owns
-      // its final write and skips that flush, so its failure must propagate here.
-      if (durableState?.observationalMemory) throw error;
+      // Match Agent: a failing output processor (e.g. a guardrail whose backend is down)
+      // fails the turn instead of releasing the unchecked answer (#33470). A failed history
+      // save is retried by the strict queue flush below, unless OM owns the final write.
+      if (durableState?.observationalMemory || !isMessageHistoryFailure(error)) throw error;
+      effectiveLogger.warn('[DurableAgent] Error saving message history', { runId, error });
     }
   }
 

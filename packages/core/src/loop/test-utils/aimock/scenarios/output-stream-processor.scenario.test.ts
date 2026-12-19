@@ -1061,8 +1061,9 @@ describeForAllEngines('Support agent output stream processors', engine => {
   // after a tool step, durable and evented keep the order lookup plus the error; the plain Agent
   // saves no assistant message at all, losing the completed lookup. (With only the stream hook
   // throwing, every engine already keeps both.) Pinned on plain until it matches.
-  const plain = engine === 'normal' || engine === 'fs';
-  (plain ? it.fails : it)('a crash after an order lookup keeps the lookup and the error (COR-1414)', async () => {
+  // Every engine now fails the turn when processOutputResult throws (#33470), before history
+  // saves, so the lookup is lost too. Pinned until a failed turn keeps its earlier steps.
+  it.fails('a crash after an order lookup keeps the lookup and the error (COR-1414)', async () => {
     const memory = new MockMemory();
     const lookupOrder = createTool({
       id: 'lookupOrder',
@@ -1092,39 +1093,35 @@ describeForAllEngines('Support agent output stream processors', engine => {
     expect(saved.flatMap(m => m.content.parts.map(p => p.type))).toEqual(['tool-invocation', 'step-start', 'error']);
   });
 
-  // Technical: COR-1414. A redactor that only implements processOutputResult and throws must fail
-  // closed. Durable and evented log the error, finish with 'stop', and save and return the raw
-  // card. Pinned there until the engines agree on processOutputResult failures.
-  (isDurableEngineVariant(engine) ? it.fails : it)(
-    'a redactor crashing on the final answer never saves or returns the card number (COR-1414)',
-    async () => {
-      const memory = new MockMemory();
-      const crashOnResult: Processor = {
-        id: 'card-redactor',
-        processOutputResult: () => {
-          throw new Error('redactor crashed');
-        },
-      };
+  // Technical: COR-1414, #33470. A redactor that only implements processOutputResult and throws
+  // must fail closed on every engine.
+  it('a redactor crashing on the final answer never saves or returns the card number (COR-1414)', async () => {
+    const memory = new MockMemory();
+    const crashOnResult: Processor = {
+      id: 'card-redactor',
+      processOutputResult: () => {
+        throw new Error('redactor crashed');
+      },
+    };
 
-      const { output, streamError } = await runLoopScenario({
-        engine,
-        llm: getMock(),
-        prompt: CUSTOMER_QUESTION,
-        memory,
-        ...THREAD,
-        expectStreamError: true,
-        outputProcessors: [crashOnResult],
-        fixtures: llm => {
-          llm.on({ endpoint: 'chat' }, { content: CARD_REPLY });
-        },
-      });
+    const { output, streamError } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      memory,
+      ...THREAD,
+      expectStreamError: true,
+      outputProcessors: [crashOnResult],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: CARD_REPLY });
+      },
+    });
 
-      const failure = streamError ?? output.error;
-      expect(JSON.stringify(failure) + String(failure)).toContain('redactor crashed');
-      expect(await output.text.catch(() => '')).not.toContain('4111');
-      expect(JSON.stringify((await memory.recall(THREAD)).messages)).not.toContain('4111 1111');
-    },
-  );
+    const failure = streamError ?? output.error;
+    expect(JSON.stringify(failure) + String(failure)).toContain('redactor crashed');
+    expect(await output.text.catch(() => '')).not.toContain('4111');
+    expect(JSON.stringify((await memory.recall(THREAD)).messages)).not.toContain('4111 1111');
+  });
 
   // Technical: processOutputStep abort({ retry: true, metadata }) must surface the reason,
   // metadata and processor id on the retried step-finish, emit one data-signal before the next
