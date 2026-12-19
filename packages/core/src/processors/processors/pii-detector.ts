@@ -1208,6 +1208,11 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
       }
       const textContent = textPart.payload.text;
       if (!textContent.trim()) {
+        // Emitting whitespace while earlier text is held would reorder the output
+        if (this.hasLLMOnlyTypes && state._piiBuffer) {
+          state._piiBuffer += textContent;
+          return null;
+        }
         return textPart;
       }
 

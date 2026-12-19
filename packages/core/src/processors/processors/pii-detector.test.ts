@@ -1722,6 +1722,37 @@ describe('PIIDetector', () => {
       },
     );
 
+    it('keeps a whitespace chunk in order behind held text', async () => {
+      const model = setupMockModel(createMockPIIResult([], [], undefined));
+      const detector = new PIIDetector({ model, strategy: 'block', detectionTypes: ['aadhaar'] });
+      const state: Record<string, any> = {};
+      const out: string[] = [];
+      const collect = (r: any) => {
+        if (r?.type === 'text-delta') out.push(r.payload.text);
+      };
+
+      for (const text of ['Hello', ' ', 'world']) {
+        collect(
+          await detector.processOutputStream({
+            part: { type: 'text-delta', payload: { id: 'test-id', text }, runId: 'test-run-id', from: ChunkFrom.AGENT },
+            streamParts: [],
+            state,
+            abort: vi.fn() as any,
+          }),
+        );
+      }
+      collect(
+        await detector.processOutputStream({
+          part: { type: 'step-finish' as any, payload: {}, runId: 'test-run-id', from: ChunkFrom.AGENT },
+          streamParts: [],
+          state,
+          abort: vi.fn() as any,
+        }),
+      );
+
+      expect(out.join('')).toBe('Hello world');
+    });
+
     it('should flush buffer on sentence boundary during streaming', async () => {
       let llmCallCount = 0;
       const model = new MockLanguageModelV1({
