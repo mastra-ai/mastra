@@ -343,7 +343,13 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
       get(target, key) {
         if (key === 'withdrawals') return ledger;
         if (key === 'getCapabilities')
-          return () => ({ ...target.getCapabilities(), supportsIndexRecords: false, supportsExplicitReset: false });
+          return () => ({
+            ...target.getCapabilities(),
+            supportsIndexRecords: false,
+            supportsExplicitReset: false,
+            supportsActivityDateRange: false,
+            supportsActivityAscending: false,
+          });
         if (key === 'importers') return importers;
         if (key === resolver) return resolve;
         if (key === 'sequences') return sequences;
