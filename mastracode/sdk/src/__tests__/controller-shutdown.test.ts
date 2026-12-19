@@ -342,6 +342,18 @@ describe('createSession() while shutdown() runs', () => {
     await expect(creation).rejects.toThrow('Mastra Code is shutting down');
     expect(sessionRegistered()).toBe(false);
   });
+
+  it('reports a failure to tear down a session whose creation raced shutdown()', async () => {
+    const { directory, settingsPath } = scratch();
+    const code = await boot(directory, settingsPath);
+    const resourceId = code.session.identity.getResourceId();
+    const failure = new Error('lock release failed');
+    vi.spyOn(code.controller, 'deleteSession').mockRejectedValueOnce(failure);
+
+    const creation = code.controller.createSession({ resourceId });
+    await expect(code.shutdown()).rejects.toMatchObject({ errors: expect.arrayContaining([failure]) });
+    await expect(creation).rejects.toThrow('Mastra Code is shutting down');
+  });
 });
 
 const pgUrl = process.env.MASTRACODE_TEST_PG_URL;

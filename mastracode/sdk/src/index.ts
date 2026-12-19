@@ -2152,13 +2152,17 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // AgentController has no closed state: a createSession() racing a deletion retries and hands back a fresh
   // session. Refuse new sessions once shutdown() starts, so none outlives the storage it runs on.
   const createSession = controller.createSession.bind(controller);
+  const racedTeardownErrors: unknown[] = [];
   const shuttingDownError = () => new Error('Mastra Code is shutting down; it cannot create a new session.');
   controller.createSession = (...args) => {
     if (lifecycle.signal.aborted) return Promise.reject(shuttingDownError());
     const creation = (async () => {
       const session = await createSession(...args);
       if (!lifecycle.signal.aborted) return session;
-      await controller.deleteSession({ sessionId: session.identity.getId() }).catch(() => false);
+      await controller.deleteSession({ sessionId: session.identity.getId() }).catch(error => {
+        // Core deregisters the session even when its teardown fails, so shutdown() could not see this otherwise.
+        racedTeardownErrors.push(error);
+      });
       throw shuttingDownError();
     })();
     pendingSessionCreations.add(creation);
@@ -2285,9 +2289,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     );
     // A creation still in flight deletes its own session before settling.
     await Promise.allSettled([...pendingSessionCreations]);
-    await settle(
-      ...[...liveSessions].map(session => () => controller.deleteSession({ sessionId: session.identity.getId() })),
-    );
+    const sessions = [...liveSessions];
+    await settle(...sessions.map(session => () => controller.deleteSession({ sessionId: session.identity.getId() })));
+    errors.push(...racedTeardownErrors.splice(0));
 
     await settle(
       () => mcpManager?.disconnect(),
