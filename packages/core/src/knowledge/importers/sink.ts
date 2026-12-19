@@ -21,12 +21,12 @@ import {
   MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH,
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
-import { checkImportSources } from '../../storage/domains/knowledge/withdrawal';
 import {
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
   KnowledgeSequenceSchemaInvalidError,
 } from '../../storage/domains/knowledge/schemas';
+import { checkImportSources } from '../../storage/domains/knowledge/withdrawal';
 import type { KnowledgeItemLinkTargets } from '../links';
 import {
   KnowledgeLinkRefreshIncompleteError,

@@ -157,6 +157,12 @@ export async function linkImportedItem(tx: KnowledgeStorage, sequenceId: string,
   await ledger.capture(entity);
 }
 
+// A verified flush already holds the structure lock. Never reopen the root store to resolve its schema.
+const flushSchemaReaders = new WeakMap<KnowledgeStorage, (name: string) => Promise<Record<string, unknown>>>();
+export function verifiedImportSchema(storage: KnowledgeStorage, name: string) {
+  return flushSchemaReaders.get(storage)?.(name);
+}
+
 // Only checked transaction views participate. Never expose their underlying importer store.
 const flushTransactions = new WeakMap<KnowledgeStorage, { raw: KnowledgeStorage; view: () => KnowledgeStorage }>();
 // Only a successful registration under the writer guard permits lease reclamation.
@@ -591,6 +597,12 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           });
       },
     });
+    if (inside && flush) {
+      flushSchemaReaders.set(checked, async name => {
+        const schemas = await raw.getSchemas();
+        return Object.hasOwn(schemas, name) ? { [name]: schemas[name] } : {};
+      });
+    }
     if (inside && raw.importers) flushTransactions.set(checked, { raw, view: () => view(raw, true, strict, true) });
     strictReaders.set(checked, fn => run([], async tx => fn(view(tx, true, true))));
     return checked;

@@ -24,3 +24,5 @@ Guarded stores verify storage limits at startup and count only verified, visible
 Guarded leased imports still record refusals without allowing public refusal reads or writes.
 
 Guarded importers can finish a committed run and release its lease after unrelated withdrawals without exposing binding state or receipt history.
+
+Guarded importers resolve the named page schema within the verified flush transaction so strict replay does not wait on its own lock.

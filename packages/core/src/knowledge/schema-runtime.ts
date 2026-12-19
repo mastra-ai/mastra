@@ -9,6 +9,8 @@ import {
   readKnowledgeRegistration,
 } from '../storage/domains/knowledge';
 
+import { verifiedImportSchema } from '../storage/domains/knowledge/withdrawal';
+
 /** How long the store's property schemas are reused before {@link KnowledgeSchemaRuntime.schema} reads them again. */
 export const KNOWLEDGE_STORE_SCHEMAS_TTL_MS = 30_000;
 
@@ -60,13 +62,13 @@ export class KnowledgeSchemaRuntime {
   async record(
     name: string,
     type: string | null,
-    options: { protected?: boolean; binding?: KnowledgeRecordBinding } = {},
+    options: { storage: KnowledgeStorage; protected?: boolean; binding?: KnowledgeRecordBinding },
   ) {
     checkKnowledgeSchemaRef(name, 'schema');
     if (type !== null && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
       throw new KnowledgeSequenceSchemaInvalidError('type', 'must be a local type key.');
     const path = `propertySchemas.${name}`;
-    const stored = await (await this.getStorage()).getSchemas();
+    const stored = await (verifiedImportSchema(options.storage, name) ?? (await this.getStorage()).getSchemas());
     const registered = Object.hasOwn(stored, name) ? readKnowledgeRegistration(stored[name], path) : undefined;
     const configured = Object.hasOwn(this.#config, name) ? checkKnowledgeSchema(this.#config[name], path) : undefined;
     if (registered && configured && knowledgeSchemaFingerprint(registered) !== knowledgeSchemaFingerprint(configured)) {
