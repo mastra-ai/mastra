@@ -1,5 +1,23 @@
 # mastracode
 
+## 0.53.0-alpha.1
+
+### Minor Changes
+
+- Added workspace trust for repository hooks, MCP servers and plugins. The interactive TUI asks before loading them and remembers your choice for each workspace. Run `/trust` to review or change trust without restarting. Headless runs and the SDK skip them by default. Use `--trust-workspace` or `trustWorkspace: true` to opt in. User-level configuration still loads. ([#33896](https://github.com/mastra-ai/mastra/pull/33896))
+
+### Patch Changes
+
+- Updated dependencies [[`bca77ab`](https://github.com/mastra-ai/mastra/commit/bca77ab46572fc6975918d9dca9de0efc2ca73c5), [`c47905c`](https://github.com/mastra-ai/mastra/commit/c47905c0007e14307e316c16bf1df127b862f688), [`c47905c`](https://github.com/mastra-ai/mastra/commit/c47905c0007e14307e316c16bf1df127b862f688), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`ceea065`](https://github.com/mastra-ai/mastra/commit/ceea0659e0629f18160787dc4f9b6d971b2d355c), [`174f0b8`](https://github.com/mastra-ai/mastra/commit/174f0b83fd6fe02931ee2749ea656f73d8aa430d), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`b3e96d3`](https://github.com/mastra-ai/mastra/commit/b3e96d3c718da282c91923592943b3946e7b1a15), [`e792451`](https://github.com/mastra-ai/mastra/commit/e7924517826b0a45a60505e86e7f4051e505728e), [`1cd63bc`](https://github.com/mastra-ai/mastra/commit/1cd63bccbbc5c51e55ac733629b3003ce9fbd4e4), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f), [`9e7b5bd`](https://github.com/mastra-ai/mastra/commit/9e7b5bdb6844228889313871bbe9e5a59b145bc9), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`4dd5b80`](https://github.com/mastra-ai/mastra/commit/4dd5b80059adee97912cb1bf8f85a0e9cdf7d537), [`6f696ff`](https://github.com/mastra-ai/mastra/commit/6f696ff6211b67611066f6a6d4bf6514ccb43430), [`709d7fd`](https://github.com/mastra-ai/mastra/commit/709d7fde91825000578313a171efd5a47014bbed), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f)]:
+  - @mastra/code-sdk@1.25.0-alpha.1
+  - @mastra/observability@1.26.0-alpha.1
+  - @mastra/core@1.92.0-alpha.1
+  - @mastra/schema-compat@1.5.0-alpha.0
+  - @mastra/pg@1.42.0-alpha.1
+  - @mastra/libsql@1.36.0-alpha.1
+  - @mastra/mcp@2.13.3-alpha.0
+  - @mastra/memory@1.45.1-alpha.0
+
 ## 0.52.4-alpha.0
 
 ### Patch Changes

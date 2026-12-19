@@ -1537,7 +1537,7 @@ describe('createMastraCode', () => {
         claudeCodeGlobal: false,
         codexGlobal: false,
       },
-      { registerProcessHooks: undefined },
+      { registerProcessHooks: undefined, trustWorkspace: false },
     );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
@@ -1545,6 +1545,7 @@ describe('createMastraCode', () => {
       '.acme-code',
       undefined,
       undefined,
+      false,
     );
   });
 
@@ -1963,7 +1964,7 @@ describe('createMastraCode', () => {
         claudeCodeGlobal: false,
         codexGlobal: false,
       },
-      { registerProcessHooks: undefined },
+      { registerProcessHooks: undefined, trustWorkspace: false },
     );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
@@ -1971,6 +1972,7 @@ describe('createMastraCode', () => {
       '.acme-code',
       undefined,
       undefined,
+      false,
     );
     const agentControllerConfig = controllerConstructorMock.mock.calls[0]?.[0] as
       | { initialState?: Record<string, unknown> }
@@ -2011,7 +2013,7 @@ describe('createMastraCode', () => {
         claudeCodeGlobal: false,
         codexGlobal: false,
       },
-      { registerProcessHooks: undefined },
+      { registerProcessHooks: undefined, trustWorkspace: false },
     );
   });
 
@@ -2022,6 +2024,7 @@ describe('createMastraCode', () => {
 
     expect(createMcpManagerMock).toHaveBeenCalledWith(expect.any(String), '.mastracode', undefined, expect.anything(), {
       registerProcessHooks: false,
+      trustWorkspace: false,
     });
   });
 
@@ -2042,7 +2045,7 @@ describe('createMastraCode', () => {
         claudeCodeGlobal: true,
         codexGlobal: true,
       },
-      { registerProcessHooks: undefined },
+      { registerProcessHooks: undefined, trustWorkspace: false },
     );
   });
 

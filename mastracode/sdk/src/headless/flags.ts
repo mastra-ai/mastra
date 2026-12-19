@@ -77,6 +77,12 @@ export const FLAGS: FlagSpec[] = [
     help: 'The task to execute (required, or pipe via stdin)',
   },
   {
+    key: 'trust-workspace',
+    type: 'boolean',
+    field: 'trustWorkspace',
+    help: 'Allow this repository’s hooks, MCP servers and plugins for this run',
+  },
+  {
     key: 'continue',
     short: 'c',
     type: 'boolean',

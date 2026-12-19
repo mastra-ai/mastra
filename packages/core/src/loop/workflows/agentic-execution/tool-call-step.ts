@@ -19,6 +19,7 @@ import {
   withToolPayloadTransformProviderMetadata,
 } from '../../../tools/payload-transform';
 import { findProviderToolByName } from '../../../tools/provider-tool-utils';
+import { hasToolInputIssue, TOOL_CALL_PROVIDER_METADATA } from '../../../tools/tool-input-issue';
 import { getToolTitle } from '../../../tools/tool-title';
 import type { MastraToolInvocationOptions } from '../../../tools/types';
 import {
@@ -910,29 +911,32 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           return await raiseToolSuspension(eagerSuspensionIntent.suspendPayload, eagerSuspensionIntent.options);
         }
 
-        if (approvalGated) {
-          if (!approvalDecision && isFreshCall) {
-            const rejection = await runBeforeApprovalChecks({
-              tool,
-              input: args,
-              context: {
-                toolCallId: inputData.toolCallId,
-                toolName: inputData.toolName,
-                requestContext,
-                workspace: approvalWorkspace,
-                actor,
-              },
-              logger,
-            });
-            if (rejection) {
-              // A failed input check here is Mastra's own validation error: carry it so mapping skips the mapper.
-              return {
-                result: rejection.output,
-                ...inputData,
-                validationError: getModelFacingValidationError(rejection.output),
-              };
-            }
+        // A call the model wrapper marked as invalid is checked here too, so it is rejected before it can be
+        // scheduled as a background task.
+        if ((approvalGated || hasToolInputIssue(inputData.providerMetadata)) && !approvalDecision && isFreshCall) {
+          const rejection = await runBeforeApprovalChecks({
+            tool,
+            input: args,
+            context: {
+              toolCallId: inputData.toolCallId,
+              toolName: inputData.toolName,
+              providerMetadata: inputData.providerMetadata,
+              requestContext,
+              workspace: approvalWorkspace,
+              actor,
+            },
+            logger,
+          });
+          if (rejection) {
+            // A failed input check here is Mastra's own validation error: carry it so mapping skips the mapper.
+            return {
+              result: rejection.output,
+              ...inputData,
+              validationError: getModelFacingValidationError(rejection.output),
+            };
           }
+        }
+        if (approvalGated) {
           if (!approvalDecision) {
             await stopGoalActivity({
               agentId,
@@ -1140,6 +1144,8 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
             ? { suspendPayload: (suspendData as { toolCallSuspended?: unknown }).toolCallSuspended }
             : {}),
         };
+        // The built tool reads a problem the model wrapper found in this call from its provider metadata.
+        Object.assign(toolOptions, { [TOOL_CALL_PROVIDER_METADATA]: inputData.providerMetadata });
 
         const modelSuppliedSuspendedToolCallId = args?.suspendedToolCallId;
         const modelSuppliedSuspendedToolRunId = args?.suspendedToolRunId;

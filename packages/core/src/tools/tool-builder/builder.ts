@@ -49,6 +49,7 @@ import type { SuspendOptions } from '../../workflows';
 import { markBuilderValidatedInput } from '../builder-validation-context';
 import { createToolObserve } from '../observe';
 import { ToolStream } from '../stream';
+import { TOOL_CALL_PROVIDER_METADATA, toolInputIssueError } from '../tool-input-issue';
 import type {
   BeforeApprovalContext,
   BeforeApprovalFn,
@@ -1086,6 +1087,19 @@ export class CoreToolBuilder extends MastraBase {
 
         const parameters = inputValidationSchema ?? this.getParameters();
         let inputValidated = false;
+        const inputIssue = toolInputIssueError(
+          (execOptions as { [TOOL_CALL_PROVIDER_METADATA]?: unknown } | undefined)?.[TOOL_CALL_PROVIDER_METADATA],
+          options.name,
+        );
+        if (inputIssue) {
+          logger.warn('Tool input validation failed', logData);
+          toolSpan?.end({
+            output: inputIssue,
+            ...executionFailureTermination(inputIssue),
+            attributes: { success: false },
+          });
+          return inputIssue;
+        }
         if (!isResuming || this.injectedInputSchema) {
           const { data, error } = validateToolInput(
             parameters as StandardSchemaWithJSON | undefined,
@@ -1201,7 +1215,9 @@ export class CoreToolBuilder extends MastraBase {
     // OpenAI strict mode forces every property into `required` (nullable), which makes it
     // impossible for a model to genuinely omit a field - tools that rely on partial input
     // (e.g. working memory merge updates) need the original optionality preserved.
-    const optsOutOfStrictSchemas = 'strict' in this.originalTool && this.originalTool.strict === false;
+    const toolStrict = 'strict' in this.originalTool ? this.originalTool.strict : undefined;
+    const optsOutOfStrictSchemas = toolStrict === false;
+    let sendsNonStrictToOpenAI = false;
 
     if (model && !optsOutOfStrictSchemas && this.options.toolSchemaCompat !== false) {
       // Respect the model's own capability flag; do not disable it based solely on specificationVersion.
@@ -1214,9 +1230,22 @@ export class CoreToolBuilder extends MastraBase {
         provider: model.provider,
       };
 
+      // OpenAI only needs every field listed as required (nullable) in strict mode. Without strict, that rewrite
+      // makes the model invent values for fields it should leave out, so a tool that doesn't ask for strict keeps
+      // its optional fields and is sent with `strict: false`. Groq validates tool calls strictly, so it keeps the rewrite.
+      // AI SDK v4 (spec v1) OpenAI models with structured outputs send every tool strict and ignore the tool's own flag.
+      const v1SendsEveryToolStrict = model.specificationVersion === 'v1' && supportsStructuredOutputs;
+      sendsNonStrictToOpenAI =
+        toolStrict !== true &&
+        !v1SendsEveryToolStrict &&
+        !model.provider.includes('groq') &&
+        (new OpenAISchemaCompatLayer(modelInfo).shouldApply() ||
+          new OpenAIReasoningSchemaCompatLayer(modelInfo).shouldApply());
+      const openAIOptions = { strict: !sendsNonStrictToOpenAI };
+
       schemaCompatLayers.push(
-        new OpenAIReasoningSchemaCompatLayer(modelInfo),
-        new OpenAISchemaCompatLayer(modelInfo),
+        new OpenAIReasoningSchemaCompatLayer(modelInfo, openAIOptions),
+        new OpenAISchemaCompatLayer(modelInfo, openAIOptions),
         new GoogleSchemaCompatLayer(modelInfo),
         new AnthropicSchemaCompatLayer(modelInfo),
         new DeepSeekSchemaCompatLayer(modelInfo),
@@ -1231,7 +1260,23 @@ export class CoreToolBuilder extends MastraBase {
       parameters && !isZodType(parameters) && !isStandardSchemaWithJSON(parameters)
         ? toStandardSchema(parameters)
         : parameters;
-    const inputValidationSchema = this.buildCompatValidationSchema(originalSchema, schemaCompatLayers);
+    // A `strict: false` tool is sent as written, but an AI SDK v5 OpenAI request made strict by another tool sends it
+    // with the strict rewrite anyway (maps as key/value entries, null for left-out fields). Its schema may not be the
+    // user's to change, so its arguments are read the way OpenAI sends them; the schema sent is unchanged.
+    const validationLayers =
+      model && optsOutOfStrictSchemas && this.options.toolSchemaCompat !== false
+        ? [
+            new OpenAIReasoningSchemaCompatLayer(
+              { modelId: model.modelId, provider: model.provider, supportsStructuredOutputs: false },
+              { strict: false },
+            ),
+            new OpenAISchemaCompatLayer(
+              { modelId: model.modelId, provider: model.provider, supportsStructuredOutputs: false },
+              { strict: false },
+            ),
+          ]
+        : schemaCompatLayers;
+    const inputValidationSchema = this.buildCompatValidationSchema(originalSchema, validationLayers);
     let processedInputSchema: Schema | undefined;
 
     if (originalSchema) {
@@ -1376,7 +1421,9 @@ export class CoreToolBuilder extends MastraBase {
       requireApproval,
       needsApprovalFn,
       beforeApproval,
-      validateInput: (input: unknown) => {
+      validateInput: (input: unknown, call?: { providerMetadata?: unknown }) => {
+        const inputIssue = toolInputIssueError(call?.providerMetadata, this.options.name);
+        if (inputIssue) return { error: inputIssue };
         const validation = validateToolInput(
           (inputValidationSchema ?? originalSchema) as StandardSchemaWithJSON | undefined,
           input,
@@ -1398,7 +1445,13 @@ export class CoreToolBuilder extends MastraBase {
             this.originalTool,
             { ...this.options, description: this.originalTool.description },
             this.logType,
-            inputValidationSchema,
+            // AI SDK v4 passes the result of parameters.validate to execute. Validate against the
+            // original schema there, not the OpenAI wire schema that still expects map entries.
+            model?.specificationVersion === 'v1' &&
+              !sendsNonStrictToOpenAI &&
+              schemaCompatLayers.find(layer => layer.shouldApply()) instanceof OpenAISchemaCompatLayer
+              ? undefined
+              : inputValidationSchema,
           )
         : undefined,
     };
@@ -1409,7 +1462,7 @@ export class CoreToolBuilder extends MastraBase {
       title: 'title' in this.originalTool ? this.originalTool.title : undefined,
       parameters: processedInputSchema ?? z.object({}),
       outputSchema: processedOutputSchema,
-      strict: 'strict' in this.originalTool ? this.originalTool.strict : undefined,
+      strict: sendsNonStrictToOpenAI ? false : toolStrict,
       providerOptions: 'providerOptions' in this.originalTool ? this.originalTool.providerOptions : undefined,
       mcp: 'mcp' in this.originalTool ? this.originalTool.mcp : undefined,
       toModelOutput: 'toModelOutput' in this.originalTool ? this.originalTool.toModelOutput : undefined,

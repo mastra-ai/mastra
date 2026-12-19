@@ -276,6 +276,8 @@ export class PostgresStore extends MastraCompositeStore {
         workflowDefinitions: new WorkflowDefinitionsPG(domainConfig),
         memory: new MemoryPG(domainConfig),
         knowledge: new KnowledgePG({
+          knowledgeLinkIndexBuild: config.knowledgeLinkIndexBuild,
+          autoMigrateKnowledgeLinkIndexes: config.autoMigrateKnowledgeLinkIndexes,
           ...domainConfig,
           storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config),
         }),
