@@ -107,7 +107,7 @@
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
     "jsdom": "^30.1.3",
-    "msw": "^2.15.0",
+    "msw": "^3.0.11",
     "react": "catalog:",
     "react-dom": "catalog:",
     "storybook": "^10.6.2",

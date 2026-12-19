@@ -290,7 +290,7 @@
     "fake-indexeddb": "^6.2.6",
     "jsdom": "^30.1.3",
     "lucide-react": "catalog:",
-    "msw": "^2.15.0",
+    "msw": "^3.0.11",
     "oxlint-tailwindcss": "1.16.0",
     "react": "catalog:",
     "react-dom": "catalog:",
