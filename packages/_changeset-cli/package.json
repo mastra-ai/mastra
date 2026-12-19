@@ -27,7 +27,7 @@
     "@manypkg/get-packages": "^3.1.0",
     "@manypkg/tools": "^2.1.2",
     "@octokit/rest": "^22.0.1",
-    "dotenv": "^17.4.2",
+    "dotenv": "^18.0.10",
     "execa": "^9.6.1",
     "picocolors": "^1.1.1",
     "semver": "^7.8.5"

@@ -3711,8 +3711,8 @@ importers:
         specifier: ^22.0.1
         version: 22.0.1
       dotenv:
-        specifier: ^17.4.2
-        version: 17.4.2
+        specifier: ^18.0.10
+        version: 18.0.10
       execa:
         specifier: ^9.6.1
         version: 9.6.1
@@ -3896,8 +3896,8 @@ importers:
         specifier: workspace:*
         version: link:../../_internal-core
       dotenv:
-        specifier: ^17.3.1
-        version: 17.4.2
+        specifier: ^18.0.10
+        version: 18.0.10
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -4555,8 +4555,8 @@ importers:
         specifier: ^3.10.1
         version: 3.10.1
       dotenv:
-        specifier: ^17.4.2
-        version: 17.4.2
+        specifier: ^18.0.10
+        version: 18.0.10
       execa:
         specifier: ^9.6.1
         version: 9.6.1
@@ -4813,8 +4813,8 @@ importers:
         specifier: ^10.0.1
         version: 10.0.1
       dotenv:
-        specifier: ^17.4.2
-        version: 17.4.2
+        specifier: ^18.0.10
+        version: 18.0.10
       execa:
         specifier: ^9.6.1
         version: 9.6.1
@@ -5141,8 +5141,8 @@ importers:
         specifier: ^2.2.1
         version: 2.2.1
       dotenv:
-        specifier: ^17.3.1
-        version: 17.4.2
+        specifier: ^18.0.10
+        version: 18.0.10
       empathic:
         specifier: ^2.1.0
         version: 2.1.0
