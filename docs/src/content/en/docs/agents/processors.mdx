@@ -488,6 +488,19 @@ new ToolCallFilter({
 
 See the [`ToolCallFilter` reference](/reference/processors/tool-call-filter) for configuration options and the [Memory Processors](/docs/memory/memory-processors#manual-control-and-deduplication) page for pre-memory filtering.
 
+### `ToolResultTruncationProcessor`
+
+Keeps large tool results out of the prompt. A tool result over the token budget is replaced with a numbered preview, and the model reads the rest with a `readToolResult` tool: a page at a time, all at once, or by searching for a term. Stored history and the stream keep the full result.
+
+```typescript
+new ToolResultTruncationProcessor({
+  maxTokens: 2000,
+  previewLines: 20,
+})
+```
+
+See the [`ToolResultTruncationProcessor` reference](/reference/processors/tool-result-truncation-processor) for configuration options and the `readToolResult` input.
+
 ### `ToolSearchProcessor`
 
 Enables runtime tool discovery for agents with large tool libraries. Instead of providing all tools upfront, the processor gives the agent `search_tools` and `load_tool` meta-tools to find and load tools by keyword on demand, reducing context token usage.
