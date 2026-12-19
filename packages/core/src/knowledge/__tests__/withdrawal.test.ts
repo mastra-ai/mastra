@@ -731,7 +731,7 @@ describe('withdrawal transactions', () => {
           binding: { importer, account },
         });
     }
-    const [a, b, c] = await Promise.all(['1', '2', '3'].map(version));
+    const [a, b, c] = await Promise.all([version('1'), version('2'), version('3')]);
     const open = (resolve: ReturnType<typeof a>) => withWithdrawalChecks(sibling, resolve);
     const first = await open(a('notes'));
     await first.transaction(tx => tx.withdrawals!.provision('tenant'));
