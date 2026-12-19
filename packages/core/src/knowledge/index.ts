@@ -3,7 +3,13 @@ import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
 import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
-import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
+import type {
+  KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
+  KnowledgePropertySchema,
+  KnowledgeReadScope,
+  KnowledgeStorage,
+} from '../storage/domains/knowledge';
 import { KnowledgeConflictError } from '../storage/domains/knowledge/base';
 import type {
   KnowledgePageSearchHit,
@@ -544,6 +550,16 @@ export class Knowledge extends MastraBase {
     return {
       host,
       run: (bindingId, options) => runKnowledgeImport({ ...options, importers, host, bindingId }),
+      refusals: async (bindingId, options = {}) => {
+        const limit = options.limit ?? 100;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+          throw new TypeError(`refusals limit must be a whole number from 1 to 500, got ${limit}`);
+        }
+        const storage = (await this.getStorage()).importers;
+        if (!storage?.listRefusals) throw new Error('This Knowledge store keeps no importer refusal list.');
+        const page = await storage.listRefusals(bindingId, { ...options, limit });
+        return { items: page.items, next: page.next };
+      },
     };
   }
 
@@ -557,6 +573,7 @@ export class Knowledge extends MastraBase {
       getStorage: () => this.getStorage(),
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
+      schemas: this.#schemas,
       schema: name => this.#schemas.schema(name),
       invalidateSchemas: () => this.#schemas.invalidate(),
     };
@@ -570,6 +587,60 @@ export class Knowledge extends MastraBase {
    */
   async reindexLinks(): Promise<number> {
     return reindexKnowledgeLinks(await this.getStorage());
+  }
+
+  /**
+   * Reconcile one host-owned source, or inspect its eligibility without paying for embeddings.
+   * Serialize calls for the same source. With inspectOnly, missing work returns retry without mutation.
+   * pauseOnError follows reembed semantics; 429 returns rateLimited, other unhandled errors throw.
+   * Retry the same reference after a pause. The manifest records the completed chunk prefix.
+   * Check the caller's generation and revision in isCurrent, then compare-and-set them again
+   * when acknowledging the result. This call does not activate a replacement index.
+   * Retirement calls isCurrent while holding source locks. Keep it nonblocking and independent
+   * of the storage pool and locked rows so it cannot wait on its own transaction.
+   * @experimental
+   */
+  async reconcileSearchSource(options: {
+    source: import('./semantic-manifest').Source;
+    isCurrent: () => Promise<boolean>;
+    inspectOnly?: boolean;
+    pauseOnError?: KnowledgeReembedOptions['pauseOnError'];
+  }): Promise<{
+    status: 'retry' | 'removed' | 'indexed' | 'unchanged';
+    storedChunks: number;
+    eligible: boolean;
+    digest?: string;
+    overChunkCap: boolean;
+    paused?: true;
+    rateLimited?: true;
+  }> {
+    if (!this.#semantic) throw new Error('Knowledge has no semantic index configured.');
+    await this.getStorage();
+    const index = this.#semantic.forBackfill(false, options.pauseOnError);
+    try {
+      return await index.reconcileSource(options.source, options.isCurrent, !!options.inspectOnly);
+    } catch (error) {
+      const reason = pauseReason(error);
+      if (!reason) throw error;
+      return {
+        ...(await index.reconcileSource(options.source, options.isCurrent, true)),
+        status: 'retry' as const,
+        [reason]: true,
+      };
+    }
+  }
+
+  /**
+   * Retry removal without calling the embedder. Pass nextCursor back as cursor until complete.
+   * Counts cover this page only. Sum remaining (retryable IDs), pending (possible late writes),
+   * unverified (no exact readback), unresolved (failed checks), and restores (notes needing reindex).
+   * generationWork marks index retirement or setup outside this sweep. Completion means the scan
+   * ended, not that all vectors are gone. Repeat after concurrent changes or outstanding work.
+   * @experimental
+   */
+  async cleanupEmbeddings(options: { limit?: number; cursor?: string } = {}) {
+    if (!this.#semantic) throw new Error('Knowledge cleanup needs a configured semantic index.');
+    return (await this.#semantic.manifest()).sweep(options);
   }
 
   /**
@@ -942,6 +1013,7 @@ export type {
 } from './explorer-pages';
 export type { KnowledgeConfig } from './config';
 export type { PinEntry as KnowledgePinnedEntry } from './pinned';
+export { knowledgeItemBodyLinks } from './links';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
@@ -1007,4 +1079,18 @@ export interface KnowledgeImporters {
     bindingId: string,
     options?: Omit<RunKnowledgeImportOptions, 'importers' | 'host' | 'bindingId'>,
   ): Promise<RunKnowledgeImportResult>;
+  /**
+   * The binding's refused records no later flush has landed, a page at a time (`limit` 1 to 500,
+   * default 100), with no item content. Pass `next` as `after` for the next page. Throws when the
+   * store keeps no refusal list.
+   */
+  refusals(
+    bindingId: string,
+    options?: {
+      after?: string;
+      limit?: number;
+      runId?: string;
+      reason?: KnowledgeImporterRefusalRecord['reason'];
+    },
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
 }

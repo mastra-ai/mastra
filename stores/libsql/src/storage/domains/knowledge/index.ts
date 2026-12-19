@@ -32,6 +32,7 @@ import {
   LibSQLKnowledgePages,
   upgradeKnowledgeActivityFeed,
   upgradeKnowledgeLinkItemTargets,
+  upgradeKnowledgeNoteRecord,
   upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
 } from './pages';
@@ -293,6 +294,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   override commitIndexRecords(input: Parameters<KnowledgeStorage['commitIndexRecords']>[0]) {
     return this.#pages.commitIndexRecords(input);
   }
+  async lockEmbeddingSource() {
+    // The storage transaction already serializes writers.
+  }
+
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
@@ -301,9 +306,11 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
       supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
       serializedWriteTransactions: true,
@@ -379,6 +386,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       });
       await upgradeKnowledgeActivityFeed(tx);
       await upgradeKnowledgePageTimes(tx);
+      await upgradeKnowledgeNoteRecord(tx);
     });
   }
 

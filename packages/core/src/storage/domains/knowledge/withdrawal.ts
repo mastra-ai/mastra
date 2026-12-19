@@ -1,9 +1,20 @@
 import { snapshotOperations } from '../../../knowledge/archive/evidence';
-import type { KnowledgeImporterOp } from '../../../knowledge/importers/types';
+import { SETTLE_MAX_TIMEOUTS, settleTimeouts } from '../../../knowledge/importers/settle-timeouts';
+import type {
+  KnowledgeImporterFlush,
+  KnowledgeImporterFlushReceipt,
+  KnowledgeImporterOp,
+} from '../../../knowledge/importers/types';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 import type { KnowledgeStorage } from './base';
+import type { KnowledgeImporterRunRecord } from './importers';
 import type { KnowledgePageWrite } from './pages';
-import { requireLedger, KnowledgeWithdrawalReadError } from './withdrawal-ledger';
+import {
+  boundImporter,
+  requireLedger,
+  KnowledgeWithdrawnError,
+  KnowledgeWithdrawalReadError,
+} from './withdrawal-ledger';
 import type { Resolver } from './withdrawal-ledger';
 
 import { withdrawalRead } from './withdrawal-reads';
@@ -31,6 +42,7 @@ const operations = new Set<PropertyKey>([
   'recordRunChanges',
   'listRunChanges',
   'readWriterGuard',
+  'now',
   'lockWriterGuard',
   'markFirstWrite',
   'advanceWriterGuard',
@@ -47,9 +59,9 @@ const nodeReads = new Set<PropertyKey>([
 // New adapter methods must be classified before they can run on a checked view.
 const reads = new Set<PropertyKey>([
   'getStorageIsolationKey',
-  'getCapabilities',
   'lockStructure',
   'inspectSchema',
+  'verifyKnowledgeLimits',
   'readIndexRecords',
   'listIndexRecords',
   'getScopeDeclarations',
@@ -154,11 +166,137 @@ export async function linkImportedItem(tx: KnowledgeStorage, sequenceId: string,
   await ledger.capture(entity);
 }
 
-export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImporterOp[]) {
+// A verified flush already holds the structure lock. Never reopen the root store to resolve its schema.
+const flushSchemaReaders = new WeakMap<KnowledgeStorage, (name: string) => Promise<Record<string, unknown>>>();
+export function verifiedImportSchema(storage: KnowledgeStorage, name: string) {
+  return flushSchemaReaders.get(storage)?.(name);
+}
+
+// Only checked transaction views participate. Never expose their underlying importer store.
+const flushTransactions = new WeakMap<KnowledgeStorage, { raw: KnowledgeStorage; view: () => KnowledgeStorage }>();
+// Only a successful registration under the writer guard permits lease reclamation.
+const lockedRegistrations = new WeakMap<KnowledgeStorage, string | null>();
+export async function verifiedRunningImportIds(tx: KnowledgeStorage, bindingId: string): Promise<string[]> {
+  const importers = flushTransactions.get(tx)?.raw.importers;
+  if (!importers || lockedRegistrations.get(tx) !== bindingId) throw new KnowledgeWithdrawalReadError();
+  // Skipped starts may bury the sole running lease past the default window. A completed
+  // run rules out older live leases, except when timestamps tie at adapter precision.
+  for (let limit = 50; ; limit *= 2) {
+    const rows = await importers.listRuns(bindingId, { limit });
+    if (rows.some(row => row.bindingId !== bindingId)) throw new KnowledgeWithdrawalReadError();
+    const running = rows.filter(row => row.status === 'running');
+    if (running.length || rows.length < limit) return running.map(row => row.id);
+    const oldest = rows[rows.length - 1]!.startedAt;
+    if (rows.some(row => row.status !== 'skipped' && row.startedAt > oldest)) return [];
+  }
+}
+export function isCheckedImportTransaction(tx: KnowledgeStorage) {
+  return flushTransactions.has(tx);
+}
+// Only the locked host may reduce the last receipt and reserved state to chaining flags.
+export async function verifiedImportCompletion(tx: KnowledgeStorage, locked: KnowledgeImporterRunRecord) {
+  const importers = flushTransactions.get(tx)?.raw.importers;
+  if (!importers || !lockedRegistrations.has(tx)) throw new KnowledgeWithdrawalReadError();
+  const run = await importers.getRun(locked.id);
+  if (
+    !run ||
+    run.id !== locked.id ||
+    run.status !== 'running' ||
+    run.bindingId !== locked.bindingId ||
+    run.generation !== locked.generation ||
+    run.lastSeq !== locked.lastSeq
+  )
+    throw new KnowledgeWithdrawalReadError();
+  const binding = await importers.getBinding(run.bindingId);
+  if (!binding || binding.id !== run.bindingId) throw new KnowledgeWithdrawalReadError();
+  await requireLedger(tx).requireBinding(binding.id, binding.importer);
+  const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
+  if (
+    run.lastSeq > 0 &&
+    (!last || last.runId !== run.id || last.generation !== run.generation || last.seq !== run.lastSeq)
+  )
+    throw new KnowledgeWithdrawalReadError();
+  const receipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
+  return {
+    pending: receipt?.pending === true,
+    linksPending: (receipt?.linksPending ?? 0) > 0,
+    gaveUp: settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS,
+  };
+}
+
+export async function verifiedImportFlush(
+  tx: KnowledgeStorage,
+  flush: Pick<KnowledgeImporterFlush, 'runId' | 'generation' | 'seq' | 'digest'>,
+  check: (bindingId: string) => Promise<string>,
+) {
+  const transaction = flushTransactions.get(tx);
+  const importers = transaction?.raw.importers;
+  if (!transaction || !importers) return undefined;
+  const { runId, generation, seq, digest } = flush;
+  const run = await importers.getRun(runId);
+  if (
+    !run ||
+    run.id !== runId ||
+    run.generation !== generation ||
+    !run.bindingId ||
+    (await check(run.bindingId)) !== run.bindingId
+  )
+    throw new KnowledgeWithdrawalReadError();
+  const stored = await importers.getFlush(runId, generation, seq);
+  if (stored && (stored.runId !== runId || stored.generation !== generation || stored.seq !== seq))
+    throw new KnowledgeWithdrawalReadError();
+  const { bindingId, deadlineAt, heartbeatAt, startedAt } = run;
+  const binding = stored ? null : await importers.getBinding(bindingId, { checkRefusals: true });
+  // Only the locked write pass can persist refusal metadata, never a receipt lookup.
+  const recordRefusals: typeof importers.recordRefusals =
+    binding &&
+    importers.recordRefusals &&
+    lockedRegistrations.has(tx) &&
+    run.status === 'running' &&
+    seq === run.lastSeq + 1
+      ? async input => {
+          if (
+            input.runId !== runId ||
+            input.bindingId !== bindingId ||
+            binding.id !== bindingId ||
+            input.importer !== binding.importer
+          )
+            throw new KnowledgeWithdrawalReadError();
+          const resolve: Resolver = Reflect.get(tx, resolver);
+          const keys = new Set<string>();
+          for (const row of input.refused) {
+            keys.add(await resolve(row.sourceId));
+            if (row.externalId !== null) keys.add(await resolve(row.sourceId, row.externalId));
+          }
+          if ([...keys].some(key => !key)) return unsupported();
+          if (keys.size) await requireLedger(tx).check([], [...keys]);
+          await importers.recordRefusals!(input);
+        }
+      : undefined;
+  return {
+    storage: transaction.view(),
+    peek: { bindingId, deadlineAt, heartbeatAt, startedAt },
+    stored: stored && { digest: stored.digest, receipt: stored.digest === digest ? stored.receipt : undefined },
+    binding,
+    recordRefusals,
+  };
+}
+
+// Ledger support alone does not mean a host opted into checked reads.
+export function requiresImportSourceCheck(tx: KnowledgeStorage) {
+  return guarded.size > 0 && guarded.has(tx.getStorageIsolationKey());
+}
+
+export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImporterOp[], bindingId?: string) {
   const resolve: Resolver | undefined = Reflect.get(tx, resolver);
   if (!resolve) {
-    if (guarded.size && guarded.has(tx.getStorageIsolationKey())) return unsupported();
+    if (requiresImportSourceCheck(tx)) return unsupported();
     return;
+  }
+  const importer = boundImporter(resolve);
+  if (importer) {
+    if (!bindingId) return unsupported();
+    await requireLedger(tx).requireBinding(bindingId, importer);
   }
   const keys = new Set<string>();
   for (const op of ops) {
@@ -186,18 +324,18 @@ function batch(write: KnowledgePageWrite): Entity[] {
   }
 }
 
-/** Internal conformance seam. No public config can enable withdrawal. */
+/** Wrap each opened store after ledger provisioning. Hosts must route all operations through the returned view. */
 export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Resolver): Promise<KnowledgeStorage> {
   await requireLedger(store).requireReady();
   if (typeof resolve !== 'function') return unsupported();
   const secret = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   guarded.add(store.getStorageIsolationKey());
   const recordsFor = (tx: KnowledgeStorage) => requireLedger(tx).inTransaction(tx, resolve);
-  function view(raw: KnowledgeStorage, inside: boolean, strict = false): KnowledgeStorage {
+  function view(raw: KnowledgeStorage, inside: boolean, strict = false, flush = false): KnowledgeStorage {
     const transaction: KnowledgeStorage['transaction'] = (fn, options) =>
       raw.transaction(async tx => {
         await tx.lockStructure();
-        return fn(view(tx, true, strict));
+        return fn(view(tx, true, strict, flush));
       }, options);
     const run = <T>(entities: Entity[], write: (tx: KnowledgeStorage) => Promise<T>) => {
       const apply = async (tx: KnowledgeStorage) => {
@@ -248,6 +386,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
       lockPages: ids => rowLock(() => raw.lockPages(ids)),
       lockSubtree: id => rowLock(() => raw.lockSubtree(id)),
       lockScopeDeletion: input => rowLock(() => raw.lockScopeDeletion(input)),
+      saveImporterSchemas: input => run([], tx => tx.saveImporterSchemas(input)),
       mergePages: unsupported,
       retireScope: unsupported,
       deleteScopeChunk: unsupported,
@@ -283,11 +422,57 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
     };
     if (raw.applyPageWrites)
       writes.applyPageWrites = input => run(input.writes.flatMap(batch), tx => tx.applyPageWrites!(input));
+    type Sequences = NonNullable<KnowledgeStorage['sequences']>;
+    const currentItem = async (sequenceId: string, id: string) => {
+      try {
+        return await checked.sequences!.getItem({ sequenceId, id, read: 'all' });
+      } catch (error) {
+        if (error instanceof KnowledgeWithdrawnError) return null;
+        throw error;
+      }
+    };
+    const repairs: Pick<Sequences, 'listItemLinkSources' | 'getItemLinkRevisions' | 'replaceItemLinks'> = {
+      listItemLinkSources: input =>
+        run([], async tx => {
+          const visible: Awaited<ReturnType<Sequences['listItemLinkSources']>> = [];
+          const limit = input.limit ?? Infinity;
+          let after = input.after;
+          while (visible.length < limit) {
+            // Advance over hidden rows internally, but return only visible cursor keys to repair.
+            const size = Math.min(100, limit - visible.length);
+            const rows = await tx.sequences!.listItemLinkSources({ ...input, after, limit: size });
+            for (const row of rows) {
+              if (after && row.sequenceId === after.sequenceId && row.itemId === after.itemId)
+                throw new KnowledgeWithdrawalReadError();
+              after = row;
+              if (await currentItem(row.sequenceId, row.itemId)) visible.push(row);
+            }
+            if (rows.length < size) break;
+          }
+          return visible;
+        }),
+      getItemLinkRevisions: input =>
+        run([], async tx => {
+          const ids: string[] = [];
+          for (const id of input.itemIds) if (await currentItem(input.sequenceId, id)) ids.push(id);
+          return ids.length
+            ? tx.sequences!.getItemLinkRevisions({ ...input, itemIds: ids })
+            : new Map<string, number>();
+        }),
+      replaceItemLinks: input =>
+        run([], async tx => {
+          if (input.expectedVersion === undefined || input.expectedLinkRevision === undefined) return false;
+          const row = await currentItem(input.sequenceId, input.itemId);
+          if (!row || row.version !== input.expectedVersion || row.deletedAt) return false;
+          return tx.sequences!.replaceItemLinks(input);
+        }),
+    };
     const sequences =
       raw.sequences &&
       new Proxy(raw.sequences, {
         get(target, key) {
           const method = Reflect.get(target, key);
+          if (flush && Object.hasOwn(repairs, key)) return Reflect.get(repairs, key);
           if (key === 'replaceItemLinks' || key === 'purgeItems') return unsupported;
           if (key === 'lockSequence')
             return (input: { sequenceId: string }) => rowLock(() => target.lockSequence(input));
@@ -317,11 +502,22 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           const method = Reflect.get(target, key);
           if (typeof method !== 'function') return method;
           if (key === 'init') return method.bind(target);
+          if (inside && key === 'lockWriterGuard')
+            return async (mode: 'share' | 'update') => {
+              const guard = await target.lockWriterGuard(mode);
+              lockedRegistrations.set(checked, null);
+              return guard;
+            };
           if (key === 'registerBinding')
             return (input: { id: string; importer: string; target: string }) =>
               run([], async tx => {
                 await recordsFor(tx).bind(input.id, input.importer);
-                return tx.importers!.registerBinding(input);
+                const result = await tx.importers!.registerBinding(input);
+                if (lockedRegistrations.has(checked)) {
+                  if (result.binding.id !== input.id) throw new KnowledgeWithdrawalReadError();
+                  lockedRegistrations.set(checked, input.id);
+                }
+                return result;
               });
           if (key === 'saveNode' || key === 'writeNodes')
             return (
@@ -369,9 +565,20 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           return operations.has(key) ? method.bind(target) : unsupported;
         },
       });
-    const checked = new Proxy(raw, {
+    const checked: KnowledgeStorage = new Proxy(raw, {
       get(target, key) {
+        if (flush && key === 'listPageBodyLinkSourcesByRef') return undefined;
         if (key === 'withdrawals') return ledger;
+        if (key === 'getCapabilities')
+          return () => ({
+            ...target.getCapabilities(),
+            supportsIndexRecords: false,
+            supportsExplicitReset: false,
+            supportsPinKinds: false,
+            supportsExpectedParent: false,
+            supportsActivityDateRange: false,
+            supportsActivityAscending: false,
+          });
         if (key === 'importers') return importers;
         if (key === resolver) return resolve;
         if (key === 'sequences') return sequences;
@@ -379,15 +586,33 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
         const value = Reflect.get(target, key);
         if (typeof value !== 'function') return value;
         if (!reads.has(key)) return unsupported;
-        if (['getStorageIsolationKey', 'getCapabilities', 'lockStructure', 'inspectSchema'].includes(String(key)))
+        if (['getStorageIsolationKey', 'lockStructure', 'inspectSchema', 'verifyKnowledgeLimits'].includes(String(key)))
           return value.bind(target);
         return (...args: unknown[]) =>
           run([], async tx => {
             const records = recordsFor(tx);
+            // Positions are structural: withdrawn children still occupy their slots.
+            if (flush && key === 'getLastChildPositions')
+              return tx.getLastChildPositions!(args[0] as { parentIds: string[] });
+            if (flush && key === 'listPageBodyLinkSources') {
+              const ids = await tx.listPageBodyLinkSources(
+                args[0] as Parameters<KnowledgeStorage['listPageBodyLinkSources']>[0],
+              );
+              if (!ids.length) return [];
+              const visible = await checked.getPages({ ids, read: 'all' });
+              return visible.map(p => p.id);
+            }
             return withdrawalRead(tx, records, key, args, secret, strict);
           });
       },
     });
+    if (inside && flush) {
+      flushSchemaReaders.set(checked, async name => {
+        const schemas = await raw.getSchemas();
+        return Object.hasOwn(schemas, name) ? { [name]: schemas[name] } : {};
+      });
+    }
+    if (inside && raw.importers) flushTransactions.set(checked, { raw, view: () => view(raw, true, strict, true) });
     strictReaders.set(checked, fn => run([], async tx => fn(view(tx, true, true))));
     return checked;
   }

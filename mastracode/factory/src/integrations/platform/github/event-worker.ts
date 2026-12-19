@@ -1,4 +1,3 @@
-import type { MountedMastraCode } from '@mastra/code-sdk';
 import type { ConnectClient } from '@mastra/connect';
 import { isLeaseProvider, NoopLeaseProvider } from '@mastra/core/events';
 import type { LeaseProvider, PubSub } from '@mastra/core/events';
@@ -9,7 +8,6 @@ import type { IntegrationStorageHandle } from '../../../storage/domains/integrat
 import type { ExternalRepositoryProjectTarget } from '../../../storage/domains/source-control/base.js';
 import { DEFAULT_DEPENDABOT_SYNC_INTERVAL_MS } from '../../dependabot/sync.js';
 import type { DependabotSync } from '../../dependabot/sync.js';
-import type { GithubRepositoryPermission } from '../../github/integration.js';
 import type { GithubIssueReconciler } from '../../github/issue-reconciler.js';
 import { DEFAULT_GITHUB_PR_DISCOVERY_INTERVAL_MS } from '../../github/reconcile-worker.js';
 import type { GithubReconcileRepositorySource } from '../../github/reconcile-worker.js';
@@ -18,14 +16,9 @@ import type {
   GithubPullRequestReconciler,
   ReconcileRepository,
 } from '../../github/rules.js';
-import { listPullRequestSubscriptionsForWebhook, retirePullRequestSubscription } from '../../github/subscriptions.js';
-import { dispatchGithubWebhook, isFactoryAppSender, resolveAuthorizedBots } from '../../github/webhook.js';
-import type {
-  GithubWebhookDispatchIntegration,
-  GithubWebhookNotification,
-  ParsedGithubWebhook,
-} from '../../github/webhook.js';
 import { platformErrorStatus, platformRetryDelayMs } from '../platform-connect.js';
+import type { GithubEventLogger } from './events.js';
+import type { LegacyGithubEvent } from './legacy-events.js';
 
 const API_PREFIX = '/v1/server/github-app';
 const DEFAULT_POLL_INTERVAL_MS = 20_000;
@@ -36,28 +29,6 @@ const EVENT_PAGE_SIZE = 500;
 const MIN_LEASE_TTL_MS = 30_000;
 const CURSOR_ORG_ID = '__platform_github_event_worker__';
 const CURSOR_USER_ID = 'worker';
-const SUPPORTED_EVENTS = new Set([
-  'issues',
-  'issue_comment',
-  'pull_request',
-  'pull_request_review',
-  'pull_request_review_comment',
-  // Pushes never reach the subscription dispatcher; they feed the factory
-  // ingest path so environment templates rebuild on default-branch updates.
-  'push',
-]);
-// Kinds emitted by `classifyGithubWebhook` that carry untrusted sender-authored
-// content and must pass the sender authorization gate below.
-const AUTHOR_GATED_KINDS = new Set([
-  'issue-comment-created',
-  'review-comment-created',
-  'review-approved',
-  'review-changes-requested',
-  'review-submitted',
-  'review-dismissed',
-]);
-const AUTHORIZED_PERMISSIONS = new Set<GithubRepositoryPermission>(['admin', 'maintain', 'write']);
-const PERMISSION_CHECK_TIMEOUT_MS = 5_000;
 
 type EventCursor = { afterEventId: string } | { afterTimestamp: number };
 type PlatformGithubEventWorkerSettings = {
@@ -85,12 +56,18 @@ type Repository = {
   projects: ExternalRepositoryProjectTarget[];
 };
 
-export type PlatformGithubEventDispatchIntegration = GithubWebhookDispatchIntegration;
-
 export interface PlatformGithubEventWorkerConfig {
   client: ConnectClient;
-  controller: MountedMastraCode['controller'];
-  github: PlatformGithubEventDispatchIntegration;
+  /**
+   * Delivers one event from a repository's log. A throw leaves the cursor
+   * before it, so the next poll reads it again.
+   */
+  handle: (event: LegacyGithubEvent, logger?: GithubEventLogger) => Promise<void>;
+  /**
+   * Updates each repository's `fullName` to its current name on GitHub. A
+   * rename is not a Factory write, so nothing announces it.
+   */
+  refreshRepositoryNames: (repositories: ReconcileRepository[]) => Promise<void>;
   storage: PlatformGithubEventStorage;
   /**
    * Source-control storage used to resolve the set of repositories the worker
@@ -112,7 +89,6 @@ export interface PlatformGithubEventWorkerConfig {
    * worker then re-reads the set on every poll. Defaults to true.
    */
   repositoryChangesShared?: () => boolean;
-  ingestFactoryEvent?: (event: ParsedGithubWebhook) => Promise<unknown>;
   reconcileFactoryState?: GithubPullRequestReconciler;
   reconcileIssuesFactoryState?: GithubIssueReconciler;
   discoverPullRequests?: GithubPullRequestDiscovery;
@@ -130,17 +106,15 @@ export interface PlatformGithubEventWorkerConfig {
   /** Defaults to five minutes, or the pull request interval when that is shorter. */
   pullRequestDiscoveryIntervalMs?: number;
   now?: () => number;
-  dispatch?: typeof dispatchGithubWebhook;
 }
 
 export class PlatformGithubEventWorker extends MastraWorker {
   readonly name = 'platform-github-events';
 
   readonly #client: ConnectClient;
-  readonly #controller: MountedMastraCode['controller'];
-  readonly #github: PlatformGithubEventDispatchIntegration;
+  readonly #handle: PlatformGithubEventWorkerConfig['handle'];
+  readonly #refreshNames: PlatformGithubEventWorkerConfig['refreshRepositoryNames'];
   readonly #storage: PlatformGithubEventStorage;
-  readonly #ingestFactoryEvent: ((event: ParsedGithubWebhook) => Promise<unknown>) | undefined;
   readonly #reconcileFactoryState: GithubPullRequestReconciler | undefined;
   readonly #reconcileIssuesFactoryState: GithubIssueReconciler | undefined;
   readonly #discoverPullRequests: GithubPullRequestDiscovery | undefined;
@@ -153,7 +127,6 @@ export class PlatformGithubEventWorker extends MastraWorker {
   readonly #pullRequestDiscoveryIntervalMs: number;
   readonly #intervalMs: number;
   readonly #now: () => number;
-  readonly #dispatch: typeof dispatchGithubWebhook;
   readonly #sourceControl: GithubReconcileRepositorySource;
   readonly #onRepositoriesChanged: ((listener: () => void) => () => void) | undefined;
   readonly #repositoryChangesShared: () => boolean;
@@ -179,10 +152,9 @@ export class PlatformGithubEventWorker extends MastraWorker {
   constructor(config: PlatformGithubEventWorkerConfig) {
     super();
     this.#client = config.client;
-    this.#controller = config.controller;
-    this.#github = config.github;
+    this.#handle = config.handle;
+    this.#refreshNames = config.refreshRepositoryNames;
     this.#storage = config.storage;
-    this.#ingestFactoryEvent = config.ingestFactoryEvent;
     this.#reconcileFactoryState = config.reconcileFactoryState;
     this.#reconcileIssuesFactoryState = config.reconcileIssuesFactoryState;
     this.#discoverPullRequests = config.discoverPullRequests;
@@ -218,7 +190,6 @@ export class PlatformGithubEventWorker extends MastraWorker {
       ) * 3,
     );
     this.#now = config.now ?? Date.now;
-    this.#dispatch = config.dispatch ?? dispatchGithubWebhook;
     this.#sourceControl = config.sourceControl;
     this.#onRepositoriesChanged = config.onRepositoriesChanged;
     this.#repositoryChangesShared = config.repositoryChangesShared ?? (() => true);
@@ -516,29 +487,17 @@ export class PlatformGithubEventWorker extends MastraWorker {
     return repositories;
   }
 
-  /**
-   * Takes each repository's current name from the platform. A rename is not a
-   * Factory write, so nothing announces it; the stored slug only catches up
-   * when someone lists the installation's repositories again. Runs with the
-   * hourly sweeps, one platform call per installation and no storage reads.
-   */
+  /** Runs with the hourly sweeps, so they address renamed repositories by their current name. */
   async #refreshRepositoryNames(repositories: Repository[]): Promise<void> {
-    for (const installationId of new Set(repositories.map(repository => repository.installationId))) {
-      try {
-        const { repositories: current } = await this.#client.request<{
-          repositories: Array<{ id: number; fullName: string }>;
-        }>('GET', `${API_PREFIX}/installations/${installationId}/repositories`);
-        const names = new Map(current.map(repository => [repository.id, repository.fullName]));
-        for (const repository of repositories) {
-          const name = repository.installationId === installationId ? names.get(repository.id) : undefined;
-          if (name) repository.fullName = name;
-        }
-      } catch (error) {
-        this.deps?.logger.warn('Platform GitHub repository name refresh failed', {
-          installationId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+    const targets = repositories.flatMap(repository =>
+      repository.fullName
+        ? [{ id: repository.id, fullName: repository.fullName, installationId: repository.installationId }]
+        : [],
+    );
+    await this.#refreshNames(targets);
+    for (const target of targets) {
+      const repository = repositories.find(candidate => candidate.id === target.id);
+      if (repository) repository.fullName = target.fullName;
     }
   }
 
@@ -609,111 +568,20 @@ export class PlatformGithubEventWorker extends MastraWorker {
 
       for (const event of page.events) {
         if (!this.#running || !this.#hasLease) return;
-        const parsed = parseEvent(event);
-        if (!parsed) {
-          this.deps?.logger.warn('Platform GitHub event log returned a malformed event', {
-            repositoryId,
-            eventId: event.id,
-          });
-          continue;
-        }
-        if (isFactoryIngestedEvent(parsed)) {
-          await this.#ingestFactoryEvent?.(parsed);
-        } else {
-          this.deps?.logger.debug('Platform GitHub event not forwarded to Factory ingress', {
-            repositoryId,
-            deliveryId: parsed.deliveryId,
-            event: parsed.event,
-            action: parsed.payload.action,
-          });
-        }
-        const result = await this.#dispatch(parsed, {
-          controller: this.#controller,
-          listSubscriptions: (target, options) =>
-            listPullRequestSubscriptionsForWebhook(target, options, this.#github.integrationStorage),
-          retireSubscription: (id, status) =>
-            retirePullRequestSubscription(id, status, this.#github.integrationStorage),
-          github: this.#github,
-          isAuthorizedSender: notification => this.#isAuthorizedSender(notification),
-          onTargetSkipped: subscription => {
-            // Routine when a subscription's thread belongs to another
-            // deployment, so this stays at debug rather than warning on a loop.
-            this.deps?.logger.debug('Platform GitHub event skipped: thread is not held here', {
-              deliveryId: event.deliveryId,
-              subscriptionId: subscription.id,
-              threadId: subscription.threadId,
-            });
-          },
-          onSenderRejected: notification => {
-            this.deps?.logger.debug('Platform GitHub event dropped: sender not authorized', {
-              deliveryId: event.deliveryId,
-              repository: notification.metadata.repository,
-              sender: notification.metadata.sender,
-              kind: notification.kind,
-            });
-          },
-          onTargetError: (subscription, error) => {
-            this.deps?.logger.error('Platform GitHub event delivery failed for a subscription', {
-              deliveryId: event.deliveryId,
-              subscriptionId: subscription.id,
-              resourceId: subscription.resourceId,
-              threadId: subscription.threadId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          },
-        });
-        if (result.failed > 0) {
-          this.deps?.logger.warn('Platform GitHub event completed with failed subscription deliveries', {
-            repositoryId,
+        await this.#handle(
+          {
+            id: event.id,
+            event: event.event,
             deliveryId: event.deliveryId,
-            delivered: result.delivered,
-            failed: result.failed,
-          });
-        }
+            payload: event.payload,
+          },
+          this.deps?.logger,
+        );
       }
 
       if (page.nextCursor === ('afterEventId' in cursor ? cursor.afterEventId : undefined)) return;
       this.#settings.repositories[key] = { afterEventId: page.nextCursor };
       await this.#saveSettings();
-    }
-  }
-
-  async #isAuthorizedSender(notification: GithubWebhookNotification): Promise<boolean> {
-    if (!AUTHOR_GATED_KINDS.has(notification.kind)) return true;
-    const sender = notification.metadata.sender;
-    const repository = notification.metadata.repository;
-    if (!sender || !repository) return false;
-    // Factory's own app has to clear the gate before the bot rules below, which
-    // fail closed for every bot that is not explicitly allowlisted. GitHub
-    // forbids an app from reviewing its own pull request, so `factory-review`
-    // posts its verdict as a comment under this login and that comment is the
-    // handoff the authoring agent wakes on.
-    if (this.#github.identity?.matches(sender)) return true;
-    if (isFactoryAppSender(sender, this.#github.slug)) return true;
-    const normalizedSender = sender.toLowerCase();
-    const authorizedBots = resolveAuthorizedBots(this.#github.authorizedBots);
-    if (authorizedBots.has(normalizedSender)) return true;
-    // Any other bot is gated purely by the allowlist: a GitHub App never holds a
-    // collaborator permission under its sender login, so falling through to the
-    // permission lookup would only fail closed after a wasted API call.
-    if (notification.metadata.senderType?.toLowerCase() === 'bot' || normalizedSender.endsWith('[bot]')) {
-      return false;
-    }
-
-    const abortController = new AbortController();
-    const timeout = setTimeout(() => abortController.abort(), PERMISSION_CHECK_TIMEOUT_MS);
-    try {
-      const permission = await this.#github.getRepositoryCollaboratorPermission(
-        notification.metadata.installationId,
-        repository,
-        sender,
-        abortController.signal,
-      );
-      return permission !== undefined && AUTHORIZED_PERMISSIONS.has(permission);
-    } catch {
-      return false;
-    } finally {
-      clearTimeout(timeout);
     }
   }
 
@@ -737,72 +605,4 @@ function normalizeSettings(value: PlatformGithubEventWorkerSettings | null): Pla
     return { version: 1, repositories: {} };
   }
   return { version: 1, repositories: { ...value.repositories } };
-}
-
-// Events the polling worker forwards to the factory rules engine. Closures
-// let the reconciler finalize cards; `synchronize` and `review_requested` on a
-// pull request are the triggers the review board's re-review path listens for;
-// submitted reviews and pull request comments are how review feedback reaches
-// the agent that authored the branch. Direct-webhook consumers ingest every
-// parsed event; the platform path gates because the remaining events (issue
-// edits, comment edits and deletions) only interest the subscription
-// dispatcher, not the factory rules.
-const ISSUE_INGESTED_ACTIONS = new Set([
-  'opened',
-  'reopened',
-  'edited',
-  'labeled',
-  'unlabeled',
-  'assigned',
-  'unassigned',
-]);
-
-function isFactoryIngestedEvent(event: ParsedGithubWebhook): boolean {
-  if ((event.event === 'issues' || event.event === 'pull_request') && event.payload.action === 'closed') {
-    return true;
-  }
-  if (event.event === 'pull_request') {
-    const action = event.payload.action;
-    // `opened` is what mints the Review card for a pull request. Without it a
-    // factory-authored PR never gets reviewed on the polling path, which is the
-    // only path a local deployment has.
-    if (action === 'opened' || action === 'synchronize' || action === 'review_requested') return true;
-    // A reopen, and a label or assignee change, reach the routes of the card the pull request belongs to.
-    if (action === 'reopened' || ['labeled', 'unlabeled', 'assigned', 'unassigned'].includes(String(action)))
-      return true;
-  }
-  // Issue opens, reopens, edits, label and assignee changes mint and update Work cards.
-  // Without them a new issue never becomes a card on the polling path (#24972).
-  if (event.event === 'issues' && ISSUE_INGESTED_ACTIONS.has(String(event.payload.action))) return true;
-  if (event.event === 'pull_request_review' && event.payload.action === 'submitted') return true;
-  if (event.event === 'issue_comment' && event.payload.action === 'created') return true;
-  // `factory-review` edits its earlier verdict in place on a re-review. The rules
-  // engine only acts on edits that leave a request-changes verdict behind.
-  if (event.event === 'pull_request_review' && event.payload.action === 'edited') return true;
-  if (event.event === 'issue_comment' && event.payload.action === 'edited') {
-    const issue = event.payload.issue;
-    if (issue && typeof issue === 'object' && 'pull_request' in issue && issue.pull_request) return true;
-  }
-  // Default-branch pushes reach the environment build hand-off
-  // (`GithubRules` calls the `onRepositoryPush` hook).
-  if (event.event === 'push') return true;
-  return false;
-}
-
-function parseEvent(event: EventLogEntry): ParsedGithubWebhook | null {
-  if (
-    !event.id ||
-    !event.deliveryId ||
-    !SUPPORTED_EVENTS.has(event.event) ||
-    !event.payload ||
-    typeof event.payload !== 'object' ||
-    Array.isArray(event.payload)
-  ) {
-    return null;
-  }
-  return {
-    event: event.event,
-    deliveryId: event.deliveryId,
-    payload: event.payload as Record<string, unknown>,
-  };
 }

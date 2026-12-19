@@ -493,6 +493,8 @@ export class ImportOverlay {
         if (!input.name.trim()) throw new Error('Knowledge page name must not be empty');
         assertKnowledgePageDescriptionWithinBound(input.description || undefined);
         const parent = this.#livePage(input.parentId);
+        if (input.record || parent.requireStrictPages)
+          throw new KnowledgeImportBatchUnsupportedError('structured create');
         const scopeId = parent.isScope ? parent.id : parent.scopeId;
         const id = randomUUID();
         const depth = this.#depth(parent) + 1;
@@ -556,6 +558,8 @@ export class ImportOverlay {
       },
       updatePage: async input => {
         const page = this.#livePage(input.id);
+        if (input.record || page.schema || page.type || page.properties)
+          throw new KnowledgeImportBatchUnsupportedError('structured update');
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         if (input.name !== undefined && !input.name.trim()) throw new Error('Knowledge page name must not be empty');
         assertKnowledgePageDescriptionWithinBound(input.description || undefined);
@@ -626,6 +630,8 @@ export class ImportOverlay {
         if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         const parent = this.#livePage(input.parentId);
+        if (input.record || parent.requireStrictPages || page.schema || page.type || page.properties)
+          throw new KnowledgeImportBatchUnsupportedError('structured move');
         // As the stores check it: the live subtree (relative depths), its size and depth, the key.
         const subtree: { page: KnowledgePage; depth: number }[] = [];
         const visit = (at: KnowledgePage, depth: number) => {

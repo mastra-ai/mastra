@@ -1,5 +1,37 @@
 # @mastra/platform
 
+## 0.5.2-alpha.1
+
+### Patch Changes
+
+- Refuse filtered or paged Knowledge item searches when the hosted service lacks support, instead of returning unfiltered or repeated results. ([#33832](https://github.com/mastra-ai/mastra/pull/33832))
+
+- Fixed `PlatformKnowledge` sequence upserts. A compatible service now locks the page and sequence together and checks the current schema before writing the batch. Older services report the operation as unsupported. ([#33796](https://github.com/mastra-ai/mastra/pull/33796))
+
+  ```ts
+  const storage = await knowledge.getStorage();
+  await storage.sequences!.upsertItems({
+    sequenceId: pageId,
+    items: [
+      {
+        externalId: 'edition-1',
+        occurredAt: new Date('2026-01-01'),
+        body: 'First edition',
+        writtenBy: 'host',
+        resolvedSchema: null,
+      },
+    ],
+  });
+  ```
+
+- Log failed Knowledge importer receipts with the run ID and failure code in the deployed app. Log the run ID when the app cannot report completion. ([#33837](https://github.com/mastra-ai/mastra/pull/33837))
+- Updated dependencies [[`c47905c`](https://github.com/mastra-ai/mastra/commit/c47905c0007e14307e316c16bf1df127b862f688), [`174f0b8`](https://github.com/mastra-ai/mastra/commit/174f0b83fd6fe02931ee2749ea656f73d8aa430d), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`b3e96d3`](https://github.com/mastra-ai/mastra/commit/b3e96d3c718da282c91923592943b3946e7b1a15), [`e792451`](https://github.com/mastra-ai/mastra/commit/e7924517826b0a45a60505e86e7f4051e505728e), [`1cd63bc`](https://github.com/mastra-ai/mastra/commit/1cd63bccbbc5c51e55ac733629b3003ce9fbd4e4), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f), [`9e7b5bd`](https://github.com/mastra-ai/mastra/commit/9e7b5bdb6844228889313871bbe9e5a59b145bc9), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`4dd5b80`](https://github.com/mastra-ai/mastra/commit/4dd5b80059adee97912cb1bf8f85a0e9cdf7d537), [`6f696ff`](https://github.com/mastra-ai/mastra/commit/6f696ff6211b67611066f6a6d4bf6514ccb43430), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f)]:
+  - @mastra/core@1.92.0-alpha.1
+  - @mastra/pg@1.42.0-alpha.1
+  - @mastra/libsql@1.36.0-alpha.1
+  - @mastra/client-js@1.66.2-alpha.1
+  - @mastra/connect@1.7.2-alpha.0
+
 ## 0.5.2-alpha.0
 
 ### Patch Changes

@@ -1,4 +1,5 @@
 import {
+  INDEX_MANIFEST,
   createKnowledgePagesCoreLoader,
   inspectKnowledgePagesSchema,
   compareKnowledgeSearchHits,
@@ -12,6 +13,8 @@ import {
   legacyKnowledgeTablesToDrop,
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
+  checkPageRecordPlacement,
+  checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgePagesSchemaInspection, KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
@@ -145,6 +148,7 @@ function recomputeActiveKey(parentId: string): Document {
 
 function toPage(row: Row): KnowledgePage {
   return {
+    ...(row.pageRecord == null ? {} : JSON.parse(String(row.pageRecord))),
     id: String(row.id),
     scopeId: String(row.scopeId),
     parentId: row.parentId == null ? null : String(row.parentId),
@@ -952,6 +956,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         name: input.name,
         description: input.description,
         body: input.body,
+        record: input.record,
         position: input.position,
         occurredAt: input.occurredAt,
         provenance: input.provenance,
@@ -969,6 +974,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       name: string;
       description?: string;
       body?: string;
+      record?: CreateKnowledgePageInput['record'];
       position?: string;
       occurredAt?: Date;
       provenance: KnowledgeProvenance;
@@ -976,6 +982,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     },
   ): Promise<KnowledgePage> {
     const core = await loadPagesCore();
+    checkPageRecordPlacement(input.record, input.parent);
     const id = input.id ?? createKnowledgeUlid();
     const scopeId = input.parent.isScope ? input.parent.id : input.parent.scopeId;
     const depth = input.parent.isScope ? 1 : (await this.#depthOf(input.parent.id, session)) + 1;
@@ -990,6 +997,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       name: input.name,
       canonicalName: core.canonicalKnowledgeName(input.name),
       ...(input.description === undefined ? {} : { description: input.description }),
+      ...(input.record && { pageRecord: JSON.stringify(input.record) }),
       ...(input.body === undefined ? {} : { body: input.body }),
       ...(input.occurredAt === undefined ? {} : { occurredAt: input.occurredAt }),
       depth,
@@ -1030,6 +1038,12 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return this.#tx(async session => {
       const page = await this.#requireLivePage(input.id, session);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
+      const parentId = page.parentId;
+      checkPageRecordPlacement(
+        input.record,
+        parentId ? await this.#requireLivePage(parentId, session) : undefined,
+        page,
+      );
       const now = new Date();
       const set: Document = { updatedAt: now, updatedBy: input.provenance };
       const unset: Document = {};
@@ -1041,6 +1055,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         if (input.description === '') unset.description = '';
         else set.description = input.description;
       }
+      if (input.record) set.pageRecord = JSON.stringify(input.record);
       if (input.body !== undefined) set.body = input.body;
       if (input.occurredAt === null) unset.occurredAt = '';
       else if (input.occurredAt !== undefined) set.occurredAt = input.occurredAt;
@@ -1093,6 +1108,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       const tree = await this.#subtree(input.id, session, input.parentId);
       if (tree.found) throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       const parent = await this.#requireLivePage(input.parentId, session);
+      checkPageRecordPlacement(input.record, parent, page);
       if (tree.live + 1 > core.MAX_KNOWLEDGE_MOVE_PAGES)
         throw new core.KnowledgeMoveTooLargeError(input.id, tree.live + 1);
       const newScopeId = parent.isScope ? parent.id : parent.scopeId;
@@ -1149,6 +1165,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
       const source = await this.#requireLivePage(input.sourceId, session);
       const target = await this.#requireLivePage(input.targetId, session);
+      checkPageRecordMerge(source, target);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
       const tree = await this.#subtree(source.id, session, target.id);
@@ -1764,6 +1781,21 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         provenance: input.provenance,
         at: now,
       });
+      if (session) {
+        const key = 'restore:' + crypto.randomUUID();
+        const collection = await this.#connector.getCollection(INDEX_MANIFEST);
+        await collection.db
+          .collection<{ _id: string; key: string; value: string; version: string }>(collection.collectionName)
+          .insertOne(
+            {
+              _id: `knowledgerestores/${key}`,
+              key,
+              value: JSON.stringify({ id: input.id, version: updated!.version }),
+              version: crypto.randomUUID(),
+            },
+            { session },
+          );
+      }
       return toNote(updated!);
     });
   }

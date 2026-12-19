@@ -7,7 +7,7 @@ description: "Browse Inference Cooperative model IDs, capabilities, context wind
 
 # <img src="https://models.dev/logos/inference-coop.svg" alt="Inference Cooperative logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Inference Cooperative
 
-Access 8 Inference Cooperative models through Mastra's model router. Authentication is handled automatically using the `INFERENCE_COOP_API_KEY` environment variable.
+Access 10 Inference Cooperative models through Mastra's model router. Authentication is handled automatically using the `INFERENCE_COOP_API_KEY` environment variable.
 
 Learn more in the [Inference Cooperative documentation](https://inference.coop).
 
@@ -53,9 +53,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 384000,
-    "inputCost": 0.22,
-    "outputCost": 1.1
+    "maxOutput": 262144,
+    "inputCost": 0.364,
+    "outputCost": 1.434
   },
   {
     "model": "inference-coop/greenpt/glm-5.3",
@@ -66,8 +66,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 1.1,
-    "outputCost": 4.4
+    "inputCost": 1.177,
+    "outputCost": 4.71
   },
   {
     "model": "inference-coop/greenpt/glm-5.3-flash",
@@ -78,8 +78,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.11,
-    "outputCost": 0.44
+    "inputCost": 0.118,
+    "outputCost": 0.471
+  },
+  {
+    "model": "inference-coop/greenpt/kimi-k3.1-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 2.312,
+    "outputCost": 11.56
   },
   {
     "model": "inference-coop/regolo/apertus-70b",
@@ -140,6 +152,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.15,
     "outputCost": 0.6
+  },
+  {
+    "model": "inference-coop/tinfoil/inkling-2-small",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 524288,
+    "maxOutput": 262144,
+    "inputCost": 0.3,
+    "outputCost": 1
   }
 ]}
 />
@@ -180,7 +204,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "inference-coop/tinfoil/gpt-oss-120b"
+      ? "inference-coop/tinfoil/inkling-2-small"
       : "inference-coop/greenpt/deepseek-v4.1-flash";
   }
 });
