@@ -42,7 +42,7 @@ export type PurgeEvent = Decision & {
   signature: string;
 };
 
-/** Internal host boundary, not a tool. Control storage is independent of tenant restores.
+/** Trusted host boundary, not a tool. Control storage is independent of tenant restores.
  * history must return the complete witnessed chain or throw; append is its atomic CAS/outbox.
  * capture supplies the protected deletion group and all source/projection aliases, never caller input.
  * Parts are immutable opaque handles. Inventory and writers remain fenced through the final append.
@@ -115,6 +115,7 @@ function validate(group: Group, inventory: Inventory) {
 }
 
 /** Disabled unless a trusted host explicitly constructs the coordinator. No activation in Knowledge. */
+/** Coordinates audited removal for a trusted host. Not an agent tool. */
 export class Erasure {
   constructor(private readonly host: PurgeHost) {
     check(
