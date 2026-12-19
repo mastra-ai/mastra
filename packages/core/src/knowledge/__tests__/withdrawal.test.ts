@@ -789,7 +789,7 @@ describe('withdrawal transactions', () => {
     ).rejects.toMatchObject(denied);
     expect(await store.getPageByPath({ scopeId, path: ['other'], read: 'all' })).toBeNull();
   });
-  it('replays a leased flush only for its verified binding without exposing run or flush reads', async () => {
+  async function leased() {
     await provision();
     const getStorage = async () => store;
     const warn = () => {};
@@ -819,6 +819,95 @@ describe('withdrawal transactions', () => {
       ops,
       digest: await knowledgeImporterFlushDigest({ ops }),
     };
+    return { host, flush };
+  }
+  it.each(['move', 'remove'])('rolls back a denied leased %s and records a failed run', async action => {
+    const { host, flush } = await leased();
+    const first: KnowledgeImporterOp[] = [
+      ...flush.ops,
+      { op: 'upsert', item: { sourceId: 'parent', title: 'Parent', body: 'parent' } },
+    ];
+    await host.flush({ ...flush, ops: first, digest: await knowledgeImporterFlushDigest({ ops: first }) });
+    const before = await sibling.importers!.getNode('b', 'source');
+    expect(before).toBeTruthy();
+    const ops: KnowledgeImporterOp[] = [
+      { op: 'upsert', item: { sourceId: 'rollback', title: 'Rollback', body: 'test' } },
+      action === 'move'
+        ? { op: 'upsert', item: { sourceId: 'source', title: 'Title', body: 'move', parent: 'parent' } }
+        : { op: 'remove', sourceId: 'source' },
+    ];
+    await expect(
+      host.flush({ ...flush, ops, seq: flush.seq + 1, digest: await knowledgeImporterFlushDigest({ ops }) }),
+    ).rejects.toMatchObject({ cause: uncertain });
+    expect(await sibling.importers!.getNode('b', 'rollback')).toBeNull();
+    expect(await sibling.importers!.getNode('b', 'source')).toEqual(before);
+    expect(
+      await host.finishRun({
+        runId: flush.runId,
+        generation: flush.generation,
+        lastSeq: flush.seq,
+        outcome: 'failed',
+        backlog: false,
+        error: { code: 'importer_error' },
+      }),
+    ).toMatchObject({ outcome: 'failed', lastSeq: flush.seq });
+    expect((await sibling.importers!.getRun(flush.runId))?.status).toBe('failed');
+  });
+  it('paginates visible repair sources across withdrawals and fences link revisions', async () => {
+    const { flush } = await leased();
+    const { verifiedImportFlush } = await import('../../storage/domains/knowledge/withdrawal');
+    const bodyLinks = [{ ref: 'docs', toPageId: pageId, count: 1 }];
+    await store.sequences!.markSequence({ pageId, orderBy: 'position' });
+    for (const externalId of ['one', 'two', 'three', 'four'])
+      await store.sequences!.upsertItem({
+        sequenceId: pageId,
+        externalId,
+        body: 'text',
+        writtenBy: 'agent:test',
+        resolvedSchema: null,
+        bodyLinks,
+      });
+    const input = { toPageIds: [pageId] };
+    const all = await sibling.sequences!.listItemLinkSources(input);
+    expect(all).toHaveLength(4);
+    const hidden = await store.sequences!.getItem({ sequenceId: pageId, id: all[1]!.itemId, read: 'all' });
+    const hide = async () =>
+      store.transaction(tx =>
+        tx.withdrawals!.mark({
+          groupId: 'item',
+          entities: [{ kind: 'item', id: pageId, externalId: hidden!.externalId }],
+          sources: [],
+        }),
+      );
+    await hide();
+    const repair = async (tx: KnowledgeStorage) =>
+      (await verifiedImportFlush(tx, flush, async id => id))!.storage.sequences!;
+    await store.transaction(async tx => {
+      await expect(tx.sequences!.listItemLinkSources(input)).rejects.toMatchObject(uncertain);
+      const items = await repair(tx);
+      const first = await items.listItemLinkSources({ ...input, limit: 2 });
+      expect(first).toEqual([all[0], all[2]]);
+      expect(await items.listItemLinkSources({ ...input, limit: 2, after: first[1] })).toEqual([all[3]]);
+      const revisions = await items.getItemLinkRevisions({ sequenceId: pageId, itemIds: all.map(row => row.itemId) });
+      expect(revisions.has(hidden!.id)).toBe(false);
+      const write = { ...all[0]!, expectedVersion: 1, expectedLinkRevision: revisions.get(all[0]!.itemId)!, bodyLinks };
+      expect(await items.replaceItemLinks(write)).toBe(true);
+      expect(await items.replaceItemLinks(write)).toBe(false);
+    });
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'timeline', entities: [ref(pageId).entity], sources: [] }),
+    );
+    await store.transaction(async tx => {
+      const items = await repair(tx);
+      expect(await items.listItemLinkSources(input)).toEqual([]);
+      expect(await items.replaceItemLinks({ ...all[0]!, expectedVersion: 1, expectedLinkRevision: 1, bodyLinks })).toBe(
+        false,
+      );
+    });
+  });
+  it('replays a leased flush only for its verified binding without exposing run or flush reads', async () => {
+    const { host, flush } = await leased();
+    const run = flush;
     const receipt = await host.flush(flush);
     expect(await host.flush(flush)).toEqual(receipt);
     expect((await sibling.importers!.getRun(run.runId))?.lastSeq).toBe(flush.seq);
