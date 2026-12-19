@@ -104,12 +104,42 @@ describe('withdrawal transactions', () => {
       ).rejects.toMatchObject(denied);
     });
   });
-  it('refuses maintenance, pin and schema writes before delegation', async () => {
+  it.each([false, true])('starts and flushes a guarded leased importer (schemas: %s)', async schemas => {
+    const getStorage = async () => store;
+    const warn = () => {};
+    const host = createLocalKnowledgeImporterHost(
+      {
+        runtime: new KnowledgeScopeRuntime({ 'org:$orgId': {} }, getStorage, warn),
+        getStorage,
+        warn,
+        schema: async () => null,
+        invalidateSchemas: () => {},
+      },
+      {
+        bindings: [{ id: 'b', importer: 'notes', target: 'org:acme#docs', settings: {}, credentials: {} }],
+        leaseMs: 90000,
+        flushBudgetMs: 45000,
+        propertySchemas: () => (schemas ? { events: { types: { event: { label: 'Event' } } } } : undefined),
+      },
+    );
+    const run = await host.startRun('b');
+    if (run.status !== 'started') throw new Error('not started');
+    const ops: KnowledgeImporterOp[] = [{ op: 'upsert', item: { sourceId: 'a', title: 'First', body: 'payload' } }];
+    await host.flush({
+      runId: run.runId,
+      generation: run.generation,
+      seq: run.lastSeq + 1,
+      digest: await knowledgeImporterFlushDigest({ ops }),
+      ops,
+    });
+    expect((await store.importers!.getRun(run.runId))?.lastSeq).toBe(run.lastSeq + 1);
+    expect(Object.keys(await sibling.sequences!.listImporterSchemas())).toEqual(schemas ? ['notes/events'] : []);
+  });
+  it('refuses maintenance, pin and low-level schema writes before delegation', async () => {
     const unsupported = { name: 'KnowledgeUnsupportedCapabilityError' };
     const blocked = [
       () => store.addPinAudience({ pageId, audience: [scopeId], createdBy: provenance.author }),
       () => store.removePinAudience({ pageId, audience: [scopeId], removedBy: provenance.author }),
-      () => store.saveImporterSchemas({ importer: 'notes', propertySchemas: {} }),
       () => store.sequences!.saveImporterSchemas({ importer: 'notes', plan: () => ({}) }),
       () => store.commitIndexRecords({ namespace: 'docs', changes: [{ key: 'x', expected: null, value: 'text' }] }),
       () => store.dangerouslyReset(),
