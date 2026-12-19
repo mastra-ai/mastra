@@ -1,4 +1,4 @@
-import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import { describe, expect, it, vi } from 'vitest';
 
 import { chatRoute } from '../chat-route';
@@ -54,6 +54,25 @@ describe('chatRoute requestContext in the JSON body (#33478)', () => {
     const requestContext = agent.stream.mock.calls[0]![1].requestContext;
     expect(requestContext).toBeInstanceOf(RequestContext);
     expect(requestContext.get('userName')).toBe('Asha');
+  });
+
+  it('drops reserved keys from a body requestContext on an ordinary route', async () => {
+    const { response, agent } = await postChat(chatRoute({ path: '/chat/:agentId' }), {
+      messages,
+      requestContext: {
+        userName: 'Asha',
+        [MASTRA_RESOURCE_ID_KEY]: 'someone-else',
+        [MASTRA_THREAD_ID_KEY]: 'their-thread',
+        organizationId: 'other-org',
+      },
+    });
+
+    expect(response.status).toBe(200);
+    const requestContext = agent.stream.mock.calls[0]![1].requestContext as RequestContext;
+    expect(requestContext.get('userName')).toBe('Asha');
+    expect(requestContext.has(MASTRA_RESOURCE_ID_KEY)).toBe(false);
+    expect(requestContext.has(MASTRA_THREAD_ID_KEY)).toBe(false);
+    expect(requestContext.has('organizationId')).toBe(false);
   });
 
   it('still rejects a body resource ID on a resumable route', async () => {

@@ -371,6 +371,8 @@ async function resolveChatAgent({
 
 const MASTRA_AUTH_MODE_KEY = 'mastra__authMode';
 
+const isReservedBodyContextKey = (key: string) => key.startsWith('mastra__') || key === 'organizationId';
+
 type ChatFGAProvider = NonNullable<NonNullable<ReturnType<Mastra['getServer']>>['fga']>;
 
 /** Selects the FGA provider for the request's trusted authentication mode. */
@@ -930,14 +932,24 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
     },
     handler: async c => {
       const params = (await c.req.json()) as ChatStreamHandlerParams<SupportedUIMessage, OUTPUT>;
-      // A JSON body carries requestContext as a plain object, not a RequestContext
+      // A JSON body carries requestContext as a plain object, not a RequestContext.
+      // Keys only trusted server code may set are dropped, matching the server's reserved-key policy.
       const bodyRequestContext: unknown = params.requestContext;
+      let bodyRequestContextResourceId: string | undefined;
       if (
         bodyRequestContext &&
         typeof bodyRequestContext === 'object' &&
         !(bodyRequestContext instanceof RequestContext)
       ) {
-        params.requestContext = new RequestContext(Object.entries(bodyRequestContext));
+        const entries = Object.entries(bodyRequestContext);
+        bodyRequestContextResourceId = entries.find(([key]) => key === MASTRA_RESOURCE_ID_KEY)?.[1] as
+          | string
+          | undefined;
+        params.requestContext = new RequestContext(entries.filter(([key]) => !isReservedBodyContextKey(key)));
+      } else {
+        bodyRequestContextResourceId = (params.requestContext as RequestContext | undefined)?.get<string>(
+          MASTRA_RESOURCE_ID_KEY,
+        );
       }
       const mastra = c.get('mastra');
       const contextRequestContext = (c as any).get('requestContext') as RequestContext | undefined;
@@ -986,9 +998,6 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         | undefined;
       const resumableResourceId = trustedRequestContext?.get<string>(MASTRA_RESOURCE_ID_KEY);
       const bodyResourceId = typeof params.memory === 'object' ? params.memory?.resource : undefined;
-      const bodyRequestContextResourceId = (params.requestContext as RequestContext | undefined)?.get<string>(
-        MASTRA_RESOURCE_ID_KEY,
-      );
       if (resumable && (bodyResourceId || bodyRequestContextResourceId) && !resumableResourceId) {
         return c.json(
           {
