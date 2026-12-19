@@ -68,73 +68,7 @@
     "kimi-k3-1-pro-261024"
   ],
   "reasoning": {
-    "doubao-seed-evolving": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "deepseek-v4-1-flash-261017": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "doubao-seed-2-0-pro-260215": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "deepseek-v4-1-flash-260910": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "doubao-seed-2-0-mini-260428": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "doubao-seed-2-1-pro-260628": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "coze-2-2-turbo-261215": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "doubao-seed-2-1-turbo-260628": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "doubao-seed-2-2-turbo-261215": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "doubao-seed-2-0-lite-260428": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "deepseek-v4-1-flash-261214": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "doubao-seed-2-1-pro-260915": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
@@ -146,19 +80,25 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5-2-260617": [
-      {
-        "type": "effort",
-        "values": ["none", "high", "max"]
-      }
-    ],
-    "deepseek-v4-1-flash-economy-261017": [
+    "coze-2-2-turbo-261215": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
       }
     ],
+    "doubao-seed-2-0-mini-260428": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
     "kimi-k3-1-pro-261024": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5-4-261123": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -170,7 +110,7 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4-1-flash-economy-261214": [
+    "deepseek-v4-1-flash-economy-261017": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -182,19 +122,79 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
+    "deepseek-v4-1-flash-261017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "doubao-seed-2-1-pro-260915": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "doubao-seed-2-2-turbo-261215": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-1-flash-260910": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "glm-5-2-260617": [
+      {
+        "type": "effort",
+        "values": ["none", "high", "max"]
+      }
+    ],
     "doubao-seed-2-1-lite-260915": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "glm-5-4-261123": [
+    "deepseek-v4-1-flash-economy-261214": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-1-flash-261214": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "doubao-seed-2-1-turbo-260628": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "doubao-seed-evolving": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "doubao-seed-2-0-pro-260215": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "doubao-seed-character-260628": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "doubao-seed-2-1-pro-260628": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
