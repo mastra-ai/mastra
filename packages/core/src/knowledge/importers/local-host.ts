@@ -9,7 +9,11 @@ import type {
 } from '../../storage/domains/knowledge/importers';
 import type { KnowledgePage, KnowledgeReadScope } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
-import { checkImportSources } from '../../storage/domains/knowledge/withdrawal';
+import {
+  checkImportSources,
+  isCheckedImportTransaction,
+  verifiedImportFlush,
+} from '../../storage/domains/knowledge/withdrawal';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { mergeKnowledgeItemLinkTargets } from '../links';
@@ -436,7 +440,7 @@ export function createLocalKnowledgeImporterHost(
     return null;
   };
   /** Store time (epoch ms) at which a running run stops being live under `leaseMs`. */
-  const liveUntil = (run: KnowledgeImporterRunRecord) =>
+  const liveUntil = (run: Pick<KnowledgeImporterRunRecord, 'heartbeatAt' | 'startedAt' | 'deadlineAt'>) =>
     Math.min(
       (run.heartbeatAt ?? run.startedAt).getTime() + (leaseMs ?? Infinity),
       run.deadlineAt?.getTime() ?? Infinity,
@@ -774,11 +778,21 @@ export function createLocalKnowledgeImporterHost(
       // A committed receipt never changes, so its replay must not depend on the run still being live:
       // a lost ack is resent after the run's deadline or after it finished. Look it up first, bounded by
       // the flush budget alone.
-      const replayed = await storage
+      const checkedFlush = (tx: KnowledgeStorage) =>
+        verifiedImportFlush(tx, flush, async bindingId => {
+          await checkImportSources(tx, body.ops, bindingId);
+          return bindingId;
+        });
+      const { replayed, verifiedRun } = await storage
         .transaction(
           async tx => {
+            const verified = await checkedFlush(tx);
+            if (verified) return { replayed: verified.stored, verifiedRun: verified.peek };
             if (tx.withdrawals) await checkImportSources(tx, body.ops);
-            return tx.importers!.getFlush(flush.runId, flush.generation, flush.seq);
+            return {
+              replayed: await tx.importers!.getFlush(flush.runId, flush.generation, flush.seq),
+              verifiedRun: undefined,
+            };
           },
           { deadlineAt: budgetAt },
         )
@@ -803,7 +817,7 @@ export function createLocalKnowledgeImporterHost(
       }
       const [peek, peekRun] = await Promise.all([
         rootImporters.readWriterGuard(),
-        rootImporters.getRun(flush.runId),
+        verifiedRun ?? rootImporters.getRun(flush.runId),
       ]).catch(error => {
         throw hostError(error);
       });
@@ -849,7 +863,15 @@ export function createLocalKnowledgeImporterHost(
               // Guard before run (O2 lock order); exclusive only until the first write is marked.
               const guard = await importers.lockWriterGuard(peek.firstWriteAt ? 'share' : 'update');
               const run = await importers.lockRun(flush.runId);
-              const stored = await importers.getFlush(flush.runId, flush.generation, flush.seq);
+              const verified = await checkedFlush(tx);
+              if (
+                verified &&
+                (verified.peek.bindingId !== run?.bindingId || verified.peek.bindingId !== verifiedRun?.bindingId)
+              )
+                throw conflict('run_not_active', 'The run binding changed.');
+              const stored = verified
+                ? verified.stored
+                : await importers.getFlush(flush.runId, flush.generation, flush.seq);
               if (stored) {
                 if (stored.digest !== digest) {
                   throw conflict('digest_mismatch', 'This seq was committed with other content.');
@@ -873,9 +895,9 @@ export function createLocalKnowledgeImporterHost(
                 throw conflict('seq_mismatch', 'The flush seq is not the committed seq + 1.');
 
               if ('error' in resolvedAuthor) throw resolvedAuthor.error;
-              const binding = await importers.getBinding(run.bindingId);
+              const binding = verified ? verified.binding : await importers.getBinding(run.bindingId);
               if (!binding) throw conflict('run_not_active', 'The run has no binding.');
-              await checkImportSources(tx, body.ops);
+              if (!verified) await checkImportSources(tx, body.ops, binding.id);
               const [scope] = await tx.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
               if (!scope) throw new KnowledgeImporterHostError('The binding target scope does not exist.', 503);
               const hostState = await importers.getState(binding.id);
@@ -883,7 +905,7 @@ export function createLocalKnowledgeImporterHost(
               const restart = hostState[KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY] ?? '';
               const restarting = restart !== (hostState[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] ?? '');
               const applied = await applyKnowledgeImportFlush({
-                storage: tx,
+                storage: verified?.storage ?? tx,
                 importers,
                 binding,
                 scope,
@@ -1355,6 +1377,18 @@ export function createLocalKnowledgeImporterHost(
               finish: { ...normalized, chain: false, canceled: true } satisfies StoredFinish,
             });
             return runReceipt(canceled);
+          }
+          // A failed run has nothing to chain. End its lease even when checked reads refuse the history.
+          if (normalized.outcome === 'failed' && isCheckedImportTransaction(tx)) {
+            return runReceipt(
+              await importers.finishRun({
+                runId: run.id,
+                generation: request.generation,
+                lastSeq: request.lastSeq,
+                status: 'failed',
+                finish: { ...normalized, chain: false } satisfies StoredFinish,
+              }),
+            );
           }
           // Chain on settle work left only when this run's settling made progress and didn't give up,
           // so a parent that never arrives can't chain runs forever (O3 §C′). Linking pages left to
