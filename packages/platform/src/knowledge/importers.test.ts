@@ -122,3 +122,12 @@ it('refuses importers on a core without importer support, and starts without the
     Object.defineProperty(Knowledge.prototype, 'importers', descriptor);
   }
 });
+
+it('advertises replay only for classes with the callback', () => {
+  class Replay extends HelpSpotImporter {
+    async replay() {}
+  }
+  const k = new PlatformKnowledge({ ...connection, importers: [Replay, UploadsImporter] });
+  expect(k.importerReplayProtocol('helpspot')).toBe('replay-v1');
+  expect(k.importerReplayProtocol('uploads')).toBeUndefined();
+});
