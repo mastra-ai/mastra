@@ -312,8 +312,11 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   declare replaceItemLinks: KnowledgeSequencesStorage['replaceItemLinks'];
 }
 
+type PageWrite = 'createPage' | 'updatePage' | 'movePage';
+type PageRead = 'getPage' | 'getPageByPath';
+type PageResult = Awaited<ReturnType<KnowledgeStorage['getPage']>>;
+
 class RemoteKnowledgeStorage extends KnowledgeStorage {
-  #pageRecordsV1 = false;
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
   // Sequence operations an older service answered as unknown. Each is turned off on its own, so one
@@ -334,7 +337,13 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     // from KnowledgeStorage, reaches the service when it calls them on `this`.
     for (const operation of operations) {
       if (operation === 'listPageActivity' || operation === 'materializeScope') continue;
-      own(this, operation, (input?: unknown) => this.request(operation, input));
+      if (operation === 'createPage' || operation === 'updatePage' || operation === 'movePage') {
+        own(this, operation, (input: Parameters<KnowledgeStorage[PageWrite]>[0]) => this.#writePage(operation, input));
+      } else if (operation === 'getPage' || operation === 'getPageByPath') {
+        own(this, operation, (input: Parameters<KnowledgeStorage[PageRead]>[0]) => this.#readPage(operation, input));
+      } else {
+        own(this, operation, (input?: unknown) => this.request(operation, input));
+      }
     }
     own(this, 'listPageActivity', (input: Parameters<KnowledgeStorage['listPageActivity']>[0]) =>
       this.#listPageActivity(input),
@@ -343,7 +352,11 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       this.#materializeScope(input),
     );
     for (const operation of sequenceWriteOperations) {
-      own(this, operation, (input: unknown) => this.sequenceWrite(operation, input));
+      own(this, operation, async (input: Parameters<KnowledgeStorage[typeof operation]>[0]) => {
+        if ('page' in input && input.page.record !== undefined)
+          throw new KnowledgeUnsupportedCapabilityError('createSequencePageWithRecord');
+        return this.sequenceWrite(operation, input);
+      });
     }
     // An optional batch read reads as absent once the service has answered that it doesn't have it.
     for (const operation of batchOperations) {
@@ -367,6 +380,44 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   async request(operation: string, input?: unknown): Promise<unknown> {
+    return (await this.#send(operation, input)).result;
+  }
+
+  async #writePage(operation: PageWrite, input: Parameters<KnowledgeStorage[PageWrite]>[0]) {
+    const { record, ...page } = input;
+    if (record === undefined) return this.request(operation, page);
+    if (operation === 'createPage' && record.requireStrictPages !== undefined)
+      throw new KnowledgeUnsupportedCapabilityError('requireStrictPages');
+    if (operation !== 'createPage' && !('expectedVersion' in page && Number.isInteger(page.expectedVersion)))
+      throw new TypeError('Typed page updates and moves require expectedVersion.');
+    // A move preserves the server's facts. Only the server can bind a schema to its current definition.
+    const { schema, type, properties } = record;
+    return this.#guardedPage(
+      `${operation}WithRecord`,
+      operation === 'movePage' ? page : { ...page, schema, type, properties },
+    );
+  }
+
+  async #readPage(operation: PageRead, input: Parameters<KnowledgeStorage[PageRead]>[0]) {
+    const { result: page, records } = await this.#send<PageResult>(operation, input);
+    if (!page || !records) return page;
+    const detail = await this.#guardedPage('getPageWithRecord', { id: page.id, read: input.read });
+    if (!detail || detail.id !== page.id || detail.version !== page.version) throw new KnowledgeConflictError(page.id);
+    return detail;
+  }
+
+  async #guardedPage(operation: string, input: unknown) {
+    try {
+      const { result, records } = await this.#send<PageResult>(operation, input);
+      if (!records) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
+      return result;
+    } catch (error) {
+      if (isUnknownOperation(error)) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
+      throw error;
+    }
+  }
+
+  async #send<T = unknown>(operation: string, input?: unknown) {
     const token = typeof this.token === 'function' ? await this.token() : this.token;
     // Older services must reject narrowed requests rather than silently use all grants.
     const route = this.runScopes ? `scoped.${operation}` : operation;
@@ -418,6 +469,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       const name = body.name ?? body.error?.name;
       if (name === 'KnowledgeUnsupportedCapabilityError')
         throw Object.assign(new KnowledgeUnsupportedCapabilityError(operation, message), { status: response.status });
+      if (name === 'PageRecordInvalidError')
+        throw Object.assign(new TypeError(message), { name, field: body.field, status: response.status });
       if (name === 'KnowledgeSchemaRequiredError') throw new coreStorage.KnowledgeSchemaRequiredError();
       if (name === 'KnowledgeSequenceNotFoundError' && typeof body.pageId === 'string') {
         throw new coreStorage.KnowledgeSequenceNotFoundError(body.pageId);
@@ -488,9 +541,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    const { result } = decode<{ result?: unknown }>(text);
-    this.#pageRecordsV1 = response.headers.get('x-mastra-knowledge-page-records') === '1';
-    return result;
+    const { result } = decode<{ result: T }>(text);
+    return { result, records: response.headers.get('x-mastra-knowledge-page-records') === '1' };
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
@@ -721,7 +773,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
-      pageRecordsV1: this.#pageRecordsV1,
+      // The adapter implements the guarded protocol. Each operation must prove server support itself.
+      pageRecordsV1: true,
       // The service runs sequence page creation and item writes in its own transactions.
       supportsSequenceWrites: this.#writesSequences(),
     } as const;
