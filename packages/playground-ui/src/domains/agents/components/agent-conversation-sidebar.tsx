@@ -1,12 +1,7 @@
 import type { ReactNode } from 'react';
-import { Kbd } from '@/ds/components/Kbd';
 import { ThreadList, ThreadListSeparator } from '@/ds/components/ThreadList';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
-import { Icon } from '@/ds/icons';
 import { useIsMobile } from '@/hooks/use-is-mobile';
-import { PanelEdgeIcon } from '@/lib/resize/panel-edge-icon';
-import { panelIconButtonClass } from '@/lib/resize/panel-icon-button';
-import { cn } from '@/lib/utils';
+import { PanelToggleButton } from '@/lib/resize/panel-toggle-button';
 
 export interface AgentConversationSidebarProps {
   newThreadSlot: ReactNode;
@@ -32,25 +27,13 @@ export const AgentConversationSidebar = ({
       <div className="flex items-center gap-1 pt-[calc(var(--spacing)*2-var(--spacing)*1-1px)]">
         {newThreadSlot}
         {onCollapse && !isMobile && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label="Hide threads panel"
-                className={cn(panelIconButtonClass, 'shrink-0')}
-                onClick={onCollapse}
-              >
-                <Icon>
-                  <PanelEdgeIcon side="left" />
-                </Icon>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="right">
-              <span className="inline-flex items-center gap-1.5">
-                Hide threads panel <Kbd size="xs">{'{'}</Kbd>
-              </span>
-            </TooltipContent>
-          </Tooltip>
+          <PanelToggleButton
+            side="left"
+            label="Hide threads panel"
+            shortcut="{"
+            onClick={onCollapse}
+            className="shrink-0"
+          />
         )}
       </div>
       <ThreadListSeparator />
