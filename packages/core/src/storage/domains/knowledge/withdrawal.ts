@@ -46,7 +46,6 @@ const nodeReads = new Set<PropertyKey>([
 // New adapter methods must be classified before they can run on a checked view.
 const reads = new Set<PropertyKey>([
   'getStorageIsolationKey',
-  'getCapabilities',
   'lockStructure',
   'inspectSchema',
   'readIndexRecords',
@@ -343,6 +342,8 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
     const checked = new Proxy(raw, {
       get(target, key) {
         if (key === 'withdrawals') return ledger;
+        if (key === 'getCapabilities')
+          return () => ({ ...target.getCapabilities(), supportsIndexRecords: false, supportsExplicitReset: false });
         if (key === 'importers') return importers;
         if (key === resolver) return resolve;
         if (key === 'sequences') return sequences;
@@ -350,7 +351,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
         const value = Reflect.get(target, key);
         if (typeof value !== 'function') return value;
         if (!reads.has(key)) return unsupported;
-        if (['getStorageIsolationKey', 'getCapabilities', 'lockStructure', 'inspectSchema'].includes(String(key)))
+        if (['getStorageIsolationKey', 'lockStructure', 'inspectSchema'].includes(String(key)))
           return value.bind(target);
         return (...args: unknown[]) =>
           run([], async tx => {

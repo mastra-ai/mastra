@@ -4,4 +4,4 @@
 
 Added optional Knowledge withdrawal records for pages, notes and sequence items. Guarded reads omit withdrawn content, and guarded imports reject withdrawn sources without changing ordinary deletion.
 
-Hosts can import `withWithdrawalChecks` and `withdrawalResolver` from `@mastra/core/storage` to guard each opened store.
+Hosts can import `withWithdrawalChecks` and `withdrawalResolver` from `@mastra/core/storage` to guard each opened store. The guarded view reports atomic index commits and explicit resets as unsupported.
