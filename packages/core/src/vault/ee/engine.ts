@@ -4,10 +4,9 @@
 import { isEEEnabled } from '../../auth/ee/index';
 import type { StorageVaultGrant } from '../../storage/domains/vault/base';
 import { bind } from './binding';
-import { SecretBox } from './secret-box';
+import type { VaultEncryption } from './encryption';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
-  VaultEncryption,
   VaultSession,
   VaultBindingOptions,
   VaultBroker,
@@ -199,7 +198,8 @@ function publicGrant(row: StorageVaultGrant): VaultGrant {
 export class Vault implements VaultBroker {
   readonly #opts: VaultOptions;
   readonly #signer: GrantSigner;
-  readonly #box?: VaultEncryption;
+  readonly #box: VaultEncryption;
+  #verified?: Promise<void>;
   readonly #cache = new Map<string, ResolvedCredential & { until: number }>();
   readonly #pending = new Map<string, symbol>();
   constructor(opts: VaultOptions) {
@@ -209,9 +209,8 @@ export class Vault implements VaultBroker {
     if (opts.maxBodyBytes !== undefined && (!Number.isSafeInteger(opts.maxBodyBytes) || opts.maxBodyBytes < 0))
       throw new Error('Invalid maxBodyBytes');
     this.#opts = { ...opts, allowedHosts: opts.allowedHosts?.slice(), sources: opts.sources?.slice() };
-    if (opts.encryption && opts.encryptionKey) throw new Error('Pass either encryption or encryptionKey, not both');
-    const key = opts.encryptionKey ?? globalThis.process?.env?.MASTRA_VAULT_ENCRYPTION_KEY;
-    this.#box = opts.encryption ?? (key ? new SecretBox(key) : undefined);
+    if (!opts.encryption) throw new Error('Vault requires an encryption provider');
+    this.#box = opts.encryption;
     if (opts.signer) this.#signer = opts.signer;
     else {
       const secret = globalThis.process?.env?.MASTRA_VAULT_KEY;
@@ -219,6 +218,24 @@ export class Vault implements VaultBroker {
       this.#signer = new HmacGrantSigner([{ id: 'default', secret }]);
     }
   }
+  #verify() {
+    this.#verified ??= this.#box.verify().catch(err => {
+      this.#verified = undefined;
+      throw err;
+    });
+    return this.#verified;
+  }
+
+  async #sealSecret(secret: string, grantId: string) {
+    await this.#verify();
+    return this.#box.seal(secret, grantId);
+  }
+
+  async #openSecret(sealed: string, grantId: string) {
+    await this.#verify();
+    return this.#box.open(sealed, grantId);
+  }
+
   async #sign(kind: 'grant' | 'session' | 'binding', record: object) {
     const { keyId, mac } = await this.#signer.sign(authorityBytes(kind, record));
     return { keyId, mac: btoa(String.fromCharCode(...mac)) };
@@ -335,7 +352,6 @@ export class Vault implements VaultBroker {
           validateParams(params);
           secret = await source.parseSecret(secret);
         }
-        if (secret !== undefined && !this.#box) throw new Error('Vault grant secrets require an encryption key');
         let grantHosts: string[];
         if (credential.type === 'parent') {
           if (!principal) throw new TypeError('Only binding grants can borrow a parent grant');
@@ -400,7 +416,7 @@ export class Vault implements VaultBroker {
               : credential.type === 'source'
                 ? { type: 'source', source: credential.source, params: params ?? {} }
                 : { type: 'parent', grantId: credential.grantId },
-          secretCiphertext: secret === undefined ? undefined : await this.#box!.seal(secret, id),
+          secretCiphertext: secret === undefined ? undefined : await this.#sealSecret(secret, id),
         };
         const signed = { ...row, ...(await this.#sign('grant', row)) };
         await this.#opts.storage.insertGrant(signed);
@@ -641,9 +657,9 @@ export class Vault implements VaultBroker {
       return deny(403, 'policy_denied');
     if (policyOnly) return { ok: true, session, grant, headers: {} };
     if (grant.credential.type === 'static') {
-      if (!secret || !this.#box) return deny(403, 'no_credential');
+      if (!secret) return deny(403, 'no_credential');
       try {
-        secret = await this.#box.open(secret, grant.id);
+        secret = await this.#openSecret(secret, grant.id);
       } catch (err) {
         return { ...deny(502, 'source_failed'), error: err };
       }
@@ -654,9 +670,8 @@ export class Vault implements VaultBroker {
     const credential = grant.credential;
     if (credential.type !== 'source') return deny(403, 'no_credential');
     if (secret !== undefined) {
-      if (!this.#box) return deny(403, 'no_credential');
       try {
-        secret = await this.#box.open(secret, grant.id);
+        secret = await this.#openSecret(secret, grant.id);
       } catch (err) {
         return { ...deny(502, 'source_failed'), error: err };
       }

@@ -4,6 +4,7 @@ import { gzipSync } from 'node:zlib';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
+import { LocalEncryption } from './encryption';
 import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
 import type { VaultAuditRecord } from './index';
@@ -19,6 +20,7 @@ async function setup(revokeOnForward = true, resolve?: import('./index').Credent
   const events: VaultAuditRecord[] = [];
   const revoke = () => engine.grants.revoke({ ...scope, userId: 'alice', grantId });
   const engine: Vault = new Vault({
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     storage: store,
     allowedHosts: ['api.example.com'],
     maxBodyBytes: 6,
@@ -238,7 +240,7 @@ it('validates stored credentials and matches wildcard subdomains only', async ()
   await deny();
   const engine = new Vault({
     storage: store,
-    encryptionKey: 'e'.repeat(32),
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
     sources: [
       new CredentialSource({

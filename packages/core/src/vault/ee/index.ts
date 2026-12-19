@@ -2,9 +2,10 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import type { VaultStorage } from '../../storage/domains/vault/base';
-import type { SecretBoxKey } from './secret-box';
+import type { VaultEncryption } from './encryption';
 import type { CredentialSource } from './source';
-export type { SecretBoxKey } from './secret-box';
+export { LocalEncryption, VaultEncryption } from './encryption';
+export type { LocalEncryptionKey } from './encryption';
 
 /** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
 /** `environment` only owns grants: every agent in that environment may use them, after its own grants. */
@@ -249,28 +250,10 @@ export interface VaultSessionWrite {
 
 export type VaultAuditHandler = (record: VaultAuditRecord) => void | Promise<void>;
 
-/**
- * Encrypts grant secrets at rest. `aad` identifies the grant the secret belongs to: bind it into
- * the ciphertext so a sealed value cannot be moved onto another grant, and make `open` throw when
- * it does not match. `open` may also throw when this process is not allowed to decrypt.
- */
-export interface VaultEncryption {
-  seal(plaintext: string, aad: string): Promise<string>;
-  open(sealed: string, aad: string): Promise<string>;
-}
-
 export interface VaultOptions {
   storage: VaultStorage;
-  /**
-   * Encrypts grant secrets. Pass a key ring to rotate: the first key seals, any key opens.
-   * A bare string is the ring `[{ id: 'default', secret }]`.
-   */
-  encryptionKey?: string | readonly SecretBoxKey[];
-  /**
-   * Encrypts grant secrets with your own key service (for example a cloud KMS) instead of
-   * `encryptionKey`. Cannot be combined with `encryptionKey`.
-   */
-  encryption?: VaultEncryption;
+  /** Encrypts grant secrets at rest, e.g. `new LocalEncryption({ keys })` or a KMS-backed `VaultEncryption`. */
+  encryption: VaultEncryption;
   serverId?: string;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;

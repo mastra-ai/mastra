@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
-import { SecretBox } from './secret-box';
+import { LocalEncryption } from './encryption';
 import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
 import type { CredentialSourceRequest } from './index';
@@ -16,7 +16,7 @@ async function setup() {
   const seen: CredentialSourceRequest[] = [];
   const vault = new Vault({
     storage,
-    encryptionKey: 'e'.repeat(32),
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
     onAudit: () => {},
     sources: [
@@ -75,36 +75,9 @@ it('encrypts source grant secrets and hands them only to the source', async () =
   expect(seen[0]!.secret).toBe('service-account-json');
 
   // Grant signatures stop a ciphertext being moved onto another row; the ciphertext is also bound to its grant id on its own.
-  const box = new SecretBox('e'.repeat(32));
+  const box = new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] });
   await expect(box.open(row!.secretCiphertext!, grant.id)).resolves.toBe('service-account-json');
   await expect(box.open(row!.secretCiphertext!, 'another-grant')).rejects.toThrow();
-});
-
-it('refuses source grant secrets without an encryption key', async () => {
-  const db = new InMemoryStore();
-  await db.init();
-  const vault = new Vault({
-    storage: (await db.getStore('vault'))!,
-    signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
-    sources: [
-      new CredentialSource({
-        runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
-        id: 'sa',
-        secret: z.string(),
-        hosts: ['*.example.com'],
-        authorize: async () => true,
-        resolve: async () => ({ headers: {} }),
-      }),
-    ],
-  });
-  await expect(
-    vault.grants.create({
-      ...scope,
-      userId: 'alice',
-      label: 'x',
-      credential: { type: 'source', source: 'sa', secret: 's' },
-    }),
-  ).rejects.toThrow('encryption key');
 });
 
 it('lets a binding borrow its principal grant and loses it the moment the parent is revoked', async () => {

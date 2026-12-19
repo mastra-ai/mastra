@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
+import { LocalEncryption } from './encryption';
 import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
 import type { VaultPrincipal } from './index';
@@ -12,6 +13,7 @@ async function setup() {
   await db.init();
   const storage = (await db.getStore('vault'))!;
   const vault = new Vault({
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     storage,
     allowedHosts: ['api.example.com'],
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),

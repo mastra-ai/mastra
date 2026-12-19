@@ -8,8 +8,26 @@ const b64 = (b: Uint8Array) => Buffer.from(b).toString('base64url');
 const unb64 = (s: string) => new Uint8Array(Buffer.from(s, 'base64url'));
 const KEY_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-export interface SecretBoxKey {
+/**
+ * Encrypts Vault grant secrets at rest. Extend it to keep secrets under your own key service
+ * (a cloud KMS, an HSM, a secrets manager). `aad` identifies the grant a secret belongs to: bind it
+ * into the ciphertext so a sealed value cannot be moved onto another grant, and make `open` throw
+ * when it does not match. `open` may also throw when this process is not allowed to decrypt; Vault
+ * then denies the request.
+ */
+export abstract class VaultEncryption {
+  abstract seal(plaintext: string, aad: string): Promise<string>;
+  abstract open(sealed: string, aad: string): Promise<string>;
+  /**
+   * Optional self-check (key reachable, permissions granted). Vault runs it once before it first
+   * seals or opens a secret; hosts can also call it at startup to fail fast.
+   */
+  async verify(): Promise<void> {}
+}
+
+export interface LocalEncryptionKey {
   id: string;
+  /** At least 32 characters. */
   secret: string;
 }
 
@@ -28,19 +46,18 @@ function deriveKey(secret: string) {
 }
 
 /**
- * AES-256-GCM encryption for secrets at rest. Keys are derived with HKDF from secrets of at least
- * 32 characters. The first key seals; any key opens, so a key can be rotated by prepending a new
- * one and re-sealing. Output is `v2.<keyId>.<iv>.<ciphertext>`; `aad` binds a ciphertext to its
- * row so it cannot be swapped onto another grant.
+ * AES-256-GCM with keys you hold, derived with HKDF. The first key seals; any key opens, so rotate
+ * by prepending a new key and retire the old one once nothing sealed with it remains. Output is
+ * `v2.<keyId>.<iv>.<ciphertext>`.
  */
-export class SecretBox {
+export class LocalEncryption extends VaultEncryption {
   readonly #keys: { id: string; key: Promise<webcrypto.CryptoKey> }[];
 
-  constructor(keys: string | readonly SecretBoxKey[]) {
-    const ring = typeof keys === 'string' ? [{ id: 'default', secret: keys }] : keys;
-    if (ring.length === 0) throw new Error('Vault encryption needs at least one key');
+  constructor({ keys }: { keys: readonly LocalEncryptionKey[] }) {
+    super();
+    if (keys.length === 0) throw new Error('Vault encryption needs at least one key');
     const ids = new Set<string>();
-    this.#keys = ring.map(({ id, secret }) => {
+    this.#keys = keys.map(({ id, secret }) => {
       if (!KEY_ID.test(id) || ids.has(id)) throw new Error('Vault encryption key ids must be unique and URL-safe');
       if (secret.length < 32) throw new Error('Vault encryption key must be at least 32 characters');
       ids.add(id);

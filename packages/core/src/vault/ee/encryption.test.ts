@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
-import { Vault, HmacGrantSigner } from './index';
-import type { VaultEncryption } from './index';
+import { Vault, HmacGrantSigner, VaultEncryption } from './index';
 
 const scope = { orgId: 'org', projectId: 'project', environmentId: 'prod' };
 const request = { method: 'GET', url: new URL('https://api.example.com/user') };
@@ -10,20 +9,20 @@ const request = { method: 'GET', url: new URL('https://api.example.com/user') };
 function fakeKms() {
   const sealed = new Map<string, { plaintext: string; aad: string }>();
   let allowed = true;
-  const encryption: VaultEncryption = {
-    async seal(plaintext, aad) {
+  class FakeKms extends VaultEncryption {
+    async seal(plaintext: string, aad: string) {
       const handle = `kms:${sealed.size}`;
       sealed.set(handle, { plaintext, aad });
       return handle;
-    },
-    async open(handle, aad) {
+    }
+    async open(handle: string, aad: string) {
       if (!allowed) throw new Error('kms: permission denied');
       const entry = sealed.get(handle);
       if (!entry || entry.aad !== aad) throw new Error('kms: bad ciphertext');
       return entry.plaintext;
-    },
-  };
-  return { encryption, deny: () => (allowed = false) };
+    }
+  }
+  return { encryption: new FakeKms(), deny: () => (allowed = false) };
 }
 
 async function setup(encryption: VaultEncryption) {
@@ -69,16 +68,17 @@ it('fails closed when the provider refuses to decrypt', async () => {
   await expect(check().then(d => d.ok)).resolves.not.toBe(true);
 });
 
-it('rejects configuring both encryption and encryptionKey', async () => {
-  const db = new InMemoryStore();
-  await db.init();
-  const storage = (await db.getStore('vault'))!;
-  expect(
-    () =>
-      new Vault({
-        storage,
-        encryption: fakeKms().encryption,
-        encryptionKey: 'k'.repeat(32),
-      }),
-  ).toThrow(/either encryption or encryptionKey/);
+it('refuses to seal or open when the provider fails verification', async () => {
+  class Broken extends VaultEncryption {
+    async seal() {
+      return 'x';
+    }
+    async open() {
+      return 'x';
+    }
+    async verify() {
+      throw new Error('kms: key disabled');
+    }
+  }
+  await expect(setup(new Broken())).rejects.toThrow(/key disabled/);
 });
