@@ -1,5 +1,6 @@
 // Imported as a namespace and read at run time: older cores in the peer range have no importer
 // runner, and a named import of something missing would stop the whole package from loading.
+import { createHash } from 'node:crypto';
 import * as coreKnowledge from '@mastra/core/knowledge';
 
 /** Where Platform starts an app's importer run. The app mounts `handleImporterRun` here with `registerApiRoute`. */
@@ -36,6 +37,8 @@ export interface ImporterSessionHostOptions {
   instanceId: string;
   /** The run token Platform sent with the trigger. */
   token: string;
+  /** Binds a replay claim to the server's dispatch snapshot. */
+  selectionDigest?: string;
   /** Where credential env var names are looked up. Default `process.env`. */
   env?: Record<string, string | undefined>;
   /** More env var names an importer may never read, on top of the app's own Mastra credentials. */
@@ -83,7 +86,10 @@ export function createImporterSessionHost(options: ImporterSessionHostOptions) {
 
   return {
     async startRun() {
-      const started = await call('claim', {});
+      const started = await call(
+        'claim',
+        options.selectionDigest ? { protocol: 'replay-v1', selectionDigest: options.selectionDigest } : {},
+      );
       if (started?.status !== 'started' || !started.binding) return started;
       const credentials: Record<string, string> = {};
       for (const [slot, name] of Object.entries((started.binding.credentials ?? {}) as Record<string, unknown>)) {
@@ -119,8 +125,8 @@ export interface ImporterRunTarget {
 }
 
 /**
- * Answers Platform's trigger for one importer run. The trigger's body is ignored: the run token is
- * the only input, and the claim returns everything the run uses. Answers 202 once the run is
+ * Answers Platform's trigger for one importer run. A replay selection must match the host's
+ * dispatch at claim time. The binding and credentials never come from the trigger body. Answers 202 once the run is
  * started in the background; 401 without a readable run token; 404 for another Knowledge instance.
  */
 export async function handleImporterRun(request: Request, target: ImporterRunTarget): Promise<Response> {
@@ -133,9 +139,51 @@ export async function handleImporterRun(request: Request, target: ImporterRunTar
   const { runKnowledgeImport } = coreKnowledge;
   if (typeof runKnowledgeImport !== 'function') return new Response(null, { status: 501 });
 
+  let selectionDigest: string | undefined;
+  let replayOptions = {};
+  if (request.headers.get('content-type')?.split(';')[0]?.trim() === 'application/json' && request.body) {
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') return new Response(null, { status: 400 });
+    if ('replay' in body) {
+      const selection = body.replay;
+      if (
+        !selection ||
+        typeof selection !== 'object' ||
+        !('protocol' in selection) ||
+        selection.protocol !== 'replay-v1' ||
+        !('importer' in selection) ||
+        typeof selection.importer !== 'string' ||
+        !('records' in selection) ||
+        !Array.isArray(selection.records)
+      )
+        return new Response(null, { status: 400 });
+      const cls = target.importers.find(
+        entry => typeof entry === 'function' && 'id' in entry && entry.id === selection.importer,
+      );
+      if (!coreKnowledge.supportsKnowledgeImporterReplay?.(cls))
+        return Response.json({ error: { code: 'replay_upgrade_required' } }, { status: 409 });
+      try {
+        const selected = selection.records;
+        const records = coreKnowledge.parseKnowledgeImporterReplay(selected);
+        if (records.length !== selection.records.length) return new Response(null, { status: 400 });
+        const keys = records.map(({ sourceId, externalId }, index) => {
+          const runId = selected[index].runId;
+          if (typeof runId !== 'string' || !runId) throw new TypeError('Missing refusal run');
+          return [sourceId, externalId ?? null, runId];
+        });
+        selectionDigest = createHash('sha256')
+          .update(JSON.stringify(['replay-v1', claims.instanceId, claims.bindingId, selection.importer, keys]))
+          .digest('hex');
+        replayOptions = { replay: records, replayImporterId: selection.importer };
+      } catch {
+        return new Response(null, { status: 400 });
+      }
+    }
+  }
   void runKnowledgeImport({
+    ...replayOptions,
     importers: target.importers as any,
-    host: createImporterSessionHost({ ...target, token }) as any,
+    host: createImporterSessionHost({ ...target, token, selectionDigest }) as any,
     bindingId: claims.bindingId,
     ...(target.fetch && { fetch: target.fetch }),
   }).then(

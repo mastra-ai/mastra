@@ -1,4 +1,5 @@
 import { Knowledge } from '@mastra/core/knowledge';
+import * as coreKnowledge from '@mastra/core/knowledge';
 import type { KnowledgeConfig, KnowledgeScopeDeclarations } from '@mastra/core/knowledge';
 import type { IMastraLogger } from '@mastra/core/logger';
 import {
@@ -915,9 +916,16 @@ export class PlatformKnowledge extends Knowledge {
     return this.#importerClasses;
   }
 
+  /** Deployment metadata for importers that can re-read selected refusals. @experimental */
+  importerReplayProtocol(id: string): 'replay-v1' | undefined {
+    return coreKnowledge.supportsKnowledgeImporterReplay?.(this.#importerClasses.find(entry => entry.id === id))
+      ? 'replay-v1'
+      : undefined;
+  }
+
   /**
    * Answers Mastra Platform's trigger for one importer run. Mount it at
-   * `POST /_mastra/knowledge-importers/run` with `registerApiRoute`. The request's run token is the only input: the run is claimed
+   * `POST /_mastra/knowledge-importers/run` with `registerApiRoute`. The run token authorizes the claim and the host verifies any replay selection. The run is claimed
    * from this instance's Knowledge API, its credentials are read from the app's environment, and it
    * runs one of `importerClasses` in the background. Answers 202 once started, 401 without a run
    * token, 404 for another instance's run.
