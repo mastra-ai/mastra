@@ -1,4 +1,9 @@
 import {
+  INDEX_MANIFEST,
+  checkIndexRequest,
+  commitIndexBatch,
+  indexRecords,
+  orderIndexRecords,
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
@@ -17,7 +22,12 @@ import {
   knowledgeItemLinkLimit,
   knowledgeItemLinkWindowShare,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeSearchRank,
+} from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -211,6 +221,13 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     id TEXT PRIMARY KEY,
     schemaVersion INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS ${INDEX_MANIFEST} (
+      ns TEXT NOT NULL,
+      record_key TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      PRIMARY KEY(ns,record_key)
+    )`,
   `CREATE TABLE IF NOT EXISTS "${T.pages}" (
     id TEXT PRIMARY KEY,
     scopeId TEXT NOT NULL,
@@ -600,6 +617,7 @@ function jsonList(values: string[]): string {
 }
 
 export class LibSQLKnowledgePages implements KnowledgePageStore {
+  readonly #pageDepth: number;
   readonly #read: PageExecutor;
   readonly #transaction: PageTransaction;
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
@@ -609,12 +627,14 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   readonly #itemLinks?: { links: string; items: string; sequences: string };
 
   constructor(config: {
+    pageDepth?: number;
     read: PageExecutor;
     transaction: PageTransaction;
     placed?: PagePlaced;
     pagesPlaced?: PagesPlaced;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
+    this.#pageDepth = config.pageDepth ?? 10;
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#placed = config.placed;
@@ -622,12 +642,66 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     this.#itemLinks = config.itemLinks;
   }
 
+  #manifest(client: PageExecutor) {
+    const table = INDEX_MANIFEST;
+    const run = async (sql: string, args: string[]) => (await client.execute({ sql, args })).rows;
+    const select = `SELECT record_key,payload,revision FROM ${table} WHERE ns=? AND`;
+    const read = async ({ namespace, keys }: KnowledgeIndexRead) => {
+      if (!keys.length) return [];
+      const placeholders = keys.map(() => '?').join(',');
+      const rows = await run(`${select} record_key IN (${placeholders})`, [namespace, ...keys]);
+      return orderIndexRecords(keys, indexRecords(rows));
+    };
+    return {
+      async read(input: KnowledgeIndexRead) {
+        checkIndexRequest(input);
+        return read(input);
+      },
+      async list(input: KnowledgeIndexList) {
+        checkIndexRequest(input);
+        return indexRecords(
+          await run(
+            `${select} record_key >= ? AND record_key < ? AND record_key > ? ORDER BY record_key LIMIT ${input.limit}`,
+            [input.namespace, input.prefix, input.prefix + '~', input.after ?? ''],
+          ),
+        );
+      },
+      commit(input: KnowledgeIndexCommit) {
+        const { namespace } = input;
+        const put = async (key: string, value: string, version: string) => {
+          await run(
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?)
+            ON CONFLICT(ns,record_key) DO UPDATE SET payload=excluded.payload, revision=excluded.revision`,
+            [namespace, key, value, version],
+          );
+        };
+        return commitIndexBatch(input, {
+          lock: () => put('', '', ''),
+          read: keys => read({ namespace, keys }),
+          put: row => put(row.key, row.value, row.version),
+          async remove(key) {
+            await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [namespace, key]);
+          },
+        });
+      },
+    };
+  }
+  readIndexRecords(input: KnowledgeIndexRead) {
+    return this.#manifest(this.#read).read(input);
+  }
+  listIndexRecords(input: KnowledgeIndexList) {
+    return this.#manifest(this.#read).list(input);
+  }
+  commitIndexRecords(input: KnowledgeIndexCommit) {
+    return this.#transaction(tx => this.#manifest(tx).commit(input));
+  }
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity, links). */
   /** `alsoClear` empties in the same transaction, so either every table clears or none does. */
   async clearAll(alsoClear: string[] = []): Promise<void> {
     await this.#transaction(async tx => {
       for (const table of [
         ...alsoClear,
+        INDEX_MANIFEST,
         T.links,
         T.activity,
         T.pinAudiences,
@@ -932,7 +1006,6 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
 
   /** One recursive query; each row passes the same read filter as {@link getPage}. */
   async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
-    const core = await loadPagesCore();
     const readable = pageReadable('p', input.read);
     const rows = await this.#query(
       this.#read,
@@ -943,7 +1016,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
          WHERE c.isScope = 0 AND c.__depth <= ? AND ${readable.sql}
        )
        SELECT * FROM chain ORDER BY __depth`,
-      [input.parentId, ...readable.args, core.MAX_KNOWLEDGE_PAGE_DEPTH, ...readable.args],
+      [input.parentId, ...readable.args, this.#pageDepth, ...readable.args],
     );
     return rows.map(toPage);
   }
@@ -965,7 +1038,6 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const seeds = [...new Set(input.ids)];
     const chains: Record<string, KnowledgePage[]> = Object.fromEntries(seeds.map(id => [id, []]));
     if (seeds.length === 0) return chains;
-    const core = await loadPagesCore();
     const readable = pageReadable('p', input.read);
     const rows = await this.#query(
       this.#read,
@@ -977,7 +1049,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
          WHERE c.isScope = 0 AND c.__depth <= ? AND ${readable.sql}
        )
        SELECT * FROM chain ORDER BY __seed, __depth`,
-      [jsonList(seeds), ...readable.args, core.MAX_KNOWLEDGE_PAGE_DEPTH, ...readable.args],
+      [jsonList(seeds), ...readable.args, this.#pageDepth, ...readable.args],
     );
     for (const row of rows) chains[String(row.__seed)]!.push(toPage(row));
     return chains;
@@ -1003,7 +1075,6 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const found: (KnowledgePage | null)[] = input.lookups.map(() => null);
     if (!input.lookups.some(lookup => lookup.path.length)) return found;
     const readable = pageReadable('p', input.read);
-    // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
     const live = `p.isScope = 0 AND p.deletedAt IS NULL AND ${readable.sql}`;
     const rows = await this.#query(
       this.#read,
@@ -1093,21 +1164,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     path: string[];
     read: KnowledgeReadScope;
   }): Promise<KnowledgePage | null> {
-    const readable = pageReadable('p', input.read);
-    let parentId = input.scopeId;
-    let row: Row | undefined;
-    for (const key of input.path) {
-      row = (
-        await this.#query(
-          this.#read,
-          `SELECT p.* FROM "${T.pages}" p WHERE p.parentId = ? AND p.isScope = 0 AND p.key = ? AND p.deletedAt IS NULL AND ${readable.sql}`,
-          [parentId, key, ...readable.args],
-        )
-      )[0];
-      if (!row) return null;
-      parentId = String(row.id);
-    }
-    return row ? toPage(row) : null;
+    const [page] = await this.getPagesAtPaths({
+      lookups: [{ scopeId: input.scopeId, path: input.path }],
+      read: input.read,
+    });
+    return page ?? null;
   }
 
   async findPagesByName(input: {
@@ -1237,7 +1298,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const isScopeParent = Number(parent.isScope) === 1;
     const scopeId = isScopeParent ? String(parent.id) : String(parent.scopeId);
     const depth = isScopeParent ? 1 : Number(parent.depth) + 1;
-    if (depth > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(input.parentId);
+    if (depth > this.#pageDepth) throw new core.KnowledgePageDepthError(input.parentId, this.#pageDepth);
     const id = input.id ?? createKnowledgeUlid();
     if (await this.#pageRow(tx, id)) throw new KnowledgeConflictError(id);
     if (input.key !== undefined) {
@@ -1350,7 +1411,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       throw new core.KnowledgeMoveTooLargeError(options.countLimitId, live.length);
     const shift = newDepth - Number(root.depth);
     const deepest = Math.max(...live.map(row => Number(row.depth)));
-    if (deepest + shift > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(String(root.id));
+    if (deepest + shift > this.#pageDepth) throw new core.KnowledgePageDepthError(String(root.id), this.#pageDepth);
     const key = options.key ?? (root.key === null ? null : String(root.key));
     if (!root.deletedAt && key !== null) {
       const clash = await this.#query(
@@ -2499,7 +2560,18 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         { scopeId: String(page.scopeId), pageId: String(page.id), noteId: input.id, provenance: input.provenance },
         now,
       );
-      return (await this.#noteById(tx, input.id))!;
+      const restored = (await this.#noteById(tx, input.id))!;
+      await this.#manifest(tx).commit({
+        namespace: 'knowledgerestores',
+        changes: [
+          {
+            key: 'restore:' + crypto.randomUUID(),
+            expected: null,
+            value: JSON.stringify({ id: input.id, version: restored.version }),
+          },
+        ],
+      });
+      return restored;
     });
   }
 

@@ -1,12 +1,17 @@
 {
-  "attachment": ["LongCat-2.5"],
+  "attachment": ["LongCat-2.5", "LongCat-2.6-Flash-Preview"],
   "reasoning": {
-    "LongCat-2.5": [
+    "LongCat-2.6-Flash-Preview": [
       {
         "type": "toggle"
       }
     ],
     "LongCat-2.0": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "LongCat-2.5": [
       {
         "type": "toggle"
       }

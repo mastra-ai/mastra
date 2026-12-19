@@ -3742,7 +3742,8 @@ ${workingMemory}`;
     let messages: MastraDBMessage[];
     if (omEngine && omRecord) {
       const boundary = omRecord.lastObservedAt ? new Date(omRecord.lastObservedAt).toISOString() : '';
-      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId });
+      const record = omRecord;
+      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId, record });
       const scopeKey =
         omEngine.scope === 'resource' && resourceId
           ? `resource:${resourceId}:thread:${threadId}`

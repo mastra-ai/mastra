@@ -406,6 +406,26 @@ export const MAX_KNOWLEDGE_PAGE_BODY_LINKS = 1_000;
 
 /** Longest body-link ref key core stores; a longer `[[ref]]` stays plain text. Stores may size the column to it. @experimental */
 export const MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH = 512;
+export const MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH = 512;
+
+/** @experimental Stores advertise these only after verifying their schema. */
+export interface KnowledgeLimits {
+  readonly pageDepth: number;
+  readonly linkRefLength: number;
+}
+export const EXTENDED_KNOWLEDGE_LIMITS = Object.freeze({ pageDepth: 100, linkRefLength: 8192 });
+const legacyLimits = Object.freeze({
+  pageDepth: MAX_KNOWLEDGE_PAGE_DEPTH,
+  linkRefLength: MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+});
+export function knowledgeLimits(store: { readonly knowledgeLimits?: KnowledgeLimits }): KnowledgeLimits {
+  const limits = store.knowledgeLimits;
+  if (!limits) return legacyLimits;
+  return {
+    pageDepth: Math.min(limits.pageDepth, EXTENDED_KNOWLEDGE_LIMITS.pageDepth),
+    linkRefLength: Math.min(limits.linkRefLength, EXTENDED_KNOWLEDGE_LIMITS.linkRefLength),
+  };
+}
 
 /**
  * Maximum page description in estimated tokens (tokenx), enforced by every adapter on create and
@@ -432,7 +452,7 @@ export const MAX_KNOWLEDGE_NOTE_TOKENS = 250;
 export function assertKnowledgePageDescriptionWithinBound(description: string | undefined): void {
   if (description === undefined) return;
   if (estimateTokenCount(description) > MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS) {
-    throw new Error(
+    throw new KnowledgeTokenBoundError(
       `Knowledge page description exceeds the ${MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS} token limit; put long-form text in the page body`,
     );
   }
@@ -445,9 +465,21 @@ export function assertKnowledgePageDescriptionWithinBound(description: string | 
  */
 export function assertKnowledgeNoteTextWithinBound(text: string): void {
   if (estimateTokenCount(text) > MAX_KNOWLEDGE_NOTE_TOKENS) {
-    throw new Error(
+    throw new KnowledgeTokenBoundError(
       `Knowledge note text exceeds the ${MAX_KNOWLEDGE_NOTE_TOKENS} token limit; split it into separate notes or put long-form text in the page body`,
     );
+  }
+}
+
+/**
+ * Thrown when a page description or note text is over its token bound, so hosts can map it by name.
+ *
+ * @experimental
+ */
+export class KnowledgeTokenBoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'KnowledgeTokenBoundError';
   }
 }
 
@@ -476,8 +508,8 @@ export class KnowledgeMoveTooLargeError extends Error {
 
 /** @experimental */
 export class KnowledgePageDepthError extends Error {
-  constructor(pageId: string) {
-    super(`Page ${pageId} would sit more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels below its home scope.`);
+  constructor(pageId: string, limit: number = MAX_KNOWLEDGE_PAGE_DEPTH) {
+    super(`Page ${pageId} would sit more than ${limit} levels below its home scope.`);
     this.name = 'KnowledgePageDepthError';
   }
 }
@@ -1210,6 +1242,12 @@ export interface KnowledgePageStore {
   listPageActivity(
     input: KnowledgePageActivityInput,
   ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }>;
+  /**
+   * @experimental Last visible position of `listPageActivity({ read, order: 'asc' })`, or
+   * `undefined` for an empty feed. Pass the opaque position as `after` on the same feed.
+   * When absent, walk the ascending feed to its last event instead.
+   */
+  getPageActivityBoundary?(input: { read: KnowledgeReadScope }): Promise<string | undefined>;
 
   // Pins
   /**

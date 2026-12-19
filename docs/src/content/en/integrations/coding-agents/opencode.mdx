@@ -102,37 +102,37 @@ Pass options with the object form of the `plugins` entry. Options in a project's
 
 <PropertiesTable
   content={[
-  {
-    name: 'enabled',
-    type: 'boolean',
-    description: "Turns memory off for the project's sessions without removing the plugin.",
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'recall',
-    type: 'boolean',
-    description: 'Gives the agent the `recall` tool.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'observation.messageTokens',
-    type: 'number',
-    description:
-      "Unobserved message tokens that start an observation. A whole number from 5,000 to 1,000,000, or a share of the session model's context window between 0 and 1.",
-    isOptional: true,
-    defaultValue: '0.15',
-  },
-  {
-    name: 'reflection.observationTokens',
-    type: 'number',
-    description:
-      "Observation tokens that start a reflection. A whole number from 1,000 to 1,000,000, or a share of the session model's context window between 0 and 1.",
-    isOptional: true,
-    defaultValue: '0.2',
-  },
-]}
+    {
+      name: 'enabled',
+      type: 'boolean',
+      description: "Turns memory off for the project's sessions without removing the plugin.",
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'recall',
+      type: 'boolean',
+      description: 'Gives the agent the `recall` tool.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'observation.messageTokens',
+      type: 'number',
+      description:
+        "Unobserved message tokens that start an observation. A whole number from 5,000 to 1,000,000, or a share of the session model's context window between 0 and 1.",
+      isOptional: true,
+      defaultValue: '0.15',
+    },
+    {
+      name: 'reflection.observationTokens',
+      type: 'number',
+      description:
+        "Observation tokens that start a reflection. A whole number from 1,000 to 1,000,000, or a share of the session model's context window between 0 and 1.",
+      isOptional: true,
+      defaultValue: '0.2',
+    },
+  ]}
 />
 
 ## OpenCode compaction

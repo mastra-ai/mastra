@@ -248,6 +248,36 @@ describe('createImporterSessionHost', () => {
 });
 
 describe('PlatformKnowledge.handleImporterRun', () => {
+  it('logs the failed run id and code without the source exception', async () => {
+    const { PlatformKnowledge } = await import('./index');
+    class BrokenImporter extends KnowledgeImporter({ id: 'tickets', label: 'Tickets' }) {
+      async import(): Promise<void> {
+        throw new Error('private source text');
+      }
+    }
+    const api = knowledgeApi({ bindingCredentials: {} });
+    vi.stubGlobal('fetch', api.fetch);
+    try {
+      const knowledge = new PlatformKnowledge({
+        accessToken: 'knowledge-token',
+        instanceId: INSTANCE,
+        apiUrl: API,
+        importers: [BrokenImporter],
+      });
+      const error = vi.spyOn(knowledge.logger, 'error');
+      expect((await knowledge.handleImporterRun(trigger(TOKEN))).status).toBe(202);
+      await vi.waitFor(() =>
+        expect(error).toHaveBeenCalledWith('Knowledge importer run failed', {
+          runId: expect.any(String),
+          code: 'importer_error',
+        }),
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('private source text');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('runs one of its importer classes against its own instance and API URL', async () => {
     const { PlatformKnowledge } = await import('./index');
     seen = [];

@@ -20,6 +20,8 @@ import type {
   DeleteKnowledgeScopeChunkInput,
   DeleteKnowledgeScopeChunkResult,
   KnowledgeListedPin,
+  KnowledgeSequenceItemBatchResult,
+  KnowledgeSequenceItemUpsertResult,
   KnowledgePageStore,
 } from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
@@ -113,7 +115,8 @@ const operations = [
 
 // Fails to compile when a page-store method is neither forwarded nor deliberately left to the base class.
 type UnforwardedOperation = Exclude<keyof KnowledgePageStore, (typeof operations)[number]>;
-type LeftToBase = 'renameScopeDeclaration' | ItemLinkOperation;
+// Remote stores use ascending pagination until the service exposes the optional boundary lookup.
+type LeftToBase = 'renameScopeDeclaration' | 'getPageActivityBoundary' | ItemLinkOperation;
 const operationsAreExhaustive: [UnforwardedOperation] extends [LeftToBase]
   ? [LeftToBase] extends [UnforwardedOperation]
     ? true
@@ -167,6 +170,10 @@ const noSequences: { [Operation in SequenceOperation]: () => unknown } = {
 // pass what they checked, which the service rechecks under its locks.
 const sequenceWriteOperations = ['createSequencePage', 'writeSequenceItems'] as const;
 
+function own(target: object, key: string, value: unknown) {
+  Object.defineProperty(target, key, { value, configurable: true, writable: true });
+}
+
 function isUnknownOperation(error: unknown): boolean {
   return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
 }
@@ -208,10 +215,31 @@ function mapResult(value: unknown): Map<unknown, unknown> {
   return new Map(entries as [unknown, unknown][]);
 }
 
-/**
- * The hosted store's sequences: reads forwarded, raw writes and locks refused. Item writes go through
- * the store's `writeSequenceItems` instead, which the service runs under its own locks.
- */
+function sequencePropertiesError({
+  name,
+  message,
+  itemType,
+  key,
+}: {
+  name: string | undefined;
+  message: string;
+  itemType?: unknown;
+  key?: unknown;
+}) {
+  if (
+    name !== 'KnowledgeSequenceItemPropertiesError' ||
+    typeof key !== 'string' ||
+    (itemType !== null && typeof itemType !== 'string')
+  )
+    return;
+  const error = new coreStorage.KnowledgeSequenceItemPropertiesError(itemType, key, '');
+  error.message = message;
+  return error;
+}
+
+type SequenceUpsert = Omit<Parameters<KnowledgeSequencesStorage['upsertItems']>[0], 'refusals'>;
+
+/** Reads and guarded upserts cross the wire. Locks and raw mutations stay on the service. */
 class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   constructor(private readonly storage: RemoteKnowledgeStorage) {
     super();
@@ -229,8 +257,34 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   lockSequence(): Promise<never> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('lockSequence'));
   }
-  upsertItems(): Promise<never> {
-    return Promise.reject(new KnowledgeUnsupportedCapabilityError('upsertItems'));
+  upsertItems(input: SequenceUpsert & { refusals: 'report' }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  upsertItems(input: SequenceUpsert & { refusals?: 'throw' }): Promise<KnowledgeSequenceItemUpsertResult[]>;
+  async upsertItems(
+    input: SequenceUpsert & { refusals?: 'throw' | 'report' },
+  ): Promise<KnowledgeSequenceItemBatchResult[]> {
+    if (!input.items.length) return [];
+    const results = (await this.storage.sequenceWrite(
+      'upsertSequenceItems',
+      input,
+    )) as KnowledgeSequenceItemBatchResult[];
+    return results.map(result => {
+      if (result.status !== 'refused') return result;
+      const { error } = result;
+      if ('externalId' in error)
+        return {
+          status: 'refused',
+          error: new coreStorage.KnowledgeSequencePageItemError(input.sequenceId, error.externalId),
+        };
+      const propertiesError = sequencePropertiesError(error);
+      if (propertiesError) return { status: 'refused', error: propertiesError };
+      if ('field' in error && typeof error.field === 'string') {
+        return {
+          status: 'refused',
+          error: Object.assign(new coreStorage.KnowledgeSequenceItemInvalidError(error.field, error.message), error),
+        };
+      }
+      return { status: 'refused', error: new TypeError(error.message) };
+    });
   }
   removeItems(): Promise<never> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('removeItems'));
@@ -262,6 +316,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   #missingSequenceOps = new Set<string>();
 
   #noActivityRange = false;
+  #noItemSearchOptions = false;
   #noExpectedParent = false;
 
   constructor(
@@ -269,28 +324,40 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     private readonly token: PlatformAccessToken,
   ) {
     super({ storageIsolationKey: endpoint });
-    return new Proxy(this, {
-      get(target, key) {
-        if (key === 'listPageActivity') return target.#listPageActivity.bind(target);
-        if (key === 'materializeScope') return target.#materializeScope.bind(target);
-        if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
-          return (input?: unknown) => target.request(key, input);
-        }
-        if (
-          typeof key === 'string' &&
-          sequenceWriteOperations.includes(key as (typeof sequenceWriteOperations)[number])
-        ) {
-          return (input: unknown) => target.#sequenceWrite(key, input);
-        }
-        if (typeof key === 'string' && batchOperations.includes(key as BatchOperation)) {
-          const operation = key as BatchOperation;
-          if (target.#unsupported.has(operation)) return undefined;
-          return (input: never) => target.#batch(operation, input);
-        }
-        const value: unknown = Reflect.get(target, key, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
+    // Forwarded operations are set on the instance itself, so every method, including ones it inherits
+    // from KnowledgeStorage, reaches the service when it calls them on `this`.
+    for (const operation of operations) {
+      if (operation === 'listPageActivity' || operation === 'materializeScope') continue;
+      own(this, operation, (input?: unknown) => this.request(operation, input));
+    }
+    own(this, 'listPageActivity', (input: Parameters<KnowledgeStorage['listPageActivity']>[0]) =>
+      this.#listPageActivity(input),
+    );
+    own(this, 'materializeScope', (input: Parameters<KnowledgeStorage['materializeScope']>[0]) =>
+      this.#materializeScope(input),
+    );
+    for (const operation of sequenceWriteOperations) {
+      own(this, operation, (input: unknown) => this.sequenceWrite(operation, input));
+    }
+    // An optional batch read reads as absent once the service has answered that it doesn't have it.
+    for (const operation of batchOperations) {
+      Object.defineProperty(this, operation, {
+        get: () => (this.#unsupported.has(operation) ? undefined : (input: never) => this.#batch(operation, input)),
+        configurable: true,
+      });
+    }
+    // Methods keep working when taken off the store, as callers may pass them around.
+    for (
+      let proto = Object.getPrototypeOf(this);
+      proto && proto !== Object.prototype;
+      proto = Object.getPrototypeOf(proto)
+    ) {
+      for (const key of Object.getOwnPropertyNames(proto)) {
+        if (key === 'constructor' || Object.prototype.hasOwnProperty.call(this, key)) continue;
+        const value = Object.getOwnPropertyDescriptor(proto, key)?.value;
+        if (typeof value === 'function') own(this, key, value.bind(this));
+      }
+    }
   }
 
   private async request(operation: string, input?: unknown): Promise<unknown> {
@@ -319,6 +386,12 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         pageId?: unknown;
         pages?: unknown;
         address?: unknown;
+        field?: unknown;
+        itemType?: unknown;
+        sequenceId?: unknown;
+        externalId?: unknown;
+        expectedVersion?: unknown;
+        currentVersion?: unknown;
       } = {};
       try {
         const parsed: unknown = JSON.parse(text);
@@ -334,6 +407,35 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
           ? `Knowledge request failed (${response.status}): ${text}`
           : `Knowledge request failed (${response.status})`);
       const name = body.name ?? body.error?.name;
+      if (name === 'KnowledgeSchemaRequiredError') throw new coreStorage.KnowledgeSchemaRequiredError();
+      if (name === 'KnowledgeSequenceNotFoundError' && typeof body.pageId === 'string') {
+        throw new coreStorage.KnowledgeSequenceNotFoundError(body.pageId);
+      }
+      if (name === 'KnowledgeSequenceItemInvalidError' && typeof body.field === 'string') {
+        throw new coreStorage.KnowledgeSequenceItemInvalidError(body.field, message);
+      }
+      const propertiesError = sequencePropertiesError({ name, message, key: body.key, itemType: body.itemType });
+      if (propertiesError) throw propertiesError;
+      if (typeof body.sequenceId === 'string' && typeof body.externalId === 'string') {
+        if (name === 'KnowledgeSequencePageItemError') {
+          throw new coreStorage.KnowledgeSequencePageItemError(body.sequenceId, body.externalId);
+        }
+        if (
+          name === 'KnowledgeSequenceItemVersionError' &&
+          typeof body.expectedVersion === 'number' &&
+          (body.currentVersion === null || typeof body.currentVersion === 'number')
+        ) {
+          throw new coreStorage.KnowledgeSequenceItemVersionError(
+            body.sequenceId,
+            body.externalId,
+            body.expectedVersion,
+            body.currentVersion,
+          );
+        }
+      }
+      if (response.status === 400 && name === 'KnowledgeUnsupportedCapabilityError') {
+        throw Object.assign(new KnowledgeUnsupportedCapabilityError(operation, message), { status: response.status });
+      }
       if (name === 'KnowledgeNotFoundError') {
         const error = new KnowledgeNotFoundError('record', operation);
         error.message = message;
@@ -382,6 +484,23 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
+    // Older services accept searchItems but ignore the filter and repeat the first page.
+    if (
+      operation === 'searchItems' &&
+      input &&
+      typeof input === 'object' &&
+      (('properties' in input && input.properties !== undefined) || ('cursor' in input && input.cursor !== undefined))
+    ) {
+      if (!this.#noItemSearchOptions) {
+        try {
+          return await this.request('searchSequenceItemsWithOptions', input);
+        } catch (error) {
+          if (!isUnknownOperation(error)) throw error;
+          this.#noItemSearchOptions = true;
+        }
+      }
+      throw new KnowledgeUnsupportedCapabilityError('item search property filters and cursors');
+    }
     if (this.#missingSequenceOps.has(operation)) return noSequences[operation]();
     // Without replaceItemLinks no item-link rewrite can succeed. Reporting no revisions makes Core
     // skip those items, as it does on a store without sequences, instead of retrying a write that
@@ -397,7 +516,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     }
   }
 
-  async #sequenceWrite(operation: string, input: unknown): Promise<unknown> {
+  async sequenceWrite(operation: string, input: unknown): Promise<unknown> {
     if (this.#missingSequenceOps.has(operation)) throw new KnowledgeUnsupportedCapabilityError('sequences');
     try {
       return await this.request(operation, input);
@@ -581,9 +700,11 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
 
   override getCapabilities() {
     return {
-      contractVersion: 4,
+      contractVersion: 5,
+      supportsIndexRecords: false,
       schemaVersion: 4,
       supportsActivityDateRange: !this.#noActivityRange,
+      supportsItemSearchOptions: !this.#noItemSearchOptions,
       supportsActivityAscending: !this.#noActivityRange,
       supportsExpectedParent: !this.#noExpectedParent,
       supportsSchemaInspection: false,
@@ -721,6 +842,13 @@ export class PlatformKnowledge extends Knowledge {
       deniedCredentialEnv: this.#deniedCredentialEnv,
       onDeniedCredential: name =>
         this.logger.warn(`Knowledge importer run asked for ${name}, which importers may not read`),
+      onEnd: result => {
+        if ('outcome' in result && result.outcome === 'failed') {
+          this.logger.error('Knowledge importer run failed', { runId: result.runId, code: result.error?.code });
+        } else if ('status' in result && result.status === 'unfinished') {
+          this.logger.error('Knowledge importer run could not report completion', { runId: result.runId });
+        }
+      },
       onError: error => this.logger.error('Knowledge importer run failed', { error }),
     });
   }

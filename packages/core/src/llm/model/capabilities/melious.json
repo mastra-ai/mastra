@@ -5,7 +5,8 @@
     "deepseek-v4.1-flash-1214",
     "glm-5.3-flash",
     "kimi-k2.6",
-    "kimi-k2.7-code"
+    "kimi-k2.7-code",
+    "kimi-k3.1-pro"
   ],
   "temperature": [
     "deepseek-v4-flash-0731",
@@ -17,6 +18,7 @@
     "kimi-k2.6"
   ],
   "structuredOutput": [
+    "amazon-ergo",
     "deepseek-v4-flash-0731",
     "deepseek-v4.1-flash",
     "deepseek-v4.1-flash-1017",
@@ -24,28 +26,22 @@
     "glm-5.3",
     "glm-5.3-flash",
     "kimi-k2.6",
-    "kimi-k2.7-code"
+    "kimi-k2.7-code",
+    "kimi-k3.1-pro"
   ],
   "reasoning": {
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-1017": [
+    "kimi-k2.6": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "type": "toggle"
       }
     ],
-    "kimi-k2.6": [
+    "kimi-k2.7-code": [
       {
         "type": "toggle"
       }
@@ -56,7 +52,25 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
+    "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash-1017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -68,9 +82,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "kimi-k2.7-code": [
+    "amazon-ergo": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ]
   }

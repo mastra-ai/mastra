@@ -12,6 +12,7 @@ import { operationRoute } from '../api/http.js';
 import { defineOperation, empty, json, text } from '../api/operation.js';
 import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
 import { requireProject } from '../api/project.js';
+import type { FactoryBoardEngine } from '../board-engine/engine.js';
 
 import { DEFAULT_BOARD_ID } from '../boards/index.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
@@ -47,6 +48,11 @@ export interface BoardLiveStateRoutesDeps extends RouteDependencies {
    * as soon as the run starts. The queue then reports no slots.
    */
   runSlots?: () => Parameters<typeof readRunQueue>[0]['slots'];
+  /**
+   * The board engine, for one that keeps card runs (`boardRuns`): a phase run a host started counts
+   * as running while its card's board run says it is going. Without it, such a run isn't counted.
+   */
+  boardEngine?: Pick<FactoryBoardEngine, 'boardRuns' | 'runRetried'>;
 }
 
 export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
@@ -110,6 +116,7 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
           const retried = await retryFactoryDecision({
             workItems,
             boards: registry,
+            boardEngine: this.deps.boardEngine,
             orgId: resolved.orgId,
             factoryProjectId: resolved.factoryProjectId,
             decisionId: parsedPath.data.decisionId,
@@ -220,6 +227,7 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
               orgId: resolved.orgId,
               factoryProjectId: resolved.factoryProjectId,
               slots: this.deps.runSlots?.(),
+              boardEngine: this.deps.boardEngine,
               now: new Date(),
             }),
           );

@@ -142,7 +142,12 @@ export { createKnowledgeKeepApartTests } from './keep-apart';
 export { createKnowledgeItemTypeTests } from './item-types';
 export { createKnowledgePersonaScopeTests } from './persona-scopes';
 export { createKnowledgeHostWriteTests } from './host-writes';
-export { createKnowledgePageStoreTests, createKnowledgeUnicodeCaseSearchTests } from './pages';
+export {
+  createKnowledgeManifestTests,
+  checkKnowledgeManifestUpgrade,
+  createKnowledgePageStoreTests,
+  createKnowledgeUnicodeCaseSearchTests,
+} from './pages';
 export { createKnowledgeSearchSnippetTests } from './search-snippets';
 export { createKnowledgeTransactionTests, knowledgeStoreThroughTransactions } from './transaction';
 export type { KnowledgeTransactionFixture, KnowledgeTransactionImporterRows } from './transaction';
@@ -150,5 +155,6 @@ export { createKnowledgeImportersStorageTests } from './importers';
 export { createKnowledgeSequenceTests } from './sequences';
 export { createKnowledgeImporterExportDDLTests, createKnowledgeImporterHostTests } from './importer-host';
 export { createKnowledgeHostedImporterHostTests } from './hosted-host';
+export { createKnowledgeImporterReadbackTests } from './importer-readback';
 export type { KnowledgeImporterHostFixture } from './importer-host';
 export type { KnowledgeImportersFixture } from './importers';

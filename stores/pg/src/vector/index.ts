@@ -1175,6 +1175,16 @@ export class PgVector extends MastraVector<PGVectorFilter> {
     await this.setupSchemaPromise;
   }
 
+  /** @internal Knowledge builds indexed vectors and owns their storage precision. */
+  knowledgeIndexOptions(dimension: number): Pick<PgCreateIndexParams, 'vectorType'> {
+    if (dimension > 4000) {
+      throw new Error(
+        `Knowledge received ${dimension} dimensions. PgVector indexes support at most 4000 dimensions with halfvec. Use a smaller embedding dimension.`,
+      );
+    }
+    return { vectorType: dimension > 2000 ? 'halfvec' : 'vector' };
+  }
+
   async createIndex({
     indexName,
     dimension,
@@ -2159,6 +2169,22 @@ export class PgVector extends MastraVector<PGVectorFilter> {
     } finally {
       client?.release();
     }
+  }
+
+  // Upserts require an existing index; deletion serializes with them.
+  async disposeKnowledgeIndex({ indexName }: { indexName: string }) {
+    await this.deleteIndex({ indexName });
+    if ((await this.listIndexes()).includes(indexName)) throw new Error('Knowledge index still present');
+  }
+
+  async hasKnowledgeVectors({ indexName, ids }: { indexName: string; ids: string[] }) {
+    await this.ensureNamespaceReady(indexName);
+    const { tableName } = this.getTableName(indexName);
+    const result = await this.pool.query(
+      `SELECT 1 FROM ${tableName} WHERE namespace = $1 AND vector_id = ANY($2::text[]) LIMIT 1`,
+      [DEFAULT_NAMESPACE, ids],
+    );
+    return result.rows.length > 0;
   }
 
   /**
