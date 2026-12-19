@@ -28,6 +28,7 @@ import {
   waitForCondition,
   withTimeout,
 } from './signals-test-utils';
+import { LeasePubSub } from './thread-stream-test-utils';
 
 describe('Agent signals: claimed thread ownership', () => {
   beforeEach(() => {
@@ -220,63 +221,96 @@ describe('Agent signals: claimed thread ownership', () => {
     claim.unsubscribe();
   });
 
-  it('routes idle signals to the claimed thread owner runtime', async () => {
-    const pubsub = new EventEmitterPubSub();
-    const ownerRuntime = agentThreadStreamRuntime;
-    const senderRuntime = new AgentThreadStreamRuntime();
-    const ownerAgent = new Agent({
-      id: 'owner-agent',
-      name: 'Owner Agent',
-      instructions: 'Test',
-      model: createTextStreamModel('owner response'),
-      pubsub,
-    });
-    const senderAgent = new Agent({
-      id: 'owner-sender',
-      name: 'Owner Sender',
-      instructions: 'Test',
-      model: createTextStreamModel('sender response'),
-      pubsub,
-    });
+  it.each([false, true])(
+    'routes idle signals to the claimed thread owner runtime (journal failure: %s)',
+    async failAdmission => {
+      const pubsub = new LeasePubSub();
+      let failedWrites = 0;
+      if (failAdmission) {
+        const publish = pubsub.publish.bind(pubsub);
+        vi.spyOn(pubsub, 'publish').mockImplementation(async (topic, event) => {
+          if (event.data?.type === 'user-message-admitted') {
+            failedWrites++;
+            throw new Error('Admission journal unavailable');
+          }
+          await publish(topic, event);
+        });
+      }
+      pubsub.retain = true;
+      const ownerRuntime = agentThreadStreamRuntime;
+      const senderRuntime = new AgentThreadStreamRuntime();
+      const ownerAgent = new Agent({
+        id: 'owner-agent',
+        name: 'Owner Agent',
+        instructions: 'Test',
+        model: createTextStreamModel('owner response'),
+        pubsub,
+      });
+      const senderAgent = new Agent({
+        id: 'owner-sender',
+        name: 'Owner Sender',
+        instructions: 'Test',
+        model: createTextStreamModel('sender response'),
+        pubsub,
+      });
 
-    const subscription = await ownerRuntime.subscribeToThread(
-      ownerAgent,
-      {
-        resourceId: 'owner-user',
-        threadId: 'owner-thread',
-      },
-      pubsub,
-    );
-    const nextRun = readNextRunWithParts(subscription.stream[Symbol.asyncIterator]());
-    const claim = await ownerRuntime.claimThreadOwnership(
-      ownerAgent,
-      {
-        resourceId: 'owner-user',
-        threadId: 'owner-thread',
-        streamOptions: { memory: { resource: 'owner-user', thread: 'owner-thread' } },
-      },
-      pubsub,
-    );
-    expect(claim.claimed).toBe(true);
+      const subscription = await ownerRuntime.subscribeToThread(
+        ownerAgent,
+        {
+          resourceId: 'owner-user',
+          threadId: 'owner-thread',
+        },
+        pubsub,
+      );
+      const nextRun = readNextRunWithParts(subscription.stream[Symbol.asyncIterator]());
+      const claim = await ownerRuntime.claimThreadOwnership(
+        ownerAgent,
+        {
+          resourceId: 'owner-user',
+          threadId: 'owner-thread',
+          streamOptions: { memory: { resource: 'owner-user', thread: 'owner-thread' } },
+        },
+        pubsub,
+      );
+      expect(claim.claimed).toBe(true);
 
-    const signalResult = senderRuntime.sendSignal(
-      senderAgent,
-      { type: 'user-message', contents: 'wake the owner' },
-      {
-        resourceId: 'owner-user',
-        threadId: 'owner-thread',
-        ifIdle: { behavior: 'wake', requireClaimedOwner: true },
-      },
-      pubsub,
-    );
+      const signalResult = senderRuntime.sendSignal(
+        senderAgent,
+        { type: 'user-message', contents: 'wake the owner' },
+        {
+          resourceId: 'owner-user',
+          threadId: 'owner-thread',
+          ifIdle: { behavior: 'wake', requireClaimedOwner: true },
+        },
+        pubsub,
+      );
 
-    await expect(signalResult.accepted).resolves.toMatchObject({ action: 'deliver' });
-    const subscribedRun = await nextRun;
-    expect(subscribedRun.value.text).toBe('owner response');
+      await expect(signalResult.accepted).resolves.toMatchObject({ action: 'deliver' });
+      const subscribedRun = await nextRun;
+      expect(subscribedRun.value.text).toBe('owner response');
 
-    claim.unsubscribe();
-    subscription.unsubscribe();
-  });
+      if (failAdmission) expect(failedWrites).toBeGreaterThan(0);
+      await vi.waitFor(() => {
+        const retained = pubsub.retainedTopics().flatMap(topic => pubsub.retainedEvents(topic));
+        expect(retained).toContainEqual(
+          expect.objectContaining({
+            data: expect.objectContaining({ type: 'run-completed', runId: subscribedRun.value.runId }),
+          }),
+        );
+      });
+      const restarted = pubsub.restart();
+      await expect(
+        new AgentThreadStreamRuntime().subscribeToThread(
+          ownerAgent,
+          { resourceId: 'owner-user', threadId: 'owner-thread', withRunStatus: true },
+          restarted,
+          { signalId: signalResult.signal.id },
+        ),
+      ).resolves.toEqual({ runId: subscribedRun.value.runId, status: 'success' });
+      claim.unsubscribe();
+      subscription.unsubscribe();
+    },
+  );
 
   it('routes concurrent idle signals that arrive during claimed-owner discovery', async () => {
     const pubsub = new ControlledLeasePubSub();

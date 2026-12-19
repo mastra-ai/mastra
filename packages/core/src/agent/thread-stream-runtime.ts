@@ -919,6 +919,7 @@ type AgentThreadRuntimeState = {
   claimedThreadOwners: Map<string, ClaimedThreadOwner<any>>;
   advertisedThreadPeers: Map<string, AdvertisedThreadPeer>;
   watchedThreadStreamIds: Set<string>;
+  pendingOutcomes: Map<string, Set<Promise<void>>>;
   preparedRunsById: Map<string, PreparedThreadRun>;
   resumeTailsByRunId: Map<string, Promise<void>>;
   abortedRunIds: Set<string>;
@@ -1163,7 +1164,7 @@ type AgentThreadStreamRuntimeEvent =
   | { type: 'signals-cancelled'; signalIds: string[] }
   // runId is the run whose trim removes the entry; a cancellation has no owning run.
   | { type: 'user-message-presentation'; runId?: string; chunk: UserMessagePendingChunk | UserMessageCancelledChunk }
-  | { type: 'user-message-delivered'; signalId: string }
+  | { type: 'user-message-delivered'; signalId: string; deliveredRunId?: string }
   // The owner admitted a forwarded message on admittedRunId. Unlike the presentation, it carries no runId of its own, so
   // the run's trim keeps it for a forwarder that reads the thread after that run ended.
   | { type: 'user-message-admitted'; signalId: string; admittedRunId: string }
@@ -1218,6 +1219,12 @@ type AgentThreadStreamRuntimeEvent =
        */
       requestContextEntries?: Record<string, unknown>;
     };
+
+type RunStatusResult = {
+  runId: string;
+  status: ThreadRunStatusChunk['payload']['status'] | 'running';
+  failure?: unknown;
+};
 
 type AgentThreadIdleSignalAcceptanceEvent =
   | { type: 'idle-signal-accepted'; requestId: string; runId: string; sourceId: string }
@@ -1299,6 +1306,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     claimedThreadOwners: new Map(),
     advertisedThreadPeers: new Map(),
     watchedThreadStreamIds: new Set(),
+    pendingOutcomes: new Map(),
     preparedRunsById: new Map(),
     resumeTailsByRunId: new Map(),
     abortedRunIds: new Set(),
@@ -3354,6 +3362,13 @@ export class AgentThreadStreamRuntime {
             error: accepted.error,
           });
         } else {
+          if (data.signal.type === 'user') {
+            this.#publish(pubsub, key, {
+              type: 'user-message-admitted',
+              signalId: data.signal.id,
+              admittedRunId: accepted.runId,
+            });
+          }
           await reply({
             type: 'idle-signal-accepted',
             requestId: data.requestId,
@@ -4558,7 +4573,11 @@ export class AgentThreadStreamRuntime {
       // the pump, but it publishes none of them.
       const deliveredSignalId = userMessageSignalId(part);
       if (deliveredSignalId && !produced) {
-        await runtime.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
+        await runtime.#publishAndWait(pubsub, key, {
+          type: 'user-message-delivered',
+          signalId: deliveredSignalId,
+          deliveredRunId: output.runId,
+        });
       }
       // Shutdown already announced this run's end; a later part would make observers track the stream again.
       if (!produced && runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
@@ -7519,7 +7538,11 @@ export class AgentThreadStreamRuntime {
     const partType = (part as { type?: string } | null | undefined)?.type;
     const deliveredSignalId = userMessageSignalId(part);
     if (deliveredSignalId) {
-      await this.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
+      await this.#publishAndWait(pubsub, key, {
+        type: 'user-message-delivered',
+        signalId: deliveredSignalId,
+        deliveredRunId: produced.runId,
+      });
     }
     await this.#publishAndWait(pubsub, key, {
       type: 'stream-part',
@@ -7730,7 +7753,8 @@ export class AgentThreadStreamRuntime {
       // parts. The stream has already ended here (the run is terminal, not
       // suspended), so the broadcast pump is guaranteed to settle. Local state
       // cleanup above stays immediate.
-      void Promise.resolve(record.broadcastFinished).then(() => {
+      const outcome = Promise.resolve(record.broadcastFinished).then(() => {
+        let publication: Promise<void> | undefined;
         // A run shutdown hands back gets its terminal event and lease release from shutdown.
         if (isDisabled?.() || state.shutdownStreams.has(record.streamId)) {
           forgetUnregistered();
@@ -7753,7 +7777,7 @@ export class AgentThreadStreamRuntime {
           // Suspended runs save their messages too, so their parts are backed by
           // storage; only a successful run leaves nothing actionable to trim.
           const persisted = record.output.status === 'success' || record.output.status === 'suspended';
-          void this.#publishAndWait(pubsub, key, {
+          publication = this.#publishAndWait(pubsub, key, {
             type: 'run-completed',
             runId: record.runId,
             streamId: record.streamId,
@@ -7764,7 +7788,8 @@ export class AgentThreadStreamRuntime {
             status: record.output.status,
             superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
             ...(record.output.status === 'failed' && record.failurePart?.() ? { failure: record.failurePart() } : {}),
-          })
+          });
+          void publication
             .then(() =>
               record.output.status === 'success'
                 ? this.#trimSavedRun(pubsub, key, record)
@@ -7842,7 +7867,16 @@ export class AgentThreadStreamRuntime {
         } else {
           this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner);
         }
+        return publication;
       });
+      const pending = state.pendingOutcomes.get(key) ?? new Set<Promise<void>>();
+      state.pendingOutcomes.set(key, pending);
+      pending.add(outcome);
+      const forget = () => {
+        pending.delete(outcome);
+        if (!pending.size) state.pendingOutcomes.delete(key);
+      };
+      void outcome.then(forget, forget);
     });
   }
 
@@ -9067,11 +9101,24 @@ export class AgentThreadStreamRuntime {
     agent: Agent<any, any, any, any>,
     options: AgentSubscribeToThreadOptions,
     pubsub?: PubSub,
-  ): Promise<AgentThreadSubscription<OUTPUT, boolean, boolean>> {
+  ): Promise<AgentThreadSubscription<OUTPUT, boolean, boolean>>;
+  async subscribeToThread(
+    agent: Agent<any, any, any, any>,
+    options: AgentSubscribeToThreadOptions,
+    pubsub: PubSub | undefined,
+    lookup: { runId?: string; signalId?: string },
+  ): Promise<RunStatusResult | undefined>;
+  async subscribeToThread<OUTPUT = unknown>(
+    agent: Agent<any, any, any, any>,
+    options: AgentSubscribeToThreadOptions,
+    pubsub?: PubSub,
+    lookup?: { runId?: string; signalId?: string },
+  ): Promise<AgentThreadSubscription<OUTPUT, boolean, boolean> | RunStatusResult | undefined> {
     const resolvedPubSub = this.#getPubSub(pubsub);
     const { provider: leaseProvider, isFallback: hasFallbackLeaseProvider } =
       this.#resolveLeaseProvider(resolvedPubSub);
-    const state = this.#getState(resolvedPubSub);
+    // A snapshot must never claim, release or drain the live thread's runs.
+    const state = lookup ? createRuntimeState() : this.#getState(resolvedPubSub);
     const key = this.#threadKey(options.resourceId, options.threadId);
     const topic = this.#threadTopic(key);
     const seenStreamIds = new Set<string>();
@@ -9083,6 +9130,12 @@ export class AgentThreadStreamRuntime {
     /** Runs whose own replay yielded their error part. */
     const failureYieldedStreamIds = new Set<string>();
     const settledRunIds = new Map<string, string>();
+    const runStatuses = new Map<
+      string,
+      { streamId: string; status: ThreadRunStatusChunk['payload']['status']; failure?: unknown }
+    >();
+    const admittedRunIdsBySignalId = new Map<string, string>();
+    const lookupStreams = lookup ? new Map<string, string>() : undefined;
     const reportedSuspensions = new Set<string>();
     const reportedInterruptions = new Set<string>();
     const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk> = [];
@@ -9133,10 +9186,19 @@ export class AgentThreadStreamRuntime {
       } else {
         settledRunIds.set(runId, streamId);
       }
+      if (lookup) {
+        runStatuses.set(runId, { streamId, status, ...(failure ? { failure } : {}) });
+        return;
+      }
       if (!options.withRunStatus) return;
       statuses.push({
         streamId,
-        chunk: { type: 'thread-run-status', runId, from: ChunkFrom.AGENT, payload: { status } },
+        chunk: {
+          type: 'thread-run-status',
+          runId,
+          from: ChunkFrom.AGENT,
+          payload: { status, ...(failure ? { failure } : {}) },
+        },
         ...(failure ? { failure: { ...(failure as object), runId } } : {}),
       });
       wake();
@@ -9554,11 +9616,23 @@ export class AgentThreadStreamRuntime {
       const data = event.data as AgentThreadStreamRuntimeEvent | undefined;
       if (!data) return;
       if (data.type === 'user-message-presentation') {
-        enqueuePresentation(data.chunk);
+        const { chunk } = data;
+        // A local follow-up announces admission through its pending presentation, not a queued preview.
+        if (lookup && chunk.type === 'data-user-message-pending' && chunk.data.metadata?.status === 'pending') {
+          admittedRunIdsBySignalId.set(chunk.data.id, chunk.runId);
+        }
+        enqueuePresentation(chunk);
         return;
       }
       if (data.type === 'user-message-delivered') {
+        if (lookup && data.deliveredRunId && !admittedRunIdsBySignalId.has(data.signalId)) {
+          admittedRunIdsBySignalId.set(data.signalId, data.deliveredRunId);
+        }
         settledSignalIds.add(data.signalId);
+        return;
+      }
+      if (data.type === 'user-message-admitted') {
+        if (lookup) admittedRunIdsBySignalId.set(data.signalId, data.admittedRunId);
         return;
       }
       if ('streamId' in data && data.streamId !== undefined && supersededStreamIds.has(data.streamId)) return;
@@ -9591,6 +9665,12 @@ export class AgentThreadStreamRuntime {
         const registrationRedelivery = handledRegistrationEventIds.has(event.id);
         handledRegistrationEventIds.add(event.id);
         const firstRegistration = !registeredSeqsByRunId.get(data.runId)?.has(data.streamId);
+        if (lookup && !registrationRedelivery && !data.discardable) {
+          const prior = runStatuses.get(data.runId);
+          if (prior?.streamId === data.streamId && (prior.status === 'suspended' || prior.status === 'interrupted')) {
+            runStatuses.delete(data.runId);
+          }
+        }
         noteRunHalf(data.runId, {
           streamId: data.streamId,
           streamSeq: data.streamSeq,
@@ -9603,6 +9683,10 @@ export class AgentThreadStreamRuntime {
         if (registrationRedelivery && terminalEventStreamIds.has(data.streamId)) {
           discardDeferredRun(data.streamId);
           wake();
+          return;
+        }
+        if (lookupStreams) {
+          if (!data.discardable && !registrationRedelivery) lookupStreams.set(data.runId, data.streamId);
           return;
         }
         const localRecord = state.threadRunsByStreamId.get(data.streamId);
@@ -9719,6 +9803,16 @@ export class AgentThreadStreamRuntime {
         // again for this subscriber, and a reader shows nothing of a stream after its tripwire.
         if (remoteStreams.isEnded(data.streamId)) return;
         if (supersededStreamIds.has(data.streamId)) return;
+        // Snapshot reads need evidence of execution, not a live proxy for each historical stream.
+        if (lookupStreams) {
+          if (!isSuperseded(data.runId, data.generation)) {
+            noteGeneration(data.runId, data.streamId, data.generation, false);
+            lookupStreams.set(data.runId, data.streamId);
+            if ((data.part as { type?: string } | null)?.type === 'error')
+              failurePartsByStreamId.set(data.streamId, data.part);
+          }
+          return;
+        }
         if (
           data.sourceId === this.#id &&
           (localStreamIds.has(data.streamId) || !replayedStreamIds.has(data.streamId))
@@ -9839,6 +9933,7 @@ export class AgentThreadStreamRuntime {
       }
       if (data.type === 'run-completed' || data.type === 'run-aborted' || data.type === 'run-suspended') {
         const eventStreamId = resolveTerminalEventStreamId(data.runId, data.type, data.streamId);
+        if (lookupStreams?.get(data.runId) === eventStreamId) lookupStreams.delete(data.runId);
         if (data.type !== 'run-suspended') endStream(eventStreamId);
         // The run's producers end or park a produced stream this process registered while it may still be reading it.
         // Only the outcome is kept, and yielded after the stream's parts; the thread's active run, its suspension and
@@ -10104,6 +10199,39 @@ export class AgentThreadStreamRuntime {
       // Returned rejection lets the backend nack and redeliver.
       return processed.then(() => ack?.());
     };
+
+    const getRunStatus = async (input: NonNullable<typeof lookup>): Promise<RunStatusResult | undefined> => {
+      const runId = input.runId ?? (input.signalId ? admittedRunIdsBySignalId.get(input.signalId) : undefined);
+      if (!runId) return undefined;
+      const outcome = runStatuses.get(runId);
+      if (
+        outcome &&
+        !(
+          (outcome.status === 'suspended' || outcome.status === 'interrupted') &&
+          isAnsweredHalf(runId, outcome.streamId)
+        )
+      ) {
+        const { status, failure } = outcome;
+        return { runId, status, ...(failure ? { failure } : {}) };
+      }
+      const streamId = lookupStreams?.get(runId);
+      if (
+        streamId &&
+        !supersededStreamIds.has(streamId) &&
+        (await this.#hasLiveThreadLease(resolvedPubSub, key, runId))
+      )
+        return { runId, status: 'running' };
+      return undefined;
+    };
+
+    if (lookup) {
+      // A locally ended run may still be publishing its last parts before its outcome.
+      const pending = this.#getState(resolvedPubSub).pendingOutcomes.get(key);
+      if (pending) await Promise.allSettled(pending);
+      const snapshot = await (resolvedPubSub.__readTopicSnapshot?.(topic) ?? resolvedPubSub.getHistory(topic));
+      for (const event of snapshot) await onEvent(event);
+      return getRunStatus(lookup);
+    }
 
     const control = this.#ensureThreadControlSubscription(state, resolvedPubSub, key);
     control.references++;
@@ -11372,6 +11500,13 @@ export class AgentThreadStreamRuntime {
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: localAcceptance.runId };
         }
         if (localAcceptance.error) throw new Error(localAcceptance.error);
+        if (signal.type === 'user') {
+          this.#publish(pubsub, reservedKey, {
+            type: 'user-message-admitted',
+            signalId: signal.id,
+            admittedRunId: localAcceptance.runId,
+          });
+        }
         if (!localAcceptance.output) {
           // The signal joined a run that was still in flight, so nothing ran here.
           return { action: 'deliver' as const, runId: localAcceptance.runId };
@@ -11509,6 +11644,13 @@ export class AgentThreadStreamRuntime {
       // that outlive the TTL, then kick off the stream.
       this.#startLeaseRenewal(resolvedPubSub, reservedKey, reservedRunId, threadLeaseOwner(reservedRunId));
       try {
+        if (signal.type === 'user') {
+          this.#publish(pubsub, reservedKey, {
+            type: 'user-message-admitted',
+            signalId: signal.id,
+            admittedRunId: reservedRunId,
+          });
+        }
         const output = toModelOutput<OUTPUT>(
           await agent.stream(signal, {
             // The woken run stays open until its background tasks finish, unless the app sets
