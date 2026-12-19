@@ -294,7 +294,12 @@ describe('withdrawal transactions', () => {
     opened = emit(sibling);
     await expect(host.flush(flush)).rejects.toThrow();
   });
-  it('replays a typed refusal into a guarded strict collection exactly once', async () => {
+  it('keeps schema enumeration private on guarded stores and transactions', async () => {
+    await provision();
+    await expect(store.getSchemas()).rejects.toMatchObject(uncertain);
+    await expect(store.transaction(tx => tx.getSchemas())).rejects.toMatchObject(uncertain);
+  });
+  it.each(['tickets', 'missing'])('checks schema %s when replaying into a guarded strict collection', async schema => {
     await provision();
     const { MastraCompositeStore } = await import('../../storage/base');
     const { Knowledge, KnowledgeImporter } = await import('../index');
@@ -312,7 +317,7 @@ describe('withdrawal transactions', () => {
         },
       },
     };
-    const facts = { schema: 'tickets', type: 'issue', properties: { count: 1 } };
+    const facts = { schema, type: 'issue', properties: { count: 1 } };
     const replayed: string[] = [];
     class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { tickets: definition } }) {
       async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
@@ -336,10 +341,14 @@ describe('withdrawal transactions', () => {
     });
     const children = async () => (await store.listChildPages({ parentId: page.id, read: 'all' })).pages;
     expect(await children()).toEqual([]);
-    await expect(kb.importers!.run('items', { replay: [{ sourceId: 'item' }] })).resolves.toMatchObject({
-      refused: [],
-    });
+    const result = await kb.importers!.run('items', { replay: [{ sourceId: 'item' }] });
     expect(replayed).toEqual(['item']);
+    if (schema === 'missing') {
+      expect(result).toMatchObject({ refused: [{ sourceId: 'item', reason: 'invalid' }] });
+      expect(await children()).toEqual([]);
+      return;
+    }
+    expect(result).toMatchObject({ refused: [] });
     expect(await children()).toMatchObject([{ ...facts, schema: 'feed/tickets' }]);
   });
   const leasedHost = async (schemas: boolean) => {
