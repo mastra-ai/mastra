@@ -153,7 +153,7 @@ describe('retention dry run', () => {
     expect(first.groups[0]?.reason).toBe('candidate');
     expect(await scan()).toEqual(first);
     expect((await scan(deletedAt + day + 1)).groups[0]?.reason).toBe('candidate');
-    expect((await store.getPage({ id, read: 'all' }))?.deletedAt?.getTime()).toBe(deletedAt);
+    expect((await rawStore.getPage({ id, read: 'all' }))?.deletedAt?.getTime()).toBe(deletedAt);
     expect(await store.transaction(tx => tx.withdrawals!.readStamp())).toEqual(snapshot.stamp);
   });
   it('keeps incomplete, pinned, held and previously handled groups separate from candidates', async () => {

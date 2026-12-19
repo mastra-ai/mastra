@@ -1,6 +1,6 @@
 import { KnowledgeConflictError } from './base';
 import type { KnowledgeStorage } from './base';
-import { KnowledgeWithdrawnError, requireLedger } from './withdrawal-ledger';
+import { compareTombstone, KnowledgeWithdrawnError, requireLedger } from './withdrawal-ledger';
 import type { KnowledgeWithdrawalLedger } from './withdrawal-ledger';
 
 type Stamp = Awaited<ReturnType<KnowledgeWithdrawalLedger['readStamp']>>;
@@ -81,18 +81,9 @@ async function reason(tx: KnowledgeStorage, policy: RetentionSnapshot, group: Gr
     const identity = JSON.stringify([entity.kind, id, entity.kind === 'item' ? entity.externalId : null]);
     if (!id || seen.has(identity)) return 'unknown';
     seen.add(identity);
-    const row =
-      entity.kind === 'page'
-        ? await tx.getPage({ id, read: 'all' })
-        : entity.kind === 'note'
-          ? await tx.getNote({ id, read: 'all', includeDeleted: true })
-          : entity.kind === 'item'
-            ? (await tx.sequences?.getItemsByExternalId({ sequenceId: id, externalIds: [entity.externalId] }))?.get(
-                entity.externalId,
-              )
-            : undefined;
-    if (!row) return 'unknown';
-    if (!row.deletedAt || row.version !== version || row.deletedAt.getTime() !== deletedAt) return 'stale';
+    if (entity.kind !== 'page' && entity.kind !== 'note' && entity.kind !== 'item') return 'unknown';
+    const comparison = await requireLedger(tx)[compareTombstone](tx, { entity, version, deletedAt });
+    if (comparison !== 'match') return comparison;
   }
   return 'candidate';
 }

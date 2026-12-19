@@ -57,6 +57,7 @@ type Receipt = Ref & {
   sources: { sourceRef: string; sourceVersion: string | null }[];
   derivedFrom: Ref[];
 };
+export const compareTombstone = Symbol('compareTombstone');
 type Eligibility = { state: 'live'; receipt: Receipt } | { state: 'withdrawn' | 'deleted' | 'stale' | 'unknown' };
 type Row =
   | 'link'
@@ -277,6 +278,17 @@ export class KnowledgeWithdrawalLedger {
       )?.get(entity.externalId);
     if (entity.kind === 'note') return this.store.getNote({ id: entity.id, read: 'all', includeDeleted: true });
     return this.store.getPage({ id: entity.id, read: 'all' });
+  }
+  // Checked content reads require a live receipt. Retention needs only a comparison
+  // against the tombstone in the same transaction, never a row or a live receipt.
+  async [compareTombstone](
+    tx: KnowledgeStorage,
+    member: { entity: Entity; version: number; deletedAt: number },
+  ): Promise<'match' | 'stale' | 'unknown'> {
+    const ledger = this.store ? this : this.inTransaction(tx);
+    const row = await ledger.#current(member.entity);
+    if (!row) return 'unknown';
+    return row.deletedAt?.getTime() === member.deletedAt && row.version === member.version ? 'match' : 'stale';
   }
   async capture(entity: Entity) {
     await this.lock();
