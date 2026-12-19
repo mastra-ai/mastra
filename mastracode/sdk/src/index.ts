@@ -2314,7 +2314,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       await releaseOwnedStores();
     } else if (mastra && !injectedStorage && !configuredPubSub) {
       // Mastra.shutdown() also closes its pubsub, observability and storage, all owned here.
+      const failuresBefore = errors.length;
       await settle(() => mastra.shutdown());
+      // A failed Mastra.shutdown() can stop before closing storage, so close what is owned here directly.
+      if (errors.length > failuresBefore) await releaseOwnedStores();
     } else {
       // Mastra.shutdown() would also close the caller's storage or pubsub, so release only what is owned here.
       await settle(() => mastra?.stopWorkers());

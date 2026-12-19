@@ -182,6 +182,18 @@ describe('shutdown() on an embedded controller', () => {
     expect(sessionRegistered()).toBe(false);
   });
 
+  it('still closes the storage it opened when Mastra.shutdown() fails', async () => {
+    const { directory, settingsPath } = scratch();
+    const storeClose = vi.spyOn(LibSQLStore.prototype, 'close');
+    const failure = new Error('observability flush failed');
+    vi.spyOn(Mastra.prototype, 'shutdown').mockRejectedValue(failure);
+    const code = await boot(directory, settingsPath);
+
+    await expect(code.shutdown()).rejects.toMatchObject({ errors: expect.arrayContaining([failure]) });
+
+    expect(storeClose).toHaveBeenCalled();
+  });
+
   it('stops every timer and interval the boot started', async () => {
     const { directory, settingsPath } = scratch();
     const timers = () => process.getActiveResourcesInfo().filter(kind => kind === 'Timeout').length;
