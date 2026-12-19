@@ -108,3 +108,66 @@ it('elects one migrator across two processes', async () => {
     for (const w of workers) if (w.connected) w.send('close');
   }
 });
+
+for (const mode of [undefined, 'concurrent'] as const) {
+  it(`uses only ${mode ?? 'transaction-scoped'} build statements on initialization`, async () => {
+    const writer = new Pool({ connectionString });
+    const queries: string[] = [];
+    writer.on('connect', client => {
+      const submit = client.query.bind(client);
+      vi.spyOn(client, 'query').mockImplementation((...args) => {
+        queries.push(String(args[0]));
+        return submit(...args);
+      });
+    });
+    try {
+      await new PostgresStore({ id: 'mode', pool: writer, schemaName, knowledgeLinkIndexBuild: mode }).initKnowledge();
+      await activated();
+      const sql = queries.join('\n');
+      if (mode === 'concurrent') {
+        expect(sql).toContain('pg_try_advisory_lock(');
+        expect(sql).toContain('INDEX CONCURRENTLY');
+      } else {
+        expect(sql).toContain('pg_try_advisory_xact_lock(');
+        expect(sql).not.toMatch(/pg_(try_)?advisory_lock\(|INDEX CONCURRENTLY/);
+        expect(sql).toContain("set_config('lock_timeout', $1, true)");
+      }
+    } finally {
+      await writer.end();
+    }
+  });
+}
+
+it('rolls back replacement indexes and activation together on an interrupted build', async () => {
+  await pool.query(`alter table ${state} add column "linkLimits" text default 'legacy';
+    create function ${schemaName}.interrupt() returns trigger language plpgsql as $$begin raise exception 'interrupted'; end$$;
+    create trigger interrupt before update on ${state} for each row when (new."linkLimits"='verified') execute function ${schemaName}.interrupt()`);
+  await expect(KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: true })).rejects.toThrow('interrupted');
+  expect(await phase()).toBe('legacy');
+  expect(
+    (await pool.query(`select to_regclass('${schemaName}.mastra_knowledge_page_source_digest') as replacement`)).rows[0]
+      .replacement,
+  ).toBeNull();
+  await pool.query(`drop trigger interrupt on ${state}`);
+  await new KnowledgePG(config).init();
+  await activated();
+});
+
+// Point both URLs at the same database, with transaction pooling on the second one.
+it.runIf(process.env.KNOWLEDGE_PGBOUNCER_URL)(
+  'leaves no session locks on transaction-mode PgBouncer after competing opens',
+  async () => {
+    const pooled = new Pool({ connectionString: process.env.KNOWLEDGE_PGBOUNCER_URL });
+    try {
+      await Promise.all([1, 2].map(() => new KnowledgePG({ pool: pooled, schemaName }).init()));
+      await activated();
+      const locks = await pool.query(
+        `select pid from pg_locks where locktype='advisory' and classid=hashtext('knowledge-link-upgrade')::oid and objid=hashtext($1)::oid and objsubid=2`,
+        [schemaName],
+      );
+      expect(locks.rows).toEqual([]);
+    } finally {
+      await pooled.end();
+    }
+  },
+);
