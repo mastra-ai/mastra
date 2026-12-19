@@ -293,7 +293,7 @@ describe('withdrawal transactions', () => {
     opened = emit(sibling);
     await expect(host.flush(flush)).rejects.toThrow();
   });
-  it.each([false, true])('starts and flushes a guarded leased importer (schemas: %s)', async schemas => {
+  const leasedHost = async (schemas: boolean) => {
     const { withdrawalResolver, withWithdrawalChecks } = await import('../../storage');
     const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const profile = (account: string) =>
@@ -327,6 +327,40 @@ describe('withdrawal transactions', () => {
         propertySchemas: () => (schemas ? { events: { types: { event: { label: 'Event' } } } } : undefined),
       },
     );
+    return { host, resolve, profile, withWithdrawalChecks };
+  };
+  it.each([
+    { linksPending: 1, timeouts: 2, chain: true },
+    { linksPending: 0, timeouts: 2, chain: false },
+    { linksPending: 1, timeouts: 3, chain: false },
+  ])(
+    'chains remaining repaired links only before the settle timeout: %j',
+    async ({ linksPending, timeouts, chain }) => {
+      const { host } = await leasedHost(false);
+      const run = await host.startRun('b');
+      if (run.status !== 'started') throw new Error('not started');
+      const { runId, generation } = run;
+      await sibling.transaction(async tx => {
+        await tx.importers!.lockWriterGuard('share');
+        await tx.importers!.lockRun(runId);
+        await tx.importers!.recordFlush({
+          runId,
+          generation,
+          seq: 1,
+          digest: 'a'.repeat(64),
+          receipt: { pending: true, linksPending },
+          counts: { linksRepaired: 1 },
+        });
+        await tx.importers!.setState('b', { 'mastra:settle:timeouts': `${runId}:${timeouts}` });
+      });
+      await expect(store.importers!.getState('b')).rejects.toMatchObject(uncertain);
+      await expect(
+        host.finishRun({ runId, generation, lastSeq: 1, outcome: 'succeeded', backlog: false }),
+      ).resolves.toMatchObject({ chain });
+    },
+  );
+  it.each([false, true])('starts and flushes a guarded leased importer (schemas: %s)', async schemas => {
+    const { host, resolve, profile, withWithdrawalChecks } = await leasedHost(schemas);
     const run = await host.startRun('b');
     if (run.status !== 'started') throw new Error('not started');
     const ops: KnowledgeImporterOp[] = [{ op: 'upsert', item: { sourceId: 'a', title: 'First', body: 'payload' } }];
@@ -344,6 +378,29 @@ describe('withdrawal transactions', () => {
     await expect(store.importers!.getRun(run.runId)).rejects.toThrow();
     await expect(store.importers!.getFlush(run.runId, run.generation, flush.seq)).rejects.toThrow();
     expect(await host.flush(flush)).toEqual(receipt);
+    const finish = {
+      runId: run.runId,
+      generation: run.generation,
+      lastSeq: flush.seq,
+      outcome: 'succeeded' as const,
+      backlog: false,
+    };
+    await expect(store.importers!.getBinding('b')).rejects.toMatchObject(uncertain);
+    const original = store;
+    store = await withWithdrawalChecks(sibling, profile('second'));
+    await expect(host.finishRun(finish)).rejects.toThrow();
+    const { emitKnowledgeChanges } = await import('../changes');
+    store = schemas
+      ? emitKnowledgeChanges(
+          original,
+          () => {},
+          () => true,
+          () => {},
+        )
+      : original;
+    await expect(host.finishRun(finish)).resolves.toMatchObject({ outcome: 'succeeded', chain: false });
+    store = original;
+    expect(await host.startRun('b')).toMatchObject({ status: 'started' });
     if (schemas) {
       store = await withWithdrawalChecks(sibling, profile('second'));
       await expect(host.flush(flush)).rejects.toMatchObject({ cause: { name: 'KnowledgeUnsupportedCapabilityError' } });
