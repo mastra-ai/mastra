@@ -1,5 +1,14 @@
 # @mastra/react
 
+## 1.19.2-alpha.1
+
+### Patch Changes
+
+- Factory boards now offer Retry on every phase run the board stopped retrying, including runs that failed in a way the board never retries on its own, such as missing Git in the workspace. Once the board gave up on a run, Retry runs the phase again in the card's session, also on a card whose failed run had a Retry of its own. `useBoardContent` passes the reason the board gave up through `attentionReasons`, so the card can say why. `interruptedPhases` keeps its shape. ([#33780](https://github.com/mastra-ai/mastra/pull/33780))
+- Updated dependencies [[`c47905c`](https://github.com/mastra-ai/mastra/commit/c47905c0007e14307e316c16bf1df127b862f688), [`174f0b8`](https://github.com/mastra-ai/mastra/commit/174f0b83fd6fe02931ee2749ea656f73d8aa430d), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`b3e96d3`](https://github.com/mastra-ai/mastra/commit/b3e96d3c718da282c91923592943b3946e7b1a15), [`e792451`](https://github.com/mastra-ai/mastra/commit/e7924517826b0a45a60505e86e7f4051e505728e), [`1cd63bc`](https://github.com/mastra-ai/mastra/commit/1cd63bccbbc5c51e55ac733629b3003ce9fbd4e4), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f), [`9e7b5bd`](https://github.com/mastra-ai/mastra/commit/9e7b5bdb6844228889313871bbe9e5a59b145bc9), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`4dd5b80`](https://github.com/mastra-ai/mastra/commit/4dd5b80059adee97912cb1bf8f85a0e9cdf7d537), [`6f696ff`](https://github.com/mastra-ai/mastra/commit/6f696ff6211b67611066f6a6d4bf6514ccb43430), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f)]:
+  - @mastra/core@1.92.0-alpha.1
+  - @mastra/client-js@1.66.2-alpha.1
+
 ## 1.19.2-alpha.0
 
 ### Patch Changes

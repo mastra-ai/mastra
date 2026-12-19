@@ -39,6 +39,7 @@
   "packages/mcp/src/cli/typegen.test.ts": "type-checks generated code against built .d.ts files",
   "packages/mcp/src/client/typed-client.test.ts": "type-checks generated code against built .d.ts files",
   "packages/memory/type-tests": "tsc type tests against built .d.ts files",
+  "packages/platform/src/knowledge/published-types.test.ts": "emits declarations against @mastra/core's built .d.ts files",
   "packages/schema-compat/src/json-to-zod-cjs.test.ts": "requires the built CJS output",
   "packages/schema-compat/src/zod-to-json-cjs-v3.test.ts": "requires the built CJS output",
   "packages/server/src/server/handlers/agents.test.ts": "loads @mastra/core's CJS build to check the CJS/ESM split",

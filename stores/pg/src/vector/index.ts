@@ -2171,6 +2171,22 @@ export class PgVector extends MastraVector<PGVectorFilter> {
     }
   }
 
+  // Upserts require an existing index; deletion serializes with them.
+  async disposeKnowledgeIndex({ indexName }: { indexName: string }) {
+    await this.deleteIndex({ indexName });
+    if ((await this.listIndexes()).includes(indexName)) throw new Error('Knowledge index still present');
+  }
+
+  async hasKnowledgeVectors({ indexName, ids }: { indexName: string; ids: string[] }) {
+    await this.ensureNamespaceReady(indexName);
+    const { tableName } = this.getTableName(indexName);
+    const result = await this.pool.query(
+      `SELECT 1 FROM ${tableName} WHERE namespace = $1 AND vector_id = ANY($2::text[]) LIMIT 1`,
+      [DEFAULT_NAMESPACE, ids],
+    );
+    return result.rows.length > 0;
+  }
+
   /**
    * Delete vectors matching a metadata filter.
    * @param indexName - The name of the index containing the vectors.

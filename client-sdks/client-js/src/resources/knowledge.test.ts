@@ -15,6 +15,14 @@ describe('Knowledge resource', () => {
     vi.unstubAllGlobals();
   });
 
+  it('retains structured page metadata in the page response', async () => {
+    const page = { schema: 'cases/tickets', type: 'issue', properties: { count: 2 } };
+    mockFetch({ page });
+    const result = await client.getKnowledge('main').page('one');
+    expect(result.page.properties).toEqual(page.properties);
+    expect(result.page).toMatchObject(page);
+  });
+
   it('lists instances', async () => {
     const fetchMock = mockFetch({ instances: [{ key: 'main', id: 'kb' }] });
     expect(await client.listKnowledge()).toEqual({ instances: [{ key: 'main', id: 'kb' }] });

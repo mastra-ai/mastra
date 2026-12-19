@@ -1,5 +1,16 @@
 # @internal/playground
 
+## 1.44.2-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`c47905c`](https://github.com/mastra-ai/mastra/commit/c47905c0007e14307e316c16bf1df127b862f688), [`79ea9fb`](https://github.com/mastra-ai/mastra/commit/79ea9fbfb0a3137fa48ff763ea837a49c0fb1fa7), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`c2d7a07`](https://github.com/mastra-ai/mastra/commit/c2d7a0791946547201df7174f9aaa663251c0a2f), [`cf53936`](https://github.com/mastra-ai/mastra/commit/cf539361fb14819161ac748b57ff211294bc8bcc), [`174f0b8`](https://github.com/mastra-ai/mastra/commit/174f0b83fd6fe02931ee2749ea656f73d8aa430d), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`b3e96d3`](https://github.com/mastra-ai/mastra/commit/b3e96d3c718da282c91923592943b3946e7b1a15), [`e792451`](https://github.com/mastra-ai/mastra/commit/e7924517826b0a45a60505e86e7f4051e505728e), [`1cd63bc`](https://github.com/mastra-ai/mastra/commit/1cd63bccbbc5c51e55ac733629b3003ce9fbd4e4), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f), [`79ea9fb`](https://github.com/mastra-ai/mastra/commit/79ea9fbfb0a3137fa48ff763ea837a49c0fb1fa7), [`9e7b5bd`](https://github.com/mastra-ai/mastra/commit/9e7b5bdb6844228889313871bbe9e5a59b145bc9), [`cf53936`](https://github.com/mastra-ai/mastra/commit/cf539361fb14819161ac748b57ff211294bc8bcc), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`4dd5b80`](https://github.com/mastra-ai/mastra/commit/4dd5b80059adee97912cb1bf8f85a0e9cdf7d537), [`6f696ff`](https://github.com/mastra-ai/mastra/commit/6f696ff6211b67611066f6a6d4bf6514ccb43430), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f)]:
+  - @mastra/core@1.92.0-alpha.1
+  - @mastra/playground-ui@75.2.0-alpha.1
+  - @mastra/schema-compat@1.5.0-alpha.0
+  - @mastra/react@1.19.2-alpha.1
+  - @mastra/client-js@1.66.2-alpha.1
+
 ## 1.44.2-alpha.0
 
 ### Patch Changes

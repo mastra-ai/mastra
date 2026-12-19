@@ -16,6 +16,9 @@ import {
   parseKnowledgePageRef,
 } from '../storage/domains/knowledge';
 
+import { checkedLinkRead } from '../storage/domains/knowledge/withdrawal';
+import { KnowledgeWithdrawalReadError } from '../storage/domains/knowledge/withdrawal-ledger';
+
 const WIKILINK = /\[\[([^\]]+)\]\]/g;
 // Code is shown as written, so a `[[ref]]` inside it is not a link (as the explorer renders it).
 // A closing fence repeats the opening fence's character at least as many times.
@@ -257,6 +260,9 @@ function itemLinkRefKey(ref: string): string {
 }
 
 /**
+ * Trusted hosts only: this indexing helper resolves links across the store without checking
+ * reader permissions. Never show these raw rows to users. Use permission-scoped link reads instead.
+ *
  * The body links of items written to the timeline `page`, one list per body, resolved as the
  * page's own body would be. Pass them as `bodyLinks` on the item writes.
  */
@@ -265,10 +271,17 @@ export async function knowledgeItemBodyLinks(
   page: KnowledgePage,
   bodies: Array<string | null | undefined>,
 ): Promise<KnowledgePageBodyLink[][]> {
-  const resolver = new BodyLinkResolver(storage);
-  const links: KnowledgePageBodyLink[][] = [];
-  for (const body of bodies) links.push(await bodyLinksOf(body, page.scopeId, resolver));
-  return links;
+  return checkedLinkRead(storage, async (tx, checked) => {
+    if (checked) {
+      const home = await tx.getPage({ id: page.id, read: 'all' });
+      if (!home || home.scopeId !== page.scopeId || home.version !== page.version)
+        throw new KnowledgeWithdrawalReadError();
+    }
+    const resolver = new BodyLinkResolver(tx);
+    const links: KnowledgePageBodyLink[][] = [];
+    for (const body of bodies) links.push(await bodyLinksOf(body, page.scopeId, resolver));
+    return links;
+  });
 }
 
 /** Rewrites a page's body-link rows from its current body; a deleted page keeps none. */

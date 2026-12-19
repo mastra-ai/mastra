@@ -119,6 +119,33 @@ export interface KnowledgeImporterRunChangeRecord {
   path: string;
 }
 
+/**
+ * A record an importer sent that Knowledge refused and no later flush of the binding has landed.
+ * Holds identifiers only, never the item's content: `sourceId` and `externalId` are the source's
+ * own IDs, `field` a fixed item field name or `properties.<schema key>`.
+ */
+export interface KnowledgeImporterRefusalRecord {
+  bindingId: string;
+  importer: string;
+  /** The run that refused it last. */
+  runId: string;
+  /** The page item's `sourceId`; for a sequence item, its sequence's. */
+  sourceId: string;
+  /** Set for a sequence item; null for a page item or a sequence declaration. */
+  externalId: string | null;
+  reason: 'occupied' | 'conflict' | 'invalid' | 'schema-missing';
+  /** The item field Knowledge refused, when it knows which; null otherwise. */
+  field: string | null;
+  firstRefusedAt: Date;
+  refusedAt: Date;
+}
+
+/** One record by its key, as a flush refuses or lands it. */
+export interface KnowledgeImporterRefusalKey {
+  sourceId: string;
+  externalId: string | null;
+}
+
 export interface KnowledgeImporterWriterGuard {
   /** OSS hosts only ever write as `'new'`. */
   activePath: string;
@@ -177,7 +204,11 @@ export abstract class KnowledgeImportersStorage {
     importer: string;
     target: string;
   }): Promise<{ status: 'created' | 'unchanged'; binding: KnowledgeImporterBindingRecord }>;
-  abstract getBinding(id: string): Promise<KnowledgeImporterBindingRecord | null>;
+  /** During a locked flush, stores can report an empty refusal list to avoid a redundant delete. */
+  abstract getBinding(
+    id: string,
+    options?: { checkRefusals?: boolean },
+  ): Promise<(KnowledgeImporterBindingRecord & { hasRefusals?: boolean }) | null>;
   /**
    * Sets the binding's anchor to `pageId` only if it is currently `expected`; returns whether it did.
    * False for a missing binding.
@@ -190,7 +221,7 @@ export abstract class KnowledgeImportersStorage {
   abstract listBindings(): Promise<KnowledgeImporterBindingRecord[]>;
   /**
    * Forgets a binding: deletes its row with its nodes, their links, its state, and its runs with their
-   * flushes and changes. Pages are not touched; they stay as ordinary pages. No-op for an unknown id.
+   * flushes and changes, and its refusals. Pages are not touched; they stay as ordinary pages. No-op for an unknown id.
    */
   abstract retireBinding(id: string): Promise<void>;
 
@@ -328,6 +359,35 @@ export abstract class KnowledgeImportersStorage {
     runId: string,
     options?: { after?: string; limit?: number },
   ): Promise<KnowledgeImporterPage<KnowledgeImporterRunChangeRecord>>;
+
+  /**
+   * Inside the flush transaction: saves each of `refused` (a record refused again keeps its
+   * `firstRefusedAt` and takes this run, reason and field), then deletes the binding's rows for
+   * `accepted`. A key in both stays refused. Optional: a store without it keeps no refusal list.
+   *
+   * @experimental
+   */
+  recordRefusals?(input: {
+    bindingId: string;
+    importer: string;
+    runId: string;
+    refused: (KnowledgeImporterRefusalKey & {
+      reason: KnowledgeImporterRefusalRecord['reason'];
+      field: string | null;
+    })[];
+    /** Omitting a declaration does not withdraw it. Only successful declaration or removal clears it. */
+    accepted: (KnowledgeImporterRefusalKey & { declared?: boolean; removed?: boolean })[];
+  }): Promise<void>;
+  /**
+   * The binding's open refusals in UTF-8 byte order of `(sourceId, externalId)`, a page item before
+   * its sequence's items. `limit` defaults to 100.
+   *
+   * @experimental
+   */
+  listRefusals?(
+    bindingId: string,
+    options?: { after?: string; limit?: number; runId?: string; reason?: KnowledgeImporterRefusalRecord['reason'] },
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
 
   /** The guard row, created at generation 1, path `'new'` on first read. */
   abstract readWriterGuard(): Promise<KnowledgeImporterWriterGuard>;
