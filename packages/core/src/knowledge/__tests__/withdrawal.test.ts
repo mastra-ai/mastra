@@ -45,6 +45,7 @@ describe('withdrawal transactions', () => {
       ...raw,
       supportsIndexRecords: false,
       supportsExplicitReset: false,
+      supportsPinKinds: false,
       supportsActivityDateRange: false,
       supportsActivityAscending: false,
     };
@@ -53,6 +54,7 @@ describe('withdrawal transactions', () => {
       expect(tx.getCapabilities()).toMatchObject({
         supportsIndexRecords: false,
         supportsExplicitReset: false,
+        supportsPinKinds: false,
         supportsActivityDateRange: false,
         supportsActivityAscending: false,
       });
