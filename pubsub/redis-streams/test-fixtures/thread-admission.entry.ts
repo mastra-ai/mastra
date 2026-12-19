@@ -85,7 +85,7 @@ function turnOf(prompt: Prompt): Turn {
     .filter(m => m.role === 'user')
     .map(m => textOf(m.content))
     .reverse()
-    .find(text => /^(name|ask|direct|pay|queued|look):/.test(text));
+    .find(text => /^(name|ask|direct|pay|queued|look|nest|inner):/.test(text));
   const flags = {
     signal: said('SIGNAL_T'),
     transient: said('TRANSIENT_S'),
@@ -106,6 +106,10 @@ function turnOf(prompt: Prompt): Turn {
       return flags.signal && !called('lookup')
         ? { who: 'L', tool: 'lookup', ...flags }
         : { who: 'L', reply: 'looked', ...flags };
+    case 'nest':
+      return called('nest') ? { who: 'N', reply: 'nest done', ...flags } : { who: 'N', tool: 'nest', ...flags };
+    case 'inner':
+      return { who: 'inner', reply: 'inner answered', ...flags };
     case 'pay':
       if (own!.startsWith('pay:signal') && !called('lookup')) return { who: 'A-first', tool: 'lookup', ...flags };
       if (!called('pay')) return { who: 'A-ask', tool: 'pay', ...flags };
@@ -138,6 +142,7 @@ const model = {
   async doStream({ prompt, abortSignal }: { prompt: Prompt; abortSignal?: AbortSignal }) {
     const turn = turnOf(prompt);
     emit('model-open', { ...turn, tool: undefined, reply: undefined });
+    if (turn.who === 'N' && turn.reply) await nestReported;
     if (existsSync(file(`hold-${turn.who}`))) {
       rmSync(file(`hold-${turn.who}`), { force: true });
       while (!existsSync(file(`release-${turn.who}`)) && !abortSignal?.aborted) await sleep(20);
@@ -178,6 +183,38 @@ const lookup = createTool({
   description: 'Looks the invoice up.',
   inputSchema: z.object({}),
   execute: async () => ({ found: true }),
+});
+
+// Starts a turn of this agent on the thread from inside the run that holds it, and reports what that turn got. With
+// NEST_START `timer` or `detached` the tool starts it from a timer or a promise it doesn't await; the holder's next
+// model call waits for the report, so the holder still holds the thread meanwhile.
+let nestReported: Promise<void> = Promise.resolve();
+const nest = createTool({
+  id: 'nest',
+  description: 'Starts another turn on this thread.',
+  inputSchema: z.object({}),
+  execute: async (_input, context) => {
+    const attempt = async () => {
+      const began = Date.now();
+      const result = await Promise.race([
+        (async () => {
+          const out = await agent.stream('inner: from the tool', {
+            ...options,
+            requestContext: context.requestContext,
+          });
+          return { admitted: true, ...(await drain(out)) };
+        })().catch(error => ({ name: (error as Error)?.name, ...errorOf(error) })),
+        // A turn that waits for its own holder would never end: report it as still waiting.
+        sleep(10_000).then(() => ({ waiting: true })),
+      ]);
+      emit('nested', { ...result, ms: Date.now() - began });
+    };
+    if (env.NEST_START === 'timer')
+      nestReported = new Promise(resolve => setTimeout(() => void attempt().then(resolve)));
+    else if (env.NEST_START === 'detached') nestReported = Promise.resolve().then(attempt);
+    else await attempt();
+    return { started: true };
+  },
 });
 
 // Reports every lease call on this thread's key (`resourceId NUL threadId`). Other keys, such as run claims and
@@ -232,7 +269,7 @@ const agent = new Agent({
   name: 'support',
   instructions: 'Help the customer.',
   model: model as any,
-  tools: { pay, lookup },
+  tools: { pay, lookup, nest },
   memory: new Memory({ options: { lastMessages: 20, generateTitle: false } }),
   // With FAIL_LOOKUP_RESULT, an output processor fails on the `lookup` result, which fails the iteration that called it.
   ...(env.FAIL_LOOKUP_RESULT
@@ -259,6 +296,8 @@ const mastra = new Mastra({
   pubsub: new ReportingPubSub({ url: env.REDIS_URL, keyPrefix: env.KEY_PREFIX }),
   ...(engine === 'default-auto' ? { recovery: { durableAgents: 'auto' as const } } : {}),
   ...(env.PORT ? { server: { port: Number(env.PORT) } } : {}),
+  // With NO_WORKERS, this server starts runs and reads their streams; the steps run on other servers.
+  ...(env.NO_WORKERS ? { workers: false as const } : {}),
 });
 await storage.init();
 
@@ -302,7 +341,7 @@ if (env.NOT_ADMITTED) {
   };
 }
 
-await mastra.startWorkers();
+if (!env.NO_WORKERS) await mastra.startWorkers();
 if (env.PORT) {
   const { createNodeServer } = await import('@mastra/deployer/server');
   await createNodeServer(mastra, { tools: {}, studio: false, isDev: false });

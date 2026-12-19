@@ -275,7 +275,7 @@ export interface PreparationOptions<OUTPUT = undefined> {
    * reaches it with a row.
    * @internal
    */
-  admitThread?: (args: { threadId: string; resourceId: string; requestContext: RequestContext }) => Promise<void>;
+  admitThread?: (args: { threadId: string; resourceId: string }) => Promise<void>;
 }
 
 /**
@@ -533,7 +533,7 @@ async function prepareInScope<OUTPUT>(
     // thread, so it runs beside the thread's run as it does under the thread lease, and a resume keeps what its
     // run decided.
     if (admitThread && resumedSignalsStored === undefined && !memoryConfig?.readOnly) {
-      await admitThread({ threadId, resourceId, requestContext });
+      await admitThread({ threadId, resourceId });
       threadAdmitted = true;
     }
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the

@@ -14119,7 +14119,6 @@ export class Agent<
         await this.#admitThreadRun(recoveryAdmission, executionFence, 'recovery', {
           threadId: recoveredThread.threadId!,
           resourceId: recoveredThread.resourceId!,
-          requestContext: recoveryState.requestContext,
         });
         (recoveryState.registryEntry as unknown as RunRegistryEntry).threadAdmitted = true;
         // A saved end is replayed without running a step, so no step closes the run's signals: close them here, so
@@ -14996,7 +14995,6 @@ export class Agent<
     target: {
       threadId: string;
       resourceId: string;
-      requestContext?: RequestContext;
       abortSignal?: AbortSignal;
       storedInput?: StoredFollowUpInput;
     },
@@ -15942,7 +15940,6 @@ export class Agent<
         await this.#admitThreadRun(resumeAdmission, executionFence, 'resume', {
           threadId: memoryInfo!.threadId!,
           resourceId: memoryInfo!.resourceId!,
-          requestContext: resumeRequestContext,
           abortSignal: options?.abortSignal,
         });
         for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {

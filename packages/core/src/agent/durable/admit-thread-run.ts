@@ -10,14 +10,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import type { IMastraLogger } from '../../logger';
-import type { RequestContext } from '../../request-context';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
 import type { WorkflowsStorage } from '../../storage/domains/workflows/base';
+import { isRunFenceConflictError } from '../../storage/run-fencing';
 import type { RunFence } from '../../storage/run-fencing';
 import type { WorkflowRunState } from '../../workflows/types';
 import { AgentThreadLeaseConflictError } from '../thread-stream-runtime';
 import { DurableStepIds, RECOVER_RUN_NOT_ACTIVE_ERROR_ID } from './constants';
-import { getExecutionClaim } from './execution-fence';
+import { currentRunFenceScope } from './run-fence-scope';
 import { endedRunStatus, parseRunSnapshot, STALE_FOLLOW_UP_ERROR_ID } from './thread-admission';
 import type { SignalRunAdmissionStore, StoredFollowUpInput } from './thread-admission';
 
@@ -42,8 +42,6 @@ export interface ThreadAdmission {
   committedConsumedIds: CommittedConsumedIds;
   /** Whether a run of `agentId` that stopped while `running` is continued without a caller. */
   crashedRunsRecover: boolean;
-  /** The caller's request context: a holder whose claim it carries is the run the caller runs inside. */
-  requestContext?: RequestContext;
   abortSignal?: AbortSignal;
   logger?: IMastraLogger;
   /** `recovery`: one attempt, no wait and no retirement (a recovery of a run that already held the thread). */
@@ -140,7 +138,8 @@ const admitArgs = (admission: ThreadAdmission) => {
  * Saves a retired holder whose loop snapshot is still `running` as `failed`, under the takeover's claim and before the
  * admission past it, so recovery treats it as the ended run it is. Only the status and error change: the committed
  * state, and the consumed ids in it, stay readable for a contender that admits after a crash here. A parked holder
- * stays suspended and answerable. Resolves `false` when the snapshot changed since the revalidation.
+ * stays suspended and answerable. Resolves `false` when the snapshot changed since the revalidation, or when the
+ * takeover's claim was superseded meanwhile, as the admission past it would decline.
  */
 async function endRetiredRun(
   admission: ThreadAdmission,
@@ -158,28 +157,34 @@ async function endRetiredRun(
         ? `Run ${holder} stopped and nothing recovers it; run ${admission.fence.runId} took thread ${threadId} from it.`
         : `Run ${holder} failed and its end was not saved; run ${admission.fence.runId} took thread ${threadId} from it.`,
   };
-  if (workflowsStore.supportsConcurrentUpdates()) {
-    const updated = await workflowsStore.updateWorkflowState({
+  try {
+    if (workflowsStore.supportsConcurrentUpdates()) {
+      const updated = await workflowsStore.updateWorkflowState({
+        workflowName,
+        runId: holder,
+        opts: { status: 'failed', error, expectedStatus: 'running' },
+        fence,
+      });
+      return updated !== undefined;
+    }
+    // Stores without concurrent updates rewrite the snapshot, as the cancel of a parked run does. Only storage v1
+    // snapshots are rewritten whole; a v2 run is read through its header.
+    const run = await workflowsStore.getWorkflowRunById({ runId: holder, workflowName });
+    const snapshot = parseRunSnapshot(run);
+    if (!run || run.storageVersion === 2 || snapshot?.status !== 'running') return false;
+    const written = await workflowsStore.persistWorkflowSnapshot({
       workflowName,
       runId: holder,
-      opts: { status: 'failed', error, expectedStatus: 'running' },
+      resourceId: run.resourceId,
+      snapshot: { ...snapshot, status: 'failed', error },
+      expectedStatus: 'running',
       fence,
     });
-    return updated !== undefined;
+    return written !== false;
+  } catch (cause) {
+    if (isRunFenceConflictError(cause)) return false;
+    throw cause;
   }
-  // Stores without concurrent updates rewrite the snapshot, as the cancel of a parked run does.
-  const run = await workflowsStore.getWorkflowRunById({ runId: holder, workflowName });
-  const snapshot = parseRunSnapshot(run);
-  if (snapshot?.status !== 'running') return false;
-  const written = await workflowsStore.persistWorkflowSnapshot({
-    workflowName,
-    runId: holder,
-    resourceId: run?.resourceId,
-    snapshot: { ...snapshot, status: 'failed', error },
-    expectedStatus: 'running',
-    fence,
-  });
-  return written !== false;
 }
 
 /** A nonforced takeover of a holder that existing facts show is gone, then an admission past it. */
@@ -269,7 +274,7 @@ function delay(ms: number, signal: AbortSignal | undefined): Promise<void> {
  * nothing changed, when the run's stored follow-up input is no longer pending or queued on the thread.
  */
 export async function admitThreadRun(admission: ThreadAdmission): Promise<void> {
-  const { store, threadId, resourceId, fence, abortSignal, requestContext } = admission;
+  const { store, threadId, resourceId, fence, abortSignal } = admission;
   let wait = 25;
   let declinedHolder: string | undefined;
   // The one recovery this caller started, and whether it is still in progress.
@@ -285,8 +290,9 @@ export async function admitThreadRun(admission: ThreadAdmission): Promise<void> 
     // `null`: the thread's signal run changed while the store answered. Try again after the delay.
     if (holder !== null) {
       if (admission.mode === 'recovery') throw refusal(admission, holder, 'held-by-another-run');
-      // The caller runs inside the holder (a tool of the holder's run started this one): waiting would never end.
-      if (getExecutionClaim(requestContext, holder)) throw refusal(admission, holder, 'nested');
+      // The caller runs inside the holder's execution (a tool of the holder's run started this one): waiting would
+      // never end. Read from the execution's scope, since a caller may reuse an ended turn's request context.
+      if (currentRunFenceScope()?.generationFor?.(holder) !== undefined) throw refusal(admission, holder, 'nested');
       const verdict = await judgeHolder(holder, admission, false);
       if (verdict.kind === 'refuse') throw refusal(admission, holder, verdict.reason);
       if (verdict.kind === 'recover') {

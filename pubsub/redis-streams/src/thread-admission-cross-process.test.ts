@@ -458,6 +458,27 @@ describe('a thread runs one turn at a time across servers', () => {
   });
 
   describe('evented', () => {
+    // The turn's steps run on a server that did not start it, so its tool starts the inner turn there. (A tool that
+    // starts a turn on its own thread in the process that started the holder waits in that process's thread runtime
+    // before admission, as it does without admission.)
+    it.each(['awaited', 'timer', 'detached'])(
+      'a turn a tool of the holder starts on its thread (%s) is refused at once as nested',
+      async how => {
+        const d = await start('evented');
+        const reader = await d.server('reader', { NO_WORKERS: '1' });
+        const worker = await d.server('worker', { NEST_START: how });
+        reader.send({ cmd: 'stream', text: 'nest: start a turn from the tool' });
+        const nested = await worker.next('nested', 60_000);
+        expect(nested).toMatchObject({ name: 'AgentThreadLeaseConflictError' });
+        expect(nested.ms).toBeLessThan(2_000);
+        expect(await reader.next('done', 60_000)).toMatchObject({ reply: 'nest done' });
+        expect(d.events('model-open', 'inner')).toEqual([]);
+      },
+      180_000,
+    );
+  });
+
+  describe('evented', () => {
     // A message sent from a server that never saw the run reaches it. A transient signal the parked run took does
     // not reach the direct turn that ran meanwhile.
     it('a signal from a server that never saw the run reaches the resumed approval, and nothing else', async () => {
