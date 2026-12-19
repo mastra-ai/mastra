@@ -181,7 +181,7 @@ export async function* maskStreamTags(
   // When checking full tags: startsWith(chunk, openTag) checks if chunk starts with full tag
   const startsWith = (text: string, pattern: string) => {
     // check start of opening tag
-    if (pattern.includes(openTag.substring(0, 3))) {
+    if (pattern.includes('<')) {
       // our pattern for checking the start is always based on xml-like tags
       // if the pattern looks like our opening tag and the pattern also includes
       // some other chunked text before it, we just wanted to check the xml part of the pattern
@@ -197,7 +197,12 @@ export async function* maskStreamTags(
     if (isBuffering) buffer += chunk;
 
     const chunkHasTag = startsWith(chunk, openTag);
-    const bufferHasTag = !chunkHasTag && isBuffering && startsWith(openTag, buffer);
+    // The chunk completing a split opening tag can carry body text too, eg "Hello <sec" + "ret>hidden</secret>"
+    const bufferTagStart = buffer.indexOf('<');
+    const bufferHasTag =
+      !chunkHasTag &&
+      isBuffering &&
+      (startsWith(openTag, buffer) || (bufferTagStart !== -1 && buffer.slice(bufferTagStart).startsWith(openTag)));
 
     let toYieldBeforeMaskedStartTag = ``;
     // Check if we should start masking chunks
@@ -206,9 +211,8 @@ export async function* maskStreamTags(
       isBuffering = false;
 
       // check if the buffered text includes text before the start tag. ex "o <tag_name", "o" should be yielded and not masked
-      const taggedTextToMask = trimOutsideDelimiter(buffer, `<`, `before-start`);
-      if (taggedTextToMask !== buffer.trim()) {
-        toYieldBeforeMaskedStartTag = buffer.replace(taggedTextToMask, ``);
+      if (bufferTagStart > 0 && buffer.slice(0, bufferTagStart).trim() !== '') {
+        toYieldBeforeMaskedStartTag = buffer.slice(0, bufferTagStart);
       }
 
       buffer = '';
@@ -230,6 +234,11 @@ export async function* maskStreamTags(
       continue;
     }
 
+    // Still a possible opening tag: hold the chunk in the buffer
+    if (isBuffering) {
+      continue;
+    }
+
     // Check if we should stop masking chunks (since the content includes the closing </tag>)
     if (isMasking && fullContent.includes(closeTag)) {
       onMask?.(chunk);
@@ -237,6 +246,10 @@ export async function* maskStreamTags(
       isMasking = false;
       const lastFullContent = fullContent;
       fullContent = ``; // reset to handle streams with multiple full tags that have text inbetween
+
+      if (toYieldBeforeMaskedStartTag) {
+        yield toYieldBeforeMaskedStartTag;
+      }
 
       // check to see if we have a partial chunk outside the close tag. if we do we need to yield it so it isn't swallowed with the masked text
       const textUntilEndTag = trimOutsideDelimiter(lastFullContent, closeTag, 'after-end');
@@ -260,6 +273,11 @@ export async function* maskStreamTags(
 
     // default yield the chunk
     yield chunk;
+  }
+
+  // The stream ended on what looked like the start of an opening tag, so it was ordinary text
+  if (isBuffering && buffer) {
+    yield buffer;
   }
 }
 

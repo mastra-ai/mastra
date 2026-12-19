@@ -44,6 +44,31 @@ describe('maskStreamTags', () => {
     return result;
   }
 
+  it.each([
+    [['Hello <sec', 'ret>hidden</secret> world']],
+    [['Hello <s', 'ecr', 'et>hidden</secret> world']],
+    [['Hello <sec', 'ret>hid', 'den</secret> world']],
+  ])('masks the body when the chunk completing a split opening tag has content (#33804): %j', async input => {
+    const onStart = vi.fn();
+    const onEnd = vi.fn();
+    const onMask = vi.fn();
+    const yielded: string[] = [];
+    for await (const chunk of maskStreamTags(makeStream(input), 'secret', { onStart, onEnd, onMask })) {
+      yielded.push(chunk);
+    }
+
+    expect(yielded.join('')).toBe('Hello  world');
+    expect(yielded.some(chunk => chunk.includes('hid'))).toBe(false);
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onMask).toHaveBeenCalled();
+  });
+
+  it('keeps a partial opening tag that ends the stream', async () => {
+    const masked = maskStreamTags(makeStream(['Hello <s', 'ec']), 'secret');
+    expect(await collectStream(masked)).toBe('Hello <sec');
+  });
+
   it('should pass through text without tags', async () => {
     const input = ['Hello', ' ', 'world'];
     const masked = maskStreamTags(makeStream(input), 'secret');
