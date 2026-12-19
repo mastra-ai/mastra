@@ -63,6 +63,7 @@ export function withdrawalResolver(
     prefix,
     identity,
     importer: binding?.importer,
+    account: binding?.account,
   });
   return resolve;
 }
@@ -77,6 +78,7 @@ const profiles = new WeakMap<
     prefix: Promise<string>;
     identity?: Promise<string>;
     importer?: string;
+    account?: string;
   }
 >();
 
@@ -84,6 +86,7 @@ export function boundImporter(resolve: Resolver) {
   return profiles.get(resolve)?.importer;
 }
 
+type RotationSource = { sourceId: string; externalId?: string };
 type Entity = { kind: 'page' | 'note'; id: string } | { kind: 'item'; id: string; externalId: string };
 type Ref = { namespaceId: string; entity: Entity; version: number };
 type Stamp = { namespaceId: string; generation: string; withdrawalWatermark: string };
@@ -107,6 +110,7 @@ type Row =
   | 'parent'
   | 'dependency'
   | 'resolver'
+  | 'bindings'
   | 'binding';
 const entityKey = (entity: Entity) =>
   JSON.stringify([entity.kind, entity.id, entity.kind === 'item' ? entity.externalId : null]);
@@ -214,20 +218,21 @@ export class KnowledgeWithdrawalLedger {
   async #bindingIdentity(importer: string) {
     const profile = this.resolve && profiles.get(this.resolve);
     if (profile && (profile.importer ?? profile.provider) !== importer) return unknown();
-    return profile?.identity ?? importer;
+    return profile?.identity ? this.#canonical(await profile.identity) : importer;
   }
   async requireBinding(id: string, importer: string) {
-    const identity = await this.#bindingIdentity(importer);
     await this.lock();
+    const identity = await this.#bindingIdentity(importer);
     if (!identity || (await this.#single('binding', id)) !== identity) return unknown();
   }
   async bind(id: string, importer: string) {
-    const identity = await this.#bindingIdentity(importer);
     await this.lock();
+    const identity = await this.#bindingIdentity(importer);
     await this.#verifySources([]);
     const previous = await this.#single('binding', id);
     if (!identity || (previous && identity !== previous)) return unknown();
     await this.rows.append('binding', id, identity);
+    if (this.resolve && profiles.get(this.resolve)?.identity) await this.rows.append('bindings', 'all', identity);
   }
   async #canonical(key: string) {
     return (await this.#single('alias', key)) ?? key;
@@ -260,7 +265,13 @@ export class KnowledgeWithdrawalLedger {
     await this.rows.append('sources', 'all', key);
     await this.rows.append('link', entityKey(entity), key);
   }
-  async rotateResolver(stamp: Stamp, next: Resolver, sources: { sourceId: string; externalId?: string }[]) {
+  /** Include every other bound profile, even bindings with no sources. Validate the entire set before writing aliases. */
+  async rotateResolver(
+    stamp: Stamp,
+    next: Resolver,
+    sources: RotationSource[],
+    additionalBindings: { current: Resolver; next: Resolver; sources: RotationSource[] }[] = [],
+  ) {
     await this.assertCurrent(stamp);
     const current = this.resolve && profiles.get(this.resolve);
     const replacement = profiles.get(next);
@@ -268,19 +279,45 @@ export class KnowledgeWithdrawalLedger {
       !this.resolve ||
       !current ||
       !replacement ||
-      current.identity ||
-      replacement.identity ||
-      replacement.tenant !== current.tenant ||
-      replacement.provider !== current.provider ||
-      replacement.namespace !== current.namespace ||
+      (!current.identity && additionalBindings.length) ||
       replacement.keyVersion === current.keyVersion
     )
       return unknown();
-    const pairs = [];
-    for (const { sourceId, externalId } of sources)
-      pairs.push({ from: await this.resolve(sourceId, externalId), to: await next(sourceId, externalId) });
     const pin = await replacement.pin;
+    const uncovered = new Set(await this.rows.values('bindings', 'all'));
+    const aliases = new Map<string, string>();
+    const pairs = [];
+    for (const rotation of [{ current: this.resolve, next, sources }, ...additionalBindings]) {
+      const from = profiles.get(rotation.current);
+      const to = profiles.get(rotation.next);
+      if (
+        !from ||
+        !to ||
+        (await from.pin) !== (await current.pin) ||
+        (await to.pin) !== pin ||
+        from.tenant !== to.tenant ||
+        from.namespace !== to.namespace ||
+        from.provider !== to.provider ||
+        from.importer !== to.importer ||
+        from.account !== to.account
+      )
+        return unknown();
+      if (from.identity && to.identity) {
+        const original = await this.#canonical(await from.identity);
+        const target = await to.identity;
+        if (aliases.has(target) || (await this.#canonical(target)) !== target) return unknown();
+        uncovered.delete(original);
+        aliases.set(target, original);
+      }
+      for (const { sourceId, externalId } of rotation.sources)
+        pairs.push({
+          from: await rotation.current(sourceId, externalId),
+          to: await rotation.next(sourceId, externalId),
+        });
+    }
+    if (uncovered.size) return unknown();
     await this.#rotate(stamp, pairs);
+    for (const [key, value] of aliases) await this.rows.append('alias', key, value);
     const generation = await this.#latest('generation');
     await this.rows.append('resolver', generation, pin);
     await this.rows.append('resolver', 'log', generation);

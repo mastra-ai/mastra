@@ -11,3 +11,5 @@ Guarded stores and transactions report atomic scope placement as unsupported bec
 Pass a trusted importer name and stable account in `withdrawalResolver`'s `binding` option to isolate providers and accounts under one namespace key across reconnects.
 
 Guarded importers can use the store clock for leases and save validated property schemas.
+
+Rotate a bound namespace with `rotateResolver` by supplying all source identities and `additionalBindings`, including profiles without sources. The new key retains prior withdrawal records.
