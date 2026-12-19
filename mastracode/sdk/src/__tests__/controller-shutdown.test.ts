@@ -363,6 +363,23 @@ describe.skipIf(!pgUrl)('shutdown() using Postgres', () => {
       await backends.close();
     }
   });
+
+  it('leaves no connection open after shutdown() of a mount whose Mastra it built', async () => {
+    const { directory, settingsPath } = scratch();
+    const backends = await probe();
+    try {
+      const mounted = await mountAgentControllerOnMastra({
+        ...bootConfig(directory, settingsPath),
+        storage: { backend: 'pg', connectionString: pgUrl },
+      });
+      await mounted.controller.createSession({ resourceId: 'shutdown-probe' });
+      expect(await backends.count()).toBeGreaterThan(0);
+      await mounted.shutdown();
+      expect(await backends.count()).toBe(0);
+    } finally {
+      await backends.close();
+    }
+  });
 });
 
 describe('wireSessionConcerns()', () => {

@@ -668,7 +668,7 @@ export interface MastraCodeShutdownOptions {
 // How a mounted controller's Mastra relates to what Mastra Code opened. A Mastra built
 // from `mastraArgs` received the storage, pubsub and observability and closes them in its
 // own shutdown(); a Mastra the caller passed in never received them.
-const mountedControllers = new WeakMap<object, 'built-from-mastra-args' | 'caller-mastra'>();
+const mountedControllers = new WeakMap<object, 'built-from-mastra-args' | 'caller-mastra' | 'sdk-mastra'>();
 // The shutdown-aware polling starter of each controller's GitHubSignals, kept off the public result.
 const githubPollingStarters = new WeakMap<
   GithubSignals,
@@ -2665,6 +2665,8 @@ export async function mountAgentControllerOnMastra(
     return { ...prepared.base, mastra: config.mastra };
   }
   const mastra = new Mastra(prepared.mastraArgs);
+  // This Mastra is ours, so shutdown() shuts it down like an embedded controller's.
+  mountedControllers.set(prepared.base.controller, 'sdk-mastra');
   await prepared.finalize();
   return { ...prepared.base, mastra };
 }
