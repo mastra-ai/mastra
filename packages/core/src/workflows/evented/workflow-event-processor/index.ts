@@ -1544,6 +1544,9 @@ export class WorkflowEventProcessor extends EventProcessor {
           this.mastra.__registerRunTracingContext(runId, { currentSpan: runSpan });
           await this.#endOnFinish(runId, runSpan);
         }
+      } else {
+        // The first delivery may still wait in `#endOnFinish`. This one must not start the run before it.
+        await this.#finishSubscription?.ready;
       }
       tracingContext = getWorkflowResumeTracingContext(runSpan);
     }
