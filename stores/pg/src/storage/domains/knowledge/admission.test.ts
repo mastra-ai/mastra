@@ -147,9 +147,12 @@ describe('Knowledge setup lock waits', () => {
       const initial = new KnowledgePG(config);
       await initial.init();
       await initial.importers!.init();
-      const options = { ...config, knowledgeSetupLockTimeoutMs: 50 };
-      const domain = new KnowledgePG(options);
-      const setup = () => (suffix === 'importer_nodes' ? domain.importers!.init() : domain.init());
+      const store = new PostgresStore({
+        ...config,
+        id: 'lock-wait',
+        disableInit: true,
+        knowledgeSetupLockTimeoutMs: 50,
+      });
       const reader = await pool.connect();
       try {
         await reader.query('BEGIN');
@@ -158,7 +161,7 @@ describe('Knowledge setup lock waits', () => {
         const start = Date.now();
         const watchdog = setTimeout(() => void reader.query('ROLLBACK'), 3000);
         try {
-          await expect(setup()).rejects.toMatchObject({
+          await expect(store.initKnowledge()).rejects.toMatchObject({
             name: 'PgKnowledgeSetupLockTimeoutError',
             table,
             attempts: 3,
@@ -172,7 +175,7 @@ describe('Knowledge setup lock waits', () => {
         await reader.query('ROLLBACK');
         reader.release();
       }
-      await setup();
+      await store.initKnowledge();
     },
     15000,
   );
