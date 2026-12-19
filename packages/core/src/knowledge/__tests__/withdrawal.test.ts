@@ -253,6 +253,46 @@ describe('withdrawal transactions', () => {
       ).rejects.toMatchObject(denied);
     });
   });
+  it('verifies emitted custom claim receipts without exposing public or unregistered lookups', async () => {
+    await provision();
+    const { emitKnowledgeChanges } = await import('../changes');
+    const warn = () => {};
+    const emit = (pages: KnowledgeStorage) => emitKnowledgeChanges(pages, warn, () => true, warn);
+    let opened = emit(store);
+    const getStorage = async () => opened;
+    const host = createLocalKnowledgeImporterHost(
+      {
+        runtime: new KnowledgeScopeRuntime({ 'org:$orgId': {} }, getStorage, warn),
+        getStorage,
+        warn,
+        schema: async () => null,
+        invalidateSchemas: () => {},
+      },
+      {
+        bindings: [{ id: 'b', importer: 'notes', target: 'org:acme#docs', settings: {}, credentials: {} }],
+        leaseMs: 90000,
+      },
+    );
+    const admit = vi.fn(async () => {});
+    const run = await host.startRun('b', { admit });
+    expect(admit).toHaveBeenCalled();
+    if (run.status !== 'started') throw new Error('not started');
+    const ops: KnowledgeImporterOp[] = [{ op: 'upsert', item: { sourceId: 'a', title: 'First', body: 'payload' } }];
+    const flush = {
+      runId: run.runId,
+      generation: run.generation,
+      seq: run.lastSeq + 1,
+      digest: await knowledgeImporterFlushDigest({ ops }),
+      ops,
+    };
+    const receipt = await host.flush(flush);
+    expect(await host.flush(flush)).toEqual(receipt);
+    await expect(opened.importers!.getFlush(run.runId, run.generation, flush.seq)).rejects.toThrow();
+    opened = store;
+    expect(await host.flush(flush)).toEqual(receipt);
+    opened = emit(sibling);
+    await expect(host.flush(flush)).rejects.toThrow();
+  });
   it.each([false, true])('starts and flushes a guarded leased importer (schemas: %s)', async schemas => {
     const { withdrawalResolver, withWithdrawalChecks } = await import('../../storage');
     const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
