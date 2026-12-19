@@ -26,6 +26,10 @@ function findStrictProbeSchema(requests: unknown[]): JsonObject | undefined {
   visit(requests, value => {
     const functionValue = isObject(value.function) ? value.function : undefined;
     if (schema || value.type !== 'function' || functionValue?.name !== 'strict_schema_probe') return;
+    check(
+      functionValue.strict === undefined || functionValue.strict === false,
+      `Expected strict_schema_probe strict to be omitted or false, received ${String(functionValue.strict)}`,
+    );
     schema = isObject(functionValue.parameters) ? functionValue.parameters : undefined;
   });
   return schema;
