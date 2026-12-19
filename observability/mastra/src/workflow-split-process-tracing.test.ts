@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UnixSocketPubSub } from '@mastra/core/events';
+import type { EventCallback } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
 import { SpanType, TracingEventType } from '@mastra/core/observability';
 import type { AnyExportedSpan } from '@mastra/core/observability';
@@ -24,11 +25,14 @@ describe('evented workflow tracing across processes', () => {
   let exporter: TestExporter;
   let socketDir: string;
   let processes: Mastra[];
+  // The steps that ran, in order. `TwiceStartedPubSub` adds when its worker subscribed to the finish.
+  let order: string[];
 
   beforeEach(async () => {
     exporter = new TestExporter();
     socketDir = await mkdtemp(join(tmpdir(), 'mastra-split-tracing-'));
     processes = [];
+    order = [];
   });
 
   afterEach(async () => {
@@ -39,7 +43,8 @@ describe('evented workflow tracing across processes', () => {
   const storage = new MockStore();
   const socket = () => join(socketDir, 'pubsub.sock');
   const startProcess = async (workers: boolean, pubsub = new UnixSocketPubSub(socket())) => {
-    const step = (id: string) => createStep({ id, inputSchema: empty, outputSchema: empty, execute: async () => ({}) });
+    const step = (id: string) =>
+      createStep({ id, inputSchema: empty, outputSchema: empty, execute: async () => (order.push(id), {}) });
     const workflow = createWorkflow({ id: 'split', inputSchema: empty, outputSchema: empty })
       .then(step('first'))
       .then(step('second'))
@@ -109,5 +114,41 @@ describe('evented workflow tracing across processes', () => {
     const runSpans = ended().filter(span => span.type === SpanType.WORKFLOW_RUN);
     expect(new Set(runSpans.map(span => span.id)).size).toBe(runIds.length);
     expect(runSpans).toHaveLength(runIds.length);
+  });
+
+  // A broker can deliver a start twice. Here the second copy arrives while the first still waits for its
+  // subscription to `workflows-finish`. A copy that started the run then would finish it unheard, and the
+  // first copy would run it again.
+  class TwiceStartedPubSub extends UnixSocketPubSub {
+    #twice = new Map<EventCallback, EventCallback>();
+
+    async subscribe(...[topic, cb, options]: Parameters<UnixSocketPubSub['subscribe']>) {
+      if (topic === 'workflows-finish') await new Promise(resolve => setTimeout(resolve, 100));
+      if (topic === 'workflows')
+        this.#twice.set(cb, (event, ack) => {
+          if (event.type === 'workflow.start') void cb(event);
+          return cb(event, ack);
+        });
+      await super.subscribe(topic, this.#twice.get(cb) ?? cb, options);
+      if (topic === 'workflows-finish') order.push('subscribed');
+    }
+
+    unsubscribe(topic: string, cb: EventCallback) {
+      return super.unsubscribe(topic, this.#twice.get(cb) ?? cb);
+    }
+  }
+
+  it('starts no step of a start delivered twice before the worker hears the finish', async () => {
+    const api = await startProcess(false);
+    await startProcess(true, new TwiceStartedPubSub(socket()));
+    await startProcess(true, new TwiceStartedPubSub(socket()));
+
+    const run = await api.getWorkflow('split').createRun();
+    await run.startAsync({ inputData: {} });
+
+    await expect
+      .poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length, { timeout: 10_000 })
+      .toBe(1);
+    expect(order[0]).toBe('subscribed');
   });
 });
