@@ -789,7 +789,7 @@ describe('withdrawal transactions', () => {
     ).rejects.toMatchObject(denied);
     expect(await store.getPageByPath({ scopeId, path: ['other'], read: 'all' })).toBeNull();
   });
-  async function leased() {
+  async function leased(deadline?: number) {
     await provision();
     const getStorage = async () => store;
     const warn = () => {};
@@ -807,7 +807,7 @@ describe('withdrawal transactions', () => {
         flushBudgetMs: 45000,
       },
     );
-    const run = await host.startRun('b');
+    const run = await host.startRun('b', { deadline });
     if (run.status !== 'started') throw new Error('not started');
     const ops: KnowledgeImporterOp[] = [
       { op: 'upsert', item: { sourceId: 'source', title: 'Title', body: 'payload' } },
@@ -852,6 +852,31 @@ describe('withdrawal transactions', () => {
       }),
     ).toMatchObject({ outcome: 'failed', lastSeq: flush.seq });
     expect((await sibling.importers!.getRun(flush.runId))?.status).toBe('failed');
+    expect(await host.startRun('b')).toMatchObject({ status: 'started' });
+  });
+  it('excludes live leases and projects only running IDs after locked registration', async () => {
+    const { host, flush } = await leased();
+    expect(await host.startRun('b')).toMatchObject({ status: 'skipped' });
+    const { verifiedRunningImportIds } = await import('../../storage/domains/knowledge/withdrawal');
+    await store.transaction(async tx => {
+      await expect(verifiedRunningImportIds(tx, 'b')).rejects.toMatchObject(uncertain);
+      await tx.importers!.lockWriterGuard('share');
+      await expect(verifiedRunningImportIds(tx, 'b')).rejects.toMatchObject(uncertain);
+      await tx.importers!.registerBinding({ id: 'b', importer: 'notes', target: 'org:acme#docs' });
+      await expect(verifiedRunningImportIds(tx, 'other')).rejects.toMatchObject(uncertain);
+      expect(await verifiedRunningImportIds(tx, 'b')).toEqual([flush.runId]);
+      await expect(tx.importers!.listRuns('b')).rejects.toMatchObject(uncertain);
+      await expect(tx.importers!.getRun(flush.runId)).rejects.toMatchObject(uncertain);
+    });
+  });
+  it('recovers an expired lease without opening run history', async () => {
+    const { host, flush } = await leased(1);
+    const next = await host.startRun('b');
+    expect(next.status).toBe('started');
+    expect(next.runId).not.toBe(flush.runId);
+    expect((await sibling.importers!.getRun(flush.runId))?.status).toBe('failed');
+    await expect(store.importers!.listRuns('b')).rejects.toMatchObject(uncertain);
+    await expect(store.importers!.getRun(flush.runId)).rejects.toMatchObject(uncertain);
   });
   it('paginates visible repair sources across withdrawals and fences link revisions', async () => {
     const { flush } = await leased();
