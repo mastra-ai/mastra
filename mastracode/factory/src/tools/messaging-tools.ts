@@ -28,6 +28,7 @@ import {
 import type { FactoryDeliveryAgent, FactoryDeliveryController, FactoryDeliveryResult } from './deliver.js';
 import {
   progressWakesFollower,
+  WAKING_PRIORITIES,
   reportNotification,
   workItemReportAttributes,
   workItemReportRecipients,
@@ -439,7 +440,7 @@ export function createFactoryMessagingTools(
   /**
    * The origin's newest message to this side session, when the origin hasn't
    * heard from it since: nothing above `low` from this session on the origin's
-   * thread. A progress report sent then is the answer to it.
+   * thread. A progress report sent then wakes the origin.
    */
   async function unansweredOriginMessage(
     messaging: FactoryMessaging,
@@ -449,11 +450,16 @@ export function createFactoryMessagingTools(
       record => record.kind === 'message' && record.sourceId === origin.sessionId,
     );
     if (!asked) return undefined;
-    const heard = (await recent(messaging.notifications, origin.threadId)).some(
-      record =>
-        record.attributes?.['from-session'] === scope.sessionId &&
-        record.priority !== 'low' &&
-        record.createdAt >= asked.createdAt,
+    // Filtered before the limit, so other sessions' low records can't hide what this one sent.
+    const waking = await messaging.notifications.listNotifications({
+      order: 'newest',
+      threadId: origin.threadId,
+      source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+      priority: WAKING_PRIORITIES,
+      limit: RECENT_SCAN,
+    });
+    const heard = waking.some(
+      record => record.attributes?.['from-session'] === scope.sessionId && record.createdAt >= asked.createdAt,
     );
     return heard ? undefined : asked.id;
   }
@@ -475,6 +481,7 @@ export function createFactoryMessagingTools(
     const sender = { sessionId: scope.sessionId, threadId: scope.threadId, userId: scope.userId };
     let recipients: Array<{ sessionId: string; threadId: string }>;
     let attributes: Record<string, string> = {};
+    let answering: string | undefined;
     const row = scope.origin || status === 'progress' ? await deps.sessions.getBySessionId(scope.sessionId) : null;
     if (scope.origin) {
       // The origin can mute this side session; the session keeps working, its reports just stop.
@@ -482,11 +489,9 @@ export function createFactoryMessagingTools(
       if (row?.originMutedAt && status !== 'blocked') {
         return { delivered: 0, recipients: [], muted: true, note: 'Your origin muted your reports; keep working.' };
       }
-      // Progress sent while the origin waits on an answer is that answer, so it wakes the origin.
-      if (status === 'progress') {
-        const asked = await unansweredOriginMessage(await requireMessaging(), scope.origin);
-        if (asked) return answer(text, asked, status);
-      }
+      // Progress sent while the origin waits on an answer wakes the origin. It stays progress, so
+      // it leaves the message's one reply free and keeps progress's exemption from the rate cap.
+      if (status === 'progress') answering = await unansweredOriginMessage(await requireMessaging(), scope.origin);
       recipients = [scope.origin];
     } else {
       const binding = await deps.workItems.findActiveRunBindingForSession({
@@ -521,6 +526,7 @@ export function createFactoryMessagingTools(
       // A person's session that no session has woken for a while is woken by this
       // progress, as its own record so it doesn't coalesce into an unread low one.
       const wakes =
+        !answering &&
         status === 'progress' &&
         (await personFacing(recipient.sessionId)) &&
         (await progressWakesFollower(messaging.notifications, {
@@ -528,7 +534,15 @@ export function createFactoryMessagingTools(
           senderStartedAt: row?.createdAt,
         }));
       const { coalesceKey: _coalesceKey, ...uncoalesced } = notification;
-      const sending = wakes ? { ...uncoalesced, priority: 'medium' as const } : notification;
+      const sending = answering
+        ? {
+            ...uncoalesced,
+            priority: 'high' as const,
+            attributes: { ...uncoalesced.attributes, 'in-reply-to': answering },
+          }
+        : wakes
+          ? { ...uncoalesced, priority: 'medium' as const }
+          : notification;
       // Progress replaces itself while unread; anything else can wake a follower, so it counts.
       const result = await send(messaging, recipient, sending, { counts: status !== 'progress' });
       if (result.delivered === 'deferred') {

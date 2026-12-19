@@ -911,6 +911,37 @@ describe('factory_message_origin reports', () => {
     }
   });
 
+  it("doesn't wake the follower with progress when a recent wake sits behind 100 newer quiet records", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      const record = (sourceId: string, priority: 'high' | 'low', minute: number, n: number) => {
+        vi.setSystemTime(start.getTime() + minute * 60_000 + n);
+        return env.notifications.createNotification({
+          resourceId: 'session-1',
+          threadId: 'thread-session-1',
+          source: 'factory-session',
+          sourceId,
+          kind: priority === 'high' ? 'done' : 'progress',
+          priority,
+          payload: { message: `${sourceId} ${n}` },
+        });
+      };
+      await record('session-other', 'high', 20, 0);
+      for (let n = 0; n < 101; n += 1) await record(`session-quiet-${n}`, 'low', 25, n);
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent.at(-1)!.input.priority).toBe('low');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['is itself a side session', { originSessionId: 'session-0', originThreadId: 'thread-session-0' }, false],
     ['runs a work item', {}, true],
@@ -934,26 +965,68 @@ describe('factory_message_origin reports', () => {
     }
   });
 
-  it("answers the origin's waiting message with the next progress, once", async () => {
-    const env = setup();
-    const { notificationId } = (await env.run(USER, 'factory_signal_session', {
-      sessionId: 'session-side',
-      message: 'Open the PR now.',
-    })) as { notificationId: string };
+  it("wakes the origin's waiting message with the next progress, once, leaving its reply free", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-18T17:17:00Z'));
+      const env = setup();
+      const { notificationId } = (await env.run(USER, 'factory_signal_session', {
+        sessionId: 'session-side',
+        message: 'Open the PR now.',
+      })) as { notificationId: string };
+      vi.advanceTimersByTime(60_000);
 
-    const result = await env.run(SIDE, 'factory_message_origin', { message: 'Draft PR is open', status: 'progress' });
+      const result = await env.run(SIDE, 'factory_message_origin', { message: 'Draft PR is open', status: 'progress' });
 
-    expect(result).toMatchObject({ delivered: 'woken' });
-    expect(env.sent.at(-1)).toMatchObject({
-      target: { resourceId: 'session-1', threadId: 'thread-session-1' },
-      input: {
-        kind: 'reply',
-        priority: 'high',
-        attributes: { 'in-reply-to': notificationId, status: 'progress', 'from-session': 'session-side' },
-      },
-    });
-    await env.run(SIDE, 'factory_message_origin', { message: 'CI is running', status: 'progress' });
-    expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'progress', priority: 'low' });
+      expect(result).toMatchObject({ delivered: 1, recipients: [{ sessionId: 'session-1' }] });
+      const woke = env.sent.at(-1)!;
+      expect(woke).toMatchObject({
+        target: { resourceId: 'session-1', threadId: 'thread-session-1' },
+        input: {
+          kind: 'progress',
+          priority: 'high',
+          attributes: { 'in-reply-to': notificationId, status: 'progress', 'from-session': 'session-side' },
+        },
+      });
+      expect(woke.input).not.toHaveProperty('coalesceKey');
+      vi.advanceTimersByTime(60_000);
+      await env.run(SIDE, 'factory_message_origin', { message: 'CI is running', status: 'progress' });
+      expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'progress', priority: 'low' });
+      // The message's one reply is still free.
+      await expect(
+        env.run(SIDE, 'factory_message_origin', { message: 'PR #7675', inReplyTo: notificationId }),
+      ).resolves.toMatchObject({ delivered: 'woken' });
+      expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'reply', attributes: { 'in-reply-to': notificationId } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes the origin's waiting message with progress even when the session's signal window is full", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-18T17:17:00Z'));
+      const env = setup();
+      for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
+        await env.run(SIDE, 'factory_message_origin', { message: `note ${i}` });
+      }
+      vi.advanceTimersByTime(60_000);
+      await env.run(USER, 'factory_signal_session', { sessionId: 'session-side', message: 'Open the PR now.' });
+      vi.advanceTimersByTime(60_000);
+
+      await expect(
+        env.run(SIDE, 'factory_message_origin', { message: 'Draft PR is open', status: 'progress' }),
+      ).resolves.toMatchObject({
+        delivered: 1,
+        recipients: [{ sessionId: 'session-1', delivered: expect.any(String) }],
+      });
+      const records = await env.notifications.listNotifications({ threadId: 'thread-session-1' });
+      const woke = records.find(record => record.summary === 'Draft PR is open');
+      expect(woke).toMatchObject({ priority: 'high' });
+      expect(woke?.deliverAt).toBeFalsy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("doesn't turn progress into an answer once the origin heard from the session after asking", async () => {

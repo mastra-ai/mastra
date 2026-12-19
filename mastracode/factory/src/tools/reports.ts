@@ -43,6 +43,9 @@ const FINAL_REPORT_SCAN = 100;
  */
 export const PROGRESS_WAKE_INTERVAL_MS = 15 * 60 * 1000;
 
+/** Priorities that wake an idle follower. */
+export const WAKING_PRIORITIES: NotificationPriority[] = ['urgent', 'high', 'medium'];
+
 /**
  * Whether a progress report should wake the follower on `recipientThreadId`:
  * no session has put a report there that could wake it (anything not `low`)
@@ -60,15 +63,15 @@ export async function progressWakesFollower(
   }: { recipientThreadId: string; senderStartedAt?: Date; now?: number },
 ): Promise<boolean> {
   if (!senderStartedAt || now - senderStartedAt.getTime() < PROGRESS_WAKE_INTERVAL_MS) return false;
+  // Filtered before the limit, so newer low records can't push a recent wake out of the scan.
   const records = await notifications.listNotifications({
     order: 'newest',
     threadId: recipientThreadId,
     source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+    priority: WAKING_PRIORITIES,
     limit: FINAL_REPORT_SCAN,
   });
-  return !records.some(
-    record => record.priority !== 'low' && now - record.createdAt.getTime() < PROGRESS_WAKE_INTERVAL_MS,
-  );
+  return !records.some(record => now - record.createdAt.getTime() < PROGRESS_WAKE_INTERVAL_MS);
 }
 
 export interface FactoryReportSender {
