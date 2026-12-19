@@ -13,8 +13,6 @@ import {
   wordsName,
 } from '../model/activity-words';
 import type { ActivityWords, ToolSource } from '../model/activity-words';
-import { useFadingEdge } from './use-fading-edge';
-import { useRollingWords } from './use-rolling-words';
 import { AgentIndicator, agentGlyph } from '@/ds/components/AgentIndicator';
 import type { AgentIndicatorState } from '@/ds/components/AgentIndicator';
 import {
@@ -29,6 +27,8 @@ import {
 } from '@/ds/components/ai/activity';
 import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { Unwatched } from '@/ds/components/Arrival';
+import { useFadingEdge } from '@/ds/components/RollingText/use-fading-edge';
+import { useRollingWords } from '@/ds/components/RollingText/use-rolling-words';
 import { Shimmer } from '@/ds/components/Shimmer';
 import { Txt } from '@/ds/components/Txt';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';

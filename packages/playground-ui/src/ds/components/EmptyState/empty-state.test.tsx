@@ -57,3 +57,65 @@ describe('EmptyState illustration', () => {
     },
   );
 });
+
+describe('EmptyState while a setup runs', () => {
+  afterEach(cleanup);
+
+  const controls = (
+    <>
+      <button type="button">Set up workspaces</button>
+      <a href="https://mastra.ai/docs">Docs</a>
+    </>
+  );
+
+  it('offers its controls until a setup starts', () => {
+    render(
+      <EmptyState titleSlot="Give every environment a file system" actionSlot={controls} statusSlot="Adds a bucket." />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Set up workspaces' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Docs' })).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('says the step it is on in place of the controls, which leave the accessibility tree', () => {
+    render(
+      <EmptyState
+        titleSlot="Setting up workspaces"
+        actionSlot={controls}
+        statusSlot="Adds a bucket."
+        progress={['Creating storage buckets…', 'Almost ready…']}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('Creating storage buckets…');
+    expect(screen.queryByRole('button', { name: 'Set up workspaces' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Docs' })).toBeNull();
+  });
+
+  it('keeps its controls when there is no step to show', () => {
+    render(<EmptyState titleSlot="Setting up" actionSlot={controls} progress={[]} />);
+
+    expect(screen.getByRole('button', { name: 'Set up workspaces' })).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('follows a single step as it changes', () => {
+    const { rerender } = render(
+      <EmptyState titleSlot="Setting up" actionSlot={controls} progress="Creating storage…" />,
+    );
+
+    rerender(<EmptyState titleSlot="Setting up" actionSlot={controls} progress="Almost ready…" />);
+
+    expect(screen.getByRole('status').textContent).toBe('Almost ready…');
+  });
+
+  it('keeps the same controls mounted when the setup starts, so they fade rather than disappear', () => {
+    const { rerender } = render(<EmptyState titleSlot="Turn it on" actionSlot={controls} />);
+    const button = screen.getByRole('button', { name: 'Set up workspaces' });
+
+    rerender(<EmptyState titleSlot="Setting up" actionSlot={controls} progress="Creating storage…" />);
+
+    expect(button.isConnected).toBe(true);
+  });
+});

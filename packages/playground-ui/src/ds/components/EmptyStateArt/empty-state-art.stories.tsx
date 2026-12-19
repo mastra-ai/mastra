@@ -72,11 +72,9 @@ export const SettingUp: Story = {
       titleSlot="Setting up knowledge"
       descriptionSlot="Creating a dedicated Postgres database for this project. This page updates when it’s ready."
       iconSlot={<EmptyStateArt name="knowledge" state="working" />}
-      actionSlot={
-        <Button variant="primary" loading>
-          Setting up
-        </Button>
-      }
+      actionSlot={<Button variant="primary">Set up knowledge</Button>}
+      statusSlot="Creates a dedicated Postgres database."
+      progress={['Creating the Postgres database…', 'Running migrations…', 'Almost ready…']}
     />
   ),
 };
