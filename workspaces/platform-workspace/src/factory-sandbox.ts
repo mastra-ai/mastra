@@ -259,10 +259,13 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       throw error;
     }
     const logs = found.logEntries?.map(entry => `[${entry.timestamp}] [${entry.level}] ${entry.message}`) ?? [];
+    // A finished build's record stops changing, so its last update is when it finished.
+    const finished = found.status === 'ready' || found.status === 'failed';
     return {
       buildId,
       templateId: found.templateId,
       status: found.status,
+      ...(finished ? { finishedAt: found.updatedAt } : {}),
       ...(found.error ? { error: found.error } : {}),
       ...(found.failedStep ? { failedStep: found.failedStep } : {}),
       ...(logs.length ? { logs } : {}),
