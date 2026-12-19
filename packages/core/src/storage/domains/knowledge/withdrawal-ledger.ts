@@ -95,6 +95,9 @@ type Receipt = Ref & {
   sources: { sourceRef: string; sourceVersion: string | null }[];
   derivedFrom: Ref[];
 };
+// Hosts and adapters may load different builds of the storage entry point.
+export const compareTombstone = Symbol.for('mastra.knowledge.compareTombstone');
+const withdrawn = Symbol.for('mastra.knowledge.withdrawn');
 type Eligibility = { state: 'live'; receipt: Receipt } | { state: 'withdrawn' | 'deleted' | 'stale' | 'unknown' };
 type Row =
   | 'link'
@@ -119,6 +122,9 @@ const versionKey = (ref: Ref) => JSON.stringify([ref.namespaceId, entityKey(ref.
 const unknown = (): never => {
   throw new KnowledgeUnsupportedCapabilityError('verified withdrawal lineage');
 };
+export function isWithdrawn(error: unknown): boolean {
+  return error instanceof Error && withdrawn in error && error[withdrawn] === true;
+}
 export class KnowledgeWithdrawalReadError extends Error {
   readonly code = 'KNOWLEDGE_WITHDRAWAL_UNVERIFIED';
   constructor() {
@@ -128,6 +134,7 @@ export class KnowledgeWithdrawalReadError extends Error {
 }
 export class KnowledgeWithdrawnError extends Error {
   readonly code = 'KNOWLEDGE_WITHDRAWN';
+  readonly [withdrawn] = true;
   constructor() {
     super('This Knowledge entity or source has been withdrawn.');
     this.name = 'KnowledgeWithdrawnError';
@@ -371,6 +378,17 @@ export class KnowledgeWithdrawalLedger {
       )?.get(entity.externalId);
     if (entity.kind === 'note') return this.store.getNote({ id: entity.id, read: 'all', includeDeleted: true });
     return this.store.getPage({ id: entity.id, read: 'all' });
+  }
+  // Checked content reads require a live receipt. Retention needs only a comparison
+  // against the tombstone in the same transaction, never a row or a live receipt.
+  async [compareTombstone](
+    tx: KnowledgeStorage,
+    member: { entity: Entity; version: number; deletedAt: number },
+  ): Promise<'match' | 'stale' | 'unknown'> {
+    const ledger = this.store ? this : this.inTransaction(tx);
+    const row = await ledger.#current(member.entity);
+    if (!row) return 'unknown';
+    return row.deletedAt?.getTime() === member.deletedAt && row.version === member.version ? 'match' : 'stale';
   }
   async capture(entity: Entity) {
     await this.lock();
