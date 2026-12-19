@@ -288,10 +288,31 @@ export function workItemInSnapshot(board: BoardSnapshot, workItemId: string | un
   return board.workItems.find(card => card.id === workItemId) ?? null;
 }
 
-/** One card by id, for a page that shows it off the board. */
+/**
+ * The card `workItemId` as the latest of this project's card reads holds it: a board view, a
+ * session's cards, a search. Every read under `workItems` holds a board snapshot.
+ */
+function heldCard(client: QueryClient, factoryProjectId: string, workItemId: string): BoardSnapshot | undefined {
+  let latest: { card: WorkItem; at: number } | undefined;
+  for (const { queryKey, state } of client
+    .getQueryCache()
+    .findAll({ queryKey: factoryKeys.workItems(factoryProjectId) })) {
+    if (latest && state.dataUpdatedAt <= latest.at) continue;
+    const card = client.getQueryData<BoardSnapshot>(queryKey)?.workItems.find(({ id }) => id === workItemId);
+    if (card) latest = { card, at: state.dataUpdatedAt };
+  }
+  return latest && { workItems: [latest.card] };
+}
+
+/**
+ * One card by id, for a page that shows it off the board. Given the tab's `queryClient`, a card
+ * another read already holds (the board it was clicked on, a session's cards) shows at once while
+ * it is read again.
+ */
 export function workItemQueryOptions(
   factory: Factory | undefined,
   workItemId: string | undefined,
+  queryClient?: QueryClient,
 ): UseQueryOptions<BoardSnapshot, Error, WorkItem | null, ReturnType<typeof factoryKeys.workItem>> {
   return queryOptions({
     queryKey: factoryKeys.workItem(factory?.factoryProjectId, workItemId),
@@ -304,11 +325,18 @@ export function workItemQueryOptions(
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
     select: (board: BoardSnapshot) => workItemInSnapshot(board, workItemId),
+    initialData:
+      factory && workItemId && queryClient
+        ? () => heldCard(queryClient, factory.factoryProjectId, workItemId)
+        : undefined,
+    // Always stale: a held read's time can't date the card, since local card writes move it and a
+    // feed event can mark it changed without reading it.
+    initialDataUpdatedAt: 0,
   });
 }
 
 export function useWorkItemQuery(factoryProjectId: string | undefined, workItemId: string | undefined) {
-  return useQuery(workItemQueryOptions(useFactory(factoryProjectId), workItemId));
+  return useQuery(workItemQueryOptions(useFactory(factoryProjectId), workItemId, useQueryClient()));
 }
 
 export function useSessionCardsQuery(factoryProjectId: string | undefined) {

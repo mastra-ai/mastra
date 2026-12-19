@@ -2,6 +2,7 @@
 import { MastraClient } from '@mastra/client-js';
 import type {
   BoardCatalogResponse,
+  BoardPhasesRequest,
   FactoryDecisionPage,
   InstalledBoardInfo,
   RunQueueResponse,
@@ -17,8 +18,11 @@ import { MastraReactProvider } from '../../../mastra-react-provider';
 import { server } from '../../../test/msw-server';
 import { TEST_BASE_URL } from '../../../test/render';
 import { prefetchCardSessionPanel } from '../prefetch-card-session-panel';
+import { boardCatalogQueryOptions } from '../use-boards';
 import { useCardControls } from '../use-card-controls';
+import { useDraftCard } from '../use-card-session';
 import { useCardSessionPanel } from '../use-card-session-panel';
+import { boardPhasesQueryOptions } from '../use-work-items';
 
 const FP = 'fp-1';
 const API = `${TEST_BASE_URL}/web/factory/projects/${FP}`;
@@ -91,6 +95,38 @@ function setup() {
   return { queryClient, wrapper };
 }
 
+const boardView: BoardPhasesRequest = { board: 'work', sort: 'recent', q: '', filters: {}, windows: {} };
+
+/** The board the user clicks a card on, listing `w1` with its body, as the tab first reads it. */
+async function openBoard(queryClient: QueryClient) {
+  server.use(
+    http.get(`${API}/boards/work/phases`, () =>
+      HttpResponse.json({
+        phases: [{ phase: 'backlog', total: 1, cards: [{ id: 'w1', version: 'v1' }] }],
+        related: [],
+        boardTotal: 1,
+        matchingTotal: 1,
+        workItems: [{ ...card, version: 'v1' }],
+      }),
+    ),
+  );
+  await queryClient.fetchQuery(boardCatalogQueryOptions(factory));
+  await queryClient.fetchQuery(boardPhasesQueryOptions(factory, boardView));
+}
+
+/** Answers a read of cards by id with `cards` among them. */
+function serveCards(cards: (typeof card)[]) {
+  server.use(
+    http.get(`${API}/work-items`, ({ request }) => {
+      const asked = new URL(request.url).searchParams.getAll('workItemId');
+      return HttpResponse.json({ workItems: cards.filter(({ id }) => asked.includes(id)) });
+    }),
+  );
+}
+
+/** The reads of single cards among `sent`. */
+const cardReads = (sent: string[]) => sent.filter(read => read.includes('/work-items?'));
+
 /** The reads sent from now on. */
 function recordRequests() {
   const sent: string[] = [];
@@ -150,6 +186,66 @@ describe('prefetchCardSessionPanel', () => {
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(result.current.controls.data.boards.map(({ id }) => id)).toEqual(['work']);
       expect(sent).toEqual([]);
+    });
+  });
+
+  describe('when the card opens from the board that lists it', () => {
+    it('shows the card at once, then reads it once for changes', async () => {
+      servePanel();
+      const { queryClient, wrapper } = setup();
+      await openBoard(queryClient);
+      serveCards([{ ...card, title: 'Fix it now' }]);
+
+      const sent = recordRequests();
+      const { result } = renderHook(() => useDraftCard(FP, 'w1'), { wrapper });
+
+      expect(result.current.item?.title).toBe('Fix it');
+      await waitFor(() => expect(result.current.item?.title).toBe('Fix it now'));
+      expect(cardReads(sent)).toEqual([`GET /web/factory/projects/${FP}/work-items?workItemId=w1`]);
+    });
+
+    it('shows the card at once when the route loader started its read first', async () => {
+      servePanel();
+      const { queryClient, wrapper } = setup();
+      await openBoard(queryClient);
+      serveCards([{ ...card, title: 'Fix it now' }]);
+
+      const sent = recordRequests();
+      const loaded = prefetchCardSessionPanel(queryClient, factory, { workItemId: 'w1' });
+      const { result } = renderHook(() => useDraftCard(FP, 'w1'), { wrapper });
+
+      expect(result.current.item?.title).toBe('Fix it');
+      expect((await loaded)?.title).toBe('Fix it now');
+      await waitFor(() => expect(result.current.item?.title).toBe('Fix it now'));
+      expect(cardReads(sent)).toEqual([`GET /web/factory/projects/${FP}/work-items?workItemId=w1`]);
+    });
+
+    it('shows the card as gone once its read finds it deleted', async () => {
+      servePanel();
+      const { queryClient, wrapper } = setup();
+      await openBoard(queryClient);
+      serveCards([]);
+
+      const { result } = renderHook(() => useDraftCard(FP, 'w1'), { wrapper });
+
+      await waitFor(() => expect(result.current.card.data).toBeNull());
+      expect(result.current.item).toBeUndefined();
+    });
+  });
+
+  describe('when the card opens from a board that does not list it', () => {
+    it('reads the card', async () => {
+      servePanel();
+      const { queryClient, wrapper } = setup();
+      await openBoard(queryClient);
+      serveCards([{ ...card, id: 'w2', title: 'Another' }]);
+
+      const sent = recordRequests();
+      const { result } = renderHook(() => useDraftCard(FP, 'w2'), { wrapper });
+
+      expect(result.current.item).toBeUndefined();
+      await waitFor(() => expect(result.current.item?.title).toBe('Another'));
+      expect(cardReads(sent)).toEqual([`GET /web/factory/projects/${FP}/work-items?workItemId=w2`]);
     });
   });
 
