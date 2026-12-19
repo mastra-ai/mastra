@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { Field, FieldLabel } from '../../../ds/components/Field';
 import { ModelPicker } from '../model-picker';
 import type { ModelPickerProps } from '../model-picker';
 import type { ModelPickerProvider, ModelPickerValue } from '../model-picker-types';
@@ -408,5 +409,33 @@ describe('ModelPicker', () => {
     const trigger = screen.getByRole('button', { name: 'Model. Couldn’t load models.' });
     expect(trigger.getAttribute('tabindex')).toBe('0');
     expect(trigger.querySelector('button[data-variant]')).toBeNull();
+  });
+});
+
+describe('a model picker in a required field', () => {
+  const renderInField = (value?: ModelPickerProps['value'], required = true) =>
+    render(
+      <Field>
+        <FieldLabel required={required}>Model</FieldLabel>
+        <ModelPicker appearance="field" providers={[anthropic, openai]} value={value} onValueChange={() => {}} />
+      </Field>,
+    );
+
+  it('says the field is required while nothing is picked', () => {
+    renderInField();
+
+    expect(screen.getByRole('button', { name: /Select model/, description: '(required)' })).toBeTruthy();
+  });
+
+  it('still says it once a model is picked', () => {
+    renderInField({ provider: 'anthropic', model: 'claude-sonnet-4-6' });
+
+    expect(screen.getByRole('button', { name: /^Model:/, description: '(required)' })).toBeTruthy();
+  });
+
+  it('adds nothing when the field is optional', () => {
+    renderInField(undefined, false);
+
+    expect(screen.getByRole('button', { name: /Select model/ }).getAttribute('aria-describedby')).toBeNull();
   });
 });

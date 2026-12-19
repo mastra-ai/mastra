@@ -2,7 +2,7 @@ import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { RadioGroup as RadioGroupPrimitive } from '@base-ui/react/radio-group';
 import * as React from 'react';
 
-import { keepOwnAccessibleName } from '@/ds/components/Field/field-control-aria';
+import { keepOwnAccessibleName, useFieldRequired } from '@/ds/components/Field/field-control-aria';
 import { selectionControlStyle } from '@/ds/primitives/selection-control';
 import { stackedLinesGap } from '@/ds/primitives/stack';
 import { cn } from '@/lib/utils';
@@ -20,12 +20,14 @@ const orientationClassName = {
 
 const RadioGroup = React.forwardRef<HTMLDivElement, RadioGroupProps>(
   ({ className, orientation = 'vertical', ...props }, ref) => {
+    const fieldRequired = useFieldRequired();
     return (
       <RadioGroupPrimitive
         ref={ref}
         data-slot="radio-group"
         data-orientation={orientation}
         className={cn(orientationClassName[orientation], className)}
+        {...fieldRequired}
         {...props}
         {...keepOwnAccessibleName(props)}
       />

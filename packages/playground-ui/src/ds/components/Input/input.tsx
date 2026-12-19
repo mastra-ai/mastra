@@ -3,7 +3,7 @@ import { cva } from 'class-variance-authority';
 import type { VariantProps } from 'class-variance-authority';
 import * as React from 'react';
 
-import { keepOwnAccessibleName } from '@/ds/components/Field/field-control-aria';
+import { keepOwnAccessibleName, useFieldRequired } from '@/ds/components/Field/field-control-aria';
 import { controlSizeClasses } from '@/ds/primitives/control-size';
 import {
   deprecatedErrorAria,
@@ -108,6 +108,7 @@ function Input({
   textVariant,
   ...props
 }: InputProps) {
+  const fieldRequired = useFieldRequired();
   return (
     <InputPrimitive
       className={cn(
@@ -118,6 +119,7 @@ function Input({
       )}
       data-testid={testId}
       {...deprecatedErrorAria(error)}
+      {...fieldRequired}
       {...props}
       {...textFieldAutofillProps(autoComplete)}
       {...keepOwnAccessibleName(props)}

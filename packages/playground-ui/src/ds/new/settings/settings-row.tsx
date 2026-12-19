@@ -15,6 +15,8 @@ export type SettingsRowProps = Omit<FieldProps, 'children' | 'invalid' | 'orient
   tone?: 'default' | 'destructive';
   viewOnly?: boolean;
   required?: boolean;
+  /** What the setting is for, shown in a tooltip on a muted info icon after the label. */
+  info?: ReactNode;
   errorMsg?: ReactNode;
   /**
    * `side` (default): the control sits on the right. Text fields take one shared width (13.75rem), selects hug
@@ -82,6 +84,7 @@ export function SettingsRow({
   tone = 'default',
   viewOnly = false,
   required = false,
+  info,
   errorMsg,
   disabled,
   controlPlacement = 'side',
@@ -99,7 +102,12 @@ export function SettingsRow({
       {...props}
     >
       <div className={cn(headingClassName, !controlBelow && sideHeadingClassName)}>
-        <FieldLabel {...(htmlFor ? { htmlFor } : {})} required={required} className={settingsRowLabelClassName(tone)}>
+        <FieldLabel
+          {...(htmlFor ? { htmlFor } : {})}
+          required={required}
+          info={info}
+          className={settingsRowLabelClassName(tone)}
+        >
           {label}
         </FieldLabel>
         {description != null && (
@@ -129,6 +137,7 @@ export type SettingsFieldsetRowProps = Omit<FieldsetProps, 'children'> & {
   label: ReactNode;
   description?: ReactNode;
   children?: ReactNode;
+  required?: boolean;
   /** Same as `SettingsRow`'s: `below` puts the controls under the label at full width. */
   controlPlacement?: 'side' | 'below';
 };
@@ -147,6 +156,7 @@ export function SettingsFieldsetRow({
   description,
   children,
   className,
+  required = false,
   controlPlacement = 'side',
   ...props
 }: SettingsFieldsetRowProps) {
@@ -161,7 +171,9 @@ export function SettingsFieldsetRow({
       {...props}
     >
       <div className={cn(headingClassName, !controlBelow && sideHeadingClassName)}>
-        <FieldsetLegend className={settingsRowLabelClassName()}>{label}</FieldsetLegend>
+        <FieldsetLegend required={required} className={settingsRowLabelClassName()}>
+          {label}
+        </FieldsetLegend>
         {description != null && (
           <div id={descriptionId} className="flex flex-col gap-0.5 text-caption text-pretty text-muted-foreground">
             {description}

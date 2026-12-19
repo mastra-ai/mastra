@@ -22,7 +22,7 @@ const scorers: GetScorersResponse = {
   draft: listedScorer('draft', 'Draft', false),
 };
 
-const field = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'Scorers (Optional)' });
+const field = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'Scorers' });
 
 describe('ScorerSelector', () => {
   describe('when the host has the scorers', () => {
