@@ -2297,14 +2297,16 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     const mastra = controller.getMastra();
     const mount = mountedControllers.get(controller);
     // Releases what Mastra Code opened, leaving a caller's storage and pubsub open.
-    const releaseOwnedStores = () =>
-      settle(
+    const releaseOwnedStores = async () => {
+      await settle(
         () => ownSignalsPubSub?.close(),
         () => observability.shutdown(),
         // The default store and the DuckDB domain separately: the composite would close a caller's store too.
         () => (injectedStorage ? undefined : storageResult.storage.close()),
-        () => observabilityStore?.close(),
       );
+      // The exporters' final flush writes to the DuckDB domain, so it closes after observability shut down.
+      await settle(() => observabilityStore?.close());
+    };
     if (mount === 'built-from-mastra-args') {
       // That Mastra received the storage, pubsub and observability, and closes them in its own shutdown().
     } else if (mount === 'caller-mastra') {

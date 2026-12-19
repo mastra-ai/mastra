@@ -6,6 +6,7 @@ import { Workspace } from '@mastra/core/workspace';
 import { DuckDBStore } from '@mastra/duckdb';
 import { GithubSignals } from '@mastra/github-signals';
 import { LibSQLStore, LibSQLVector } from '@mastra/libsql';
+import { Observability } from '@mastra/observability';
 import { PgVector } from '@mastra/pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMastraCode, mountAgentControllerOnMastra, wireSessionConcerns } from '../index.js';
@@ -208,6 +209,13 @@ describe('shutdown() on an embedded controller', () => {
     const storage = new LibSQLStore({ id: 'caller-storage', url: `file:${path.join(directory, 'caller.db')}` });
     const duckClose = vi.spyOn(DuckDBStore.prototype, 'close');
     const workspaceStop = vi.spyOn(Workspace.prototype, 'stop');
+    // The exporters' final flush writes to DuckDB, so it must still be open when observability shuts down.
+    const observabilityShutdown = Observability.prototype.shutdown;
+    vi.spyOn(Observability.prototype, 'shutdown').mockImplementation(async function (this: Observability) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(duckClose).not.toHaveBeenCalled();
+      return observabilityShutdown.call(this);
+    });
 
     const code = await boot(directory, settingsPath, { storage, storageBackend: 'libsql' });
     // An agent run registers the workspace it resolves on the Mastra (Agent.getWorkspace); do the same here.
