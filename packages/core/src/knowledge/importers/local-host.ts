@@ -12,9 +12,11 @@ import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/sc
 import {
   checkImportSources,
   isCheckedImportTransaction,
+  requiresImportSourceCheck,
   verifiedImportFlush,
   verifiedRunningImportIds,
 } from '../../storage/domains/knowledge/withdrawal';
+import { KnowledgeWithdrawalReadError } from '../../storage/domains/knowledge/withdrawal-ledger';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { mergeKnowledgeItemLinkTargets } from '../links';
@@ -783,11 +785,19 @@ export function createLocalKnowledgeImporterHost(
       // A committed receipt never changes, so its replay must not depend on the run still being live:
       // a lost ack is resent after the run's deadline or after it finished. Look it up first, bounded by
       // the flush budget alone.
-      const checkedFlush = (tx: KnowledgeStorage) =>
-        verifiedImportFlush(tx, flush, async bindingId => {
+      const checkedFlush = (tx: KnowledgeStorage) => {
+        // The emitter wraps the registered view and binds function properties, including the resolver.
+        if (!isCheckedImportTransaction(tx)) {
+          if (!requiresImportSourceCheck(tx)) return undefined;
+          const checked = unwrapKnowledgeStorage(tx);
+          if (!isCheckedImportTransaction(checked)) throw new KnowledgeWithdrawalReadError();
+          tx = checked;
+        }
+        return verifiedImportFlush(tx, flush, async bindingId => {
           await checkImportSources(tx, body.ops, bindingId);
           return bindingId;
         });
+      };
       const { replayed, verifiedRun } = await storage
         .transaction(
           async tx => {
