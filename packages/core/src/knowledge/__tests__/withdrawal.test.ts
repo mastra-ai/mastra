@@ -40,12 +40,29 @@ describe('withdrawal transactions', () => {
     pageId = (await store.createPage({ parentId: scopeId, key: 'docs', name: 'Docs', provenance })).id;
   });
   it('reports only supported capabilities on guarded stores and transactions', async () => {
+    const template = {
+      address: 'team:docs',
+      declaration: 'team:$teamId',
+      name: 'Docs',
+      parentId: scopeId,
+      expectedParentId: scopeId,
+      provenance,
+    };
+    for (const expansion of [
+      { children: [{ address: 'project:guide', declaration: 'project:$projectId', name: 'Guide' }] },
+      { pages: [{ key: 'guide', name: 'Guide' }] },
+    ]) {
+      await expect(store.materializeScope({ ...template, ...expansion })).rejects.toMatchObject({
+        name: 'KnowledgeUnsupportedCapabilityError',
+      });
+    }
     const raw = sibling.getCapabilities();
     const expected = {
       ...raw,
       supportsIndexRecords: false,
       supportsExplicitReset: false,
       supportsPinKinds: false,
+      supportsExpectedParent: false,
       supportsActivityDateRange: false,
       supportsActivityAscending: false,
     };
@@ -55,6 +72,7 @@ describe('withdrawal transactions', () => {
         supportsIndexRecords: false,
         supportsExplicitReset: false,
         supportsPinKinds: false,
+        supportsExpectedParent: false,
         supportsActivityDateRange: false,
         supportsActivityAscending: false,
       });
