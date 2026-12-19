@@ -234,6 +234,29 @@ describe('validateKnowledgePageRecord', () => {
       validateKnowledgePageRecord({ storage, propertySchemas, input: { ...facts, properties: { count: 'bad' } } }),
     ).rejects.toMatchObject({ name: 'PageRecordInvalidError', field: 'properties.count' });
   });
+  it('distinguishes a missing page type from a property named type', async () => {
+    const storage = await setup().knowledge.getStorage();
+    await expect(
+      validateKnowledgePageRecord({ storage, propertySchemas, input: { schema: 'tickets' } }),
+    ).rejects.toMatchObject({ name: 'PageRecordInvalidError', field: 'type' });
+    const input = { ...facts, properties: { count: 1, type: 123 } };
+    const declared = {
+      ...strict,
+      types: {
+        issue: {
+          propertiesSchema: {
+            type: 'object' as const,
+            properties: { ...fields.properties, type: { type: 'string' as const } },
+          },
+        },
+      },
+    };
+    for (const tickets of [strict, declared]) {
+      await expect(validateKnowledgePageRecord({ storage, propertySchemas: { tickets }, input })).rejects.toMatchObject(
+        { name: 'PageRecordInvalidError', field: 'properties.type' },
+      );
+    }
+  });
   it('rejects stale versions even on a facts-preserving move', async () => {
     const { knowledge } = setup();
     const storage = await knowledge.getStorage();
