@@ -30,6 +30,7 @@ import {
   upgradeKnowledgeLinkItemTargets,
   upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
+  upgradeKnowledgeRecordColumns,
 } from './pages';
 import {
   KNOWLEDGE_SEQUENCE_DDL,
@@ -286,6 +287,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       });
       await upgradeKnowledgeActivityFeed(tx);
       await upgradeKnowledgePageTimes(tx);
+      await upgradeKnowledgeRecordColumns(tx);
     });
   }
 
