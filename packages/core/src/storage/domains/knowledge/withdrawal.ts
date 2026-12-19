@@ -54,6 +54,7 @@ const reads = new Set<PropertyKey>([
   'getStorageIsolationKey',
   'lockStructure',
   'inspectSchema',
+  'verifyKnowledgeLimits',
   'readIndexRecords',
   'listIndexRecords',
   'getScopeDeclarations',
@@ -533,7 +534,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
         const value = Reflect.get(target, key);
         if (typeof value !== 'function') return value;
         if (!reads.has(key)) return unsupported;
-        if (['getStorageIsolationKey', 'lockStructure', 'inspectSchema'].includes(String(key)))
+        if (['getStorageIsolationKey', 'lockStructure', 'inspectSchema', 'verifyKnowledgeLimits'].includes(String(key)))
           return value.bind(target);
         return (...args: unknown[]) =>
           run([], async tx => {

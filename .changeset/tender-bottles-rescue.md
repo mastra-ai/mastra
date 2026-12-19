@@ -19,3 +19,6 @@ Guarded importers verify the original run binding and source withdrawal state be
 Importers can replay a verified receipt after an unrelated withdrawal without opening public run or receipt reads.
 
 Guarded leased importers can replay verified receipts and repair visible links without exposing run history. Moves and removals that need unchecked subtree, binding or dependent-link reads remain unsupported.
+
+Guarded stores verify storage limits at startup and count only verified, visible scope pages in scope declarations.
+Guarded leased imports still record refusals without allowing public refusal reads or writes.
