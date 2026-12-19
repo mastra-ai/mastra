@@ -10,7 +10,11 @@ import {
   TABLE_KNOWLEDGE_PAGES_STATE,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
+import {
+  KnowledgeSchemaResetRequiredError,
+  KnowledgeStorage,
+  KnowledgeUnsupportedCapabilityError,
+} from '@mastra/core/storage';
 import type { KnowledgePage, KnowledgePageStore } from '@mastra/core/storage';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
@@ -119,6 +123,41 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
   static getImportersExportDDL(): string[] {
     return KNOWLEDGE_IMPORTER_DDL.map(statement => `${statement};`);
+  }
+
+  get withdrawals() {
+    if (!('createWithdrawalLedger' in this) || typeof this.createWithdrawalLedger !== 'function')
+      throw new KnowledgeUnsupportedCapabilityError('withdrawals');
+    const db = this.#inTransaction ?? this.#client;
+    return this.createWithdrawalLedger({
+      erasureSql: ['sqlite', undefined, async (sql: string, args: string[]) => (await db.execute({ sql, args })).rows],
+      init: async () => {
+        await this.#transaction(async tx => {
+          await tx.execute(
+            'CREATE TABLE IF NOT EXISTS mastra_knowledge_withdrawals (kind TEXT NOT NULL, subject TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,subject,value))',
+          );
+        });
+      },
+      ready: async () =>
+        (await db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mastra_knowledge_withdrawals'"))
+          .rows.length > 0,
+      lock: async () => {
+        if (!this.#inTransaction) throw new Error('Withdrawal requires a transaction');
+      },
+      values: async (kind: string, key: string) =>
+        (
+          await db.execute({
+            sql: 'SELECT value FROM mastra_knowledge_withdrawals WHERE kind=? AND subject=?',
+            args: [kind, key],
+          })
+        ).rows.map(row => String(row.value)),
+      append: async (kind: string, key: string, value: string) => {
+        await db.execute({
+          sql: 'INSERT INTO mastra_knowledge_withdrawals (kind,subject,value) VALUES (?,?,?) ON CONFLICT DO NOTHING',
+          args: [kind, key, value],
+        });
+      },
+    });
   }
 
   constructor(config: LibSQLDomainConfig & { [IN_TRANSACTION]?: Transaction }) {

@@ -1,6 +1,6 @@
 import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { KnowledgeStorage } from '@mastra/core/storage';
+import { KnowledgeStorage, KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
 import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
@@ -191,6 +191,46 @@ export class KnowledgePG extends KnowledgeStorage {
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
   static getImportersExportDDL(schemaName?: string): string[] {
     return pgKnowledgeImportersDDL(schemaName).map(statement => `${statement};`);
+  }
+
+  get withdrawals() {
+    if (!('createWithdrawalLedger' in this) || typeof this.createWithdrawalLedger !== 'function')
+      throw new KnowledgeUnsupportedCapabilityError('withdrawals');
+    const table =
+      (this.#schemaName ? `"${this.#schemaName.replaceAll('"', '""')}".` : '') + '"mastra_knowledge_withdrawals"';
+    const db = this.#client;
+    return this.createWithdrawalLedger({
+      erasureSql: [
+        'pg',
+        this.#schemaName,
+        (sql: string, args: string[]) => db.manyOrNone<Record<string, unknown>>(sql, args),
+      ],
+      init: async () => {
+        await db.tx(async tx => {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [table]);
+          await tx.query(
+            `CREATE TABLE IF NOT EXISTS ${table} (kind text NOT NULL, subject text NOT NULL, value text NOT NULL, PRIMARY KEY(kind,subject,value))`,
+          );
+        });
+      },
+      ready: async () => (await db.manyOrNone('SELECT 1 WHERE to_regclass($1) IS NOT NULL', [table])).length > 0,
+      lock: async () => {
+        if (!transactionClients.has(this)) throw new Error('Withdrawal requires a transaction');
+        await this.lockStructure();
+        await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [table]);
+      },
+      values: async (kind: string, key: string) =>
+        (
+          await db.manyOrNone<{ value: string }>(`SELECT value FROM ${table} WHERE kind=$1 AND subject=$2`, [kind, key])
+        ).map(row => row.value),
+      append: async (kind: string, key: string, value: string) => {
+        await db.query(`INSERT INTO ${table} (kind,subject,value) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [
+          kind,
+          key,
+          value,
+        ]);
+      },
+    });
   }
 
   constructor(config: PgDomainConfig) {

@@ -9,6 +9,7 @@ import type {
 } from '../../storage/domains/knowledge/importers';
 import type { KnowledgePage, KnowledgeReadScope } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
+import { checkImportSources } from '../../storage/domains/knowledge/withdrawal';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { mergeKnowledgeItemLinkTargets } from '../links';
@@ -868,6 +869,7 @@ export function createLocalKnowledgeImporterHost(
               if ('error' in resolvedAuthor) throw resolvedAuthor.error;
               const binding = await importers.getBinding(run.bindingId, { checkRefusals: true });
               if (!binding) throw conflict('run_not_active', 'The run has no binding.');
+              await checkImportSources(tx, body.ops);
               const [scope] = await tx.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
               if (!scope) throw new KnowledgeImporterHostError('The binding target scope does not exist.', 503);
               const hostState = await importers.getState(binding.id);

@@ -16,6 +16,7 @@ import type {
   MarkKnowledgeSequenceInput,
   UpsertKnowledgeSequenceItemInput,
 } from '../../storage/domains/knowledge/sequences';
+import { checkItemOwners, checkImportSources, linkImportedItem } from '../../storage/domains/knowledge/withdrawal';
 import { knowledgeItemBodyLinks } from '../links';
 import type {
   KnowledgeImportDeclaration,
@@ -100,6 +101,11 @@ const toInput = (
 export async function applyKnowledgeImportSequenceOps(
   input: KnowledgeImportSequenceSinkInput,
 ): Promise<KnowledgeImportSequenceSinkResult> {
+  await checkImportSources(input.storage, [
+    ...input.declarations.map(item => ({ op: 'declare' as const, item })),
+    ...input.ops,
+  ]);
+  await checkItemOwners(input.storage, input.bindingId, input.ops);
   const { storage, importers, bindingId, writtenBy } = input;
   const result: KnowledgeImportSequenceSinkResult = {
     items: { created: 0, updated: 0, unchanged: 0, removed: 0, refused: 0 },
@@ -236,6 +242,9 @@ export async function applyKnowledgeImportSequenceOps(
           })),
           refusals: 'report',
         });
+        for (const [i, written] of results.entries()) {
+          if (written.status !== 'refused') await linkImportedItem(storage, pageId, sequence, upserts[i]!.externalId);
+        }
         results.forEach((written, i) => {
           if (written.status === 'refused')
             return refuse(sequence, upserts[i]!.externalId, 'invalid', refusedField(written.error));
