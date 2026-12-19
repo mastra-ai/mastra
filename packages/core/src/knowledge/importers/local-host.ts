@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge/base';
 import { KnowledgeImporterRunStateError } from '../../storage/domains/knowledge/importers';
 import type {
@@ -669,8 +670,14 @@ export function createLocalKnowledgeImporterHost(
         const { storage, importers: rootImporters } = await storageAndImporters();
         // Saved before, not inside, the start transaction: a refused change starts nothing.
         const declared = options.propertySchemas?.(binding.importer);
-        if (declared && Object.keys(declared).length > 0 && storage.sequences) {
-          await storage.saveImporterSchemas({ importer: binding.importer, propertySchemas: { ...declared } });
+        if (declared && Object.keys(declared).length > 0) {
+          try {
+            await storage.saveImporterSchemas({ importer: binding.importer, propertySchemas: { ...declared } });
+          } catch (error) {
+            if (error instanceof KnowledgeUnsupportedCapabilityError)
+              throw conflict('unsupported', 'The host does not support importer schema persistence.');
+            throw error;
+          }
           writer.invalidateSchemas();
         }
         // O2 preselection: exclusive only until the first write is marked, chosen before locking.
@@ -874,13 +881,22 @@ export function createLocalKnowledgeImporterHost(
               const timeouts = settleTimeouts(hostState, run.id);
               const restart = hostState[KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY] ?? '';
               const restarting = restart !== (hostState[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] ?? '');
+              const declared = options.propertySchemas?.(binding.importer);
               const applied = await applyKnowledgeImportFlush({
+                schemas: writer.schemas,
                 storage: tx,
                 importers,
                 binding,
                 scope,
                 runId: run.id,
-                ops: pageOps,
+                ops: pageOps.map(op => {
+                  if (op.op === 'remove' || !declared || !op.item.schema || !Object.hasOwn(declared, op.item.schema))
+                    return op;
+                  const schema = `${binding.importer}/${op.item.schema}`;
+                  return op.op === 'upsert'
+                    ? { op: 'upsert' as const, item: { ...op.item, schema } }
+                    : { op: 'declare' as const, item: { ...op.item, schema } };
+                }),
                 provenance: { author: resolvedAuthor.author },
                 // After a settle slice timed out, the next uses half as many nodes; after three in a
                 // row the run stops settling (O3 §C″).
@@ -915,7 +931,7 @@ export function createLocalKnowledgeImporterHost(
                 importers,
                 bindingId: binding.id,
                 importer: binding.importer,
-                declared: options.propertySchemas?.(binding.importer),
+                declared,
                 // From the op that wins for each page, as the page sink applies them.
                 declarations: coalesceKnowledgeImportOps(pageOps).flatMap(op =>
                   op.op !== 'remove' && op.item.sequence && !refusedPages.has(op.item.sourceId) ? [op.item] : [],

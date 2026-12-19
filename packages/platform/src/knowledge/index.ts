@@ -313,6 +313,7 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
 }
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
+  #pageRecordsV1 = false;
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
   // Sequence operations an older service answered as unknown. Each is turned off on its own, so one
@@ -377,6 +378,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         // This client merges the instance's scope declarations (`getScopeDeclarations`) into its own, so
         // the service leaves its read views as they are rather than widening them for older clients.
         'x-mastra-knowledge-store-declarations': 'merged',
+        'x-mastra-knowledge-page-records': '1',
       },
       body: encode({ input: this.runScopes ? { scopes: this.runScopes, input } : input }),
       signal: AbortSignal.timeout(30_000),
@@ -486,7 +488,9 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    return decode<{ result?: unknown }>(text).result;
+    const { result } = decode<{ result?: unknown }>(text);
+    this.#pageRecordsV1 = response.headers.get('x-mastra-knowledge-page-records') === '1';
+    return result;
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
@@ -717,6 +721,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
+      pageRecordsV1: this.#pageRecordsV1,
       // The service runs sequence page creation and item writes in its own transactions.
       supportsSequenceWrites: this.#writesSequences(),
     } as const;

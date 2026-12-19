@@ -138,6 +138,8 @@ export interface KnowledgeImporterDefinitionInput<TSchema, TSlot extends string>
   settings?: TSchema;
   credentials?: Record<TSlot, KnowledgeImporterCredentialSlot>;
   /**
+   * Use local keys only. A reviewed `revision` pins the definition on registration;
+   * `strict` limits records to the declared fields of a typed properties schema.
    * Property schemas the importer's sequences name in `itemSchema`, so a binding needs no config
    * entry for them. Knowledge keeps each as `<importer id>/<name>`, apart from config schemas and
    * other importers'; a sequence that names one stores that full name. An `itemSchema` the importer
