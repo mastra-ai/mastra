@@ -182,7 +182,7 @@ function isUnknownOperation(error: unknown): boolean {
   return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
 }
 
-// Dates cross the wire as `{ __knowledgeDate }` anywhere in a value, as the service has always read
+// The generic transport revives `{ __knowledgeDate }` anywhere in a value, as the service has always read
 // them. Maps are tagged `{ __knowledgeMap: entries }` only as the whole result of the operations that
 // return one, and are revived only there, so caller data shaped like a Map tag stays plain JSON.
 function dateTag(value: unknown): value is { __knowledgeDate: string } {
@@ -206,6 +206,19 @@ function encode(value: unknown): string {
 
 function decode<T>(text: string): T {
   return JSON.parse(text, (_key, value: unknown) => (dateTag(value) ? new Date(value.__knowledgeDate) : value)) as T;
+}
+
+// Guarded operations return a single page. Only its date fields are transport values;
+// the entire properties bag belongs to the caller, including objects that look like date tags.
+function decodePage(text: string) {
+  const { result } = JSON.parse(text) as { result: PageResult };
+  if (result) {
+    for (const key of ['createdAt', 'updatedAt', 'occurredAt', 'deletedAt'] as const) {
+      const value: unknown = result[key];
+      if (dateTag(value)) result[key] = new Date(value.__knowledgeDate);
+    }
+  }
+  return { result };
 }
 
 // Sequence reads whose whole result is a Map.
@@ -408,7 +421,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
 
   async #guardedPage(operation: string, input: unknown) {
     try {
-      const { result, records } = await this.#send<PageResult>(operation, input);
+      const { result, records } = await this.#send<PageResult>(operation, input, decodePage);
       if (!records) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
       return result;
     } catch (error) {
@@ -417,7 +430,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     }
   }
 
-  async #send<T = unknown>(operation: string, input?: unknown) {
+  async #send<T = unknown>(operation: string, input: unknown, parse: (text: string) => { result: T } = decode) {
     const token = typeof this.token === 'function' ? await this.token() : this.token;
     // Older services must reject narrowed requests rather than silently use all grants.
     const route = this.runScopes ? `scoped.${operation}` : operation;
@@ -541,7 +554,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    const { result } = decode<{ result: T }>(text);
+    const { result } = parse(text);
     return { result, records: response.headers.get('x-mastra-knowledge-page-records') === '1' };
   }
 
