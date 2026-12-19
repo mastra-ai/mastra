@@ -80,11 +80,12 @@ async function verify(db: Queryable, schema?: string, phase: 'preflight' | 'rebu
 export async function verifiedLinkIndexes(db: Queryable, schema?: string) {
   // With disableInit the caller needs the domain before it can create the schema.
   const table = await db.query('SELECT to_regclass($1) AS relation', [qualify(schema, state)]);
-  if (!table.rows[0]?.relation) return false;
+  if (!table.rows[0]?.relation) return undefined;
   const result = await db.query(
     `SELECT to_jsonb(s)->>'linkLimits' AS phase FROM ${qualify(schema, state)} s WHERE id='knowledge'`,
   );
-  const phase = result.rows[0]?.phase;
+  if (!result.rows.length) return undefined;
+  const phase = result.rows[0].phase;
   if (!phase || ['legacy', 'preparing', 'verified'].includes(phase)) return false;
   if (phase !== 'active') throw new Error('Unknown Knowledge link migration state');
   await verify(db, schema);
@@ -92,13 +93,30 @@ export async function verifiedLinkIndexes(db: Queryable, schema?: string) {
 }
 
 /** Dedicated maintenance session. Never call from init or inside a transaction. */
-export async function migrateLinkIndexes(db: DbClient, schema: string | undefined, activate: boolean) {
+export async function migrateLinkIndexes(
+  db: DbClient,
+  schema: string | undefined,
+  activate: boolean,
+  lockTimeoutMs = 5000,
+  background = false,
+) {
+  if (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 2_147_483_647) {
+    throw new RangeError('lockTimeoutMs must be an integer between 1 and 2147483647');
+  }
   const client = await db.connect();
   const table = (name: string) => qualify(schema, name);
   try {
-    await client.query(`SET lock_timeout='5s'`);
-    for (const prefix of ['mastra-knowledge-schema', 'mastra-knowledge-sequences-schema'])
-      await client.query('SELECT pg_advisory_lock(hashtext($1))', [`${prefix}:${schema ?? ''}`]);
+    await client.query(`SELECT set_config('lock_timeout', $1, false)`, [`${lockTimeoutMs}ms`]);
+    // Initialization on another replica must not queue behind the concurrent index builds.
+    const lockKey = "hashtext('knowledge-link-upgrade'),hashtext(coalesce($1::text,current_schema()::text))";
+    if (background) {
+      const election = await client.query(`SELECT pg_try_advisory_lock(${lockKey}) AS won`, [schema ?? null]);
+      if (!election.rows[0]?.won) return;
+    } else {
+      await client.query(`SELECT pg_advisory_lock(${lockKey})`, [schema ?? null]);
+      for (const prefix of ['mastra-knowledge-schema', 'mastra-knowledge-sequences-schema'])
+        await client.query('SELECT pg_advisory_lock(hashtext($1))', [`${prefix}:${schema ?? ''}`]);
+    }
     if (await verifiedLinkIndexes(client, schema)) return;
     // Dropping the old primary keys must not break replication or dependent foreign keys.
     const dependencies = await client.query(
@@ -152,4 +170,18 @@ export async function migrateLinkIndexes(db: DbClient, schema: string | undefine
     // Discard the dedicated session, releasing both advisory locks even after an interrupted build.
     client.release(true);
   }
+}
+
+/** Release the session before backing off. A later open resumes interrupted work. */
+export function upgradeInBackground(db: DbClient, schema: string | undefined, onFailure: () => void) {
+  function schedule(delay: number, attempt: number) {
+    setTimeout(() => {
+      void migrateLinkIndexes(db, schema, true, 250, true).catch((error: unknown) => {
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03' && attempt < 5) {
+          schedule(500 * 2 ** attempt, attempt + 1);
+        } else onFailure();
+      });
+    }, delay).unref?.();
+  }
+  schedule(0, 0);
 }
