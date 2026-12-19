@@ -11193,12 +11193,30 @@ export class Agent<
 
   /**
    * Close the stored signals of a parked run being aborted. Reads its snapshot, so it starts before the delete.
-   * Runs of an agent that never stores signals read nothing. Whether a run of an evented agent stored them is in
-   * its snapshot: one without memory of its own stores them when a delegating agent hands it memory.
+   * Runs of an agent that never stores signals read nothing. Whether a run of an evented or admitted agent stored
+   * them is in its snapshot: an evented one without memory of its own stores them when a delegating agent hands it
+   * memory, and a read-only run of an admitted agent stores none.
    */
   #closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
-    if (!this.__usesSharedRunLog()) return undefined;
-    return this.#resolveExecutionEngine()?.closeParkedRunSignals(runId);
+    const mayStore = this.#mayStoreSignals();
+    if (mayStore === false) return undefined;
+    if (mayStore === true) return this.#resolveExecutionEngine()?.closeParkedRunSignals(runId);
+    // A process that has not yet resolved the admission answer (one aborting a run it never ran) waits for it, so an
+    // agent that is not admitted still reads nothing. A failed lookup leaves the run open, as a failed close does.
+    return mayStore.then(
+      stores => (stores ? this.#resolveExecutionEngine()?.closeParkedRunSignals(runId) : undefined) ?? true,
+      () => false,
+    );
+  }
+
+  /**
+   * Whether runs of this agent may keep their signals in storage: evented, or admitted to their threads. Without a
+   * promise once that is known; a promise while the admission answer is still resolving.
+   */
+  #mayStoreSignals(): boolean | Promise<boolean> {
+    if (this.__usesSharedRunLog()) return true;
+    const admission = threadAdmissionStore(this);
+    return admission instanceof Promise ? admission.then(store => store !== undefined) : admission !== undefined;
   }
 
   /**
@@ -11209,10 +11227,12 @@ export class Agent<
    * execution holds the run.
    */
   __closeParkedRunSignals(runId: string, options?: { exclusiveOfResume?: boolean }): Promise<boolean> | undefined {
-    if (!options?.exclusiveOfResume || !this.__usesSharedRunLog() || !this.#resolveExecutionEngine()) {
-      return this.#closeParkedRunSignals(runId);
-    }
-    return this.#closeParkedRunSignalsExclusively(runId);
+    if (!options?.exclusiveOfResume) return this.#closeParkedRunSignals(runId);
+    const exclusively = (stores: boolean) =>
+      stores && this.#resolveExecutionEngine() ? this.#closeParkedRunSignalsExclusively(runId) : undefined;
+    const mayStore = this.#mayStoreSignals();
+    // Nothing is claimed for an agent that turns out not to be admitted.
+    return mayStore instanceof Promise ? mayStore.then(stores => exclusively(stores) ?? true) : exclusively(mayStore);
   }
 
   async #closeParkedRunSignalsExclusively(runId: string): Promise<boolean> {

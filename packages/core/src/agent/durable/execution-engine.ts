@@ -48,6 +48,7 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
+import { endedRunStatus } from './thread-admission';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -110,10 +111,19 @@ const ACTIVE_RUNS_STORAGE_BATCH_SIZE = 100;
 
 /**
  * Whether a run's snapshot counts as active for recovery: `running`, or `pending` and marked `startRequested`. A start
- * writes its run `pending` with that mark until a worker takes it; a run created and never started has none.
+ * writes its run `pending` with that mark until a worker takes it; a run created and never started has none. A
+ * `running` loop with a failed step already failed: its end was not saved (an abandoned evented terminal delivery),
+ * and a contender may have retired it from its thread, so restarting it would run it again after a newer turn.
  */
 function isActiveSnapshot(snapshot: WorkflowRunState | null | undefined): boolean {
-  return snapshot?.status === 'running' || (snapshot?.status === 'pending' && snapshot.startRequested === true);
+  if (snapshot?.status === 'running') return endedRunStatus(snapshot) === undefined;
+  return snapshot?.status === 'pending' && snapshot.startRequested === true;
+}
+
+/** The run id of a loop's last iteration: evented iterations have their own, which the loop records. */
+function lastIterationRunId(loop: WorkflowRunState, runId: string): string {
+  const nestedRunId = loop.context?.[DurableStepIds.AGENTIC_EXECUTION]?.metadata?.nestedRunId;
+  return typeof nestedRunId === 'string' ? nestedRunId : runId;
 }
 
 export interface DurableWorkflowOptions {
@@ -405,10 +415,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   ): Promise<unknown> {
     let latest: unknown;
     try {
-      // Evented iterations have their own run id; the parent records the active one.
-      const nestedRunId = fallbackSnapshot.context?.[DurableStepIds.AGENTIC_EXECUTION]?.metadata?.nestedRunId;
       const nested = await workflowsStore.getWorkflowRunById({
-        runId: typeof nestedRunId === 'string' ? nestedRunId : runId,
+        runId: lastIterationRunId(fallbackSnapshot, runId),
         workflowName: DurableStepIds.AGENTIC_EXECUTION,
       });
       const snapshot = typeof nested?.snapshot === 'string' ? JSON.parse(nested.snapshot) : nested?.snapshot;
@@ -711,12 +719,34 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   /**
    * Close the stored signals of a parked run that was aborted. Call it before
    * the snapshot is deleted and before the abort terminal is published.
-   * Returns nothing to wait for when this engine's runs never store signals.
    * Resolves `false` when the run was left open: its committed state could not
    * be determined yet, or the close did not commit.
+   *
+   * The run is closed with what it consumed, read from its latest committed
+   * state. When that state can't be determined the run is left open: closing
+   * it with a guessed set would delete a taken signal it never delivered, or
+   * give one it delivered to the next run again. Its taken rows then go to the
+   * thread's next signal run, with the thread's pending rows.
    */
-  closeParkedRunSignals(_runId: string): Promise<boolean> | undefined {
-    return undefined;
+  async closeParkedRunSignals(runId: string): Promise<boolean> {
+    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
+    const snapshot = await workflowsStore
+      ?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })
+      .catch(() => null);
+    if (!snapshot) return false;
+    const context = snapshot.context as Record<string, any> | undefined;
+    if (!context?.input?.signalsStored) return true;
+    const committed = await this.parkedRunState(workflowsStore!, snapshot);
+    if (!committed) return false;
+    // `undefined`: the run's deadline closes it, or its store can't be named; either way it is still open.
+    return (
+      (await closeStoredSignalRun({
+        mastra: this.mastra,
+        runId,
+        input: context.input,
+        state: committed.state,
+      })) ?? false
+    );
   }
 
   /**
@@ -745,13 +775,33 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return { state: nestedContext?.__state ?? nested.value };
   }
 
-  /** A parked or canceled run's committed consumed signal ids, or `undefined` while they can't be determined. */
+  /**
+   * The committed consumed signal ids of a run that no longer runs, or `undefined` while they can't be determined.
+   * A parked or canceled run reads them from the state of the iteration it parked in, `undefined` while that state
+   * can't be read. A run that ended otherwise, or stopped where nothing continues it, saved its consumed set with each
+   * transcript it committed, in its loop's state and in the state of the iteration it ran last: every id in either
+   * was committed, so both count. `undefined` when neither state was saved.
+   */
   committedConsumedSignalIds = async (
     workflowsStore: WorkflowsStorage,
     snapshot: WorkflowRunState,
   ): Promise<string[] | undefined> => {
-    const committed = await this.parkedRunState(workflowsStore, snapshot);
-    return committed ? readConsumedSignalIds(committed.state) : undefined;
+    if (snapshot.status === 'suspended' || snapshot.status === 'canceled') {
+      const committed = await this.parkedRunState(workflowsStore, snapshot);
+      return committed ? readConsumedSignalIds(committed.state) : undefined;
+    }
+    const stateOf = (run: WorkflowRunState | null | undefined) =>
+      (run?.context as Record<string, any> | undefined)?.__state ?? run?.value ?? undefined;
+    const iterationRunId = lastIterationRunId(snapshot, snapshot.runId);
+    const iteration = iterationRunId
+      ? await workflowsStore.loadWorkflowSnapshot({
+          workflowName: DurableStepIds.AGENTIC_EXECUTION,
+          runId: iterationRunId,
+        })
+      : null;
+    const states = [stateOf(snapshot), stateOf(iteration)].filter(state => state !== undefined && state !== null);
+    if (!states.length) return undefined;
+    return [...new Set(states.flatMap(state => readConsumedSignalIds(state)))];
   };
 
   /**
@@ -1089,9 +1139,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     getLogger: () => IMastraLogger,
   ): Promise<number | undefined> {
     try {
-      const nestedRunId = parentSnapshot.context?.[DurableStepIds.AGENTIC_EXECUTION]?.metadata?.nestedRunId;
       const nested = await workflowsStore.getWorkflowRunById({
-        runId: typeof nestedRunId === 'string' ? nestedRunId : runId,
+        runId: lastIterationRunId(parentSnapshot, runId),
         workflowName: DurableStepIds.AGENTIC_EXECUTION,
       });
       const snapshot = typeof nested?.snapshot === 'string' ? JSON.parse(nested.snapshot) : nested?.snapshot;
@@ -1207,8 +1256,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     // a run suspended on a tool call or an approval is continued with `resume()`.
     // Checked again after the claim, since the run may suspend between discovery
     // and the claim.
+    // A `running` loop with a failed step is not active (see `isActiveSnapshot`).
     const restartable =
-      snapshot.status === 'running' ||
+      (snapshot.status === 'running' && endedRunStatus(snapshot) === undefined) ||
       snapshot.status === 'waiting' ||
       snapshot.status === 'success' ||
       snapshot.status === 'failed' ||
@@ -1412,38 +1462,6 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   // fell back to the default engine returns only after it is saved.
   override get suspendPersistedOnReturn(): boolean {
     return this.#resolvedWorkflowEngine === 'default';
-  }
-
-  override closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
-    return this.#closeParkedRunSignals(runId);
-  }
-
-  /**
-   * Closes the run with what it consumed, read from its latest committed
-   * state. When that state can't be determined the run is left open: closing
-   * it with a guessed set would delete a taken signal it never delivered, or
-   * give one it delivered to the next run again. Its taken rows then go to the
-   * thread's next signal run, with the thread's pending rows.
-   */
-  async #closeParkedRunSignals(runId: string): Promise<boolean> {
-    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
-    const snapshot = await workflowsStore
-      ?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })
-      .catch(() => null);
-    if (!snapshot) return false;
-    const context = snapshot.context as Record<string, any> | undefined;
-    if (!context?.input?.signalsStored) return true;
-    const committed = await this.parkedRunState(workflowsStore!, snapshot);
-    if (!committed) return false;
-    // `undefined`: the run's deadline closes it, or its store can't be named; either way it is still open.
-    return (
-      (await closeStoredSignalRun({
-        mastra: this.mastra,
-        runId,
-        input: context.input,
-        state: committed.state,
-      })) ?? false
-    );
   }
 
   // Workers elsewhere run the steps when this instance runs none (e.g. `MASTRA_WORKERS=false`).

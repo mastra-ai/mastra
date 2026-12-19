@@ -12,6 +12,7 @@
  *   {"cmd":"queue","text":...}             -> queued {id, accepted, error?}
  *   {"cmd":"cancel","ids":[...]}           -> cancelled {ids, error?}
  *   {"cmd":"abort","resourceId","threadId"} -> abort {aborted, error?}  (the method the abort route calls)
+ *   {"cmd":"recover-active"}               -> recovered-active {runs}   (what a boot with automatic recovery runs)
  * and reports model-open/model-close {who, ...}, pay-executed, thread-lease {method} (any PubSub lease call on the
  * thread's key), and admission-refused (each time the store answers this process that another run holds the thread;
  * the test uses it only to know a turn reached the gate). It exits when stdin closes.
@@ -20,7 +21,9 @@
  * in DIR, until `release-<who>` exists or the call is aborted. Files are used because on evented any server's
  * workers may run a step. With PORT, the server also serves the Mastra HTTP API. With HOLDER_READ_DELAY_MS, its reads
  * of the thread's signal run answer that much later, as from a slow store; with HOLDER_READ_ERROR, they then fail
- * with that message.
+ * with that message. With FAIL_REPLY_SAVE, saving a `noted` reply fails, which fails its turn; with FAIL_LOOKUP_RESULT,
+ * processing a `lookup` result fails, which fails the iteration that called it; with FAIL_ROOT_FINISH, the broker
+ * refuses every root run outcome on `workflows-finish` (reported as finish-refused).
  */
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -79,7 +82,7 @@ function turnOf(prompt: Prompt): Turn {
     .filter(m => m.role === 'user')
     .map(m => textOf(m.content))
     .reverse()
-    .find(text => /^(name|ask|direct|pay|queued):/.test(text));
+    .find(text => /^(name|ask|direct|pay|queued|look):/.test(text));
   const flags = {
     signal: said('SIGNAL_T'),
     transient: said('TRANSIENT_S'),
@@ -95,6 +98,11 @@ function turnOf(prompt: Prompt): Turn {
       return { who: 'B', reply: `B aPaid=${said('A paid')}`, ...flags };
     case 'queued':
       return { who: 'Q', reply: 'queued answered', ...flags };
+    case 'look':
+      // Looks the invoice up once it was handed the message.
+      return flags.signal && !called('lookup')
+        ? { who: 'L', tool: 'lookup', ...flags }
+        : { who: 'L', reply: 'looked', ...flags };
     case 'pay':
       if (own!.startsWith('pay:signal') && !called('lookup')) return { who: 'A-first', tool: 'lookup', ...flags };
       if (!called('pay')) return { who: 'A-ask', tool: 'pay', ...flags };
@@ -177,6 +185,22 @@ class ReportingPubSub extends RedisStreamsPubSub {
   #report(method: string, key: string) {
     if (isThreadLease(key)) emit('thread-lease', { method });
   }
+  // With FAIL_ROOT_FINISH, the broker refuses the outcome of a turn's root run on `workflows-finish`, every time and
+  // marked as not worth redelivering, so the processor abandons the run's terminal delivery after its end was saved.
+  override async publish(topic: string, event: any) {
+    if (
+      env.FAIL_ROOT_FINISH &&
+      topic === 'workflows-finish' &&
+      event?.data?.workflowId === 'durable-agentic-loop' &&
+      (event.type === 'workflow.end' || event.type === 'workflow.fail')
+    ) {
+      emit('finish-refused', { runId: event.runId, event: event.type });
+      const error = new Error('broker refused the run outcome');
+      Object.defineProperty(error, Symbol.for('mastra.evented.nonRedeliverable'), { value: true });
+      throw error;
+    }
+    return super.publish(topic, event);
+  }
   override async acquireLease(key: string, owner: string, ttlMs: number) {
     this.#report('acquireLease', key);
     return super.acquireLease(key, owner, ttlMs);
@@ -207,6 +231,22 @@ const agent = new Agent({
   model: model as any,
   tools: { pay, lookup },
   memory: new Memory({ options: { lastMessages: 20, generateTitle: false } }),
+  // With FAIL_LOOKUP_RESULT, an output processor fails on the `lookup` result, which fails the iteration that called it.
+  ...(env.FAIL_LOOKUP_RESULT
+    ? {
+        outputProcessors: [
+          {
+            id: 'fail-lookup-result',
+            async processOutputStream({ part }: { part: any }) {
+              if (part.type === 'tool-result' && part.payload?.toolName === 'lookup') {
+                throw new Error('could not process the lookup result');
+              }
+              return part;
+            },
+          },
+        ],
+      }
+    : {}),
   durable: { executionEngine: engine === 'evented' ? 'evented' : 'default' },
 });
 const mastra = new Mastra({
@@ -228,6 +268,16 @@ if ((holderReadDelay > 0 || env.HOLDER_READ_ERROR) && getSignalRun) {
     await sleep(holderReadDelay);
     if (env.HOLDER_READ_ERROR) throw new Error(env.HOLDER_READ_ERROR);
     return getSignalRun(...args);
+  };
+}
+// With FAIL_REPLY_SAVE, saving a turn's `noted` reply fails, so that turn fails at its end without saving it.
+const saveMessages = memoryStore.saveMessages!.bind(memoryStore);
+if (env.FAIL_REPLY_SAVE) {
+  memoryStore.saveMessages = async (args: { messages: Array<{ role: string; content: unknown }> }) => {
+    if (args.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes('noted'))) {
+      throw new Error('could not save the reply');
+    }
+    return saveMessages(args);
   };
 }
 const admit = memoryStore.tryAdmitSignalRun?.bind(memoryStore);
@@ -295,6 +345,14 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
   async abort(cmd) {
     emit('abort', {
       aborted: await agent.__abortThreadStreamAcrossProcesses({ resourceId: cmd.resourceId, threadId: cmd.threadId }),
+    });
+  },
+  // What a boot with `recovery.durableAgents: 'auto'` runs, whatever this server's ENGINE: every run it finds active
+  // is restarted.
+  async 'recover-active'() {
+    const { recovered } = await agent.recoverActiveRuns();
+    emit('recovered-active', {
+      runs: recovered.map(run => ({ runId: run.runId, status: run.status, error: run.error?.message })),
     });
   },
 };

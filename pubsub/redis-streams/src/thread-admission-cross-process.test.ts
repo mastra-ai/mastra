@@ -363,9 +363,8 @@ describe('a thread runs one turn at a time across servers', () => {
   });
 
   describe.each(['default-off', 'default-auto'] as const)('%s', engine => {
-    // On the default engine a run keeps its signals in its own process rather than in storage, so a signal sent from
-    // a server that never saw the run must be forwarded to the server running it, and must not be left stored where
-    // no run will take it.
+    // A signal sent from a server that never saw the run is stored for the run the store names, which takes it while
+    // it runs, so nothing is left stored once the turn ends.
     const signalReachesRunningTurn = async (coldEnv: Record<string, string> = {}) => {
       const d = await start(engine);
       const owner = await d.server('owner');
@@ -493,11 +492,13 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(d.events('model-open', 'A-resumed').some(call => call.signal)).toBe(true);
       expect(d.events('model-open').filter(call => call.signal && call.who !== 'A-resumed')).toEqual([]);
     }, 180_000);
+  });
 
+  describe.each(ENGINES)('%s', engine => {
     // A follow-up queued from another server is taken by the next turn. Cancelling it once that turn took it cancels
     // nothing, and it is answered exactly once.
     it('cancelling a queued follow-up after its turn took it cancels nothing, and it is answered once', async () => {
-      const d = await start('evented');
+      const d = await start(engine);
       const [owner, cold] = await Promise.all([d.server('owner'), d.server('cold')]);
       d.hold('first');
       owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
@@ -525,6 +526,180 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(stored.filter(text => text.includes('queued: and then?'))).toHaveLength(1);
       expect(stored.filter(text => text.includes('queued answered'))).toHaveLength(1);
       expect(d.events('model-open', 'Q')).toHaveLength(1);
+    }, 180_000);
+  });
+
+  describe.each(ENGINES)('%s', engine => {
+    // A turn takes a message and then fails, and the broker refuses its outcome. On evented that leaves its run named as
+    // the thread's run with nothing left to clear it: the processor gives up on the run's terminal delivery after the
+    // failure was saved, before its close, and the next turn settles that run from what it committed. The default
+    // engines close the run in the process that ran it, so their next turn finds the thread free. On every engine the
+    // next turn runs, is not handed the message the failed turn took, and a boot's recovery afterwards does not run the
+    // failed turn again behind it.
+    it('a failed turn whose outcome the broker refused does not keep the thread, replay its message, or run again on recovery', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner', { FAIL_REPLY_SAVE: '1', FAIL_ROOT_FINISH: '1' });
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      owner.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await owner.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      d.release('first');
+      await until(() => d.events('model-open', 'first').some(call => call.signal), 'the turn to take the message');
+      if (engine === 'evented') {
+        await until(
+          () => d.events('finish-refused').some(refused => refused.event === 'workflow.fail'),
+          "the broker to refuse the failed turn's outcome",
+        );
+      }
+      const memory = (await d.store.getStore('memory'))!;
+      const workflows = (await d.store.getStore('workflows'))!;
+      await until(
+        async () => !(await workflows.getRunOwnership({ runId }))?.live,
+        'the failed turn to give up its claim',
+      );
+      if (engine === 'evented') {
+        // Nothing is left to clear it: the thread still names the failed turn's run, whose saved loop shows the
+        // failed step but never its end.
+        expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBe(runId);
+        const snapshot = await workflows.loadWorkflowSnapshot({ workflowName: 'durable-agentic-loop', runId });
+        expect(snapshot?.status).toBe('running');
+        expect((snapshot?.context as Record<string, { status?: string }>)['map-final-output']?.status).toBe('failed');
+      }
+
+      const next = await d.server('next');
+      next.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await next.next('done', 90_000);
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toMatch(/^name-known:/);
+      // The failed turn took the message and dropped it with its reply; handed back, the next turn would take it as new
+      // input and show it to the model.
+      expect(d.events('model-open', 'second').map(call => call.signal)).toEqual([false]);
+      expect(done.types).not.toContain('data-user-message');
+      expect(await d.pendingSignals()).toEqual([]);
+
+      // A boot with automatic recovery, after the next turn ended: the failed turn's run must stay ended.
+      const calls = d.events('model-open').length;
+      const storedBefore = await d.storedTexts();
+      const boot = await d.server('boot');
+      boot.send({ cmd: 'recover-active' });
+      const recovered = await boot.next('recovered-active', 90_000);
+      await until(
+        async () => !(await workflows.getRunOwnership({ runId }))?.live,
+        'any recovery of the failed turn to end',
+      );
+      // Restarted, the failed turn would save its reply after the next turn's.
+      expect(await d.storedTexts()).toEqual(storedBefore);
+      expect(recovered.runs).toEqual([]);
+      expect(d.events('model-open').slice(calls)).toEqual([]);
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).not.toBe(runId);
+    }, 180_000);
+
+    // As above, but the turn fails inside the iteration that took the message, after that iteration's model call
+    // committed it.
+    it('a turn that fails inside the iteration that took a message, with its outcome refused, does not replay that message', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner', { FAIL_LOOKUP_RESULT: '1', FAIL_ROOT_FINISH: '1' });
+      d.hold('L');
+      owner.send({ cmd: 'stream', text: 'look: the invoice' });
+      const { runId } = await owner.next('started');
+      await d.opened('L');
+      owner.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await owner.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      d.release('L');
+      const failed = await owner.next('done', 90_000);
+      // On evented the refused outcome never reaches the caller's stream, which gives up on the run instead.
+      expect(failed.error?.message).toMatch(engine === 'evented' ? /could not verify/ : /lookup result/);
+      expect(d.events('model-open', 'L').some(call => call.signal)).toBe(true);
+      const memory = (await d.store.getStore('memory'))!;
+      const workflows = (await d.store.getStore('workflows'))!;
+      await until(
+        async () => !(await workflows.getRunOwnership({ runId }))?.live,
+        'the failed turn to give up its claim',
+      );
+      if (engine === 'evented') {
+        expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBe(runId);
+        const loop = await workflows.loadWorkflowSnapshot({ workflowName: 'durable-agentic-loop', runId });
+        const iteration = (loop?.context as Record<string, any>)['durable-agentic-execution'];
+        expect(loop?.status).toBe('running');
+        expect(iteration?.status).toBe('failed');
+        // The iteration ran under its own run id. Its failure carried its state to the loop, whose saved state lists
+        // the message as taken; the iteration's own snapshot is gone.
+        const nestedRunId = iteration?.metadata?.nestedRunId;
+        expect(nestedRunId).toEqual(expect.any(String));
+        expect(nestedRunId).not.toBe(runId);
+        expect(
+          await workflows.loadWorkflowSnapshot({ workflowName: 'durable-agentic-execution', runId: nestedRunId }),
+        ).toBeNull();
+        expect((loop?.value as { consumedSignalIds?: string[] })?.consumedSignalIds).toHaveLength(1);
+      }
+
+      const next = await d.server('next');
+      next.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await next.next('done', 90_000);
+      expect(done.error).toBeUndefined();
+      expect(d.events('model-open', 'second').map(call => call.signal)).toEqual([false]);
+      expect(done.types).not.toContain('data-user-message');
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+  });
+
+  describe.each(ENGINES)('%s', engine => {
+    // #30797: a message sent to a turn parked on an approval waits for that turn. Approved from another server after
+    // the server it was sent to is gone, the turn continues there, and the message must go with it rather than die
+    // with that server.
+    it('a message sent while a turn waits for approval reaches that turn when another server approves it after the first one died', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      owner.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await owner.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      await owner.kill();
+      // The message is kept in storage for the parked turn, not only in the dead server or on the bus.
+      expect(await d.pendingSignals()).toHaveLength(1);
+
+      // Started only now, so it never saw the message go out.
+      const other = await d.server('other');
+      other.send({ cmd: 'approve', runId });
+      expect(await other.next('approved')).toMatchObject({ reply: 'A paid' });
+
+      expect(d.events('pay-executed')).toHaveLength(1);
+      const resumed = d.events('model-open', 'A-resumed');
+      expect(resumed.length).toBeGreaterThan(0);
+      expect(resumed.every(call => call.server === 'other')).toBe(true);
+      expect(resumed.some(call => call.signal)).toBe(true);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    // #30797 from a server that started after the turn parked, so it never saw the run: the message wakes the thread
+    // (the default for a signal), so it starts a turn of its own, which takes it, as a direct turn would. The approval
+    // stays answerable after the server that parked it died, and the approved turn is not handed the message again.
+    it('a message from a server that never saw a turn waiting for approval starts a turn that takes it once, and the approval still runs once', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      const cold = await d.server('cold');
+      cold.send({ cmd: 'signal', text: 'direct: SIGNAL_T also add a note' });
+      const sent = await cold.next('signal');
+      expect(sent.accepted.action).toBe('wake');
+      expect(sent.accepted.runId).not.toBe(runId);
+      expect((await cold.next('done', 90_000)).error).toBeUndefined();
+      await owner.kill();
+
+      const other = await d.server('other');
+      other.send({ cmd: 'approve', runId });
+      expect(await other.next('approved')).toMatchObject({ reply: 'A paid' });
+
+      expect(d.events('pay-executed')).toHaveLength(1);
+      const signalled = d.events('model-open').filter(call => call.signal);
+      expect(signalled.length).toBeGreaterThan(0);
+      expect(signalled.every(call => call.server === 'cold')).toBe(true);
+      expect(d.events('model-open', 'A-resumed').map(call => call.signal)).not.toContain(true);
+      expect((await d.storedTexts()).filter(text => text.includes('SIGNAL_T'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
     }, 180_000);
   });
 

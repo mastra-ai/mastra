@@ -18,7 +18,7 @@ import type { WorkflowRunState } from '../../workflows/types';
 import { AgentThreadLeaseConflictError } from '../thread-stream-runtime';
 import { DurableStepIds, RECOVER_RUN_NOT_ACTIVE_ERROR_ID } from './constants';
 import { getExecutionClaim } from './execution-fence';
-import { STALE_FOLLOW_UP_ERROR_ID } from './thread-admission';
+import { endedRunStatus, STALE_FOLLOW_UP_ERROR_ID } from './thread-admission';
 import type { SignalRunAdmissionStore, StoredFollowUpInput } from './thread-admission';
 
 type AdmitResult = Awaited<ReturnType<SignalRunAdmissionStore['tryAdmitSignalRun']>>;
@@ -62,7 +62,6 @@ export interface ThreadAdmission {
 // crashed run, not to the contender that found it.
 const runOutsideCallerContext = AsyncLocalStorage.snapshot();
 
-const TERMINAL = new Set(['success', 'failed', 'canceled', 'tripwire', 'bailed']);
 const MAX_WAIT_DELAY_MS = 500;
 
 type Verdict =
@@ -97,12 +96,14 @@ async function judgeHolder(holder: string, admission: ThreadAdmission, claimed: 
       ? { kind: 'retire', reason: 'parked', snapshot, generation }
       : { kind: 'refuse', reason: 'parked-other-agent' };
   }
-  if (TERMINAL.has(snapshot.status)) {
-    // An ended run whose close did not clear the thread is settled as that close would, when what it consumed is
-    // unambiguous: it kept no stored signals, or it was canceled, whose committed state the engine reads.
-    return !input?.signalsStored || snapshot.status === 'canceled'
+  const ended = endedRunStatus(snapshot);
+  if (ended) {
+    // An ended run whose close did not clear the thread (its terminal delivery was abandoned, or its process died
+    // first) is settled as that close would, from the consumed set its committed state records. Only a run whose
+    // committed state can't be read keeps the thread.
+    return !input?.signalsStored || (await admission.committedConsumedIds(workflowsStore, snapshot)) !== undefined
       ? { kind: 'retire', reason: 'ended', snapshot, generation }
-      : { kind: 'refuse', reason: `ended-${snapshot.status}` };
+      : { kind: 'refuse', reason: `ended-${ended}` };
   }
   // A row with no restartable input (default engine, recovery off) can never be recovered.
   if (snapshot.status === 'pending' && !input) {

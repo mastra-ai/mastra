@@ -232,8 +232,10 @@ describe('thread admission and the caller abort signal (Postgres)', () => {
 });
 
 /**
- * Postgres names the run that holds a thread to every server, but a request reaches that run only over a bus the two
- * servers share. Two servers on separate in-process buses here stand for two processes with no shared pubsub.
+ * Postgres names the run that holds a thread to every server, but an event reaches that run only over a bus the two
+ * servers share. Two servers on separate in-process buses here stand for two processes with no shared pubsub. A run
+ * Postgres admits keeps its signals there, so a message reaches it as a stored row whatever the bus does; a stop
+ * request still needs the bus.
  */
 describe('reaching the run Postgres names as the thread holder (Postgres)', () => {
   const note = { type: 'user-message' as const, contents: 'also add a note' };
@@ -256,20 +258,25 @@ describe('reaching the run Postgres names as the thread holder (Postgres)', () =
     };
   }
 
-  it('a message to a run on a server this one shares no bus with is refused, not reported delivered', async () => {
+  it('a message to a run on a server this one shares no bus with reaches that run once', async () => {
     const world = newWorld();
     const first = await startServer(world, { pay: 0 });
     const second = await startServer(world, { pay: 0 });
     const turn = await liveTurn(world, first);
 
-    // Reported delivered, the message would be lost: no event reaches the run and no row is stored for it.
+    // No event reaches the run: the row stored for it does, at the run's next model request.
     const sent = second.agent.sendSignal(note, { ...turn.target, ifIdle: { behavior: 'wake' } });
-    expect(await sent.accepted).toMatchObject({ action: 'blocked', reason: 'thread-blocked', runId: turn.runId });
+    expect(await sent.accepted).toMatchObject({ action: 'deliver', runId: turn.runId });
+    expect(world.modelCalls.some(call => call.includes('also add a note'))).toBe(false);
 
     turn.release();
-    expect((await turn.done).text).toBe('ok');
-    expect(world.modelCalls.some(call => call.includes('also add a note'))).toBe(false);
+    // The run answers its question, then the message in a step of its own.
+    expect((await turn.done).text).toBe('okok');
+    expect(world.modelCalls.filter(call => call.includes('also add a note'))).toHaveLength(1);
     expect(await second.memoryStore.listPendingSignals({ threadId: turn.memory.thread })).toEqual([]);
+    // The sending server's next turn reads it from history, once.
+    expect((await drain(await second.agent.stream('next question', { memory: turn.memory }))).text).toBe('ok');
+    expect(world.prompts.at(-1)!.split('also add a note')).toHaveLength(2);
   }, 60_000);
 
   it('stopping a run on a server this one shares no bus with reports that nothing was stopped', async () => {
@@ -286,69 +293,96 @@ describe('reaching the run Postgres names as the thread holder (Postgres)', () =
     expect(text).toBe('ok');
   }, 60_000);
 
-  it('a message whose event to the run fails to publish fails the send, and a retry reaches the run once', async () => {
+  it('a message whose event to the run fails to publish still reaches the run once', async () => {
     const world = newWorld();
     const bus = { pubsub: new EventEmitterPubSub(), cache: new InMemoryServerCache() };
     const first = await startServer(world, { pay: 0 }, bus);
     const second = await startServer(world, { pay: 0 }, bus);
     const turn = await liveTurn(world, first);
 
-    // The broker refuses the event that carries the message: nothing else holds it, so the sender must hear of it.
+    // The broker refuses every event that carries a message: the row stored for the run carries it instead.
     const publish = bus.pubsub.publish.bind(bus.pubsub);
     const refused: unknown[] = [];
-    const broker = vi.spyOn(bus.pubsub, 'publish').mockImplementation(async (topic, event) => {
+    vi.spyOn(bus.pubsub, 'publish').mockImplementation(async (topic, event) => {
       if (event.type !== 'signal-enqueued') return publish(topic, event);
       refused.push(event.data);
       throw new Error('broker unavailable');
     });
     const wake = { ...turn.target, ifIdle: { behavior: 'wake' as const } };
-    const failed = second.agent.sendSignal({ type: 'user-message', contents: 'failed note' }, wake);
-    await expect(failed.accepted).rejects.toThrow('broker unavailable');
-    // The message went out as an event to the held run, not as a row the run would claim.
-    expect(refused).toEqual([expect.objectContaining({ runId: turn.runId, signal: expect.anything() })]);
-    expect(refused[0]).not.toHaveProperty('stored');
-    expect(await second.memoryStore.listPendingSignals({ threadId: turn.memory.thread })).toEqual([]);
+    const sent = second.agent.sendSignal({ type: 'user-message', contents: 'stored note' }, wake);
+    expect(await sent.accepted).toMatchObject({ action: 'deliver', runId: turn.runId });
+    expect(refused).toEqual([expect.objectContaining({ runId: turn.runId, stored: true })]);
 
-    broker.mockRestore();
-    const retried = second.agent.sendSignal({ type: 'user-message', contents: 'retried note' }, wake);
-    expect(await retried.accepted).toMatchObject({ action: 'deliver', runId: turn.runId });
     turn.release();
     await turn.done;
-    expect(world.modelCalls.filter(call => call.includes('retried note'))).toHaveLength(1);
-    // The sending server's next turn reads the retry from history, and nothing replays the failed send.
+    expect(world.modelCalls.filter(call => call.includes('stored note'))).toHaveLength(1);
+    expect(await second.memoryStore.listPendingSignals({ threadId: turn.memory.thread })).toEqual([]);
     expect((await drain(await second.agent.stream('next question', { memory: turn.memory }))).text).toBe('ok');
-    expect(world.prompts.at(-1)).toContain('retried note');
-    expect(world.prompts.filter(prompt => prompt.includes('failed note'))).toEqual([]);
+    expect(world.prompts.at(-1)!.split('stored note')).toHaveLength(2);
   }, 60_000);
 
-  it('a message sent while another is still finding the run fails when its own event fails to publish', async () => {
+  it('a message sent while another is still finding the run reaches the run as that one does', async () => {
     const world = newWorld();
-    const bus = { pubsub: new EventEmitterPubSub(), cache: new InMemoryServerCache() };
-    const first = await startServer(world, { pay: 0 }, bus);
-    const second = await startServer(world, { pay: 0 }, bus);
+    const first = await startServer(world, { pay: 0 });
+    const second = await startServer(world, { pay: 0 });
     const turn = await liveTurn(world, first);
 
-    const publish = bus.pubsub.publish.bind(bus.pubsub);
-    vi.spyOn(bus.pubsub, 'publish').mockImplementation(async (topic, event) => {
-      if (event.type === 'signal-enqueued' && JSON.stringify(event.data).includes('second note')) {
-        throw new Error('broker unavailable');
-      }
-      return publish(topic, event);
-    });
     const wake = { ...turn.target, ifIdle: { behavior: 'wake' as const } };
-    // Sent together: the second joins the first's attempt to find the thread's run, and hands itself over after it.
+    // Sent together, on a server that shares no bus with the run: the second joins the first's attempt to find the
+    // thread's run, and is stored for that run after it.
     const firstNote = second.agent.sendSignal({ type: 'user-message', contents: 'first note' }, wake);
     const secondNote = second.agent.sendSignal({ type: 'user-message', contents: 'second note' }, wake);
     expect(await firstNote.accepted).toMatchObject({ action: 'deliver', runId: turn.runId });
-    await expect(secondNote.accepted).rejects.toThrow('broker unavailable');
+    expect(await secondNote.accepted).toMatchObject({ action: 'deliver', runId: turn.runId });
 
     turn.release();
     await turn.done;
-    expect(world.modelCalls.some(call => call.includes('first note'))).toBe(true);
-    // The failed message left no copy queued on its server to replay into that server's next turn.
-    expect((await drain(await second.agent.stream('next question', { memory: turn.memory }))).text).toBe('ok');
+    // The run's last model call was shown both.
     expect(world.prompts.at(-1)).toContain('first note');
-    expect(world.prompts.filter(prompt => prompt.includes('second note'))).toEqual([]);
+    expect(world.prompts.at(-1)).toContain('second note');
+    expect(await second.memoryStore.listPendingSignals({ threadId: turn.memory.thread })).toEqual([]);
+    // Nothing was left queued on the sending server to replay into its next turn.
+    expect((await drain(await second.agent.stream('next question', { memory: turn.memory }))).text).toBe('ok');
+    expect(world.prompts.at(-1)!.split('first note')).toHaveLength(2);
+    expect(world.prompts.at(-1)!.split('second note')).toHaveLength(2);
+  }, 60_000);
+
+  it('a message whose run ends before its row is stored is refused, not reported delivered, and a retry starts a turn', async () => {
+    const world = newWorld();
+    const first = await startServer(world, { pay: 0 });
+    const second = await startServer(world, { pay: 0 });
+    const turn = await liveTurn(world, first);
+
+    // The sender found the run; the run ends and closes before the sender's row goes in.
+    const enqueue = second.memoryStore.enqueuePendingSignal!.bind(second.memoryStore);
+    let racedClose = false;
+    vi.spyOn(second.memoryStore, 'enqueuePendingSignal').mockImplementation(async args => {
+      if (!racedClose && args.toRunId === turn.runId) {
+        racedClose = true;
+        turn.release();
+        await turn.done;
+        expect(
+          await until(
+            async () => (await first.memoryStore.getSignalRun({ threadId: turn.memory.thread })) !== turn.runId,
+          ),
+        ).toBe(true);
+      }
+      return enqueue(args);
+    });
+    const wake = { ...turn.target, ifIdle: { behavior: 'wake' as const } };
+    const sent = second.agent.sendSignal({ type: 'user-message', contents: 'late note' }, wake);
+    expect(await sent.accepted).toMatchObject({ action: 'blocked', reason: 'thread-blocked', runId: turn.runId });
+    expect(racedClose).toBe(true);
+    // Nothing took it, and nothing keeps it for a later turn.
+    expect(world.modelCalls.some(call => call.includes('late note'))).toBe(false);
+    expect(await second.memoryStore.listPendingSignals({ threadId: turn.memory.thread })).toEqual([]);
+
+    // The thread is idle now: the retry starts a turn that takes it once.
+    const retried = second.agent.sendSignal({ type: 'user-message', contents: 'late note' }, wake);
+    const accepted = await retried.accepted;
+    expect(accepted.action).toBe('wake');
+    if (accepted.action === 'wake') await drain(accepted.output);
+    expect(world.modelCalls.filter(call => call.includes('late note'))).toHaveLength(1);
   }, 60_000);
 
   it('a message the caller cancels while the store is slow to name the thread holder stops with the caller’s reason', async () => {

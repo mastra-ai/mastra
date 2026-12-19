@@ -38,7 +38,6 @@ import type { ActiveRunSignalQueues } from './active-run-signal-queues';
 import type { Agent } from './agent';
 import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
-import { reachesThreadHolder } from './durable/run-registry';
 import {
   readThreadHolder,
   STALE_FOLLOW_UP_ERROR_ID,
@@ -794,7 +793,7 @@ type AcceptedIdleMessage = {
 type ThreadAdmissionOutcome = {
   action: 'local' | 'remote' | 'blocked';
   runId: string;
-  /** A `remote` run its memory store names as the thread's holder, which only the published event reaches. */
+  /** A `remote` run its memory store names as the thread's holder, which stores its signals. */
   admittedHolder?: true;
 };
 
@@ -3863,7 +3862,7 @@ export class AgentThreadStreamRuntime {
           // A run that keeps its signals in storage moves this one there before its first model request; that
           // insert answers this send. A thread without a resource never has a storage-backed run.
           const inserted =
-            maySignalsBeStored(owner.agent) && threadOfKey(key)
+            this.#mayMoveToStore(owner.agent) && threadOfKey(key)
               ? this.#preRunInsertWaiter(state, pendingAdmission.runId, (joinSignal ?? signal).id)
               : undefined;
           const admission = await pendingAdmission.outcome.catch(() => undefined);
@@ -6019,6 +6018,15 @@ export class AgentThreadStreamRuntime {
    * moved the signal into its store, once that insert committed. The sender
    * waits for it only when its answer waits for the reservation's outcome.
    */
+  /**
+   * Whether a run `agent` reserved may move a joined sender's signal into its store, so the sender waits for that
+   * insert. Also while the agent's admission answer is still resolving: an admitted run stores its signals, and the
+   * waiter of a run that turns out not to is released when that run registers.
+   */
+  #mayMoveToStore(agent: Agent<any, any, any, any>): boolean {
+    return maySignalsBeStored(agent) || threadAdmissionStore(agent) instanceof Promise;
+  }
+
   #preRunInsertWaiter(state: AgentThreadRuntimeState, runId: string, signalId: string): Promise<void> | undefined {
     if (state.threadRunsById.has(runId) || !state.threadKeysByRunId.has(runId)) return undefined;
     return state.storedSignals.preRunInsertWaiter(runId, signalId);
@@ -6232,9 +6240,10 @@ export class AgentThreadStreamRuntime {
     runId: string,
     signal: CreatedAgentSignal,
     queued = false,
+    admittedHolder = false,
   ): Promise<boolean> {
     const target = forwardedSignalRunId(runId);
-    const store = await this.#runSignalsStore(state, agent, target, key);
+    const store = await this.#runSignalsStore(state, agent, target, key, admittedHolder);
     if (store) {
       if (
         (await this.#enqueueStoredSignal(state, key, store, signal, { runId: target, agent }, queued)) === 'run-closed'
@@ -6286,8 +6295,8 @@ export class AgentThreadStreamRuntime {
    * Hand `signal` to `ownerRunId`, a run another process holds. Queued input must wait for that run to end, so it is
    * never a row the run would claim: for a storage-backed run it is stored as a queued row, otherwise it travels as a
    * marked event its holder queues, and a failed publish of that event rejects. Other input is stored for a
-   * storage-backed run and published otherwise, ignoring publish failure unless `publishFailureRejects`. Answers false
-   * only when the storage-backed run ended before it took the row.
+   * storage-backed run and published otherwise, ignoring publish failure. Answers false only when the storage-backed
+   * run ended before it took the row.
    */
   async #forwardToOwner(
     state: AgentThreadRuntimeState,
@@ -6297,14 +6306,17 @@ export class AgentThreadStreamRuntime {
     ownerRunId: string,
     signal: CreatedAgentSignal,
     queued: boolean,
-    /** Set for a holder its memory store names, which this event alone can reach. */
-    publishFailureRejects = false,
+    /**
+     * Set for the holder `agent`'s memory store names: an admitted run, which stores its signals, so it is reached
+     * with a row whether or not any event reaches it.
+     */
+    admittedHolder = false,
   ): Promise<boolean> {
     const target = forwardedSignalRunId(ownerRunId);
-    if (this.#mayStoreForRunHeldElsewhere(state, agent, target)) {
-      // The evented engine keeps queued input durable: a queued row the owner's run never claims and the store
+    if (admittedHolder || this.#mayStoreForRunHeldElsewhere(state, agent, target)) {
+      // The stored engines keep queued input durable: a queued row the owner's run never claims and the store
       // makes pending when that run ends, so a crash of the owner does not lose it.
-      return this.#forwardSignal(state, pubsub, key, agent, ownerRunId, signal, queued);
+      return this.#forwardSignal(state, pubsub, key, agent, ownerRunId, signal, queued, admittedHolder);
     }
     const published = this.#publishAndWait(pubsub, key, {
       type: 'signal-enqueued',
@@ -6313,28 +6325,31 @@ export class AgentThreadStreamRuntime {
       sourceId: this.#getSourceId(),
       ...(queued ? { queued: true } : {}),
     });
-    await (queued || publishFailureRejects ? published : published.catch(() => {}));
+    await (queued ? published : published.catch(() => {}));
     return true;
   }
 
   /**
    * Where `runId` keeps its signals as far as this process knows: the
    * decision on its record here (none for a run only reserved here), or, for
-   * a run another process holds that passes `#mayStoreForRunHeldElsewhere`,
-   * the agent's store when it is shared by every process. A process without
-   * the run's request context never resolves a memory given as a function.
+   * a run another process holds that passes `#mayStoreForRunHeldElsewhere`
+   * or is the thread's `admittedHolder`, the agent's store when it is shared by
+   * every process. A process without the run's request context never resolves
+   * a memory given as a function.
    */
   async #runSignalsStore(
     state: AgentThreadRuntimeState,
     agent: Agent<any, any, any, any>,
     runId: string,
     key: string,
+    admittedHolder = false,
   ): Promise<ThreadSignalsStore | undefined> {
     if (state.threadRunsById.has(runId) || state.threadKeysByRunId.has(runId)) {
       const record = state.threadRunsById.get(runId);
       return record && this.#isStorageBacked(record) ? await this.#signalsStoreOf(record) : undefined;
     }
-    const thread = this.#mayStoreForRunHeldElsewhere(state, agent, runId) ? threadOfKey(key) : undefined;
+    const thread =
+      admittedHolder || this.#mayStoreForRunHeldElsewhere(state, agent, runId) ? threadOfKey(key) : undefined;
     const store = thread ? await resolveThreadSignalsStore(agent, thread) : undefined;
     return store?.store.pendingSignalsSharedAcrossProcesses ? store : undefined;
   }
@@ -11410,7 +11425,7 @@ export class AgentThreadStreamRuntime {
           // A run that keeps its signals in storage moves this one there before its first model request; that
           // insert answers this send. A thread without a resource never has a storage-backed run.
           const inserted =
-            maySignalsBeStored(agent) && threadOfKey(key)
+            this.#mayMoveToStore(agent) && threadOfKey(key)
               ? this.#preRunInsertWaiter(state, pendingAdmission.runId, signal.id)
               : undefined;
           const accepted = pendingAdmission.outcome.then(async admission => {
@@ -11430,15 +11445,28 @@ export class AgentThreadStreamRuntime {
                 return { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: admission.runId };
               }
               // The reservation lost its lease; hand this signal to the same real
-              // owner before acknowledging it. Only this event reaches a holder the memory store names, so a failed
-              // publish to one fails this send.
-              const published = this.#publishAndWait(pubsub, pendingKey, {
+              // owner before acknowledging it. A holder the memory store names gets a row, as the reserving wake
+              // gave it one; a holder that closed meanwhile took nothing.
+              if (admission.admittedHolder) {
+                return (await this.#forwardToOwner(
+                  state,
+                  pubsub,
+                  pendingKey,
+                  agent,
+                  admission.runId,
+                  signal,
+                  false,
+                  true,
+                ))
+                  ? { action: 'deliver' as const, runId: admission.runId }
+                  : { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: admission.runId };
+              }
+              await this.#publishAndWait(pubsub, pendingKey, {
                 type: 'signal-enqueued',
                 runId: admission.runId,
                 signal: this.#serializeSignal(signal),
                 sourceId: this.#getSourceId(),
-              });
-              await (admission.admittedHolder ? published : published.catch(() => {}));
+              }).catch(() => {});
               return { action: 'deliver' as const, runId: admission.runId };
             }
             return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: admission.runId };
@@ -11625,7 +11653,7 @@ export class AgentThreadStreamRuntime {
     // (the signal was queued onto the winning run, not run locally).
     const localClaimedOwner = state.claimedThreadOwners.get(reservedKey);
     const sharePendingAdmission = !localClaimedOwner && !target.ifIdle?.requireClaimedOwner;
-    // Set when this wake delivers to a holder the memory store names, so senders that joined it publish as it did.
+    // Set when this wake delivers to a holder the memory store names, so senders that joined it store as it did.
     let deliveredToAdmittedHolder = false;
     const accepted: Promise<SendAgentSignalAccepted<OUTPUT>> = (async () => {
       if (localClaimedOwner) {
@@ -11799,8 +11827,8 @@ export class AgentThreadStreamRuntime {
           // than acknowledge a delivery that never happens.
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
         }
-        // Another agent's admitted run, live or parked, or one this thread bus doesn't reach takes no signal from here.
-        if (heldBy && (!heldBy.live || !heldBy.sameAgent || !reachesThreadHolder(agent.getPubSub(), heldBy))) {
+        // Another agent's admitted run, live or parked, takes no signal from here.
+        if (heldBy && (!heldBy.live || !heldBy.sameAgent)) {
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: heldBy.runId };
         }
 
@@ -11812,9 +11840,9 @@ export class AgentThreadStreamRuntime {
         // Await the publish so that callers using `accepted` resolution as their
         // "safe to exit" boundary (e.g. a serverless Lambda holding the request open
         // via waitUntil) don't tear down before the enqueue lands on the broker.
-        // An admitted holder may keep its signals in its process's queues (a default durable run), which nothing
-        // here can tell, so a row stored for it could go unread: it is reached through the holder's process, as any
-        // run is that this process never saw announce stored signals.
+        // An admitted holder stores its signals on every engine, so it gets a row only while it is still the thread's
+        // signal run, and the row reaches its next drain whether or not the hint reaches it. Any other run is reached
+        // through its holder's process, unless this process saw it announce stored signals.
         if (
           winnerRunId &&
           !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, winnerRunId, signal, waitForIdle, !!heldBy))

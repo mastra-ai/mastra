@@ -100,6 +100,9 @@ export function threadAdmissionStore(agent: unknown): AdmissionAnswer | Promise<
     },
   );
   byMemory.set(memoryStorage, resolution);
+  // A caller that only reads a settled answer (`maySignalsBeStored`) starts this without awaiting it; its failure
+  // must not surface as an unhandled rejection. Callers that await it still get the rejection.
+  resolution.catch(() => {});
   return resolution;
 }
 
@@ -113,6 +116,19 @@ export function parseRunSnapshot(record: { snapshot?: unknown } | null | undefin
     return undefined;
   }
 }
+
+/**
+ * The status a run's saved loop snapshot shows it ended with: its own status, or `failed` for a `running` snapshot
+ * with a failed step, which fails the loop. A run whose terminal delivery was abandoned (evented) keeps such a
+ * snapshot: the step's failure was saved, the run's end never was. `undefined` for a run that has not ended.
+ */
+export function endedRunStatus(snapshot: WorkflowRunState): WorkflowRunState['status'] | undefined {
+  if (snapshot.status !== 'running') return ENDED_RUN_STATUSES.has(snapshot.status) ? snapshot.status : undefined;
+  const steps = Object.entries((snapshot.context ?? {}) as Record<string, { status?: string } | undefined>);
+  return steps.some(([id, result]) => id !== 'input' && result?.status === 'failed') ? 'failed' : undefined;
+}
+
+const ENDED_RUN_STATUSES = new Set<string>(['success', 'failed', 'canceled', 'tripwire', 'bailed']);
 
 export type ThreadHolder = {
   runId: string;
