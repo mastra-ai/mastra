@@ -1602,6 +1602,26 @@ describe('GeminiLiveVoice', () => {
       expect(json).toContain('"anyOf"');
     });
 
+    it('inlines recursive tool parameters once for Gemini Live setup', async () => {
+      const category: z.ZodType<{ name: string; children: unknown[] }> = z.object({
+        name: z.string(),
+        children: z.lazy(() => z.array(category)),
+      });
+      const v = new GeminiLiveVoice({ apiKey: 'k' });
+      v.addTools({ catalog: { id: 'catalog', description: 'Save category', inputSchema: category, execute: vi.fn() } });
+      vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined);
+      (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+      await v.connect();
+
+      const sent = (v as any).connectionManager.getWebSocket().send.mock.calls;
+      const { setup } = sent.map(([body]: [string]) => JSON.parse(body)).find((msg: any) => msg.setup);
+      const params = setup.tools[0].function_declarations[0].parameters;
+      expect(JSON.stringify(params)).not.toMatch(/"(?:\$?ref|\$?defs|definitions)":/);
+      const child = params.properties.children.items;
+      expect(child.properties.name.type).toBe('string');
+      expect(child.properties.children.items).toEqual({ type: 'object' });
+    });
+
     it('should rewrite const to enum in tool parameter schemas for Gemini Live OpenAPI 3.0 compat', async () => {
       const v = new GeminiLiveVoice({ apiKey: 'k' });
 
