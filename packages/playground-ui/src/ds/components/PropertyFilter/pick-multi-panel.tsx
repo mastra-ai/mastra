@@ -4,6 +4,7 @@ import { Spinner } from '@/ds/components/Spinner/spinner';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { menuEmptyClass, menuItemButtonClass, menuItemCheckClass, menuSearchClasses } from '@/ds/primitives/menu-item';
+import { MenuScrollArea } from '@/ds/primitives/menu-scroll-area';
 import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-autofill';
 import { rankBySearch } from '@/lib/search/search-score';
 import { cn } from '@/lib/utils';
@@ -61,7 +62,6 @@ export type PickMultiPanelProps = {
  */
 export function PickMultiPanel({ field, tokens, onChange }: PickMultiPanelProps) {
   const [query, setQuery] = useState('');
-  const listClassName = 'max-h-[80dvh] overflow-auto p-1';
 
   const filteredOptions = useMemo(
     () => rankBySearch(field.options, query, option => option.label),
@@ -112,49 +112,53 @@ export function PickMultiPanel({ field, tokens, onChange }: PickMultiPanelProps)
       ) : filteredOptions.length === 0 ? (
         <div className={cn(menuEmptyClass, 'm-1')}>{field.emptyText ?? 'No option found.'}</div>
       ) : field.multi ? (
-        <div className={listClassName}>
-          <>
-            {filteredOptions.map(option => {
-              const checked = selectedValues.includes(option.value);
-              return (
+        <MenuScrollArea maxHeight="80dvh" padded={false}>
+          <div className="p-1">
+            <>
+              {filteredOptions.map(option => {
+                const checked = selectedValues.includes(option.value);
+                return (
+                  <PickMultiItem
+                    key={option.value}
+                    role="checkbox"
+                    checked={checked}
+                    label={option.label}
+                    onClick={() =>
+                      onChange(
+                        field.id,
+                        checked ? selectedValues.filter(v => v !== option.value) : [...selectedValues, option.value],
+                      )
+                    }
+                  />
+                );
+              })}
+            </>
+          </div>
+        </MenuScrollArea>
+      ) : (
+        <MenuScrollArea maxHeight="80dvh" padded={false}>
+          <div role="radiogroup" className="p-1">
+            <>
+              {filteredOptions.map(option => (
                 <PickMultiItem
                   key={option.value}
-                  role="checkbox"
-                  checked={checked}
+                  role="radio"
+                  checked={selectedValue === option.value}
                   label={option.label}
-                  onClick={() =>
-                    onChange(
-                      field.id,
-                      checked ? selectedValues.filter(v => v !== option.value) : [...selectedValues, option.value],
-                    )
-                  }
+                  onClick={() => onChange(field.id, option.value)}
                 />
-              );
-            })}
-          </>
-        </div>
-      ) : (
-        <div role="radiogroup" className={listClassName}>
-          <>
-            {filteredOptions.map(option => (
-              <PickMultiItem
-                key={option.value}
-                role="radio"
-                checked={selectedValue === option.value}
-                label={option.label}
-                onClick={() => onChange(field.id, option.value)}
-              />
-            ))}
-            {!field.omitAnyOption && (
-              <PickMultiItem
-                role="radio"
-                checked={selectedValue === 'Any'}
-                label="Any"
-                onClick={() => onChange(field.id, 'Any')}
-              />
-            )}
-          </>
-        </div>
+              ))}
+              {!field.omitAnyOption && (
+                <PickMultiItem
+                  role="radio"
+                  checked={selectedValue === 'Any'}
+                  label="Any"
+                  onClick={() => onChange(field.id, 'Any')}
+                />
+              )}
+            </>
+          </div>
+        </MenuScrollArea>
       )}
     </>
   );
