@@ -16,7 +16,7 @@
     "changesets-changelog-github-local": "^1.0.1",
     "dotenv": "18.0.10",
     "husky": "^9.1.7",
-    "lint-staged": "^16.4.0",
+    "lint-staged": "^17.7.0",
     "madge": "^8.0.0",
     "npm-run-all2": "^9.0.4",
     "oxfmt": "catalog:",
