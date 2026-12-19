@@ -21,7 +21,7 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
       const vault = await storage.getStore('vault');
       if (!vault) return ctx.skip();
       const live = session();
-      const expired = { ...live, expiresAt: new Date(), mac: 'expired' };
+      const expired = { ...live, expiresAt: new Date(Date.now() - 60_000), mac: 'expired' };
       expect(await vault.compareAndSetSession({ session: expired, expectedMac: null })).toBe(false);
       expect(await vault.compareAndSetSession({ session: live, expectedMac: null })).toBe(true);
       expect(await vault.compareAndSetSession({ session: expired, expectedMac: live.mac })).toBe(false);
