@@ -53,6 +53,7 @@ export class SemanticManifest {
     indexName: string,
     changes: Parameters<SemanticManifest['commit']>[0],
     transition?: { from: KnowledgeIndexRecord; to: State },
+    live?: () => Promise<boolean>,
   ) {
     let row = transition?.from ?? (await this.state())?.row;
     for (let attempt = 0; attempt < 64; attempt++) {
@@ -64,6 +65,7 @@ export class SemanticManifest {
         expected: row.version,
         value: transition ? JSON.stringify(transition.to) : row.value,
       };
+      if (live && !(await live())) return false;
       if (await this.commit([...changes, guard])) return true;
       const previous = row.version;
       // Spread competing writers out and fetch the version after the wait.
@@ -300,9 +302,13 @@ export class SemanticManifest {
     return this.commitFor(batch.indexName, [drop(row), add(row.key.replace(/^pending:/, 'watch:'), batch)]);
   }
 
-  private async detach(row: KnowledgeIndexRecord) {
+  private async detach(
+    row: KnowledgeIndexRecord,
+    inspected?: { indexName: string; isCurrent: () => Promise<boolean> },
+  ) {
     const batch: Batch = JSON.parse(row.value);
     const { source, indexName } = batch;
+    if (inspected && inspected.indexName !== indexName) return;
     // Without a transactional ownership check, preserve the immutable IDs
     // as unverified even after a successful best-effort physical deletion.
     const guarded = !!this.store.lockEmbeddingSource;
@@ -337,14 +343,14 @@ export class SemanticManifest {
       });
       const active = guards.find(r => r.key === 'active');
       const model = guards.find(r => r.key === 'state:' + this.identity);
-      if (
-        !active ||
-        JSON.parse(active.value) !== this.identity ||
-        !model ||
-        JSON.parse(model.value).indexName !== indexName ||
-        !JSON.parse(model.value).ready
-      )
+      const state: State | undefined = model && JSON.parse(model.value);
+      // A targeted job owns its inspected index even before activation. Sweeps never do.
+      const serving = state?.ready && active && JSON.parse(active.value) === this.identity;
+      if (state?.indexName !== indexName || (!serving && !(inspected && state?.ready === false))) {
+        if (inspected) return;
         throw new Error(MIGRATE);
+      }
+      if (inspected && !(await inspected.isCurrent())) return;
       const ok = await tx.commitIndexRecords({
         namespace: this.namespace,
         changes: [
@@ -353,6 +359,7 @@ export class SemanticManifest {
           add(key, batch),
         ],
       });
+      if (!ok && inspected) return;
       if (!ok) throw new Error('Embedding changed during cleanup');
       return key;
     };
@@ -482,19 +489,28 @@ export class SemanticManifest {
     }
     return remaining;
   }
-  async retire(source: Source, indexName: string) {
+  async retire(source: Source, indexName: string, inspected?: { version: string; isCurrent: () => Promise<boolean> }) {
     const { row } = await this.active(source, indexName);
-    if (!row) return;
-    const key = await this.detach(row);
-    if (key) {
-      const [record] = await this.read([key]);
-      if (record) await this.clean(record);
-    }
+    if (!row || (inspected && row.version !== inspected.version)) return false;
+    const key = await this.detach(row, inspected && { indexName, isCurrent: inspected.isCurrent });
+    if (!key) return false;
+    const [record] = await this.read([key]);
+    if (record) await this.clean(record);
+    return true;
   }
-  async publish(revision: Revision, embeddings: number[][], live: () => Promise<boolean>, offset = 0) {
+  async publish(
+    revision: Revision,
+    embeddings: number[][],
+    live: () => Promise<boolean>,
+    offset = 0,
+    expectedGeneration?: string,
+  ) {
     const dimension = embeddings[0]!.length;
     if (embeddings.some(e => e.length !== dimension)) throw new Error('Inconsistent embedding dimensions');
-    const state = await this.open(dimension);
+    // A reconciler's prefix belongs only to the generation it inspected. Never reopen it on a replacement.
+    const state = expectedGeneration ? (await this.state())?.state : await this.open(dimension);
+    if (!state || (expectedGeneration && state.generation !== expectedGeneration)) return;
+    if (state.dimension !== dimension) throw new Error(MIGRATE);
     if (this.scan) this.scan.first = false;
     const { indexName } = state;
     if (state.ready) await this.maintain();
@@ -514,8 +530,10 @@ export class SemanticManifest {
         add(pending, next),
         ...ids.map(id => add('hit:' + indexName + ':' + id, revision)),
       ]))
-    )
+    ) {
+      if (expectedGeneration && (await this.state())?.state.generation !== expectedGeneration) return;
       throw new Error('Index reservation failed');
+    }
     const [reservation] = await this.read([pending]);
     if (!reservation) throw new Error('Index reservation expired');
     const returned = await this.vector.upsert({
@@ -526,7 +544,10 @@ export class SemanticManifest {
     });
     const verifyPublication = async () => {
       if (!(await live())) return;
-      if ((await this.state())?.state.indexName !== indexName) throw new Error(MIGRATE);
+      if ((await this.state())?.state.indexName !== indexName) {
+        if (expectedGeneration) return;
+        throw new Error(MIGRATE);
+      }
       const winner = (await this.active(revision.source, indexName)).batch;
       if (winner?.digest !== revision.digest || winner.ids.length < offset + embeddings.length)
         throw new Error('Failed to publish the live Knowledge revision. Retry indexing.');
@@ -562,7 +583,7 @@ export class SemanticManifest {
       { ...add(key, { ...next, ids: [...before, ...ids] }), expected: row?.version ?? null },
     ];
     if (replaced.length) changes.push(add(debt, { ...batch, ids: replaced }));
-    if (!(await live()) || !(await this.commitFor(indexName, changes))) {
+    if (!(await this.commitFor(indexName, changes, undefined, live))) {
       await release();
       return verifyPublication();
     }
