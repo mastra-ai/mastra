@@ -34,16 +34,18 @@ describe('closeVectorStore', () => {
   });
 
   it('disconnects the connection pool of a Postgres vector store it created', async () => {
-    const disconnect = vi.spyOn(PgVector.prototype, 'disconnect').mockResolvedValue();
+    // Calls through, so the pool the constructor opened is really ended. Port 1 refuses at once.
+    const disconnect = vi.spyOn(PgVector.prototype, 'disconnect');
     const vector = await createVectorStore({
       backend: 'pg',
-      connectionString: 'postgresql://localhost:5432/unused',
+      connectionString: 'postgresql://127.0.0.1:1/unused',
     });
 
     expect(vector).toBeInstanceOf(PgVector);
     await closeVectorStore(vector!);
 
     expect(disconnect).toHaveBeenCalledOnce();
+    expect((vector as PgVector).pool.ended).toBe(true);
   });
 
   it('leaves a vector store it did not create open', async () => {
