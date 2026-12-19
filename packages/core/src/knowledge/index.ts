@@ -977,6 +977,7 @@ export { knowledgeItemBodyLinks } from './links';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
+export { validateKnowledgePageRecord } from './page-record';
 export type { KnowledgeResolvedItemSchema } from './schema-runtime';
 export type {
   KnowledgePageTemplate,

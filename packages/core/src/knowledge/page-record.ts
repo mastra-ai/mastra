@@ -1,12 +1,69 @@
-import { KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge/base';
+import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
 import { isJsonValue } from '../storage/domains/knowledge/json';
 import type { KnowledgePage, KnowledgePageFacts } from '../storage/domains/knowledge/pages';
-import { checkKnowledgeProperties, KNOWLEDGE_SEQUENCE_ITEM_TYPE } from '../storage/domains/knowledge/schemas';
+import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
+import {
+  checkKnowledgeProperties,
+  KNOWLEDGE_SEQUENCE_ITEM_TYPE,
+  KnowledgeSequenceItemPropertiesError,
+  KnowledgeSequenceSchemaInvalidError,
+} from '../storage/domains/knowledge/schemas';
 import { MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES } from '../storage/domains/knowledge/sequences';
-import type { KnowledgeSchemaRuntime } from './schema-runtime';
+import { KnowledgeSchemaRuntime } from './schema-runtime';
 
-export class PageRecordInvalidError extends TypeError {}
+export class PageRecordInvalidError extends TypeError {
+  constructor(
+    readonly field: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'PageRecordInvalidError';
+  }
+}
+
+/**
+ * Validate public facts and resolve the schema binding without creating pages or parents.
+ * Pass trusted rows from the write transaction: the current page for edits, and the destination
+ * parent for creates and moves. The writer must still enforce the version when it saves the record.
+ * @experimental
+ */
+export async function validateKnowledgePageRecord({
+  storage,
+  propertySchemas,
+  input,
+  current,
+  parent,
+  expectedVersion,
+}: {
+  storage: KnowledgeStorage;
+  propertySchemas: Record<string, KnowledgePropertySchema>;
+  input: Pick<KnowledgePageFacts, 'schema' | 'type' | 'properties'>;
+  current?: KnowledgePage;
+  parent?: KnowledgePage;
+  expectedVersion?: number;
+}): Promise<KnowledgePageFacts | undefined> {
+  if (expectedVersion !== undefined && current?.version !== expectedVersion) {
+    throw new KnowledgeConflictError(current?.id ?? 'page');
+  }
+  const schemas = new KnowledgeSchemaRuntime(
+    propertySchemas,
+    async () => storage,
+    () => {},
+  );
+  try {
+    return await pageRecord(storage, schemas, input, { current, parent, expectedVersion });
+  } catch (error) {
+    if (error instanceof KnowledgeSequenceItemPropertiesError) {
+      const field = error.key === 'type' ? 'type' : `properties.${error.key}`;
+      throw new PageRecordInvalidError(field, `Invalid page field: ${field}.`);
+    }
+    if (error instanceof KnowledgeSequenceSchemaInvalidError) {
+      throw new PageRecordInvalidError(error.path === 'type' ? 'type' : 'schema', error.message);
+    }
+    throw error;
+  }
+}
 
 export type PageFactsInput = Pick<KnowledgePageFacts, 'schema' | 'type' | 'properties' | 'requireStrictPages'>;
 
@@ -33,34 +90,35 @@ export async function pageRecord(
     input.requireStrictPages !== undefined &&
     (!options.host || current || typeof input.requireStrictPages !== 'boolean')
   ) {
-    throw new PageRecordInvalidError('requireStrictPages is only available on host creation.');
+    throw new PageRecordInvalidError('requireStrictPages', 'requireStrictPages is only available on host creation.');
   }
   if (!hasPageFacts(input) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
   if (!storage.getCapabilities().pageRecordsV1) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
   if (current && input.properties !== undefined && options.expectedVersion !== current.version) {
-    throw new PageRecordInvalidError('Replacing properties requires the expected page version.');
+    throw new PageRecordInvalidError('expectedVersion', 'Replacing properties requires the expected page version.');
   }
   for (const key of ['schema', 'type'] as const) {
     if (input[key] !== undefined && (typeof input[key] !== 'string' || (current && input[key] !== current[key]))) {
-      throw new PageRecordInvalidError(`Cannot remove or change page ${key} without migration.`);
+      throw new PageRecordInvalidError(key, `Cannot remove or change page ${key} without migration.`);
     }
   }
   const schema = input.schema ?? current?.schema;
   const type = input.type ?? current?.type;
   if (type !== undefined && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
-    throw new PageRecordInvalidError('Invalid page type.');
+    throw new PageRecordInvalidError('type', 'Invalid page type.');
   const properties = input.properties === undefined ? current?.properties : input.properties;
   if (
     properties !== undefined &&
     (!properties || typeof properties !== 'object' || Array.isArray(properties) || isJsonValue(properties) !== true)
   ) {
-    throw new PageRecordInvalidError('Page properties must be a JSON object.');
+    throw new PageRecordInvalidError('properties', 'Page properties must be a JSON object.');
   }
   if (
     input.properties !== undefined &&
     new TextEncoder().encode(JSON.stringify(properties)).length > MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES
   ) {
     throw new PageRecordInvalidError(
+      'properties',
       `Page properties must be at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes as JSON.`,
     );
   }
@@ -71,7 +129,7 @@ export async function pageRecord(
   if (requirement !== undefined) facts.requireStrictPages = requirement;
   if (schema !== undefined) {
     if (!schemas || (current && !current.schemaBinding))
-      throw new PageRecordInvalidError('Missing page schema binding.');
+      throw new PageRecordInvalidError('schema', 'Missing page schema binding.');
     const { resolved, binding } = await schemas.record(schema, type ?? null, {
       protected: parent?.requireStrictPages,
       binding: current?.schemaBinding,
@@ -80,7 +138,7 @@ export async function pageRecord(
     facts.schema = schema;
     facts.schemaBinding = { ...binding, strict: resolved.strict === true };
   } else if (parent?.requireStrictPages || current?.schemaBinding) {
-    throw new PageRecordInvalidError('This collection requires a strict page schema.');
+    throw new PageRecordInvalidError('schema', 'This collection requires a strict page schema.');
   }
   return facts;
 }
