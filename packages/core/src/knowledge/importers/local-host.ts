@@ -14,6 +14,7 @@ import {
   isCheckedImportTransaction,
   requiresImportSourceCheck,
   verifiedImportFlush,
+  verifiedImportCompletion,
   verifiedRunningImportIds,
 } from '../../storage/domains/knowledge/withdrawal';
 import { KnowledgeWithdrawalReadError } from '../../storage/domains/knowledge/withdrawal-ledger';
@@ -43,6 +44,7 @@ import type {
 } from './host';
 import { applyKnowledgeImportSequenceOps } from './sequence-sink';
 import type { KnowledgeImportItemEmbedJob } from './sequence-sink';
+import { SETTLE_MAX_TIMEOUTS, SETTLE_TIMEOUTS_KEY, settleTimeouts } from './settle-timeouts';
 import {
   applyKnowledgeImportFlush,
   coalesceKnowledgeImportOps,
@@ -167,10 +169,29 @@ export interface KnowledgeImporterServiceHost extends KnowledgeImporterHost {
 const DEFAULT_FLUSH_BUDGET_MS = 45_000;
 const DEFAULT_STALE_RUN_AFTER_MS = 5 * 60_000;
 const DEFAULT_SETTLE_BUDGET_MS = 10_000;
+async function completionFlags(importers: KnowledgeImportersStorage, run: KnowledgeImporterRunRecord) {
+  const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
+  const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
+  const pending = lastReceipt?.pending === true;
+  const linksPending = (lastReceipt?.linksPending ?? 0) > 0;
+  const binding = await importers.getBinding(run.bindingId);
+  const gaveUp = !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
+  return { pending, linksPending, gaveUp };
+}
+
+function checkedImporterView(tx: KnowledgeStorage) {
+  // The emitter wraps the registered view and binds function properties, including the resolver.
+  if (!isCheckedImportTransaction(tx)) {
+    if (!requiresImportSourceCheck(tx)) return undefined;
+    const checked = unwrapKnowledgeStorage(tx);
+    if (!isCheckedImportTransaction(checked)) throw new KnowledgeWithdrawalReadError();
+    tx = checked;
+  }
+  return tx;
+}
+
 const SETTLE_CANDIDATES = 200;
 const SETTLE_MOVES = 50;
-/** Settle flushes in a row that may time out before a run stops settling (O3 §C″). */
-const SETTLE_MAX_TIMEOUTS = 3;
 
 /**
  * Host bookkeeping kept beside the importer's own state, under a prefix the importer can't write:
@@ -179,14 +200,6 @@ const SETTLE_MAX_TIMEOUTS = 3;
  */
 const RESERVED_STATE_PREFIX = 'mastra:';
 const SETTLE_CURSOR_KEY = 'mastra:settle:cursor';
-const SETTLE_TIMEOUTS_KEY = 'mastra:settle:timeouts';
-
-const settleTimeouts = (state: Record<string, string>, runId: string): number => {
-  const value = state[SETTLE_TIMEOUTS_KEY] ?? '';
-  const at = value.lastIndexOf(':');
-  return at > 0 && value.slice(0, at) === runId ? Number(value.slice(at + 1)) || 0 : 0;
-};
-
 const SETTLE_TIMEOUT_RECORD_MS = 5_000;
 
 const timedOut = (error: unknown): boolean => {
@@ -786,13 +799,9 @@ export function createLocalKnowledgeImporterHost(
       // a lost ack is resent after the run's deadline or after it finished. Look it up first, bounded by
       // the flush budget alone.
       const checkedFlush = (tx: KnowledgeStorage) => {
-        // The emitter wraps the registered view and binds function properties, including the resolver.
-        if (!isCheckedImportTransaction(tx)) {
-          if (!requiresImportSourceCheck(tx)) return undefined;
-          const checked = unwrapKnowledgeStorage(tx);
-          if (!isCheckedImportTransaction(checked)) throw new KnowledgeWithdrawalReadError();
-          tx = checked;
-        }
+        const checked = checkedImporterView(tx);
+        if (!checked) return undefined;
+        tx = checked;
         return verifiedImportFlush(tx, flush, async bindingId => {
           await checkImportSources(tx, body.ops, bindingId);
           return bindingId;
@@ -1386,6 +1395,8 @@ export function createLocalKnowledgeImporterHost(
           const guard = await importers.lockWriterGuard('share');
           const run = await importers.lockRun(request.runId);
           if (!run) throw conflict('run_not_active', 'No such run.');
+          const checked = checkedImporterView(tx);
+          if (checked) await checkImportSources(checked, [], run.bindingId);
           if (run.finish !== null) {
             // r352 S3: the app never finished a run the host ended, so no app finish matches it.
             if ((run.finish as StoredFinish).by === 'host') {
@@ -1422,7 +1433,7 @@ export function createLocalKnowledgeImporterHost(
             return runReceipt(canceled);
           }
           // A failed run has nothing to chain. End its lease even when checked reads refuse the history.
-          if (normalized.outcome === 'failed' && isCheckedImportTransaction(tx)) {
+          if (normalized.outcome === 'failed' && checked) {
             return runReceipt(
               await importers.finishRun({
                 runId: run.id,
@@ -1437,13 +1448,9 @@ export function createLocalKnowledgeImporterHost(
           // so a parent that never arrives can't chain runs forever (O3 §C′). Linking pages left to
           // re-resolve chain too when the run re-resolved some (each run re-resolves up to 1,000), and
           // only while settling has time: a run that re-resolved none doesn't chain for them.
-          const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
-          const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
-          const pending = lastReceipt?.pending === true;
-          const linksPending = (lastReceipt?.linksPending ?? 0) > 0;
-          const binding = await importers.getBinding(run.bindingId);
-          const gaveUp =
-            !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
+          const { pending, linksPending, gaveUp } = checked
+            ? await verifiedImportCompletion(checked, run)
+            : await completionFlags(importers, run);
           const linksRepaired = (run.counts.linksRepaired ?? 0) > 0;
           const chain =
             request.replay !== true &&

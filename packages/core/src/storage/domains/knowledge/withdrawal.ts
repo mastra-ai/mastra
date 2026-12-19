@@ -1,6 +1,12 @@
-import type { KnowledgeImporterFlush, KnowledgeImporterOp } from '../../../knowledge/importers/types';
+import { SETTLE_MAX_TIMEOUTS, settleTimeouts } from '../../../knowledge/importers/settle-timeouts';
+import type {
+  KnowledgeImporterFlush,
+  KnowledgeImporterFlushReceipt,
+  KnowledgeImporterOp,
+} from '../../../knowledge/importers/types';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 import type { KnowledgeStorage } from './base';
+import type { KnowledgeImporterRunRecord } from './importers';
 import type { KnowledgePageWrite } from './pages';
 import {
   boundImporter,
@@ -172,6 +178,37 @@ export async function verifiedRunningImportIds(tx: KnowledgeStorage, bindingId: 
 export function isCheckedImportTransaction(tx: KnowledgeStorage) {
   return flushTransactions.has(tx);
 }
+// Only the locked host may reduce the last receipt and reserved state to chaining flags.
+export async function verifiedImportCompletion(tx: KnowledgeStorage, locked: KnowledgeImporterRunRecord) {
+  const importers = flushTransactions.get(tx)?.raw.importers;
+  if (!importers || !lockedRegistrations.has(tx)) throw new KnowledgeWithdrawalReadError();
+  const run = await importers.getRun(locked.id);
+  if (
+    !run ||
+    run.id !== locked.id ||
+    run.status !== 'running' ||
+    run.bindingId !== locked.bindingId ||
+    run.generation !== locked.generation ||
+    run.lastSeq !== locked.lastSeq
+  )
+    throw new KnowledgeWithdrawalReadError();
+  const binding = await importers.getBinding(run.bindingId);
+  if (!binding || binding.id !== run.bindingId) throw new KnowledgeWithdrawalReadError();
+  await requireLedger(tx).requireBinding(binding.id, binding.importer);
+  const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
+  if (
+    run.lastSeq > 0 &&
+    (!last || last.runId !== run.id || last.generation !== run.generation || last.seq !== run.lastSeq)
+  )
+    throw new KnowledgeWithdrawalReadError();
+  const receipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
+  return {
+    pending: receipt?.pending === true,
+    linksPending: (receipt?.linksPending ?? 0) > 0,
+    gaveUp: settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS,
+  };
+}
+
 export async function verifiedImportFlush(
   tx: KnowledgeStorage,
   flush: Pick<KnowledgeImporterFlush, 'runId' | 'generation' | 'seq' | 'digest'>,

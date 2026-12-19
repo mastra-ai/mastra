@@ -22,3 +22,5 @@ Guarded leased importers can replay verified receipts and repair visible links w
 
 Guarded stores verify storage limits at startup and count only verified, visible scope pages in scope declarations.
 Guarded leased imports still record refusals without allowing public refusal reads or writes.
+
+Guarded importers can finish a committed run and release its lease after unrelated withdrawals without exposing binding state or receipt history.
