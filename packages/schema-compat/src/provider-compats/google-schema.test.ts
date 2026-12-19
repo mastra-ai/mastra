@@ -379,6 +379,18 @@ describe('Gemini schema rules: schema shape', () => {
     expect(result).toEqual({ value: { when: new Date('2026-01-02T03:04:05.000Z') } });
   });
 
+  it('reads dates and optional fields in later object and array union branches', async () => {
+    const schema = z.object({
+      event: z.union([z.string(), z.object({ when: z.date(), note: z.string().optional() })]),
+      dates: z.union([z.string(), z.array(z.date())]),
+    });
+    const when = '2026-01-02T03:04:05.000Z';
+    const input = { event: { when, note: null }, dates: [when] };
+    const value = { event: { when: new Date(when) }, dates: [new Date(when)] };
+    expect(await layer.processToCompatSchema(schema)['~standard'].validate(structuredClone(input))).toEqual({ value });
+    expect(layer.processToAISDKSchema(schema).validate?.(structuredClone(input))).toEqual({ success: true, value });
+  });
+
   it('reads null as left out for an optional field, and keeps null for a nullable one', async () => {
     const schema = z.object({
       q: z.string(),
