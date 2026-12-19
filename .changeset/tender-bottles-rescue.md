@@ -9,3 +9,5 @@ Hosts can import `withWithdrawalChecks` and `withdrawalResolver` from `@mastra/c
 Guarded stores and transactions report atomic scope placement as unsupported because they refuse child scopes and page templates.
 
 Pass a trusted importer name and stable account in `withdrawalResolver`'s `binding` option to isolate providers and accounts under one namespace key across reconnects.
+
+Guarded importers can use the store clock for leases and save validated property schemas.
