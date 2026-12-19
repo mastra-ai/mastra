@@ -4297,7 +4297,9 @@ describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
     });
     const tool = (await client.tools()).ping;
     const result = tool.execute!({});
-    const interrupted = expect(result).rejects.toThrow('MCP client was disconnected while recovering the failed transport');
+    const interrupted = expect(result).rejects.toThrow(
+      'MCP client was disconnected while recovering the failed transport',
+    );
     try {
       const pendingTransport = await handshakeStarted.promise;
       const close = vi.spyOn(pendingTransport, 'close');
