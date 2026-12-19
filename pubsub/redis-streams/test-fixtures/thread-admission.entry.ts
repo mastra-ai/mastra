@@ -21,8 +21,7 @@
  * The model is scripted by the turn's own user message; a model call for `who` is held open while `hold-<who>` exists
  * in DIR, until `release-<who>` exists or the call is aborted. Files are used because on evented any server's
  * workers may run a step. With PORT, the server also serves the Mastra HTTP API. With HOLDER_READ_DELAY_MS, its reads
- * of the thread's signal run answer that much later, as from a slow store; with HOLDER_READ_ERROR, they then fail
- * with that message. With FAIL_REPLY_SAVE, saving a `noted` reply fails, which fails its turn; with FAIL_LOOKUP_RESULT,
+ * of the thread's signal run answer that much later, as from a slow store. With FAIL_REPLY_SAVE, saving a `noted` reply fails, which fails its turn; with FAIL_LOOKUP_RESULT,
  * processing a `lookup` result fails, which fails the iteration that called it; with FAIL_ROOT_FINISH, the broker
  * refuses every root run outcome on `workflows-finish` (reported as finish-refused). With NOT_ADMITTED, the memory
  * store does not admit runs, so the agent takes the thread lease. With EXIT_BEFORE_ADMIT_PAST, the server exits as a
@@ -305,10 +304,9 @@ await storage.init();
 const memoryStore = (await storage.getStore('memory')) as unknown as Record<string, (...args: any[]) => Promise<any>>;
 const holderReadDelay = Number(env.HOLDER_READ_DELAY_MS ?? 0);
 const getSignalRun = memoryStore.getSignalRun?.bind(memoryStore);
-if ((holderReadDelay > 0 || env.HOLDER_READ_ERROR) && getSignalRun) {
+if (holderReadDelay > 0 && getSignalRun) {
   memoryStore.getSignalRun = async (...args: any[]) => {
     await sleep(holderReadDelay);
-    if (env.HOLDER_READ_ERROR) throw new Error(env.HOLDER_READ_ERROR);
     return getSignalRun(...args);
   };
 }

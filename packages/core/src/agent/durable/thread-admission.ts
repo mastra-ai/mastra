@@ -6,11 +6,9 @@
 import type { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
 import type { RequestContext } from '../../request-context';
-import type { WorkflowsStorage } from '../../storage';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
 import type { WorkflowRunState } from '../../workflows/types';
 import { memoryStorageOf, pendingSignalsStoreOf } from '../stored-signals';
-import { DurableStepIds } from './constants';
 
 /**
  * Per-call stream option: the stored row a follow-up run starts with. Set only by the thread runtime's end-of-run
@@ -27,7 +25,6 @@ export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorag
 
 /** What admission needs from an agent. Optional, so other agent-like objects are never admitted. */
 type AdmissionAgent = {
-  id?: string;
   __getExecutionEnginePolicy?: () => unknown;
   __getFixedMemory?: () => MastraMemory | undefined;
   getMemory?: (options: { requestContext?: RequestContext }) => Promise<MastraMemory | undefined>;
@@ -106,17 +103,6 @@ export function threadAdmissionStore(agent: unknown): AdmissionAnswer | Promise<
   return resolution;
 }
 
-/** A run's saved loop snapshot, as its workflow run record stores it. */
-export function parseRunSnapshot(record: { snapshot?: unknown } | null | undefined): WorkflowRunState | undefined {
-  if (!record?.snapshot) return undefined;
-  if (typeof record.snapshot !== 'string') return record.snapshot as WorkflowRunState;
-  try {
-    return JSON.parse(record.snapshot) as WorkflowRunState;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The status a run's saved loop snapshot shows it ended with: its own status, or `failed` for a `running` snapshot
  * with a failed step, which fails the loop. A run whose terminal delivery was abandoned (evented) keeps such a
@@ -129,72 +115,3 @@ export function endedRunStatus(snapshot: WorkflowRunState): WorkflowRunState['st
 }
 
 const ENDED_RUN_STATUSES = new Set<string>(['success', 'failed', 'canceled', 'tripwire', 'bailed']);
-
-export type ThreadHolder = {
-  runId: string;
-  /** The run's claim holds an unexpired lease. */
-  live: boolean;
-  /** The execution that made the run's latest claim. */
-  ownerId?: string;
-  /** The run's saved snapshot is suspended. */
-  parked: boolean;
-  /** The run's saved input names `agent`: its loop row's, or, while that has none, its own execution row's. */
-  sameAgent: boolean;
-};
-
-/**
- * The run `agent`'s admission store names as the thread's signal run, or `undefined` when the agent is not admitted,
- * the thread names no run, or the run's own stored record doesn't show it belongs to `resourceId` (and `threadId`,
- * when its input says). The run record is checked rather than the thread row, because a thread id deleted and created
- * again under another resource can name another resource's run between two reads. A run with no saved record yet is
- * `undefined` too. Storage errors reject.
- */
-export async function readThreadHolder(
-  agent: unknown,
-  { threadId, resourceId }: { threadId: string; resourceId?: string },
-): Promise<ThreadHolder | undefined> {
-  if (!resourceId) return undefined;
-  const store = await threadAdmissionStore(agent);
-  if (!store) return undefined;
-  const runId = await store.getSignalRun({ threadId });
-  if (!runId) return undefined;
-  const workflowsStore = await (agent as AdmissionAgent).getMastraInstance?.()?.getStorage()?.getStore('workflows');
-  if (!workflowsStore) return undefined;
-  const [record, ownership] = await Promise.all([
-    workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP }),
-    workflowsStore.getRunOwnership({ runId }),
-  ]);
-  if (!record) return undefined;
-  const snapshot = parseRunSnapshot(record);
-  const input = (snapshot?.context as Record<string, any> | undefined)?.input;
-  const memoryInfo = input?.messageListState?.memoryInfo as { threadId?: string; resourceId?: string } | undefined;
-  if ((record.resourceId ?? memoryInfo?.resourceId) !== resourceId) return undefined;
-  if (memoryInfo?.resourceId !== undefined && memoryInfo.resourceId !== resourceId) return undefined;
-  if (memoryInfo?.threadId !== undefined && memoryInfo.threadId !== threadId) return undefined;
-  const agentId = input ? input.agentId : await executionAgentId(workflowsStore, { runId, threadId, resourceId });
-  return {
-    runId,
-    live: ownership?.live === true,
-    ownerId: ownership?.ownerId,
-    parked: snapshot?.status === 'suspended',
-    sameAgent: agentId !== undefined && agentId === (agent as AdmissionAgent).id,
-  };
-}
-
-/**
- * The agent named by `runId`'s own execution row, for a run whose loop row has no input yet: a default durable run
- * with recovery off saves its loop row empty until it ends, while the iteration it runs under the same run id saves
- * its input. `undefined` unless that row is this run's, on `resourceId` and `threadId`.
- */
-async function executionAgentId(
-  workflowsStore: WorkflowsStorage,
-  { runId, threadId, resourceId }: { runId: string; threadId: string; resourceId: string },
-): Promise<string | undefined> {
-  const record = await workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_EXECUTION });
-  if (!record || record.resourceId !== resourceId) return undefined;
-  const input = (parseRunSnapshot(record)?.context as Record<string, any> | undefined)?.input;
-  if (input?.runId !== runId || input.state?.resourceId !== resourceId || input.state?.threadId !== threadId) {
-    return undefined;
-  }
-  return typeof input.agentId === 'string' ? input.agentId : undefined;
-}

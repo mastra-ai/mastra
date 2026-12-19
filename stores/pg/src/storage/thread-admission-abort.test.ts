@@ -234,8 +234,7 @@ describe('thread admission and the caller abort signal (Postgres)', () => {
 /**
  * Postgres names the run that holds a thread to every server, but an event reaches that run only over a bus the two
  * servers share. Two servers on separate in-process buses here stand for two processes with no shared pubsub. A run
- * Postgres admits keeps its signals there, so a message reaches it as a stored row whatever the bus does; a stop
- * request still needs the bus.
+ * Postgres admits keeps its signals there, so a message reaches it as a stored row whatever the bus does.
  */
 describe('reaching the run Postgres names as the thread holder (Postgres)', () => {
   const note = { type: 'user-message' as const, contents: 'also add a note' };
@@ -277,20 +276,6 @@ describe('reaching the run Postgres names as the thread holder (Postgres)', () =
     // The sending server's next turn reads it from history, once.
     expect((await drain(await second.agent.stream('next question', { memory: turn.memory }))).text).toBe('ok');
     expect(world.prompts.at(-1)!.split('also add a note')).toHaveLength(2);
-  }, 60_000);
-
-  it('stopping a run on a server this one shares no bus with reports that nothing was stopped', async () => {
-    const world = newWorld();
-    const first = await startServer(world, { pay: 0 });
-    const second = await startServer(world, { pay: 0 });
-    const turn = await liveTurn(world, first);
-
-    expect(await second.agent.__abortThreadStreamAcrossProcesses(turn.target)).toBe(false);
-
-    turn.release();
-    const { types, text } = await turn.done;
-    expect(types).not.toContain('abort');
-    expect(text).toBe('ok');
   }, 60_000);
 
   it('a message whose event to the run fails to publish still reaches the run once', async () => {
@@ -347,7 +332,7 @@ describe('reaching the run Postgres names as the thread holder (Postgres)', () =
     expect(world.prompts.at(-1)!.split('second note')).toHaveLength(2);
   }, 60_000);
 
-  it('a message whose run ends before its row is stored is refused, not reported delivered, and a retry starts a turn', async () => {
+  it('a message whose run ends before its row is stored starts a turn that takes it once', async () => {
     const world = newWorld();
     const first = await startServer(world, { pay: 0 });
     const second = await startServer(world, { pay: 0 });
@@ -371,50 +356,12 @@ describe('reaching the run Postgres names as the thread holder (Postgres)', () =
     });
     const wake = { ...turn.target, ifIdle: { behavior: 'wake' as const } };
     const sent = second.agent.sendSignal({ type: 'user-message', contents: 'late note' }, wake);
-    expect(await sent.accepted).toMatchObject({ action: 'blocked', reason: 'thread-blocked', runId: turn.runId });
+    const accepted = await sent.accepted;
     expect(racedClose).toBe(true);
-    // Nothing took it, and nothing keeps it for a later turn.
-    expect(world.modelCalls.some(call => call.includes('late note'))).toBe(false);
-    expect(await second.memoryStore.listPendingSignals({ threadId: turn.memory.thread })).toEqual([]);
-
-    // The thread is idle now: the retry starts a turn that takes it once.
-    const retried = second.agent.sendSignal({ type: 'user-message', contents: 'late note' }, wake);
-    const accepted = await retried.accepted;
+    // The run closed before it took the row: the thread is idle, so the message starts a turn of its own.
     expect(accepted.action).toBe('wake');
     if (accepted.action === 'wake') await drain(accepted.output);
     expect(world.modelCalls.filter(call => call.includes('late note'))).toHaveLength(1);
-  }, 60_000);
-
-  it('a message the caller cancels while the store is slow to name the thread holder stops with the caller’s reason', async () => {
-    const world = newWorld();
-    const first = await startServer(world, { pay: 0 });
-    const second = await startServer(world, { pay: 0 });
-    const turn = await liveTurn(world, first);
-
-    // The store never answers which run holds the thread.
-    const read = vi.spyOn(second.memoryStore, 'getSignalRun').mockReturnValue(new Promise(() => {}));
-    const controller = new AbortController();
-    const reason = new Error('caller gave up');
-    const sent = second.agent.sendSignal(note, {
-      ...turn.target,
-      ifIdle: { behavior: 'wake', streamOptions: { abortSignal: controller.signal } },
-    });
-    const settled = sent.accepted.then(
-      () => 'resolved',
-      error => error,
-    );
-    expect(await until(() => read.mock.calls.length > 0)).toBe(true);
-    controller.abort(reason);
-    // Bounded, so a wait that never ends fails here instead of at the test timeout.
-    const outcome = await Promise.race([
-      settled,
-      new Promise(resolve => setTimeout(() => resolve('still waiting'), 10_000)),
-    ]);
-    expect(outcome).toBe(reason);
-
-    read.mockRestore();
-    turn.release();
-    expect((await turn.done).text).toBe('ok');
-    expect(world.modelCalls.some(call => call.includes('also add a note'))).toBe(false);
+    expect(await second.memoryStore.listPendingSignals({ threadId: turn.memory.thread })).toEqual([]);
   }, 60_000);
 });

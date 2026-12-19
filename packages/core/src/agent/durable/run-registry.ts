@@ -1,6 +1,5 @@
 import { TTLCache } from '@isaacs/ttlcache';
 import type { MastraScorer } from '../../evals/base';
-import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { MastraLanguageModel } from '../../llm/model/shared.types';
 import { executionFailureTermination } from '../../loop/shared/execution-outcome';
@@ -13,7 +12,6 @@ import type { SaveQueueManager } from '../save-queue';
 import { stopDurableExecutionParticipants } from './evented-execution';
 import { getExecutionClaim } from './execution-fence';
 import { stepFailure } from './segment-spans';
-import type { ThreadHolder } from './thread-admission';
 import type { RunRegistryEntry } from './types';
 
 /**
@@ -208,21 +206,6 @@ export function deleteRunRegistryEntry(runId: string, mastra: Mastra | undefined
 export function getExecutingInstances(runId: string, executionId: string): Mastra[] {
   return [...(entriesOf(runId, false)?.values() ?? [])].flatMap(entry =>
     entry.mastra && entry.executionFence?.executionId === executionId ? [unwrapMastraTracingProxy(entry.mastra)] : [],
-  );
-}
-
-/**
- * Whether thread bus `bus` reaches the execution `ownerId` a memory store names as a thread's holder: any bus that
- * delivers across processes may, an in-process one only an instance here executing the run on that bus.
- */
-export function reachesThreadHolder(bus: PubSub | undefined, holder: Pick<ThreadHolder, 'runId' | 'ownerId'>): boolean {
-  if (!bus) return false;
-  if (reachesOtherProcesses(bus)) return true;
-  if (holder.ownerId === undefined) return false;
-  return getExecutingInstances(holder.runId, holder.ownerId).some(
-    instance =>
-      (getRunRegistryEntry(holder.runId, instance)?.agent?.getPubSub() ?? instance.pubsub).__rawBus() ===
-      bus.__rawBus(),
   );
 }
 

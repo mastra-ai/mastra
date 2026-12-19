@@ -264,7 +264,6 @@ import {
   ExtendedRunRegistry,
   markResumeInFlight,
   deleteRunRegistryEntry,
-  reachesThreadHolder,
   setRunRegistryEntry,
 } from './durable/run-registry';
 import { DurableRunRuntime } from './durable/run-runtime';
@@ -288,7 +287,7 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
-import { readThreadHolder, STORED_FOLLOW_UP_INPUT, threadAdmissionStore } from './durable/thread-admission';
+import { STORED_FOLLOW_UP_INPUT, threadAdmissionStore } from './durable/thread-admission';
 import type { SignalRunAdmissionStore, StoredFollowUpInput } from './durable/thread-admission';
 import type {
   DurableAgentRecoveredRun,
@@ -11067,17 +11066,17 @@ export class Agent<
 
   /** Stop the lease owner even when this process has no thread subscription. */
   async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
-    // On a thread its memory store admits runs to, the run it admitted holds the thread instead of a lease owner.
-    const admitted = (await threadAdmissionStore(this)) !== undefined;
-    const holder = admitted ? await readThreadHolder(this, options) : undefined;
-    const runId = admitted
-      ? holder?.runId
+    // On a thread its memory store admits runs to, the thread's signal run holds the thread instead of a lease owner.
+    // Like the lease key, the thread counts only under its own resource.
+    const admission = await threadAdmissionStore(this);
+    const runId = admission
+      ? (await admission.getThreadById({ threadId: options.threadId }))?.resourceId === options.resourceId
+        ? ((await admission.getSignalRun({ threadId: options.threadId })) ?? undefined)
+        : undefined
       : await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
-    // The store names its holder to every process sharing it, but only a bus they share carries a request to it.
-    if (holder && !reachesThreadHolder(this.getPubSub(), holder)) return false;
     // Only the thread request clears queued input before the run drains it.
     const pubsub = this.__getStreamBus(true)!.forRun(this.__usesSharedRunLog()).pubsub;
     // A produced run's starting process may be gone, and only it acts on the thread request, so the workers are
@@ -15016,6 +15015,13 @@ export class Agent<
       agentId: this.id,
       committedConsumedIds: this.executionEngine.committedConsumedSignalIds,
       crashedRunsRecover: this.executionEngine.crashedRunsRecover(),
+      waitForHolder: holder =>
+        agentThreadStreamRuntime.waitForThreadRunToEnd(
+          this as unknown as Agent<any, any, any, any>,
+          { threadId: target.threadId, resourceId: target.resourceId },
+          holder,
+          this.getPubSub(),
+        ),
       // The existing single-run recovery: nonforced, rebuilt from the crashed run's own stored input and context, and
       // deduplicated with any recovery of it already running here. A recovery's own admission never starts another.
       ...(mode !== 'recovery' && this.executionEngine.recoversThreadHolderOnContact()
@@ -15027,13 +15033,13 @@ export class Agent<
   }
 
   /**
-   * Recovers a crashed run that holds a thread, with the existing single-run recovery. Settles once no recovery of the
-   * run is in progress here: one already in progress (a boot recovery, a re-check or another caller's) skips this
-   * attempt, and is the one to wait for.
+   * Recovers a crashed run that holds a thread, with the existing single-run recovery. Settles once the recovery
+   * attempt of the run here is over: one already in progress (a boot recovery, a re-check or another caller's) skips
+   * this attempt, and is the one awaited.
    */
   async #recoverThreadHolder(runId: string): Promise<void> {
     await this.recoverActiveRuns({ runId });
-    while (this.#durableRuntime.hasRecoveryAttempt(runId)) await new Promise(resolve => setTimeout(resolve, 50));
+    await this.#durableRuntime.recoveryAttempt(runId)?.catch(() => {});
   }
 
   async #prepareAndStartDurableRun(
