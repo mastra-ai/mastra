@@ -412,8 +412,19 @@ describe('withdrawal transactions', () => {
         )
       : original;
     await expect(host.finishRun(finish)).resolves.toMatchObject({ outcome: 'succeeded', chain: false });
+    await expect(store.importers!.listRuns('b')).rejects.toMatchObject(uncertain);
+    const next = await host.startRun('b');
+    expect(next.status).toBe('started');
+    if (next.status !== 'started') throw new Error('not started');
+    await host.finishRun({ ...finish, runId: next.runId, generation: next.generation, lastSeq: next.lastSeq });
+    store = emitKnowledgeChanges(
+      sibling,
+      () => {},
+      () => true,
+      () => {},
+    );
+    await expect(host.startRun('b')).rejects.toThrow();
     store = original;
-    expect(await host.startRun('b')).toMatchObject({ status: 'started' });
     if (schemas) {
       store = await withWithdrawalChecks(sibling, profile('second'));
       await expect(host.flush(flush)).rejects.toMatchObject({ cause: { name: 'KnowledgeUnsupportedCapabilityError' } });
