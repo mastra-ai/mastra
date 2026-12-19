@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -384,17 +385,23 @@ describe('createSession() while shutdown() runs', () => {
 const pgUrl = process.env.MASTRACODE_TEST_PG_URL;
 
 describe.skipIf(!pgUrl)('shutdown() using Postgres', () => {
-  // Counts this database's backends through PostgreSQL itself, so a broken probe fails rather than reading as zero.
+  // Tags the connections under test with a unique application_name and counts only those backends through
+  // PostgreSQL itself, so a broken probe fails rather than reading as zero and other clients do not count.
   const probe = async () => {
+    // Under the 63 bytes PostgreSQL keeps of an application_name.
+    const appName = `mastracode-shutdown-under-test-${randomUUID().slice(0, 8)}`;
+    const tagged = new URL(pgUrl!);
+    tagged.searchParams.set('application_name', appName);
     const url = new URL(pgUrl!);
     url.searchParams.set('application_name', 'mastracode-shutdown-probe');
     const vector = new PgVector({ id: 'shutdown-probe', connectionString: url.toString() });
     return {
+      connectionString: tagged.toString(),
       count: async () => {
         const { rows } = await vector.pool.query<{ count: number }>(
           `SELECT count(*)::int AS count FROM pg_stat_activity
-           WHERE datname = current_database() AND backend_type = 'client backend'
-             AND application_name <> 'mastracode-shutdown-probe'`,
+           WHERE datname = current_database() AND backend_type = 'client backend' AND application_name = $1`,
+          [appName],
         );
         return rows[0]!.count;
       },
@@ -408,7 +415,9 @@ describe.skipIf(!pgUrl)('shutdown() using Postgres', () => {
     try {
       const counts: number[] = [];
       for (let cycle = 0; cycle < 3; cycle++) {
-        const code = await boot(directory, settingsPath, { storage: { backend: 'pg', connectionString: pgUrl } });
+        const code = await boot(directory, settingsPath, {
+          storage: { backend: 'pg', connectionString: backends.connectionString },
+        });
         expect(code.storageWarning).toBeUndefined();
         await code.session.thread.create();
         expect(await backends.count()).toBeGreaterThan(0);
@@ -427,7 +436,7 @@ describe.skipIf(!pgUrl)('shutdown() using Postgres', () => {
     try {
       const mounted = await mountAgentControllerOnMastra({
         ...bootConfig(directory, settingsPath),
-        storage: { backend: 'pg', connectionString: pgUrl },
+        storage: { backend: 'pg', connectionString: backends.connectionString },
       });
       await mounted.controller.createSession({ resourceId: 'shutdown-probe' });
       expect(await backends.count()).toBeGreaterThan(0);
