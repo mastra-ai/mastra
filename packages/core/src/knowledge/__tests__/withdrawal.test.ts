@@ -5,6 +5,7 @@ import { canonicalJson, knowledgeImporterFlushDigest } from '../importers/host';
 import { createLocalKnowledgeImporterHost } from '../importers/local-host';
 import { applyKnowledgeImportFlush } from '../importers/sink';
 import type { KnowledgeImporterOp } from '../importers/types';
+import type { KnowledgeImporterContext } from '../index';
 import { KnowledgeScopeRuntime } from '../scope-runtime';
 
 const provenance = { author: 'agent:test' };
@@ -292,6 +293,54 @@ describe('withdrawal transactions', () => {
     expect(await host.flush(flush)).toEqual(receipt);
     opened = emit(sibling);
     await expect(host.flush(flush)).rejects.toThrow();
+  });
+  it('replays a typed refusal into a guarded strict collection exactly once', async () => {
+    await provision();
+    const { MastraCompositeStore } = await import('../../storage/base');
+    const { Knowledge, KnowledgeImporter } = await import('../index');
+    const scope = 'org:acme';
+    const definition = {
+      strict: true,
+      revision: 'v1',
+      types: {
+        issue: {
+          propertiesSchema: {
+            type: 'object' as const,
+            properties: { count: { type: 'number' as const } },
+            required: ['count'],
+          },
+        },
+      },
+    };
+    const facts = { schema: 'tickets', type: 'issue', properties: { count: 1 } };
+    const replayed: string[] = [];
+    class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { tickets: definition } }) {
+      async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+        await ctx.items.upsert({ sourceId: 'item', body: '', title: 'Item' });
+      }
+      async replay(ctx: KnowledgeImporterContext<Record<string, never>, never>, records: { sourceId: string }[]) {
+        for (const { sourceId } of records) {
+          replayed.push(sourceId);
+          await ctx.items.upsert({ sourceId, body: '', title: 'Item', ...facts });
+        }
+      }
+    }
+    const kb = new Knowledge({
+      storage: new MastraCompositeStore({ id: 'guarded', disableInit: true, domains: { knowledge: store } }),
+      scopes: { 'org:$orgId': {} },
+      importers: [new Feed({ id: 'items', target: scope + '#feed' })],
+    });
+    const { page } = await kb.upsertPage({ scope, path: 'feed', name: 'Feed', requireStrictPages: true });
+    await expect(kb.importers!.run('items')).resolves.toMatchObject({
+      refused: [{ sourceId: 'item', reason: 'invalid' }],
+    });
+    const children = async () => (await store.listChildPages({ parentId: page.id, read: 'all' })).pages;
+    expect(await children()).toEqual([]);
+    await expect(kb.importers!.run('items', { replay: [{ sourceId: 'item' }] })).resolves.toMatchObject({
+      refused: [],
+    });
+    expect(replayed).toEqual(['item']);
+    expect(await children()).toMatchObject([{ ...facts, schema: 'feed/tickets' }]);
   });
   const leasedHost = async (schemas: boolean) => {
     const { withdrawalResolver, withWithdrawalChecks } = await import('../../storage');
