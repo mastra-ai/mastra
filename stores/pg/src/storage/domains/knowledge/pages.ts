@@ -2824,6 +2824,16 @@ export class PgKnowledgePages implements KnowledgePageStore {
         provenance: input.provenance,
         at: now,
       });
+      await this.#manifest(tx).commit({
+        namespace: 'knowledgerestores',
+        changes: [
+          {
+            key: 'restore:' + crypto.randomUUID(),
+            expected: null,
+            value: JSON.stringify({ id: input.id, version: note.version + 1 }),
+          },
+        ],
+      });
       return this.#noteById(tx, input.id);
     });
   }
@@ -3236,6 +3246,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
   listIndexRecords(input: KnowledgeIndexList) {
     return this.#manifest(this.#client).list(input);
+  }
+  async lockEmbeddingSource(pageId: string, noteId?: string) {
+    await this.#client.query(`SELECT 1 FROM ${this.#pages} WHERE "id" = $1 FOR UPDATE`, [pageId]);
+    if (noteId) await this.#client.query(`SELECT 1 FROM ${this.#notes} WHERE "id" = $1 FOR UPDATE`, [noteId]);
   }
   commitIndexRecords(input: KnowledgeIndexCommit) {
     return this.#client.tx(tx => this.#manifest(tx).commit(input));

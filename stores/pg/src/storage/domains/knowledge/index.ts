@@ -275,6 +275,10 @@ export class KnowledgePG extends KnowledgeStorage {
   override listIndexRecords(input: Parameters<KnowledgeStorage['listIndexRecords']>[0]) {
     return this.#pages.listIndexRecords(input);
   }
+  async lockEmbeddingSource(pageId: string, noteId?: string, itemId?: string) {
+    await this.#pages.lockEmbeddingSource(pageId, noteId);
+    if (itemId) await this.#sequences?.lockEmbeddingItem(pageId, itemId);
+  }
   override commitIndexRecords(input: Parameters<KnowledgeStorage['commitIndexRecords']>[0]) {
     return this.#pages.commitIndexRecords(input);
   }
@@ -290,6 +294,7 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsTransactions: true,
       enforcesTransactionDeadline: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
     } as const;

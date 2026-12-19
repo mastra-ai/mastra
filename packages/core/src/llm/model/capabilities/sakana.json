@@ -9,19 +9,7 @@
         "values": ["high", "xhigh"]
       }
     ],
-    "fugu-ultra": [
-      {
-        "type": "effort",
-        "values": ["high", "xhigh"]
-      }
-    ],
-    "fugu-ultra-20260615": [
-      {
-        "type": "effort",
-        "values": ["high", "xhigh"]
-      }
-    ],
-    "fugu-max": [
+    "fugu": [
       {
         "type": "effort",
         "values": ["high", "xhigh"]
@@ -32,7 +20,19 @@
         "type": "toggle"
       }
     ],
-    "fugu": [
+    "fugu-ultra-20260615": [
+      {
+        "type": "effort",
+        "values": ["high", "xhigh"]
+      }
+    ],
+    "fugu-ultra": [
+      {
+        "type": "effort",
+        "values": ["high", "xhigh"]
+      }
+    ],
+    "fugu-max": [
       {
         "type": "effort",
         "values": ["high", "xhigh"]

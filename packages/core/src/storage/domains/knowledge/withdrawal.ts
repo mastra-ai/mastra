@@ -197,7 +197,7 @@ export async function verifiedImportFlush(
     storage: transaction.view(),
     peek: { bindingId, deadlineAt, heartbeatAt, startedAt },
     stored: stored && { digest: stored.digest, receipt: stored.digest === digest ? stored.receipt : undefined },
-    binding: stored ? null : await importers.getBinding(bindingId),
+    binding: stored ? null : await importers.getBinding(bindingId, { checkRefusals: true }),
   };
 }
 
