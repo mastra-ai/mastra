@@ -17,6 +17,8 @@ export interface PostgresBaseConfig {
   /** Upgrade legacy Knowledge link indexes in the background. Defaults to true on initialization.
    * Set true explicitly to also migrate on a disableInit read-only open. */
   autoMigrateKnowledgeLinkIndexes?: boolean;
+  /** Defaults to one transaction. Only select concurrent on a direct or session-affine connection. */
+  knowledgeLinkIndexBuild?: 'transaction' | 'concurrent';
   /** Optional read-replica pool. Falls back to the writer pool when omitted. */
   readPool?: Pool;
   /**

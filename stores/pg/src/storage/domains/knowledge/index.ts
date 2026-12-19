@@ -4,6 +4,7 @@ import { KnowledgeStorage } from '@mastra/core/storage';
 import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
+import type { PostgresBaseConfig } from '../../../shared/config';
 import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
 import type { TxClient } from '../../client';
 import type { DbClient, PgDomainConfig } from '../../db';
@@ -20,6 +21,9 @@ import {
 import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
 
 const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
+
+type KnowledgeConfig = PgDomainConfig &
+  Pick<PostgresBaseConfig, 'autoMigrateKnowledgeLinkIndexes' | 'knowledgeLinkIndexBuild'>;
 
 type PgKnowledgeIsolationConfig = {
   schemaName?: string;
@@ -194,11 +198,13 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   readonly #autoMigrate?: boolean;
-  constructor(config: PgDomainConfig & { autoMigrateKnowledgeLinkIndexes?: boolean }) {
+  readonly #build: KnowledgeConfig['knowledgeLinkIndexBuild'];
+  constructor(config: KnowledgeConfig) {
     super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
     const { client, schemaName } = resolvePgConfig(config);
     this.#client = client;
     this.#schemaName = schemaName;
+    this.#build = config.knowledgeLinkIndexBuild;
     this.#autoMigrate = config.autoMigrateKnowledgeLinkIndexes;
     if (coreFeatures.has('knowledge-importers')) this.#importers = new PgKnowledgeImporters({ client, schemaName });
     this.#pages = new PgKnowledgePages({
@@ -282,14 +288,21 @@ export class KnowledgePG extends KnowledgeStorage {
   }
   /** Run outside request handling, after draining legacy clients. Reopen stores after activation. */
   static async migrateKnowledgeLinkIndexes(
-    config: PgDomainConfig,
+    config: PgDomainConfig & Pick<PostgresBaseConfig, 'knowledgeLinkIndexBuild'>,
     options: {
       activate: boolean;
       /** Maximum wait per PostgreSQL lock, in milliseconds. Defaults to 5000. */ lockTimeoutMs?: number;
     },
   ) {
     const { client, schemaName } = resolvePgConfig(config);
-    await migrateLinkIndexes(client, schemaName, options.activate, options.lockTimeoutMs);
+    await migrateLinkIndexes(
+      client,
+      schemaName,
+      options.activate,
+      options.lockTimeoutMs,
+      false,
+      config.knowledgeLinkIndexBuild,
+    );
   }
   #verification?: Promise<void>;
   override verifyKnowledgeLimits() {
@@ -315,7 +328,7 @@ export class KnowledgePG extends KnowledgeStorage {
       !(this.#client instanceof TransactionDbClient)
     ) {
       // Limits are a snapshot for this handle and its transactions. Only a new open can promote them.
-      upgradeInBackground(this.#client, this.#schemaName, () =>
+      upgradeInBackground(this.#client, this.#schemaName, this.#build, () =>
         this.logger.warn(
           'Knowledge link upgrade stopped. Reopen to retry or run migrateKnowledgeLinkIndexes for details.',
         ),

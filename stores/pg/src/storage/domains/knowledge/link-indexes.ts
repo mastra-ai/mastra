@@ -92,30 +92,54 @@ export async function verifiedLinkIndexes(db: Queryable, schema?: string) {
   return true;
 }
 
-/** Dedicated maintenance session. Never call from init or inside a transaction. */
+type BuildMode = 'transaction' | 'concurrent';
+
+/** Checks out its own client. Only concurrent builds require session affinity. */
 export async function migrateLinkIndexes(
   db: DbClient,
   schema: string | undefined,
   activate: boolean,
   lockTimeoutMs = 5000,
   background = false,
+  mode: BuildMode = 'transaction',
 ) {
   if (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 2_147_483_647) {
     throw new RangeError('lockTimeoutMs must be an integer between 1 and 2147483647');
   }
   const client = await db.connect();
   const table = (name: string) => qualify(schema, name);
+  const concurrent = mode === 'concurrent';
   try {
-    await client.query(`SELECT set_config('lock_timeout', $1, false)`, [`${lockTimeoutMs}ms`]);
+    if (concurrent) return await build();
+    await client.query('BEGIN');
+    try {
+      await build();
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
+  } finally {
+    // Discard the client even on a failed rollback or an interrupted concurrent build.
+    client.release(true);
+  }
+
+  async function build() {
+    await client.query(`SELECT set_config('lock_timeout', $1, ${!concurrent})`, [`${lockTimeoutMs}ms`]);
+    const lock = concurrent ? 'advisory_lock' : 'advisory_xact_lock';
     // Initialization on another replica must not queue behind the concurrent index builds.
     const lockKey = "hashtext('knowledge-link-upgrade'),hashtext(coalesce($1::text,current_schema()::text))";
     if (background) {
-      const election = await client.query(`SELECT pg_try_advisory_lock(${lockKey}) AS won`, [schema ?? null]);
+      const election = await client.query(`SELECT pg_try_${lock}(${lockKey}) AS won`, [schema ?? null]);
       if (!election.rows[0]?.won) return;
     } else {
-      await client.query(`SELECT pg_advisory_lock(${lockKey})`, [schema ?? null]);
+      await client.query(`SELECT pg_${lock}(${lockKey})`, [schema ?? null]);
+    }
+    // Transactional builds retain table locks through activation. Serialize with schema initialization
+    // before touching the state or link tables so concurrent openers cannot lock them in reverse order.
+    if (!background || !concurrent) {
       for (const prefix of ['mastra-knowledge-schema', 'mastra-knowledge-sequences-schema'])
-        await client.query('SELECT pg_advisory_lock(hashtext($1))', [`${prefix}:${schema ?? ''}`]);
+        await client.query(`SELECT pg_${lock}(hashtext($1))`, [`${prefix}:${schema ?? ''}`]);
     }
     if (await verifiedLinkIndexes(client, schema)) return;
     // Dropping the old primary keys must not break replication or dependent foreign keys.
@@ -134,10 +158,14 @@ export async function migrateLinkIndexes(
       const result = await client.query(`UPDATE ${table(state)} SET "linkLimits"=$1 WHERE id='knowledge'`, [phase]);
       if (result.rowCount !== 1) throw new Error('Initialize Knowledge before migrating its link indexes');
     };
-    await client.query(
-      `ALTER TABLE ${table(state)} ADD COLUMN IF NOT EXISTS "linkLimits" text NOT NULL DEFAULT 'legacy'`,
-    );
-    await mark('preparing');
+    // In a transaction, defer the exclusive state-table lock until the indexes are ready.
+    const prepare = async () => {
+      await client.query(
+        `ALTER TABLE ${table(state)} ADD COLUMN IF NOT EXISTS "linkLimits" text NOT NULL DEFAULT 'legacy'`,
+      );
+      await mark('preparing');
+    };
+    if (concurrent) await prepare();
     for (const source of [page, item]) {
       const keys = source === page ? '"fromPageId"' : '"sequenceId", "itemId"';
       const duplicates = await client.query(
@@ -150,9 +178,9 @@ export async function migrateLinkIndexes(
       if (row) {
         checkIndex(row, index);
         if (row.valid) continue;
-        await client.query(`DROP INDEX CONCURRENTLY ${table(index.name)}`);
+        await client.query(`DROP INDEX ${concurrent ? 'CONCURRENTLY ' : ''}${table(index.name)}`);
       }
-      await client.query(definition(index, schema, true));
+      await client.query(definition(index, schema, concurrent));
     }
     const rebuilt = await verify(client, schema, 'rebuilt');
     for (const row of rebuilt) {
@@ -160,23 +188,26 @@ export async function migrateLinkIndexes(
       if (row.pk) {
         await client.query(`ALTER TABLE ${table(row.source)} DROP CONSTRAINT ${quote(row.constraint_name)}`);
       } else {
-        await client.query(`DROP INDEX CONCURRENTLY ${table(row.name)}`);
+        await client.query(`DROP INDEX ${concurrent ? 'CONCURRENTLY ' : ''}${table(row.name)}`);
       }
     }
     await verify(client, schema);
+    if (!concurrent) await prepare();
     await mark('verified');
     if (activate) await mark('active');
-  } finally {
-    // Discard the dedicated session, releasing both advisory locks even after an interrupted build.
-    client.release(true);
   }
 }
 
 /** Release the session before backing off. A later open resumes interrupted work. */
-export function upgradeInBackground(db: DbClient, schema: string | undefined, onFailure: () => void) {
+export function upgradeInBackground(
+  db: DbClient,
+  schema: string | undefined,
+  mode: BuildMode | undefined,
+  onFailure: () => void,
+) {
   function schedule(delay: number, attempt: number) {
     setTimeout(() => {
-      void migrateLinkIndexes(db, schema, true, 250, true).catch((error: unknown) => {
+      void migrateLinkIndexes(db, schema, true, 250, true, mode).catch((error: unknown) => {
         if (typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03' && attempt < 5) {
           schedule(500 * 2 ** attempt, attempt + 1);
         } else onFailure();

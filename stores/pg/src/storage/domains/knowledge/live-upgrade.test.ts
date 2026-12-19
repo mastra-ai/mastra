@@ -112,18 +112,21 @@ it('elects one migrator across two processes', async () => {
 for (const mode of [undefined, 'concurrent'] as const) {
   it(`uses only ${mode ?? 'transaction-scoped'} build statements on initialization`, async () => {
     const writer = new Pool({ connectionString });
-    const queries: string[] = [];
+    const queries: Array<() => string[]> = [];
     writer.on('connect', client => {
-      const submit = client.query.bind(client);
-      vi.spyOn(client, 'query').mockImplementation((...args) => {
-        queries.push(String(args[0]));
-        return submit(...args);
-      });
+      const query = vi.spyOn(client, 'query');
+      queries.push(() => query.mock.calls.map(args => String(args[0])));
     });
     try {
-      await new PostgresStore({ id: 'mode', pool: writer, schemaName, knowledgeLinkIndexBuild: mode }).initKnowledge();
+      await new PostgresStore({
+        id: 'mode',
+        disableInit: true,
+        pool: writer,
+        schemaName,
+        knowledgeLinkIndexBuild: mode,
+      }).initKnowledge();
       await activated();
-      const sql = queries.join('\n');
+      const sql = queries.flatMap(read => read()).join('\n');
       if (mode === 'concurrent') {
         expect(sql).toContain('pg_try_advisory_lock(');
         expect(sql).toContain('INDEX CONCURRENTLY');
