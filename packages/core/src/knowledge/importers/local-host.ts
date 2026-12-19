@@ -626,8 +626,9 @@ export function createLocalKnowledgeImporterHost(
   const reclaimStaleRuns = async (tx: KnowledgeStorage, bindingId: string) => {
     const importers = tx.importers!;
     const ended: string[] = [];
-    const ids = isCheckedImportTransaction(tx)
-      ? await verifiedRunningImportIds(tx, bindingId)
+    const checked = checkedImporterView(tx);
+    const ids = checked
+      ? await verifiedRunningImportIds(checked, bindingId)
       : (await importers.listRuns(bindingId)).filter(row => row.status === 'running').map(row => row.id);
     for (const id of ids) {
       const run = await importers.lockRun(id);
