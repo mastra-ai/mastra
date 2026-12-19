@@ -2520,8 +2520,8 @@ importers:
         specifier: ^6.2.12
         version: 6.2.15
       posthog-node:
-        specifier: ^5.57.1
-        version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
+        specifier: ^6.10.0
+        version: 6.10.3(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2805,8 +2805,8 @@ importers:
         specifier: ^0.5.29
         version: 0.5.29
       posthog-node:
-        specifier: ^5.57.1
-        version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
+        specifier: ^6.10.0
+        version: 6.10.3(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
       smol-toml:
         specifier: 1.9.0
         version: 1.9.0
@@ -2950,8 +2950,8 @@ importers:
         specifier: ^1.1.1
         version: 1.1.1
       posthog-node:
-        specifier: ^5.57.1
-        version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
+        specifier: ^6.10.0
+        version: 6.10.3(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
       strip-ansi:
         specifier: ^7.2.0
         version: 7.2.0
@@ -3607,8 +3607,8 @@ importers:
         specifier: workspace:*
         version: link:../mastra
       posthog-node:
-        specifier: ^5.57.1
-        version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
+        specifier: ^6.10.0
+        version: 6.10.3(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -4582,8 +4582,8 @@ importers:
         specifier: ^1.1.1
         version: 1.1.1
       posthog-node:
-        specifier: ^5.57.1
-        version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
+        specifier: ^6.10.0
+        version: 6.10.3(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
       semver:
         specifier: ^7.8.5
         version: 7.8.6
@@ -4849,8 +4849,8 @@ importers:
         specifier: ^4.0.7
         version: 4.0.7
       posthog-node:
-        specifier: ^5.57.1
-        version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
+        specifier: ^6.10.0
+        version: 6.10.3(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
       re2js:
         specifier: ^2.9.0
         version: 2.9.1
@@ -5084,8 +5084,8 @@ importers:
         specifier: workspace:^
         version: link:../cli
       posthog-node:
-        specifier: ^5.57.1
-        version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
+        specifier: ^6.10.0
+        version: 6.10.3(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
       tinyexec:
         specifier: ^1.3.1
         version: 1.5.1
@@ -19372,8 +19372,8 @@ packages:
   '@posthog/browser-common@0.10.4':
     resolution: {integrity: sha512-Pm+ZJJGTMtO2mk0Jrdtvz4bptP0QNpRJzBBR5RqfDnGeP2Y+dde8j4gi7/p+6Zp5Uqg3rwm5jW7WZICxVcxxuQ==}
 
-  '@posthog/core@1.62.1':
-    resolution: {integrity: sha512-IncceYaKKQ6kirQuUWATQOjg0nDc4QXKJdvDfpIYhcaYJJb9Nk8S5Xqs+QMfuRGQs4NbemNzds/m+FyPRGUqyA==}
+  '@posthog/core@1.73.8':
+    resolution: {integrity: sha512-1SBNLY71Mu8wRltxMxCzt5Lx6FyR5OSmAVWDyo7zHQhXsxGK+ty7N2bZwls2nSdw7wTakxS907UdWEe2iAvD9Q==}
 
   '@posthog/react@1.11.3':
     resolution: {integrity: sha512-YqvZb2y9jh/yW0ojUtAns0l4yHWqpu+5UeIBxZlXpyGuWlh8M4siXRMtqhEh1BKfqp6Sq2usdsQCuoUzx1QFWQ==}
@@ -19385,8 +19385,8 @@ packages:
       '@types/react':
         optional: true
 
-  '@posthog/types@1.419.0':
-    resolution: {integrity: sha512-XX7zRYt/vK8AzaD6V+oDquAzacZf5exJv971dja9En8Qf6g84Qvc3rpT0w6hDYYLWrjaSSkdjFfvvoXI0ouJDg==}
+  '@posthog/types@1.430.1':
+    resolution: {integrity: sha512-hTps6AqUQPC1ojGCfbPcniCUn3B+mXAx5a7rSMC3VTeyvrTqJe1wz3zmN4rEari6KjhYDvYKgW5D92hqvdqNdQ==}
 
   '@qdrant/js-client-rest@1.20.0':
     resolution: {integrity: sha512-NhvW4z3rbxYc1e+ksHci5hE8vNBpbi5YoB7z3dzaVcskM2el7O/exNg5fclAN+G5MXn/TRx2Rcie8YTXo2YQdg==}
@@ -26720,10 +26720,6 @@ packages:
   import-in-the-middle@1.15.0:
     resolution: {integrity: sha512-bpQy+CrsRmYmoPMAE/0G33iwRqwW4ouqdRg8jgbH3aKuCtOc8lxgmYXg2dMM92CRiGP660EtBcymH/eVUpCSaA==}
 
-  import-in-the-middle@3.5.3:
-    resolution: {integrity: sha512-usm/IiY63VtOyx/dm7uEoZV+EsanCDmwRUroQZIkFLGu1NVXZ8mZqIOhaN4QIJ7EsbMTuQbJXwCySCx+ozMA8g==}
-    engines: {node: '>=18'}
-
   import-in-the-middle@3.7.2:
     resolution: {integrity: sha512-tBo4Mp1GpNam7jDZqMTKPW0ahC5EtlitIRU5O6Bfbk+GXC7ac6cwlQu2j/f7cevrXEisZQ+VlPMsDtvVJd4xoQ==}
     engines: {node: '>=18'}
@@ -29720,6 +29716,21 @@ packages:
       rxjs:
         optional: true
 
+  posthog-node@6.10.3:
+    resolution: {integrity: sha512-Hxdh+fAYXdAQ/YTnpXu9CctxT3bK3gPZgYHxZTZnYio4Y0btPp9Hu99Ce6ii7dy/99aE/eI2b/7EA0I4IkHSaw==}
+    engines: {node: '>=22.22.0'}
+    peerDependencies:
+      '@opentelemetry/api': ^1.2.0
+      '@react-email/render': ^2.1.0
+      rxjs: ^7.0.0
+    peerDependenciesMeta:
+      '@opentelemetry/api':
+        optional: true
+      '@react-email/render':
+        optional: true
+      rxjs:
+        optional: true
+
   postman-code-generators@2.1.1:
     resolution: {integrity: sha512-+egQK1Jf9a92QP23vRTKcDLOthIQmI7WI4czEsZq/wgguLMnVHJ26KlT8AVtpAdVw28hqUbHwicerYxRWCfjoA==}
     engines: {node: '>=18'}
@@ -31967,6 +31978,7 @@ packages:
 
   tw-animate-css@1.4.0:
     resolution: {integrity: sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ==}
+    deprecated: Versions prior to 1.5.0 are no longer maintained. Please update to version 1.5.0+
 
   tweetnacl@0.14.5:
     resolution: {integrity: sha512-KXXFFdAbFXY4geFIwoyNK+f5Z1b7swfXABfL7HXCmoIWMKU3dmS26672A4EeQtDzLKy7SXmfBu51JolvEKwtGA==}
@@ -42745,7 +42757,7 @@ snapshots:
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/api-logs': 0.220.0
-      import-in-the-middle: 3.5.3
+      import-in-the-middle: 3.7.2
       require-in-the-middle: 8.0.1(supports-color@10.2.2)
     transitivePeerDependencies:
       - supports-color
@@ -42754,7 +42766,7 @@ snapshots:
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@opentelemetry/api-logs': 0.220.0
-      import-in-the-middle: 3.5.3
+      import-in-the-middle: 3.7.2
       require-in-the-middle: 8.0.1(supports-color@10.2.2)
     transitivePeerDependencies:
       - supports-color
@@ -42763,7 +42775,7 @@ snapshots:
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/api-logs': 0.223.0
-      import-in-the-middle: 3.5.3
+      import-in-the-middle: 3.7.2
       require-in-the-middle: 8.0.1(supports-color@10.2.2)
     transitivePeerDependencies:
       - supports-color
@@ -42771,7 +42783,7 @@ snapshots:
   '@opentelemetry/instrumentation@0.300.0(@opentelemetry/api@1.10.0)(supports-color@10.2.2)':
     dependencies:
       '@opentelemetry/api': 1.10.0
-      import-in-the-middle: 3.5.3
+      import-in-the-middle: 3.7.2
       require-in-the-middle: 8.0.1(supports-color@10.2.2)
     transitivePeerDependencies:
       - supports-color
@@ -43983,16 +43995,16 @@ snapshots:
 
   '@posthog/browser-common@0.10.4':
     dependencies:
-      '@posthog/core': 1.62.1
-      '@posthog/types': 1.419.0
+      '@posthog/core': 1.73.8
+      '@posthog/types': 1.430.1
       dompurify: 3.5.1
       preact: 10.29.8
     transitivePeerDependencies:
       - preact-render-to-string
 
-  '@posthog/core@1.62.1':
+  '@posthog/core@1.73.8':
     dependencies:
-      '@posthog/types': 1.419.0
+      '@posthog/types': 1.430.1
 
   '@posthog/react@1.11.3(@types/react@19.3.0)(posthog-js@1.445.0(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)':
     dependencies:
@@ -44001,7 +44013,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
 
-  '@posthog/types@1.419.0': {}
+  '@posthog/types@1.430.1': {}
 
   '@qdrant/js-client-rest@1.20.0(typescript@7.0.2)':
     dependencies:
@@ -44900,7 +44912,7 @@ snapshots:
       '@sentry/conventions': 0.16.0
       '@sentry/core': 10.78.0
       '@sentry/opentelemetry': 10.78.0(@opentelemetry/api@1.9.1)(@opentelemetry/core@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))
-      import-in-the-middle: 3.5.3
+      import-in-the-middle: 3.7.2
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       '@opentelemetry/core': 2.12.0(@opentelemetry/api@1.10.0)
@@ -44918,7 +44930,7 @@ snapshots:
       '@sentry/node-core': 10.78.0(@opentelemetry/api@1.9.1)(@opentelemetry/core@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.220.0(@opentelemetry/api@1.9.1)(supports-color@10.2.2))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))
       '@sentry/opentelemetry': 10.78.0(@opentelemetry/api@1.9.1)(@opentelemetry/core@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))
       '@sentry/server-utils': 10.78.0
-      import-in-the-middle: 3.5.3
+      import-in-the-middle: 3.7.2
     transitivePeerDependencies:
       - '@opentelemetry/core'
       - '@opentelemetry/exporter-trace-otlp-http'
@@ -51955,12 +51967,6 @@ snapshots:
       cjs-module-lexer: 2.2.1
       module-details-from-path: 1.0.4
 
-  import-in-the-middle@3.5.3:
-    dependencies:
-      cjs-module-lexer: 2.2.1
-      es-module-lexer: 3.0.4
-      module-details-from-path: 1.0.4
-
   import-in-the-middle@3.7.2:
     dependencies:
       cjs-module-lexer: 2.2.1
@@ -55710,8 +55716,8 @@ snapshots:
   posthog-js@1.445.0(@types/react@19.3.0)(react@19.3.1):
     dependencies:
       '@posthog/browser-common': 0.10.4
-      '@posthog/core': 1.62.1
-      '@posthog/types': 1.419.0
+      '@posthog/core': 1.73.8
+      '@posthog/types': 1.430.1
       core-js: 3.51.0
       dompurify: 3.5.1
       fflate: 0.4.9
@@ -55727,7 +55733,14 @@ snapshots:
 
   posthog-node@5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2):
     dependencies:
-      '@posthog/core': 1.62.1
+      '@posthog/core': 1.73.8
+    optionalDependencies:
+      '@opentelemetry/api': 1.10.0
+      rxjs: 7.8.2
+
+  posthog-node@6.10.3(@opentelemetry/api@1.10.0)(rxjs@7.8.2):
+    dependencies:
+      '@posthog/core': 1.73.8
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
       rxjs: 7.8.2

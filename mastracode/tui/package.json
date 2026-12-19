@@ -127,7 +127,7 @@
     "execa": "^9.6.1",
     "highlight.js": "^10.7.3",
     "jsonriver": "^1.1.1",
-    "posthog-node": "^5.57.1",
+    "posthog-node": "^6.10.0",
     "strip-ansi": "^7.2.0",
     "tokenx": "^1.6.0",
     "vscode-jsonrpc": "^8.2.1",
