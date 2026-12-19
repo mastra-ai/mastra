@@ -47,7 +47,6 @@ const nodeReads = new Set<PropertyKey>([
 // New adapter methods must be classified before they can run on a checked view.
 const reads = new Set<PropertyKey>([
   'getStorageIsolationKey',
-  'getCapabilities',
   'lockStructure',
   'inspectSchema',
   'readIndexRecords',
@@ -186,7 +185,7 @@ function batch(write: KnowledgePageWrite): Entity[] {
   }
 }
 
-/** Internal conformance seam. No public config can enable withdrawal. */
+/** Wrap each opened store after ledger provisioning. Hosts must route all operations through the returned view. */
 export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Resolver): Promise<KnowledgeStorage> {
   await requireLedger(store).requireReady();
   if (typeof resolve !== 'function') return unsupported();
@@ -372,6 +371,8 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
     const checked = new Proxy(raw, {
       get(target, key) {
         if (key === 'withdrawals') return ledger;
+        if (key === 'getCapabilities')
+          return () => ({ ...target.getCapabilities(), supportsIndexRecords: false, supportsExplicitReset: false });
         if (key === 'importers') return importers;
         if (key === resolver) return resolve;
         if (key === 'sequences') return sequences;
@@ -379,7 +380,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
         const value = Reflect.get(target, key);
         if (typeof value !== 'function') return value;
         if (!reads.has(key)) return unsupported;
-        if (['getStorageIsolationKey', 'getCapabilities', 'lockStructure', 'inspectSchema'].includes(String(key)))
+        if (['getStorageIsolationKey', 'lockStructure', 'inspectSchema'].includes(String(key)))
           return value.bind(target);
         return (...args: unknown[]) =>
           run([], async tx => {

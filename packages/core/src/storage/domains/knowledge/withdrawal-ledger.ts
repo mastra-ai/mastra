@@ -2,6 +2,7 @@ import type { KnowledgeStorage } from './base';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 
 export type Resolver = (sourceId: string, externalId?: string) => string | Promise<string>;
+/** Resolve stable source identities with a non-extractable HMAC-SHA-256 key scoped to one provider and namespace. */
 export function withdrawalResolver(
   key: CryptoKey,
   config: { tenant: string; provider: string; namespace: string; keyVersion: string },
