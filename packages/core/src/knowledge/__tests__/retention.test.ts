@@ -62,6 +62,35 @@ describe('retention dry run', () => {
     const { previewRetention } = await import('../../storage');
     return store.transaction(tx => previewRetention(tx, snapshot, cutoff));
   }
+  it('verifies tombstones without requesting live page content and never infers deletion from absence', async () => {
+    const { previewRetention } = await import('../../storage');
+    const group = snapshot.groups[0]!;
+    snapshot.groups = [
+      group,
+      {
+        ...group,
+        id: 'missing',
+        members: [{ ...group.members[0]!, entity: { kind: 'page', id: 'absent' } }],
+      },
+    ];
+    const preview = await store.transaction(tx =>
+      previewRetention(
+        new Proxy(tx, {
+          get(target, key) {
+            if (key === 'getPage') throw new Error('Retention requested live page content');
+            return Reflect.get(target, key);
+          },
+        }),
+        snapshot,
+        snapshot.now,
+      ),
+    );
+    expect(preview.groups).toEqual([
+      { id: 'g', reason: 'candidate' },
+      { id: 'missing', reason: 'unknown' },
+    ]);
+    expect(await rawStore.transaction(tx => previewRetention(tx, snapshot, snapshot.now))).toEqual(preview);
+  });
   it.each(['member', 'source'])(
     'protects an already-withdrawn %s even with a fresh stamp on raw storage',
     async target => {
