@@ -23,6 +23,7 @@
   "packages/cli/src/commands/gateway/gateway.test.ts": "spawns the CLI, which imports built workspace packages",
   "packages/cli/src/commands/platform/platform-commands.test.ts": "spawns the CLI, which imports built workspace packages",
   "packages/core/src/storage/bundle.test.ts": "bundles the built storage entry with rollup",
+  "packages/core/src/storage/retention-interop.test.ts": "mixes the built ESM and CommonJS storage entry points",
   "packages/core/src/storage/trace-aggregate-limits-browser-entry.test.ts": "loads the built entry through the package exports",
   "packages/core/src/storage/trace-query-text-browser-entry.test.ts": "loads the built entry through the package exports",
   "packages/deployer/src/build/analyze.test.ts": "bundles against @mastra/core's dist",

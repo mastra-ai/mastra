@@ -5,6 +5,7 @@ export * from './legacy';
 export * from './importers';
 export * from './sequences';
 export * from './schemas';
+export { previewRetention, recheckRetention, type RetentionSnapshot } from './retention';
 export type {
   KnowledgeIndexCommit,
   KnowledgeIndexList,
