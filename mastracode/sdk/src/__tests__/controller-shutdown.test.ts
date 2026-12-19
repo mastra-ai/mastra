@@ -354,6 +354,31 @@ describe('createSession() while shutdown() runs', () => {
     await expect(code.shutdown()).rejects.toMatchObject({ errors: expect.arrayContaining([failure]) });
     await expect(creation).rejects.toThrow('Mastra Code is shutting down');
   });
+
+  it('waits for a session deletion another caller already started', async () => {
+    const { directory, settingsPath } = scratch();
+    const code = await boot(directory, settingsPath);
+    let deletionFinished = false;
+    const release = code.session.thread.clearAndReleaseLock.bind(code.session.thread);
+    vi.spyOn(code.session.thread, 'clearAndReleaseLock').mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      await release();
+      deletionFinished = true;
+    });
+    const close = LibSQLStore.prototype.close;
+    const deletionFinishedAtClose: boolean[] = [];
+    vi.spyOn(LibSQLStore.prototype, 'close').mockImplementation(async function (this: LibSQLStore) {
+      deletionFinishedAtClose.push(deletionFinished);
+      return close.call(this);
+    });
+
+    const deletion = code.controller.deleteSession({ sessionId: code.session.identity.getId() });
+    await code.shutdown();
+
+    expect(deletionFinishedAtClose).toContain(true);
+    expect(deletionFinishedAtClose).not.toContain(false);
+    await expect(deletion).resolves.toBe(true);
+  });
 });
 
 const pgUrl = process.env.MASTRACODE_TEST_PG_URL;

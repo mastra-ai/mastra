@@ -2177,8 +2177,16 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     // keeps it out of the user's rules and below any rule they set for `execute`.
     if (codeMode) session.grantTool('execute');
   });
+  // Settles when core finishes a session's deletion, including one this module did not start.
+  const sessionDeleted = new WeakMap<Session<MastraCodeState>, { promise: Promise<void>; resolve: () => void }>();
+  controller.onSessionCreated(session => {
+    let resolve!: () => void;
+    const promise = new Promise<void>(r => (resolve = r));
+    sessionDeleted.set(session, { promise, resolve });
+  });
   controller.onSessionDeleted(session => {
     liveSessions.delete(session);
+    sessionDeleted.get(session)?.resolve();
   });
 
   const sessionPeerCleanup = new WeakMap<Session<MastraCodeState>, () => void>();
@@ -2291,6 +2299,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     await Promise.allSettled([...pendingSessionCreations]);
     const sessions = [...liveSessions];
     await settle(...sessions.map(session => () => controller.deleteSession({ sessionId: session.identity.getId() })));
+    // deleteSession() returns false at once when another caller's deletion is already running; wait for it too.
+    await Promise.all(sessions.map(session => sessionDeleted.get(session)?.promise));
     errors.push(...racedTeardownErrors.splice(0));
 
     await settle(
