@@ -769,7 +769,10 @@ type InputShared_Type_20 =
   | 'executionSource'
   | 'serviceName'
   | 'threadId'
-  | 'resourceId';
+  | 'resourceId'
+  | 'userId'
+  | 'organizationId'
+  | 'sessionId';
 
 type InputShared_Type_21 = {
   /** Filter by timestamp range */
