@@ -55,7 +55,7 @@ export async function validateKnowledgePageRecord({
     return await pageRecord(storage, schemas, input, { current, parent, expectedVersion });
   } catch (error) {
     if (error instanceof KnowledgeSequenceItemPropertiesError) {
-      const field = error.key === 'type' ? 'type' : `properties.${error.key}`;
+      const field = error.invalidType ? 'type' : `properties.${error.key}`;
       throw new PageRecordInvalidError(field, `Invalid page field: ${field}.`);
     }
     if (error instanceof KnowledgeSequenceSchemaInvalidError) {
