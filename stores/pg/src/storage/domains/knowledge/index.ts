@@ -10,7 +10,14 @@ import type { TxClient } from '../../client';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
-import { migrateLinkIndexes, verifiedLinkIndexes, upgradeInBackground } from './link-indexes';
+import {
+  checkLegacyLayout,
+  knowledgeClient,
+  KnowledgeCompatibilityError,
+  migrateLinkIndexes,
+  verifiedLinkIndexes,
+  upgradeInBackground,
+} from './link-indexes';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
 import {
   inspectPgKnowledgePagesSchema,
@@ -186,6 +193,7 @@ export class KnowledgePG extends KnowledgeStorage {
     ].map(statement => `${statement};`);
   }
 
+  readonly #raw: DbClient;
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #pages: PgKnowledgePages;
@@ -201,7 +209,9 @@ export class KnowledgePG extends KnowledgeStorage {
   readonly #build: KnowledgeConfig['knowledgeLinkIndexBuild'];
   constructor(config: KnowledgeConfig) {
     super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
-    const { client, schemaName } = resolvePgConfig(config);
+    const { client: raw, schemaName } = resolvePgConfig(config);
+    this.#raw = raw;
+    const client = raw instanceof TransactionDbClient ? raw : knowledgeClient(raw, schemaName);
     this.#client = client;
     this.#schemaName = schemaName;
     this.#build = config.knowledgeLinkIndexBuild;
@@ -296,6 +306,7 @@ export class KnowledgePG extends KnowledgeStorage {
     },
   ) {
     const { client, schemaName } = resolvePgConfig(config);
+    if (!coreFeatures.has('knowledge-page-limits')) throw new KnowledgeCompatibilityError();
     await migrateLinkIndexes(
       client,
       schemaName,
@@ -310,6 +321,7 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#checkLimits(this.#autoMigrate === true);
   }
   #checkLimits(migrate: boolean) {
+    if (!coreFeatures.has('knowledge-page-limits')) return checkLegacyLayout(this.#raw, this.#schemaName, true);
     return (this.#verification ??= this.#verify(migrate).catch(error => {
       this.#verification = undefined;
       throw error;
@@ -337,8 +349,21 @@ export class KnowledgePG extends KnowledgeStorage {
     }
   }
   async init(): Promise<void> {
-    await initPgKnowledgePagesSchema(this.#client, this.#schemaName);
-    await this.#sequences?.init();
+    await checkLegacyLayout(this.#raw, this.#schemaName);
+    if (this.#sequences && this.#raw !== this.#client) {
+      // Legacy admission requires both layouts. Never commit page tables alone on a failed first attempt.
+      const sequences = await this.#raw.tx(async tx => {
+        const client = new TransactionDbClient(tx);
+        await initPgKnowledgePagesSchema(client, this.#schemaName);
+        const view = new PgKnowledgeSequences({ client, schemaName: this.#schemaName });
+        await view.init();
+        return view;
+      });
+      this.#sequences.sharesTablesWith(sequences);
+    } else {
+      await initPgKnowledgePagesSchema(this.#raw, this.#schemaName);
+      await this.#sequences?.init();
+    }
     this.#verification = undefined;
     await this.#checkLimits(this.#autoMigrate !== false);
   }
