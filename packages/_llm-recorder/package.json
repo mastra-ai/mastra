@@ -52,7 +52,7 @@
   },
   "dependencies": {
     "diff": "^9.0.0",
-    "msw": "^2.15.0",
+    "msw": "^3.0.11",
     "string-similarity": "^4.0.4"
   },
   "homepage": "https://mastra.ai",

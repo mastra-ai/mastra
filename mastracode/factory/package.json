@@ -91,7 +91,7 @@
     "@mastra/pg": "workspace:*",
     "@mastra/redis-streams": "workspace:*",
     "@types/node": "22.20.8",
-    "msw": "^2.12.11",
+    "msw": "^3.0.11",
     "tsdown": "0.23.10",
     "typescript": "catalog:ts6",
     "vitest": "catalog:"
