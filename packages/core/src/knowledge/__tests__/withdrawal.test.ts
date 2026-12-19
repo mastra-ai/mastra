@@ -829,6 +829,33 @@ describe('withdrawal transactions', () => {
     const read = () => store.transaction(tx => verifiedImportFlush(tx, flush, check));
     expect((await read())?.stored?.receipt).toEqual(receipt);
     expect(check).toHaveBeenCalledWith('b');
+    const hidden = await store.createPage({ parentId: scopeId, name: 'Hidden', provenance });
+    const child = await store.createPage({ parentId: hidden.id, name: 'Nested', provenance });
+    const visible = await store.createPage({ parentId: scopeId, name: 'Visible', provenance });
+    for (const row of [hidden, child, visible])
+      await store.replacePageBodyLinks({ pageId: row.id, links: [{ ref: 'docs', toPageId: pageId, count: 1 }] });
+    const links = { toPageIds: [pageId] };
+    expect(await sibling.listPageBodyLinkSources(links)).toHaveLength(3);
+    await store.transaction(tx =>
+      tx.withdrawals!.mark({ groupId: 'elsewhere', entities: [ref(hidden.id).entity], sources: [] }),
+    );
+    await store.transaction(async tx => {
+      const view = (await verifiedImportFlush(tx, flush, check))!.storage;
+      expect(await view.listPageBodyLinkSources(links)).toEqual([visible.id]);
+      await expect(tx.listPageBodyLinkSources(links)).rejects.toMatchObject(uncertain);
+      await expect(tx.getLastChildPositions!({ parentIds: [scopeId] })).rejects.toMatchObject(uncertain);
+    });
+    const next: KnowledgeImporterOp[] = [{ op: 'upsert', item: { sourceId: 'new', title: 'Next', body: 'more' } }];
+    expect(
+      (
+        await host.flush({
+          ...flush,
+          seq: flush.seq + 1,
+          ops: next,
+          digest: await knowledgeImporterFlushDigest({ ops: next }),
+        })
+      ).refused,
+    ).toEqual([]);
     check.mockResolvedValue('other');
     await expect(read()).rejects.toMatchObject(uncertain);
     await store.transaction(tx => tx.withdrawals!.mark({ groupId: 'g', entities: [], sources: [source('source')] }));
