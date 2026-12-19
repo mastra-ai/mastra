@@ -1295,6 +1295,7 @@ describe('PgVector', () => {
           // A new instance (like after a restart) finds the index already built.
           const restarted = new PgVector({ connectionString, id: 'pg-metadata-idx-cache' });
           try {
+            await (restarted as any).cacheWarmupPromise;
             await restarted.createIndex(options);
             const connect = vi.spyOn(restarted.pool, 'connect');
             await restarted.createIndex(options);

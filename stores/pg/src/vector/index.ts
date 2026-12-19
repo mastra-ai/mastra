@@ -1345,16 +1345,16 @@ export class PgVector extends MastraVector<PGVectorFilter> {
           }
           this.indexVectorTypes.set(indexName, vectorType);
 
+          this.createdIndexes.set(indexName, indexCacheKey);
+
           if (buildIndex) {
-            await this.setupIndex({ indexName, metric, indexConfig, vectorType }, client);
+            // Passing metadataIndexes keeps the key setupIndex caches for an existing index in step with this call
+            await this.setupIndex({ indexName, metric, indexConfig, vectorType }, client, metadataIndexes);
           }
 
           if (metadataIndexes?.length) {
             await this.createMetadataIndexes(client, tableName, indexName, metadataIndexes);
           }
-          // Set last: setupIndex caches a key without metadataIndexes, which would make every
-          // later call with metadataIndexes miss the cache and rerun the full create path.
-          this.createdIndexes.set(indexName, indexCacheKey);
         } catch (error: any) {
           this.createdIndexes.delete(indexName);
           this.namespaceReadyIndexes.delete(indexName);
@@ -1408,6 +1408,7 @@ export class PgVector extends MastraVector<PGVectorFilter> {
   private async setupIndex(
     { indexName, metric, indexConfig, vectorType = 'vector' }: PgDefineIndexParams,
     client: pg.PoolClient,
+    metadataIndexes?: string[],
   ) {
     const mutex = this.getMutexByName(`build-${indexName}`);
     // Use async-mutex instead of advisory lock for perf (over 2x as fast)
@@ -1469,6 +1470,7 @@ export class PgVector extends MastraVector<PGVectorFilter> {
               type: existingIndexInfo.type,
               metric: existingIndexInfo.metric,
               vectorType: existingIndexInfo.vectorType,
+              metadataIndexes,
             });
             this.createdIndexes.set(indexName, cacheKey);
             this.indexVectorTypes.set(indexName, existingIndexInfo.vectorType);
@@ -1498,6 +1500,7 @@ export class PgVector extends MastraVector<PGVectorFilter> {
             type: existingIndexInfo.type,
             metric: existingIndexInfo.metric,
             vectorType: existingIndexInfo.vectorType,
+            metadataIndexes,
           });
           this.createdIndexes.set(indexName, cacheKey);
           this.indexVectorTypes.set(indexName, existingIndexInfo.vectorType);
