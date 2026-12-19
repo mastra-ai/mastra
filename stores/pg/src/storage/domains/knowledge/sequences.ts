@@ -26,6 +26,7 @@ import type {
 import type { DbClient, TxClient } from '../../client';
 import { freshLinkIndexes } from './link-indexes';
 import { escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
+import { runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 
@@ -345,6 +346,7 @@ function typeSql(alias: string, filter: { types: string[]; untyped: boolean }, a
 export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   readonly #client: DbClient;
   readonly #schemaName?: string;
+  readonly #setupLockTimeoutMs?: number;
   readonly #t: ReturnType<typeof tables>;
   /**
    * Set once the item link tables are known to exist: tables are never dropped outside a reset.
@@ -353,20 +355,20 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   #provisioned = { itemLinks: false, sequences: false };
   #committed?: { itemLinks: boolean; sequences: boolean };
 
-  constructor(config: { client: DbClient; schemaName?: string }) {
+  constructor(config: { client: DbClient; schemaName?: string; setupLockTimeoutMs?: number }) {
+    this.#setupLockTimeoutMs = config.setupLockTimeoutMs;
     this.#client = config.client;
     this.#schemaName = config.schemaName;
     this.#t = tables(config.schemaName);
   }
 
   async init(): Promise<void> {
-    await this.#client.tx(async tx => {
+    await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async (tx, ddl) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-sequences-schema:${this.#schemaName ?? ''}`,
       ]);
       const exists = await tx.query('SELECT to_regclass($1) IS NOT NULL AS present', [this.#t.itemLinks]);
-      for (const statement of pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present))
-        await tx.query(statement);
+      for (const statement of pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present)) await ddl(statement);
     });
     this.#provisioned.itemLinks = true;
     this.#provisioned.sequences = true;

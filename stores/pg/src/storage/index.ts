@@ -151,6 +151,7 @@ export function exportSchemas(schemaName?: string): string {
   return statements.join('\n');
 }
 // Export domain classes for direct use with MastraStorage composition
+export { PgKnowledgeSetupLockTimeoutError } from './domains/knowledge/setup';
 export { pgKnowledgeTransactionClient, KnowledgeCompatibilityError };
 export type { TxClient as PgKnowledgeTransactionClient } from './client';
 export {
@@ -276,6 +277,7 @@ export class PostgresStore extends MastraCompositeStore {
         workflowDefinitions: new WorkflowDefinitionsPG(domainConfig),
         memory: new MemoryPG(domainConfig),
         knowledge: new KnowledgePG({
+          knowledgeSetupLockTimeoutMs: config.knowledgeSetupLockTimeoutMs,
           knowledgeLinkIndexBuild: config.knowledgeLinkIndexBuild,
           autoMigrateKnowledgeLinkIndexes: config.autoMigrateKnowledgeLinkIndexes,
           ...domainConfig,

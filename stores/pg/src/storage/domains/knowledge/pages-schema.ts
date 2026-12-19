@@ -9,6 +9,7 @@ import type { KnowledgePagesSchemaInspection } from '@internal/core/knowledge-co
 
 import type { DbClient, TxClient } from '../../client';
 import { PG_KNOWLEDGE_PAGES_TABLES, pgKnowledgePagesDDL } from './pages';
+import { runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<DbClient, 'query'> | Pick<TxClient, 'query'>;
 
@@ -39,13 +40,32 @@ export function pgKnowledgeStateInsert(schemaName?: string): string {
 }
 
 /** Creates the schema-4 tables, refusing (with the reset message) over anything older. */
-export async function initPgKnowledgePagesSchema(client: DbClient, schemaName?: string): Promise<void> {
-  await client.tx(async tx => {
+export async function initPgKnowledgePagesSchema(
+  client: DbClient,
+  schemaName?: string,
+  timeoutMs?: number,
+): Promise<void> {
+  await setupPages(client, schemaName, timeoutMs, 'init');
+}
+
+async function setupPages(
+  client: DbClient,
+  schemaName: string | undefined,
+  timeoutMs: number | undefined,
+  mode: 'init' | 'reset',
+) {
+  await runKnowledgeSetup(client, timeoutMs, async (tx, ddl) => {
     await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`mastra-knowledge-schema:${schemaName ?? ''}`]);
+    if (mode === 'reset') {
+      const tables = [...KNOWLEDGE_RESETTABLE_TABLE_NAMES, PG_KNOWLEDGE_PAGES_TABLES.links]
+        .map(table => qualify(schemaName, table))
+        .join(', ');
+      await ddl(`DROP TABLE IF EXISTS ${tables} CASCADE`);
+    }
     // Knowledge before schema 4 was experimental and is not migrated: drop its tables, rows included.
     const drop = legacyKnowledgeTablesToDrop(await pgKnowledgeSnapshot(tx, schemaName));
     if (drop.length > 0) {
-      await tx.query(`DROP TABLE IF EXISTS ${drop.map(table => qualify(schemaName, table)).join(', ')} CASCADE`);
+      await ddl(`DROP TABLE IF EXISTS ${drop.map(table => qualify(schemaName, table)).join(', ')} CASCADE`);
     }
     const inspection = await inspectPgKnowledgePagesSchema(tx, schemaName);
     if (inspection.status === 'incompatible-reset-required') throw new PgKnowledgeResetRequiredError(inspection);
@@ -54,8 +74,8 @@ export async function initPgKnowledgePagesSchema(client: DbClient, schemaName?: 
       schemaName,
       !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.links),
     ))
-      await tx.query(statement);
-    await tx.query(pgKnowledgeStateInsert(schemaName));
+      await ddl(statement);
+    await ddl(pgKnowledgeStateInsert(schemaName));
   });
 }
 
@@ -82,10 +102,10 @@ async function pgKnowledgeSnapshot(
 }
 
 /** Drops exactly the Knowledge tables (never Memory's) and recreates schema 4. */
-export async function resetPgKnowledgePagesSchema(client: DbClient, schemaName?: string): Promise<void> {
-  const tables = [...KNOWLEDGE_RESETTABLE_TABLE_NAMES, PG_KNOWLEDGE_PAGES_TABLES.links]
-    .map(table => qualify(schemaName, table))
-    .join(', ');
-  await client.query(`DROP TABLE IF EXISTS ${tables} CASCADE`);
-  await initPgKnowledgePagesSchema(client, schemaName);
+export async function resetPgKnowledgePagesSchema(
+  client: DbClient,
+  schemaName?: string,
+  timeoutMs?: number,
+): Promise<void> {
+  await setupPages(client, schemaName, timeoutMs, 'reset');
 }
