@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
+import * as publicKnowledge from '../index';
 import { Knowledge, validateKnowledgePageRecord } from '../index';
 import { agentRunContext } from './agent-run-context';
 
@@ -233,6 +234,15 @@ describe('validateKnowledgePageRecord', () => {
     await expect(
       validateKnowledgePageRecord({ storage, propertySchemas, input: { ...facts, properties: { count: 'bad' } } }),
     ).rejects.toMatchObject({ name: 'PageRecordInvalidError', field: 'properties.count' });
+  });
+  it('lets a public entry point consumer narrow the error and read its field', async () => {
+    const storage = await setup().knowledge.getStorage();
+    const error = await publicKnowledge
+      .validateKnowledgePageRecord({ storage, propertySchemas, input: { ...facts, properties: { count: 'bad' } } })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(publicKnowledge.PageRecordInvalidError);
+    if (!(error instanceof publicKnowledge.PageRecordInvalidError)) throw error;
+    expect(error.field).toBe('properties.count');
   });
   it('distinguishes a missing page type from a property named type', async () => {
     const storage = await setup().knowledge.getStorage();
