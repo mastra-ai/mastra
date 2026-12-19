@@ -29,7 +29,7 @@
   ],
   "dependencies": {
     "@clack/prompts": "^1.8.1",
-    "commander": "^14.0.3",
+    "commander": "^15.1.0",
     "debug": "^4.4.3",
     "jscodeshift": "^17.4.0"
   },

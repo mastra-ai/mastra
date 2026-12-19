@@ -40,7 +40,7 @@
   "devDependencies": {
     "@internal/lint": "workspace:*",
     "@types/node": "22.20.8",
-    "commander": "^14.0.3",
+    "commander": "^15.1.0",
     "mastra": "workspace:^",
     "posthog-node": "^5.57.1",
     "tinyexec": "^1.3.1",
