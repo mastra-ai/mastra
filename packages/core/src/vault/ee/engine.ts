@@ -153,6 +153,11 @@ function ownersFor(scope: VaultScope, principal: VaultPrincipal): VaultSubject[]
   if (principal.agentId && scope.environmentId) owners.push({ kind: 'environment', id: scope.environmentId });
   return owners;
 }
+/** Strictly wider scopes than `scope`, most specific first: its project, then its org. */
+function userScopesAbove({ orgId, projectId, environmentId }: VaultScope): VaultScope[] {
+  if (projectId === undefined) return [];
+  return [...(environmentId !== undefined ? [{ orgId, projectId }] : []), { orgId }];
+}
 function ownerOf(input: {
   userId?: string;
   agentId?: string;
@@ -259,14 +264,31 @@ export class Vault implements VaultBroker {
   }
   /** The active, signed user- or agent-owned grant `grantId` that `principal` may use, or `undefined`. */
   async #parent(scope: VaultScope, principal: VaultPrincipal, grantId: string) {
-    const rows = await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners: ownersFor(scope, principal) });
-    const row = rows.find(r => r.id === grantId);
+    let row = (
+      await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners: ownersFor(scope, principal) })
+    ).find(r => r.id === grantId);
+    let at: VaultScope = scope;
+    // A user grant scoped to the org, or to the binding's project, covers the binding too.
+    if (!row && principal.userId !== undefined)
+      for (const wider of userScopesAbove(scope)) {
+        row = (
+          await this.#opts.storage.listActiveGrantsForOwners({
+            ...wider,
+            owners: [{ kind: 'user', id: principal.userId }],
+          })
+        ).find(r => r.id === grantId);
+        if (row) {
+          at = wider;
+          break;
+        }
+      }
     if (
       !row ||
       row.revokedAt ||
-      row.orgId !== scope.orgId ||
-      row.projectId !== scope.projectId ||
-      row.environmentId !== scope.environmentId ||
+      row.orgId !== at.orgId ||
+      row.projectId !== at.projectId ||
+      row.environmentId !== at.environmentId ||
+      (at !== scope && row.ownerKind !== 'user') ||
       !usableBy(row, principal) ||
       !(await this.#valid('grant', row))
     )
@@ -595,8 +617,8 @@ export class Vault implements VaultBroker {
     if (
       grant.revokedAt ||
       grant.orgId !== orgId ||
-      grant.projectId !== projectId ||
-      grant.environmentId !== environmentId ||
+      // #parent already checked a linked parent's scope, which may be the user's org-level grant.
+      (linkId === undefined && (grant.projectId !== projectId || grant.environmentId !== environmentId)) ||
       (linkId === undefined &&
         !allowed({ ownerKind: grant.owner.kind, ownerId: grant.owner.id, delegateAgentId: grant.delegateAgentId })) ||
       !grant.hosts.some(h => hostMatches(h, url.hostname))
