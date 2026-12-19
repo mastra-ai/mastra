@@ -25,6 +25,7 @@ import type {
   KnowledgePageStore,
 } from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
+import { redactCredential, redactError } from '../redact';
 import { handleImporterRun } from './importer-run';
 
 /**
@@ -373,9 +374,12 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       },
       body: encode({ input }),
       signal: AbortSignal.timeout(30_000),
-    });
-    const text = await response.text();
+    }).catch((error: unknown) => redactError(error, token));
+    const raw = await response.text();
     if (!response.ok) {
+      // Error responses can echo the bearer; classify the original body, then redact what errors expose.
+      const redact = (value: string) => redactCredential(value, token);
+      const text = redact(raw);
       let body: {
         name?: string;
         detail?: string;
@@ -394,15 +398,14 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         currentVersion?: unknown;
       } = {};
       try {
-        const parsed: unknown = JSON.parse(text);
+        const parsed: unknown = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') body = parsed;
       } catch {
         // Gateways can return non-JSON error pages.
       }
+      const detail = body.detail || body.error?.message || body.title;
       const message =
-        body.detail ||
-        body.error?.message ||
-        body.title ||
+        (typeof detail === 'string' && detail ? redact(detail) : undefined) ||
         (text
           ? `Knowledge request failed (${response.status}): ${text}`
           : `Knowledge request failed (${response.status})`);
@@ -447,8 +450,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         throw error;
       }
       if (name === 'KnowledgePageKeyConflictError') {
-        const key = typeof body.key === 'string' ? body.key : '';
-        const parentId = typeof body.parentId === 'string' ? body.parentId : '';
+        const key = typeof body.key === 'string' ? redact(body.key) : '';
+        const parentId = typeof body.parentId === 'string' ? redact(body.parentId) : '';
         const error = new KnowledgePageKeyConflictError(key, parentId);
         error.message = message;
         throw error;
@@ -464,7 +467,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         throw Object.assign(error, { status: response.status });
       }
       if (name === 'KnowledgeMoveTooLargeError') {
-        const pageId = typeof body.pageId === 'string' ? body.pageId : '';
+        const pageId = typeof body.pageId === 'string' ? redact(body.pageId) : '';
         const pages = typeof body.pages === 'number' ? body.pages : 0;
         const error = new KnowledgeMoveTooLargeError(pageId, pages);
         error.message = message;
@@ -480,7 +483,11 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    return decode<{ result?: unknown }>(text).result;
+    try {
+      return decode<{ result?: unknown }>(raw).result;
+    } catch (error) {
+      return redactError(error, token);
+    }
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
