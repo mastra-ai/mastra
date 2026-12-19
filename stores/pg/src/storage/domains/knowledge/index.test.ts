@@ -11,6 +11,7 @@ import {
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
   checkKnowledgeManifestUpgrade,
+  checkKnowledgeRecordUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSearchSnippetTests,
@@ -43,6 +44,61 @@ afterAll(async () => {
 });
 
 describe('KnowledgePG storage isolation', () => {
+  it('adds nullable record columns without changing existing pages or notes', async () => {
+    const schemaName = `knowledge_records_${process.pid}`;
+    const create = () => new KnowledgePG({ pool, schemaName });
+    const columns = async () =>
+      (
+        await pool.query(
+          `SELECT table_name,column_name,data_type,is_nullable,column_default FROM information_schema.columns WHERE table_schema=$1 AND column_name IN ('pageRecord','noteRecord') ORDER BY table_name`,
+          [schemaName],
+        )
+      ).rows;
+    try {
+      await pool.query(`CREATE SCHEMA "${schemaName}"`);
+      await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
+      const exported = await columns();
+      await checkKnowledgeRecordUpgrade(
+        create,
+        async () => {
+          expect(await columns()).toEqual([
+            {
+              table_name: 'mastra_knowledge_notes',
+              column_name: 'noteRecord',
+              data_type: 'text',
+              is_nullable: 'YES',
+              column_default: null,
+            },
+            {
+              table_name: 'mastra_knowledge_pages',
+              column_name: 'pageRecord',
+              data_type: 'text',
+              is_nullable: 'YES',
+              column_default: null,
+            },
+          ]);
+          expect(await columns()).toEqual(exported);
+        },
+        async () => {
+          await pool.query(
+            `ALTER TABLE "${schemaName}".mastra_knowledge_pages DROP COLUMN "pageRecord"; ALTER TABLE "${schemaName}".mastra_knowledge_notes DROP COLUMN "noteRecord"`,
+          );
+        },
+      );
+      for (const [table, column] of [
+        ['pages', 'pageRecord'],
+        ['notes', 'noteRecord'],
+      ]) {
+        expect(
+          (await pool.query(`SELECT 1 FROM "${schemaName}".mastra_knowledge_${table} WHERE "${column}" IS NOT NULL`))
+            .rows,
+        ).toEqual([]);
+      }
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
   it('clears sequences and pages together, so a failed page clear keeps every sequence', async () => {
     const schemaName = 'knowledge_clear_atomic_test';
     await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);

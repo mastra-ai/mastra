@@ -129,6 +129,11 @@ export const KNOWLEDGE_PAGE_UPGRADES: ReadonlyArray<{ needed: string; args: stri
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD COLUMN pageRecord LONGTEXT NULL'],
   },
   {
+    needed: `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_notes' AND column_name = 'noteRecord')`,
+    args: [],
+    apply: ['ALTER TABLE `mastra_knowledge_notes` ADD COLUMN noteRecord LONGTEXT NULL'],
+  },
+  {
     needed: MISSING_PAGE_INDEX,
     args: ['idx_kpages_path'],
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD KEY idx_kpages_path (path(255))'],
@@ -206,6 +211,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     updatedAt VARCHAR(32) NOT NULL,
     deletedAt VARCHAR(32) NULL,
     deletedBy VARCHAR(255) NULL,
+    noteRecord LONGTEXT NULL,
     KEY idx_knotes_page (pageId, createdAt, id)
   )`,
   `CREATE TABLE IF NOT EXISTS ${T.stamps} (
