@@ -355,7 +355,23 @@ Declare the pattern first. A concrete address with no matching pattern fails at 
 Knowledge scope "feature:acme:a" doesn't match a declared pattern; declare its pattern first.
 ```
 
-A concrete address can add `description`, `displayLabel`, `access`, `itemTypeAccess`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
+A concrete address can add `description`, `displayLabel`, `access`, `itemTypeAccess`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `pages` and the child names on the pattern. A concrete address can also list an existing child once under `children` to add rules for that address only:
+
+```typescript
+import type { KnowledgeScopeDeclarations } from '@mastra/core/knowledge'
+
+const scopes: KnowledgeScopeDeclarations = {
+  'agent:$agentId': {},
+  'org:$orgId': { children: [{ name: 'releases' }] },
+  'org:acme': {
+    children: [{ name: 'releases', access: [{ principal: 'agent:publisher', role: 'editor' }] }],
+  },
+}
+```
+
+This rule grants `agent:publisher` access to `org:acme/releases`, not to `org:acme` or `org:other/releases`. Rules on the pattern still apply.
+
+A `none` rule must remove a whole grant. Knowledge rejects a `none` rule on `org:acme/releases` if a pattern grants an agent access to releases across organizations. Use a separate grant for each organization instead.
 
 ## Item type access with `itemTypeAccess`
 

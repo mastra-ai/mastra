@@ -727,7 +727,9 @@ export class KnowledgeScopeRuntime {
         address: `${address}/${child.child!.name}`,
         declaration: child.key,
         name: child.child!.name,
-        description: child.declaration.description,
+        description:
+          this.compiled.match(`${address}/${child.child!.name}`)?.concrete?.description ??
+          child.declaration.description,
       })),
       pages: declaration.pages,
       provenance,
