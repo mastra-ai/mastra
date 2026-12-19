@@ -789,6 +789,62 @@ describe('withdrawal transactions', () => {
     ).rejects.toMatchObject(denied);
     expect(await store.getPageByPath({ scopeId, path: ['other'], read: 'all' })).toBeNull();
   });
+  it('replays a leased flush only for its verified binding without exposing run or flush reads', async () => {
+    await provision();
+    const getStorage = async () => store;
+    const warn = () => {};
+    const host = createLocalKnowledgeImporterHost(
+      {
+        runtime: new KnowledgeScopeRuntime({ 'org:$orgId': {} }, getStorage, warn),
+        getStorage,
+        warn,
+        schema: async () => null,
+        invalidateSchemas: () => {},
+      },
+      {
+        bindings: [{ id: 'b', importer: 'notes', target: 'org:acme#docs', settings: {}, credentials: {} }],
+        leaseMs: 90000,
+        flushBudgetMs: 45000,
+      },
+    );
+    const run = await host.startRun('b');
+    if (run.status !== 'started') throw new Error('not started');
+    const ops: KnowledgeImporterOp[] = [
+      { op: 'upsert', item: { sourceId: 'source', title: 'Title', body: 'payload' } },
+    ];
+    const flush = {
+      runId: run.runId,
+      generation: run.generation,
+      seq: run.lastSeq + 1,
+      ops,
+      digest: await knowledgeImporterFlushDigest({ ops }),
+    };
+    const receipt = await host.flush(flush);
+    expect(await host.flush(flush)).toEqual(receipt);
+    expect((await sibling.importers!.getRun(run.runId))?.lastSeq).toBe(flush.seq);
+    await expect(store.importers!.getRun(run.runId)).rejects.toMatchObject(uncertain);
+    await expect(store.importers!.getFlush(run.runId, run.generation, flush.seq)).rejects.toMatchObject(uncertain);
+    const { verifiedImportFlush } = await import('../../storage/domains/knowledge/withdrawal');
+    const check = vi.fn(async (bindingId: string) => bindingId);
+    const read = () => store.transaction(tx => verifiedImportFlush(tx, flush, check));
+    expect((await read())?.stored?.receipt).toEqual(receipt);
+    expect(check).toHaveBeenCalledWith('b');
+    check.mockResolvedValue('other');
+    await expect(read()).rejects.toMatchObject(uncertain);
+    await store.transaction(tx => tx.withdrawals!.mark({ groupId: 'g', entities: [], sources: [source('source')] }));
+    await expect(host.flush(flush)).rejects.toMatchObject({ cause: denied });
+  });
+  it('does not interpose on an ordinary unbound importer transaction', async () => {
+    const plain = (await new InMemoryStore().getStore('knowledge'))!;
+    const { verifiedImportFlush } = await import('../../storage/domains/knowledge/withdrawal');
+    const check = vi.fn(async (bindingId: string) => bindingId);
+    expect(
+      await plain.transaction(tx =>
+        verifiedImportFlush(tx, { runId: 'plain', generation: 0, seq: 1, digest: 'unused' }, check),
+      ),
+    ).toBeUndefined();
+    expect(check).not.toHaveBeenCalled();
+  });
   it.each([source('seq'), source('seq', 'i')])('refuses a sequence-only flush for denied source %s', async key => {
     await provision();
     const getStorage = async () => store;
