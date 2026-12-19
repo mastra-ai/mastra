@@ -83,8 +83,8 @@
   },
   "dependencies": {
     "@arcadeai/arcadejs": "^2.4.1",
-    "@composio/core": "^0.18.1",
-    "@composio/mastra": "^0.10.6",
+    "@composio/core": "^0.35.0",
+    "@composio/mastra": "^0.11.1",
     "@mastra/memory": "workspace:*",
     "@mastra/schema-compat": "workspace:*"
   },
