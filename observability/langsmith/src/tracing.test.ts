@@ -404,6 +404,39 @@ describe('TestLangSmithExporter', () => {
     });
   });
 
+  describe('Spans rebuilt from another process', () => {
+    it('posts the children of a rebuilt root under the run the other process posted', async () => {
+      const root = createMockSpan({
+        id: 'parent-id',
+        name: 'workflow run',
+        type: SpanType.WORKFLOW_RUN,
+        isRoot: true,
+        attributes: {},
+        traceId: 'parent-trace-id',
+      });
+      const child = createMockSpan({
+        id: 'child-span-id',
+        name: 'workflow step',
+        type: SpanType.WORKFLOW_STEP,
+        isRoot: false,
+        attributes: {},
+      });
+
+      await exporter.onSpanRebuilt(root);
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: child });
+
+      // The root's run is rebuilt with the id and start time the other process used, and not posted again
+      expect(MockRunTreeClass).toHaveBeenCalledTimes(1);
+      expect(MockRunTreeClass).toHaveBeenCalledWith(
+        expect.objectContaining({ id: langsmithRunIdFor('parent-id'), start_time: root.startTime.getTime() }),
+      );
+      expect(mockRunTree.createChild).toHaveBeenCalledWith(
+        expect.objectContaining({ id: langsmithRunIdFor('child-span-id') }),
+      );
+      expect(mockRunTree.postRun).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('Span Type Mappings', () => {
     it('should map MODEL_GENERATION to "llm" type', async () => {
       const llmSpan = createMockSpan({

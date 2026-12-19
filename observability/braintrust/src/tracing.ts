@@ -367,6 +367,26 @@ export class BraintrustExporter extends TrackingExporter<
     }
   }
 
+  protected override async _buildRemoteSpan(args: {
+    span: AnyExportedSpan;
+    traceData: BraintrustTraceData;
+  }): Promise<BraintrustSpanData | undefined> {
+    const { span, traceData } = args;
+    const root = traceData.getRoot();
+    if (!root) {
+      return undefined;
+    }
+    // The other process logged this span's row. Rows started under it here link to it by id, in
+    // the trace pinned to the Mastra trace ID, the same way a resumed root rejoins its trace.
+    const remote: BraintrustSpan = {
+      id: span.id,
+      startSpan: child => root.startSpan({ ...child, parentSpanIds: { spanId: span.id, rootSpanId: span.traceId } }),
+      log: () => {},
+      end: () => 0,
+    };
+    return { span: remote, spanType: span.type };
+  }
+
   protected override async _buildEvent(args: {
     span: AnyExportedSpan;
     traceData: BraintrustTraceData;

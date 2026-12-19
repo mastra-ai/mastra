@@ -633,6 +633,15 @@ export interface ObservabilityExporter extends ObservabilityEvents {
   /** Initialize exporter with tracing configuration and/or access to Mastra */
   init?(options: InitExporterOptions): void;
 
+  /**
+   * A span was rebuilt from a snapshot (`rebuildSpan`). It started elsewhere, usually in another
+   * process, so this exporter never saw its `span_started`. Exporters that track parents in memory
+   * register it here so the spans created under it in this process attach to it. The span itself
+   * is never started, ended or aborted through this exporter. Called at the rebuild and again
+   * before each span created under the rebuilt span, so an exporter may forget it in between.
+   */
+  onSpanRebuilt?(span: AnyExportedSpan): void | Promise<void>;
+
   /** Sets logger instance on the exporter.  */
   __setLogger?(logger: IMastraLogger): void;
 
