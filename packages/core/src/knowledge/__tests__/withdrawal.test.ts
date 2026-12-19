@@ -105,6 +105,22 @@ describe('withdrawal transactions', () => {
     });
   });
   it.each([false, true])('starts and flushes a guarded leased importer (schemas: %s)', async schemas => {
+    const { withdrawalResolver, withWithdrawalChecks } = await import('../../storage');
+    const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const profile = (account: string) =>
+      withdrawalResolver(key, {
+        tenant: 'tenant',
+        provider: 'notes',
+        namespace: 'space',
+        keyVersion: '1',
+        binding: { importer: 'notes', account },
+      });
+    const resolve = profile('first');
+    store = await withWithdrawalChecks(sibling, resolve);
+    await store.transaction(async tx => {
+      await tx.withdrawals!.provision('tenant');
+      for (const id of [scopeId, pageId]) await tx.withdrawals!.capture({ kind: 'page', id });
+    });
     const getStorage = async () => store;
     const warn = () => {};
     const host = createLocalKnowledgeImporterHost(
@@ -125,14 +141,24 @@ describe('withdrawal transactions', () => {
     const run = await host.startRun('b');
     if (run.status !== 'started') throw new Error('not started');
     const ops: KnowledgeImporterOp[] = [{ op: 'upsert', item: { sourceId: 'a', title: 'First', body: 'payload' } }];
-    await host.flush({
+    const flush = {
       runId: run.runId,
       generation: run.generation,
       seq: run.lastSeq + 1,
       digest: await knowledgeImporterFlushDigest({ ops }),
       ops,
-    });
-    expect((await store.importers!.getRun(run.runId))?.lastSeq).toBe(run.lastSeq + 1);
+    };
+    const receipt = await host.flush(flush);
+    expect(await host.flush(flush)).toEqual(receipt);
+    if (schemas) {
+      store = await withWithdrawalChecks(sibling, profile('second'));
+      await expect(host.flush(flush)).rejects.toMatchObject({ cause: { name: 'KnowledgeUnsupportedCapabilityError' } });
+    } else {
+      const digest = await resolve('a');
+      await store.transaction(tx => tx.withdrawals!.mark({ groupId: 'withdrawn', entities: [], sources: [digest] }));
+      await expect(host.flush(flush)).rejects.toMatchObject({ cause: denied });
+    }
+    expect((await sibling.importers!.getRun(run.runId))?.lastSeq).toBe(run.lastSeq + 1);
     expect(Object.keys(await sibling.sequences!.listImporterSchemas())).toEqual(schemas ? ['notes/events'] : []);
   });
   it('refuses maintenance, pin and low-level schema writes before delegation', async () => {
