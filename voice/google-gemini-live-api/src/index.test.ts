@@ -1611,6 +1611,7 @@ describe('GeminiLiveVoice', () => {
           description: 'Set status',
           inputSchema: z.object({
             status: z.literal('active'),
+            history: z.array(z.object({ status: z.literal('inactive'), reason: z.string().nullable() })),
           }),
           execute: vi.fn() as any,
         },
@@ -1630,6 +1631,11 @@ describe('GeminiLiveVoice', () => {
       const json = JSON.stringify(params);
       expect(json).not.toContain('"const"');
       expect(params.properties.status.enum).toEqual(['active']);
+      expect(json).not.toContain('"$schema"');
+      expect(json).not.toContain('"additionalProperties"');
+      const nested = params.properties.history.items.properties;
+      expect(nested.status.enum).toEqual(['inactive']);
+      expect(nested.reason).toMatchObject({ type: 'string', nullable: true });
     });
 
     it('should rewrite nullable type arrays for Gemini Live OpenAPI 3.0 compat', async () => {

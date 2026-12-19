@@ -329,6 +329,30 @@ describe('Gemini schema rules: keyword matrix', () => {
 });
 
 describe('Gemini schema rules: schema shape', () => {
+  it('merges a root union with a constructor property', () => {
+    const result = sent({
+      anyOf: [
+        { type: 'object', properties: { constructor: { type: 'string' } } },
+        { type: 'object', properties: { constructor: { type: 'number' } } },
+      ],
+    });
+    expect(result.properties.constructor).toEqual({ anyOf: [{ type: 'string' }, { type: 'number' }] });
+  });
+
+  it.each(['definitions', '$defs'])('preserves caller definitions when redirecting recursive roots in %s', group => {
+    const result = sent({
+      type: 'object',
+      [group]: { __root: { type: 'string' }, __root1: { type: 'number' } },
+      properties: { label: { $ref: `#/${group}/__root` }, child: { $ref: '#' } },
+    });
+    expect(result[group].__root).toEqual({ type: 'string' });
+    expect(result[group].__root1).toEqual({ type: 'number' });
+    expect(result.properties.label.$ref).toBe(`#/${group}/__root`);
+    const ref = result.properties.child.$ref;
+    expect(ref).toMatch(new RegExp(`^#/${group.replace('$', '\\$')}/`));
+    expect(result[group][ref.split('/')[2]].properties).toEqual(result.properties);
+  });
+
   it('merges a root union of objects into one object', () => {
     const schema = z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('circle'), r: z.number() }),
