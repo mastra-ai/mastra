@@ -31,6 +31,18 @@ function setup() {
 }
 
 describe('page records', () => {
+  it('limits explicit properties by UTF-8 JSON bytes before creating parents or replacing a record', async () => {
+    const { knowledge } = setup();
+    const store = await knowledge.getStorage();
+    const exact = { x: 'é'.repeat(8188) };
+    const properties = { x: exact.x + 'a' };
+    await expect(knowledge.upsertPage({ ...page('missing/child'), properties })).rejects.toThrow(/16384/);
+    expect(await store.getScopesByAddress([scope])).toEqual([]);
+    const { page: saved } = await knowledge.upsertPage({ ...page('entry'), properties: exact });
+    await expect(knowledge.upsertPage({ ...page('entry'), expected: saved, properties })).rejects.toThrow(/16384/);
+    expect(await store.getPage({ id: saved.id, read: 'all' })).toEqual(saved);
+  });
+
   it('allows nested ordinary pages, freeform facts and a general untyped schema', async () => {
     const { knowledge } = setup();
     const ordinary = await knowledge.upsertPage(page('docs/start'));

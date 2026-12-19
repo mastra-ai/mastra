@@ -48,6 +48,30 @@ export function createKnowledgeTypedPageTests(createStore: () => Promise<Knowled
       });
       expect(await read(ordinary.id)).not.toHaveProperty('properties');
     });
+    it('accepts only one competing replacement at a shared version', async () => {
+      const { store, parentId, read } = await setup();
+      const book = await store.createPage({
+        parentId,
+        name: 'Story',
+        record: { properties: { revision: 0 } },
+        provenance,
+      });
+      const edits = await Promise.allSettled(
+        [1, 2].map(revision =>
+          store.updatePage({
+            id: book.id,
+            expectedVersion: book.version,
+            record: { properties: { revision } },
+            provenance,
+          }),
+        ),
+      );
+      expect(edits.filter(edit => edit.status === 'rejected')).toMatchObject([
+        { reason: expect.any(KnowledgeConflictError) },
+      ]);
+      const winner = edits.findIndex(edit => edit.status === 'fulfilled');
+      expect(await read(book.id)).toMatchObject({ version: book.version + 1, properties: { revision: winner + 1 } });
+    });
     it('refuses invalid placement and merge without mutating either page', async () => {
       const { store, ordinary, read, parentId } = await setup();
       const collection = await store.createPage({

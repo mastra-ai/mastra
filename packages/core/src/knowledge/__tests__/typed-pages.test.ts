@@ -47,8 +47,49 @@ describe('typed page round trips', () => {
     await expect(read()).resolves.toMatchObject({ page: { ...facts, version: 1 } });
     await write({ page, body: 'edited' });
     await expect(write({ page, expectedVersion: 1, properties: { count: 3 } })).rejects.toThrow();
-    await write({ page, expectedVersion: 2, properties: { count: 2 } });
+    await expect(
+      write({ page, scope: 'resource:u-acme', expectedVersion: 2, properties: { count: 9 } }),
+    ).rejects.toThrow(/lives in scope/);
+    await write({ page, scope, expectedVersion: 2, properties: { count: 2 } });
     await expect(read()).resolves.toMatchObject({ page: { ...facts, properties: { count: 2 }, version: 3 } });
+  });
+  it('keeps typed sequence facts separate from scope-guarded item writes', async () => {
+    const kb = setup();
+    const store = await kb.getStorage();
+    const tools = kb.createTools();
+    const context = agentRunContext('sam', [scope]);
+    await tools.knowledge_page!.execute!(
+      { op: 'write', scope, name: 'Log', key: 'log', sequence: { orderBy: 'position' }, ...facts } as never,
+      context as never,
+    );
+    const [root] = await store.getScopesByAddress([scope]);
+    const log = await store.getPageByPath({ scopeId: root!.id, path: ['log'], read: 'all' });
+    expect(log).toMatchObject(facts);
+    const append = (scopeId: string) =>
+      store.writeSequenceItems({
+        pageId: log!.id,
+        read: 'all',
+        expect: { scopeId, itemSchema: null },
+        write: {
+          op: 'upsert',
+          items: [
+            {
+              externalId: 'entry',
+              title: 'Entry',
+              occurredAt: null,
+              body: null,
+              links: null,
+              properties: null,
+              type: null,
+              writtenBy: 'agent:sam',
+              resolvedSchema: null,
+            },
+          ],
+        },
+      });
+    await expect(append('wrong')).rejects.toThrow();
+    expect((await append(root!.id)).results[0]).toMatchObject({ status: 'created', item: { version: 1 } });
+    expect(await store.getPage({ id: log!.id, read: 'all' })).toMatchObject(facts);
   });
   it('requires an exact version, rejects duplicate keys and preserves the page projection on reorder', async () => {
     const kb = setup();
@@ -163,10 +204,16 @@ describe('typed page round trips', () => {
     expect(await anchor()).toBe(previous);
   });
   it('leaves a strict target unbound after complete refusal', async () => {
-    let valid = false;
+    const replayed: string[] = [];
     class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { tickets: definition } }) {
       async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
-        await ctx.items.upsert({ sourceId: 'item', body: '', title: 'Item', ...(valid ? facts : {}) });
+        await ctx.items.upsert({ sourceId: 'item', body: '', title: 'Item' });
+      }
+      async replay(ctx: KnowledgeImporterContext<Record<string, never>, never>, records: { sourceId: string }[]) {
+        for (const { sourceId } of records) {
+          replayed.push(sourceId);
+          await ctx.items.upsert({ sourceId, body: '', title: 'Item', ...facts });
+        }
       }
     }
     const kb = new Knowledge({
@@ -179,8 +226,13 @@ describe('typed page round trips', () => {
     const anchor = async () => (await store.importers!.getBinding('items'))!.anchorPageId;
     expect((await kb.importers!.run('items')).refused).toHaveLength(1);
     expect(await anchor()).toBeFalsy();
-    valid = true;
-    expect((await kb.importers!.run('items')).refused).toHaveLength(0);
+    await expect(kb.importers!.run('items', { replay: [{ sourceId: 'item' }] })).resolves.toMatchObject({
+      refused: [],
+    });
+    expect(replayed).toEqual(['item']);
+    expect((await store.listChildPages({ parentId: page.id, read: 'all' })).pages).toMatchObject([
+      { ...facts, schema: 'feed/tickets' },
+    ]);
     expect(await anchor()).toBe(page.id);
   });
   it('refuses an untyped folder inside strict collections during an ordinary flush', async () => {
