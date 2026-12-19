@@ -42,6 +42,42 @@ it('opens without waiting for migration and keeps the opening handle at ten', as
   await old.verifyKnowledgeLimits();
   expect(old.knowledgeLimits).toBeUndefined();
 });
+it('lets the initiating store open but waits for the transactional build on a second init', async () => {
+  // Pause just before activation so the test observes lock ownership, not elapsed time.
+  await pool.query(`alter table ${state} add column "linkLimits" text default 'legacy';
+    create function ${schemaName}.pause_build() returns trigger language plpgsql as $$begin
+      perform set_config('lock_timeout','15s',true);
+      perform pg_advisory_xact_lock(hashtext('${schemaName}:pause'));
+      return new;
+    end$$;
+    create trigger pause_build before update on ${state} for each row when (new."linkLimits"='verified')
+    execute function ${schemaName}.pause_build()`);
+  const holder = await pool.connect();
+  const second = new KnowledgePG(config);
+  let opening: Promise<void> | undefined;
+  try {
+    await holder.query(`begin; select pg_advisory_xact_lock(hashtext('${schemaName}:pause'))`);
+    const waiting = async (key: string) =>
+      (
+        await pool.query(
+          `select 1 from pg_locks where locktype='advisory' and not granted and objid=hashtext($1)::oid`,
+          [key],
+        )
+      ).rowCount;
+    const first = new KnowledgePG(config);
+    await first.init();
+    expect(first.knowledgeLimits).toBeUndefined();
+    await expect.poll(() => waiting(`${schemaName}:pause`), { timeout: 5000 }).toBe(1);
+    opening = second.init();
+    await expect.poll(() => waiting(`mastra-knowledge-schema:${schemaName}`), { timeout: 5000 }).toBe(1);
+  } finally {
+    await holder.query('commit');
+    holder.release();
+    await opening;
+  }
+  expect(await phase()).toBe('active');
+  expect(second.knowledgeLimits?.pageDepth).toBe(100);
+});
 it('resumes an interrupted concurrent build without replacing a valid index', async () => {
   await pool.query(
     `alter table ${state} add column "linkLimits" text default 'preparing';create unique index mastra_knowledge_page_source_digest on ${schemaName}.mastra_knowledge_page_links ("fromPageId",md5(ref))`,
