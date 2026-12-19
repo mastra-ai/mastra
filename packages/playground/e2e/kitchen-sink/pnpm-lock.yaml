@@ -63,7 +63,7 @@ importers:
         version: link:../../../memory
       ai:
         specifier: ^5.0.282
-        version: 5.0.299(zod@4.6.7)
+        version: 5.0.301(zod@4.6.7)
       mastra:
         specifier: link:../../../cli
         version: link:../../../cli
@@ -80,8 +80,8 @@ importers:
 
 packages:
 
-  '@ai-sdk/gateway@2.0.190':
-    resolution: {integrity: sha512-lJI3IBtU7PGGRFrVx7KaPJc0ZfCo/jgcXwbnegpt9DfFXRllOuOfjbhcACwExZBAaok33k/jlMY7bZK5DB/KeA==}
+  '@ai-sdk/gateway@2.0.192':
+    resolution: {integrity: sha512-7lymsFKNcuqVBaJU9W5snRRGxbSp7kMSYq1tsDvaNnC0mkTpNNzD1QQD20sUgGVK88aaDtLBI7YBD2UNk29koA==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: 4.6.7
@@ -110,8 +110,8 @@ packages:
     resolution: {integrity: sha512-Fw28YZpRnA3cAHHDlkt7xQHiJ0fcL+NRcIqsocZQUSmbzeIKRpwttJjik5ZGanXP+vlA4SbTg+AbA3bP363l+w==}
     engines: {node: '>= 20'}
 
-  ai@5.0.299:
-    resolution: {integrity: sha512-dnUT1RsFruAkPyJXfRRzTM8rYmvOtI4DnkdhcWJgN6VLnmVLioeALPoOPnq8FyhLeIkRDtQhtFgpnjBf1XhFZA==}
+  ai@5.0.301:
+    resolution: {integrity: sha512-SvhBVQPuOr2Fi5zZNkBFK4LvZIsYS4Ll1ESUJbP1/SagSI3rIrou/yyJDJ25fOJpsE9B/YGScPatqvoNfjPFdw==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: 4.6.7
@@ -140,7 +140,7 @@ packages:
 
 snapshots:
 
-  '@ai-sdk/gateway@2.0.190(zod@4.6.7)':
+  '@ai-sdk/gateway@2.0.192(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 2.0.5
       '@ai-sdk/provider-utils': 3.0.48(zod@4.6.7)
@@ -169,9 +169,9 @@ snapshots:
 
   '@vercel/oidc@3.1.0': {}
 
-  ai@5.0.299(zod@4.6.7):
+  ai@5.0.301(zod@4.6.7):
     dependencies:
-      '@ai-sdk/gateway': 2.0.190(zod@4.6.7)
+      '@ai-sdk/gateway': 2.0.192(zod@4.6.7)
       '@ai-sdk/provider': 2.0.5
       '@ai-sdk/provider-utils': 3.0.48(zod@4.6.7)
       '@opentelemetry/api': 1.9.0
