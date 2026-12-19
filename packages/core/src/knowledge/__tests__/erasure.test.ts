@@ -261,7 +261,7 @@ describe('closed erasure gates', () => {
     const { Knowledge, createPurgeManifest } = await import('@mastra/core/knowledge');
     const { MastraCompositeStore } = await import('@mastra/core/storage');
     const vector = new MemoryVector();
-    const { host, open, refs } = await seed(undefined, async () => {
+    const { host, open, refs, keep, page } = await seed(undefined, async () => {
       const storage = new MastraCompositeStore({ id: 'tenant', domains: { knowledge: store } });
       const knowledge = new Knowledge({
         scopes: {},
@@ -271,7 +271,7 @@ describe('closed erasure gates', () => {
       });
       await knowledge.reembed();
     });
-    expect(vector.ids()).toHaveLength(1);
+    expect(vector.sources()).toEqual([`page:${keep.id}`, `page:${page.id}`].sort());
     const manifest = createPurgeManifest(store, vector);
     expect(Object.keys(manifest).sort()).toEqual(['namespace', 'queueErasure', 'store', 'verifyErasure']);
     host.manifests.push(manifest);
@@ -279,11 +279,11 @@ describe('closed erasure gates', () => {
     vector.deleteVectors = async () => {};
     const job = await open().accept('admin', await open().preview('admin', 'group'));
     await expect(open().resume(job)).rejects.toThrow();
-    expect(vector.ids()).toHaveLength(1);
+    expect(vector.sources()).toEqual([`page:${keep.id}`, `page:${page.id}`].sort());
     await expect(open().assertRestorable(refs)).rejects.toThrow();
     vector.deleteVectors = remove;
     expect((await open().resume(job)).state).toBe('active_erased');
-    expect(vector.ids()).toEqual([]);
+    expect(vector.sources()).toEqual([`page:${keep.id}`]);
   });
   it('keeps the gate closed until late staged parts disappear', async () => {
     const { open, host, parts, refs } = await seed();
