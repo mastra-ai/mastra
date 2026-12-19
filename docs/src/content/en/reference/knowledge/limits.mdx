@@ -57,11 +57,11 @@ In-memory storage, LibSQL and new PostgreSQL schemas support the extended limits
 
 ### Upgrade an existing PostgreSQL schema
 
-With matching Core and adapter versions, Knowledge starts a background upgrade when it initializes an existing PostgreSQL schema. Startup doesn't wait for the upgrade. One session per schema builds and verifies the indexes before activating the extended limits. Handles that opened at depth 10 keep that limit until you reopen them.
+With matching Core and adapter versions, Knowledge starts a background upgrade when it initializes an existing PostgreSQL schema. The store that starts the upgrade returns from `init()` without waiting for it. One session per schema builds and verifies the indexes before activating the extended limits. Handles that opened at depth 10 keep that limit until you reopen them.
 
-By default, `knowledgeLinkIndexBuild: 'transaction'` builds and verifies the indexes in one transaction. This works with PgBouncer in transaction mode and pooled Neon connections. Writes to the link tables pause while PostgreSQL builds the indexes. If the transaction fails, PostgreSQL rolls back the build and activation together.
+By default, `knowledgeLinkIndexBuild: 'transaction'` builds and verifies the indexes in one transaction. This works with PgBouncer in transaction mode and pooled Neon connections. Other stores that initialize the same schema during the build wait in `init()` until the transaction ends. The wait can grow with the number of links. In a test with 460,000 page links, a second store waited about 1.6 seconds for the schema lock. Writes to the link tables pause while PostgreSQL builds the indexes. If the transaction fails, PostgreSQL rolls back the build and activation together.
 
-For a direct connection or a pool that keeps the same PostgreSQL session, set `knowledgeLinkIndexBuild: 'concurrent'` to allow writes during the build. This mode uses session locks and `CREATE INDEX CONCURRENTLY`. Never select it for transaction pooling. The setting applies to `PostgresStore`, `KnowledgePG` and the first argument of `KnowledgePG.migrateKnowledgeLinkIndexes()`.
+For a direct connection or a pool that keeps the same PostgreSQL session, set `knowledgeLinkIndexBuild: 'concurrent'` to avoid holding the schema lock throughout the background build and allow writes during it. This mode uses session locks and `CREATE INDEX CONCURRENTLY`. Never select it for transaction pooling. The setting applies to `PostgresStore`, `KnowledgePG` and the first argument of `KnowledgePG.migrateKnowledgeLinkIndexes()`.
 
 The background upgrade waits up to 250 milliseconds per lock. After a lock timeout, it releases the session and retries up to five times with increasing delays. If the process stops, the next initialization checks the existing indexes and resumes the upgrade.
 
