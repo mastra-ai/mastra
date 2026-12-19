@@ -871,6 +871,11 @@ describe('withdrawal transactions', () => {
   });
   it('recovers an expired lease without opening run history', async () => {
     const { host, flush } = await leased(1);
+    // A live row can sit behind more than the default 50 most recent attempts.
+    await sibling.transaction(async tx => {
+      for (let i = 0; i < 51; i++)
+        await tx.importers!.startRun({ bindingId: 'b', runId: crypto.randomUUID(), generation: flush.generation });
+    });
     const next = await host.startRun('b');
     expect(next.status).toBe('started');
     expect(next.runId).not.toBe(flush.runId);
