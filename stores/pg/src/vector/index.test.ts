@@ -1282,6 +1282,28 @@ describe('PgVector', () => {
             await vectorDB.deleteIndex({ indexName: metadataIdxTestIndex });
           }
         });
+
+        it('serves a repeat createIndex with metadataIndexes from the cache (#33453)', async () => {
+          const indexName = 'test_metadata_idx_cache';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+
+          const options = { indexName, dimension: 3, metadataIndexes: ['thread_id'] };
+          await vectorDB.createIndex(options);
+
+          // A new instance (like after a restart) finds the index already built.
+          const restarted = new PgVector({ connectionString, id: 'pg-metadata-idx-cache' });
+          try {
+            await restarted.createIndex(options);
+            const connect = vi.spyOn(restarted.pool, 'connect');
+            await restarted.createIndex(options);
+            expect(connect).not.toHaveBeenCalled();
+          } finally {
+            await restarted.disconnect();
+            await vectorDB.deleteIndex({ indexName });
+          }
+        });
       });
 
       describe('Index Recreation Logic', () => {

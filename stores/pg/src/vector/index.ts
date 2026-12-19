@@ -1343,7 +1343,6 @@ export class PgVector extends MastraVector<PGVectorFilter> {
           if (await this.reconcileNamespace(indexName, client)) {
             this.namespaceReadyIndexes.add(indexName);
           }
-          this.createdIndexes.set(indexName, indexCacheKey);
           this.indexVectorTypes.set(indexName, vectorType);
 
           if (buildIndex) {
@@ -1353,6 +1352,9 @@ export class PgVector extends MastraVector<PGVectorFilter> {
           if (metadataIndexes?.length) {
             await this.createMetadataIndexes(client, tableName, indexName, metadataIndexes);
           }
+          // Set last: setupIndex caches a key without metadataIndexes, which would make every
+          // later call with metadataIndexes miss the cache and rerun the full create path.
+          this.createdIndexes.set(indexName, indexCacheKey);
         } catch (error: any) {
           this.createdIndexes.delete(indexName);
           this.namespaceReadyIndexes.delete(indexName);
