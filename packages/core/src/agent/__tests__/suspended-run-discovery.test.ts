@@ -18,6 +18,7 @@ import { Agent } from '../agent';
 import { DurableStepIds } from '../durable/constants';
 import { createDurableAgent } from '../durable/create-durable-agent';
 import { globalRunRegistry } from '../durable/run-registry';
+import { listStoredSuspendedRuns } from '../suspended-run-snapshot';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from './mock-model';
 
 const mockFindUser = vi.fn().mockImplementation(async (data: { name: string }) => {
@@ -292,6 +293,34 @@ describe('suspended-run discovery', () => {
       const scoped = await agent.listSuspendedRuns({ threadId: 'thread-1', resourceId: 'resource-1' });
       expect(scoped.runs.map(run => run.runId)).toEqual([runId]);
       expect(scoped.total).toBe(1);
+    }, 30000);
+
+    it("lists every agent's suspended runs from storage without an agent, and one agent's with its id", async () => {
+      const storage = new InMemoryStore();
+      const { agent } = createSuspendedSetup({ storage });
+      const other = new Agent({
+        id: 'other-agent',
+        name: 'Other Agent',
+        instructions: 'You find users.',
+        model: createMockModel({ toolCallOnFirstCall: true }),
+        tools: { findUserTool: createFindUserTool() },
+      });
+      new Mastra({ agents: { other }, logger: false, storage });
+      const mine = await suspendRun(agent, 'thread-1', 'resource-1');
+      const theirs = await suspendRun(other, 'thread-2', 'resource-1');
+      const workflows = await storage.getStore('workflows');
+      if (!workflows) throw new Error('Missing workflows store');
+
+      const every = await listStoredSuspendedRuns(workflows, { resourceId: 'resource-1' });
+      expect(every.runs.map(run => [run.runId, run.threadId]).sort()).toEqual(
+        [
+          [mine.runId, 'thread-1'],
+          [theirs.runId, 'thread-2'],
+        ].sort(),
+      );
+      expect((await listStoredSuspendedRuns(workflows, { agentId: 'other-agent' })).runs.map(run => run.runId)).toEqual(
+        [theirs.runId],
+      );
     }, 30000);
 
     it('pushes the resourceId filter down to the storage query for both workflow names (#21844)', async () => {
@@ -589,6 +618,18 @@ describe('suspended-run discovery', () => {
         id: 'AGENT_LIST_SUSPENDED_RUNS_INVALID_PAGE',
       });
     }, 30000);
+
+    it('rejects invalid pagination inputs when listing from storage without an agent', async () => {
+      const workflows = await new InMemoryStore().getStore('workflows');
+      if (!workflows) throw new Error('Missing workflows store');
+
+      await expect(listStoredSuspendedRuns(workflows, { perPage: 0, page: 0 })).rejects.toMatchObject({
+        id: 'AGENT_LIST_SUSPENDED_RUNS_INVALID_PER_PAGE',
+      });
+      await expect(listStoredSuspendedRuns(workflows, { perPage: 1, page: -1 })).rejects.toMatchObject({
+        id: 'AGENT_LIST_SUSPENDED_RUNS_INVALID_PAGE',
+      });
+    });
 
     it('filters by fromDate and toDate', async () => {
       const { agent } = createSuspendedSetup();

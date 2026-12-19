@@ -32,6 +32,7 @@ export {
   type ListSchedulesFilter,
 } from '../schedules';
 export * from './agent';
+export { listStoredSuspendedRuns } from './suspended-run-snapshot';
 export { mergeAgentPersona } from './merge-persona';
 export type { AgentPersona } from './merge-persona';
 export { getGoalActivityDurationMs } from './goal';
