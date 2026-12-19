@@ -1,4 +1,5 @@
-import { DurableStepIds } from '@mastra/core/agent/durable';
+import { agentThreadStreamRuntime, DurableStepIds } from '@mastra/core/agent/durable';
+import type { PubSub } from '@mastra/core/events';
 import { getSnapshotMemoryInfo } from '@mastra/core/storage';
 import type { MastraCompositeStore, WorkflowRun, WorkflowsStorage } from '@mastra/core/storage';
 import type { WorkflowRunState } from '@mastra/core/workflows';
@@ -69,6 +70,32 @@ export interface SessionRunSources {
    * the resource the session keeps its threads under answers then.
    */
   threadResource?(threadId: string): string | undefined | Promise<string | undefined>;
+}
+
+/**
+ * `runs` for a host whose runs may go through other processes: the run holding each thread's lease,
+ * wherever it runs. A thread whose lease can't be read is left out.
+ */
+export function leasedThreadRuns(
+  pubsub: PubSub | undefined | (() => PubSub | undefined | Promise<PubSub | undefined>),
+): SessionRunSources['runs'] {
+  return async threads => {
+    const bus = typeof pubsub === 'function' ? await pubsub() : pubsub;
+    const runs = await Promise.all(
+      threads.map(async (thread): Promise<ThreadRun[]> => {
+        try {
+          const runId = await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(bus, thread);
+          return runId ? [{ ...thread, runId }] : [];
+        } catch (error) {
+          console.warn(
+            `[factory] reading the lease of thread ${thread.threadId} failed; its session shows no run: ${error instanceof Error ? error.message : error}`,
+          );
+          return [];
+        }
+      }),
+    );
+    return runs.flat();
+  };
 }
 
 /**

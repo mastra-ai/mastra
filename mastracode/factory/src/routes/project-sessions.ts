@@ -2,7 +2,7 @@ import type { IUserProvider } from '@mastra/core/server';
 
 import type { BoardRegistry } from '../boards/registry.js';
 import { SessionRowIndex } from '../session/session-rows.js';
-import type { RowSession } from '../session/session-rows.js';
+import type { CardSessionKey, RowSession } from '../session/session-rows.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import { isSeenBy } from '../storage/domains/source-control/base.js';
 import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
@@ -24,7 +24,15 @@ export type SessionOwnerProfileResolver = (userIds: string[]) => Promise<Map<str
 
 export type ListedSession = SourceControlSession & { owner?: SessionOwnerProfile; followedWorkItemIds: string[] };
 
-export type ProjectSessionsReader = (scope: { orgId: string; factoryProjectId: string }) => Promise<ProjectSessions>;
+export type ProjectSessionsReader<S extends RowSession = ListedSession> = (scope: {
+  orgId: string;
+  factoryProjectId: string;
+  /**
+   * The person the read answers, when it answers one. A host that cannot list everyone's sessions
+   * may list only those this person sees.
+   */
+  viewerUserId?: string;
+}) => Promise<ProjectSessions<S>>;
 
 export function createSessionOwnerProfileResolver(
   users: SessionOwnerUserProvider | undefined,
@@ -108,14 +116,20 @@ export interface SeenSessions<S extends RowSession = ListedSession> {
   has(sessionId: string): boolean;
 }
 
+/**
+ * A project's sessions, whoever may see them. A host whose sessions are not source-control sessions
+ * builds one from its own `RowSession`s, and names how cards record them with `cardSessionKey`.
+ */
 export class ProjectSessions<S extends RowSession = ListedSession> {
   readonly #sessions: readonly S[];
   readonly #byId: ReadonlyMap<string, S>;
+  readonly #cardSessionKey: CardSessionKey;
   #rows: { cards: readonly Card[]; boards: BoardRegistry; index: SessionRowIndex } | undefined;
 
-  constructor(sessions: readonly S[]) {
+  constructor(sessions: readonly S[], { cardSessionKey = 'sessionId' }: { cardSessionKey?: CardSessionKey } = {}) {
     this.#sessions = sessions;
     this.#byId = new Map(sessions.map(session => [session.sessionId, session]));
+    this.#cardSessionKey = cardSessionKey;
   }
 
   /** The session, whoever may see it. */
@@ -136,7 +150,11 @@ export class ProjectSessions<S extends RowSession = ListedSession> {
 
   rowIndex(cards: readonly Card[], boards: BoardRegistry): SessionRowIndex {
     if (this.#rows?.cards !== cards || this.#rows.boards !== boards) {
-      this.#rows = { cards, boards, index: new SessionRowIndex(this.#sessions, cards, boards) };
+      this.#rows = {
+        cards,
+        boards,
+        index: new SessionRowIndex(this.#sessions, cards, boards, { cardSessionKey: this.#cardSessionKey }),
+      };
     }
     return this.#rows.index;
   }

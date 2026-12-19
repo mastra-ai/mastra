@@ -3,17 +3,21 @@ import type { ApiRoute } from '@mastra/core/server';
 import { operationRoute } from '../api/http.js';
 import { defineOperation, json, revalidated } from '../api/operation.js';
 import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
+import { requireProject } from '../api/project.js';
 
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import { sessionActivity, sessionRowsView } from '../session/session-row-view.js';
 import type { RowSession, SessionRowIndex, SessionStatusViewer } from '../session/session-rows.js';
 import { readSessionRuns } from '../session/session-runs.js';
 import type { SessionRunSources } from '../session/session-runs.js';
+import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { hashedBody } from './board-snapshot.js';
+import { allSessionCards } from './board-work-items.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import type { ProjectSessionsReader, SeenSessions } from './project-sessions.js';
-import type { RouteAuth } from './route.js';
+import { Route } from './route.js';
+import type { RouteAuth, RouteDependencies } from './route.js';
 import { CARD_DECISION_PAGE_SIZE, CARD_DECISION_STATUSES, cardsAwaitingPerson } from './work-item-starters.js';
 
 interface ProjectScope {
@@ -32,7 +36,8 @@ interface SessionRowRouteDependencies {
   boards: ProjectBoardSource;
   /** The project's cards that name a session. */
   sessionCards(scope: ProjectScope): Promise<readonly Card[]>;
-  projectSessions: ProjectSessionsReader;
+  /** The project's sessions: at least those the reader sees. */
+  projectSessions: ProjectSessionsReader<RowSession>;
   /** Where the host's runs are: Factory reads which sessions run and which wait on a person from them. */
   runs: SessionRunSources;
 }
@@ -47,7 +52,7 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
   const project = { orgId: scope.orgId, factoryProjectId: scope.factoryProjectId };
   await deps.workItems.ensureReady();
   const [sessions, [cards, runResources], boards, { decisions }] = await Promise.all([
-    deps.projectSessions(project),
+    deps.projectSessions({ ...project, viewerUserId: scope.userId }),
     deps.sessionCards(project).then(async cards => [cards, await cardRunResources(deps, project, cards)] as const),
     deps.boards.load(project),
     deps.workItems.listDeferredDecisionPage({
@@ -154,6 +159,36 @@ export function sessionRowOperations(deps: SessionRowRouteDependencies): Factory
   ];
 }
 
-export function buildSessionRowRoutes(deps: SessionRowRouteDependencies): ApiRoute[] {
-  return sessionRowOperations(deps).map(operation => operationRoute(operation, deps));
+export interface SessionRowRoutesDeps extends RouteDependencies {
+  projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
+  /**
+   * Its cards name the sessions, its pending decisions say which cards wait on a person, and its run bindings
+   * where each card's run sits.
+   */
+  workItems: Pick<WorkItemsStorage, 'ensureReady' | 'listDeferredDecisionPage' | 'listRunBindings' | 'listShared'>;
+  boards: ProjectBoardSource;
+  /** The project's sessions: at least those the reader sees, as `viewerUserId` names them. */
+  projectSessions: ProjectSessionsReader<RowSession>;
+  /** Where the host's runs are: Factory reads which sessions run and which wait on a person from them. */
+  runs: SessionRunSources;
+}
+
+/**
+ * The sidebar's session rows and the board's session activity, both read from one set of facts so a
+ * card's marker always matches its row. A host serves them with its own sessions and where its runs are,
+ * and needs no agent controller.
+ */
+export class SessionRowRoutes extends Route<SessionRowRoutesDeps> {
+  operations(): FactoryOperation[] {
+    const { projects, workItems } = this.deps;
+    return sessionRowOperations({
+      ...this.deps,
+      resolveProject: (input, ctx) => requireProject(projects, input, ctx),
+      sessionCards: async scope => allSessionCards(await workItems.listShared(scope)),
+    });
+  }
+
+  routes(): ApiRoute[] {
+    return this.operations().map(operation => operationRoute(operation, this.deps));
+  }
 }

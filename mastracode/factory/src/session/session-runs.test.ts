@@ -15,7 +15,7 @@ import type { SourceControlSession } from '../storage/domains/source-control/bas
 import { parkedRunSnapshot } from './__tests__/parked-run.js';
 import { migrateSessionResources, sessionMemoryResource } from './resource-migration.js';
 import type { RowSession } from './session-rows.js';
-import { processSessionRuns, readSessionRuns } from './session-runs.js';
+import { leasedThreadRuns, processSessionRuns, readSessionRuns } from './session-runs.js';
 import type { SessionRunSources, ThreadRun } from './session-runs.js';
 
 const PROJECT = 'fp1';
@@ -25,18 +25,7 @@ function row(
   sessionId: string,
   { userId = 'u1', visibility = 'org' }: { userId?: string; visibility?: RowSession['visibility'] } = {},
 ): RowSession {
-  return {
-    id: sessionId,
-    sessionId,
-    projectRepositoryId: null,
-    userId,
-    branch: '',
-    title: sessionId,
-    visibility,
-    materializedAt: null,
-    createdAt: new Date(0),
-    updatedAt: new Date(0),
-  };
+  return { id: sessionId, sessionId, userId, title: sessionId, visibility, updatedAt: new Date(0) };
 }
 
 /**
@@ -118,6 +107,11 @@ describe('a Factory session on a real controller', () => {
         activeRuns: () => controller.listActiveThreadRuns(),
         storage,
       }),
+      'a host that reads thread leases': {
+        sharedResource: factoryProjectId => factoryProjectId,
+        runs: leasedThreadRuns(() => session.machinery.getAgent().getPubSub()),
+        workflows: () => storage.getStore('workflows'),
+      },
     };
     return { controller, session, events, ask, hosts, storage, memory };
   }

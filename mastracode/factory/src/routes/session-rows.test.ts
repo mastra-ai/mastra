@@ -3,7 +3,9 @@ import type { MastraCompositeStore, StorageDomains } from '@mastra/core/storage'
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { toBoardSource } from '../boards/project-boards.js';
 import { parkedRunSnapshot } from '../session/__tests__/parked-run.js';
+import type { RowSession } from '../session/session-rows.js';
 import { processSessionRuns } from '../session/session-runs.js';
 import type { RunThread } from '../session/session-runs.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
@@ -12,7 +14,8 @@ import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import type { SessionActivityResponse, SessionRow, SessionRowsResponse } from './contracts.js';
-import { createProjectSessionsReader } from './project-sessions.js';
+import { createProjectSessionsReader, ProjectSessions } from './project-sessions.js';
+import { SessionRowRoutes } from './session-rows.js';
 import { buildSourceControlSessionRoutes } from './source-control-sessions.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
 import { WorkItemRoutes } from './work-items.js';
@@ -81,12 +84,17 @@ function storedRuns({
   };
 }
 
-function buildApp(viewer: string, { running = [], parked = [], authEnabled = true, stamps }: LiveState = {}) {
+function signedInApp(viewer: string): Hono {
   const app = new Hono();
   app.use('*', async (c, next) => {
     c.set('factoryAuthUser' as never, { workosId: c.req.header('x-viewer') ?? viewer, organizationId: ORG } as never);
     await next();
   });
+  return app;
+}
+
+function buildApp(viewer: string, { running = [], parked = [], authEnabled = true, stamps }: LiveState = {}) {
+  const app = signedInApp(viewer);
   const auth = fakeRouteAuth({ enabled: authEnabled });
   const projectSessions = createProjectSessionsReader({ sourceControls: [sourceControl], workItems: seed.workItems });
   mountApiRoutes(
@@ -634,3 +642,183 @@ describe.each([{ authEnabled: true }, { authEnabled: false }])(
     });
   },
 );
+
+// A host with no Agent Controller and no source control, as Mastra Platform's managed Factory: each session
+// is one thread, with no branch, repository or sandbox, and a card names its phase session by the phase's
+// agent and the run's thread. It knows which threads run and which wait on a person's approval.
+describe('a host whose sessions are threads, with no controller', () => {
+  const AT = new Date('2026-12-01T09:00:00.000Z');
+
+  function thread(
+    threadId: string,
+    {
+      userId = 'u1',
+      visibility = 'org',
+      origin = 'user',
+      title = null,
+    }: Partial<Pick<RowSession, 'userId' | 'visibility' | 'origin' | 'title'>> = {},
+  ): RowSession {
+    return { id: threadId, sessionId: threadId, userId, title, visibility, origin, updatedAt: AT };
+  }
+
+  function buildThreadHostApp(
+    viewer: string,
+    {
+      threads,
+      running = new Set(),
+      parked,
+    }: { threads: readonly RowSession[]; running?: ReadonlySet<string>; parked?: ReadonlySet<string> },
+  ) {
+    const app = signedInApp(viewer);
+    // A private thread sits under its owner, a shared one under the project's resource.
+    const stored = storedRuns({
+      parked: threads
+        .filter(({ sessionId }) => parked?.has(sessionId))
+        .map(({ sessionId, userId, visibility }) => ({
+          threadId: sessionId,
+          resourceId: visibility === 'private' ? userId : `factory:${projectId}`,
+        })),
+    });
+    mountApiRoutes(
+      app as never,
+      new SessionRowRoutes({
+        auth: fakeRouteAuth(),
+        projects: seed.projects,
+        workItems: seed.workItems,
+        boards: toBoardSource(undefined),
+        projectSessions: async () => new ProjectSessions(threads, { cardSessionKey: 'threadId' }),
+        runs: {
+          sharedResource: factoryProjectId => `factory:${factoryProjectId}`,
+          // The run holding each thread's lease, one lookup per thread the reader may hear of.
+          runs: asked => asked.filter(({ threadId }) => running.has(threadId)).map(runOf),
+          workflows: () => stored.getStore('workflows'),
+        },
+      }).routes(),
+    );
+    return app;
+  }
+
+  async function createPhaseCard(title: string, threadId: string, { stages = ['execute'] } = {}): Promise<Card> {
+    const { item } = await seed.workItems.upsert({
+      orgId: ORG,
+      userId: 'u1',
+      factoryProjectId: projectId,
+      input: { title, stages, sessions: { work: { sessionId: 'build-agent', branch: 'factory/build', threadId } } },
+    });
+    return item;
+  }
+
+  it("shows each card's phase thread working or idle on its own, though every card's phase runs as the same agent", async () => {
+    const running = await createPhaseCard('Fix login', 'thread-login');
+    const quiet = await createPhaseCard('Fix logout', 'thread-logout');
+    const app = buildThreadHostApp('u1', {
+      threads: [
+        thread('mine', { title: 'Mine' }),
+        thread('thread-login', { origin: 'factory' }),
+        thread('thread-logout', { origin: 'factory' }),
+      ],
+      running: new Set(['thread-login']),
+    });
+
+    const [rows, activity] = await Promise.all([readRows(app, '?groupBy=board'), readActivity(app)]);
+
+    expect(rowOf(rows, 'thread-login')).toMatchObject({
+      origin: 'factory',
+      board: 'work',
+      status: 'working',
+      itemId: running.id,
+      threadId: 'thread-login',
+      card: { title: 'Fix login' },
+    });
+    expect(rowOf(rows, 'thread-logout')).toMatchObject({ origin: 'factory', status: 'idle', itemId: quiet.id });
+    expect(rowOf(rows, 'mine')).toMatchObject({
+      origin: 'user',
+      status: 'idle',
+      session: {
+        id: 'mine',
+        sessionId: 'mine',
+        projectRepositoryId: null,
+        userId: 'u1',
+        branch: '',
+        title: 'Mine',
+        visibility: 'org',
+        createdAt: AT.toISOString(),
+      },
+    });
+    expect(activity).toEqual({
+      runningSessionIds: ['thread-login'],
+      parkedSessionIds: [],
+      cardStatuses: { [running.id]: 'working' },
+      sessionHeldCardIds: [running.id],
+      sessionStatuses: { 'thread-login': 'working' },
+      cards: { working: 1, waiting: 0 },
+    });
+  });
+
+  it('shows a card waiting on a person while its next run waits for approval', async () => {
+    const card = await createPhaseCard('Proposed', 'thread-proposed');
+    await proposeRunFor(card);
+    const app = buildThreadHostApp('u1', { threads: [thread('thread-proposed', { origin: 'factory' })] });
+
+    const [rows, activity] = await Promise.all([readRows(app), readActivity(app)]);
+
+    expect(rowOf(rows, 'thread-proposed')?.status).toBe('waiting');
+    expect(activity).toMatchObject({
+      parkedSessionIds: [],
+      cardStatuses: { [card.id]: 'waiting' },
+      sessionHeldCardIds: [],
+      sessionStatuses: { 'thread-proposed': 'waiting' },
+      cards: { working: 0, waiting: 1 },
+    });
+  });
+
+  it("shows a card's thread waiting while its run waits on a person's approval, and holds the card", async () => {
+    const card = await createPhaseCard('Plan login', 'thread-plan');
+    const app = buildThreadHostApp('u1', {
+      threads: [thread('thread-plan', { origin: 'factory' }), thread('mine-asking')],
+      // A run waiting on approval still holds its thread for a while.
+      running: new Set(['thread-plan']),
+      parked: new Set(['thread-plan', 'mine-asking']),
+    });
+
+    const [rows, activity] = await Promise.all([readRows(app), readActivity(app)]);
+
+    expect(rowOf(rows, 'thread-plan')?.status).toBe('waiting');
+    expect(rowOf(rows, 'mine-asking')?.status).toBe('waiting');
+    expect(activity).toMatchObject({
+      parkedSessionIds: ['mine-asking', 'thread-plan'],
+      cardStatuses: { [card.id]: 'waiting' },
+      sessionHeldCardIds: [card.id],
+      sessionStatuses: { 'mine-asking': 'waiting', 'thread-plan': 'waiting' },
+      cards: { working: 0, waiting: 1 },
+    });
+  });
+
+  it("keeps another person's private thread and its run from a reader, but names a card's running thread", async () => {
+    await createPhaseCard('Their card', 'their-card-run');
+    const live = {
+      threads: [
+        thread('team-thread'),
+        thread('their-draft', { userId: 'u2', visibility: 'private' }),
+        thread('their-card-run', { userId: 'u2', visibility: 'private', origin: 'factory' }),
+      ],
+      running: new Set(['their-draft', 'their-card-run']),
+    };
+
+    const [ownerRows, ownerActivity] = await Promise.all([
+      readRows(buildThreadHostApp('u2', live)),
+      readActivity(buildThreadHostApp('u2', live)),
+    ]);
+    expect(rowOf(ownerRows, 'their-draft')?.status).toBe('working');
+    expect(ownerActivity.runningSessionIds).toEqual(['their-card-run', 'their-draft']);
+    expect(ownerActivity.sessionStatuses).toEqual({ 'their-card-run': 'working', 'their-draft': 'working' });
+
+    const [rows, activity] = await Promise.all([
+      readRows(buildThreadHostApp('u1', live)),
+      readActivity(buildThreadHostApp('u1', live)),
+    ]);
+    expect(rows.groups.flatMap(group => group.rows.map(row => row.session.sessionId))).toEqual(['team-thread']);
+    expect(activity).toMatchObject({ runningSessionIds: ['their-card-run'], cardStatuses: {} });
+    expect(activity.sessionStatuses).toEqual({});
+  });
+});
