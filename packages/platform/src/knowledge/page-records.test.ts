@@ -124,3 +124,17 @@ it('preserves the invalid field and version conflict from guarded writes', async
   });
   await expect(store.movePage({ ...move, record })).rejects.toBeInstanceOf(KnowledgeConflictError);
 });
+
+it('keeps date-shaped JSON literal in guarded page properties but revives page dates', async () => {
+  const tag = { __knowledgeDate: '2025-01-01' };
+  const properties = { nested: [tag], occurredAt: tag };
+  const body = { result: { ...summary, properties, createdAt: tag } };
+  const { store, calls } = await service({ body }, {}, { body });
+  const saved = await store.createPage({ ...create, record: { ...record, properties } });
+  const found = await store.getPage({ id: summary.id, read: 'all' });
+  expect(calls[0]?.input).toEqual({ ...create, ...facts, properties });
+  for (const page of [saved, found]) {
+    expect(page?.createdAt).toEqual(new Date(tag.__knowledgeDate));
+    expect(page?.properties).toEqual(properties);
+  }
+});
