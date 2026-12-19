@@ -1,6 +1,6 @@
 import type { ListStoredAgentsParams } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
-import { Button } from '@mastra/playground-ui/components/Button';
+import { Button, CreateButton } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
@@ -103,13 +103,12 @@ export default function AgentBuilderAgentsPage() {
             </ActionRow.Start>
             {agents.length > 0 && canWrite && (
               <ActionRow.End>
-                <Button
+                <CreateButton
                   render={<FrameworkLink href="/agent-builder/agents/create" />}
-                  variant="primary"
-                  icon={<IconPlusMedium />}
+                  tooltip="Create a new agent"
                 >
                   New agent
-                </Button>
+                </CreateButton>
               </ActionRow.End>
             )}
           </ActionRow>
