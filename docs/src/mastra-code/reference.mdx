@@ -71,7 +71,7 @@ try {
 }
 ```
 
-`shutdown()` doesn't close a `storage`, `vector` or `pubsub` instance you passed in, or the `pluginManager` you shared; close those yourself. Calling it again, or concurrently, returns the same promise, so a `shutdown()` that rejected isn't retried. Once it starts, `controller.createSession()` rejects. Pass `notificationDispatchTimeoutMs` to stop waiting for a notification that's still being delivered after that many milliseconds. When a step fails, the rest still run and `shutdown()` rejects with an `AggregateError` listing the failures.
+`shutdown()` doesn't close a `storage`, `vector` or `pubsub` instance you passed in, or the `pluginManager` you shared. Close those yourself. Calling it again, or concurrently, returns the same promise, so a `shutdown()` that rejected isn't retried. Once it starts, `controller.createSession()` rejects. Pass `notificationDispatchTimeoutMs` to stop waiting for a notification that's still being delivered after that many milliseconds. When a step fails, the rest still run and `shutdown()` rejects with an `AggregateError` listing the failures.
 
 ### `MastraCodeConfig`
 
