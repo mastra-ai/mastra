@@ -529,32 +529,91 @@ describe('withdrawal transactions', () => {
     await bind(reconnect.view, 'replacement', 'notes');
     await expect(check(reconnect.view, 'replacement')).rejects.toMatchObject(denied);
   });
-  it.each([true, false])(
-    'refuses resolver rotation when either profile is bound (current bound: %s)',
-    async currentBound => {
-      const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage');
-      const { KnowledgeUnsupportedCapabilityError } = await import('../../storage/domains/knowledge/base');
-      const profile = async (keyVersion: string, bound: boolean) =>
-        withdrawalResolver(await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), {
+  async function boundRotation() {
+    const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage');
+    async function version(keyVersion: string) {
+      const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      return (importer: string, account = 'alpha') =>
+        withdrawalResolver(key, {
           tenant: 'tenant',
-          provider: 'notes',
+          provider: importer,
           namespace: 'space',
           keyVersion,
-          ...(bound ? { binding: { importer: 'notes', account: 'alpha' } } : {}),
+          binding: { importer, account },
         });
-      const current = await withWithdrawalChecks(sibling, await profile('1', currentBound));
-      const next = await profile('2', !currentBound);
-      await current.transaction(async tx => {
+    }
+    const [a, b, c] = await Promise.all(['1', '2', '3'].map(version));
+    const open = (resolve: ReturnType<typeof a>) => withWithdrawalChecks(sibling, resolve);
+    const first = await open(a('notes'));
+    await first.transaction(tx => tx.withdrawals!.provision('tenant'));
+    const stamp = await first.transaction(tx => tx.withdrawals!.readStamp());
+    return { open, first, stamp, a, b, c };
+  }
+  it('rotates an empty bound namespace and fences concurrent rotations', async () => {
+    const { open, first, stamp, b, c } = await boundRotation();
+    const candidates = [b('notes'), c('notes')];
+    const results = await Promise.allSettled(
+      candidates.map(next => first.transaction(tx => tx.withdrawals!.rotateResolver(stamp, next, []))),
+    );
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    const current = await open(candidates[results.findIndex(r => r.status === 'fulfilled')]!);
+    expect(await current.transaction(tx => tx.withdrawals!.readStamp())).toEqual({ ...stamp, generation: '1' });
+    await expect(first.transaction(tx => tx.withdrawals!.readStamp())).rejects.toThrow();
+  });
+  it('rotates every bound profile including idle bindings across repeated reopens', async () => {
+    const { open, first, a, b, c } = await boundRotation();
+    const idle = await open(a('curator'));
+    await first.transaction(tx => tx.withdrawals!.bind('one', 'notes'));
+    await idle.transaction(tx => tx.withdrawals!.bind('two', 'curator'));
+    const source = await a('notes')('same');
+    await first.transaction(tx => tx.withdrawals!.mark({ groupId: 'withdrawn', entities: [], sources: [source] }));
+    const sources = [{ sourceId: 'same' }];
+    for (const [current, next] of [
+      [a, b],
+      [b, c],
+    ] as const) {
+      const view = await open(current('notes'));
+      const stamp = await view.transaction(tx => tx.withdrawals!.readStamp());
+      const rest = [{ current: current('curator'), next: next('curator'), sources: [] }];
+      await view.transaction(async tx => {
         const ledger = tx.withdrawals!;
-        await ledger.provision('tenant');
-        const stamp = await ledger.readStamp();
-        await expect(ledger.rotateResolver(stamp, next, [])).rejects.toBeInstanceOf(
-          KnowledgeUnsupportedCapabilityError,
-        );
+        await expect(ledger.rotateResolver(stamp, next('notes'), sources)).rejects.toThrow();
+        await expect(ledger.rotateResolver(stamp, next('notes', 'other'), sources, rest)).rejects.toThrow();
+        await expect(ledger.rotateResolver(stamp, next('notes'), [], rest)).rejects.toThrow();
         expect(await ledger.readStamp()).toEqual(stamp);
+        await ledger.rotateResolver(stamp, next('notes'), sources, rest);
       });
-    },
-  );
+      const reopened = await open(next('notes'));
+      await reopened.transaction(async tx => {
+        await tx.withdrawals!.requireBinding('one', 'notes');
+        await expect(tx.withdrawals!.check([], [await next('notes')('same')])).rejects.toMatchObject(denied);
+      });
+      const other = await open(next('curator'));
+      await other.transaction(tx => tx.withdrawals!.requireBinding('two', 'curator'));
+      await expect(other.transaction(tx => tx.withdrawals!.requireBinding('one', 'curator'))).rejects.toThrow();
+    }
+  });
+  it.each([true, false])('refuses changing binding mode during rotation (current bound: %s)', async currentBound => {
+    const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage');
+    const { KnowledgeUnsupportedCapabilityError } = await import('../../storage/domains/knowledge/base');
+    const profile = async (keyVersion: string, bound: boolean) =>
+      withdrawalResolver(await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), {
+        tenant: 'tenant',
+        provider: 'notes',
+        namespace: 'space',
+        keyVersion,
+        ...(bound ? { binding: { importer: 'notes', account: 'alpha' } } : {}),
+      });
+    const current = await withWithdrawalChecks(sibling, await profile('1', currentBound));
+    const next = await profile('2', !currentBound);
+    await current.transaction(async tx => {
+      const ledger = tx.withdrawals!;
+      await ledger.provision('tenant');
+      const stamp = await ledger.readStamp();
+      await expect(ledger.rotateResolver(stamp, next, [])).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+      expect(await ledger.readStamp()).toEqual(stamp);
+    });
+  });
   it('rejects key changes until rotation covers every withdrawn page and item', async () => {
     const { withWithdrawalChecks, withdrawalResolver } = await import('../../storage');
     const generate = () => crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
