@@ -1207,7 +1207,7 @@ async function resolveAgentInstructions(
 ): Promise<AgentExecutionOptions['instructions'] | AgentInstructions> {
   // Per-call `options.instructions` overrides the agent's default instructions
   // to mirror non-durable Agent.stream() behavior.
-  return callInstructions || (await agent.getInstructions({ requestContext }));
+  return callInstructions ?? (await agent.getInstructions({ requestContext }));
 }
 
 /** Once `after` resolved, resolves the workspace, then the instructions it adds to the system prompt. */
