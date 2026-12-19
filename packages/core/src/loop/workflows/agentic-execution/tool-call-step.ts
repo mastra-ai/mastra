@@ -19,6 +19,7 @@ import {
   withToolPayloadTransformProviderMetadata,
 } from '../../../tools/payload-transform';
 import { findProviderToolByName } from '../../../tools/provider-tool-utils';
+import { hasToolInputIssue, TOOL_CALL_PROVIDER_METADATA } from '../../../tools/tool-input-issue';
 import { getToolTitle } from '../../../tools/tool-title';
 import type { MastraToolInvocationOptions } from '../../../tools/types';
 import {
@@ -70,7 +71,7 @@ import { TOOL_ABORT_NOTICE } from '../../shared/tool-abort-grace';
 import { applyToolPayloadTransformToChunk } from '../../shared/tool-payload-transform';
 import { dehydrateStreamState } from '../../suspended-stream-state';
 import type { OuterLLMRun } from '../../types';
-import { serializeToolError, ToolNotFoundError } from '../errors';
+import { formatToolNotFoundMessage, serializeToolError, ToolNotFoundError } from '../errors';
 import { toolCallInputSchema, toolCallOutputSchema } from '../schema';
 import {
   EAGER_TOOL_ABORT_SIGNAL,
@@ -540,17 +541,18 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
       // Reject if tool doesn't exist or isn't in the active set for this step
       const isHiddenByActiveTools = stepActiveTools && toolKey && !stepActiveTools.includes(toolKey);
       if (!tool || isHiddenByActiveTools) {
-        const availableToolNames = stepActiveTools ?? Object.keys(stepTools || {});
-        const availableToolsStr =
-          availableToolNames.length > 0 ? ` Available tools: ${availableToolNames.join(', ')}` : '';
+        // Only name tools this step actually offers: an activeTools allowlist can
+        // list tools (such as load_tool in auto-load mode) that are not in the tool map.
+        const offeredToolNames = Object.keys(stepTools || {});
+        const availableToolNames = stepActiveTools
+          ? stepActiveTools.filter(name => offeredToolNames.includes(name))
+          : offeredToolNames;
         return {
           // The workflow step output crosses the evented engine's pubsub boundary, where
           // `JSON.stringify` reduces Error instances to `{}`. Serialize to a plain object
           // here so `name`/`message`/`stack` survive and the consumer can reify the Error.
           error: serializeToolError(
-            new ToolNotFoundError(
-              `Tool "${inputData.toolName}" not found.${availableToolsStr}. Call tools by their exact name only — never add prefixes, namespaces, or colons.`,
-            ),
+            new ToolNotFoundError(formatToolNotFoundMessage(inputData.toolName, availableToolNames)),
           ),
           ...inputData,
         };
@@ -909,29 +911,32 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           return await raiseToolSuspension(eagerSuspensionIntent.suspendPayload, eagerSuspensionIntent.options);
         }
 
-        if (approvalGated) {
-          if (!approvalDecision && isFreshCall) {
-            const rejection = await runBeforeApprovalChecks({
-              tool,
-              input: args,
-              context: {
-                toolCallId: inputData.toolCallId,
-                toolName: inputData.toolName,
-                requestContext,
-                workspace: approvalWorkspace,
-                actor,
-              },
-              logger,
-            });
-            if (rejection) {
-              // A failed input check here is Mastra's own validation error: carry it so mapping skips the mapper.
-              return {
-                result: rejection.output,
-                ...inputData,
-                validationError: getModelFacingValidationError(rejection.output),
-              };
-            }
+        // A call the model wrapper marked as invalid is checked here too, so it is rejected before it can be
+        // scheduled as a background task.
+        if ((approvalGated || hasToolInputIssue(inputData.providerMetadata)) && !approvalDecision && isFreshCall) {
+          const rejection = await runBeforeApprovalChecks({
+            tool,
+            input: args,
+            context: {
+              toolCallId: inputData.toolCallId,
+              toolName: inputData.toolName,
+              providerMetadata: inputData.providerMetadata,
+              requestContext,
+              workspace: approvalWorkspace,
+              actor,
+            },
+            logger,
+          });
+          if (rejection) {
+            // A failed input check here is Mastra's own validation error: carry it so mapping skips the mapper.
+            return {
+              result: rejection.output,
+              ...inputData,
+              validationError: getModelFacingValidationError(rejection.output),
+            };
           }
+        }
+        if (approvalGated) {
           if (!approvalDecision) {
             await stopGoalActivity({
               agentId,
@@ -1139,6 +1144,8 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
             ? { suspendPayload: (suspendData as { toolCallSuspended?: unknown }).toolCallSuspended }
             : {}),
         };
+        // The built tool reads a problem the model wrapper found in this call from its provider metadata.
+        Object.assign(toolOptions, { [TOOL_CALL_PROVIDER_METADATA]: inputData.providerMetadata });
 
         const modelSuppliedSuspendedToolCallId = args?.suspendedToolCallId;
         const modelSuppliedSuspendedToolRunId = args?.suspendedToolRunId;

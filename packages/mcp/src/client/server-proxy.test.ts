@@ -6,6 +6,24 @@ import { MCPServer } from '../server/server';
 import { InternalMastraMCPClient } from './client';
 import { MCPClientServerProxy } from './server-proxy';
 
+describe('MCPClientServerProxy.close', () => {
+  it('calls the disconnector when one is provided', async () => {
+    const disconnector = vi.fn().mockResolvedValue(undefined);
+    const proxy = new MCPClientServerProxy(
+      { name: 'test' },
+      async () => null as unknown as InternalMastraMCPClient,
+      disconnector,
+    );
+    await proxy.close();
+    expect(disconnector).toHaveBeenCalledOnce();
+  });
+
+  it('succeeds without a disconnector (standalone proxy)', async () => {
+    const proxy = new MCPClientServerProxy({ name: 'test' }, async () => null as unknown as InternalMastraMCPClient);
+    await expect(proxy.close()).resolves.toBeUndefined();
+  });
+});
+
 describe('MCPClientServerProxy.readResource', () => {
   const uri = 'ui://proxy/card';
   let served: ServedHTTP;

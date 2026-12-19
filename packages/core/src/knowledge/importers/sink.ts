@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { estimateTokenCount } from 'tokenx';
@@ -14,9 +14,10 @@ import type {
 } from '../../storage/domains/knowledge/importers';
 import { parseKnowledgeSequenceTime } from '../../storage/domains/knowledge/json';
 import {
+  knowledgeLimits,
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS,
-  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+  MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH,
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
 import {
@@ -106,6 +107,8 @@ export interface KnowledgeImportChange {
 export interface KnowledgeImportSinkResult {
   counts: Omit<KnowledgeImportCounts, 'refused' | 'items'>;
   refused: KnowledgeImportRefusal[];
+  /** Page ops applied or confirmed unchanged, excluding merged pages. */
+  accepted: { sourceId: string; removed?: boolean }[];
   changes: KnowledgeImportChange[];
   embeds: KnowledgeImportEmbedJob[];
   /** Whether any op wrote a page or the node map: an empty or all-refused flush applies nothing. */
@@ -248,6 +251,18 @@ export function parseKnowledgeImportTarget(target: string): { scope: string; pat
   return { scope, path };
 }
 
+/** The hash a node keeps of the page body the sink wrote, so a later edit to it can be told. */
+export const knowledgeImportBodyHash = (body: string): string => createHash('sha256').update(body).digest('hex');
+
+/**
+ * A node's body hash after the sink rewrites its links section: the new body's when the page still
+ * held what the sink last wrote, else the old one, so a person's edit stays told.
+ */
+const rehashed = (node: KnowledgeImporterNodeRecord, before: KnowledgePage, after: KnowledgePage) =>
+  node.bodyHash && knowledgeImportBodyHash(before.body ?? '') === node.bodyHash
+    ? knowledgeImportBodyHash(after.body ?? '')
+    : (node.bodyHash ?? null);
+
 const LINK_MARKER_OPEN = '\uE000';
 const LINK_MARKER_CLOSE = '\uE001';
 /** A link marker in a body: the sourceId between the two delimiters, with the space before it. */
@@ -304,7 +319,11 @@ function fitKnowledgeImportDescription(description: string): string {
  * can't place (with `parent` or `fallbackParent`, empty, an empty or blank segment, a page key too long to
  * link to, or deeper than a page can sit under a target `targetDepth` keys deep). Null when it can.
  */
-export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, targetDepth: number): string | null {
+export function knowledgeImportItemProblem(
+  item: KnowledgeImportDeclaration,
+  targetDepth: number,
+  limit: number = MAX_KNOWLEDGE_PAGE_DEPTH,
+): string | null {
   if (item.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
     return `sourceId must not start with "${KNOWLEDGE_IMPORT_PATH_STUB_PREFIX}"`;
   }
@@ -328,15 +347,23 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
     if (!item.key.trim()) return 'key must not be empty or blank';
     if (item.key.includes('\n')) return 'key must not contain a newline';
     if (item.key.includes('|')) return 'key must not contain "|"; a [[link]] reads the text after "|" as its label';
-    if (knowledgeImportKey(item.key).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
-      return `key must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters encoded`;
+    if (knowledgeImportKey(item.key).length > MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH) {
+      return `key must be at most ${MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH} characters encoded`;
     }
   }
   const { path } = item;
   if (path === undefined) return null;
   if (item.parent != null || item.fallbackParent !== undefined)
     return 'path is not allowed with parent or fallbackParent';
-  return knowledgePagePathProblem(path, targetDepth);
+  return knowledgePagePathProblem(path, targetDepth, limit);
+}
+
+const ITEM_PROBLEM_FIELDS = new Set(['sourceId', 'key', 'path', 'occurredAt', 'fingerprint']);
+/** The field a {@link knowledgeImportItemProblem} message is about, from a fixed list. */
+function problemField(problem: string): string | undefined {
+  if (problem.startsWith('link rel')) return 'links';
+  const word = problem.split(' ', 1)[0]!;
+  return ITEM_PROBLEM_FIELDS.has(word) ? word : undefined;
 }
 
 /** Core errors that mean "this op can't land here", by name: an adapter may carry its own core copy. */
@@ -533,6 +560,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   const result: KnowledgeImportSinkResult = {
     counts: { created: 0, updated: 0, unchanged: 0, moved: 0, removed: 0, stubbed: 0, merged: 0 },
     refused: [],
+    accepted: [],
     changes: [],
     embeds: [],
     applied: false,
@@ -543,15 +571,16 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
     // The anchor sits at least one level below the scope; the depth under where it is now is checked
     // once it is read.
-    const problem =
-      op.op === 'remove'
-        ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)
-        : !!knowledgeImportItemProblem(op.item, 1);
+    const message =
+      op.op === 'remove' ? null : knowledgeImportItemProblem(op.item, 1, knowledgeLimits(storage).pageDepth);
+    const problem = op.op === 'remove' ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX) : !!message;
     // Placing by path or key needs a store that can change a page's key when its path changes.
     const unplaceable = op.op !== 'remove' && (op.item.path !== undefined || op.item.key !== undefined) && !rekey;
     if (!problem && !unplaceable) return true;
     if (!problem) result.pathsUnsupported = true;
-    result.refused.push({ sourceId, reason: 'invalid' });
+    const field =
+      op.op === 'remove' ? 'sourceId' : message ? problemField(message) : op.item.path !== undefined ? 'path' : 'key';
+    result.refused.push({ sourceId, reason: 'invalid', ...(field ? { field } : {}) });
     return false;
   });
   const validateRecord = async (
@@ -729,8 +758,8 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   // further down.
   ops = ops.filter(op => {
     if (op.op === 'remove' || !op.item.path) return true;
-    if (anchorPath.length + op.item.path.length <= MAX_KNOWLEDGE_PAGE_DEPTH) return true;
-    result.refused.push({ sourceId: op.item.sourceId, reason: 'invalid' });
+    if (anchorPath.length + op.item.path.length <= knowledgeLimits(storage).pageDepth) return true;
+    result.refused.push({ sourceId: op.item.sourceId, reason: 'invalid', field: 'path' });
     return false;
   });
 
@@ -1080,6 +1109,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       const out = await relink(node, current.page);
       await importers.saveNode({
         ...node,
+        bodyHash: rehashed(node, current.page, out.page),
         linkSection: out.section,
         unresolvedLinks: out.unresolved,
         unsettled: (await misplacedAt(node, out.page, current.outside)) || out.unresolved.length > 0,
@@ -1237,6 +1267,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     let formerName: string | undefined;
     let relinked: Relinked[] = [];
     let rewrote = false;
+    let relinkedFrom: KnowledgePage | undefined;
     let adopted = existing?.adopted ?? false;
 
     // A page someone else wrote at the item's path is taken over: it keeps its id and children, and
@@ -1356,6 +1387,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       // A declare keeps the body, so its links section is written again here from where its targets
       // are now: it may be waiting on a repair a move deferred, and saving the node settles it.
       if (!hasBody) {
+        relinkedFrom = page;
         const out = await relink(existing, page);
         page = out.page;
         rewrote = out.changed;
@@ -1393,6 +1425,16 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       linkSection: rendered ? rendered.section : (existing?.linkSection ?? null),
       template: hasBody ? (rendered as Rendered).template : (existing?.template ?? null),
       fingerprint: hasBody ? ((item as KnowledgeImportItem).fingerprint ?? null) : (existing?.fingerprint ?? null),
+      // The body this item sent, or the empty one the sink created; a declare onto a page it already
+      // had carries the hash on, and one that took over a page leaves it unknown.
+      bodyHash:
+        hasBody || change === 'created'
+          ? knowledgeImportBodyHash(page.body ?? '')
+          : existing
+            ? relinkedFrom
+              ? rehashed(existing, relinkedFrom, page)
+              : (existing.bodyHash ?? null)
+            : null,
       stub: false,
       adopted,
       unsettled: misplaced || (rendered ? rendered.unresolved : (existing?.unresolvedLinks ?? [])).length > 0,
@@ -1438,6 +1480,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
             if (state === 'merged') return;
             if (state === 'gone') {
               await forget(node);
+              result.accepted.push({ sourceId, removed: true });
               result.applied = true;
               return;
             }
@@ -1466,7 +1509,18 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
                   (children > 0 ? REMOVED_PARENT_BODY : folder ? REMOVED_FOLDER_BODY : REMOVED_ADOPTED_BODY),
                 provenance,
               });
-              await importers.saveNode({ ...node, stub: true, fingerprint: null });
+              // The stub body is the sink's own write, so it is the new baseline an edit is told against.
+              // It has no links section or link markers, so the item's template and links go with them.
+              await importers.saveNode({
+                ...node,
+                stub: true,
+                fingerprint: null,
+                template: null,
+                linkSection: null,
+                links: [],
+                unresolvedLinks: [],
+                bodyHash: knowledgeImportBodyHash(page.body ?? ''),
+              });
               await links(page);
               embeds.push({ kind: 'index', pageId: page.id });
               result.counts.stubbed++;
@@ -1501,6 +1555,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
                 path: ref(current.keys),
               });
             }
+            result.accepted.push({ sourceId, removed: true });
             result.applied = true;
             return;
           }
@@ -1521,6 +1576,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
             result.counts.merged++;
             return;
           }
+          result.accepted.push({ sourceId });
           const { page, change, moved, relinked } = written;
           recordRelinked(relinked, embeds);
           if (change === 'unchanged') {
@@ -1698,13 +1754,13 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         for (let at = page; at && !at.isScope; at = at.parentId ? rows.pages.get(at.parentId) : null) {
           if (!live(at) || at.key === undefined) return null;
           keys.unshift(at.key);
-          if (keys.length > MAX_KNOWLEDGE_PAGE_DEPTH) return null;
+          if (keys.length > knowledgeLimits(input.storage).pageDepth) return null;
         }
         return keys;
       };
       // The page at a key path: one read by path, else one whose read chain puts it there, else
       // undefined while neither has been read.
-      const chains = importChainPaths(rows.pages);
+      const chains = importChainPaths(rows.pages, knowledgeLimits(input.storage).pageDepth);
       const pageAt = (keys: string[]) => {
         const key = importPathKey(scope.id, keys);
         return rows.paths.has(key) ? rows.paths.get(key) : chains.get(key);
@@ -1867,7 +1923,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
           });
           if (!rows) throw new BatchFallback('lock-churn');
           locked = rows.locked;
-          const working = new ImportOverlay(rows);
+          const working = new ImportOverlay(rows, undefined, knowledgeLimits(input.storage));
           reset();
           overlay = working;
           storage = working.storage;
@@ -2184,6 +2240,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     }
 
     // Its links section, for targets that arrived or moved since it was written.
+    const before = page;
     const out = await relink(node, page);
     page = out.page;
     if (out.changed) {
@@ -2192,6 +2249,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     }
     await importers.saveNode({
       ...node,
+      bodyHash: rehashed(node, before, page),
       linkSection: out.section,
       unresolvedLinks: out.unresolved,
       unsettled: misplaced || out.unresolved.length > 0,

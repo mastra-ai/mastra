@@ -23,7 +23,7 @@ import {
   knowledgePositionBetween,
   knowledgeScopeReadable,
   MAX_KNOWLEDGE_MOVE_PAGES,
-  MAX_KNOWLEDGE_PAGE_DEPTH,
+  EXTENDED_KNOWLEDGE_LIMITS,
   MAX_KNOWLEDGE_PAGE_LINKS,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
   compareKnowledgeItemLinkEnds,
@@ -508,7 +508,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
     const parents: KnowledgePage[] = [];
     let page = this.#pages.get(input.parentId);
-    while (page && this.#pageReadable(page, input.read) && parents.length <= MAX_KNOWLEDGE_PAGE_DEPTH) {
+    while (page && this.#pageReadable(page, input.read) && parents.length <= EXTENDED_KNOWLEDGE_LIMITS.pageDepth) {
       parents.push(clone(page));
       page = page.isScope || !page.parentId ? undefined : this.#pages.get(page.parentId);
     }
@@ -883,7 +883,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const parent = this.#livePage(input.parentId);
     const scopeId = parent.isScope ? parent.id : parent.scopeId;
     const id = input.id ?? crypto.randomUUID();
-    if (this.#depth(parent) + 1 > MAX_KNOWLEDGE_PAGE_DEPTH) throw new KnowledgePageDepthError(id);
+    if (this.#depth(parent) + 1 > EXTENDED_KNOWLEDGE_LIMITS.pageDepth)
+      throw new KnowledgePageDepthError(id, EXTENDED_KNOWLEDGE_LIMITS.pageDepth);
     if (input.key !== undefined) {
       const problem = knowledgePageKeyProblem(input.key);
       if (problem) throw new Error(problem);
@@ -939,7 +940,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     if (live.length > MAX_KNOWLEDGE_MOVE_PAGES) throw new KnowledgeMoveTooLargeError(pageId, live.length);
     const height = Math.max(0, ...live.map(entry => entry.relativeDepth));
     const deepest = this.#depth(parent) + (rootCounts ? height + 1 : height);
-    if (deepest > MAX_KNOWLEDGE_PAGE_DEPTH) throw new KnowledgePageDepthError(pageId);
+    if (deepest > EXTENDED_KNOWLEDGE_LIMITS.pageDepth)
+      throw new KnowledgePageDepthError(pageId, EXTENDED_KNOWLEDGE_LIMITS.pageDepth);
     const arriving = rootCounts ? [subtree[0]!.page] : live.filter(entry => entry.relativeDepth === 1).map(e => e.page);
     for (const page of arriving) {
       const key = rootCounts && rootKey !== undefined ? rootKey : page.key;

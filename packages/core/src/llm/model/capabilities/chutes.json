@@ -7,8 +7,9 @@
     "Qwen/Qwen4-35B-A3B-TEE",
     "Qwen/Qwen4-Max",
     "coder3101/gemma-4-31B-it-heretic-TEE",
-    "dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE",
+    "dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE",
     "google/gemma-4-26B-A4B-it-TEE",
     "google/gemma-4-31B-turbo-TEE",
     "moonshotai/Kimi-K2.7-Code",
@@ -26,10 +27,11 @@
     "Qwen/Qwen4-35B-A3B-TEE",
     "Qwen/Qwen4-Max",
     "coder3101/gemma-4-31B-it-heretic-TEE",
-    "dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE",
+    "dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE",
     "dealignai/GLM-5.3-Flash-UNCENSORED-TEE",
     "deepseek-ai/DeepSeek-V4-Pro-0813",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE",
     "google/gemma-4-26B-A4B-it-TEE",
     "google/gemma-4-31B-turbo-TEE",
     "moonshotai/Kimi-K2.7-Code",
@@ -51,10 +53,11 @@
     "Qwen/Qwen4-35B-A3B-TEE",
     "Qwen/Qwen4-Max",
     "coder3101/gemma-4-31B-it-heretic-TEE",
-    "dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE",
+    "dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE",
     "dealignai/GLM-5.3-Flash-UNCENSORED-TEE",
     "deepseek-ai/DeepSeek-V4-Pro-0813",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE",
     "google/gemma-4-26B-A4B-it-TEE",
     "google/gemma-4-31B-turbo-TEE",
     "moonshotai/Kimi-K2.7-Code",
@@ -67,21 +70,6 @@
     "zai-org/GLM-5.3"
   ],
   "reasoning": {
-    "zai-org/GLM-5.1-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.2-Fast": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.2-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
     "google/gemma-4-31B-turbo-TEE": [
       {
         "type": "toggle"
@@ -90,26 +78,6 @@
     "google/gemma-4-26B-A4B-it-TEE": [
       {
         "type": "toggle"
-      }
-    ],
-    "moonshotai/Kimi-K3-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "dealignai/GLM-5.3-Flash-UNCENSORED-TEE": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-ai/DeepSeek-V4-Pro-0813": [
@@ -130,6 +98,30 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "dealignai/GLM-5.3-Flash-UNCENSORED-TEE": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "coder3101/gemma-4-31B-it-heretic-TEE": [
       {
         "type": "toggle"
@@ -141,7 +133,31 @@
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "Qwen/Qwen3.5-27B-TEE": [
+    "zai-org/GLM-5.1-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-5.2-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-5.2-Fast": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "orcarouter/Qwen3.8-27B-Uncensored-TEE": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
+      }
+    ],
+    "moonshotai/Kimi-K3-TEE": [
       {
         "type": "toggle"
       }
@@ -155,18 +171,14 @@
         "values": ["low", "high", "xhigh"]
       }
     ],
-    "Qwen/Qwen3.6-27B-TEE": [
+    "Qwen/Qwen3.5-27B-TEE": [
       {
         "type": "toggle"
       }
     ],
-    "orcarouter/Qwen3.8-27B-Uncensored-TEE": [
+    "Qwen/Qwen3.6-27B-TEE": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
       }
     ]
   }

@@ -70,7 +70,12 @@ import { EventClientActions } from './actions/events';
 import { ProgressClientActions } from './actions/progress';
 import { PromptClientActions } from './actions/prompt';
 import { ResourceClientActions } from './actions/resource';
-import { isReconnectableMCPError, isRecoverableTaskPollError, isUnsentRequestError } from './error-utils';
+import {
+  isHttpRequestRefusal,
+  isReconnectableMCPError,
+  isRecoverableTaskPollError,
+  isUnsentRequestError,
+} from './error-utils';
 import type { DeliveryDriver } from './events/mode';
 import { EventStreamRouter } from './events/stream-router';
 import { EventSubscription } from './events/subscription';
@@ -520,7 +525,7 @@ export class InternalMastraMCPClient extends MastraBase {
   name: string;
   private client: Client;
   private readonly timeout: number;
-  private readonly processHooks: boolean;
+  private processHooks: boolean;
   private logHandler?: LogHandler;
   private readonly serverLogLevel?: LoggingLevel;
   private enableProgressTracking: boolean;
@@ -1195,6 +1200,19 @@ export class InternalMastraMCPClient extends MastraBase {
   }
 
   /**
+   * Transfers lifecycle ownership away from this client's own process hooks.
+   * Releases any currently registered hooks without disconnecting and prevents
+   * future connects from re-registering them. Called by {@link MCPClient} when
+   * `toMCPServerProxies()` delegates lifecycle to a Mastra instance.
+   *
+   * @internal
+   */
+  __transferLifecycle(): void {
+    this.processHooks = false;
+    this.unregisterProcessHooks();
+  }
+
+  /**
    * Reports a process hook that could not be released. The report is guarded because the host
    * supplies the logger: a logger that throws while receiving this message must not turn a
    * failed release into a thrown one (#30820).
@@ -1280,6 +1298,7 @@ export class InternalMastraMCPClient extends MastraBase {
       // A client whose connect() failed still holds process hooks; there is simply no
       // transport to close. Release them here or they outlive the client entirely.
       this.unregisterProcessHooks();
+      this.disableContextStores();
       this.log('debug', 'Disconnect called but no transport was connected.');
       return;
     }
@@ -1302,7 +1321,19 @@ export class InternalMastraMCPClient extends MastraBase {
       this.serverImplementation = undefined;
 
       this.unregisterProcessHooks();
+      this.disableContextStores();
     }
+  }
+
+  /**
+   * Without AsyncContextFrame (Node 22 and earlier), each enabled AsyncLocalStorage adds work to every
+   * promise and async resource in the process until it is disabled, so a disconnected client must not
+   * leave its stores enabled (#33778). A later `run()` re-enables a store if the client is reused.
+   */
+  private disableContextStores() {
+    this.operationContextStore.disable();
+    this.connectionContextStore.disable();
+    this.replyContextStore.disable();
   }
 
   /**
@@ -1364,6 +1395,29 @@ export class InternalMastraMCPClient extends MastraBase {
         this.reconnectPromise = null;
       }
     }
+  }
+
+  /**
+   * After an HTTP 4xx, check whether the connection itself still works. An expired session
+   * rejects every request, so only a probe that fails the same way justifies reconnecting.
+   * A probe that succeeds, is rate limited, times out or is cancelled leaves the shared
+   * transport alone. `tools/list` is used because `ping` does not exist in every protocol
+   * revision; `bypass` forces a real round trip and leaves the SDK's tool cache untouched.
+   */
+  private async isRefusedRequestOnHealthyConnection(
+    failedTransport: Transport | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
+    if (!failedTransport || this.transport !== failedTransport || this.reconnectPromise) return false;
+    try {
+      await this.client.listTools(
+        { _meta: this.requestMeta() },
+        { timeout: this.timeout, signal, cacheMode: 'bypass' },
+      );
+    } catch (probeError) {
+      if (!signal?.aborted && isReconnectableMCPError(probeError)) return false;
+    }
+    return this.transport === failedTransport;
   }
 
   private async reconnectAfterTransportFailure(failedTransport: Transport | undefined, lifecycleGeneration: number) {
@@ -2161,6 +2215,21 @@ export class InternalMastraMCPClient extends MastraBase {
                   },
                   e,
                 );
+              }
+
+              if (
+                !isToolExecutionError &&
+                isReconnectableMCPError(e) &&
+                isHttpRequestRefusal(e) &&
+                (context?.abortSignal?.aborted ||
+                  (await this.isRefusedRequestOnHealthyConnection(failedTransport, context?.abortSignal)) ||
+                  context?.abortSignal?.aborted)
+              ) {
+                // Only this request was refused, or the caller cancelled it. Reconnecting would close
+                // a transport other calls are still using, and sending the request again would be
+                // refused too.
+                this.log('error', `Tool ${tool.name} was refused by the server`, { error: errorKind(e) });
+                throw e;
               }
 
               if (!isToolExecutionError && isReconnectableMCPError(e)) {
