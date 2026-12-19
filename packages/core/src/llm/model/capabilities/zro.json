@@ -9,12 +9,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "dolly2-security": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "dolly1-security": [
       {
         "type": "effort",
@@ -22,6 +16,12 @@
       }
     ],
     "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "dolly2-security": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

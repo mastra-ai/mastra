@@ -21,12 +21,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "gpt-5-4-mini": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
-      }
-    ],
     "deepseek-v4-flash:web": [
       {
         "type": "toggle"
@@ -39,6 +33,12 @@
     "qwen3-235b:web": [
       {
         "type": "toggle"
+      }
+    ],
+    "gpt-5-4-mini": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
     "gpt-5-6-luna": [

@@ -3,10 +3,10 @@
   "temperature": ["Aleph-Alpha/Kolibri-1", "Qwen/Qwen4-35B-A3B", "zai-org/GLM-5.3", "zai-org/GLM-5.3-Flash"],
   "structuredOutput": ["Aleph-Alpha/Kolibri-1", "Qwen/Qwen4-35B-A3B", "zai-org/GLM-5.3", "zai-org/GLM-5.3-Flash"],
   "reasoning": {
-    "Qwen/Qwen4-35B-A3B": [
+    "Aleph-Alpha/Kolibri-1": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "zai-org/GLM-5.3": [
@@ -21,10 +21,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "Aleph-Alpha/Kolibri-1": [
+    "Qwen/Qwen4-35B-A3B": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high"]
+        "values": ["none", "low", "high", "xhigh"]
       }
     ]
   }
