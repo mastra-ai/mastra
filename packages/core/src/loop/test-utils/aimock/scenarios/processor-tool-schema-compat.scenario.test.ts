@@ -115,12 +115,9 @@ describeForAllEngines('AIMock scenario: provider schema compatibility for proces
       },
     });
     const body = requests[0]!.body;
-    // AI SDK v5 sends one strict flag for the whole request, so the other tool is prepared for strict mode too.
-    expect(emailTool(body)?.parameters).toMatchObject({
-      required: ['to', 'subject', 'ref'],
-      additionalProperties: false,
-    });
-    expect(emailTool(body)?.parameters).not.toHaveProperty('properties.ref.pattern');
+    // The provider has one strict flag. The strict tool keeps its prepared schema, not a global flag.
+    emailParameters(body);
+    expect(emailTool(body)?.strict).toBe(false);
     const strict = emailTool(body, 'send_email_strict');
     expect(strict?.parameters).toMatchObject({
       type: 'object',

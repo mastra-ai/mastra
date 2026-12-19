@@ -178,23 +178,26 @@ describe('AISDKV5LanguageModel', () => {
       additionalProperties: false,
     };
 
-    it('prepares a tool sent with strict: false when another tool makes the request strict', async () => {
-      const model = openaiModel();
-      await new AISDKV5LanguageModel(model).doGenerate({
-        prompt: [],
-        tools: [
-          { type: 'function', name: 'search', strict: false, inputSchema: optionalSchema },
-          { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
-        ],
-      } as any);
+    it.each(['doGenerate', 'doStream'] as const)(
+      'keeps optional fields on non-strict and unmarked siblings of a strict tool via %s',
+      async method => {
+        for (const sibling of [{ strict: false }, {}]) {
+          const model = openaiModel();
+          await new AISDKV5LanguageModel(model)[method]({
+            prompt: [],
+            tools: [
+              { type: 'function', name: 'search', ...sibling, inputSchema: optionalSchema },
+              { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
+            ],
+          } as any);
 
-      const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
-      expect(call.providerOptions.openai.strictJsonSchema).toBe(true);
-      expect(call.tools[0].inputSchema.required).toEqual(['query', 'limit']);
-      expect(call.tools[0].inputSchema.properties.limit).toEqual({ type: ['number', 'null'] });
-      expect(call.tools[0].inputSchema.additionalProperties).toBe(false);
-      expect(call.tools[1].inputSchema).toEqual(strictReadySchema);
-    });
+          const call = (model[method] as ReturnType<typeof vi.fn>).mock.calls[0][0];
+          expect(call.tools[0].inputSchema).toEqual(optionalSchema);
+          expect(call.tools[1].inputSchema).toEqual(strictReadySchema);
+          expect(call.providerOptions?.openai?.strictJsonSchema).toBeUndefined();
+        }
+      },
+    );
 
     it('prepares a tool sent with strict: false when strict structured output makes the request strict', async () => {
       const model = openaiModel();
