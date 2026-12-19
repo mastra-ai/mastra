@@ -984,8 +984,9 @@ export function createLocalKnowledgeImporterHost(
               }
               const state = { ...body.state, ...hostUpdates };
               if (Object.keys(state).length) await importers.setState(binding.id, state);
-              if (importers.recordRefusals && (refused.length > 0 || binding.hasRefusals !== false)) {
-                await importers.recordRefusals({
+              const refusalWriter = verified ?? importers;
+              if (refusalWriter.recordRefusals && (refused.length > 0 || binding.hasRefusals !== false)) {
+                await refusalWriter.recordRefusals({
                   bindingId: binding.id,
                   importer: binding.importer,
                   runId: run.id,

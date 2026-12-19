@@ -193,11 +193,39 @@ export async function verifiedImportFlush(
   if (stored && (stored.runId !== runId || stored.generation !== generation || stored.seq !== seq))
     throw new KnowledgeWithdrawalReadError();
   const { bindingId, deadlineAt, heartbeatAt, startedAt } = run;
+  const binding = stored ? null : await importers.getBinding(bindingId, { checkRefusals: true });
+  // Only the locked write pass can persist refusal metadata, never a receipt lookup.
+  const recordRefusals: typeof importers.recordRefusals =
+    binding &&
+    importers.recordRefusals &&
+    lockedRegistrations.has(tx) &&
+    run.status === 'running' &&
+    seq === run.lastSeq + 1
+      ? async input => {
+          if (
+            input.runId !== runId ||
+            input.bindingId !== bindingId ||
+            binding.id !== bindingId ||
+            input.importer !== binding.importer
+          )
+            throw new KnowledgeWithdrawalReadError();
+          const resolve: Resolver = Reflect.get(tx, resolver);
+          const keys = new Set<string>();
+          for (const row of input.refused) {
+            keys.add(await resolve(row.sourceId));
+            if (row.externalId !== null) keys.add(await resolve(row.sourceId, row.externalId));
+          }
+          if ([...keys].some(key => !key)) return unsupported();
+          if (keys.size) await requireLedger(tx).check([], [...keys]);
+          await importers.recordRefusals!(input);
+        }
+      : undefined;
   return {
     storage: transaction.view(),
     peek: { bindingId, deadlineAt, heartbeatAt, startedAt },
     stored: stored && { digest: stored.digest, receipt: stored.digest === digest ? stored.receipt : undefined },
-    binding: stored ? null : await importers.getBinding(bindingId, { checkRefusals: true }),
+    binding,
+    recordRefusals,
   };
 }
 
