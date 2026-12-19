@@ -453,6 +453,17 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return ids;
   }
 
+  /** Host-only append journal. Provision separately; normal data resets must never clear it. */
+  get archiveStage():
+    | {
+        init(): Promise<void>;
+        read(namespace: string): Promise<string[]>;
+        append(namespace: string, ordinal: number, entry: string): Promise<void>;
+      }
+    | undefined {
+    return undefined;
+  }
+
   /** @internal Adapters must check for this factory when running with an older Core peer. */
   protected createWithdrawalLedger(rows: KnowledgeWithdrawalRows): KnowledgeWithdrawalLedger {
     return new KnowledgeWithdrawalLedger(rows);

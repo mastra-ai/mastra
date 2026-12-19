@@ -221,6 +221,39 @@ export class KnowledgePG extends KnowledgeStorage {
       })),
     };
   }
+  get archiveStage() {
+    const table = 'mastra_archive_private.stage';
+    return {
+      init: async () => {
+        await this.#client.tx(async tx => {
+          await tx.query('CREATE SCHEMA IF NOT EXISTS mastra_archive_private');
+          await tx.query(
+            `CREATE TABLE IF NOT EXISTS ${table} (namespace uuid NOT NULL, ordinal integer NOT NULL, entry text NOT NULL, PRIMARY KEY(namespace,ordinal))`,
+          );
+        });
+      },
+      read: async (namespace: string) => {
+        if (!transactionClients.has(this)) throw Error('Archive stage requires a transaction');
+        return (
+          await this.#client.manyOrNone<{ ordinal: number; entry: string }>(
+            `SELECT ordinal,entry FROM ${table} WHERE namespace=$1 ORDER BY ordinal FOR UPDATE`,
+            [namespace],
+          )
+        ).map((row, i) => {
+          if (row.ordinal !== i) throw Error('Broken archive journal');
+          return row.entry;
+        });
+      },
+      append: async (namespace: string, ordinal: number, entry: string) => {
+        if (!transactionClients.has(this)) throw Error('Archive stage requires a transaction');
+        await this.#client.query(`INSERT INTO ${table}(namespace,ordinal,entry) VALUES($1,$2,$3)`, [
+          namespace,
+          ordinal,
+          entry,
+        ]);
+      },
+    };
+  }
   get withdrawals() {
     if (!('createWithdrawalLedger' in this) || typeof this.createWithdrawalLedger !== 'function')
       throw new KnowledgeUnsupportedCapabilityError('withdrawals');
