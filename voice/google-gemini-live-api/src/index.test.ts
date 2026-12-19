@@ -1602,6 +1602,30 @@ describe('GeminiLiveVoice', () => {
       expect(json).toContain('"anyOf"');
     });
 
+    it('describes minimum string lengths in Gemini Live setup without replacing existing descriptions', async () => {
+      const v = new GeminiLiveVoice({ apiKey: 'k' });
+      v.addTools({
+        lookup: {
+          id: 'lookup',
+          description: 'Look up an order',
+          inputSchema: z.object({
+            code: z.string().min(6),
+            names: z.array(z.string().min(2).describe('Customer name.')),
+          }),
+          execute: vi.fn(),
+        },
+      });
+      vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined);
+      (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+      await v.connect();
+
+      const sent = (v as any).connectionManager.getWebSocket().send.mock.calls;
+      const { setup } = sent.map(([body]: [string]) => JSON.parse(body)).find((msg: any) => msg.setup);
+      const { properties } = setup.tools[0].function_declarations[0].parameters;
+      expect(properties.code).toEqual({ type: 'string', description: 'At least 6 characters.' });
+      expect(properties.names.items.description).toBe('Customer name. At least 2 characters.');
+    });
+
     it('inlines recursive tool parameters once for Gemini Live setup', async () => {
       const category: z.ZodType<{ name: string; children: unknown[] }> = z.object({
         name: z.string(),
