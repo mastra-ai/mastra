@@ -1,5 +1,34 @@
 # @mastra/platform
 
+## 0.6.0-alpha.2
+
+### Minor Changes
+
+- Hosted Knowledge importers with a `replay` method can re-read selected refused records without moving their cursor. Update both packages and redeploy the app to advertise support. If `replay` is a class field instead of a method, declare `static readonly supportsReplay = true` on the importer. ([#33935](https://github.com/mastra-ai/mastra/pull/33935))
+
+- Use an app token to run `PlatformKnowledge` with an agent’s current grants on a compatible service. Pass it instead of `accessToken`. Raw storage and importer administration are unavailable in this mode. ([#33906](https://github.com/mastra-ai/mastra/pull/33906))
+
+  ```ts
+  const knowledge = new PlatformKnowledge({ instanceId, appToken: process.env.KNOWLEDGE_APP_TOKEN });
+  await knowledge.searchPages({ query: 'maritime', read: 'all' });
+  ```
+
+  Set `pinnedContext: true` to deliver pins the app token can read to agents with Memory. Delivery defaults to off and does not add a pin-write tool.
+
+  The server limits reads to the agent’s grants even when `read` is `'all'`. Use `knowledge.writeSequenceItems` or `knowledge.sequences.upsertItems` for guarded sequence writes.
+
+  Pass concrete addresses in `scopes` with `appToken` to narrow a run. Omit `scopes` for all current grants or pass `[]` for none. The service rejects the whole selection if any scope is outside those grants.
+
+- Added client negotiation for structured Knowledge pages. The client requires a response confirming support before advertising the capability. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+### Patch Changes
+
+- Updated dependencies [[`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`89148aa`](https://github.com/mastra-ai/mastra/commit/89148aae999bcfa2d479ba62ae53e5ec0737690e), [`bed94e8`](https://github.com/mastra-ai/mastra/commit/bed94e87c0ead532cc6d258cff61625618eddea7), [`0cefe2c`](https://github.com/mastra-ai/mastra/commit/0cefe2c47a07064cf688f8c4d5ce74d9ab1133ef), [`f65609e`](https://github.com/mastra-ai/mastra/commit/f65609e579e87de38a29dd395f23a3fb93b7bea7), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`a7e6614`](https://github.com/mastra-ai/mastra/commit/a7e6614cbc58bd2a8167dab2bd3caff41fd7c249), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8)]:
+  - @mastra/core@1.92.0-alpha.2
+  - @mastra/client-js@1.67.0-alpha.2
+  - @mastra/pg@1.42.0-alpha.2
+  - @mastra/libsql@1.36.0-alpha.2
+
 ## 0.5.2-alpha.1
 
 ### Patch Changes
