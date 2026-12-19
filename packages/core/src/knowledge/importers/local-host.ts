@@ -9,7 +9,7 @@ import type {
 } from '../../storage/domains/knowledge/importers';
 import type { KnowledgePage, KnowledgeReadScope } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
-import { checkImportSources, requiresImportSourceCheck } from '../../storage/domains/knowledge/withdrawal';
+import { checkImportSources, verifiedImportFlush } from '../../storage/domains/knowledge/withdrawal';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { mergeKnowledgeItemLinkTargets } from '../links';
@@ -436,7 +436,7 @@ export function createLocalKnowledgeImporterHost(
     return null;
   };
   /** Store time (epoch ms) at which a running run stops being live under `leaseMs`. */
-  const liveUntil = (run: KnowledgeImporterRunRecord) =>
+  const liveUntil = (run: Pick<KnowledgeImporterRunRecord, 'heartbeatAt' | 'startedAt' | 'deadlineAt'>) =>
     Math.min(
       (run.heartbeatAt ?? run.startedAt).getTime() + (leaseMs ?? Infinity),
       run.deadlineAt?.getTime() ?? Infinity,
@@ -774,16 +774,21 @@ export function createLocalKnowledgeImporterHost(
       // A committed receipt never changes, so its replay must not depend on the run still being live:
       // a lost ack is resent after the run's deadline or after it finished. Look it up first, bounded by
       // the flush budget alone.
-      const replayed = await storage
+      const checkedFlush = (tx: KnowledgeStorage) =>
+        verifiedImportFlush(tx, flush, async bindingId => {
+          await checkImportSources(tx, body.ops, bindingId);
+          return bindingId;
+        });
+      const { replayed, verifiedRun } = await storage
         .transaction(
           async tx => {
-            if (requiresImportSourceCheck(tx)) {
-              const run = await tx.importers!.getRun(flush.runId);
-              if (!run || run.generation !== flush.generation)
-                throw conflict('run_not_active', 'The run is not active.');
-              await checkImportSources(tx, body.ops, run.bindingId);
-            }
-            return tx.importers!.getFlush(flush.runId, flush.generation, flush.seq);
+            const verified = await checkedFlush(tx);
+            if (verified) return { replayed: verified.stored, verifiedRun: verified.peek };
+            if (tx.withdrawals) await checkImportSources(tx, body.ops);
+            return {
+              replayed: await tx.importers!.getFlush(flush.runId, flush.generation, flush.seq),
+              verifiedRun: undefined,
+            };
           },
           { deadlineAt: budgetAt },
         )
@@ -808,7 +813,7 @@ export function createLocalKnowledgeImporterHost(
       }
       const [peek, peekRun] = await Promise.all([
         rootImporters.readWriterGuard(),
-        rootImporters.getRun(flush.runId),
+        verifiedRun ?? rootImporters.getRun(flush.runId),
       ]).catch(error => {
         throw hostError(error);
       });
@@ -854,14 +859,16 @@ export function createLocalKnowledgeImporterHost(
               // Guard before run (O2 lock order); exclusive only until the first write is marked.
               const guard = await importers.lockWriterGuard(peek.firstWriteAt ? 'share' : 'update');
               const run = await importers.lockRun(flush.runId);
-              const stored = await importers.getFlush(flush.runId, flush.generation, flush.seq);
+              const verified = await checkedFlush(tx);
+              if (
+                verified &&
+                (verified.peek.bindingId !== run?.bindingId || verified.peek.bindingId !== verifiedRun?.bindingId)
+              )
+                throw conflict('run_not_active', 'The run binding changed.');
+              const stored = verified
+                ? verified.stored
+                : await importers.getFlush(flush.runId, flush.generation, flush.seq);
               if (stored) {
-                // Another flush may have committed since the first receipt lookup.
-                if (requiresImportSourceCheck(tx)) {
-                  if (!run || run.generation !== flush.generation)
-                    throw conflict('run_not_active', 'The run is not active.');
-                  await checkImportSources(tx, body.ops, run.bindingId);
-                }
                 if (stored.digest !== digest) {
                   throw conflict('digest_mismatch', 'This seq was committed with other content.');
                 }

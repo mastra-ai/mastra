@@ -1,8 +1,8 @@
-import type { KnowledgeImporterOp } from '../../../knowledge/importers/types';
+import type { KnowledgeImporterFlush, KnowledgeImporterOp } from '../../../knowledge/importers/types';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 import type { KnowledgeStorage } from './base';
 import type { KnowledgePageWrite } from './pages';
-import { boundImporter, requireLedger } from './withdrawal-ledger';
+import { boundImporter, requireLedger, KnowledgeWithdrawalReadError } from './withdrawal-ledger';
 import type { Resolver } from './withdrawal-ledger';
 
 import { withdrawalRead } from './withdrawal-reads';
@@ -133,6 +133,41 @@ export async function linkImportedItem(tx: KnowledgeStorage, sequenceId: string,
   const ledger = requireLedger(tx);
   await ledger.link(entity, await resolve(sourceId, externalId));
   await ledger.capture(entity);
+}
+
+// Only checked transaction views participate. Never expose their underlying importer store.
+const flushTransactions = new WeakMap<KnowledgeStorage, { raw: KnowledgeStorage; view: () => KnowledgeStorage }>();
+export function isCheckedImportTransaction(tx: KnowledgeStorage) {
+  return flushTransactions.has(tx);
+}
+export async function verifiedImportFlush(
+  tx: KnowledgeStorage,
+  flush: Pick<KnowledgeImporterFlush, 'runId' | 'generation' | 'seq' | 'digest'>,
+  check: (bindingId: string) => Promise<string>,
+) {
+  const transaction = flushTransactions.get(tx);
+  const importers = transaction?.raw.importers;
+  if (!transaction || !importers) return undefined;
+  const { runId, generation, seq, digest } = flush;
+  const run = await importers.getRun(runId);
+  if (
+    !run ||
+    run.id !== runId ||
+    run.generation !== generation ||
+    !run.bindingId ||
+    (await check(run.bindingId)) !== run.bindingId
+  )
+    throw new KnowledgeWithdrawalReadError();
+  const stored = await importers.getFlush(runId, generation, seq);
+  if (stored && (stored.runId !== runId || stored.generation !== generation || stored.seq !== seq))
+    throw new KnowledgeWithdrawalReadError();
+  const { bindingId, deadlineAt, heartbeatAt, startedAt } = run;
+  return {
+    storage: transaction.view(),
+    peek: { bindingId, deadlineAt, heartbeatAt, startedAt },
+    stored: stored && { digest: stored.digest, receipt: stored.digest === digest ? stored.receipt : undefined },
+    binding: stored ? null : await importers.getBinding(bindingId),
+  };
 }
 
 // Ledger support alone does not mean a host opted into checked reads.
@@ -381,6 +416,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           });
       },
     });
+    if (inside && raw.importers) flushTransactions.set(checked, { raw, view: () => checked });
     return checked;
   }
   return view(store, false);

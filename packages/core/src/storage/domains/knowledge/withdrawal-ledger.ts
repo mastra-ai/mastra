@@ -119,6 +119,13 @@ const versionKey = (ref: Ref) => JSON.stringify([ref.namespaceId, entityKey(ref.
 const unknown = (): never => {
   throw new KnowledgeUnsupportedCapabilityError('verified withdrawal lineage');
 };
+export class KnowledgeWithdrawalReadError extends Error {
+  readonly code = 'KNOWLEDGE_WITHDRAWAL_UNVERIFIED';
+  constructor() {
+    super('Knowledge read evidence could not be verified.');
+    this.name = 'KnowledgeWithdrawalReadError';
+  }
+}
 export class KnowledgeWithdrawnError extends Error {
   constructor() {
     super('This Knowledge entity or source has been withdrawn.');

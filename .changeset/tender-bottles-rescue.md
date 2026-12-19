@@ -15,3 +15,5 @@ Guarded importers can use the store clock for leases and save validated property
 Rotate a bound namespace with `rotateResolver` by supplying all source identities and `additionalBindings`, including profiles without sources. The new key retains prior withdrawal records.
 
 Guarded importers verify the original run binding and source withdrawal state before replaying a flush receipt.
+
+Importers can replay a verified receipt after an unrelated withdrawal without opening public run or receipt reads.
