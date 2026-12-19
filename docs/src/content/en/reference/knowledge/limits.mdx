@@ -57,7 +57,13 @@ In-memory storage, LibSQL and new PostgreSQL schemas support the extended limits
 
 ### Upgrade an existing PostgreSQL schema
 
-Back up the schema and upgrade all clients first. Drain old clients before you run the migration. Run this maintenance job once per schema outside a transaction, with a dedicated PostgreSQL connection pool:
+With matching Core and adapter versions, Knowledge starts a background upgrade when it initializes an existing PostgreSQL schema. Startup doesn't wait for the upgrade. One session per schema builds and verifies the indexes before activating the extended limits. Handles that opened at depth 10 keep that limit until you reopen them.
+
+The background upgrade waits up to 250 milliseconds per lock. After a lock timeout, it releases the session and retries up to five times with increasing delays. If the process stops, the next initialization checks the existing indexes and resumes the upgrade.
+
+Set `autoMigrateKnowledgeLinkIndexes: false` on `PostgresStore` or `KnowledgePG` to manage upgrades yourself. With `disableInit: true`, opening a store skips automatic migration unless you set `autoMigrateKnowledgeLinkIndexes: true`. Calling `initKnowledge()` explicitly still starts the upgrade unless you opt out.
+
+For a rolling upgrade, opt out until all clients support the extended limits. Back up the schema and drain older clients before activation. For manual migration, use a dedicated PostgreSQL session pool outside a transaction:
 
 ```ts
 import { KnowledgePG } from '@mastra/pg'
@@ -67,7 +73,7 @@ await KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: 
 await KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: true })
 ```
 
-By default, PostgreSQL waits up to 5 seconds for each lock, not for the entire migration. To shorten each wait to 1 second, pass `lockTimeoutMs: 1000` alongside `activate`. The value must be a whole number from 1 to 2,147,483,647 milliseconds.
+For manual migration, PostgreSQL waits up to 5 seconds by default for each lock, not for the entire migration. To shorten each wait to 1 second, pass `lockTimeoutMs: 1000` alongside `activate`. The value must be a whole number from 1 to 2,147,483,647 milliseconds.
 
 The job scans both link tables for duplicate digests and builds replacement indexes concurrently. Allow space for both sets of indexes. Dropping the old primary keys locks the tables. Check foreign keys and replication settings first. Resolve any reported dependency or index conflict before you retry.
 

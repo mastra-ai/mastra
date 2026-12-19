@@ -14,6 +14,9 @@ export interface PostgresBaseConfig {
    * cannot tell apart, or the same database and schema through different connection settings.
    */
   storageIsolationKey?: string;
+  /** Upgrade legacy Knowledge link indexes in the background. Defaults to true on initialization.
+   * Set true explicitly to also migrate on a disableInit read-only open. */
+  autoMigrateKnowledgeLinkIndexes?: boolean;
   /** Optional read-replica pool. Falls back to the writer pool when omitted. */
   readPool?: Pool;
   /**

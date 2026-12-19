@@ -231,7 +231,7 @@ it.each([0, -1, 1.5, NaN, Infinity, 2_147_483_648])(
 
 it('keeps legacy limits until activation and refuses incomplete active indexes', async () => {
   const schemaName = 'knowledge_batch_link_upgrade_test';
-  const config = { pool, schemaName };
+  const config = { pool, schemaName, autoMigrateKnowledgeLinkIndexes: false };
   await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE; CREATE SCHEMA ${schemaName}`);
   try {
     await new KnowledgePG(config).init();
@@ -272,7 +272,7 @@ it('keeps legacy limits until activation and refuses incomplete active indexes',
 
 it('keeps fresh installs on legacy limits with older Core, including verification without init', async () => {
   const schemaName = 'knowledge_batch_old_core_test';
-  const config = { pool, schemaName };
+  const config = { pool, schemaName, autoMigrateKnowledgeLinkIndexes: false };
   const has = coreFeatures.has.bind(coreFeatures);
   const spy = vi.spyOn(coreFeatures, 'has').mockImplementation(flag => flag !== 'knowledge-page-limits' && has(flag));
   try {

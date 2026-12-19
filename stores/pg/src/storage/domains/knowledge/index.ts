@@ -9,7 +9,7 @@ import type { TxClient } from '../../client';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
-import { migrateLinkIndexes, verifiedLinkIndexes } from './link-indexes';
+import { migrateLinkIndexes, verifiedLinkIndexes, upgradeInBackground } from './link-indexes';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
 import {
   inspectPgKnowledgePagesSchema,
@@ -193,11 +193,13 @@ export class KnowledgePG extends KnowledgeStorage {
     return pgKnowledgeImportersDDL(schemaName).map(statement => `${statement};`);
   }
 
-  constructor(config: PgDomainConfig) {
+  readonly #autoMigrate?: boolean;
+  constructor(config: PgDomainConfig & { autoMigrateKnowledgeLinkIndexes?: boolean }) {
     super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
     const { client, schemaName } = resolvePgConfig(config);
     this.#client = client;
     this.#schemaName = schemaName;
+    this.#autoMigrate = config.autoMigrateKnowledgeLinkIndexes;
     if (coreFeatures.has('knowledge-importers')) this.#importers = new PgKnowledgeImporters({ client, schemaName });
     this.#pages = new PgKnowledgePages({
       client,
@@ -291,24 +293,40 @@ export class KnowledgePG extends KnowledgeStorage {
   }
   #verification?: Promise<void>;
   override verifyKnowledgeLimits() {
-    return (this.#verification ??= this.#verify().catch(error => {
+    return this.#checkLimits(this.#autoMigrate === true);
+  }
+  #checkLimits(migrate: boolean) {
+    return (this.#verification ??= this.#verify(migrate).catch(error => {
       this.#verification = undefined;
       throw error;
     }));
   }
-  async #verify() {
+  async #verify(migrate: boolean) {
     this.#pages.pageDepth = 10;
-    if (await verifiedLinkIndexes(this.#client, this.#schemaName)) {
+    const active = await verifiedLinkIndexes(this.#client, this.#schemaName);
+    if (active) {
       if (!coreFeatures.has('knowledge-page-limits'))
         throw new Error('Upgrade Core before using extended Knowledge limits');
       this.#pages.pageDepth = 100;
+    } else if (
+      active === false &&
+      migrate &&
+      coreFeatures.has('knowledge-page-limits') &&
+      !(this.#client instanceof TransactionDbClient)
+    ) {
+      // Limits are a snapshot for this handle and its transactions. Only a new open can promote them.
+      upgradeInBackground(this.#client, this.#schemaName, () =>
+        this.logger.warn(
+          'Knowledge link upgrade stopped. Reopen to retry or run migrateKnowledgeLinkIndexes for details.',
+        ),
+      );
     }
   }
   async init(): Promise<void> {
     await initPgKnowledgePagesSchema(this.#client, this.#schemaName);
     await this.#sequences?.init();
     this.#verification = undefined;
-    await this.verifyKnowledgeLimits();
+    await this.#checkLimits(this.#autoMigrate !== false);
   }
 
   override async transaction<T>(
