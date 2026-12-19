@@ -9,7 +9,7 @@ import type { AnyExportedSpan } from '@mastra/core/observability';
 import { MockStore } from '@mastra/core/storage';
 import { createStep } from '@mastra/core/workflows';
 import { createWorkflow } from '@mastra/core/workflows/evented';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { Observability } from './default';
@@ -56,12 +56,20 @@ describe('evented workflow tracing across processes', () => {
       resumeSchema: z.object({ approved: z.boolean() }),
       execute: async ({ resumeData, suspend }) => (resumeData ? {} : suspend({})),
     });
-    const paused = createWorkflow({ id: 'paused', inputSchema: empty, outputSchema: empty }).then(approval).commit();
+    const pausedWorkflow = (id: string, options?: { shouldPersistSnapshot: (args: any) => boolean }) =>
+      createWorkflow({ id, inputSchema: empty, outputSchema: empty, options })
+        .then(approval)
+        .then(step('after'))
+        .commit();
+    const paused = pausedWorkflow('paused');
+    const pausedUnsaved = pausedWorkflow('pausedUnsaved', {
+      shouldPersistSnapshot: ({ workflowStatus }) => workflowStatus !== 'running',
+    });
     const mastra = new Mastra({
       logger: false,
       storage,
       pubsub,
-      workflows: { split: workflow, paused },
+      workflows: { split: workflow, paused, pausedUnsaved },
       ...(workers ? {} : { workers: false as const }),
       observability: new Observability({
         configs: { default: { serviceName: 'split-process', exporters: [exporter] } },
@@ -75,7 +83,94 @@ describe('evented workflow tracing across processes', () => {
   const ended = () =>
     exporter.getByEventType(TracingEventType.SPAN_ENDED).map(event => event.exportedSpan as AnyExportedSpan);
 
-  it('ends the run span of a startAsync() run when another worker finishes the run', async () => {
+  /** One trace per run: a run span ended once, with both steps under it. */
+  const expectWholeTraces = async (runs: number) => {
+    await expect
+      .poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length, { timeout: 10_000 })
+      .toBe(runs);
+    const spans = ended();
+    const runSpans = spans.filter(span => span.type === SpanType.WORKFLOW_RUN);
+    expect(new Set(runSpans.map(span => span.id)).size).toBe(runs);
+    expect(runSpans.map(span => span.outcome)).toEqual(Array(runs).fill('success'));
+    for (const runSpan of runSpans) {
+      const steps = spans.filter(span => span.type === SpanType.WORKFLOW_STEP && span.parentSpanId === runSpan.id);
+      expect(steps.map(span => span.name).sort()).toEqual(["workflow step: 'first'", "workflow step: 'second'"]);
+      expect(steps.every(span => span.traceId === runSpan.traceId)).toBe(true);
+    }
+    expect(new Set(spans.map(span => span.traceId)).size).toBe(runs);
+  };
+
+  it('nests the steps a worker runs under the run span of the start() caller', async () => {
+    const api = await startProcess(false);
+    await startProcess(true);
+
+    const run = await api.getWorkflow('split').createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('success');
+
+    await expectWholeTraces(1);
+  });
+
+  it('gives exporters the start time of the run span in the worker that rebuilds it', async () => {
+    // Exporters such as LangSmith derive the place of a child in the trace from the start of its root.
+    const rebuilt: AnyExportedSpan[] = [];
+    Object.assign(exporter, { onSpanRebuilt: (span: AnyExportedSpan) => void rebuilt.push(span) });
+    const api = await startProcess(false);
+    await startProcess(true);
+
+    const run = await api.getWorkflow('split').createRun();
+    await run.start({ inputData: {} });
+
+    await expect.poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length).toBe(1);
+    const [runSpan] = ended().filter(span => span.type === SpanType.WORKFLOW_RUN);
+    expect(rebuilt.length).toBeGreaterThan(0);
+    expect(new Set(rebuilt.map(span => span.startTime.getTime()))).toEqual(new Set([runSpan!.startTime.getTime()]));
+  });
+
+  /** Start in the API process, suspend in the worker, resume from the API process. */
+  const expectResumedUnderCaller = async (workflowId: 'paused' | 'pausedUnsaved') => {
+    const api = await startProcess(false);
+    await startProcess(true);
+
+    const run = await api.getWorkflow(workflowId).createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('suspended');
+    const resumed = await run.resume({ step: 'approval', resumeData: { approved: true } });
+    expect(resumed.status).toBe('success');
+
+    await expect.poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length).toBe(2);
+    const [first, second] = ended().filter(span => span.type === SpanType.WORKFLOW_RUN);
+    expect(second).toMatchObject({ traceId: first!.traceId, parentSpanId: first!.id, outcome: 'success' });
+    const parentOf = (name: string) =>
+      ended()
+        .filter(span => span.name === name)
+        .map(span => span.parentSpanId);
+    expect(parentOf("workflow step: 'approval'")).toEqual([first!.id, second!.id]);
+    expect(parentOf("workflow step: 'after'")).toEqual([second!.id]);
+  };
+
+  it('nests the steps of a resumed run under the run span of the resume() caller', async () => {
+    await expectResumedUnderCaller('paused');
+  });
+
+  it('does the same when the workflow stores no running snapshot and the save of the caller fails', async () => {
+    const workflows = (await storage.getStore('workflows'))!;
+    const update = workflows.updateWorkflowState.bind(workflows);
+    // resume() saves the context of its span without waiting for the result. It is the first such write.
+    let failed = false;
+    const failing = vi.spyOn(workflows, 'updateWorkflowState').mockImplementation(async args => {
+      if (args.opts.tracingContext && !failed) {
+        failed = true;
+        throw new Error('store unavailable');
+      }
+      return update(args);
+    });
+    try {
+      await expectResumedUnderCaller('pausedUnsaved');
+    } finally {
+      failing.mockRestore();
+    }
+  });
+
+  it('keeps one trace per startAsync() run when several workers share the run', async () => {
     const api = await startProcess(false);
     await startProcess(true);
     await startProcess(true);
@@ -86,12 +181,7 @@ describe('evented workflow tracing across processes', () => {
       await run.startAsync({ inputData: {} });
     }
 
-    await expect
-      .poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length, { timeout: 10_000 })
-      .toBe(runs);
-    const runSpans = ended().filter(span => span.type === SpanType.WORKFLOW_RUN);
-    expect(new Set(runSpans.map(span => span.id)).size).toBe(runs);
-    expect(runSpans.map(span => span.outcome)).toEqual(Array(runs).fill('success'));
+    await expectWholeTraces(runs);
   });
 
   // The finish of a run reaches the other processes on `workflows-finish`.
