@@ -38,6 +38,10 @@ import { VaultLibSQL } from './domains/vault';
 import { WorkflowDefinitionsLibSQL } from './domains/workflow-definitions';
 import { WorkflowsLibSQL } from './domains/workflows';
 import { WorkspacesLibSQL } from './domains/workspaces';
+import type { KnowledgeOwnerConfig } from './knowledge-owner';
+import { acquireKnowledgeOwner } from './knowledge-owner';
+
+export type { KnowledgeOwnerConfig } from './knowledge-owner';
 
 // Export domain classes for direct use with MastraStorage composition
 const REMOTE_INIT_CONCURRENCY = 5;
@@ -209,6 +213,26 @@ export type LibSQLConfig =
  * ```
  */
 export class LibSQLStore extends MastraCompositeStore {
+  private releaseOwner?: () => Promise<void>;
+
+  static async openKnowledgeOwner(config: KnowledgeOwnerConfig): Promise<LibSQLStore> {
+    const owner = await acquireKnowledgeOwner(config);
+    let store: LibSQLStore | undefined;
+    try {
+      store = new LibSQLStore({ id: config.id, url: owner.url, disableInit: true });
+      store.releaseOwner = owner.release;
+      await store.pragmasReady;
+      const knowledge = await store.getStore('knowledge');
+      if (!knowledge?.getCapabilities().pageRecordsV1) throw new Error('Unsupported Knowledge format.');
+      await knowledge.init();
+      return store;
+    } catch (error) {
+      if (store) await store.close();
+      else await owner.release();
+      throw error;
+    }
+  }
+
   private client: Client;
   private readonly vaultPrimary?: Client;
   private readonly maxRetries: number;
@@ -473,6 +497,9 @@ export class LibSQLStore extends MastraCompositeStore {
     if (!this.client.closed) {
       await this.client.close();
     }
+    const release = this.releaseOwner;
+    this.releaseOwner = undefined;
+    await release?.();
   }
 }
 

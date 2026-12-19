@@ -1,6 +1,6 @@
 {
   "name": "@mastra/deployer-netlify",
-  "version": "1.2.49",
+  "version": "1.2.51-alpha.0",
   "description": "",
   "type": "module",
   "files": [
@@ -35,7 +35,7 @@
   "dependencies": {
     "@mastra/deployer": "workspace:^",
     "fs-extra": "^11.4.1",
-    "rollup": "^4.65.0"
+    "rollup": "^4.71.0"
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",

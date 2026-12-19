@@ -824,6 +824,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 64000,
     "inputCost": 1,
     "outputCost": 2.7
+  },
+  {
+    "model": "empiriolabs/stepaudio-3-chat",
+    "imageInput": false,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 131072,
+    "inputCost": 1.5,
+    "outputCost": 3.5
   }
 ]}
 />
@@ -864,7 +876,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "empiriolabs/step-5-preview"
+      ? "empiriolabs/stepaudio-3-chat"
       : "empiriolabs/deepseek-v4-1-flash-1017";
   }
 });

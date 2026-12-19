@@ -62,6 +62,23 @@ do {
 } while (cursor)
 ```
 
+### Pause on selected embedding errors
+
+Use the experimental `pauseOnError` option to stop a backfill before the SDK retries a specific embedding error. For example, this call pauses if the provider rejects an input with HTTP 422:
+
+```typescript
+const pauseOnError = (error: unknown) =>
+  error instanceof Error && 'statusCode' in error && error.statusCode === 422
+
+const result = await knowledge.reembed({ pauseOnError })
+```
+
+When the predicate returns `true`, the call returns `paused: true` and `nextCursor`. Save the cursor in durable storage before you stop the loop. After you address the error, pass the saved value as `cursor` with the same scope and predicate. Check `failed` for earlier errors in each batch.
+
+HTTP 429 bypasses the predicate. If retries run out, the call returns `rateLimited: true` instead of `paused: true`. Omit `pauseOnError` to keep the default retry and error handling.
+
+Setting the option runs embedding batches one at a time for this call. Other runs, writes and searches continue. A paused backfill can store earlier work but won't activate a replacement index. If the process crashes before you save the cursor, you may pay for the same input again.
+
 ### Upgrade an existing semantic index
 
 Older vectors have no revision or text digest. Knowledge can't tell whether they still describe the current text. After upgrading, search warns and uses keywords only until a full `knowledge.reembed()` completes.

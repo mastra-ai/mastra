@@ -1530,6 +1530,15 @@ export class AgentController<TState = {}> {
         });
       },
       firstUserMessages: async ({ threadIds }) => {
+        // Storage first, like listMessages: session-created hooks call this before any caller
+        // context exists, and resolving the configured memory can require one.
+        if (this.#resolveStorage()) {
+          try {
+            return await this.queryFirstUserMessages({ threadIds });
+          } catch (error) {
+            if (!isBranchingUnsupportedError(error)) throw error;
+          }
+        }
         const memory = await getConfiguredMemory();
         if (!memory) return this.queryFirstUserMessages({ threadIds });
         const firstUserMessages = new Map<string, MastraDBMessage>();

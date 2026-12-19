@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { KnowledgeIndexRecord, KnowledgeStorage } from '../storage/domains/knowledge';
+import type { KnowledgeIndexRecord, KnowledgeStorage, KnowledgeSequenceItemRecord } from '../storage/domains/knowledge';
 import type { MastraVector } from '../vector';
 
-export type Source = { kind: 'page' | 'note'; id: string } | { kind: 'item'; sequenceId: string; id: string };
+export type Source =
+  | { kind: 'page'; id: string }
+  | { kind: 'note'; id: string; pageId?: string }
+  | { kind: 'item'; sequenceId: string; id: string };
 export type Revision = { source: Source; digest: string };
 type Batch = Revision & { ids: string[]; indexName: string; started: number };
 type State = { indexName: string; dimension: number; ready: boolean; generation: string; previous?: string[] };
@@ -22,6 +25,7 @@ export class SemanticManifest {
     readonly store: KnowledgeStorage,
     readonly vector: MastraVector & { knowledgeIndexOptions?: (dimension: number) => object },
     private readonly identity: string,
+    private readonly itemHasText: (item: KnowledgeSequenceItemRecord) => boolean,
     private readonly initiallyEmpty = true,
     private readonly backfill = false,
   ) {
@@ -49,6 +53,7 @@ export class SemanticManifest {
     indexName: string,
     changes: Parameters<SemanticManifest['commit']>[0],
     transition?: { from: KnowledgeIndexRecord; to: State },
+    live?: () => Promise<boolean>,
   ) {
     let row = transition?.from ?? (await this.state())?.row;
     for (let attempt = 0; attempt < 64; attempt++) {
@@ -60,6 +65,7 @@ export class SemanticManifest {
         expected: row.version,
         value: transition ? JSON.stringify(transition.to) : row.value,
       };
+      if (live && !(await live())) return false;
       if (await this.commit([...changes, guard])) return true;
       const previous = row.version;
       // Spread competing writers out and fetch the version after the wait.
@@ -179,11 +185,24 @@ export class SemanticManifest {
   }
 
   // Delete one bounded batch. The owner record remains until the index and all
-  // four record families are gone, even when a remote deletion fails halfway.
+  // record families are gone, even when a remote deletion fails halfway.
   private async drain(indexName: string) {
-    if ((await this.vector.listIndexes()).includes(indexName)) await this.vector.deleteIndex({ indexName });
+    // The generation has already been detached by CAS. No new reservation
+    // can start, but a crashed writer may still have an upsert in flight.
+    if (this.vector.disposeKnowledgeIndex) {
+      await this.vector.disposeKnowledgeIndex({ indexName });
+    } else {
+      if (
+        (await this.list('pending:' + indexName + ':', 1)).length ||
+        (await this.list('watch:' + indexName + ':', 1)).length
+      )
+        return false;
+      if ((await this.vector.listIndexes()).includes(indexName)) await this.vector.deleteIndex({ indexName });
+    }
+    if ((await this.vector.listIndexes()).includes(indexName)) return false;
     let remaining = 500;
-    for (const kind of ['pending', 'source', 'debt', 'hit']) {
+    // Drop reservations before debt: a returning writer can still swap one for debt.
+    for (const kind of ['pending', 'watch', 'source', 'debt', 'unverified', 'hit']) {
       const rows = await this.list(`${kind}:${indexName}:`, remaining);
       if (rows.length && !(await this.commit(rows.map(drop)))) return false;
       remaining -= rows.length;
@@ -253,19 +272,211 @@ export class SemanticManifest {
     return { key, row, batch: row ? (JSON.parse(row.value) as Batch) : undefined };
   }
   // Delete only immutable batch IDs. A delayed cleanup cannot erase a later publication of the same text.
+  // Only an exact negative read can discharge debt. A watch outlives an empty
+  // read: an interrupted upsert can still arrive after that read.
   async clean(record: KnowledgeIndexRecord) {
-    const batch: Batch = JSON.parse(record.value);
-    await this.vector.deleteVectors({ indexName: batch.indexName, ids: batch.ids });
-    const hits = await this.read(batch.ids.map(id => 'hit:' + batch.indexName + ':' + id));
-    await this.commit([drop(record), ...hits.map(drop)]);
+    const { indexName, ids }: Batch = JSON.parse(record.value);
+    const watch = record.key.startsWith('watch:');
+    if (!this.vector.hasKnowledgeVectors && record.key.startsWith('debt:')) {
+      if (
+        !(await this.commit([drop(record), add(record.key.replace(/^debt:/, 'unverified:'), JSON.parse(record.value))]))
+      )
+        throw new Error('Cleanup work changed');
+    }
+    await this.vector.deleteVectors({ indexName, ids });
+    if (
+      watch ||
+      !this.vector.hasKnowledgeVectors ||
+      (!this.store.lockEmbeddingSource && record.key.startsWith('unverified:'))
+    )
+      return;
+    if ((await this.vector.hasKnowledgeVectors({ indexName, ids })) !== false)
+      throw new Error('Knowledge vectors still present');
+    const hits = await this.read(ids.map(id => 'hit:' + indexName + ':' + id));
+    if (!(await this.commit([drop(record), ...hits.map(drop)]))) throw new Error('Cleanup work changed');
+  }
+
+  private async expire(row: KnowledgeIndexRecord) {
+    const batch: Batch = JSON.parse(row.value);
+    if (Date.now() - batch.started < GRACE_MS) return false;
+    return this.commitFor(batch.indexName, [drop(row), add(row.key.replace(/^pending:/, 'watch:'), batch)]);
+  }
+
+  private async detach(
+    row: KnowledgeIndexRecord,
+    inspected?: { indexName: string; isCurrent: () => Promise<boolean> },
+  ) {
+    const batch: Batch = JSON.parse(row.value);
+    const { source, indexName } = batch;
+    if (inspected && inspected.indexName !== indexName) return;
+    // Without a transactional ownership check, preserve the immutable IDs
+    // as unverified even after a successful best-effort physical deletion.
+    const guarded = !!this.store.lockEmbeddingSource;
+    const key = (guarded ? 'debt:' : 'unverified:') + indexName + ':' + batch.ids[0];
+    const detach = async (tx: KnowledgeStorage) => {
+      const noteId = source.kind === 'note' ? source.id : undefined;
+      const pageId =
+        source.kind === 'item'
+          ? source.sequenceId
+          : source.kind === 'page'
+            ? source.id
+            : (source.pageId ?? (await tx.getNote({ id: source.id, read: 'all', includeDeleted: true }))?.pageId);
+      if (!pageId) throw new Error('Unknown embedding parent');
+      await tx.lockEmbeddingSource?.(pageId, noteId, source.kind === 'item' ? source.id : undefined);
+      const page = await tx.getPage({ id: pageId, read: 'all' });
+      if (!page) throw new Error('Unknown embedding parent');
+      if (!page.deletedAt) {
+        if (source.kind === 'page') return;
+        if (source.kind === 'note') {
+          const note = await tx.getNote({ id: source.id, read: 'all', includeDeleted: true });
+          if (!note || note.pageId !== pageId) throw new Error('Unknown embedding owner');
+          if (!note.deletedAt) return;
+        } else {
+          const item = await tx.sequences?.getItem({ sequenceId: source.sequenceId, id: source.id, read: 'all' });
+          if (!item) throw new Error('Unknown embedding item');
+          if (!item.deletedAt && this.itemHasText(item)) return;
+        }
+      }
+      const guards = await tx.readIndexRecords({
+        namespace: this.namespace,
+        keys: ['active', 'state:' + this.identity],
+      });
+      const active = guards.find(r => r.key === 'active');
+      const model = guards.find(r => r.key === 'state:' + this.identity);
+      const state: State | undefined = model && JSON.parse(model.value);
+      // A targeted job owns its inspected index even before activation. Sweeps never do.
+      const serving = state?.ready && active && JSON.parse(active.value) === this.identity;
+      if (state?.indexName !== indexName || (!serving && !(inspected && state?.ready === false))) {
+        if (inspected) return;
+        throw new Error(MIGRATE);
+      }
+      if (inspected && !(await inspected.isCurrent())) return;
+      const ok = await tx.commitIndexRecords({
+        namespace: this.namespace,
+        changes: [
+          ...guards.map(r => ({ key: r.key, value: r.value, expected: r.version })),
+          drop(row),
+          add(key, batch),
+        ],
+      });
+      if (!ok && inspected) return;
+      if (!ok) throw new Error('Embedding changed during cleanup');
+      return key;
+    };
+    return guarded ? this.store.transaction(detach) : detach(this.store);
+  }
+
+  // Restore signals contain no text. Reindexing the live note discharges the
+  // signal on the next sweep, without spending embedding credits here.
+  private async confirmRestore(row: KnowledgeIndexRecord, indexName: string) {
+    const { id, version } = JSON.parse(row.value);
+    const note = await this.store.getNote({ id, read: 'all', includeDeleted: true });
+    if (!note || note.version < version) return false;
+    if (!note.deletedAt) {
+      const { batch } = await this.active({ kind: 'note', id }, indexName);
+      if (batch?.digest !== hash(note.text)) return false;
+    }
+    return this.store.commitIndexRecords({ namespace: 'knowledgerestores', changes: [drop(row)] });
+  }
+
+  async sweep({ limit = 50, cursor }: { limit?: number; cursor?: string }) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error('Invalid cleanup limit');
+    if (cursor === undefined) await this.maintain();
+    const current = await this.state();
+    const [active] = await this.read(['active']);
+    const result = {
+      remaining: 0,
+      pending: 0,
+      unverified: 0,
+      unresolved: 0,
+      restores: 0,
+      generationWork: false,
+      complete: true,
+      nextCursor: null as string | null,
+    };
+    if (!current?.state.ready || !active || JSON.parse(active.value) !== this.identity) {
+      if (cursor !== undefined) throw new Error('Stale cleanup cursor');
+      result.generationWork =
+        !!current ||
+        !!active ||
+        (await this.list('garbage:', 1)).length > 0 ||
+        (await this.list('creating:', 1)).length > 0;
+      return result;
+    }
+    const { indexName, generation, previous } = current.state;
+    result.generationWork =
+      !!previous?.length ||
+      !!(await this.list('creating:', 1)).length ||
+      !!(await this.list('garbage:', 1)).length ||
+      !!(await this.list('retire:', 1)).length;
+    const phases = ['source', 'pending', 'watch', 'debt', 'unverified', 'restore'];
+    let phase = 0;
+    let after: string | undefined;
+    const token = (p: number, key: string) =>
+      Buffer.from(
+        JSON.stringify([1, hash([this.namespace, this.identity, indexName, generation, p, key]), p, key]),
+      ).toString('base64url');
+    const prefix = (p: number) => (phases[p] === 'restore' ? 'restore:' : phases[p] + ':' + indexName + ':');
+    if (cursor !== undefined) {
+      try {
+        const fields = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+        phase = fields[2];
+        after = fields[3];
+        if (
+          !Number.isInteger(phase) ||
+          !phases[phase] ||
+          typeof after !== 'string' ||
+          !after.startsWith(prefix(phase)) ||
+          token(phase, after) !== cursor
+        )
+          throw new Error();
+      } catch {
+        throw new Error('Invalid cleanup cursor');
+      }
+    }
+    for (; phase < phases.length; phase++, after = undefined) {
+      const kind = phases[phase];
+      const rows = await this.store.listIndexRecords({
+        namespace: kind === 'restore' ? 'knowledgerestores' : this.namespace,
+        prefix: prefix(phase),
+        after,
+        limit,
+      });
+      for (const row of rows) {
+        if (kind === 'restore') {
+          if (!(await this.confirmRestore(row, indexName).catch(() => false))) result.restores++;
+        } else {
+          const batch: Batch = JSON.parse(row.value);
+          try {
+            if (kind === 'debt' && !this.vector.hasKnowledgeVectors) {
+              // Defer the delete to the unverified phase to count a failed batch only once.
+              if (!(await this.commit([drop(row), add(row.key.replace(/^debt:/, 'unverified:'), batch)])))
+                result.unresolved++;
+            } else if (kind === 'source') await this.detach(row);
+            else if (kind === 'pending') {
+              if (!(await this.expire(row))) result.pending += batch.ids.length;
+            } else {
+              await this.clean(row);
+              if (kind === 'watch') result.pending += batch.ids.length;
+              if (kind === 'unverified' && (!this.vector.hasKnowledgeVectors || !this.store.lockEmbeddingSource))
+                result.unverified += batch.ids.length;
+            }
+          } catch {
+            if (kind === 'watch') result.pending += batch.ids.length;
+            else if (kind === 'debt' && this.vector.hasKnowledgeVectors) result.remaining += batch.ids.length;
+            else if (kind === 'unverified') result.unverified += batch.ids.length;
+            else result.unresolved++;
+          }
+        }
+        if (--limit === 0) return { ...result, complete: false, nextCursor: token(phase, row.key) };
+      }
+    }
+    if ((await this.state())?.state.generation !== generation) throw new Error(MIGRATE);
+    return result;
   }
   async reconcile(indexName: string) {
     const pending = await this.list('pending:' + indexName + ':', 20);
-    for (const row of pending) {
-      const batch: Batch = JSON.parse(row.value);
-      if (Date.now() - batch.started < GRACE_MS) continue;
-      await this.commit([drop(row), add('debt:' + indexName + ':' + batch.ids[0], batch)]);
-    }
+    for (const row of pending) await this.expire(row);
     const debt = await this.list('debt:' + indexName + ':', 1000);
     let remaining = debt.reduce((n, row) => n + JSON.parse(row.value).ids.length, 0);
     for (const row of debt.slice(0, 4)) {
@@ -278,19 +489,28 @@ export class SemanticManifest {
     }
     return remaining;
   }
-  async retire(source: Source, indexName: string) {
-    const { row, batch } = await this.active(source, indexName);
-    if (!row || !batch) return;
-    const key = 'debt:' + indexName + ':' + batch.ids[0];
-    if (await this.commit([drop(row), add(key, batch)])) {
-      const [record] = await this.read([key]);
-      if (record) await this.clean(record);
-    }
+  async retire(source: Source, indexName: string, inspected?: { version: string; isCurrent: () => Promise<boolean> }) {
+    const { row } = await this.active(source, indexName);
+    if (!row || (inspected && row.version !== inspected.version)) return false;
+    const key = await this.detach(row, inspected && { indexName, isCurrent: inspected.isCurrent });
+    if (!key) return false;
+    const [record] = await this.read([key]);
+    if (record) await this.clean(record);
+    return true;
   }
-  async publish(revision: Revision, embeddings: number[][], live: () => Promise<boolean>, offset = 0) {
+  async publish(
+    revision: Revision,
+    embeddings: number[][],
+    live: () => Promise<boolean>,
+    offset = 0,
+    expectedGeneration?: string,
+  ) {
     const dimension = embeddings[0]!.length;
     if (embeddings.some(e => e.length !== dimension)) throw new Error('Inconsistent embedding dimensions');
-    const state = await this.open(dimension);
+    // A reconciler's prefix belongs only to the generation it inspected. Never reopen it on a replacement.
+    const state = expectedGeneration ? (await this.state())?.state : await this.open(dimension);
+    if (!state || (expectedGeneration && state.generation !== expectedGeneration)) return;
+    if (state.dimension !== dimension) throw new Error(MIGRATE);
     if (this.scan) this.scan.first = false;
     const { indexName } = state;
     if (state.ready) await this.maintain();
@@ -310,8 +530,10 @@ export class SemanticManifest {
         add(pending, next),
         ...ids.map(id => add('hit:' + indexName + ':' + id, revision)),
       ]))
-    )
+    ) {
+      if (expectedGeneration && (await this.state())?.state.generation !== expectedGeneration) return;
       throw new Error('Index reservation failed');
+    }
     const [reservation] = await this.read([pending]);
     if (!reservation) throw new Error('Index reservation expired');
     const returned = await this.vector.upsert({
@@ -322,17 +544,34 @@ export class SemanticManifest {
     });
     const verifyPublication = async () => {
       if (!(await live())) return;
-      if ((await this.state())?.state.indexName !== indexName) throw new Error(MIGRATE);
+      if ((await this.state())?.state.indexName !== indexName) {
+        if (expectedGeneration) return;
+        throw new Error(MIGRATE);
+      }
       const winner = (await this.active(revision.source, indexName)).batch;
       if (winner?.digest !== revision.digest || winner.ids.length < offset + embeddings.length)
         throw new Error('Failed to publish the live Knowledge revision. Retry indexing.');
     };
+    // A sweeper may have replaced the pending row while the adapter was writing.
+    // Only this terminal acknowledgement can turn that watch into ordinary debt.
+    const release = async () => {
+      const watch = 'watch:' + indexName + ':' + nonce;
+      const debt = 'debt:' + indexName + ':' + nonce;
+      for (const name of [pending, watch]) {
+        const [ticket] = await this.read([name]);
+        if (ticket && (await this.commit([drop(ticket), add(debt, next)]))) {
+          await this.cleanup(debt);
+          return;
+        }
+      }
+      // Older cleanup workers can remove the reservation without leaving a watch.
+      // Recreate debt only for unpublished IDs in the current generation.
+      const winner = (await this.active(revision.source, indexName)).batch;
+      if (winner?.ids.some(id => ids.includes(id))) return;
+      if (await this.commitFor(indexName, [add(debt, next)])) await this.cleanup(debt);
+    };
     if (!(await this.read([pending])).length) {
-      // Recovery may have deleted these IDs before the vector adapter finished the upsert.
-      await this.vector.deleteVectors({ indexName, ids }).catch(async () => {
-        if ((await this.state())?.state.indexName === indexName)
-          await this.commitFor(indexName, [add('debt:' + indexName + ':' + nonce, next)]);
-      });
+      await release();
       return verifyPublication();
     }
     if (returned.length !== ids.length || ids.some((id, i) => returned[i] !== id))
@@ -344,8 +583,8 @@ export class SemanticManifest {
       { ...add(key, { ...next, ids: [...before, ...ids] }), expected: row?.version ?? null },
     ];
     if (replaced.length) changes.push(add(debt, { ...batch, ids: replaced }));
-    if (!(await live()) || !(await this.commitFor(indexName, changes))) {
-      if (await this.commitFor(indexName, [drop(reservation), add(debt, next)])) await this.cleanup(debt);
+    if (!(await this.commitFor(indexName, changes, undefined, live))) {
+      await release();
       return verifyPublication();
     }
     if (replaced.length) await this.cleanup(debt);

@@ -47,7 +47,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "DeepSeek-V4.1-Flash": [
+    "DeepSeek-V4-Flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -59,13 +59,13 @@
         "values": ["low", "medium"]
       }
     ],
-    "Hy4-flash": [
+    "DeepSeek-V4-Flash-Vision-Exp": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "Qwen4-35B-A3B": [
+    "DeepSeek-V4.1-Flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -77,16 +77,16 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "DeepSeek-V4-Flash": [
+    "Qwen4-35B-A3B": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "DeepSeek-V4-Flash-Vision-Exp": [
+    "Hy4-flash": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "high"]
       }
     ]
   }

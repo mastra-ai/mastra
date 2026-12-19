@@ -29,6 +29,7 @@ import { DatasetsPG } from './domains/datasets';
 import { ExperimentsPG } from './domains/experiments';
 import { FavoritesPG } from './domains/favorites';
 import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from './domains/knowledge';
+import { checkLegacyLayout, KnowledgeCompatibilityError } from './domains/knowledge/link-indexes';
 import { MCPClientsPG } from './domains/mcp-clients';
 import { MCPServersPG } from './domains/mcp-servers';
 import { MemoryPG } from './domains/memory';
@@ -150,7 +151,7 @@ export function exportSchemas(schemaName?: string): string {
   return statements.join('\n');
 }
 // Export domain classes for direct use with MastraStorage composition
-export { pgKnowledgeTransactionClient };
+export { pgKnowledgeTransactionClient, KnowledgeCompatibilityError };
 export type { TxClient as PgKnowledgeTransactionClient } from './client';
 export {
   AgentsPG,
@@ -275,6 +276,8 @@ export class PostgresStore extends MastraCompositeStore {
         workflowDefinitions: new WorkflowDefinitionsPG(domainConfig),
         memory: new MemoryPG(domainConfig),
         knowledge: new KnowledgePG({
+          knowledgeLinkIndexBuild: config.knowledgeLinkIndexBuild,
+          autoMigrateKnowledgeLinkIndexes: config.autoMigrateKnowledgeLinkIndexes,
           ...domainConfig,
           storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config),
         }),
@@ -308,6 +311,12 @@ export class PostgresStore extends MastraCompositeStore {
         e,
       );
     }
+  }
+
+  override async initKnowledge(): Promise<void> {
+    // Core runs general store DDL before domain initialization.
+    await checkLegacyLayout(this.#db, this.schema);
+    await super.initKnowledge();
   }
 
   private createPool(config: PostgresStoreConfig): Pool {

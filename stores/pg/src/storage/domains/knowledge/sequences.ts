@@ -1,4 +1,5 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
+import { coreFeatures } from '@mastra/core/features';
 import type {
   KnowledgeProvenance,
   KnowledgeReadScope,
@@ -23,6 +24,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
+import { freshLinkIndexes } from './link-indexes';
 import { escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
@@ -55,7 +57,7 @@ function tables(schemaName?: string) {
  * exactly; IDs compare byte for byte under the `C` collation, matching the cursor's order.
  * `searchText` is the lowercased text search matches (`knowledgeSequenceItemSearchText`).
  */
-export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
+export function pgKnowledgeSequencesDDL(schemaName?: string, fresh = true): string[] {
   const t = tables(schemaName);
   return [
     `CREATE TABLE IF NOT EXISTS ${t.sequences} (
@@ -106,14 +108,13 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "ref" text NOT NULL,
       "toPageId" text,
       "toItemId" text COLLATE "C",
-      "count" integer NOT NULL,
-      PRIMARY KEY ("sequenceId", "itemId", "ref")
+      "count" integer NOT NULL${coreFeatures.has('knowledge-page-limits') ? '' : ', PRIMARY KEY ("sequenceId", "itemId", ref)'}
     )`,
     // Item targets arrived after item links: additive, idempotent; older rows name only their page.
     `ALTER TABLE ${t.itemLinks} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,
     // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
     // Byte order, so a renamed page's `<name>@<item>` refs are one index range (see listItemLinkSources).
-    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_by_ref_c ON ${t.itemLinks} ("ref" COLLATE "C")`,
+    ...(fresh ? freshLinkIndexes('item', schemaName) : []),
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to ON ${t.itemLinks} ("toPageId")`,
     // A link window reads one item's incoming links in linking-item order and stops at its share;
     // its outgoing ones come by the primary key.
@@ -363,7 +364,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-sequences-schema:${this.#schemaName ?? ''}`,
       ]);
-      for (const statement of pgKnowledgeSequencesDDL(this.#schemaName)) await tx.query(statement);
+      const exists = await tx.query('SELECT to_regclass($1) IS NOT NULL AS present', [this.#t.itemLinks]);
+      for (const statement of pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present))
+        await tx.query(statement);
     });
     this.#provisioned.itemLinks = true;
     this.#provisioned.sequences = true;
@@ -1041,6 +1044,12 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
   }
 
+  async lockEmbeddingItem(sequenceId: string, id: string) {
+    await this.#client.query(`SELECT 1 FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "id" = $2 FOR UPDATE`, [
+      sequenceId,
+      id,
+    ]);
+  }
   async getItem(input: {
     sequenceId: string;
     id: string;
@@ -1103,6 +1112,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   async searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
     const { checkKnowledgeSequenceReadLimit, knowledgeSequenceTypeFilter } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
+    if (input.properties !== undefined) (await loadCore()).checkKnowledgeSearchProperties(input.properties);
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const words = knowledgeSearchWords(input.query);
     if (!words.length) return [];
@@ -1122,11 +1132,23 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (input.since) where.push(`e."occurredAt" >= ${params.add(input.since.getTime())}`);
     if (input.until) where.push(`e."occurredAt" < ${params.add(input.until.getTime())}`);
     if (typeFilter) where.push(typeSql('e.', typeFilter, value => params.add(value)));
+    if (input.properties) {
+      // Compare each value rather than using containment, which can match array elements.
+      where.push(
+        `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(JSON.stringify(input.properties))}::jsonb) f WHERE (e."properties" -> f.key) IS DISTINCT FROM f.value)`,
+      );
+    }
     const matched = patterns.map(pattern => `(CASE WHEN e."searchText" LIKE ${pattern} THEN 1 ELSE 0 END)`).join(' + ');
-    const rows = await this.#client.any(
-      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" JOIN ${this.#t.pages} p ON p."id" = e."sequenceId" JOIN ${this.#t.pages} s ON s."id" = p."scopeId" WHERE ${where.join(' AND ')} ORDER BY (${matched}) DESC, CASE WHEN t."orderBy" = 'timeline' THEN e."occurredAt" END DESC NULLS LAST, e."position" ASC NULLS LAST, e."id" ASC LIMIT ${params.add(input.limit)}`,
-      params.values,
-    );
+    const from = `FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" JOIN ${this.#t.pages} p ON p."id" = e."sequenceId" JOIN ${this.#t.pages} s ON s."id" = p."scopeId" WHERE ${where.join(' AND ')}`;
+    const order = `(${matched}) DESC, CASE WHEN t."orderBy" = 'timeline' THEN e."occurredAt" END DESC NULLS LAST, e."position" ASC NULLS LAST, e."id" ASC`;
+    // Locate the anchor only among visible matches. Rank ids, not whole item bodies.
+    const sql =
+      input.cursor === undefined
+        ? `SELECT e.* ${from} ORDER BY ${order}`
+        : `WITH ranked AS (SELECT e.id, ROW_NUMBER() OVER (ORDER BY ${order}) AS n ${from})
+       SELECT e.* FROM ranked r JOIN ${this.#t.items} e ON e.id = r.id
+       WHERE r.n > (SELECT n FROM ranked WHERE id = ${params.add(input.cursor)}) ORDER BY r.n`;
+    const rows = await this.#client.any(`${sql} LIMIT ${params.add(input.limit)}`, params.values);
     return rows.map(toItem);
   }
 
@@ -1262,9 +1284,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     // A removed item keeps its link rows but is never re-resolved, so it must not take a repair slot.
     const rows = await this.#client.any(
       `WITH r AS (SELECT unnest($1::text[]) AS v), hits AS (
-        SELECT l."sequenceId", l."itemId" FROM ${this.#t.itemLinks} l JOIN r ON l."ref" COLLATE "C" = r.v
+        SELECT l."sequenceId", l."itemId" FROM ${this.#t.itemLinks} l JOIN r ON left(l."ref",600) COLLATE "C" = left(r.v,600) AND l."ref" COLLATE "C" = r.v
         UNION SELECT l."sequenceId", l."itemId" FROM ${this.#t.itemLinks} l
-          JOIN r ON l."ref" COLLATE "C" >= r.v || '@' AND l."ref" COLLATE "C" < r.v || 'A'
+          JOIN r ON left(l."ref",600) COLLATE "C" >= left(r.v || '@',600)
+          AND left(l."ref",600) COLLATE "C" <= left(r.v || 'A',600)
+          AND l."ref" COLLATE "C" >= r.v || '@' AND l."ref" COLLATE "C" < r.v || 'A'
         UNION SELECT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE "toPageId" = ANY($2::text[])
         UNION SELECT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE "sequenceId" = ANY($3::text[])
       ) SELECT h."sequenceId", h."itemId" FROM hits h
