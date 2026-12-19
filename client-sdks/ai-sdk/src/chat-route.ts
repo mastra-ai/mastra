@@ -930,6 +930,15 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
     },
     handler: async c => {
       const params = (await c.req.json()) as ChatStreamHandlerParams<SupportedUIMessage, OUTPUT>;
+      // A JSON body carries requestContext as a plain object, not a RequestContext
+      const bodyRequestContext: unknown = params.requestContext;
+      if (
+        bodyRequestContext &&
+        typeof bodyRequestContext === 'object' &&
+        !(bodyRequestContext instanceof RequestContext)
+      ) {
+        params.requestContext = new RequestContext(Object.entries(bodyRequestContext));
+      }
       const mastra = c.get('mastra');
       const contextRequestContext = (c as any).get('requestContext') as RequestContext | undefined;
 
