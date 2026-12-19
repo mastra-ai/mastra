@@ -299,6 +299,7 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsTransactions: true,
       enforcesTransactionDeadline: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
     } as const;

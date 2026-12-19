@@ -249,6 +249,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
       serializedWriteTransactions: true,

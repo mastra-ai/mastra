@@ -3,7 +3,13 @@ import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
 import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
-import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
+import type {
+  KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
+  KnowledgePropertySchema,
+  KnowledgeReadScope,
+  KnowledgeStorage,
+} from '../storage/domains/knowledge';
 import type {
   KnowledgePageSearchHit,
   SearchKnowledgePagesInput,
@@ -523,6 +529,16 @@ export class Knowledge extends MastraBase {
     return {
       host,
       run: (bindingId, options) => runKnowledgeImport({ ...options, importers, host, bindingId }),
+      refusals: async (bindingId, options = {}) => {
+        const limit = options.limit ?? 100;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+          throw new TypeError(`refusals limit must be a whole number from 1 to 500, got ${limit}`);
+        }
+        const storage = (await this.getStorage()).importers;
+        if (!storage?.listRefusals) throw new Error('This Knowledge store keeps no importer refusal list.');
+        const page = await storage.listRefusals(bindingId, { ...options, limit });
+        return { items: page.items, next: page.next };
+      },
     };
   }
 
@@ -917,6 +933,7 @@ export type {
 } from './explorer-pages';
 export type { KnowledgeConfig } from './config';
 export type { PinEntry as KnowledgePinnedEntry } from './pinned';
+export { knowledgeItemBodyLinks } from './links';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
@@ -982,4 +999,18 @@ export interface KnowledgeImporters {
     bindingId: string,
     options?: Omit<RunKnowledgeImportOptions, 'importers' | 'host' | 'bindingId'>,
   ): Promise<RunKnowledgeImportResult>;
+  /**
+   * The binding's refused records no later flush has landed, a page at a time (`limit` 1 to 500,
+   * default 100), with no item content. Pass `next` as `after` for the next page. Throws when the
+   * store keeps no refusal list.
+   */
+  refusals(
+    bindingId: string,
+    options?: {
+      after?: string;
+      limit?: number;
+      runId?: string;
+      reason?: KnowledgeImporterRefusalRecord['reason'];
+    },
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
 }

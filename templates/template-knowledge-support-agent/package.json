@@ -42,6 +42,7 @@
     "typescript": "^7.0.2"
   },
   "overrides": {
+    "undici@6": "7.30.5",
     "readdir-glob": {
       "minimatch": "11.0.9"
     }
