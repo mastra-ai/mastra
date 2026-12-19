@@ -1,6 +1,9 @@
 import { Document } from '../schema';
 import type { JsonChunkOptions } from '../types';
 
+// Stands in for the top level while building chunks. A NUL character keeps it from matching a real key such as `root`.
+const ROOT_PLACEHOLDER = '\u0000root';
+
 export class RecursiveJsonTransformer {
   private maxSize: number;
   private ensureAscii: boolean;
@@ -162,7 +165,7 @@ export class RecursiveJsonTransformer {
   private createChunk(value: any, path: string[]): Record<string, any> {
     const chunk: Record<string, any> = {};
     RecursiveJsonTransformer.setNestedDict(chunk, path, value);
-    return chunk.root ? chunk.root : chunk;
+    return ROOT_PLACEHOLDER in chunk ? chunk[ROOT_PLACEHOLDER] : chunk;
   }
 
   /**
@@ -186,7 +189,7 @@ export class RecursiveJsonTransformer {
     depth: number,
     maxDepth: number,
   ): Record<string, any>[] {
-    const path = currentPath.length ? [...currentPath, key] : ['root', key];
+    const path = currentPath.length ? [...currentPath, key] : [ROOT_PLACEHOLDER, key];
 
     // Try keeping array intact
     const chunk = this.createChunk(value, path);
@@ -248,7 +251,7 @@ export class RecursiveJsonTransformer {
     depth: number,
     maxDepth: number,
   ): Record<string, any>[] {
-    const path = fullPath.length ? fullPath : ['root'];
+    const path = fullPath.length ? fullPath : [ROOT_PLACEHOLDER];
 
     // Handle max depth
     if (depth > maxDepth) {
