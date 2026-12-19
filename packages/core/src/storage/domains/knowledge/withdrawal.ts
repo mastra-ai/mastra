@@ -148,6 +148,22 @@ export async function linkImportedItem(tx: KnowledgeStorage, sequenceId: string,
 
 // Only checked transaction views participate. Never expose their underlying importer store.
 const flushTransactions = new WeakMap<KnowledgeStorage, { raw: KnowledgeStorage; view: () => KnowledgeStorage }>();
+// Only a successful registration under the writer guard permits lease reclamation.
+const lockedRegistrations = new WeakMap<KnowledgeStorage, string | null>();
+export async function verifiedRunningImportIds(tx: KnowledgeStorage, bindingId: string): Promise<string[]> {
+  const importers = flushTransactions.get(tx)?.raw.importers;
+  if (!importers || lockedRegistrations.get(tx) !== bindingId) throw new KnowledgeWithdrawalReadError();
+  // Skipped starts may bury the sole running lease past the default window. A completed
+  // run rules out older live leases, except when timestamps tie at adapter precision.
+  for (let limit = 50; ; limit *= 2) {
+    const rows = await importers.listRuns(bindingId, { limit });
+    if (rows.some(row => row.bindingId !== bindingId)) throw new KnowledgeWithdrawalReadError();
+    const running = rows.filter(row => row.status === 'running');
+    if (running.length || rows.length < limit) return running.map(row => row.id);
+    const oldest = rows[rows.length - 1]!.startedAt;
+    if (rows.some(row => row.status !== 'skipped' && row.startedAt > oldest)) return [];
+  }
+}
 export function isCheckedImportTransaction(tx: KnowledgeStorage) {
   return flushTransactions.has(tx);
 }
@@ -390,11 +406,22 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           const method = Reflect.get(target, key);
           if (typeof method !== 'function') return method;
           if (key === 'init') return method.bind(target);
+          if (inside && key === 'lockWriterGuard')
+            return async (mode: 'share' | 'update') => {
+              const guard = await target.lockWriterGuard(mode);
+              lockedRegistrations.set(checked, null);
+              return guard;
+            };
           if (key === 'registerBinding')
             return (input: { id: string; importer: string; target: string }) =>
               run([], async tx => {
                 await recordsFor(tx).bind(input.id, input.importer);
-                return tx.importers!.registerBinding(input);
+                const result = await tx.importers!.registerBinding(input);
+                if (lockedRegistrations.has(checked)) {
+                  if (result.binding.id !== input.id) throw new KnowledgeWithdrawalReadError();
+                  lockedRegistrations.set(checked, input.id);
+                }
+                return result;
               });
           if (key === 'saveNode' || key === 'writeNodes')
             return (

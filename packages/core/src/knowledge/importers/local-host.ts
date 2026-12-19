@@ -13,6 +13,7 @@ import {
   checkImportSources,
   isCheckedImportTransaction,
   verifiedImportFlush,
+  verifiedRunningImportIds,
 } from '../../storage/domains/knowledge/withdrawal';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
@@ -607,12 +608,16 @@ export function createLocalKnowledgeImporterHost(
     return true;
   };
   /** Ends the binding's runs that aren't live, returning the ones it ended. */
-  const reclaimStaleRuns = async (importers: KnowledgeImportersStorage, bindingId: string) => {
+  const reclaimStaleRuns = async (tx: KnowledgeStorage, bindingId: string) => {
+    const importers = tx.importers!;
     const ended: string[] = [];
-    for (const candidate of await importers.listRuns(bindingId)) {
-      if (candidate.status !== 'running') continue;
-      const run = await importers.lockRun(candidate.id);
+    const ids = isCheckedImportTransaction(tx)
+      ? await verifiedRunningImportIds(tx, bindingId)
+      : (await importers.listRuns(bindingId)).filter(row => row.status === 'running').map(row => row.id);
+    for (const id of ids) {
+      const run = await importers.lockRun(id);
       if (!run || run.status !== 'running') continue;
+      if (run.id !== id || run.bindingId !== bindingId) throw conflict('run_not_active', 'The run binding changed.');
       if (await expireLocked(importers, run)) ended.push(run.id);
     }
     return ended;
@@ -693,7 +698,7 @@ export function createLocalKnowledgeImporterHost(
               throw conflict('stale_generation', 'The claim belongs to another writer generation or write path.');
             }
             await importers.registerBinding({ id: binding.id, importer: binding.importer, target: binding.target });
-            const ended = await reclaimStaleRuns(importers, binding.id);
+            const ended = await reclaimStaleRuns(tx, binding.id);
             // r352 S4: the claim, the scope and the run row commit together or not at all.
             if (start?.admit) {
               try {
