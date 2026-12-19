@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { RequestContext } from '@mastra/core/di';
 import { getErrorFromUnknown } from '@mastra/core/error';
+import { getWorkflowResumeTracingContext } from '@mastra/core/observability';
 import { Run } from '@mastra/core/workflows';
 import type { Step, WorkflowResult, WorkflowRunStartOptions } from '@mastra/core/workflows';
 import {
@@ -10,7 +11,7 @@ import {
   WorkflowFailedError,
 } from '@temporalio/client';
 import type { Client, WorkflowHandle } from '@temporalio/client';
-import type { WorkflowFailureDetails } from './transforms/temporal-workflow-runtime';
+import type { TracingParams, WorkflowFailureDetails } from './transforms/temporal-workflow-runtime';
 import type { TemporalEngineType } from './types';
 import { toWorkflowType } from './utils';
 
@@ -118,9 +119,27 @@ export class TemporalRun<
           tracingOptions: args.tracingOptions,
           perStep: args.perStep,
           validateInputs: this.validateInputs,
+          tracing: this.tracingParams(args, requestContext),
         },
       ],
     });
+  }
+
+  /** Asks the Worker for a trace when this Mastra instance has observability. Never fails a start. */
+  private tracingParams(
+    args: TemporalRunStartArgs<TState, TInput, TRequestContext>,
+    requestContext: RequestContext,
+  ): TracingParams | undefined {
+    try {
+      return this.executionEngine.mastra?.observability.getSelectedInstance({ requestContext })
+        ? {
+            tracingPolicy: this.tracingPolicy,
+            parent: getWorkflowResumeTracingContext(args.tracingContext?.currentSpan),
+          }
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private async awaitResult(
@@ -211,10 +230,11 @@ export class TemporalRun<
 
       if (failure) {
         const steps = toStepResults(input, failure.steps);
+        const { traceId, spanId } = failure;
         return (
           failure.tripwire
-            ? { status: 'tripwire', input, tripwire: failure.tripwire, state: initialState, steps }
-            : { status: 'failed', input, error: toError(failure.error), state: initialState, steps }
+            ? { status: 'tripwire', input, tripwire: failure.tripwire, state: initialState, steps, traceId, spanId }
+            : { status: 'failed', input, error: toError(failure.error), state: initialState, steps, traceId, spanId }
         ) as WorkflowResult<TState, TInput, TOutput, TSteps>;
       }
 
