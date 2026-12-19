@@ -1,6 +1,6 @@
 import { KnowledgeConflictError } from './base';
 import type { KnowledgeStorage } from './base';
-import { compareTombstone, KnowledgeWithdrawnError, requireLedger } from './withdrawal-ledger';
+import { compareTombstone, isWithdrawn, requireLedger } from './withdrawal-ledger';
 import type { KnowledgeWithdrawalLedger } from './withdrawal-ledger';
 
 type Stamp = Awaited<ReturnType<KnowledgeWithdrawalLedger['readStamp']>>;
@@ -68,7 +68,7 @@ async function reason(tx: KnowledgeStorage, policy: RetentionSnapshot, group: Gr
   try {
     await requireLedger(tx).check(group.members.map(member => member.entity));
   } catch (error) {
-    if (error instanceof KnowledgeWithdrawnError) return 'protected';
+    if (isWithdrawn(error)) return 'protected';
     throw error;
   }
   // A ledger 'deleted' result also covers absent rows. Require a positive match on
