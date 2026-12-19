@@ -814,14 +814,19 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
     };
   }
 
+  /** Whether a detection type has a local regex; anything else (including custom types) needs the LLM */
+  private static hasPattern(type: string): boolean {
+    return !PIIDetector.LLM_ONLY_TYPES.has(type) && type in PIIDetector.PII_PATTERNS;
+  }
+
   /** Whether any of the configured detection types require LLM-based analysis */
   private get hasLLMOnlyTypes(): boolean {
-    return this.detectionTypes.some(t => PIIDetector.LLM_ONLY_TYPES.has(t));
+    return this.detectionTypes.some(t => !PIIDetector.hasPattern(t));
   }
 
   /** Whether any configured detection type can be detected locally with a regex */
   private get hasRegexTypes(): boolean {
-    return this.detectionTypes.some(t => !PIIDetector.LLM_ONLY_TYPES.has(t));
+    return this.detectionTypes.some(t => PIIDetector.hasPattern(t));
   }
 
   /**

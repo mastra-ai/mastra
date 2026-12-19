@@ -1678,6 +1678,50 @@ describe('PIIDetector', () => {
       expect(llmCallCount).toBe(1);
     });
 
+    it.each([[['aadhaar']], [['email', 'aadhaar']]])(
+      'holds streamed text for a custom type with no regex (%j) until the LLM checks it (#33650)',
+      async detectionTypes => {
+        const detections: PIIDetection[] = [
+          {
+            type: 'aadhaar',
+            value: '0123 4567 8901',
+            confidence: 0.9,
+            start: 14,
+            end: 28,
+            redacted_value: '[REDACTED]',
+          },
+        ];
+        const model = setupMockModel(createMockPIIResult(['aadhaar'], detections, 'Your ID is on [REDACTED]'));
+        const detector = new PIIDetector({ model, strategy: 'block', detectionTypes });
+        const state: Record<string, any> = {};
+
+        const released = await detector.processOutputStream({
+          part: {
+            type: 'text-delta',
+            payload: { id: 'test-id', text: 'Your ID is on 0123 4567 8901' },
+            runId: 'test-run-id',
+            from: ChunkFrom.AGENT,
+          },
+          streamParts: [],
+          state,
+          abort: vi.fn() as any,
+        });
+        expect(released).toBeNull();
+
+        const mockAbort = vi.fn().mockImplementation(() => {
+          throw new TripWire('PII detected');
+        });
+        await expect(
+          detector.processOutputStream({
+            part: { type: 'step-finish' as any, payload: {}, runId: 'test-run-id', from: ChunkFrom.AGENT },
+            streamParts: [],
+            state,
+            abort: mockAbort as any,
+          }),
+        ).rejects.toThrow('PII detected');
+      },
+    );
+
     it('should flush buffer on sentence boundary during streaming', async () => {
       let llmCallCount = 0;
       const model = new MockLanguageModelV1({
