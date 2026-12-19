@@ -8,12 +8,12 @@ import {
   withdrawalResolver,
 } from '../../storage/domains/knowledge/withdrawal-ledger';
 import { InMemoryStore } from '../../storage/mock';
-import type { PurgeEvent, PurgeHost } from '../index';
+import type { PurgeEvent, PurgeHost } from '@mastra/core/knowledge';
 
 const provenance = { author: 'host' };
 describe('closed erasure gates', () => {
   it('exposes the erasure coordinator on the Knowledge entry point', async () => {
-    expect((await import('../index')).Erasure).toBeTypeOf('function');
+    expect((await import('@mastra/core/knowledge')).Erasure).toBeTypeOf('function');
   });
   let store: KnowledgeStorage;
   beforeEach(async () => {
@@ -23,7 +23,7 @@ describe('closed erasure gates', () => {
     await raw.importers!.init();
     store = raw;
   });
-  async function seed(resolve?: PurgeHost['resolve']) {
+  async function seed(resolve?: PurgeHost['resolve'], beforeDelete?: () => Promise<void>) {
     await store.transaction(tx => tx.withdrawals!.inTransaction(tx, resolve).provision('tenant'));
     const { scope } = await store.materializeScope({
       address: 'org:demo',
@@ -33,6 +33,7 @@ describe('closed erasure gates', () => {
     });
     const keep = await store.createPage({ parentId: scope.id, name: 'keep', provenance });
     const page = await store.createPage({ parentId: scope.id, name: 'forget', body: 'secret body', provenance });
+    await beforeDelete?.();
     const note = await store.addNote({
       pageId: page.id,
       text: 'secret note',
@@ -103,7 +104,7 @@ describe('closed erasure gates', () => {
       namespace: 'restore',
       changes: [{ key: 'group', expected: null, value: 'secret restore' }],
     });
-    const { Erasure } = await import('../index');
+    const { Erasure } = await import('@mastra/core/knowledge');
     const open = () => new Erasure(host);
     const refs = [
       { kind: 'page' as const, id: page.id },
@@ -256,12 +257,23 @@ describe('closed erasure gates', () => {
     expect(history).toEqual([]);
   });
   it('retains vector cleanup debt after false acknowledgement and verifies absence on restart', async () => {
-    const { host, open, page, refs } = await seed();
-    const { MemoryVector } = await import('./semantic-fixtures');
-    const { SemanticManifest } = await import('../semantic-manifest');
+    const { MemoryVector, conceptEmbedder } = await import('./semantic-fixtures');
+    const { Knowledge, createPurgeManifest } = await import('@mastra/core/knowledge');
+    const { MastraCompositeStore } = await import('@mastra/core/storage');
     const vector = new MemoryVector();
-    const manifest = new SemanticManifest(store, vector, 'model', () => true);
-    await manifest.publish({ source: { kind: 'page', id: page.id }, digest: 'secret' }, [[1, 2]], async () => true);
+    const { host, open, refs } = await seed(undefined, async () => {
+      const storage = new MastraCompositeStore({ id: 'tenant', domains: { knowledge: store } });
+      const knowledge = new Knowledge({
+        scopes: {},
+        storage,
+        vector,
+        embedder: conceptEmbedder({ calls: 0, fail: false }),
+      });
+      await knowledge.reembed();
+    });
+    expect(vector.ids()).toHaveLength(1);
+    const manifest = createPurgeManifest(store, vector);
+    expect(Object.keys(manifest).sort()).toEqual(['namespace', 'queueErasure', 'store', 'verifyErasure']);
     host.manifests.push(manifest);
     const remove = vector.deleteVectors.bind(vector);
     vector.deleteVectors = async () => {};
