@@ -170,17 +170,14 @@ export function ensureTracer(config: {
     process.env.DD_API_KEY = config.apiKey;
   }
 
-  // Check if tracer was already started by the application
-  const alreadyStarted = (tracer as any)._tracer?.started;
-
-  if (!alreadyStarted) {
-    tracer.init({
-      service: config.service || config.mlApp,
-      env: config.env || process.env.DD_ENV,
-      // Disable automatic integrations by default to avoid surprise instrumentation
-      plugins: config.integrationsEnabled ?? false,
-    });
-  }
+  // dd-trace ignores `init()` when the application already initialized the
+  // tracer, so the application's own configuration is kept.
+  tracer.init({
+    service: config.service || config.mlApp,
+    env: config.env || process.env.DD_ENV,
+    // Disable automatic integrations by default to avoid surprise instrumentation
+    plugins: config.integrationsEnabled ?? false,
+  });
 
   // Enable LLM Observability with the resolved configuration
   tracer.llmobs.enable({
