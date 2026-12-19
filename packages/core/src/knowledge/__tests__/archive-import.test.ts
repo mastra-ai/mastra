@@ -1,4 +1,3 @@
-import { checkedKnowledge } from './archive-fixtures';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { withWithdrawalChecks } from '../../storage/domains/knowledge/withdrawal';
@@ -10,6 +9,7 @@ import type {
   KnowledgeImportOptions,
   KnowledgeArchiveSidecar,
 } from '../index';
+import { checkedKnowledge } from './archive-fixtures';
 
 const provenance = { author: 'host' };
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
