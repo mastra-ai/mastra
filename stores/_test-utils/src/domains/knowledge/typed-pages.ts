@@ -2,7 +2,10 @@ import type { KnowledgeStorage } from '@mastra/core/storage';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
-export function createKnowledgeTypedPageTests(createStore: () => Promise<KnowledgeStorage> | KnowledgeStorage) {
+export function createKnowledgeTypedPageTests(
+  createStore: () => Promise<KnowledgeStorage> | KnowledgeStorage,
+  beforeCompetingWrites?: () => void,
+) {
   describe('structured page storage', () => {
     const provenance = { author: 'host' };
     async function setup() {
@@ -56,6 +59,7 @@ export function createKnowledgeTypedPageTests(createStore: () => Promise<Knowled
         record: { properties: { revision: 0 } },
         provenance,
       });
+      beforeCompetingWrites?.();
       const edits = await Promise.allSettled(
         [1, 2].map(revision =>
           store.updatePage({

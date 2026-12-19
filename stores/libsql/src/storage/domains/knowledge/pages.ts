@@ -164,6 +164,13 @@ export async function upgradeKnowledgePageTimes(tx: PageExecutor): Promise<void>
   }
 }
 
+export async function upgradeKnowledgeNoteRecord(tx: PageExecutor): Promise<void> {
+  const notes = await tx.execute(`SELECT name FROM pragma_table_info('${T.notes}')`);
+  if (!notes.rows.some(row => String(row.name) === 'noteRecord')) {
+    await tx.execute(`ALTER TABLE "${T.notes}" ADD COLUMN noteRecord TEXT`);
+  }
+}
+
 export async function upgradeKnowledgeActivityFeed(tx: PageExecutor): Promise<void> {
   const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.activity}')`);
   if (!columns.rows.some(row => String(row.name) === 'seq')) {
@@ -276,7 +283,8 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL,
     deletedAt TEXT,
-    deletedBy TEXT
+    deletedBy TEXT,
+    noteRecord TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_knotes_page ON "${T.notes}" (pageId, createdAt, id)`,
   `CREATE TABLE IF NOT EXISTS "${T.stamps}" (

@@ -210,6 +210,7 @@ export function pgKnowledgePagesDDL(schemaName?: string, fresh = true): string[]
     // Page times arrived after schema 4 shipped: additive, idempotent; older pages have none.
     `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "pageRecord" text`,
     `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "occurredAt" timestamptz`,
+    `ALTER TABLE ${q(t.notes)} ADD COLUMN IF NOT EXISTS "noteRecord" text`,
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "depth" integer`,
     `ALTER TABLE ${q(t.pins)} DROP CONSTRAINT IF EXISTS "${t.pins}_pageId_key"`,
     index('mastra_knowledge_pins_page_kind_idx', t.pins, '"pageId","kind"', '', true),

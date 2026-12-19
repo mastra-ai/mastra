@@ -32,6 +32,7 @@ import {
   LibSQLKnowledgePages,
   upgradeKnowledgeActivityFeed,
   upgradeKnowledgeLinkItemTargets,
+  upgradeKnowledgeNoteRecord,
   upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
 } from './pages';
@@ -325,6 +326,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       });
       await upgradeKnowledgeActivityFeed(tx);
       await upgradeKnowledgePageTimes(tx);
+      await upgradeKnowledgeNoteRecord(tx);
     });
   }
 
