@@ -6,6 +6,7 @@ import type { Mastra } from '../../mastra';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
+import type { RunFence } from '../../storage/run-fencing';
 import { isUndispatched } from '../../workflows/evented/helpers';
 import { warnProcessLocalServerCache, warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
 import type { ShouldPersistSnapshotFn, WorkflowRunState, WorkflowRunStatus } from '../../workflows/types';
@@ -46,9 +47,8 @@ import { withExecutionStreamProducer } from './execution-stream-publisher';
 import type { ExtendedRunRegistry } from './run-registry';
 import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
-import { closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
+import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
-import { endedRunStatus } from './thread-admission';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -111,13 +111,10 @@ const ACTIVE_RUNS_STORAGE_BATCH_SIZE = 100;
 
 /**
  * Whether a run's snapshot counts as active for recovery: `running`, or `pending` and marked `startRequested`. A start
- * writes its run `pending` with that mark until a worker takes it; a run created and never started has none. A
- * `running` loop with a failed step already failed: its end was not saved (an abandoned evented terminal delivery),
- * and a contender may have retired it from its thread, so restarting it would run it again after a newer turn.
+ * writes its run `pending` with that mark until a worker takes it; a run created and never started has none.
  */
 function isActiveSnapshot(snapshot: WorkflowRunState | null | undefined): boolean {
-  if (snapshot?.status === 'running') return endedRunStatus(snapshot) === undefined;
-  return snapshot?.status === 'pending' && snapshot.startRequested === true;
+  return snapshot?.status === 'running' || (snapshot?.status === 'pending' && snapshot.startRequested === true);
 }
 
 /** The run id of a loop's last iteration: evented iterations have their own, which the loop records. */
@@ -750,6 +747,26 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /**
+   * Close the stored signals of a run whose saved snapshot already ended, for a recovery that only replays that end:
+   * no step of it runs to close them. Closed with the consumed ids its committed state records; left open when those
+   * can't be read, for the thread's next run to settle as it settles any ended run.
+   */
+  async closeEndedRunSignals(runId: string, snapshot: WorkflowRunState, fence: RunFence): Promise<void> {
+    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
+    const input = (snapshot.context as Record<string, any> | undefined)?.input;
+    if (!workflowsStore) return;
+    const consumedIds = input?.signalsStored ? await this.committedConsumedSignalIds(workflowsStore, snapshot) : [];
+    if (!consumedIds) return;
+    await closeStoredSignalRun({
+      mastra: this.mastra,
+      runId,
+      input,
+      state: { [CONSUMED_SIGNAL_IDS_KEY]: consumedIds },
+      fence,
+    });
+  }
+
+  /**
    * The latest committed workflow state of a parked run, or `undefined` when
    * it can't be determined. Until the loop's snapshot is saved as suspended
    * (or canceled from there), the suspended iteration's state may not have
@@ -1256,9 +1273,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     // a run suspended on a tool call or an approval is continued with `resume()`.
     // Checked again after the claim, since the run may suspend between discovery
     // and the claim.
-    // A `running` loop with a failed step is not active (see `isActiveSnapshot`).
     const restartable =
-      (snapshot.status === 'running' && endedRunStatus(snapshot) === undefined) ||
+      snapshot.status === 'running' ||
       snapshot.status === 'waiting' ||
       snapshot.status === 'success' ||
       snapshot.status === 'failed' ||

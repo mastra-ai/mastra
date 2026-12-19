@@ -14122,6 +14122,20 @@ export class Agent<
           requestContext: recoveryState.requestContext,
         });
         (recoveryState.registryEntry as unknown as RunRegistryEntry).threadAdmitted = true;
+        // A saved end is replayed without running a step, so no step closes the run's signals: close them here, so
+        // the run does not keep the thread after its end is replayed.
+        if (
+          executionFence.generation !== undefined &&
+          (claimedSnapshot.status === 'success' ||
+            claimedSnapshot.status === 'failed' ||
+            claimedSnapshot.status === 'tripwire')
+        ) {
+          await this.executionEngine.closeEndedRunSignals(runId, claimedSnapshot, {
+            runId,
+            generation: executionFence.generation,
+            ownerId: executionFence.executionId,
+          });
+        }
       }
       this.#durableRuntime.trackRecoveredEntry(
         executionFence,

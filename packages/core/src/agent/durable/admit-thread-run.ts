@@ -2,8 +2,8 @@
  * A start, resume or recovery of an admitted run (see `threadAdmissionStore`) makes itself the thread's signal run
  * before input processors read history (start) or an approval is consumed (resume). A live holder is waited for. A
  * holder that existing facts show is gone (parked or ended on this agent, or stopped where nothing recovers it) is
- * retired by a nonforced takeover of its run claim, a raised memory fence, a revalidation and an admission that names
- * it as the exact predecessor with its committed consumed signal ids. A crashed `running` run of this agent, where its
+ * retired by a nonforced takeover of its run claim, a raised memory fence, a revalidation, a save of a still `running`
+ * holder as `failed`, and an admission that names it as the exact predecessor with its committed consumed signal ids. A crashed `running` run of this agent, where its
  * engine recovers crashed runs automatically, is recovered once per caller, without force, and then waited for. Every
  * other holder refuses the caller at once with the existing thread conflict error.
  */
@@ -18,7 +18,7 @@ import type { WorkflowRunState } from '../../workflows/types';
 import { AgentThreadLeaseConflictError } from '../thread-stream-runtime';
 import { DurableStepIds, RECOVER_RUN_NOT_ACTIVE_ERROR_ID } from './constants';
 import { getExecutionClaim } from './execution-fence';
-import { endedRunStatus, STALE_FOLLOW_UP_ERROR_ID } from './thread-admission';
+import { endedRunStatus, parseRunSnapshot, STALE_FOLLOW_UP_ERROR_ID } from './thread-admission';
 import type { SignalRunAdmissionStore, StoredFollowUpInput } from './thread-admission';
 
 type AdmitResult = Awaited<ReturnType<SignalRunAdmissionStore['tryAdmitSignalRun']>>;
@@ -136,6 +136,52 @@ const admitArgs = (admission: ThreadAdmission) => {
   return { ...(resume ? { resume: true } : {}), ...(inputIds.length ? { inputIds } : {}) };
 };
 
+/**
+ * Saves a retired holder whose loop snapshot is still `running` as `failed`, under the takeover's claim and before the
+ * admission past it, so recovery treats it as the ended run it is. Only the status and error change: the committed
+ * state, and the consumed ids in it, stay readable for a contender that admits after a crash here. A parked holder
+ * stays suspended and answerable. Resolves `false` when the snapshot changed since the revalidation.
+ */
+async function endRetiredRun(
+  admission: ThreadAdmission,
+  holder: string,
+  verdict: Extract<Verdict, { kind: 'retire' }>,
+  fence: RunFence,
+): Promise<boolean> {
+  if (verdict.snapshot?.status !== 'running') return true;
+  const { workflowsStore, threadId } = admission;
+  const workflowName = DurableStepIds.AGENTIC_LOOP;
+  const error = {
+    name: 'Error',
+    message:
+      verdict.reason === 'stopped-unrecovered'
+        ? `Run ${holder} stopped and nothing recovers it; run ${admission.fence.runId} took thread ${threadId} from it.`
+        : `Run ${holder} failed and its end was not saved; run ${admission.fence.runId} took thread ${threadId} from it.`,
+  };
+  if (workflowsStore.supportsConcurrentUpdates()) {
+    const updated = await workflowsStore.updateWorkflowState({
+      workflowName,
+      runId: holder,
+      opts: { status: 'failed', error, expectedStatus: 'running' },
+      fence,
+    });
+    return updated !== undefined;
+  }
+  // Stores without concurrent updates rewrite the snapshot, as the cancel of a parked run does.
+  const run = await workflowsStore.getWorkflowRunById({ runId: holder, workflowName });
+  const snapshot = parseRunSnapshot(run);
+  if (snapshot?.status !== 'running') return false;
+  const written = await workflowsStore.persistWorkflowSnapshot({
+    workflowName,
+    runId: holder,
+    resourceId: run?.resourceId,
+    snapshot: { ...snapshot, status: 'failed', error },
+    expectedStatus: 'running',
+    fence,
+  });
+  return written !== false;
+}
+
 /** A nonforced takeover of a holder that existing facts show is gone, then an admission past it. */
 async function retireAndAdmit(
   holder: string,
@@ -164,6 +210,7 @@ async function retireAndAdmit(
     // The committed consumed set is unknown: refuse rather than guess.
     if (!consumedIds) return { acquired: false, holder };
     logger?.info?.('Retiring the signal run of a thread', { threadId, holder, reason: recheck.reason });
+    if (!(await endRetiredRun(admission, holder, recheck, predecessorFence))) return { acquired: false, holder };
     return await store.tryAdmitSignalRun({
       threadId,
       resourceId,

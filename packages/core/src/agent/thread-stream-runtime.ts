@@ -6013,12 +6013,6 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * For a sender that just queued `signalId` for `runId`, a run only reserved
-   * here: settles once that run decided where the signal goes, and, when it
-   * moved the signal into its store, once that insert committed. The sender
-   * waits for it only when its answer waits for the reservation's outcome.
-   */
-  /**
    * Whether a run `agent` reserved may move a joined sender's signal into its store, so the sender waits for that
    * insert. Also while the agent's admission answer is still resolving: an admitted run stores its signals, and the
    * waiter of a run that turns out not to is released when that run registers.
@@ -6027,6 +6021,12 @@ export class AgentThreadStreamRuntime {
     return maySignalsBeStored(agent) || threadAdmissionStore(agent) instanceof Promise;
   }
 
+  /**
+   * For a sender that just queued `signalId` for `runId`, a run only reserved
+   * here: settles once that run decided where the signal goes, and, when it
+   * moved the signal into its store, once that insert committed. The sender
+   * waits for it only when its answer waits for the reservation's outcome.
+   */
   #preRunInsertWaiter(state: AgentThreadRuntimeState, runId: string, signalId: string): Promise<void> | undefined {
     if (state.threadRunsById.has(runId) || !state.threadKeysByRunId.has(runId)) return undefined;
     return state.storedSignals.preRunInsertWaiter(runId, signalId);

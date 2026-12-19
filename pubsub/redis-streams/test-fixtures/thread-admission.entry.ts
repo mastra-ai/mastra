@@ -13,6 +13,7 @@
  *   {"cmd":"cancel","ids":[...]}           -> cancelled {ids, error?}
  *   {"cmd":"abort","resourceId","threadId"} -> abort {aborted, error?}  (the method the abort route calls)
  *   {"cmd":"recover-active"}               -> recovered-active {runs}   (what a boot with automatic recovery runs)
+ *   {"cmd":"recover","runId":...}          -> recovered {reply, types, error?}
  * and reports model-open/model-close {who, ...}, pay-executed, thread-lease {method} (any PubSub lease call on the
  * thread's key), and admission-refused (each time the store answers this process that another run holds the thread;
  * the test uses it only to know a turn reached the gate). It exits when stdin closes.
@@ -23,7 +24,9 @@
  * of the thread's signal run answer that much later, as from a slow store; with HOLDER_READ_ERROR, they then fail
  * with that message. With FAIL_REPLY_SAVE, saving a `noted` reply fails, which fails its turn; with FAIL_LOOKUP_RESULT,
  * processing a `lookup` result fails, which fails the iteration that called it; with FAIL_ROOT_FINISH, the broker
- * refuses every root run outcome on `workflows-finish` (reported as finish-refused).
+ * refuses every root run outcome on `workflows-finish` (reported as finish-refused). With NOT_ADMITTED, the memory
+ * store does not admit runs, so the agent takes the thread lease. With EXIT_BEFORE_ADMIT_PAST, the server exits as a
+ * turn admits itself past a retired run (reported as exiting-before-admit-past).
  */
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -281,8 +284,18 @@ if (env.FAIL_REPLY_SAVE) {
   };
 }
 const admit = memoryStore.tryAdmitSignalRun?.bind(memoryStore);
-if (admit) {
+if (env.NOT_ADMITTED) {
+  // Without it the agent is not admitted: its runs take the thread lease, as on a store without admission.
+  Object.defineProperty(memoryStore, 'tryAdmitSignalRun', { value: undefined });
+} else if (admit) {
   memoryStore.tryAdmitSignalRun = async (...args: any[]) => {
+    // With EXIT_BEFORE_ADMIT_PAST, this server dies as its turn admits itself past a retired run, after the
+    // retirement's writes to that run and before the admission.
+    if (env.EXIT_BEFORE_ADMIT_PAST && args[0]?.predecessor) {
+      const line = `${JSON.stringify({ type: 'exiting-before-admit-past', at: Date.now(), holder: args[0].predecessor.fence.runId })}\n`;
+      process.stdout.write(line, () => process.exit(1));
+      return new Promise<never>(() => {});
+    }
     const result = await admit(...args);
     if (!result?.acquired) emit('admission-refused', { holder: result?.holder ?? null });
     return result;
@@ -355,6 +368,10 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
       runs: recovered.map(run => ({ runId: run.runId, status: run.status, error: run.error?.message })),
     });
   },
+  async recover(cmd) {
+    const out = await agent.recover(cmd.runId);
+    emit('recovered', await drain(out));
+  },
 };
 
 // A failed command answers with the event its success would have used, carrying the error.
@@ -364,6 +381,7 @@ const answerOf: Record<string, string> = {
   approve: 'approved',
   queue: 'queued',
   cancel: 'cancelled',
+  recover: 'recovered',
 };
 createInterface({ input: process.stdin })
   .on('line', line => {
