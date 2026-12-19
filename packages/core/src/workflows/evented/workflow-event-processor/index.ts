@@ -786,7 +786,8 @@ export class WorkflowEventProcessor extends EventProcessor {
       if (this.mastra.__getRunTracingContext(args.runId)?.currentSpan === root)
         this.mastra.__unregisterRunTracingContext(args.runId);
     }
-    this.#forgetOpenedRunSpan(args.runId);
+    // The span of such a resume ends here. The span opened here still waits for its own finish.
+    if (!root || root === this.#openedRunSpans.get(args.runId)) this.#forgetOpenedRunSpan(args.runId);
   }
 
   /**

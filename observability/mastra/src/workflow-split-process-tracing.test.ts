@@ -49,11 +49,19 @@ describe('evented workflow tracing across processes', () => {
       .then(step('first'))
       .then(step('second'))
       .commit();
+    const approval = createStep({
+      id: 'approval',
+      inputSchema: empty,
+      outputSchema: empty,
+      resumeSchema: z.object({ approved: z.boolean() }),
+      execute: async ({ resumeData, suspend }) => (resumeData ? {} : suspend({})),
+    });
+    const paused = createWorkflow({ id: 'paused', inputSchema: empty, outputSchema: empty }).then(approval).commit();
     const mastra = new Mastra({
       logger: false,
       storage,
       pubsub,
-      workflows: { split: workflow },
+      workflows: { split: workflow, paused },
       ...(workers ? {} : { workers: false as const }),
       observability: new Observability({
         configs: { default: { serviceName: 'split-process', exporters: [exporter] } },
@@ -150,5 +158,39 @@ describe('evented workflow tracing across processes', () => {
       .poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length, { timeout: 10_000 })
       .toBe(1);
     expect(order[0]).toBe('subscribed');
+  });
+
+  // The worker that opened the run span hears of the suspend on `workflows-finish`. Here that comes late.
+  class LateFinishPubSub extends UnixSocketPubSub {
+    subscribe(...[topic, cb, options]: Parameters<UnixSocketPubSub['subscribe']>) {
+      const late: EventCallback = (event, ack) => void setTimeout(() => void cb(event, ack), 200);
+      return super.subscribe(topic, topic === 'workflows-finish' ? late : cb, options);
+    }
+  }
+
+  it('ends the run span of a run that is resumed before its worker hears of the suspend', async () => {
+    const api = await startProcess(false);
+    const workers = [
+      await startProcess(true, new LateFinishPubSub(socket())),
+      await startProcess(true, new LateFinishPubSub(socket())),
+    ];
+
+    const workflow = api.getWorkflow('paused');
+    const run = await workflow.createRun();
+    await run.startAsync({ inputData: {} });
+    await expect.poll(async () => (await workflow.getWorkflowRunById(run.runId))?.status).toBe('suspended');
+    // The resume is called in the process that still holds the run span, so its span replaces that one.
+    const opener = workers.find(worker => worker.__getRunTracingContext(run.runId)) ?? workers[0]!;
+    const resumed = await opener.getWorkflow('paused').createRun({ runId: run.runId });
+    expect((await resumed.resume({ step: 'approval', resumeData: { approved: true } })).status).toBe('success');
+
+    await expect
+      .poll(() =>
+        ended()
+          .filter(span => span.type === SpanType.WORKFLOW_RUN)
+          .map(span => span.outcome)
+          .sort(),
+      )
+      .toEqual(['success', 'suspend']);
   });
 });
