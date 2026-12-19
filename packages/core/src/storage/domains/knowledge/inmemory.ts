@@ -12,11 +12,41 @@ import { EXTENDED_KNOWLEDGE_LIMITS } from './pages';
 import type { KnowledgePageStore } from './pages';
 import { InMemoryKnowledgePageStore } from './pages-inmemory';
 import { InMemoryKnowledgeSequencesStorage } from './sequences-inmemory';
+import { KnowledgeWithdrawalLedger } from './withdrawal-ledger';
 
 /** Page store calls that only read. */
 const READ_ONLY = /^(get|list|search|count|find)[A-Z]/;
 
 export class InMemoryKnowledgeStorage extends KnowledgeStorage {
+  #ledger?: Map<string, Set<string>>;
+
+  readonly #withdrawals = new KnowledgeWithdrawalLedger({
+    init: async () => {
+      this.#ledger ??= new Map();
+    },
+    ready: async () => !!this.#ledger,
+    lock: async () => {},
+    values: async (kind, key) => [...(this.#ledger!.get(kind + key) ?? [])],
+    append: async (kind, key, value) => {
+      const values = this.#ledger!.get(kind + key) ?? new Set<string>();
+      this.#ledger!.set(kind + key, new Set([...values, value]));
+    },
+  });
+  override get withdrawals() {
+    return this.#rootWithdrawals;
+  }
+  readonly #rootWithdrawals = new KnowledgeWithdrawalLedger({
+    init: () => this.#withdrawals.init(),
+    ready: async () => !!this.#ledger,
+    lock: async () => {
+      throw new Error('Withdrawal requires a transaction');
+    },
+    values: async () => [],
+    append: async () => {
+      throw new Error('Withdrawal requires a transaction');
+    },
+  });
+
   override get knowledgeLimits() {
     return EXTENDED_KNOWLEDGE_LIMITS;
   }
@@ -346,6 +376,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   }
 
   async #savepoint<T>(operation: () => Promise<T>): Promise<T> {
+    const ledgerBefore = this.#ledger && new Map(this.#ledger);
     const manifestBefore = new Map(this.#manifest);
     const before = this.#pageStore.snapshot();
     const importersBefore = this.#importers.snapshot();
@@ -353,6 +384,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     try {
       return await operation();
     } catch (error) {
+      this.#ledger = ledgerBefore;
       this.#manifest = manifestBefore;
       this.#pageStore.restore(before);
       this.#importers.restore(importersBefore);
@@ -364,6 +396,8 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   #view(): KnowledgeStorage {
     return new Proxy(this, {
       get: (target, property, receiver) => {
+        if (property === 'getStorageIsolationKey') return target.getStorageIsolationKey.bind(target);
+        if (property === 'withdrawals') return target.#withdrawals;
         if (property === 'transaction') {
           return <T>(operation: (tx: KnowledgeStorage) => Promise<T>) => target.#savepoint(() => operation(receiver));
         }
