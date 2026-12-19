@@ -86,9 +86,12 @@ function pointRootSelfRefsAtDefinition(schema: Node): void {
   if (!JSON.stringify(schema).includes('"$ref":"#"')) return;
 
   const group = schema['$defs'] ? '$defs' : 'definitions';
-  const ref = `#/${group}/${ROOT_DEFINITION}`;
+  const definitions = (schema[group] as Node) ?? {};
+  let name = ROOT_DEFINITION;
+  for (let suffix = 1; Object.hasOwn(definitions, name); suffix++) name = `${ROOT_DEFINITION}${suffix}`;
+  const ref = `#/${group}/${name}`;
   const { $schema: _, definitions: _definitions, $defs: _defs, ...root } = structuredClone(schema);
-  schema[group] = { ...((schema[group] as Node) ?? {}), [ROOT_DEFINITION]: root };
+  schema[group] = { ...definitions, [name]: root };
 
   const repoint = (node: unknown) => {
     if (Array.isArray(node)) return node.forEach(repoint);
@@ -111,7 +114,7 @@ function rootToObject(schema: Node): void {
   if (schema['type'] === undefined && Array.isArray(branches) && branches.length > 0 && branches.every(isNode)) {
     const objects = branches as Node[];
     if (objects.every(branch => branch['type'] === 'object' || isNode(branch['properties']))) {
-      const properties: Record<string, unknown[]> = {};
+      const properties: Record<string, unknown[]> = Object.create(null);
       for (const branch of objects) {
         for (const [key, value] of Object.entries((branch['properties'] as Node) ?? {})) {
           const defs = (properties[key] ??= []);

@@ -20,6 +20,7 @@ import type {
   UpdateMessage,
 } from './types';
 import { GeminiLiveError } from './utils/errors';
+import { toLiveParameters } from './utils/live-parameters';
 
 // Narrow event keys to strings for the typed EventManager
 type GeminiEventName = Extract<keyof GeminiLiveEventMap, string>;
@@ -2371,7 +2372,7 @@ export class GeminiLiveVoice extends MastraVoice<
         modelId: 'gemini-live',
         supportsStructuredOutputs: false,
       });
-      return compat.processToJSONSchema(schema as any);
+      return toLiveParameters(compat.processToJSONSchema(schema as any));
     } catch (error) {
       this.log('Failed to convert Zod schema to JSON schema', { error, schema });
       return {
