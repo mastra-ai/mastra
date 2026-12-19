@@ -3,6 +3,7 @@ import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
 import { isJsonValue } from '../storage/domains/knowledge/json';
 import type { KnowledgePage, KnowledgePageFacts } from '../storage/domains/knowledge/pages';
 import { checkKnowledgeProperties, KNOWLEDGE_SEQUENCE_ITEM_TYPE } from '../storage/domains/knowledge/schemas';
+import { MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES } from '../storage/domains/knowledge/sequences';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
 
 export class PageRecordInvalidError extends TypeError {}
@@ -54,6 +55,14 @@ export async function pageRecord(
     (!properties || typeof properties !== 'object' || Array.isArray(properties) || isJsonValue(properties) !== true)
   ) {
     throw new PageRecordInvalidError('Page properties must be a JSON object.');
+  }
+  if (
+    input.properties !== undefined &&
+    new TextEncoder().encode(JSON.stringify(properties)).length > MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES
+  ) {
+    throw new PageRecordInvalidError(
+      `Page properties must be at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes as JSON.`,
+    );
   }
   const facts: KnowledgePageFacts = {};
   if (properties !== undefined) facts.properties = structuredClone(properties);

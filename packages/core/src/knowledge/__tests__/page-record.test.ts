@@ -169,7 +169,8 @@ describe('page records', () => {
   it('blocks text edits after a definition disappears or drifts', async () => {
     const { knowledge, storage } = setup();
     const { page: child } = await knowledge.upsertPage({ ...page('issue'), ...facts });
-    for (const schemas of [{}, { tickets: { ...strict, revision: 'v2' } }]) {
+    const definitions: Record<string, typeof strict>[] = [{}, { tickets: { ...strict, revision: 'v2' } }];
+    for (const schemas of definitions) {
       const reopened = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), propertySchemas: schemas });
       await expect(reopened.upsertPage({ ...page('issue'), body: 'changed' })).rejects.toThrow(/definition/);
     }

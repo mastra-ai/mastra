@@ -27,6 +27,12 @@ const setup = () =>
     propertySchemas: { tickets: definition },
   });
 
+async function refusals(kb: Knowledge) {
+  const result = await kb.importers!.run('items');
+  if (!('refused' in result)) throw new Error('Expected an importer receipt with refusals.');
+  return result.refused;
+}
+
 describe('typed page round trips', () => {
   it('rejects overrides and invalid scoped paths before writing intermediate pages', async () => {
     const kb = setup();
@@ -136,13 +142,12 @@ describe('typed page round trips', () => {
       importers: [new Issues({ id: 'items', target: scope + '#feed' })],
     });
     const store = await kb.getStorage();
-    expect((await kb.importers!.run('items')).refused).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
+    expect(await refusals(kb)).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
     const [root] = await store.getScopesByAddress([scope]);
     expect(await store.getPageByPath({ scopeId: root!.id, path: ['feed'], read: 'all' })).toBeFalsy();
     expect((await store.importers!.getBinding('items'))?.anchorPageId).toBeFalsy();
     for (count of [1, 2]) {
-      const result = await kb.importers!.run('items');
-      expect(result.refused).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
+      expect(await refusals(kb)).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
       const [home] = await store.getScopesByAddress([scope]);
       const get = (key: string) => store.getPageByPath({ scopeId: home!.id, path: ['feed', key], read: 'all' });
       expect(await get('missing')).toBeFalsy();
@@ -188,7 +193,7 @@ describe('typed page round trips', () => {
       importers: [new Feed({ id: 'items', target: scope + '#feed' })],
     });
     const store = await kb.getStorage();
-    expect((await kb.importers!.run('items')).refused).toHaveLength(0);
+    expect(await refusals(kb)).toHaveLength(0);
     const [home] = await store.getScopesByAddress([scope]);
     const get = (path: string[]) => store.getPageByPath({ scopeId: home!.id, path, read: 'all' });
     for (const path of [['feed', 'item'], ['feed']]) {
@@ -199,7 +204,7 @@ describe('typed page round trips', () => {
     const previous = await anchor();
     expect(previous).toBeTruthy();
     valid = false;
-    expect((await kb.importers!.run('items')).refused).toHaveLength(1);
+    expect(await refusals(kb)).toHaveLength(1);
     expect(await get(['feed'])).toBeFalsy();
     expect(await anchor()).toBe(previous);
   });
@@ -224,7 +229,7 @@ describe('typed page round trips', () => {
     const { page } = await kb.upsertPage({ scope, path: 'feed', name: 'Feed', requireStrictPages: true });
     const store = await kb.getStorage();
     const anchor = async () => (await store.importers!.getBinding('items'))!.anchorPageId;
-    expect((await kb.importers!.run('items')).refused).toHaveLength(1);
+    expect(await refusals(kb)).toHaveLength(1);
     expect(await anchor()).toBeFalsy();
     await expect(kb.importers!.run('items', { replay: [{ sourceId: 'item' }] })).resolves.toMatchObject({
       refused: [],
@@ -248,8 +253,7 @@ describe('typed page round trips', () => {
       importers: [new Feed({ id: 'items', target: scope + '#feed' })],
     });
     const { page } = await kb.upsertPage({ scope, path: 'feed/strict', name: 'Strict', requireStrictPages: true });
-    const result = await kb.importers!.run('items');
-    expect(result.refused).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
+    expect(await refusals(kb)).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
     const store = await kb.getStorage();
     expect(await store.getPageByPath({ scopeId: page.scopeId, path: ['feed', 'good'], read: 'all' })).toBeTruthy();
   });
@@ -266,8 +270,7 @@ describe('typed page round trips', () => {
       importers: [new Feed({ id: 'items', target: scope + '#feed' })],
     });
     await kb.upsertPage({ scope, path: 'feed', name: 'Feed', requireStrictPages: true });
-    const result = await kb.importers!.run('items');
-    expect(result.refused).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
+    expect(await refusals(kb)).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
     const store = await kb.getStorage();
     const [home] = await store.getScopesByAddress([scope]);
     const get = (key: string) => store.getPageByPath({ scopeId: home!.id, path: ['feed', key], read: 'all' });
