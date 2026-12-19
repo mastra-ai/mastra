@@ -92,11 +92,19 @@ export async function verifiedLinkIndexes(db: Queryable, schema?: string) {
 }
 
 /** Dedicated maintenance session. Never call from init or inside a transaction. */
-export async function migrateLinkIndexes(db: DbClient, schema: string | undefined, activate: boolean) {
+export async function migrateLinkIndexes(
+  db: DbClient,
+  schema: string | undefined,
+  activate: boolean,
+  lockTimeoutMs = 5000,
+) {
+  if (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 2_147_483_647) {
+    throw new RangeError('lockTimeoutMs must be an integer between 1 and 2147483647');
+  }
   const client = await db.connect();
   const table = (name: string) => qualify(schema, name);
   try {
-    await client.query(`SET lock_timeout='5s'`);
+    await client.query(`SELECT set_config('lock_timeout', $1, false)`, [`${lockTimeoutMs}ms`]);
     for (const prefix of ['mastra-knowledge-schema', 'mastra-knowledge-sequences-schema'])
       await client.query('SELECT pg_advisory_lock(hashtext($1))', [`${prefix}:${schema ?? ''}`]);
     if (await verifiedLinkIndexes(client, schema)) return;

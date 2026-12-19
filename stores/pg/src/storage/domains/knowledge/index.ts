@@ -279,9 +279,15 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.pageDepth === 100 ? { pageDepth: 100, linkRefLength: 8192 } : undefined;
   }
   /** Run outside request handling, after draining legacy clients. Reopen stores after activation. */
-  static async migrateKnowledgeLinkIndexes(config: PgDomainConfig, options: { activate: boolean }) {
+  static async migrateKnowledgeLinkIndexes(
+    config: PgDomainConfig,
+    options: {
+      activate: boolean;
+      /** Maximum wait per PostgreSQL lock, in milliseconds. Defaults to 5000. */ lockTimeoutMs?: number;
+    },
+  ) {
     const { client, schemaName } = resolvePgConfig(config);
-    await migrateLinkIndexes(client, schemaName, options.activate);
+    await migrateLinkIndexes(client, schemaName, options.activate, options.lockTimeoutMs);
   }
   #verification?: Promise<void>;
   override verifyKnowledgeLimits() {

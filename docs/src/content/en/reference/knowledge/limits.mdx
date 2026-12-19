@@ -67,6 +67,8 @@ await KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: 
 await KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: true })
 ```
 
+Each lock acquisition waits up to 5 seconds by default. Pass `lockTimeoutMs: 1000` alongside `activate` to limit each wait to 1 second. Use a whole number from 1 to 2,147,483,647 milliseconds. This limit doesn't cap the total migration time.
+
 The job scans both link tables for duplicate digests and builds replacement indexes concurrently. Allow space for both sets of indexes. Dropping the old primary keys locks the tables. Check foreign keys and replication settings first. Resolve any reported dependency or index conflict before you retry.
 
 Reopen clients after activation. Don't run older clients against an upgraded schema. To roll back, restore the backup. Older clients can't read deep trees reliably or index long references.
