@@ -4283,6 +4283,44 @@ describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
     expect(connect).not.toHaveBeenCalled();
     expect(transport.close).toHaveBeenCalledOnce();
   });
+
+  it('keeps held tools offline when a recovery handshake finishes after disconnect starts', async () => {
+    const { client, sdkClient } = createToolClient();
+    const initialTransport = { close: vi.fn().mockResolvedValue(undefined) };
+    (client as any).transport = initialTransport;
+    const callTool = vi.spyOn(sdkClient, 'callTool').mockRejectedValue(refused());
+    const handshakeStarted = Promise.withResolvers<Parameters<Client['connect']>[0]>();
+    const handshake = Promise.withResolvers<void>();
+    const connect = vi.spyOn(sdkClient, 'connect').mockImplementation(async transport => {
+      handshakeStarted.resolve(transport);
+      await handshake.promise;
+    });
+    const tool = (await client.tools()).ping;
+    const result = tool.execute!({});
+    const interrupted = expect(result).rejects.toThrow('MCP client was disconnected while recovering the failed transport');
+    try {
+      const pendingTransport = await handshakeStarted.promise;
+      const close = vi.spyOn(pendingTransport, 'close');
+      const disconnect = client.disconnect();
+      handshake.resolve();
+      await disconnect;
+      await interrupted;
+
+      expect(initialTransport.close).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalled();
+      expect(client.hasPendingConnect()).toBe(false);
+      expect((client as any).transport).toBeUndefined();
+      expect(sdkClient.transport).toBeUndefined();
+      callTool.mockClear();
+      connect.mockClear();
+      await expect.soft(tool.execute!({})).rejects.toThrow('MCP client is disconnected');
+      expect.soft(callTool).not.toHaveBeenCalled();
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      handshake.resolve();
+      await client.disconnect();
+    }
+  });
 });
 
 describe('InternalMastraMCPClient - malformed input schemas (issue #23731)', () => {
