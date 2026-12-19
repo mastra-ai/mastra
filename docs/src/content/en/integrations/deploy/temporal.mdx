@@ -332,6 +332,7 @@ console.log(result.traceId)
 The worker creates and exports the spans, so configure observability in the Mastra entry file that `MastraPlugin` bundles. The process that starts the run needs the same configuration, because a run asks for a trace only when its Mastra instance has observability. Runs started another way, such as from a Temporal Schedule, record no trace.
 
 - The run span and the step span of a nested workflow start and end in activities named `mastra.span.start` and `mastra.span.end`. They appear in the run's event history in the Temporal UI.
+- A span activity has 30 seconds to finish. When it doesn't, for example because a worker from before the upgrade polls the task queue, the run continues without that span.
 - A run that started before the worker was upgraded finishes without a trace.
 - A step that Temporal retries records one step span for each attempt.
 - `.parallel()`, `.branch()`, `.foreach()`, loops, and sleeps don't record spans of their own. Their steps are recorded under the run span.

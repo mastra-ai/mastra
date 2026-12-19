@@ -63,6 +63,7 @@ function recordFailure(stepResults, id, payload, startedAt, error) {
 export class TemporalExecutionEngine {
   startToCloseTimeout;
   activityHandle;
+  spanActivityHandle;
   resumePayloads = new Map();
   suspendedSteps = new Set();
   resumeLabels = new Map();
@@ -170,10 +171,16 @@ export class TemporalExecutionEngine {
   //
   // A span Activity runs outside the run's cancellation scope, so a cancelled run still ends the
   // spans it started. One that fails leaves the run without that span and never fails the run.
+  // It does not take the timeout and retries of the steps: its own short window limits how long a
+  // Worker that cannot run it, such as one from before the upgrade, holds the run or its cancellation.
   async spanActivity(name, params) {
+    this.spanActivityHandle ??= proxyActivities({
+      startToCloseTimeout: '10 seconds',
+      scheduleToCloseTimeout: '30 seconds',
+    });
     try {
       return await CancellationScope.nonCancellable(() =>
-        this.activityHandle[name]({ ...this.executionContext, ...params }),
+        this.spanActivityHandle[name]({ ...this.executionContext, ...params }),
       );
     } catch {
       return undefined;

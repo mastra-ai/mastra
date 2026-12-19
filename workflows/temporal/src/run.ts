@@ -11,7 +11,7 @@ import {
   WorkflowFailedError,
 } from '@temporalio/client';
 import type { Client, WorkflowHandle } from '@temporalio/client';
-import type { WorkflowFailureDetails } from './transforms/temporal-workflow-runtime';
+import type { TracingParams, WorkflowFailureDetails } from './transforms/temporal-workflow-runtime';
 import type { TemporalEngineType } from './types';
 import { toWorkflowType } from './utils';
 
@@ -119,15 +119,27 @@ export class TemporalRun<
           tracingOptions: args.tracingOptions,
           perStep: args.perStep,
           validateInputs: this.validateInputs,
-          ...(this.executionEngine.mastra?.observability.getSelectedInstance({ requestContext }) && {
-            tracing: {
-              tracingPolicy: this.tracingPolicy,
-              parent: getWorkflowResumeTracingContext(args.tracingContext?.currentSpan),
-            },
-          }),
+          tracing: this.tracingParams(args, requestContext),
         },
       ],
     });
+  }
+
+  /** Asks the Worker for a trace when this Mastra instance has observability. Never fails a start. */
+  private tracingParams(
+    args: TemporalRunStartArgs<TState, TInput, TRequestContext>,
+    requestContext: RequestContext,
+  ): TracingParams | undefined {
+    try {
+      return this.executionEngine.mastra?.observability.getSelectedInstance({ requestContext })
+        ? {
+            tracingPolicy: this.tracingPolicy,
+            parent: getWorkflowResumeTracingContext(args.tracingContext?.currentSpan),
+          }
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private async awaitResult(

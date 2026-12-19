@@ -172,14 +172,35 @@ function startSpan(mastra: Mastra | undefined, params: StartSpanParams): Durable
   return context && { ...(span?.isValid && { snapshot: span.snapshot() }), context };
 }
 
-function endSpan(span: AnySpan | undefined, { status, output, error, tripwire }: SpanResult): void {
-  const termination = workflowTermination({ status, error, tripwire });
-
-  if (status === 'failed') {
-    span?.error({ ...termination, error: getErrorFromUnknown(error), attributes: { status } });
-  } else {
-    span?.end({ ...termination, output, attributes: { status } });
+/** Tracing never fails a run: when observability throws, the step runs without the span. */
+function startStepSpan(
+  mastra: Mastra | undefined,
+  tracing: TracingParams,
+  stepId: string,
+  input: unknown,
+  requestContext: RequestContext,
+): AnySpan | undefined {
+  try {
+    const observability = mastra?.observability.getSelectedInstance({ requestContext });
+    return (
+      observability && startSpanUnder(observability, tracing, { ...stepSpanOptions(stepId, input), requestContext })
+    );
+  } catch {
+    return undefined;
   }
+}
+
+/** Never throws, so the step keeps its own result or error. */
+function endSpan(span: AnySpan | undefined, { status, output, error, tripwire }: SpanResult): void {
+  try {
+    const termination = workflowTermination({ status, error, tripwire });
+
+    if (status === 'failed') {
+      span?.error({ ...termination, error: getErrorFromUnknown(error), attributes: { status } });
+    } else {
+      span?.end({ ...termination, output, attributes: { status } });
+    }
+  } catch {}
 }
 
 function isSuspension(output: unknown): output is { suspendPayload?: unknown } {
@@ -378,13 +399,7 @@ export class MastraPlugin implements WorkerPlugin {
 
         const mastra = getMastra(activityModule);
         const requestContext = toRequestContext(stepParams);
-        const observability = tracing && mastra?.observability.getSelectedInstance({ requestContext });
-        const span =
-          observability &&
-          startSpanUnder(observability, tracing, {
-            ...stepSpanOptions(binding.stepId, stepParams.inputData),
-            requestContext,
-          });
+        const span = tracing && startStepSpan(mastra, tracing, binding.stepId, stepParams.inputData, requestContext);
         const params = span
           ? {
               ...stepParams,

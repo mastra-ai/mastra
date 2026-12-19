@@ -105,6 +105,30 @@ describe('TemporalRun', () => {
     expect(start.mock.calls.map(([, options]) => options.args[0].tracing)).toEqual([undefined, {}]);
   });
 
+  it('starts a run when observability throws', async () => {
+    const start = vi.fn().mockResolvedValue({
+      result: async () => ({ status: 'success', result: undefined, state: undefined, steps: {} }),
+    });
+    const workflow = createWorkflow(
+      { id: 'test-workflow', inputSchema: z.unknown(), outputSchema: z.unknown() },
+      { client: { workflow: { start } } as unknown as Client, taskQueue: 'test-queue' },
+    );
+    const mastra = new Mastra({
+      logger: false,
+      workflows: { workflow },
+      observability: new Observability({
+        configs: { default: { serviceName: 'test', exporters: [new TestExporter()] } },
+      }),
+    });
+    vi.spyOn(mastra.observability, 'getSelectedInstance').mockImplementation(() => {
+      throw new Error('selector failed');
+    });
+
+    const result = await (await workflow.createRun({ runId: 'run-1' })).start({ inputData: {} });
+
+    expect(result.status).toBe('success');
+  });
+
   it('puts the run under the span of its caller', async () => {
     const start = vi.fn().mockResolvedValue({
       result: async () => ({ status: 'success', result: undefined, state: undefined, steps: {} }),

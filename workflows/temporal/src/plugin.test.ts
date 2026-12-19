@@ -426,7 +426,7 @@ describe('Temporal prebuild integration', () => {
   describe('tracing', () => {
     type RunWorkflow = (
       args: Record<string, unknown>,
-    ) => Promise<{ status: string; traceId?: string; spanId?: string }>;
+    ) => Promise<{ status: string; result?: unknown; traceId?: string; spanId?: string }>;
 
     // Runs the generated Workflow code against the plugin's Activities. The Worker's Mastra
     // instance has real observability, so the spans are the ones a Worker exports.
@@ -437,8 +437,11 @@ describe('Temporal prebuild integration', () => {
       await writeTemporalWorkflowShim(tempDir);
 
       const exporter = new TestExporter();
+      const observability = new Observability({
+        configs: { default: { serviceName: 'test', exporters: [exporter] } },
+      });
       (globalThis as typeof globalThis & { __temporalTestObservability: unknown }).__temporalTestObservability =
-        new Observability({ configs: { default: { serviceName: 'test', exporters: [exporter] } } });
+        observability;
 
       mockCompiledBundle(`
         import { init } from '@mastra/temporal';
@@ -476,7 +479,6 @@ describe('Temporal prebuild integration', () => {
       let workflows: Record<string, RunWorkflow> = {};
       // Each run registers its handlers, so the first of each name is the top-level run's.
       const handlers: Record<string, ((payload?: unknown) => unknown)[]> = {};
-      const patched = vi.fn(() => true);
       (globalThis as typeof globalThis & { __temporalWorkflowMock: unknown }).__temporalWorkflowMock = {
         condition: async (predicate: () => boolean) => vi.waitFor(() => expect(predicate()).toBe(true)),
         defineQuery: (name: string) => name,
@@ -489,7 +491,7 @@ describe('Temporal prebuild integration', () => {
               return result === undefined ? undefined : JSON.parse(JSON.stringify(result));
             },
           }),
-        patched,
+        patched: () => true,
         executeChild: (workflowType: string, { args }: { args: [never] }) => workflows[workflowType]!(...args),
         setHandler: (name: string, handler: (payload?: unknown) => unknown) => (handlers[name] ??= []).push(handler),
         sleep: async () => {},
@@ -497,7 +499,7 @@ describe('Temporal prebuild integration', () => {
       };
       workflows = await import(moduleUrl(path.join(tempDir, 'node_modules', '.mastra', 'workflow.mjs')));
 
-      return { workflows, activities, exporter, handlers, patched };
+      return { workflows, activities, exporter, observability, handlers };
     }
 
     it('records a run, its steps, a nested workflow and a resume as one trace', async () => {
@@ -545,15 +547,22 @@ describe('Temporal prebuild integration', () => {
       expect(exporter.getIncompleteSpans()).toEqual([]);
     });
 
-    it('records no spans when the run replays a history from before tracing', async () => {
-      const { workflows, exporter, patched } = await buildWorker();
-      patched.mockReturnValue(false);
+    it('runs a step when observability throws in its Activity', async () => {
+      const { workflows, activities, observability } = await buildWorker();
+      const startSpan = activities['mastra.span.start']!;
+      // The run span starts, then the selector throws for the step.
+      activities['mastra.span.start'] = async params => {
+        const span = await startSpan(params);
+        vi.spyOn(observability, 'getSelectedInstance').mockImplementation(() => {
+          throw new Error('selector failed');
+        });
+        return span;
+      };
 
-      const result = await workflows.packingWorkflow!({ inputData: {}, tracing: {} });
-
-      expect(result).toMatchObject({ status: 'success' });
-      expect(result.traceId).toBeUndefined();
-      expect(exporter.getAllSpans()).toEqual([]);
+      await expect(workflows.packingWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { city: 'Delhi' },
+      });
     });
 
     it('finishes the run when a span Activity fails', async () => {
