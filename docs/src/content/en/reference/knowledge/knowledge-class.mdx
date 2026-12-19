@@ -15,6 +15,10 @@ Knowledge is in alpha. Its API may change between releases.
 
 :::
 
+## Withdrawal read errors
+
+The internal withdrawal checks are off by default. A checked read of a withdrawn record throws `KnowledgeWithdrawnError` (`KNOWLEDGE_WITHDRAWN`) instead of returning a miss. Lists omit confirmed withdrawals. If the store can't verify ownership or complete the check, it throws `KnowledgeWithdrawalReadError` (`KNOWLEDGE_WITHDRAWAL_UNVERIFIED`). Neither error means the result is empty. A stale continuation throws `KnowledgeConflictError`. Restart the read without the cursor.
+
 ## Usage example
 
 ```typescript title="src/mastra/knowledge.ts"

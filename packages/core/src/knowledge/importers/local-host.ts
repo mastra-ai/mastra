@@ -775,7 +775,13 @@ export function createLocalKnowledgeImporterHost(
       // a lost ack is resent after the run's deadline or after it finished. Look it up first, bounded by
       // the flush budget alone.
       const replayed = await storage
-        .transaction(tx => tx.importers!.getFlush(flush.runId, flush.generation, flush.seq), { deadlineAt: budgetAt })
+        .transaction(
+          async tx => {
+            if (tx.withdrawals) await checkImportSources(tx, body.ops);
+            return tx.importers!.getFlush(flush.runId, flush.generation, flush.seq);
+          },
+          { deadlineAt: budgetAt },
+        )
         .catch(error => {
           throw hostError(error);
         });

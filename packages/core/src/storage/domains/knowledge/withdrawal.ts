@@ -1,8 +1,9 @@
+import { snapshotOperations } from '../../../knowledge/archive/evidence';
 import type { KnowledgeImporterOp } from '../../../knowledge/importers/types';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 import type { KnowledgeStorage } from './base';
 import type { KnowledgePageWrite } from './pages';
-import { requireLedger } from './withdrawal-ledger';
+import { requireLedger, KnowledgeWithdrawalReadError } from './withdrawal-ledger';
 import type { Resolver } from './withdrawal-ledger';
 
 import { withdrawalRead } from './withdrawal-reads';
@@ -100,7 +101,25 @@ const sequenceReads = new Set<PropertyKey>([
 ]);
 const resolver = Symbol('withdrawal resolver');
 // Only the internal conformance seam registers namespaces. Ordinary hosts remain inactive.
+const strictReaders = new WeakMap<KnowledgeStorage, <T>(fn: (store: KnowledgeStorage) => Promise<T>) => Promise<T>>();
+export function checkedLinkRead<T>(
+  storage: KnowledgeStorage,
+  fn: (store: KnowledgeStorage, checked: boolean) => Promise<T>,
+) {
+  const reader = strictReaders.get(storage);
+  if (reader) return reader(tx => fn(tx, true));
+  if (guarded.size && guarded.has(storage.getStorageIsolationKey())) throw new KnowledgeWithdrawalReadError();
+  return fn(storage, false);
+}
 const guarded = new Set<unknown>();
+const archives = new WeakMap<KnowledgeStorage, ReturnType<typeof snapshotOperations>>();
+export function archiveOperations(store: KnowledgeStorage, requireChecked = false) {
+  const operations = archives.get(store);
+  if (operations) return operations;
+  if (requireChecked || strictReaders.has(store) || guarded.has(store.getStorageIsolationKey()))
+    throw new KnowledgeWithdrawalReadError();
+  return snapshotOperations(store);
+}
 async function unsupported(): Promise<never> {
   throw new KnowledgeUnsupportedCapabilityError('withdrawal-safe mutation');
 }
@@ -170,18 +189,30 @@ function batch(write: KnowledgePageWrite): Entity[] {
 export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Resolver): Promise<KnowledgeStorage> {
   await requireLedger(store).requireReady();
   if (typeof resolve !== 'function') return unsupported();
+  const secret = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   guarded.add(store.getStorageIsolationKey());
   const recordsFor = (tx: KnowledgeStorage) => requireLedger(tx).inTransaction(tx, resolve);
-  function view(raw: KnowledgeStorage, inside: boolean): KnowledgeStorage {
+  function view(raw: KnowledgeStorage, inside: boolean, strict = false): KnowledgeStorage {
     const transaction: KnowledgeStorage['transaction'] = (fn, options) =>
       raw.transaction(async tx => {
         await tx.lockStructure();
-        return fn(view(tx, true));
+        return fn(view(tx, true, strict));
       }, options);
     const run = <T>(entities: Entity[], write: (tx: KnowledgeStorage) => Promise<T>) => {
       const apply = async (tx: KnowledgeStorage) => {
         await recordsFor(tx).check(entities);
         for (const entity of entities) {
+          if (entity.kind === 'page') {
+            let row = await tx.getPage({ id: entity.id, read: 'all' });
+            const seen = new Set<string>();
+            while (row?.parentId) {
+              if (seen.has(row.id) || seen.size >= 1024) throw new KnowledgeWithdrawalReadError();
+              seen.add(row.id);
+              await recordsFor(tx).check([page(row.parentId)]);
+              row = await tx.getPage({ id: row.parentId, read: 'all' });
+              if (!row) throw new KnowledgeWithdrawalReadError();
+            }
+          }
           if (entity.kind !== 'note') continue;
           const record = await tx.getNote({ id: entity.id, read: 'all', includeDeleted: true });
           if (record) await recordsFor(tx).check([page(record.pageId)]);
@@ -273,8 +304,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           if (!sequenceReads.has(key)) return unsupported;
           return (...args: unknown[]) =>
             run([], async tx => {
-              if (await recordsFor(tx).hasWithdrawals()) return withdrawalRead(tx, recordsFor(tx), key, args);
-              return Reflect.apply(method, tx.sequences, args);
+              return withdrawalRead(tx, recordsFor(tx), key, args, secret, strict);
             });
         },
       });
@@ -333,8 +363,7 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
           )
             return (...args: unknown[]) =>
               run([], async tx => {
-                if (await recordsFor(tx).hasWithdrawals()) return withdrawalRead(tx, recordsFor(tx), key, args);
-                return Reflect.apply(method, tx.importers, args);
+                return withdrawalRead(tx, recordsFor(tx), key, args, secret, strict);
               });
           return operations.has(key) ? method.bind(target) : unsupported;
         },
@@ -356,12 +385,14 @@ export async function withWithdrawalChecks(store: KnowledgeStorage, resolve: Res
         return (...args: unknown[]) =>
           run([], async tx => {
             const records = recordsFor(tx);
-            if (!(await records.hasWithdrawals())) return Reflect.apply(Reflect.get(tx, key), tx, args);
-            return withdrawalRead(tx, records, key, args);
+            return withdrawalRead(tx, records, key, args, secret, strict);
           });
       },
     });
+    strictReaders.set(checked, fn => run([], async tx => fn(view(tx, true, true))));
     return checked;
   }
-  return view(store, false);
+  const root = view(store, false);
+  archives.set(root, snapshotOperations(store, resolve));
+  return root;
 }

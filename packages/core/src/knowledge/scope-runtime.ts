@@ -82,6 +82,11 @@ export class KnowledgeScopeRuntime {
   /** The store's declarations as last read, shared by concurrent calls until they expire. */
   #stored?: { readAt: number; declarations: Promise<KnowledgeScopeDeclarations> };
 
+  /** @internal The original declarations, without any cached store entries. */
+  archiveConfig() {
+    return structuredClone(this.#config);
+  }
+
   constructor(
     declarations: KnowledgeScopeDeclarations,
     private readonly getStorage: () => Promise<KnowledgeStorage>,

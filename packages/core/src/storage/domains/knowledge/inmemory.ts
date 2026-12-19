@@ -32,6 +32,30 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       this.#ledger!.set(kind + key, new Set([...values, value]));
     },
   });
+  override archiveSnapshot<T>(read: (tx: KnowledgeStorage) => Promise<T>) {
+    return this.transaction(read);
+  }
+  override async getArchiveMetadata() {
+    const pages = this.#pageStore.snapshot(),
+      sequences = this.#sequences.snapshot();
+    const deleted = [
+      ...pages.pages.values(),
+      ...pages.notes.values(),
+      ...[...sequences.items.values()].filter(item => !item.pageId),
+    ].filter(v => v.deletedAt).length;
+    const links: Awaited<ReturnType<KnowledgeStorage['getArchiveMetadata']>>['links'] = [];
+    for (const [fromPageId, rows] of pages.bodyLinks)
+      for (const row of rows) links.push({ ...row, fromPageId, fromItemId: null });
+    for (const [key, rows] of sequences.itemLinks) {
+      const [fromPageId, fromItemId] = JSON.parse(key);
+      for (const row of rows) links.push({ ...row, fromPageId, fromItemId });
+    }
+    const liveChildren = new Map<string, number>();
+    const increment = (id: string) => liveChildren.set(id, (liveChildren.get(id) ?? 0) + 1);
+    for (const note of pages.notes.values()) if (!note.deletedAt) increment(note.pageId);
+    for (const item of sequences.items.values()) if (!item.deletedAt && !item.pageId) increment(item.sequenceId);
+    return { deleted, liveChildren, links };
+  }
   override get withdrawals() {
     return this.#rootWithdrawals;
   }
@@ -385,6 +409,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return new Proxy(this, {
       get: (target, property, receiver) => {
         if (property === 'getStorageIsolationKey') return target.getStorageIsolationKey.bind(target);
+        if (property === 'getArchiveMetadata') return target.getArchiveMetadata.bind(target);
         if (property === 'withdrawals') return target.#withdrawals;
         if (property === 'transaction') {
           return <T>(operation: (tx: KnowledgeStorage) => Promise<T>) => target.#savepoint(() => operation(receiver));
