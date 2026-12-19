@@ -7,3 +7,5 @@ Added optional Knowledge withdrawal records for pages, notes and sequence items.
 Hosts can import `withWithdrawalChecks` and `withdrawalResolver` from `@mastra/core/storage` to guard each opened store. The guarded view reports atomic index commits, explicit resets, pin kinds, and dated or oldest-first activity reads as unsupported.
 
 Guarded stores and transactions report atomic scope placement as unsupported because they refuse child scopes and page templates.
+
+Pass a trusted importer name and stable account in `withdrawalResolver`'s `binding` option to isolate providers and accounts under one namespace key across reconnects.

@@ -2,7 +2,7 @@ import type { KnowledgeImporterOp } from '../../../knowledge/importers/types';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from './base';
 import type { KnowledgeStorage } from './base';
 import type { KnowledgePageWrite } from './pages';
-import { requireLedger } from './withdrawal-ledger';
+import { boundImporter, requireLedger } from './withdrawal-ledger';
 import type { Resolver } from './withdrawal-ledger';
 
 import { withdrawalRead } from './withdrawal-reads';
@@ -134,11 +134,16 @@ export async function linkImportedItem(tx: KnowledgeStorage, sequenceId: string,
   await ledger.capture(entity);
 }
 
-export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImporterOp[]) {
+export async function checkImportSources(tx: KnowledgeStorage, ops: KnowledgeImporterOp[], bindingId?: string) {
   const resolve: Resolver | undefined = Reflect.get(tx, resolver);
   if (!resolve) {
     if (guarded.size && guarded.has(tx.getStorageIsolationKey())) return unsupported();
     return;
+  }
+  const importer = boundImporter(resolve);
+  if (importer) {
+    if (!bindingId) return unsupported();
+    await requireLedger(tx).requireBinding(bindingId, importer);
   }
   const keys = new Set<string>();
   for (const op of ops) {

@@ -5,7 +5,14 @@ export type Resolver = (sourceId: string, externalId?: string) => string | Promi
 /** Resolve stable source identities with a non-extractable HMAC-SHA-256 key scoped to one provider and namespace. */
 export function withdrawalResolver(
   key: CryptoKey,
-  config: { tenant: string; provider: string; namespace: string; keyVersion: string },
+  config: {
+    tenant: string;
+    provider: string;
+    namespace: string;
+    keyVersion: string;
+    /** Trusted importer name and stable provider account, never the connection or destination. */
+    binding?: { importer: string; account: string };
+  },
 ): Resolver {
   const { tenant, provider, namespace, keyVersion } = config;
   if (
@@ -15,12 +22,15 @@ export function withdrawalResolver(
     (key.algorithm.hash as Algorithm).name !== 'SHA-256'
   )
     throw new KnowledgeUnsupportedCapabilityError('withdrawal key');
+  const binding = config.binding && { ...config.binding };
+  if (binding && [provider, binding.importer, binding.account].some(field => !field || /[\uD800-\uDFFF]/u.test(field)))
+    throw new KnowledgeUnsupportedCapabilityError('withdrawal binding');
   const sign = async (kind: string, id: string, externalId?: string) => {
     const fields = [
-      'withdrawal-v1',
+      binding ? 'withdrawal-bound-v1' : 'withdrawal-v1',
       keyVersion,
       tenant,
-      provider,
+      ...(binding ? (kind === 'pin' ? [] : [binding.importer, provider, binding.account]) : [provider]),
       namespace,
       kind,
       id,
@@ -40,15 +50,39 @@ export function withdrawalResolver(
     return Array.from(new Uint8Array(signature), b => b.toString(16).padStart(2, '0')).join('');
   };
   const pin = sign('pin', 'identity');
+  const identity = binding ? sign('binding', 'identity') : undefined;
+  const prefix = identity ? Promise.all([pin, identity]).then(parts => parts.join(':')) : pin;
   const resolve: Resolver = async (id, externalId) =>
-    `${await pin}:${await sign(externalId === undefined ? 'page' : 'item', id, externalId)}`;
-  profiles.set(resolve, { tenant, provider, namespace, keyVersion, pin });
+    `${await prefix}:${await sign(externalId === undefined ? 'page' : 'item', id, externalId)}`;
+  profiles.set(resolve, {
+    tenant,
+    provider,
+    namespace,
+    keyVersion,
+    pin,
+    prefix,
+    identity,
+    importer: binding?.importer,
+  });
   return resolve;
 }
 const profiles = new WeakMap<
   Resolver,
-  { tenant: string; provider: string; namespace: string; keyVersion: string; pin: Promise<string> }
+  {
+    tenant: string;
+    provider: string;
+    namespace: string;
+    keyVersion: string;
+    pin: Promise<string>;
+    prefix: Promise<string>;
+    identity?: Promise<string>;
+    importer?: string;
+  }
 >();
+
+export function boundImporter(resolve: Resolver) {
+  return profiles.get(resolve)?.importer;
+}
 
 type Entity = { kind: 'page' | 'note'; id: string } | { kind: 'item'; id: string; externalId: string };
 type Ref = { namespaceId: string; entity: Entity; version: number };
@@ -170,19 +204,25 @@ export class KnowledgeWithdrawalLedger {
     const profile = this.resolve && profiles.get(this.resolve);
     if (!profile) return;
     const pin = await profile.pin;
+    const prefix = await profile.prefix;
     if (
       (await this.#single('resolver', await this.#latest('resolver'))) !== pin ||
-      sources.some(key => !key.startsWith(pin + ':'))
+      sources.some(key => !key.startsWith(prefix + ':'))
     )
       return unknown();
   }
-  async requireBinding(id: string, identity: string) {
+  async #bindingIdentity(importer: string) {
+    const profile = this.resolve && profiles.get(this.resolve);
+    if (profile && (profile.importer ?? profile.provider) !== importer) return unknown();
+    return profile?.identity ?? importer;
+  }
+  async requireBinding(id: string, importer: string) {
+    const identity = await this.#bindingIdentity(importer);
     await this.lock();
     if (!identity || (await this.#single('binding', id)) !== identity) return unknown();
   }
-  async bind(id: string, identity: string) {
-    const profile = this.resolve && profiles.get(this.resolve);
-    if (profile && profile.provider !== identity) return unknown();
+  async bind(id: string, importer: string) {
+    const identity = await this.#bindingIdentity(importer);
     await this.lock();
     await this.#verifySources([]);
     const previous = await this.#single('binding', id);
@@ -228,6 +268,8 @@ export class KnowledgeWithdrawalLedger {
       !this.resolve ||
       !current ||
       !replacement ||
+      current.identity ||
+      replacement.identity ||
       replacement.tenant !== current.tenant ||
       replacement.provider !== current.provider ||
       replacement.namespace !== current.namespace ||
