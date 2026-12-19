@@ -49,6 +49,8 @@ export interface PlatformKnowledgeOptions extends Omit<
   accessToken?: PlatformAccessToken;
   /** A scoped app token, instead of accessToken. Never falls back to host credentials. */
   appToken?: string;
+  /** Concrete scopes for this app token run. Omit for all grants, or pass [] for none. */
+  scopes?: readonly string[];
   projectId?: string;
   instanceId?: string;
   /**
@@ -324,6 +326,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   constructor(
     private readonly endpoint: string,
     private readonly token: PlatformAccessToken,
+    private readonly runScopes?: readonly string[],
   ) {
     super({ storageIsolationKey: endpoint });
     // Forwarded operations are set on the instance itself, so every method, including ones it inherits
@@ -364,7 +367,9 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
 
   async request(operation: string, input?: unknown): Promise<unknown> {
     const token = typeof this.token === 'function' ? await this.token() : this.token;
-    const response = await fetch(`${this.endpoint}/operations/${operation}`, {
+    // Older services must reject narrowed requests rather than silently use all grants.
+    const route = this.runScopes ? `scoped.${operation}` : operation;
+    const response = await fetch(`${this.endpoint}/operations/${route}`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
@@ -373,7 +378,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         // the service leaves its read views as they are rather than widening them for older clients.
         'x-mastra-knowledge-store-declarations': 'merged',
       },
-      body: encode({ input }),
+      body: encode({ input: this.runScopes ? { scopes: this.runScopes, input } : input }),
       signal: AbortSignal.timeout(30_000),
     });
     const text = await response.text();
@@ -760,11 +765,13 @@ export class PlatformKnowledge extends Knowledge {
     // `MASTRA_KNOWLEDGE_ACCESS_TOKEN` is a Knowledge-only credential, narrower than the general
     // Platform token, so it's preferred when set.
     const scoped = 'appToken' in options;
+    if (options.scopes !== undefined && (!scoped || !Array.isArray(options.scopes)))
+      throw new TypeError('Pass scopes as an array with appToken');
     if (scoped && (!options.appToken?.startsWith('mkt_') || 'accessToken' in options))
       throw new TypeError('Pass a valid appToken instead of accessToken');
     if (scoped)
       for (const key of Object.keys(options))
-        if (!['appToken', 'apiUrl', 'instanceId', 'id', 'tools', 'pinnedContext'].includes(key))
+        if (!['appToken', 'apiUrl', 'instanceId', 'id', 'tools', 'pinnedContext', 'scopes'].includes(key))
           throw new KnowledgeUnsupportedCapabilityError(key);
     const token = scoped
       ? options.appToken
@@ -787,6 +794,7 @@ export class PlatformKnowledge extends Knowledge {
     const {
       accessToken: _accessToken,
       appToken: _appToken,
+      scopes,
       projectId: _projectId,
       instanceId: _instanceId,
       apiUrl: _apiUrl,
@@ -795,7 +803,7 @@ export class PlatformKnowledge extends Knowledge {
       ...config
     } = options;
     const endpoint = `${apiUrl.replace(/\/$/, '')}/v1/knowledge/${encodeURIComponent(instanceId)}`;
-    const remote = new RemoteKnowledgeStorage(scoped ? `${endpoint}/app` : endpoint, token);
+    const remote = new RemoteKnowledgeStorage(scoped ? `${endpoint}/app` : endpoint, token, scopes && [...scopes]);
     const storage = new MastraCompositeStore({
       id: `platform-knowledge-${instanceId}`,
       domains: { knowledge: remote },
@@ -808,7 +816,7 @@ export class PlatformKnowledge extends Knowledge {
       // Platform owns every scope declaration and access grant: the instance serves them all through
       // `getScopeDeclarations`, so there is one place to change who reads what. Declaring scopes here
       // too would conflict with the instance's (a key both declare silently takes the code's rules,
-      // and overlapping patterns break every call), so PlatformKnowledge takes no `scopes` option.
+      // and overlapping patterns break every call), so app scope selections go only to the service.
       scopes: {},
       storage,
     });
