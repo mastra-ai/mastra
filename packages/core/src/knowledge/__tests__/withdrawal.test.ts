@@ -150,6 +150,11 @@ describe('withdrawal transactions', () => {
     };
     const receipt = await host.flush(flush);
     expect(await host.flush(flush)).toEqual(receipt);
+    const unrelated = await resolve('unrelated');
+    await store.transaction(tx => tx.withdrawals!.mark({ groupId: 'other', entities: [], sources: [unrelated] }));
+    await expect(store.importers!.getRun(run.runId)).rejects.toThrow();
+    await expect(store.importers!.getFlush(run.runId, run.generation, flush.seq)).rejects.toThrow();
+    expect(await host.flush(flush)).toEqual(receipt);
     if (schemas) {
       store = await withWithdrawalChecks(sibling, profile('second'));
       await expect(host.flush(flush)).rejects.toMatchObject({ cause: { name: 'KnowledgeUnsupportedCapabilityError' } });
