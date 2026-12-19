@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
-import { knowledgeImporterFlushDigest } from '../importers/host';
+import { canonicalJson, knowledgeImporterFlushDigest } from '../importers/host';
 import { createLocalKnowledgeImporterHost } from '../importers/local-host';
 import { applyKnowledgeImportFlush } from '../importers/sink';
 import type { KnowledgeImporterOp } from '../importers/types';
@@ -340,23 +340,36 @@ describe('withdrawal transactions', () => {
       const run = await host.startRun('b');
       if (run.status !== 'started') throw new Error('not started');
       const { runId, generation } = run;
-      await sibling.transaction(async tx => {
-        await tx.importers!.lockWriterGuard('share');
-        await tx.importers!.lockRun(runId);
-        await tx.importers!.recordFlush({
-          runId,
-          generation,
-          seq: 1,
-          digest: 'a'.repeat(64),
-          receipt: { pending: true, linksPending },
-          counts: { linksRepaired: 1 },
+      const record = (storage: KnowledgeStorage, generation: number) =>
+        storage.transaction(async tx => {
+          await tx.importers!.lockWriterGuard('share');
+          await tx.importers!.lockRun(runId);
+          await tx.importers!.recordFlush({
+            runId,
+            generation,
+            seq: 1,
+            digest: 'a'.repeat(64),
+            receipt: { pending: true, linksPending },
+            counts: { linksRepaired: 1 },
+          });
+          await tx.importers!.setState('b', { 'mastra:settle:timeouts': `${runId}:${timeouts}` });
         });
-        await tx.importers!.setState('b', { 'mastra:settle:timeouts': `${runId}:${timeouts}` });
-      });
+      const checked = store;
+      store = (await new InMemoryStore().getStore('knowledge'))!;
+      await store.init();
+      await store.importers!.init();
+      const plain = await host.startRun('b', { runId });
+      if (plain.status !== 'started') throw new Error('plain run not started');
+      const finish = (generation: number) =>
+        host.finishRun({ runId, generation, lastSeq: 1, outcome: 'succeeded', backlog: false });
+      await record(store, plain.generation);
+      const expected = await finish(plain.generation);
+      expect(expected.chain).toBe(chain);
+      store = checked;
+      await record(sibling, generation);
       await expect(store.importers!.getState('b')).rejects.toMatchObject(uncertain);
-      await expect(
-        host.finishRun({ runId, generation, lastSeq: 1, outcome: 'succeeded', backlog: false }),
-      ).resolves.toMatchObject({ chain });
+      // PostgreSQL JSONB reorders keys relative to the in-memory control.
+      expect(canonicalJson(await finish(generation))).toBe(canonicalJson(expected));
     },
   );
   it.each([false, true])('starts and flushes a guarded leased importer (schemas: %s)', async schemas => {
