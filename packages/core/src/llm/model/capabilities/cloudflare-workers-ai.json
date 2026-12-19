@@ -1,6 +1,5 @@
 {
   "attachment": [
-    "@cf/cloudflare/clairic-flash",
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
     "@cf/google/gemma-4-26b-a4b-it",
@@ -12,7 +11,6 @@
   ],
   "temperature": [
     "@cf/aisingapore/gemma-sea-lion-v4-27b-it",
-    "@cf/cloudflare/clairic-flash",
     "@cf/daily-co/phonellm-mini-alpha-2",
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
@@ -32,7 +30,6 @@
     "@cf/zai-org/glm-5.3"
   ],
   "structuredOutput": [
-    "@cf/cloudflare/clairic-flash",
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
     "@cf/google/gemma-4-26b-a4b-it",
@@ -44,9 +41,21 @@
     "@cf/zai-org/glm-5.3"
   ],
   "reasoning": {
-    "@cf/google/gemma-4-26b-a4b-it": [
+    "@cf/zai-org/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "@cf/zai-org/glm-4.7-flash": [
       {
         "type": "toggle"
+      }
+    ],
+    "@cf/thinkingmachines/inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "max"]
       }
     ],
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017": [
@@ -82,21 +91,9 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "@cf/thinkingmachines/inkling-2-small": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "max"]
-      }
-    ],
-    "@cf/zai-org/glm-4.7-flash": [
+    "@cf/google/gemma-4-26b-a4b-it": [
       {
         "type": "toggle"
-      }
-    ],
-    "@cf/zai-org/glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }
