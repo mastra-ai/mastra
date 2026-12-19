@@ -202,3 +202,4 @@ export { createKnowledgeHostedImporterHostTests } from './hosted-host';
 export { createKnowledgeImporterReadbackTests } from './importer-readback';
 export type { KnowledgeImporterHostFixture } from './importer-host';
 export type { KnowledgeImportersFixture } from './importers';
+export { createKnowledgeTypedPageTests } from './typed-pages';

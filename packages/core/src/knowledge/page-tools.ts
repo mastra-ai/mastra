@@ -77,6 +77,7 @@ import {
   knowledgePageKeySeparatorProblem,
   knowledgePagePathProblem,
 } from './page-path';
+import { hasPageFacts, pageRecord } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
@@ -204,6 +205,9 @@ function pageSummary(page: KnowledgePage, { refs, scopes }: KnowledgePageRefs) {
     ref: refs.get(page.id) ?? page.id,
     ...(page.isScope ? { address: page.address } : { scope: scopes.get(page.scopeId) }),
     ...(page.description ? { description: page.description } : {}),
+    ...(page.schema !== undefined && { schema: page.schema }),
+    ...(page.type !== undefined && { type: page.type }),
+    ...(page.properties !== undefined && { properties: page.properties }),
     ...(page.occurredAt ? { occurredAt: page.occurredAt.toISOString() } : {}),
   };
 }
@@ -683,7 +687,14 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
 async function createKnowledgePageAtPath(
   run: KnowledgeRun,
   parent: KnowledgePage | string,
-  args: { name: string; key?: string; description?: string; body?: string; occurredAt?: Date },
+  args: {
+    record?: Awaited<ReturnType<typeof pageRecord>>;
+    name: string;
+    key?: string;
+    description?: string;
+    body?: string;
+    occurredAt?: Date;
+  },
   sequence?: { orderBy: KnowledgeSequenceOrderBy; itemSchema: string | null },
 ): Promise<{ created: KnowledgePage; made: KnowledgePage[] }> {
   const { provenance } = run;
@@ -776,6 +787,7 @@ async function createKnowledgePageAtPath(
     });
     try {
       const leaf = {
+        ...(args.record && { record: args.record }),
         parentId: at.page.id,
         key: leafKey,
         name: titles.at(-1)!,
@@ -2125,6 +2137,9 @@ function writtenBody(
 }
 
 type PageInput = {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
   range?: KnowledgeLineRange;
   op: 'write' | 'move' | 'merge' | 'delete';
   page?: string;
@@ -2188,6 +2203,13 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           minLength: 1,
           description:
             'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.',
+        },
+        schema: { type: 'string', pattern: KNOWLEDGE_SCHEMA_REF.source },
+        type: { type: 'string', minLength: 1 },
+        properties: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Page facts. Replacing them requires expectedVersion.',
         },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
         occurredAt: {
@@ -2253,6 +2275,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           `op "${args.op}" on an existing page needs expectedVersion: read the page first and pass the version you read.`,
         );
       }
+      if (hasPageFacts(args) && args.op !== 'write') throw new Error('Page facts require a write.');
       if (args.sequence && (args.op !== 'write' || args.page)) {
         throw new Error('knowledge_page: sequence is taken only when creating a page.');
       }
@@ -2343,7 +2366,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             args.name === undefined &&
             args.description === undefined &&
             args.body === undefined &&
-            occurredAt === undefined
+            occurredAt === undefined &&
+            !hasPageFacts(args)
           ) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
@@ -2380,12 +2404,23 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           const home = await run.scopeOf(page);
           await run.require(home, 'editor', 'Editing a page');
           await checkScope(home);
-          if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
+          if (
+            page.isScope &&
+            (hasPageFacts(args) ||
+              args.name !== undefined ||
+              args.description !== undefined ||
+              occurredAt !== undefined)
+          ) {
             throw new Error(
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
             );
           }
+          const record = await pageRecord(storage, host.schemas, args, {
+            current: page,
+            expectedVersion: args.expectedVersion,
+          });
           const updated = await storage.updatePage({
+            ...(record && { record }),
             id: page.id,
             expectedVersion: args.expectedVersion ?? page.version,
             name: args.name,
@@ -2411,6 +2446,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         const isPath = args.name.includes('/');
         // A path create into a held scope not created yet creates it in the path's own write, so a refused
         // path leaves no empty scope behind.
+        const record = await pageRecord(storage, host.schemas, args);
         const deferredHome =
           isPath &&
           (!args.parent || args.parent === args.scope) &&
@@ -2440,6 +2476,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         const pageInput =
           parent && !isPath
             ? {
+                ...(record && { record }),
                 parentId: parent.id,
                 key: args.key,
                 name: args.name,
@@ -2457,7 +2494,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ? await createKnowledgePageAtPath(
               run,
               parent ?? args.scope,
-              { ...args, name: args.name, occurredAt: occurredAt ?? undefined },
+              { ...args, record, name: args.name, occurredAt: occurredAt ?? undefined },
               sequence,
             )
           : {
@@ -2541,7 +2578,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         if (parent.id !== destination.id && parent.scopeId !== destination.id) {
           throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
         }
+        const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
         const moved = await moveKnowledgePageAndRelink(storage, host.warn, {
+          ...(record && { record }),
           id: page.id,
           expectedVersion: args.expectedVersion ?? page.version,
           parentId: parent.id,

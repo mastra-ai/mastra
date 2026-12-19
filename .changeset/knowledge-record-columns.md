@@ -4,4 +4,4 @@
 '@mastra/mysql': patch
 ---
 
-Added nullable text columns for Knowledge page and note records. Existing pages and notes keep their data and start with null records.
+Added a nullable text column for Knowledge note records. Existing notes keep their data and start with null records.

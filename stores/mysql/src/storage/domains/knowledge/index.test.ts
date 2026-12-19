@@ -3,6 +3,7 @@ import {
   createKnowledgeKeepApartTests,
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeTypedPageTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
 import { expect, it, vi } from 'vitest';
@@ -17,6 +18,11 @@ const { database, pool } = await useDisposableDatabase('knowledge_index');
 const operations = new StoreOperationsMySQL({ pool, database });
 const createStore = () => new KnowledgeMySQL({ pool, operations });
 
+createKnowledgeTypedPageTests(async () => {
+  const store = createStore();
+  await store.dangerouslyReset();
+  return store;
+});
 createKnowledgePageStoreTests(async () => {
   const store = createStore();
   await store.dangerouslyReset();

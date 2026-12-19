@@ -25,6 +25,7 @@ import {
   MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS,
 } from '@internal/core/knowledge-compat';
 import { estimateTokenCount } from 'tokenx';
+import type { KnowledgeRecordBinding } from '../../../knowledge/schema-runtime';
 
 /**
  * Who changed something, recorded on every page and note change.
@@ -112,6 +113,16 @@ export interface KnowledgeHiddenItemTypes {
   except?: { addresses: string[]; prefixes: string[]; parentIds: string[] };
 }
 
+export interface KnowledgePageFacts {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
+  /** Host-only creation policy for direct children. */
+  requireStrictPages?: boolean;
+  /** @internal Reviewed definition used for this record. */
+  schemaBinding?: KnowledgeRecordBinding & { strict: boolean };
+}
+
 /**
  * A topic or entity. A scope is a page marked as a boundary (`isScope`, with an `address`). Every
  * page belongs to exactly one home scope (`scopeId`, the nearest scope page at or above it); a scope
@@ -119,7 +130,7 @@ export interface KnowledgeHiddenItemTypes {
  *
  * @experimental
  */
-export interface KnowledgePage {
+export interface KnowledgePage extends KnowledgePageFacts {
   id: string;
   /** The home scope's page id. Equal to `id` for a scope page. */
   scopeId: string;
@@ -742,6 +753,8 @@ export interface KnowledgeNoteListOutput {
 
 /** @experimental */
 export interface CreateKnowledgePageInput {
+  /** @internal Whole record validated by the Knowledge writer. */
+  record?: KnowledgePageFacts;
   id?: string;
   /** The tree parent: a scope page for a top-level page, or any page in the same scope. */
   parentId: string;
@@ -762,6 +775,8 @@ export interface CreateKnowledgePageInput {
 
 /** @experimental */
 export interface UpdateKnowledgePageInput {
+  /** @internal Whole record validated by the Knowledge writer. */
+  record?: KnowledgePageFacts;
   id: string;
   expectedVersion: number;
   name?: string;
@@ -775,6 +790,8 @@ export interface UpdateKnowledgePageInput {
 
 /** @experimental */
 export interface MoveKnowledgePageInput {
+  /** @internal Whole record validated by the Knowledge writer. */
+  record?: KnowledgePageFacts;
   id: string;
   expectedVersion: number;
   /** New tree parent. A different scope moves the page and its subtree to that scope. */

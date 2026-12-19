@@ -22,15 +22,6 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "DeepSeek-Flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "MiniMax-M3.1-Flash": [
       {
         "type": "effort",
@@ -40,6 +31,15 @@
     "MiniMax-M3": [
       {
         "type": "toggle"
+      }
+    ],
+    "DeepSeek-Flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

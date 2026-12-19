@@ -28,9 +28,9 @@ import {
   LibSQLKnowledgePages,
   upgradeKnowledgeActivityFeed,
   upgradeKnowledgeLinkItemTargets,
+  upgradeKnowledgeNoteRecord,
   upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
-  upgradeKnowledgeRecordColumns,
 } from './pages';
 import {
   KNOWLEDGE_SEQUENCE_DDL,
@@ -208,6 +208,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
       supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
@@ -287,7 +288,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       });
       await upgradeKnowledgeActivityFeed(tx);
       await upgradeKnowledgePageTimes(tx);
-      await upgradeKnowledgeRecordColumns(tx);
+      await upgradeKnowledgeNoteRecord(tx);
     });
   }
 
