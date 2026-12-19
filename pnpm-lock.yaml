@@ -103,7 +103,7 @@ overrides:
   minimatch@>=7.0.0 <11.0.9: 11.0.9
   ws@>=8.0.0 <8.23.0: 8.23.0
   qs@>=6.7.0 <6.16.1: 6.16.1
-  e2b>undici8: npm:undici@8.12.4
+  e2b>undici8: npm:undici@8.14.1
   '@opentelemetry/core@>=2.0.0 <2.8.0': 2.12.0
   '@opentelemetry/resources@>=2.0.0 <2.12.1': 2.12.1
   '@opentelemetry/resources@>=3.0.0 <3.1.1': 3.1.1
@@ -225,8 +225,8 @@ overrides:
   which-collection: npm:@socketregistry/which-collection@^1.0.8
   which-typed-array: npm:@socketregistry/which-typed-array@^1.0.9
   yocto-spinner: npm:@socketregistry/yocto-spinner@^1.0.25
-  undici@<8.12.4: 8.12.4
-  '@qdrant/js-client-rest>undici': 7.30.2
+  undici@<8.14.1: 8.14.1
+  '@qdrant/js-client-rest>undici': 7.30.5
   yargs@<18.1.0: 18.2.0
   raw-body@<4.0.0: 4.0.0
   protobufjs@<8.8.0: 8.8.0
@@ -1113,8 +1113,8 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
       undici:
-        specifier: ^8.12.4
-        version: 8.12.4
+        specifier: ^8.14.1
+        version: 8.14.1
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.8)(typescript@7.0.2))(vite@8.3.8(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
@@ -1166,8 +1166,8 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
       undici:
-        specifier: ^8.12.4
-        version: 8.12.4
+        specifier: ^8.14.1
+        version: 8.14.1
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.8)(typescript@7.0.2))(vite@8.3.8(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
@@ -1194,8 +1194,8 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
       undici:
-        specifier: ^8.12.4
-        version: 8.12.4
+        specifier: ^8.14.1
+        version: 8.14.1
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.8)(typescript@7.0.2))(vite@8.3.8(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
@@ -1622,7 +1622,7 @@ importers:
         specifier: ^5.2.0
         version: 5.2.0(encoding@0.1.14)
       rollup:
-        specifier: ^4.65.0
+        specifier: ^4.71.0
         version: 4.71.0
       rollup-plugin-esbuild:
         specifier: ^6.2.1
@@ -1701,7 +1701,7 @@ importers:
         specifier: ^11.4.1
         version: 11.4.1
       rollup:
-        specifier: ^4.65.0
+        specifier: ^4.71.0
         version: 4.71.0
       zod:
         specifier: 4.6.7
@@ -3373,7 +3373,7 @@ importers:
         version: link:../mastra
       langsmith:
         specifier: ^0.11.0
-        version: 0.11.7(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.300.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.10.0))(openai@7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.12.4)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7))(ws@8.23.0(bufferutil@4.1.0))
+        version: 0.11.7(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.300.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.10.0))(openai@7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7))(ws@8.23.0(bufferutil@4.1.0))
     devDependencies:
       '@ai-sdk/openai':
         specifier: ^2.0.146
@@ -5165,7 +5165,7 @@ importers:
         specifier: ^2.0.4
         version: 2.0.4
       rollup:
-        specifier: ^4.65.0
+        specifier: ^4.71.0
         version: 4.71.0
       rollup-plugin-esbuild:
         specifier: ^6.2.1
@@ -9834,7 +9834,7 @@ importers:
         specifier: ^1.24.0
         version: 1.25.0(long@5.3.2)(protobufjs@8.8.0)
       rollup:
-        specifier: ^4.65.0
+        specifier: ^4.71.0
         version: 4.71.0
     devDependencies:
       '@internal/lint':
@@ -28784,7 +28784,7 @@ packages:
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
       google-auth-library: '>=9.15.1 <12'
-      undici: 8.12.4
+      undici: 8.14.1
       ws: 8.23.0
       zod: 4.6.7
     peerDependenciesMeta:
@@ -32103,12 +32103,12 @@ packages:
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
 
-  undici@7.30.2:
-    resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
     engines: {node: '>=20.18.1'}
 
-  undici@8.12.4:
-    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   unenv@2.0.0-rc.24:
@@ -33408,7 +33408,7 @@ snapshots:
       '@ai-sdk/provider': 2.0.5
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
     optional: true
 
@@ -33417,7 +33417,7 @@ snapshots:
       '@ai-sdk/provider': 2.0.5
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
 
   '@ai-sdk/provider-utils@4.0.67(zod@4.6.7)':
@@ -33425,7 +33425,7 @@ snapshots:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
 
   '@ai-sdk/provider-utils@4.0.69(zod@4.6.7)':
@@ -33433,7 +33433,7 @@ snapshots:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
 
   '@ai-sdk/provider-utils@5.0.92(zod@4.6.7)':
@@ -36271,7 +36271,7 @@ snapshots:
       '@cspotcode/source-map-support': 0.8.1
       chalk: 5.3.0
       dotenv: 16.3.1
-      undici: 8.12.4
+      undici: 8.14.1
     optionalDependencies:
       vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.8)(typescript@7.0.2))(vite@8.3.8(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
 
@@ -36403,11 +36403,11 @@ snapshots:
       '@composio/json-schema-to-zod': 0.3.2(zod@4.6.7)
       '@types/json-schema': 7.0.15
       is-fs-case-sensitive: 2.0.0
-      openai: 7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.12.4)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7)
+      openai: 7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7)
       picocolors: 1.1.1
       pusher-js: 8.6.0
       semver: 7.8.6
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     transitivePeerDependencies:
@@ -37023,7 +37023,7 @@ snapshots:
       discord-api-types: 0.38.57
       magic-bytes.js: 1.13.1
       tslib: 2.9.1
-      undici: 8.12.4
+      undici: 8.14.1
 
   '@discordjs/util@1.2.0':
     dependencies:
@@ -37059,7 +37059,7 @@ snapshots:
       jose: 6.2.12
       openapi-fetch: 0.17.0
       p-retry: 7.1.0
-      undici: 8.12.4
+      undici: 8.14.1
       ws: 8.23.0(bufferutil@4.1.0)
     transitivePeerDependencies:
       - bufferutil
@@ -38292,7 +38292,7 @@ snapshots:
       '@effect/platform-node-shared': 4.1.0(bufferutil@4.1.0)(effect@4.1.0)
       effect: 4.1.0
       redis: 6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
-      undici: 8.12.4
+      undici: 8.14.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -38322,7 +38322,7 @@ snapshots:
       ms: 2.1.3
       secure-json-parse: 3.0.2
       tslib: 2.9.1
-      undici: 8.12.4
+      undici: 8.14.1
     transitivePeerDependencies:
       - supports-color
 
@@ -40588,7 +40588,7 @@ snapshots:
       eventsource-parser: 3.1.1
       express: 5.3.0(supports-color@10.2.2)
       jose: 6.2.12
-      undici: 8.12.4
+      undici: 8.14.1
       yaml: 2.9.1
       zod: 4.6.7
     transitivePeerDependencies:
@@ -41505,7 +41505,7 @@ snapshots:
       jose: 6.2.12
       jsonc-parser: 3.3.1
       mime-types: 3.0.2
-      undici: 8.12.4
+      undici: 8.14.1
       which: 6.0.1
       zod: 4.6.7
     optionalDependencies:
@@ -44007,7 +44007,7 @@ snapshots:
     dependencies:
       '@qdrant/openapi-typescript-fetch': 1.2.6
       typescript: 7.0.2
-      undici: 7.30.2
+      undici: 7.30.5
 
   '@qdrant/openapi-typescript-fetch@1.2.6': {}
 
@@ -46186,7 +46186,7 @@ snapshots:
   '@turbopuffer/turbopuffer@0.10.18':
     dependencies:
       pako: 2.2.0
-      undici: 8.12.4
+      undici: 8.14.1
 
   '@tursodatabase/database-common@0.4.4': {}
 
@@ -47098,7 +47098,7 @@ snapshots:
       ms: 2.1.3
       picocolors: 1.1.1
       tar-stream: 3.1.7
-      undici: 8.12.4
+      undici: 8.14.1
       xdg-app-paths: 5.1.0
       zod: 4.6.7
     transitivePeerDependencies:
@@ -49809,7 +49809,7 @@ snapshots:
       lodash.snakecase: 4.1.1
       magic-bytes.js: 1.13.1
       tslib: 2.9.1
-      undici: 8.12.4
+      undici: 8.14.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -50048,7 +50048,7 @@ snapshots:
       openapi-fetch: 0.17.0
       platform: 1.3.6
       tar: 7.5.24
-      undici: 8.12.4
+      undici: 8.14.1
 
   eastasianwidth@0.2.0: {}
 
@@ -52327,7 +52327,7 @@ snapshots:
       parse5: 8.1.0
       saxes: 6.0.0
       tough-cookie: 6.0.2
-      undici: 8.12.4
+      undici: 8.14.1
       w3c-xmlserializer: 6.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
@@ -52568,14 +52568,14 @@ snapshots:
 
   kysely@0.29.8: {}
 
-  langsmith@0.11.7(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.300.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.10.0))(openai@7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.12.4)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7))(ws@8.23.0(bufferutil@4.1.0)):
+  langsmith@0.11.7(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.300.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.10.0))(openai@7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7))(ws@8.23.0(bufferutil@4.1.0)):
     dependencies:
       p-queue: 6.6.2
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/exporter-trace-otlp-proto': 0.300.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace-base': 2.12.1(@opentelemetry/api@1.10.0)
-      openai: 7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.12.4)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7)
+      openai: 7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7)
       ws: 8.23.0(bufferutil@4.1.0)
 
   latest-version@7.0.0:
@@ -53616,7 +53616,7 @@ snapshots:
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       sharp: 0.35.5(@types/node@22.20.8)
-      undici: 8.12.4
+      undici: 8.14.1
       workerd: 1.20261023.1
       ws: 8.23.0(bufferutil@4.1.0)
       youch: 4.1.0-beta.10
@@ -53629,7 +53629,7 @@ snapshots:
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       sharp: 0.35.5(@types/node@22.20.8)
-      undici: 8.12.4
+      undici: 8.14.1
       workerd: 1.20261129.1
       ws: 8.23.0(bufferutil@4.1.0)
       youch: 4.1.0-beta.10
@@ -54050,7 +54050,7 @@ snapshots:
       semver: 7.8.6
       tar: 7.5.24
       tinyglobby: 0.2.17
-      undici: 8.12.4
+      undici: 8.14.1
       which: 6.0.1
 
   node-html-better-parser@1.5.9:
@@ -54396,12 +54396,12 @@ snapshots:
       ws: 8.23.0(bufferutil@4.1.0)
       zod: 4.6.7
 
-  openai@7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.12.4)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7):
+  openai@7.47.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(google-auth-library@11.3.2(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0(bufferutil@4.1.0))(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.973.0
       '@smithy/signature-v4': 5.7.6
       google-auth-library: 11.3.2(supports-color@10.2.2)
-      undici: 8.12.4
+      undici: 8.14.1
       ws: 8.23.0(bufferutil@4.1.0)
       zod: 4.6.7
 
@@ -58633,9 +58633,9 @@ snapshots:
 
   undici-types@6.21.0: {}
 
-  undici@7.30.2: {}
+  undici@7.30.5: {}
 
-  undici@8.12.4: {}
+  undici@8.14.1: {}
 
   unenv@2.0.0-rc.24:
     dependencies:
@@ -59616,7 +59616,7 @@ snapshots:
       esbuild: 0.28.2
       miniflare: 5.20261129.0-beta(@types/node@22.20.8)(bufferutil@4.1.0)
       path-to-regexp: 6.3.0
-      undici: 8.12.4
+      undici: 8.14.1
       unenv: 2.0.0-rc.24
       workerd: 1.20261129.1
     optionalDependencies:

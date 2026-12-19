@@ -1298,6 +1298,7 @@ export class InternalMastraMCPClient extends MastraBase {
       // A client whose connect() failed still holds process hooks; there is simply no
       // transport to close. Release them here or they outlive the client entirely.
       this.unregisterProcessHooks();
+      this.disableContextStores();
       this.log('debug', 'Disconnect called but no transport was connected.');
       return;
     }
@@ -1320,7 +1321,19 @@ export class InternalMastraMCPClient extends MastraBase {
       this.serverImplementation = undefined;
 
       this.unregisterProcessHooks();
+      this.disableContextStores();
     }
+  }
+
+  /**
+   * Without AsyncContextFrame (Node 22 and earlier), each enabled AsyncLocalStorage adds work to every
+   * promise and async resource in the process until it is disabled, so a disconnected client must not
+   * leave its stores enabled (#33778). A later `run()` re-enables a store if the client is reused.
+   */
+  private disableContextStores() {
+    this.operationContextStore.disable();
+    this.connectionContextStore.disable();
+    this.replyContextStore.disable();
   }
 
   /**

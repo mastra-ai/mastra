@@ -260,6 +260,9 @@ function itemLinkRefKey(ref: string): string {
 }
 
 /**
+ * Trusted hosts only: this indexing helper resolves links across the store without checking
+ * reader permissions. Never show these raw rows to users. Use permission-scoped link reads instead.
+ *
  * The body links of items written to the timeline `page`, one list per body, resolved as the
  * page's own body would be. Pass them as `bodyLinks` on the item writes.
  */

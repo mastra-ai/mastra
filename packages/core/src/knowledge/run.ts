@@ -201,6 +201,23 @@ export class KnowledgeRun {
   }
 
   /**
+   * The scope addresses `ref` points into by its spelling, as {@link page} reads it: the scope of a
+   * `<scope>#<key>` path, a scope address, or held deferred addresses whose canonical name matches. A caller
+   * can check a scope against them before a write lookup creates any of them.
+   */
+  addressesOf(ref: string): string[] {
+    if (ref.indexOf('#') > 0) {
+      const parsed = parseKnowledgePageRef(ref);
+      return parsed ? [parsed.scope] : [];
+    }
+    if (this.runtime.compiled.match(ref)) return [ref];
+    const name = canonicalKnowledgeName(ref);
+    return this.principals.filter(
+      address => canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address),
+    );
+  }
+
+  /**
    * Resolves a page reference through the run's read view: a page id, a scope address,
    * `<scope>#<key>[/<key>…]` (walked key by key), or an exact name (ambiguous names are refused with candidate ids).
    * A scope that hasn't been created yet is not found, unless `createAt` is given and the run's rules give it at

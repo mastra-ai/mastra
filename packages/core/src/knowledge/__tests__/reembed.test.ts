@@ -19,6 +19,8 @@ import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex, KNOWLEDGE_MAX_PAGE_CHUNKS } from '../semantic';
 
+import { SemanticManifest } from '../semantic-manifest';
+
 class MemoryVector extends MastraVector {
   indexes = new Map<string, { dimension: number; rows: Map<string, number[]> }>();
   constructor() {
@@ -267,6 +269,17 @@ describe('Knowledge reembed()', () => {
     expect(result.failed).toEqual([{ kind: 'page', id: p3.id, error: expect.stringContaining('input refused') }]);
     expect(result.embedded.pages).toBe(4);
     expect(result.nextCursor).toBeUndefined();
+  });
+
+  it('reports a 429 as a rate-limited retry for a single search source', async () => {
+    const [page] = await pageIds('org:acme');
+    state.rateLimited = Infinity;
+    const result = await knowledge.reconcileSearchSource({
+      source: { kind: 'page', id: page!.id },
+      isCurrent: async () => true,
+    });
+    expect(result).toMatchObject({ status: 'retry', rateLimited: true, storedChunks: 0 });
+    expect(result.paused).toBeUndefined();
   });
 
   it('resumes a rate-limited dimension check before sending page content', async () => {
@@ -561,6 +574,71 @@ describe('Knowledge reembed()', () => {
     await plain.upsertPage({ scope: 'org:busy', path: 'long', name: 'Long', body });
   };
 
+  it.each(['embedding', 'upsert'])('discards the stored prefix when the index rolls over during %s', async phase => {
+    await seedLongPage();
+    const page = (await pageIds('org:busy')).find(p => p.name === 'Long')!;
+    const input = {
+      source: { kind: 'page' as const, id: page.id },
+      isCurrent: async () => true,
+      pauseOnError: shouldPause,
+    };
+    state.pauseAt = state.calls + 2;
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ paused: true, storedChunks: 1 });
+    const store = await knowledge.getStorage();
+    const [row] = await new SemanticManifest(store, vector, 'test', () => true).list('state:', 1);
+    const manifest = new SemanticManifest(store, vector, row!.key.slice('state:'.length), () => true);
+    const initial = (await manifest.state())!.state;
+    const rollover = async () => {
+      const replacement = await manifest.open(initial.dimension, true);
+      await manifest.activate(replacement.indexName);
+    };
+    if (phase === 'embedding') {
+      state.beforeEmbed = async () => {
+        state.beforeEmbed = undefined;
+        await rollover();
+      };
+    } else {
+      const upsert = vector.upsert.bind(vector);
+      vi.spyOn(vector, 'upsert').mockImplementationOnce(async params => {
+        const ids = await upsert(params);
+        await rollover();
+        return ids;
+      });
+    }
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ status: 'retry', storedChunks: 0 });
+    const current = (await manifest.state())!.state;
+    expect(current.generation).not.toBe(initial.generation);
+    expect((await manifest.active(input.source, current.indexName)).batch).toBeUndefined();
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ status: 'indexed' });
+  });
+
+  it('inspects without embedding and reconciles only the missing page chunks', async () => {
+    await seedLongPage();
+    const page = (await pageIds('org:busy')).find(p => p.name === 'Long')!;
+    const input = {
+      source: { kind: 'page' as const, id: page.id },
+      isCurrent: async () => true,
+      pauseOnError: shouldPause,
+    };
+    state.inputs = [];
+    await expect(knowledge.reconcileSearchSource({ ...input, inspectOnly: true })).resolves.toMatchObject({
+      eligible: true,
+      status: 'retry',
+      storedChunks: 0,
+    });
+    expect(state.inputs).toEqual([]);
+    state.pauseAt = state.calls + 2;
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({
+      status: 'retry',
+      paused: true,
+      storedChunks: 1,
+    });
+    const first = state.inputs[0];
+    state.inputs = [];
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ status: 'indexed' });
+    expect(state.inputs).not.toContain(first);
+  });
+
   it('resumes a rejected chunk without embedding the stored prefix again', async () => {
     await seedLongPage();
     const options = { scope: 'org:busy', pauseOnError: shouldPause };
@@ -733,6 +811,9 @@ describe('Knowledge reembed()', () => {
     const result = await knowledge.reembed({ scope: 'org:globex' });
     const page = (await pageIds('org:globex')).find(p => p.name === 'Huge')!;
 
+    await expect(
+      knowledge.reconcileSearchSource({ source: { kind: 'page', id: page.id }, isCurrent: async () => true }),
+    ).resolves.toMatchObject({ status: 'unchanged', overChunkCap: true, storedChunks: KNOWLEDGE_MAX_PAGE_CHUNKS });
     expect(result.overChunkCap).toEqual([{ pageId: page.id, chunks: expect.any(Number) }]);
     expect(result.overChunkCap[0]!.chunks).toBeGreaterThan(KNOWLEDGE_MAX_PAGE_CHUNKS);
     expect(vector.sources().filter(id => id.startsWith(`page:${page.id}`))).toHaveLength(KNOWLEDGE_MAX_PAGE_CHUNKS);
@@ -808,6 +889,33 @@ describe('Knowledge reembed()', () => {
       return { page, ids: ids.sort() };
     };
     const itemVectors = () => vector.sources().filter(id => id.startsWith('item:'));
+
+    it('counts notes and items once and excludes them after parent deletion', async () => {
+      const { page, ids } = await seedSequence(1);
+      const store = (await storage.getStore('knowledge'))!;
+      const note = await store.addNote({
+        pageId: page.id,
+        text: 'policy',
+        stampScopeIds: [page.scopeId],
+        mentions: [],
+        provenance: { author: 'host' },
+      });
+      const refs = [
+        { kind: 'note', id: note.id },
+        { kind: 'item', id: ids[0]!.split('/')[1]!, sequenceId: page.id },
+      ] as const;
+      const reconcile = (source: (typeof refs)[number]) =>
+        knowledge.reconcileSearchSource({ source, isCurrent: async () => true });
+      for (const ref of refs)
+        await expect(reconcile(ref)).resolves.toMatchObject({ status: 'indexed', storedChunks: 1 });
+      const calls = state.calls;
+      for (const ref of refs) await expect(reconcile(ref)).resolves.toMatchObject({ status: 'unchanged' });
+      const live = await store.getPage({ id: page.id, read: 'all' });
+      await store.deletePage({ id: page.id, expectedVersion: live!.version, deletedBy: 'host' });
+      for (const ref of refs)
+        await expect(reconcile(ref)).resolves.toMatchObject({ status: 'removed', eligible: false });
+      expect(state.calls).toBe(calls);
+    });
 
     it('resumes at the rejected item batch without replaying the page, note or completed items', async () => {
       const { ids } = await seedSequence(4);

@@ -260,6 +260,50 @@ async function checkedRead(
       for (const [id, rows] of Object.entries(result)) result[id] = await filter(rows, note);
       return result;
     }
+    case 'listScopeDeclarations': {
+      // Raw totals establish completeness and ordering, never visibility. Traverse nested
+      // scopes even below a marker so their absence cannot mask an incomplete inventory.
+      const inventory = await tx.listScopeDeclarations();
+      const remaining = new Map(inventory.map(row => [row.declaration, row.scopes]));
+      if (remaining.size !== inventory.length) deny();
+      const counts = new Map<string, number>();
+      const pending: (string | null)[] = [null];
+      const visited = new Set<string>();
+      while (remaining.size) {
+        const parentId = pending.pop();
+        if (parentId === undefined) deny();
+        let cursor: string | undefined;
+        const seen = new Set<string>();
+        do {
+          const result = await tx.listChildScopes({
+            parentId,
+            read: 'all',
+            cursor,
+            limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
+          });
+          for (const row of result.pages) {
+            if (visited.has(row.id) || row.parentId !== parentId || !row.isScope) deny();
+            visited.add(row.id);
+            pending.push(row.id);
+            if (!row.declaration) continue;
+            const left = remaining.get(row.declaration);
+            if (!left) deny();
+            if (left === 1) remaining.delete(row.declaration);
+            else remaining.set(row.declaration, left - 1);
+            if (await page(row)) counts.set(row.declaration, (counts.get(row.declaration) ?? 0) + 1);
+          }
+          cursor = result.nextCursor;
+          if (cursor) {
+            if (seen.has(cursor) || seen.size >= 10000) deny();
+            seen.add(cursor);
+          }
+        } while (cursor);
+      }
+      return inventory.flatMap(({ declaration }) => {
+        const scopes = counts.get(declaration);
+        return scopes ? [{ declaration, scopes }] : [];
+      });
+    }
     case 'listPages':
     case 'listChildPages':
     case 'listChildScopes':

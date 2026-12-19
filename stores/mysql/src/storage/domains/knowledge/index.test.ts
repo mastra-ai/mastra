@@ -3,9 +3,11 @@ import {
   createKnowledgeKeepApartTests,
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeTypedPageTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
-import { expect, it, vi } from 'vitest';
+import { KnowledgeConflictError } from '@mastra/core/storage';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
 import { useDisposableDatabase } from './test-database';
@@ -16,6 +18,71 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const { database, pool } = await useDisposableDatabase('knowledge_index');
 const operations = new StoreOperationsMySQL({ pool, database });
 const createStore = () => new KnowledgeMySQL({ pool, operations });
+
+// A plain SELECT sees this snapshot even after another writer commits. A locking read sees the current version.
+function afterSnapshot(count: number, resume: () => Promise<unknown>) {
+  const acquire = pool.getConnection.bind(pool);
+  const spy = vi.spyOn(pool, 'getConnection');
+  onTestFinished(() => {
+    spy.mockRestore();
+  });
+  for (let i = 0; i < count; i++) {
+    spy.mockImplementationOnce(async () => {
+      const connection = await acquire();
+      vi.spyOn(connection, 'beginTransaction').mockImplementationOnce(async () => {
+        await connection.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        await connection.query('START TRANSACTION WITH CONSISTENT SNAPSHOT');
+        await resume();
+      });
+      return connection;
+    });
+  }
+}
+
+createKnowledgeTypedPageTests(
+  async () => {
+    const store = createStore();
+    await store.dangerouslyReset();
+    return store;
+  },
+  () => {
+    let started = 0;
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    afterSnapshot(2, async () => {
+      if (++started === 2) release();
+      await ready;
+    });
+  },
+);
+
+it.each(['move', 'delete'])('rejects a %s from a stale snapshot', async op => {
+  const store = createStore();
+  await store.dangerouslyReset();
+  const provenance = { author: 'host' };
+  const { scope } = await store.materializeScope({
+    address: 'docs:books',
+    declaration: 'docs:$id',
+    name: 'Books',
+    provenance,
+  });
+  const destination = await store.createPage({ parentId: scope.id, name: 'Folder', provenance });
+  const page = await store.createPage({ parentId: scope.id, name: 'Story', provenance });
+  const edit = { id: page.id, expectedVersion: page.version };
+  afterSnapshot(1, () => store.updatePage({ ...edit, name: 'New title', provenance }));
+  const write =
+    op === 'move'
+      ? store.movePage({ ...edit, parentId: destination.id, provenance })
+      : store.deletePage({ ...edit, deletedBy: 'host' });
+  await expect(write).rejects.toBeInstanceOf(KnowledgeConflictError);
+  expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({
+    parentId: scope.id,
+    name: 'New title',
+    version: page.version + 1,
+  });
+});
 
 createKnowledgePageStoreTests(async () => {
   const store = createStore();

@@ -341,7 +341,19 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   override restoreNote(
     input: Parameters<KnowledgePageStore['restoreNote']>[0],
   ): ReturnType<KnowledgePageStore['restoreNote']> {
-    return this.#pageStore.restoreNote(input);
+    return this.#pageStore.restoreNote(input).then(async note => {
+      await this.commitIndexRecords({
+        namespace: 'knowledgerestores',
+        changes: [
+          {
+            key: 'restore:' + crypto.randomUUID(),
+            expected: null,
+            value: JSON.stringify({ id: note.id, version: note.version }),
+          },
+        ],
+      });
+      return note;
+    });
   }
   override searchPages(
     input: Parameters<KnowledgePageStore['searchPages']>[0],
@@ -425,6 +437,10 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     });
   }
 
+  async lockEmbeddingSource() {
+    // The storage transaction already serializes writers.
+  }
+
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
@@ -436,7 +452,9 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      pageRecordsV1: true,
       supportsPageRekey: true,
       // Transactions run one at a time. A write made on the store outside any transaction runs at
       // once and is seen by an open one (see `transaction`); `lockPages` doesn't hold it off either,
