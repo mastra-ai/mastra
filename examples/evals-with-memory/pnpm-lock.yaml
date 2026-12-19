@@ -68,7 +68,7 @@ importers:
         version: link:../../packages/memory
       ai:
         specifier: ^6.0.170
-        version: 6.0.347(zod@4.6.7)
+        version: 6.0.351(zod@4.6.7)
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -85,8 +85,8 @@ importers:
 
 packages:
 
-  '@ai-sdk/gateway@3.0.252':
-    resolution: {integrity: sha512-TEw+hiKhWwlB+0209t+6bEW6W/aFsqqI56onXWyso9i5JbYxoVU2zRI8MjiknFqyCA+ULjW9TXu3+uME3NneZQ==}
+  '@ai-sdk/gateway@3.0.256':
+    resolution: {integrity: sha512-cyTbQSTJFHMKpoBxY7rlphCvf6aveEDgvK3U5Ctm6eNCj9BgL2vpkfS2YV1RRCqU+bKqxCyVsLnlbW8lUQtN7w==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: 4.6.7
@@ -271,8 +271,8 @@ packages:
     resolution: {integrity: sha512-UycprH3T6n3jH0k44NHMa7pnFHGu/N05MjojYr+Mc6I7obkoLIJujSWwin1pCvdy/eOxrI/l3uDLQsmcrOb4ug==}
     engines: {node: '>= 20'}
 
-  ai@6.0.347:
-    resolution: {integrity: sha512-ddiQrEs7SUFz69d6T5EN4lhWjTC9+lwY9ahKPhWSf9JE7QQ750Zd6ccy6aH00EpA0xpodUEYnooFjazm23BP2w==}
+  ai@6.0.351:
+    resolution: {integrity: sha512-RW7LoMB+hDP+X5uEi2sOc3uMcoQoNixBk9BcASptGBP41S5ALLRNQJNfsEwvosGEND7AO1GTGY8M3A4YVoLnRQ==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: 4.6.7
@@ -316,7 +316,7 @@ packages:
 
 snapshots:
 
-  '@ai-sdk/gateway@3.0.252(zod@4.6.7)':
+  '@ai-sdk/gateway@3.0.256(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@ai-sdk/provider-utils': 4.0.69(zod@4.6.7)
@@ -423,9 +423,9 @@ snapshots:
 
   '@vercel/oidc@3.2.0': {}
 
-  ai@6.0.347(zod@4.6.7):
+  ai@6.0.351(zod@4.6.7):
     dependencies:
-      '@ai-sdk/gateway': 3.0.252(zod@4.6.7)
+      '@ai-sdk/gateway': 3.0.256(zod@4.6.7)
       '@ai-sdk/provider': 3.0.19
       '@ai-sdk/provider-utils': 4.0.69(zod@4.6.7)
       '@opentelemetry/api': 1.10.0
