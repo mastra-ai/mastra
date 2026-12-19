@@ -62,13 +62,14 @@ export class KnowledgeSchemaRuntime {
   async record(
     name: string,
     type: string | null,
-    options: { storage: KnowledgeStorage; protected?: boolean; binding?: KnowledgeRecordBinding },
+    options: { storage?: KnowledgeStorage; protected?: boolean; binding?: KnowledgeRecordBinding } = {},
   ) {
     checkKnowledgeSchemaRef(name, 'schema');
     if (type !== null && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
       throw new KnowledgeSequenceSchemaInvalidError('type', 'must be a local type key.');
     const path = `propertySchemas.${name}`;
-    const stored = await (verifiedImportSchema(options.storage, name) ?? (await this.getStorage()).getSchemas());
+    const verified = options.storage && verifiedImportSchema(options.storage, name);
+    const stored = await (verified ?? (await this.getStorage()).getSchemas());
     const registered = Object.hasOwn(stored, name) ? readKnowledgeRegistration(stored[name], path) : undefined;
     const configured = Object.hasOwn(this.#config, name) ? checkKnowledgeSchema(this.#config[name], path) : undefined;
     if (registered && configured && knowledgeSchemaFingerprint(registered) !== knowledgeSchemaFingerprint(configured)) {
