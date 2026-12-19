@@ -548,6 +548,56 @@ export const ShowMoreRow: Story = {
   },
 };
 
+const OLDER_THREADS = ['Billing export', 'Webhook retries', 'Search tuning', 'Docs feedback'];
+
+function LoadMoreRowStory() {
+  const [threads, setThreads] = useState(RECENT_THREADS.slice(0, FOLDED_THREAD_COUNT));
+  const [loading, setLoading] = useState(false);
+  const hasMore = threads.length < FOLDED_THREAD_COUNT + OLDER_THREADS.length;
+  const loadMore = () => {
+    setLoading(true);
+    // Stands in for the request that reads the next page.
+    setTimeout(() => {
+      setThreads(current => {
+        const loaded = current.length - FOLDED_THREAD_COUNT;
+        return [...current, ...OLDER_THREADS.slice(loaded, loaded + 2)];
+      });
+      setLoading(false);
+    }, 1200);
+  };
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavHeader>Threads</Sidebar.NavHeader>
+          <Sidebar.NavList>
+            {threads.map(name => (
+              <Sidebar.NavLink key={name} link={{ name, url: '#', icon: <IconTodos /> }} />
+            ))}
+            {hasMore && (
+              <li>
+                <Sidebar.NavShowMore variant="row" label="Show older threads" loading={loading} onLoadMore={loadMore} />
+              </li>
+            )}
+          </Sidebar.NavList>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const LoadMoreRow: Story = {
+  render: () => <LoadMoreRowStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          "Given `label` and `onLoadMore` instead of a count, the `row` variant loads the next page of a list whose length isn't known yet. While `loading`, a loader takes the ellipsis's place after the same 150ms as Button's, and clicks do nothing.",
+      },
+    },
+  },
+};
+
 const GROUPS = [
   {
     key: 'resources',
